@@ -14,6 +14,8 @@ import { applyTemplateRules, templateCondition } from "./studio-template-limits.
 import { bindFinanceAccess } from "./studio-finance.ts"
 import { boundFinanceAdapter } from "../exact/finance-adapter.ts"
 import { domainProgram, modelProgram, modelSource } from "./model-source.ts"
+import { securityLowering, typedSecurity } from "./security-source.ts"
+import { isOverlay, workAccess } from "../exact/security-model.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage } from "./work-admission.ts"
@@ -60,8 +62,8 @@ export function checkPackPages(dir:string,project:Blueprint,pages:readonly Pick<
   if (sources.size) throw Error("Unexpected admitted page in the app packs")
 }
 
-function pagesFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
-  const baseAdapter = app.kind === "records" ? recordsAdapter(app) : pack(app.kind)
+function pagesFor(dir: string, blueprint: Blueprint, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
+  const baseAdapter = app.kind === "records" ? recordsAdapter(app,workAccess(blueprint,new Set([app.source]))[0]) : pack(app.kind)
   const adapter = app.kind === "records" ? baseAdapter : boundFinanceAdapter(baseAdapter,app)
   const name = app.kind === "records" ? "Record" : workModule(dir,app.kind).source
   const plan = pagePlan(dir,app)
@@ -99,7 +101,7 @@ export function installedPages(dir:string,target:Target,release:LiveVersion,cata
   return resolveApps(release.blueprint).flatMap(app => {
     const page = release.pages.find(p => p.id === app.id)
     if (!page) throw Error("Installed app missing its checked page.")
-    return pagesFor(dir,app,local,catalog.receiptSha256)
+    return pagesFor(dir,release.blueprint,app,local,catalog.receiptSha256)
   })
 }
 
@@ -133,8 +135,10 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
       write(file,source)
       imports.push(`import { ${name} } from "./${file}.norn.ts"`)
     }
-    if (project.domains?.length) module("domains","domain0",domainProgram(project.domains))
-    if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records))
+    const typed = (project.domains ?? []).filter(domain => !isOverlay(project,domain))
+    const governed = typedSecurity(project,typed)
+    if (typed.length) module("domains","domain0",domainProgram(governed.domains) + governed.statements)
+    if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records,securityLowering(project)))
     for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))
     if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))
     function run(...args: string[]) {
@@ -170,7 +174,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     const receipt = String(check.receiptSha256)
     const local=scoped(target,definitions)
     if (local.length!==definitions.length) throw Error("The definitions must belong to this workspace.")
-    const pages = resolveApps(project).flatMap(app => pagesFor(dir,app,local,receipt))
+    const pages = resolveApps(project).flatMap(app => pagesFor(dir,project,app,local,receipt))
     return { artifacts, receipt, pages, report:check }
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }

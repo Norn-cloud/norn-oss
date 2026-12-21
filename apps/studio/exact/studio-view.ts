@@ -40,6 +40,7 @@ export type StudioPanel = Selection & {
   results?: ViewResult[]
   releaseGroups?: ReleaseGroup[]
   starters?: Entry[]
+  actionOverview?: { item: string; label: string; key: string; english: string; arabic: string } | null
   stamp: string
   release: string
   state: string

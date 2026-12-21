@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { rm } from "node:fs/promises"
-import { login, studioFixture } from "./check-studio-authoring.ts"
+import { login, studioFixture, confirmWidening } from "./check-studio-authoring.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
 
 const app="hours"
@@ -42,7 +42,7 @@ async function check() {
     }
     const first=await review(alex)
     assert.match(group(first,"If run again"),/2 added/)
-    await alex.submit(first,"publish")
+    await alex.submit(first,"publish",confirmWidening(first))
     const jo=await login(host,"jo")
     await jo.run("people","+","save",{user:"jo",duty},app)
     await jo.run("data","field/name","save",{column:"holiday"},app)
@@ -62,7 +62,7 @@ async function check() {
     await assert.rejects(alex.submit(mapping,"publish"),/review/i)
     const fresh=await review(alex)
     assert.notEqual(fresh.review,mapping.review)
-    await alex.submit(fresh,"publish")
+    await alex.submit(fresh,"publish",confirmWidening(fresh))
     await host.close()
     host=undefined
     host=await start()
@@ -73,7 +73,7 @@ async function check() {
     const policy=await review(returned)
     assert.match(group(policy,"Roles losing capabilities"),/company_hours_editor.*edit/)
     assert.match(group(policy,"Roles gaining capabilities"),/company_hours_reviewer.*edit/)
-    await returned.submit(policy,"publish")
+    await returned.submit(policy,"publish",confirmWidening(policy))
     assert.equal((await returned.queue("",app)).all,1)
     console.log("Signed release review covered a new mapping, withheld inputs, stale data, restart and policy-only publication")
   } finally {

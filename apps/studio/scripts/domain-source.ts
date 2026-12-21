@@ -1,6 +1,7 @@
 import { declarationSources } from "./studio-behavior.ts"
 import { lawMembers } from "./studio-laws.ts"
 import type { Blueprint, DraftDomain, DraftField, DraftObject, DraftType } from "../exact/studio-schema.ts"
+import { isOverlay, securityKinds } from "../exact/security-model.ts"
 
 const literal = (value:unknown) => JSON.stringify(value)
 const member = /^[a-z][a-z0-9_]*$/
@@ -34,7 +35,7 @@ function checkType(type:DraftType,path:string) {
 }
 
 export function checkDomains(project:Blueprint,publishing:boolean) {
-  const domains=project.domains ?? []
+  const domains=(project.domains ?? []).filter(domain=>!isOverlay(project,domain))
   distinct([...domains.map(d=>d.namespace),...project.objects.map(o=>o.source)],"Domain namespace")
   const packs=new Set(domains.flatMap(d=>d.pack?[d.pack.id]:[]))
   const implemented=new Set(domains.flatMap(d=>d.objects.flatMap(o=>o.implements)))
@@ -60,8 +61,9 @@ export function checkDomains(project:Blueprint,publishing:boolean) {
     }
     for (const setting of settings) checkType(setting.type,namespace+"."+setting.key)
     if (!publishing) continue
+    if (!domain.access) throw Error(namespace+" · Choose an access policy before publishing.")
     for (const dependency of pack?.requires ?? []) if (!packs.has(dependency)) throw Error(namespace+" · Missing pack "+dependency+".")
-    declarationSources(domain)
+    declarationSources({...domain,declarations:domain.declarations.filter(item=>!(securityKinds as readonly string[]).includes(item.kind))})
   }
 }
 
@@ -113,7 +115,7 @@ export function domainProgram(domains:DraftDomain[]) {
     const {namespace,version,scope,access,timezone,readerRoles}=d
     const domain="domain"+index
     result.push("export const "+domain+" = Norn.domain("+literal({namespace,version,scope,access,timezone})+")")
-    if (readerRoles) {
+    if (readerRoles?.length) {
       if (!access.startsWith(namespace+".")) throw Error(namespace+" · The reader policy must belong to this domain.")
       result.push("export const reader"+index+" = Norn.access("+domain+", "+literal({id:access.slice(namespace.length+1),roles:readerRoles})+")")
     }

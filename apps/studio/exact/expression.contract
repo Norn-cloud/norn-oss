@@ -22,8 +22,8 @@ component ExpressionDrawer
     search = ""
     focus("expression-" + field.key)
   view
-    column min-width=0 gap=6 direction=(locale == "ar" ? "rtl" : "ltr") testId=("drawer-" + field.key)
-      row gap=8 align-items="center" min-width=0 flex-wrap="wrap"
+    column min-width=0 gap="expression.spacing" direction=(locale == "ar" ? "rtl" : "ltr") testId=("drawer-" + field.key)
+      row gap="expression.toolbar" align-items="center" min-width=0 flex-wrap="wrap"
         text field.label font="type.strong" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
         button class=StudioLink press=toggle aria-expanded=opened disabled=busy
           text (locale == "ar" ? "إدراج" : "Insert") font="type.meta"
@@ -31,7 +31,7 @@ component ExpressionDrawer
       text field.hint id=hint role="status" font="type.meta" color=(field.hint.startsWith("!") ? "ink.rose" : "ink.muted") overflow-wrap="anywhere" white-space="pre-wrap"
       if opened
         input class=StudioText value=search input=searchNames aria-label=(locale == "ar" ? "بحث في النطاق" : "Search in scope") placeholder=(locale == "ar" ? "حقل أو دالة" : "Field or function") disabled=busy
-        column gap=1 min-width=0 max-height=224 overflow="auto"
+        column min-width=0 max-height="expression.menu" overflow="auto"
           for entry in matches.slice(0,32) key=entry.id
             button class=StudioLink press=insert(entry.id) disabled=busy flex-shrink=0
               text entry.label font="type.mono" color="ink.primary" overflow-wrap="anywhere" min-width=0

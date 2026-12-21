@@ -1,6 +1,7 @@
+import { modelScreens } from "./sweep-model.ts"
 import { actionScreen } from "./sweep-actions.ts"
 import { viewScreen } from "./sweep-views.ts"
-import { journeys } from "./sweep-journeys.ts"
+import { journeys, leaveSample } from "./sweep-journeys.ts"
 import { previewStates } from "./sweep-states.ts"
 import { workRoutes } from "./sweep-work.ts"
 import { workspaceNavigation } from "../exact/navigation.ts"
@@ -13,6 +14,8 @@ export function studio(url:string): SweepConfig {
     url,
     journeys,
     budget:"sweep-budget.json",
+    findingsBudget:"sweep-findings.json",
+    leave:leaveSample,
     breakpoints:[819,820,1019,1020],
     async configure(page,locale,theme) {
       const main = page.locator('[data-testid^="rail-"]:visible,[data-testid="switch-spaces"]:visible').first()
@@ -40,6 +43,10 @@ export function studio(url:string): SweepConfig {
         const pages = menu.pages.flatMap(item => item.owner === "dashboards" && drafts.length ? drafts : [item])
         return pages.map((item): Screen => ({
           role:"preview", route:space.id + "/" + item.id, state:"default",
+          async enter(page) {
+            await page.goto(url,{waitUntil:"domcontentloaded"})
+            await page.getByTestId("order-ORD-1045").filter({visible:true}).waitFor({timeout:30000})
+          },
           async prepare(page) {
             const mobile = page.viewportSize()!.width < 820
             const visible = (id:string) => page.getByTestId(id).filter({visible:true})
@@ -62,6 +69,7 @@ export function studio(url:string): SweepConfig {
           async ready(page) {
             const id = page.viewportSize()!.width < 820 ? "mobile-" + item.id : "page-" + space.id + "-" + item.id
             await page.getByTestId(id).and(page.locator('[aria-current="page"]:visible')).waitFor()
+            await page.getByTestId("loading-rows").filter({visible:true}).first().waitFor({state:"hidden"})
           },
         }))
       })
@@ -75,7 +83,7 @@ export function studio(url:string): SweepConfig {
         },
         ready:page => page.getByTestId("loading-rows").filter({visible:true}).first().waitFor(),
       })
-      return [...preview,...previewStates(url),...await workRoutes(browser,errors),actionScreen,viewScreen]
+      return [...preview,...previewStates(url),...await workRoutes(browser,errors),...modelScreens,actionScreen,viewScreen]
     },
   }
 }

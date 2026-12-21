@@ -3,6 +3,7 @@ import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMat
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
+import type { WorkAccess } from "./studio-boundary.ts"
 
 const actor = (value: unknown) => typeof value === "string" && value.startsWith("user:") ? value.slice(5) : ""
 const rawText = (value: unknown) => typeof value === "string" ? value : ""
@@ -78,9 +79,17 @@ export function recordAccess(object: Pick<CompanyObject,"source"|"model"|"bindin
   }
 }
 
-function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
-  const createRoles = app.model.roles.filter(role => role.create)
-  if (!createRoles.length) return undefined
+function declared(app: AppDesign, access: WorkAccess | undefined, context: WorkContext, key: string, values?: Record<string, unknown>) {
+  return !!access?.grants.some(grant => grant.action === modelNamespace(app) + "." + key && context.roles.includes(grant.role) &&
+    (values ? grant.when.every(test => values[test.field] === test.equals) : !grant.when.length))
+}
+
+function declaredSeparation(app: AppDesign, access: WorkAccess | undefined, key: string, values: Record<string, unknown>, context: WorkContext) {
+  return access?.separate.some(rule => rule.action === modelNamespace(app) + "." + key && rule.fields.some(field => values[field] === context.actor))
+    ? "A different person must take this step." : ""
+}
+
+function initialRecord(app: AppDesign, fields: AppField[]): Offer {
   const action = modelNamespace(app) + ".create"
   return {
     action, id: "create-record", label: "Create " + recordTypeLabel(app),
@@ -95,8 +104,7 @@ function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
   }
 }
 
-function editOffer(app: AppDesign, row: { id: string; version: number; values: Record<string, unknown> }, context: WorkContext): Offer | undefined {
-  if (!app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))) return undefined
+function editOffer(app: AppDesign, row: { id: string; version: number; values: Record<string, unknown> }): Offer | undefined {
   const revision = row.values.revision
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1) return undefined
   const action = modelNamespace(app) + ".edit"
@@ -125,12 +133,12 @@ function separationReason(app: AppDesign, action: string, values: Record<string,
   return ""
 }
 
-function stepOffer(app: AppDesign, step: AppStep, row: { id: string; version: number; values: Record<string, unknown> }, context: WorkContext): Offer | string | undefined {
+function stepOffer(app: AppDesign, access: WorkAccess | undefined, step: AppStep, row: { id: string; version: number; values: Record<string, unknown> }, context: WorkContext): Offer | string | undefined {
   const revision = row.values.revision
-  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 ||
-      row.values.stage !== step.from || !context.roles.includes(modelRole(app, step.role))) return undefined
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 || row.values.stage !== step.from ||
+      !(context.roles.includes(modelRole(app, step.role)) || declared(app,access,context,step.key,row.values))) return undefined
   if (step.when?.some(test => !matchesRecord(app.model.fields,row.values,test))) return undefined
-  const separation = separationReason(app,step.key,row.values,context,step.independent)
+  const separation = separationReason(app,step.key,row.values,context,step.independent) || declaredSeparation(app,access,step.key,row.values,context)
   if (separation) return separation
   const action = modelNamespace(app) + "." + step.key
   const duty = app.model.roles.find(role => role.key === step.role)?.label ?? step.role
@@ -141,7 +149,7 @@ function stepOffer(app: AppDesign, step: AppStep, row: { id: string; version: nu
   }
 }
 
-function recordItem(app: AppDesign, fields: AppField[], row: { id: string; version: number; values: Record<string, unknown>; state: string }, context: WorkContext, position: number): WorkItem {
+function recordItem(app: AppDesign, access: WorkAccess | undefined, fields: AppField[], row: { id: string; version: number; values: Record<string, unknown>; state: string }, context: WorkContext, position: number): WorkItem {
   const stage = rawText(row.values.stage) || app.model.initial
   const { titleField, summaryField } = recordDisplayFields(app,fields)
   const detailFields = [titleField, ...(summaryField ? [summaryField] : []),
@@ -151,15 +159,15 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
     { label: "Last updated by", value: actor(row.values.updated_by) || "Unknown" },
     { label: "Revision", value: typeof row.values.revision === "number" ? formatNumber(row.values.revision) : "—" })
   const offers: Offer[] = []
-  const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))
-  const edit = editing && stage === app.model.initial ? editOffer(app, row, context) : undefined
+  const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key))) || declared(app,access,context,"edit",row.values)
+  const edit = editing && stage === app.model.initial ? editOffer(app, row) : undefined
   const waiting: string[] = []
   if (edit) {
-    const reason = separationReason(app,"edit",row.values,context)
+    const reason = separationReason(app,"edit",row.values,context) || declaredSeparation(app,access,"edit",row.values,context)
     if (!reason) offers.push(edit)
   }
   for (const step of app.model.steps) {
-    const offer = stepOffer(app, step, row, context)
+    const offer = stepOffer(app, access, step, row, context)
     if (typeof offer === "string") {
       if (step.task !== false) waiting.push(offer)
     } else if (offer) offers.push(offer)
@@ -196,10 +204,10 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   }
 }
 
-export function recordsAdapter(app: AppDesign): WorkAdapter {
+export function recordsAdapter(app: AppDesign, access?: WorkAccess): WorkAdapter {
   const fields = modelFields(app)
   const namespace = modelNamespace(app)
-  const roles = app.model.roles.map(role => modelRole(app, role.key))
+  const roles = [...new Set([...app.model.roles.map(role => modelRole(app, role.key)), ...access?.grants.map(grant => grant.role) ?? []])]
   const actions = [namespace + ".create", namespace + ".edit", ...app.model.steps.map(step => namespace + "." + step.key)]
   return {
     id: app.id, namespace, roles, actions,
@@ -210,11 +218,11 @@ export function recordsAdapter(app: AppDesign): WorkAdapter {
     },
     async load(context) {
       const [rows] = await Promise.all([context.read(namespace + ".Record")])
-      const items = rows.map((row, index) => recordItem(app, fields, row, context, index + 1))
+      const items = rows.map((row, index) => recordItem(app, access, fields, row, context, index + 1))
         .sort((a, b) => Number(b.attention) - Number(a.attention) || a.id.localeCompare(b.id))
       const offers = []
-      const create = context.roles.some(role => app.model.roles.some(item => item.create && role === modelRole(app, item.key)))
-        ? initialRecord(app, fields) : undefined
+      const create = context.roles.some(role => app.model.roles.some(item => item.create && role === modelRole(app, item.key))) ||
+        declared(app,access,context,"create") ? initialRecord(app, fields) : undefined
       if (create) offers.push(create)
       const stages = new Set([app.model.initial, ...app.model.steps.map(step => step.to)])
       const metrics = stages.size < 2 ? [] : [...stages].map(stage => ({ id: "stage:" + stage,

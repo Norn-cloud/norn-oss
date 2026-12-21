@@ -208,7 +208,7 @@ export async function testGeometry(page:Page) {
     <div style="display:flex"><div><strong role="heading" aria-level="1">Orders</strong><div>Sample data</div></div><button>Review</button></div>
     <div style="width:50px;height:40px;overflow:auto"><span data-scroll-indicator>→</span><div style="width:200vw;height:200vh"><button>Account</button></div></div>
     <div style="position:relative;display:flex"><svg aria-hidden="true" style="position:absolute;width:420px;height:80px"></svg><span>Diagram</span></div>
-    <div style="display:flex"><div><h1>Overview</h1><div><div>Owner</div><div>Manager</div></div></div><button>Review</button></div>
+    <div style="display:flex"><div><h1 style="line-height:1.4">Overview</h1><div><div>Owner</div><div>Manager</div></div></div><button>Review</button></div>
     <div style="display:none;width:200vw">Hidden</div>
     <div style="width:0;height:0;overflow:hidden"><div style="width:10000em;height:1em"></div></div>
     <div style="height:110vh"></div><button>Below fold</button>

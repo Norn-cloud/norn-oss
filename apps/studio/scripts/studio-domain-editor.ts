@@ -4,7 +4,6 @@ import { choice, entry, fieldValue, quantity, type Context, type Form } from "./
 import { memberEditor } from "./studio-member-editor.ts"
 import { typeEditor } from "./studio-type-editor.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
-import { typeSource } from "./model-source.ts"
 import { viewKinds } from "./studio-view-builder.ts"
 import { viewBuilder, viewStarters } from "./studio-view-editor.ts"
 
@@ -12,37 +11,76 @@ const list=(text:string)=>text.split(",").map(value=>value.trim()).filter(Boolea
 const go=(item:string)=>({item,readOnly:true,message:""})
 const scopes=["org","tenant","environment","workspace","business_unit"] as const
 
-function domainForm(f:Form,project:Blueprint,domain?:DraftDomain) {
-  f.heading(domain?.namespace ?? "New domain",domain ? "Domain properties" : "Choose a permanent namespace for this group of definitions.")
-  if (!domain) f.field("namespace","Namespace","",[],"For example, inventory")
-  f.field("version","Version",domain?.version ?? "1.0.0")
-  f.field("scope","Scope",domain?.scope.join(", ") ?? "org, environment",[],scopes.join(", "))
-  f.field("timezone","Time zone",domain?.timezone ?? "",[],"Optional IANA time zone")
-  f.field("access","Access policy",domain?.access ?? "",[],"Qualified policy that reads this domain. Defaults to the namespace followed by .reader.")
-  f.field("readerRoles","Reader roles",domain?.readerRoles?.join(", ") ?? "",[],"Comma-separated duties. Defaults to the namespace followed by _reader.")
-  f.field("pack","Pack",domain?.pack?.id)
-  f.field("revision","Pack revision",domain?.pack?.revision)
-  f.field("requires","Required packs",domain?.pack?.requires?.join(", "),[],"Separate pack names with commas.")
+const zoneNames = [...new Set(["UTC",...Intl.supportedValuesOf("timeZone")])]
+const nsFor=(name:string,fallback:string)=>{
+  const id=name.toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"")
+  return id ? /^[a-z]/.test(id) ? id : "domain_"+id : fallback
+}
+const scopeLabels = {org:"Organization",tenant:"Tenant",environment:"Environment",workspace:"Workspace",business_unit:"Business unit"}
+
+function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
+  const {project}=ctx
+  const domains=project.domains ?? []
+  const packs=studioPacks(ctx.dir).map(pack=>choice(pack.id,pack.first.title))
+  for (const id of [domain?.pack?.id,...domain?.pack?.requires ?? []])
+    if (id && !packs.some(item=>item.id===id)) packs.push(choice(id))
+  const roles=[...new Set([...project.duties.map(d=>d.id),...domains.flatMap(d=>d.readerRoles ?? [])])]
+  f.heading(domain?.name || domain?.namespace || "New domain","Group related objects and choose who can read them.")
+  f.field("name","Name",domain?.name ?? domain?.namespace ?? "",[],"Choose a name your team will recognize.")
+  const used=new Set([...domains.map(d=>d.namespace),...project.objects.map(o=>o.source)])
+  let index=1
+  while (used.has("domain_"+index)) index++
+  const fallback="domain_"+index
+  if (!domain) {
+    f.panel.terms.push({id:fallback,kind:"namespaceDefault",flag:false})
+    f.field("namespace","Permanent ID","",[],"Other domains use this namespace to refer to your objects. You can change it until you create the domain.")
+  } else f.note(domain.namespace)
+  f.field("version","Version",domain?.version ?? "1.0.0",[],"Identifies this version when you publish.")
+  f.chips("scope","Keep records separate by",scopes.map(id=>choice(id,scopeLabels[id])),domain?.scope ?? ["org","environment"],
+    "Each selected boundary separates records that would otherwise be shared.")
+  const zones=domain?.timezone && !zoneNames.includes(domain.timezone) ? [domain.timezone,...zoneNames] : zoneNames
+  f.select("timezone","Time zone",[choice("","Not set"),...zones.map(id=>choice(id,id.replaceAll("_"," ")))],domain?.timezone ?? "",
+    "Sets the local time used for dates and schedules.")
+  const policies=(domain?.declarations ?? []).filter(d=>d.kind==="policy").map(d=>{
+    const id=domain!.namespace+"."+d.id
+    return choice(id,typeof d.spec.label==="string" ? d.spec.label : id)
+  })
+  if (domain?.access && !policies.some(p=>p.id===domain.access)) policies.push(choice(domain.access))
+  f.select("access","Access policy",[choice("","Not set"),...policies,choice("__new__","Name a new policy")],domain?.access ?? "",
+    "Actions use this policy. Choose one before publishing.")
+  f.field("accessId","New policy name","",[],"This name identifies the policy within this domain.")
+  f.chips("readerRoles","Who can read",roles.map(id=>choice(id,project.duties.find(d=>d.id===id)?.label ?? id)),domain?.readerRoles ?? [],
+    "Only the roles you choose here are added as readers.",true)
+  f.select("pack","Include in",[choice("","No pack"),...packs],domain?.pack?.id ?? "","Choose which installed pack this domain belongs to.")
+  f.field("revision","Pack version",domain?.pack?.revision,[],"Pins this domain to a specific pack release.")
+  f.chips("requires","Depends on",packs,domain?.pack?.requires ?? [],"These packs must be part of the model before publishing.")
   f.action("save",domain?"Save domain":"Create domain",values=>{
-    const namespace=domain?.namespace ?? fieldValue(values,"namespace")
+    const name=fieldValue(values,"name") || values.namespace || ""
+    const namespace=domain?.namespace ?? (fieldValue(values,"namespace") || nsFor(name,fallback))
+    if (!name) throw Error("Give this domain a name.")
     const scope=list(fieldValue(values,"scope")).map(id=>{
       const match=scopes.find(key=>key===id)
       if (!match) throw Error("Unknown scope "+id+".")
       return match
     })
     if (!scope.length || new Set(scope).size!==scope.length) throw Error("Choose one or more distinct scopes.")
-    const next:DraftDomain=domain ?? {namespace,version:"",scope,access:namespace+".reader",objects:[],interfaces:[],settings:[],declarations:[]}
+    const selected=fieldValue(values,"access")
+    const accessId=fieldValue(values,"accessId")
+    if (selected==="__new__" && !accessId) throw Error("Give the policy a name.")
+    const access=selected==="__new__" ? namespace+"."+accessId : selected
+    const next:DraftDomain=domain ?? {namespace,version:"",scope,access,objects:[],interfaces:[],settings:[],declarations:[]}
+    next.access=access
+    next.name=name
     next.scope=scope
     next.version=fieldValue(values,"version")
-    next.readerRoles=list(values.readerRoles || namespace.replaceAll(".","_")+"_reader")
-    const access=values.access || namespace+".reader"
-    if (!access.startsWith(namespace+".") || !/^[a-z][a-z0-9_]*$/.test(access.slice(namespace.length+1)))
-      throw Error("Name the access policy inside this domain, such as "+namespace+".reader.")
-    next.access=access
+    if (values.readerRoles) next.readerRoles=list(values.readerRoles)
+    else delete next.readerRoles
     if (values.timezone) next.timezone=values.timezone
     else delete next.timezone
-    if (values.pack) next.pack={id:values.pack,requires:list(values.requires ?? ""),...(values.revision?{revision:values.revision}:{})}
-    else if (values.requires || values.revision) throw Error("Name the pack before adding a revision or dependencies.")
+    const requires=list(values.requires ?? "")
+    if (values.pack && requires.includes(values.pack)) throw Error("A pack cannot depend on itself.")
+    if (values.pack) next.pack={id:values.pack,...(requires.length ? {requires} : {}),...(values.revision?{revision:values.revision}:{})}
+    else if (values.requires || values.revision) throw Error("Choose the pack before adding a version or dependencies.")
     else delete next.pack
     if (!domain) (project.domains ??= []).push(next)
     return {item:namespace}
@@ -63,11 +101,20 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,owner
   if (isObject) {
     f.field("title","Display name",object?.title)
     f.field("description","Description",object?.description)
-    f.field("extends","Parent type",object?.extends,[],"Optional qualified name")
-    f.field("markings","Object markings",object?.markings?.join(", "),[],"Separate marking names with commas.")
-    f.select("consumption","Consumption",[choice("","Inherit"),choice("unrestricted","Unrestricted"),choice("affine","Affine"),choice("linear","Linear")],object?.consumption ?? "")
-    f.field("titleProperty","Title field",object?.titleProperty)
-    f.field("summaryColumns","Summary fields",object?.summaryColumns?.join(", "))
+    const types=(project.domains ?? []).flatMap(d=>d.objects.filter(o=>o!==object).map(o=>d.namespace+"."+o.name))
+    const marks=(project.domains ?? []).flatMap(d=>[
+      ...d.declarations.filter(item=>item.kind==="marking").map(item=>item.id),
+      ...d.objects.flatMap(o=>[...o.markings ?? [],...o.fields.flatMap(field=>field.marking?[field.marking]:[])])])
+    const ids=object?.fields.map(field=>choice(field.name)) ?? []
+    f.select("extends","Build on",[choice("","No parent"),...[...new Set([...types,...object?.extends?[object.extends]:[]])].map(id=>choice(id))],
+      object?.extends ?? "","Inherit the fields and relationships of another object.")
+    f.chips("markings","Information labels",[...new Set(marks)].map(id=>choice(id)),object?.markings ?? [],
+      "These labels apply to every record of this kind.",true)
+    f.select("consumption","How records can be used",[choice("","Inherit"),choice("unrestricted","Any number of times"),choice("affine","At most once"),choice("linear","Exactly once")],object?.consumption ?? "","Controls whether an action can consume the same record again.")
+    if (object && ids.length) {
+      f.select("titleProperty","Record title",[choice("","Automatic"),...ids],object.titleProperty ?? "","Show this field as the record name.")
+      f.chips("summaryColumns","Show in lists",ids,object.summaryColumns ?? [],"Selected fields appear in this order in record lists.")
+    }
   }
   f.action("save",owner?"Save properties":isObject?"Create object":"Create interface",values=>{
     const name=object?.name ?? fieldValue(values,"name")
@@ -82,14 +129,14 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,owner
       const next:DraftObject=object ?? {name,fields:[],links:[],unique:[],ownedRows:[],implements:[]}
       for (const key of ["title","description","extends","titleProperty"] as const) {
         if (values[key]) next[key]=values[key]
-        else delete next[key]
+        else if (values[key]!==undefined) delete next[key]
       }
       if (values.markings) next.markings=list(values.markings)
       else delete next.markings
       if (values.consumption) next.consumption=values.consumption as DraftObject["consumption"]
       else delete next.consumption
       if (values.summaryColumns) next.summaryColumns=list(values.summaryColumns)
-      else delete next.summaryColumns
+      else if (values.summaryColumns!==undefined) delete next.summaryColumns
       if (!object) domain.objects.push(next)
     } else if (!owner) domain.interfaces.push({name,fields:[],links:[]})
     return {item:domain.namespace+"/"+kind+"/"+name}
@@ -119,7 +166,7 @@ function members(domain:DraftDomain,owner?:DraftObject|DraftInterface) {
   const rows=[entry(base,owner.name,ns,"Properties")]
   if ("unique" in owner) {
     rows.push(entry(base+"/field/+","Add field"),
-      ...owner.fields.map((field,i)=>entry(base+"/field/"+i,field.name,typeSource(field.type),"Field")),
+      ...owner.fields.map((field,i)=>entry(base+"/field/"+i,field.name,field.type.kind,"Field")),
       entry(base+"/key/+","Add unique key"),
       ...owner.unique.map((key,i)=>entry(base+"/key/"+i,key.join(" + "),"","Unique")),
       entry(base+"/series/0",owner.namingSeries?.property ?? "Add numbering series",owner.namingSeries?.prefix,owner.namingSeries?"Series":""),
@@ -141,7 +188,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
   const domain=domains.find(d=>d.namespace===ns)
   const owner=kind==="object"?domain?.objects.find(o=>o.name===name):kind==="interface"?domain?.interfaces.find(o=>o.name===name):undefined
   const outline=[entry("+","New domain"),entry("+packs","Install a pack"),
-    ...domains.flatMap(d=>[entry(d.namespace,d.namespace,d.pack?.id || quantity(d.objects.length,"object"),"Domain"),
+    ...domains.flatMap(d=>[entry(d.namespace,d.name || d.namespace,d.pack?.id || quantity(d.objects.length,"object"),"Domain"),
       ...d.objects.map(o=>entry(d.namespace+"/object/"+o.name,o.name,d.namespace,"Object")),
       ...d.interfaces.map(o=>entry(d.namespace+"/interface/"+o.name,o.name,d.namespace,"Interface"))]),
     ...project.objects.map(o=>entry("+app/"+o.source,o.name,o.source,"App object"))]
@@ -166,12 +213,12 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
   if (!domain) {
     if (selected!=="+") throw Error("This domain is no longer available. Reload the model.")
     f.panel.item="+"
-    domainForm(f,project)
+    domainForm(f,ctx)
     return
   }
   f.panel.starters=members(domain,owner)
   const base=ns+"/"+kind+"/"+name
-  if (kind==="setting" && name) typeEditor(f,domain,undefined,domain.namespace,[kind,name,...parts])
+  if (kind==="setting" && name) typeEditor(f,domain,undefined,domain.namespace,[kind,name,...parts],project)
   else if (viewKinds.includes(kind!) && name) viewBuilder(f,ctx,domain,kind!,name,parts)
   else if (kind==="declaration") {
     const declaration=domain.declarations[Number(name)]
@@ -181,7 +228,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
     const [member,index,sub]=parts
     if (!member || !index || !f.panel.starters.some(row=>row.id===base+"/"+member+"/"+index) ||
         (sub!==undefined && (member!=="field" || index==="+" || sub!=="type"))) throw Error("This declaration changed. Reload the model.")
-    if (parts[0]==="field") typeEditor(f,domain,owner,base,parts)
+    if (parts[0]==="field") typeEditor(f,domain,owner,base,parts,project)
     else memberEditor(f,project,owner,base,parts)
   } else if ((kind==="object" || kind==="interface") && (owner || name==="+")) {
     ownerForm(f,project,domain,kind,owner)
@@ -189,7 +236,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
       const id=domain.namespace+"."+owner.name
       f.panel.starters=domains.flatMap(d=>d.objects.filter(o=>o.implements.includes(id)).map(o=>entry(d.namespace+"/object/"+o.name,o.name,d.namespace,"Implements")))
     }
-  } else if (!kind) domainForm(f,project,domain)
+  } else if (!kind) domainForm(f,ctx,domain)
   else throw Error("This declaration changed. Reload the model.")
   f.action("check","Check model",()=>{
     const result=compile()

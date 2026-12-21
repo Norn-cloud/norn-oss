@@ -1,3 +1,5 @@
+import { authorAccess, type PolicyControls } from "./security-controls.ts"
+import type { ControlEdit } from "./action-controls.ts"
 import assert from "node:assert/strict"
 import type { Outcome, StudioPanel } from "../../exact/studio-view.ts"
 
@@ -7,9 +9,9 @@ export type Controls = {
 }
 
 export const controls = {
-  object:"domain",field:"type",key:"member",numbering:"member",link:"member",
-  action:"domain",binding:"domain",write:"domain",guard:"domain",refusal:"domain",expression:"domain",
-  invariant:"domain",law:"domain",lifecycle:"domain",view:"view",aggregate:"view",
+  object:"domain",lifecycle:"domain",field:"type",key:"member",numbering:"member",link:"member",
+  refusal:"domain",action:"domain",binding:"domain",write:"domain",guard:"domain",expression:"domain",
+  invariant:"domain",law:"domain",view:"view",aggregate:"view",
   policy:"domain",grant:"domain",marking:"domain",observation:"domain",connector:"domain",seed:"domain",scenario:"domain",
 } as const
 
@@ -24,8 +26,9 @@ export type ViewBrief = {
   orderBy:string; limit:string; max:string
 }
 export type Construct = {
+  security?:PolicyControls; edits?:ControlEdit[]; via?:{kind:Kind;key:string}
   kind:Kind; owner:string; key:string; type?:ValueType; marking?:string
-  domain?:{version:string;scope:string;timezone:string}; anchors?:string[]
+  domain?:{version:string;scope:string;timezone:string;accessId?:string;readerRoles?:string}; anchors?:string[]
   link?:{target:string;cardinality:string}; series?:{prefix:string;reset:string;pad:string;property:string}
   view?:ViewBrief
 }
@@ -35,7 +38,9 @@ const file = (kind:Kind) => "apps/studio/scripts/studio-"+controls[kind]+"-edito
 export function available(panel:StudioPanel, command:string, values:Record<string,string>) {
   return panel.controls.some(c=>c.id===command) && Object.entries(values).every(([key,value])=>{
     const f=panel.fields.find(field=>field.key===key)
-    return f && (!f.options.length || f.options.some(o=>o.id===value))
+    const multi=panel.terms?.find(t=>t.id===key && !t.flag && ["multiple","creatable"].includes(t.kind))
+    if (f && multi) return multi.kind==="creatable" || value.split(",").every(id=>f.options.some(o=>o.id===id.trim()))
+    return f && (!f.options.length || (f.multiline && panel.terms?.some(t=>t.flag && t.id===key)) || f.options.some(o=>o.id===value))
   })
 }
 
@@ -44,8 +49,9 @@ export async function publish(ui:Controls, app:string) {
     const panel=await ui.view(app,"releases","@")
     assert.equal(panel.section,"releases")
     if (command==="publish") assert.match(panel.review,/^[a-f0-9]{64}$/)
-    assert(available(panel,command,{}))
-    const result=await ui.submit(panel,command,{})
+    const changes=command==="publish" && panel.fields.some(field=>field.key==="widening") ? {widening:"confirm"} : {}
+    assert(available(panel,command,changes))
+    const result=await ui.submit(panel,command,changes)
     assert(result.ok,result.message)
   }
 }
@@ -56,7 +62,8 @@ export async function edit(ui:Controls,item:string,command:string,values:Record<
   const panel=await ui.view("","model",item)
   if (panel.section!=="model" || panel.item!==item || !available(panel,command,values))
     throw new Missing("missing "+command+" control")
-  const answer=await ui.submit(panel,command,values)
+  const changes=Object.fromEntries(Object.entries(values).filter(([key,value])=>panel.fields.find(f=>f.key===key)?.value!==value))
+  const answer=await ui.submit(panel,command,changes)
   if (!answer.ok) throw Error(answer.message)
   return answer.item
 }
@@ -64,8 +71,6 @@ export async function edit(ui:Controls,item:string,command:string,values:Record<
 async function authorView(ui:Controls,ns:string,id:string,view:ViewBrief) {
   if (view.filtered) return "view filter"
   const local=id.slice(ns.length+1)
-  const domain=await ui.view("","model",ns)
-  if (view.access && domain.fields.find(f=>f.key==="access")?.value!==view.access) await edit(ui,ns,"save",{access:view.access})
   const item=await edit(ui,ns+"/view/+","save",{id:local,from:route(view.from).name,groupBy:view.groupBy.join(", ")})
   for (const column of view.columns) {
     if (!["value","count","sum","avg","min","max"].includes(column.measure)) return "computed view column"
@@ -106,19 +111,40 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
   assert.equal(opening.apps.length,0)
   assert.equal(opening.release,"Unpublished")
   const domains=new Set<string>()
+  const roles=new Set<string>()
   const marked=new Set<string>()
   const attempts:Attempt[]=[]
   const forms=new Map<string,StudioPanel>()
   const views=new Set<string>()
-  for (const construct of brief) {
+  const basis=(c:Construct)=>c.kind==="field" && !c.via && !c.type?.currencySource
+  const ordered=[...brief.filter(c=>c.kind==="object"),...brief.filter(basis),
+    ...brief.filter(c=>c.kind==="link"),...brief.filter(c=>c.kind!=="object" && c.kind!=="link" && !basis(c))]
+  for (const construct of ordered) {
     const {owner,kind,key,type,marking}=construct
     const {ns,name,base}=route(owner)
     const result:Attempt={construct,saved:false,gap:"",file:file(kind)}
     attempts.push(result)
     try {
-      if (kind==="object") {
+      if (construct.security) {
+        result.file="apps/studio/scripts/studio-security.ts"
+        await authorAccess(ui,construct.security,roles)
+      } else if (construct.via) {
+        const {kind,key}=construct.via
+        const source=attempts.find(a=>a.construct.kind===kind && a.construct.key===key)
+        if (!source?.saved) throw new Missing("missing "+kind+" control")
+        result.file=source.file
+      } else if (construct.edits?.length) {
+        result.file="apps/studio/scripts/studio-"+(["law","invariant","lifecycle"].includes(kind)?"laws":"actions")+".ts"
+        for (const {item,values} of construct.edits) {
+          const panel=await ui.view("","declarations",item)
+          if (panel.section!=="declarations" || panel.item!==item || !available(panel,"save",values))
+            throw new Missing("missing "+kind+" declaration control")
+          const answer=await ui.submit(panel,"save",values)
+          if (!answer.ok) throw Error(item+" · "+answer.message)
+        }
+      } else if (kind==="object") {
         if (!domains.has(ns)) {
-          await edit(ui,"+","save",{namespace:ns,...construct.domain})
+          await edit(ui,"+","save",{name:ns,namespace:ns,...(construct.domain?.accessId ? {access:"__new__"} : {}),...construct.domain})
           domains.add(ns)
         }
         await edit(ui,ns+"/object/+","save",{name})
@@ -126,7 +152,8 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
       } else if (kind==="field" && type) {
         const field=await edit(ui,base+"/field/+","add",{name:key,kind:type.kind})
         if (marking) {
-          await edit(ui,field,"save",{marking})
+          const labels=(await ui.view("","model",field)).fields.find(f=>f.key==="marking")
+          await edit(ui,field,"save",labels?.options.some(o=>o.id===marking) ? {marking} : {marking:"__new__",newMarking:marking})
           marked.add(marking)
         }
         result.gap=await valueType(ui,await edit(ui,field,"type"),type)
@@ -140,7 +167,12 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
       } else if (kind==="link" && construct.link) {
         await edit(ui,base+"/link/+","create",{name:key,...construct.link})
       } else if (kind==="numbering" && construct.series) {
-        await edit(ui,base+"/series/0","create",construct.series)
+        const path=base+"/series/0"
+        const field=(await ui.view("","model",path)).fields.find(f=>f.key==="property")
+        const series=construct.series
+        const options=series.property && !field?.options.some(o=>o.id===series.property)
+          ? {...series,property:"__new__",newProperty:series.property} : series
+        await edit(ui,path,"create",options)
       } else if (kind==="marking" && marked.has(key)) {
         result.file=file("field")
       } else if (kind==="view" && construct.view) {

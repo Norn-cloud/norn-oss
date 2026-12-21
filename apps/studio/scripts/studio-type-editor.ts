@@ -1,24 +1,35 @@
-import type { DraftDomain, DraftInterface, DraftObject, DraftSetting, DraftType } from "../exact/studio-schema.ts"
+import type { Blueprint, DraftDomain, DraftInterface, DraftObject, DraftSetting, DraftType } from "../exact/studio-schema.ts"
 import type { Form } from "./studio-form.ts"
 
 type Owner = DraftObject | DraftInterface
 const choices = (values: readonly string[]) => values.map((value) => ({ id: value, label: value }))
+const optionLabels:Record<string,string> = {
+  "additive": "Sum all values",
+  "semi_additive": "Sum across some dimensions",
+  "non_additive": "Do not sum",
+  "refuse": "Reject extra digits",
+  "toward_zero": "Round toward zero",
+  "half_even": "Round ties to even",
+  "half_away_from_zero": "Round ties away from zero",
+  "floor": "Round down"
+}
 const unset = { id: "", label: "Not set" }
-const kinds = [
-  "text",
-  "int",
-  "bool",
-  "date",
-  "enum",
-  "decimal",
-  "currency",
-  "instant",
-  "duration",
-  "option",
-  "named",
-  "list",
-  "record",
-]
+const kindLabels:Record<string,string> = {
+  "text": "Text",
+  "int": "Whole number",
+  "bool": "Yes or no",
+  "date": "Date",
+  "enum": "Choice",
+  "decimal": "Decimal number",
+  "currency": "Currency",
+  "instant": "Date and time",
+  "duration": "Duration",
+  "option": "Optional value",
+  "named": "Named type",
+  "list": "List",
+  "record": "Group of fields"
+}
+const kinds = Object.entries(kindLabels).map(([id,label])=>({id,label}))
 const scalar = (kind: string): DraftType => {
   if (kind === "text") return { kind, maxBytes: 120 }
   if (kind === "int") return { kind, lo: 0, hi: 100 }
@@ -76,6 +87,38 @@ const parseDecimal = (s: string, label: string) => {
   if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(s)) throw Error("Enter a decimal number for " + label + ".")
   return s
 }
+function valueKind(type: DraftType): string {
+  return type.kind === "option" || type.kind === "named" ? valueKind(type.inner) : type.kind
+}
+function enumType(type:DraftType):Extract<DraftType,{kind:"enum"}>|undefined {
+  if(type.kind==="enum")return type
+  if(type.kind==="named"||type.kind==="option")return enumType(type.inner)
+  return undefined
+}
+function currencySources(owner:Owner|undefined, project?:Blueprint) {
+  const sources=new Map<string,Set<string>>()
+  const objects=new Map((project?.domains ?? []).flatMap(domain =>
+    domain.objects.map(object => [domain.namespace+"."+object.name,object] as const)))
+  function visit(item:Owner,path:string[],seen:Set<Owner>) {
+    if (seen.has(item)) return
+    const names=item.fields.filter(f=>["currency","enum"].includes(valueKind(f.type))).map(f=>f.name)
+    if (names.length) sources.set(path.join(","),new Set(names))
+    seen.add(item)
+    for (const link of item.links) {
+      const target=objects.get(link.target)
+      if (target && (link.cardinality==="one" || link.cardinality==="optional"))
+        visit(target,[...path,link.name],seen)
+    }
+    seen.delete(item)
+  }
+  if (owner) visit(owner,[],new Set())
+  return sources
+}
+function closedOptions(values: readonly string[], current:string) {
+  const items=choices(values)
+  if(current&&!values.includes(current))items.unshift({id:current,label:current+" · currently selected"})
+  return items
+}
 function typedValue(type: DraftType, value: string): string | number | boolean {
   if (type.kind === "bool") {
     if (value !== "true" && value !== "false") throw Error("Enter true or false.")
@@ -83,18 +126,23 @@ function typedValue(type: DraftType, value: string): string | number | boolean {
   }
   if (type.kind === "int") return int(value, "setting value")
   if (type.kind === "decimal") return parseDecimal(value, "setting value")
+  if (type.kind === "enum") {
+    if (!type.values.includes(value)) throw Error("Choose one of the declared values.")
+    return value
+  }
   if (type.kind === "named" || type.kind === "option") return typedValue(type.inner, value)
   return value
 }
+const defaultValue=(type:DraftType):string|number|boolean=>type.kind==="bool"?false:type.kind==="int"?0:type.kind==="decimal"?"0":type.kind==="enum"?type.values[0]??"":type.kind==="named"||type.kind==="option"?defaultValue(type.inner):""
 
-export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefined, base: string, parts: string[]): void {
+export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefined, base: string, parts: string[], project?: Blueprint): void {
   const [section, indexText, sub, ...rest] = parts
   const fields = owner?.fields ?? []
   if (section === "field") {
     if (indexText === "+") {
       f.heading("New field", "Add a typed field to this declaration.")
       f.field("name", "Field name", "")
-      f.select("kind", "Type", choices(kinds), "text")
+      f.select("kind", "Field type", kinds, "text")
       f.action("add", "Add field", (v) => {
         fields.push({ name: v.name!, type: scalar(v.kind!) })
         return { item: base + "/field/" + (fields.length - 1), message: "Field added." }
@@ -104,12 +152,13 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
     const index = int(indexText ?? "-1", "field index"),
       field = fields[index]
     if (!field) return
-    if (sub === "type") return typeForm(f, field, field.name, loc(base, index, []), rest)
+    if (sub === "type") return typeForm(f, field, field.name, loc(base, index, []), rest, owner, project)
     f.heading("Field", field.name)
     f.field("name", "Field name", field.name)
-    f.note("Type · " + field.type.kind)
+    f.note(field.type.kind)
     f.action("type", "Edit type", () => ({ item: loc(base, index, []), readOnly: true }), "quiet")
     const object = owner && "unique" in owner ? owner : undefined
+    const actions=[...new Set((project?.domains??[]).flatMap(d=>d.declarations.filter(declaration=>declaration.kind==="action").map(declaration=>declaration.id)))]
     const display = object?.presentation?.[field.name]
     f.field("label", "Display label", display?.label ?? "")
     const flags = [{id:"", label:"Default"}, ...choices(["yes", "no"])]
@@ -124,11 +173,17 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
       f.select("tone/" + i, "Tone · " + name, [{id:"", label:"Default"},
         ...choices(["neutral","info","positive","warning","critical"])], item?.tone ?? "")
     }
-    f.field("marking", "Information marking", field.marking ?? "")
+    const labels = new Set((project?.domains ?? []).flatMap(domain => [
+      ...domain.declarations.filter(item => item.kind === "marking").map(item => item.id),
+      ...domain.objects.flatMap(item => [...item.markings ?? [], ...item.fields.flatMap(f => f.marking ? [f.marking] : [])]),
+    ]))
+    if (field.marking) labels.add(field.marking)
+    f.select("marking", "Information label", [unset, ...choices([...labels]), {id:"__new__",label:"Add label"}], field.marking ?? "")
+    f.field("newMarking", "New label", "")
     f.select("collaborative", "Collaborative editing", choices(["no", "yes"]), field.collaborative ? "yes" : "no")
     if (field.collaborative) {
       f.select("driver", "Collaboration driver", [unset, ...choices(["loro", "yrs"])], field.collaborative.driver ?? "")
-      f.field("checkpointAction", "Checkpoint action", field.collaborative.checkpointAction ?? "")
+      f.select("checkpointAction", "Checkpoint action", [{id:"",label:"Not set"},...closedOptions(actions,field.collaborative.checkpointAction??"")], field.collaborative.checkpointAction ?? "")
       f.select("presence", "Show presence", [unset, ...choices(["no", "yes"])], field.collaborative.presence === undefined ? "" : field.collaborative.presence ? "yes" : "no")
     }
     f.action("save", "Save field", (v) => {
@@ -154,7 +209,8 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
         if (object.summaryColumns) object.summaryColumns = object.summaryColumns.map(name => name === field.name ? v.name! : name)
       }
       field.name = v.name!
-      field.marking = v.marking || undefined
+      if (v.marking === "__new__" && !v.newMarking) throw Error("Enter a label name.")
+      field.marking = v.marking === "__new__" ? v.newMarking : v.marking || undefined
       field.collaborative =
         v.collaborative === "yes"
           ? {
@@ -186,13 +242,11 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
     if (indexText === "+") {
       f.heading("New setting", "Add an effective dated domain setting.")
       f.field("key", "Setting key", "setting_" + (domain.settings.length + 1))
-      f.select("kind", "Value type", choices(kinds), "text")
-      f.field("value", "Value", "")
+      f.select("kind", "Value type", kinds, "text")
       f.field("effectiveFrom", "Effective from", "")
       f.field("effectiveTo", "Effective to", "")
       f.action("add", "Add setting", (v) => {
-        const type = scalar(v.kind!),
-          value = typedValue(type, v.value!)
+        const type = scalar(v.kind!), value = defaultValue(type)
         domain.settings.push({
           key: v.key!,
           type,
@@ -204,16 +258,19 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
       })
       return
     }
-    const index = int(indexText ?? "-1", "setting index"),
+    const index = indexText && /^\d+$/.test(indexText) ? Number(indexText) : domain.settings.findIndex(item=>item.key===indexText),
       setting = domain.settings[index] as DraftSetting | undefined
     if (!setting) return
     const typePath = base + "/setting/" + index + "/type"
-    if (sub === "type") return typeForm(f, setting, setting.key, typePath, rest)
+    if (sub === "type") return typeForm(f, setting, setting.key, typePath, rest, undefined, project)
     f.action("type", "Edit type", () => ({ item: typePath, readOnly: true }), "quiet")
     f.heading("Effective dated setting", setting.key)
     f.field("key", "Setting key", setting.key)
-    f.select("kind", "Value type", choices(kinds), setting.type.kind)
-    f.field("value", "Value", String(setting.value ?? ""))
+    f.select("kind", "Value type", kinds, setting.type.kind)
+    const settingKind=valueKind(setting.type)
+    if(settingKind==="bool")f.select("value","Value",choices(["true","false"]),String(setting.value))
+    else if(enumType(setting.type))f.select("value","Value",closedOptions(enumType(setting.type)!.values,String(setting.value)),String(setting.value))
+    else f.field("value", settingKind==="int"?"Whole number value":settingKind==="decimal"?"Decimal value":"Value", String(setting.value ?? ""))
     f.field("effectiveFrom", "Effective from", setting.effectiveFrom)
     f.field("effectiveTo", "Effective to", setting.effectiveTo ?? "")
     f.action("save", "Save setting", (v) => {
@@ -237,17 +294,17 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
   }
 }
 
-function typeForm(f: Form, field: { type: DraftType }, name: string, base: string, path: string[]) {
+function typeForm(f: Form, field: { type: DraftType }, name: string, base: string, path: string[], owner:Owner|undefined, project?:Blueprint) {
   const value = at(field.type, path),
     typePath = base + (path.length ? "/" + path.join("/") : "")
-  f.heading("Value type", name + " · " + value.kind)
-  f.select("kind", "Type", choices(kinds), value.kind)
+  f.heading("Value type", name)
+  f.select("kind", "Field type", kinds, value.kind)
   if (value.kind === "text") f.field("maxBytes", "Maximum bytes", String(value.maxBytes))
   if (value.kind === "int") {
     f.field("lo", "Minimum", String(value.lo))
     f.field("hi", "Maximum", String(value.hi))
   }
-  if (value.kind === "enum") f.field("values", "Named values", value.values.join("\n"), [], "One value per line", true)
+  if (value.kind === "enum") f.field("values", "Allowed values", value.values.join("\n"), [], "Each line becomes an allowed value.", true)
   if (value.kind === "decimal") {
     f.field("scale", "Scale", String(value.scale))
     f.field("lo", "Minimum", value.lo)
@@ -255,19 +312,27 @@ function typeForm(f: Form, field: { type: DraftType }, name: string, base: strin
     f.select(
       "rounding",
       "Rounding",
-      [unset, ...choices(["refuse", "toward_zero", "half_even", "half_away_from_zero", "floor"])],
+      [unset, ...choices(["refuse", "toward_zero", "half_even", "half_away_from_zero", "floor"]).map(o=>({...o,label:optionLabels[o.id]!}))],
       value.rounding ?? "",
     )
     f.select(
       "additivity",
-      "Additivity",
-      [unset, ...choices(["additive", "semi_additive", "non_additive"])],
+      "How totals are calculated",
+      [unset, ...choices(["additive", "semi_additive", "non_additive"]).map(o=>({...o,label:optionLabels[o.id]!}))],
       value.additivity?.kind ?? "",
     )
     f.select("unitSystem", "Unit system", [{id:"",label:"None"},...choices(["ucum","qudt"])], value.unit?.system ?? "")
     f.field("unitCode", "Unit code", value.unit?.code ?? "")
-    f.field("currencyProperty", "Currency property", value.currencySource?.property ?? "")
-    f.field("currencyLinks", "Currency links", value.currencySource?.links?.join(", ") ?? "")
+    const sources=currencySources(owner,project)
+    const currentLinks=value.currencySource?.links?.join(",") ?? ""
+    const property=value.currencySource?.property ?? ""
+    for (const [path,names] of sources)
+      for (const id of names) f.panel.terms.push({kind:"currency/"+path,id,flag:false})
+    f.select("currencyLinks","Find the currency on",[{id:"",label:"This record"},
+      ...closedOptions([...sources.keys()].filter(Boolean),currentLinks).map(o=>({id:o.id,label:o.id.split(",").join(" › ")}))],currentLinks)
+    f.select("currencyProperty","Currency field",[{id:"",label:"Not set"},
+      ...closedOptions([...new Set([...sources.values()].flatMap(names=>[...names]))],property)],property,
+      "Use the currency stored in another field to interpret this amount.")
   }
   if (value.kind === "named") f.field("typeName", "Registry type", value.name)
   if (value.kind === "list") f.field("maxLen", "Maximum items", String(value.maxLen))
@@ -336,7 +401,9 @@ function typeForm(f: Form, field: { type: DraftType }, name: string, base: strin
           .filter(Boolean),
       }
     else if (next.kind === "decimal") {
-      const links = (v.currencyLinks ?? "").split(",").map(key => key.trim()).filter(Boolean)
+      const links = v.currencyLinks ? v.currencyLinks.split(",") : []
+      if (owner && v.currencyProperty && !currencySources(owner,project).get(v.currencyLinks ?? "")?.has(v.currencyProperty))
+        throw Error("Choose a currency field on the selected record.")
       if (links.length && !v.currencyProperty) throw Error("Choose a currency property for this link path.")
       if (Boolean(v.unitSystem) !== Boolean(v.unitCode)) throw Error("Provide both a unit system and a unit code.")
       const retainEmpty = value.kind === "decimal" && value.currencySource?.links?.length === 0
@@ -373,6 +440,10 @@ function typeForm(f: Form, field: { type: DraftType }, name: string, base: strin
           value.kind === "record" ? value.members.map((member, i) => ({ ...member, name: v["memberName/" + i]! })) : [],
       }
     field.type = replace(field.type, path, next)
+    if ("value" in field) {
+      try { field.value = typedValue(next, String(field.value)) }
+      catch { field.value = defaultValue(next) }
+    }
     return { item: typePath, message: "Field type saved." }
   })
 }

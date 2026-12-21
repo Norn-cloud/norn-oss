@@ -3,6 +3,7 @@ import type { Blueprint, CompanyObject } from "../exact/blueprint.ts"
 import { recordAccess } from "../exact/records.ts"
 import { companyGrants, dutyOf, rolesOf } from "./studio-ontology.ts"
 import type { FinancePolicyReader } from "./studio-finance.ts"
+import { abilities } from "../exact/security-model.ts"
 
 export function objectPolicy(object:CompanyObject) {
   const {source,kind,history,bindings,model}=object
@@ -30,6 +31,11 @@ export function objectGrants(project:Blueprint) {
     }
   }
   return grants
+}
+
+export function governedSources(project:Blueprint,user:string) {
+  const roles=new Set(companyGrants(project).filter(grant=>grant.user===user).map(grant=>grant.duty))
+  return [...new Set(abilities(project).filter(item=>item.source!=="generated" && roles.has(item.role)).map(item=>item.namespace))]
 }
 
 export function objectActions(object:CompanyObject,readPolicy?:FinancePolicyReader) {
@@ -63,6 +69,10 @@ export function readableViews(project:Blueprint,roles:string[],policy:FinancePol
 export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:FinancePolicyReader,assignedPages:readonly WorkPage[]=[]) {
   const sources=new Set<string>(), actions=new Set<string>()
   const assigned=new Set(roles)
+  for (const ability of abilities(project)) if (ability.source!=="generated" && assigned.has(ability.role)) {
+    sources.add(ability.namespace)
+    if (ability.kind==="act") actions.add(ability.target)
+  }
   for (const object of project.objects) {
     if (!Object.values(object.bindings).some(role=>assigned.has(role))) continue
     sources.add(object.source)

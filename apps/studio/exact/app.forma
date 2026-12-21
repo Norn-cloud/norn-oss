@@ -113,6 +113,11 @@ theme
   view.tile: length = 120px
   view.label: length = 96px
   view.row: length = 40px
+  expression.spacing: length = 6px
+  expression.toolbar: length = 8px
+  action.inset: length = 18px
+  action.space: length = 4px
+  expression.menu: length = 224px
 
 icons
   icon.activity = icon(svg "lucide-activity.svg")

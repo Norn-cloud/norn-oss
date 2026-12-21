@@ -5,6 +5,7 @@ import { chromium, type Page } from "playwright-core"
 import type { Outcome, StudioPanel } from "../../exact/studio-view.ts"
 import { detectGeometry, installGeometrySources } from "../sweep-geometry.ts"
 import { publicTarget, rebuild } from "../check-studio-rebuild.ts"
+import { openDeclarations } from "../sweep-actions.ts"
 import type { Controls } from "./controls.ts"
 
 async function rendered(page:Page,url:string,out:string):Promise<Controls> {
@@ -32,7 +33,17 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
   } else await click("pin-studio-ontology")
   await id("studio-item-+").waitFor()
   let current="+"
-  const select=async (target:string)=>{
+  let area="model"
+  const select=async (target:string,section:string)=>{
+    if (section!==area) {
+      if (section==="declarations") await openDeclarations(page)
+      else if (mobile) {
+        await click("switch-spaces")
+        await click("shortcut-model")
+      } else await click("pin-studio-ontology")
+      area=section
+      current=""
+    }
     const parts=target.split("/")
     if (target!==current) {
       if (mobile) await click("model-outline")
@@ -52,13 +63,13 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
       return result.json() as Promise<StudioPanel>
     },
     async submit(panel,command,changes) {
-      if (panel.section==="model") await select(panel.item)
+      if (panel.section==="model" || panel.section==="declarations") await select(panel.item,panel.section)
       if (command==="review") await click("studio-review")
       const button="studio-action-"+command
       await id(button).waitFor()
       for (const [key,value] of Object.entries(changes)) {
         const field=panel.fields.find(f=>f.key===key)!
-        if (field.options.length) {
+        if (field.options.length && !field.multiline) {
           if (field.value===value) continue
           if (await id("studio-choice-"+key).isVisible()) await click("studio-choice-"+key)
           const name=field.options.find(o=>o.id===value)!.label
@@ -69,7 +80,7 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
       if (command==="publish") await capture("review")
       const refreshed=page.waitForResponse(r=>r.request().method()==="GET" && new URL(r.url()).pathname==="/api/studio")
       const [response]=await Promise.all([
-        page.waitForResponse(r=>r.request().method()==="POST" && new URL(r.url()).pathname==="/api/studio"),
+        page.waitForResponse(r=>r.request().method()==="POST" && new URL(r.url()).pathname==="/api/studio" && r.request().postDataJSON().input.command===command),
         click(button),
       ])
       const sent=response.request().postDataJSON().input

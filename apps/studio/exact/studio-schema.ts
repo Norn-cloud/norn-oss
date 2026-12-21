@@ -201,7 +201,7 @@ export type DraftDeclaration<Kind extends string = string, Spec extends Schema.J
   Mutable<typeof DraftDeclarationSchema.Type> & {kind:Kind;spec:Spec}
 export type KnownDeclaration = DraftDeclaration<typeof declarationKinds[number]>
 export const DraftDomainSchema = Schema.Struct({
-  namespace:text,version:text,scope:Schema.Array(Schema.Literals(["org","tenant","workspace","environment","business_unit"])),
+  name:optional(text),namespace:text,version:text,scope:Schema.Array(Schema.Literals(["org","tenant","workspace","environment","business_unit"])),
   access:text,timezone:optional(text),readerRoles:optional(strings),
   pack:optional(Schema.Struct({id:text,revision:optional(text),requires:optional(strings)})),
   objects:Schema.Array(DraftObjectSchema),interfaces:Schema.Array(DraftInterfaceSchema),settings:Schema.Array(DraftSettingSchema),

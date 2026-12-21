@@ -46,16 +46,19 @@ function authorizedDesigns(app: AppDesign, roles: string[]) {
 function readCatalog(value:unknown,roles:string[]) {
   const catalog=decodeStrict(WorkCatalogSchema,value)
   const objects=new Map(catalog.objects.map(object=>[object.source,object]))
+  const access=new Map((catalog.access ?? []).map(entry=>[entry.source,entry]))
+  if (access.size!==(catalog.access ?? []).length || [...access.keys()].some(source=>!objects.has(source))) throw Error("Invalid work access")
   const used=new Set<string>()
   const apps=catalog.apps.map(app=>{
     const object=objects.get(app.source)
-    if (!object || !Object.values(object.bindings).some(duty=>roles.includes(duty)))
+    if (!object || !(Object.values(object.bindings).some(duty=>roles.includes(duty)) ||
+        access.get(app.source)?.grants.some(grant=>roles.includes(grant.role))))
       throw Error("Invalid work object reference")
     used.add(object.source)
     return {...app,...object}
   })
   if (used.size!==catalog.objects.length) throw Error("Unreferenced or duplicate work object")
-  return apps
+  return {apps,access}
 }
 
 export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
@@ -70,13 +73,13 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   const clock = me.clock === undefined ? undefined : decodeStrict(WorkClockSchema,me.clock)
   if (clock && businessDay(clock.timezone,new Date(clock.asOf)) !== clock.date) throw Error("Invalid business date")
   const roles = me.roles.map(text).sort()
-  const sources = me.workCatalog===undefined ? [] : readCatalog(me.workCatalog,roles)
+  const {apps:sources,access} = me.workCatalog===undefined ? {apps:[],access:new Map()} : readCatalog(me.workCatalog,roles)
   const designs = sources.flatMap(app => authorizedDesigns(app,roles))
   if (new Set(designs.map(app => app.id)).size !== designs.length || (me.workCatalog!==undefined && designs.length !== me.operationPages.length))
     throw Error("Inconsistent installation")
   const installed: readonly WorkAdapter[] = designs.length ? designs.map((design): WorkAdapter => {
     const app = {...design,id:design.sourceId}
-    const base = app.kind === "records" ? recordsAdapter(app) : adapters.find(a => a.id === app.kind)
+    const base = app.kind === "records" ? recordsAdapter(app,access.get(app.source)) : adapters.find(a => a.id === app.kind)
     if (!base || base.namespace!==app.source) throw Error("Unavailable application")
     const adapter: WorkAdapter = app.kind !== "records" && app.model.rules.length
       ? {...base,refusalMessage: code => templateRefusal(app,code) ?? base.refusalMessage?.(code)}
