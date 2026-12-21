@@ -17,13 +17,14 @@ async function seed(page:Page) {
   const url = (section:string,item:string,app:string) => origin+"/api/studio?"+new URLSearchParams({section,item,app})
   const ui:Controls = {
     async view(app,section,item) {
-      const response = await page.request.get(url(section,item,app),{headers})
+      const response = await page.request.get(url(section === "model" ? "ontology" : section,item,app),{headers})
       if (!response.ok()) throw Error(await response.text())
-      return response.json() as Promise<StudioPanel>
+      const panel = await response.json() as StudioPanel
+      return panel.section === "ontology" ? {...panel,section:"model"} : panel
     },
     async submit(panel,command,changes) {
       const input = {command,digest:panel.review,values:panel.fields.map(f => changes[f.key] ?? f.value)}
-      const response = await page.request.post(url(panel.section,panel.item,panel.app),{headers,data:{stamp:panel.stamp,input}})
+      const response = await page.request.post(url(panel.section === "model" ? "ontology" : panel.section,panel.item,panel.app),{headers,data:{stamp:panel.stamp,input}})
       if (!response.ok()) throw Error(await response.text())
       return response.json()
     },
