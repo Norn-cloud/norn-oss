@@ -1,5 +1,6 @@
 use glyph, IconMicro, IconSmall, IconControl, iconSource, TextField, PrimaryAction, Writing, glyphDir from "./controls.contract"
 use StatusPill, tagInk, softColor, vizColor from "./registry.contract"
+use ActionTool, ActionReceipt from "./action.contract"
 
 shape ReviewViewport
   height: number
@@ -133,21 +134,6 @@ style ReviewMinor
   @media (max-width: 819px)
     min-height=44 min-width=44
 
-style ReviewTool
-  display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
-  height=32 min-width=32 padding="0 8px" border-radius="radius.row" border-width=0 cursor="pointer"
-  font="type.meta" color="ink.muted" background-color="transparent"
-  :hover
-    background-color="fill.hover"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=-2
-  :disabled
-    opacity=0.5
-  @media (max-width: 819px)
-    height=44 min-width=44
-
-fn shortHash(value: string): string = value.length > 30 ? `${value.slice(0, 19)}…${value.slice(value.length - 8)}` : value
-
 component ReviewAlert
   props
     title: string
@@ -181,23 +167,8 @@ component ReviewReceipt
     dismissLabel: string
     dismiss: action
     tid: string
-  state copied = ""
-  action copy
-    copyText(receipt)
-    copied = receipt
   view
-    column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="viz.emerald.soft" testId=tid
-      row align-items="center" gap=10 min-width=0 role="status"
-        image glyph("checkmark") class=IconControl color="ink.emerald" aria-hidden=true
-        text message font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
-        button class=ReviewTool press=dismiss padding=0 width=32 aria-label=dismissLabel title=dismissLabel
-          image glyph("close") class=IconMicro aria-hidden=true
-      if receipt != ""
-        row align-items="center" gap=8 flex-wrap="wrap" min-width=0
-          text receiptLabel font="type.meta" color="ink.muted"
-          text shortHash(receipt) font="type.mono" color="ink.primary" title=receipt aria-label=receipt overflow-wrap="anywhere" testId="saved-receipt" direction="ltr"
-          button class=ReviewTool press=copy aria-label=`${copyLabel} · ${receiptLabel}` testId="review-receipt"
-            text (copied == receipt ? copiedLabel : copyLabel) font="type.meta" color="ink.primary" aria-live="polite"
+    ActionReceipt(status="confirmed", message=message, who="", at="", version="", receipt=receipt, receiptTid="saved-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid=tid)
 
 component ReviewSearch
   props
@@ -215,7 +186,7 @@ component ReviewSearch
         width="100%" padding-inline-start=32 padding-inline-end=(query != "" ? 44 : 10)
       image glyph("search") position="absolute" inset-inline-start=10 class=IconSmall color="ink.muted" aria-hidden=true pointer-events="none"
       if query != ""
-        button class=ReviewTool press=update("") disabled=busy position="absolute" inset-inline-end=2 padding=0 width=32 height=32 aria-label=t("Clear search")
+        button class=ActionTool press=update("") disabled=busy position="absolute" inset-inline-end=2 padding=0 width=32 height=32 aria-label=t("Clear search")
           @media (max-width: 819px)
             width=44 height=44 inset-inline-end=0
           image glyph("close") class=IconMicro aria-hidden=true

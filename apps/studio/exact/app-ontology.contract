@@ -2,9 +2,9 @@ use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, iconSour
 use RailView, softColor, tagInk, OptionControl, PanelControl, vizColor, Well from "./registry.contract"
 use ObjectGovernance from "./object-governance.contract"
 use Viewport, Line, Island, Tool, SampleChip, PageStep, RecordLabel, GraphNode from "./app-frame.contract"
-use LoadingRows from "./app-state.contract"
+use Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
 use RelatedType, TypeField, ObjectType, GraphLayout, OntologyIndex, SystemMark, SourceTile, mappingSummary, LinkProperty, GraphQuery, graphSlice from "./app-ontology-model.contract"
-use ObjectBrowser from "./app-records.contract"
+use ObjectBrowser, BrowserFrame, RecordsSkeleton from "./app-records.contract"
 
 component ObjectSpace
   props
@@ -104,8 +104,54 @@ component ObjectSpace
           button class=PillAction press=retry testId="types-retry"
             text t("Try again")
       else if loading
-        column class=Island flex=1 padding=24
-          LoadingRows(still=viewport.prefersReducedMotion)
+        if map
+          column class=Island flex=1 min-height=0
+            Skeleton(still=viewport.prefersReducedMotion, tid="ontology-loading")
+              MapBar()
+                SegmentSkeleton(width="8rem")
+                column flex=1
+                  SkeletonLine(size="meta", width="40%")
+                SegmentSkeleton(width="10rem")
+                SkeletonBlock(kind="button", width="5.5rem")
+        else if tab == "Records" and !directory
+          SubjectBar(tid="object-subject-loading")
+            SkeletonBlock(kind="button", width="9rem")
+            view flex=1
+            SegmentSkeleton(width="16rem")
+          column flex=1 min-width=0 min-height=0
+            BrowserFrame(width=width)
+              RecordsSkeleton(width=width, still=viewport.prefersReducedMotion)
+        else
+          row class=Island flex=1 min-width=0 min-height=0
+            if !single or directory
+              DirectoryPane(single=single, width=width)
+                Skeleton(still=viewport.prefersReducedMotion, tid="ontology-types-loading")
+                  DirectoryHead()
+                    SegmentSkeleton(width="8rem")
+                    TypeSearch()
+                      SkeletonLine(size="row", width="60%")
+                  TypeListBody()
+                    for line in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] key=line
+                      row min-height=40 padding="6px 9px" gap=10 align-items="center"
+                        TypeTile(tint="viz.track")
+                        SkeletonLine(size="row", width=(line % 3 == 0 ? "48%" : line % 3 == 1 ? "66%" : "56%"))
+            if !single
+              PaneRule()
+            if !single or !directory
+              scroll flex=1 min-height=0 min-width=0
+                Skeleton(still=viewport.prefersReducedMotion, tid="ontology-loading")
+                  TypeDetailColumn(width=width)
+                    row gap=12 align-items="center"
+                      view width=46 height=46 flex-shrink=0 border-radius=14 background-color="viz.track"
+                      TypeSubjectText()
+                        SkeletonLine(size="figure", width="40%")
+                        SkeletonLine(size="meta", width="28%")
+                    SegmentSkeleton(width="18rem")
+                    column
+                      for line in [1, 2, 3, 4, 5, 6] key=line
+                        row class=Line
+                          SkeletonLine(size="row", width="28%")
+                          SkeletonLine(size="meta", width=(line % 2 == 0 ? "18%" : "24%"))
       else if catalog.items.length == 0
         column class=Island flex=1 padding=26 gap=6
           row gap=10 align-items="center" flex-wrap="wrap"
@@ -122,7 +168,7 @@ component ObjectSpace
               for plan in catalog.layouts.filter(p => p.id == grouping) key=plan.id
                 OntologyMap(catalog=catalog, listed=(width < 1110), chooseMode=chooseMode, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
             else if tab == "Records" and !directory
-              row class=Island padding="8px 12px" align-items="center" gap=10 flex-wrap="wrap" testId=`object-subject-${item.id}`
+              SubjectBar(tid=`object-subject-${item.id}`)
                 button class=RailView press=toggleDirectory aria-label=t("Browse object types") testId="open-directory" min-height=34 min-width=0 max-width="100%"
                   image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
                   view height=9 width=9 border-radius=5 background-color=tagInk(item.tone)
@@ -136,40 +182,40 @@ component ObjectSpace
             else
               row class=Island flex=1 min-width=0 min-height=0 testId="ontology-surface"
                 if !single or directory
-                  column width=(single ? "100%" : (width < 1260 ? "184px" : "214px")) flex-shrink=0 min-width=0 min-height=0
-                    column padding="12px 14px 10px" gap=10
+                  DirectoryPane(single=single, width=width)
+                    DirectoryHead()
                       row align-items="center" gap=8
                         if single
-                          button class=Tool press=toggleDirectory aria-label="Close object list" testId="close-directory" width=44 height=44
+                          button class=Tool press=toggleDirectory aria-label="Close object list" testId="close-directory" width="segment.compact" height="segment.compact"
                             image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
                         OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view")
-                      row padding="0 12px" height=38 border-radius=12 background-color="surface.well" gap=8 align-items="center"
+                      TypeSearch()
                         image glyph("search") color="ink.muted" font-size=14 aria-hidden=true
                         input class=TextField value=term input=find placeholder="Type or field" aria-label="Find object types" flex=1 min-width=0 background-color="transparent"
                         text `${results.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" direction="ltr"
                     scroll flex=1 min-height=0
-                      column padding="0 10px 12px" gap=3
+                      TypeListBody()
                         if results.length == 0
                           text "No matching types" padding=12 font="type.row" color="ink.muted"
                         for t in results key=t.id
                           button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
-                            row width=25 height=25 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(active == t.id ? tagInk(t.tone) : softColor(t.tone))
+                            TypeTile(tint=(active == t.id ? tagInk(t.tone) : softColor(t.tone)))
                               image iconSource(t.icon) font-size=15 color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
                             text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
                     if expected != ""
                       text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
                 if !single
-                  view width=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
+                  PaneRule()
                 if !single or !directory
                   scroll flex=1 min-height=0 min-width=0
-                    column padding=(width < 1260 ? 14 : 22) gap=14
+                    TypeDetailColumn(width=width)
                       row gap=12 align-items="center" flex-wrap="wrap" testId=`object-subject-${item.id}`
                         if single
-                          button class=Tool press=toggleDirectory testId="open-directory" aria-label="Browse object types" width=44 height=44
+                          button class=Tool press=toggleDirectory testId="open-directory" aria-label="Browse object types" width="segment.compact" height="segment.compact"
                             image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
                         row height=46 width=46 border-radius=14 background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
                           image iconSource(item.icon) font-size=26 color="surface.island" aria-hidden=true
-                        column flex=1 gap=4 min-width=120
+                        TypeSubjectText()
                           text item.label role="heading" aria-level=1 font="type.hero" testId="object-title" overflow-wrap="anywhere"
                           row gap=12 align-items="center" flex-wrap="wrap"
                             if item.owner != ""
@@ -208,7 +254,7 @@ component ObjectSpace
                                 text "Fields" font="type.section"
                                 text `${item.fields.length}` font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums" flex=1
                                 if item.fields.length > item.previewFields.length
-                                  button class=RailView press=changeTab("Fields") testId="show-all-fields" height=32 gap=4 padding="0 8px"
+                                  button class=RailView press=changeTab("Fields") testId="show-all-fields" height="segment.desktop" gap=4 padding="0 8px"
                                     text "View all" font="type.meta" color="ink.muted"
                                     image glyphDir("forward", writing.dir) font-size=11 color="ink.faint" aria-hidden=true
                               TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
@@ -219,6 +265,80 @@ component ObjectSpace
                         else
                           for scope in [item.id + ":" + traceTarget + ":" + sourceId] key=scope
                             TypeMappings(item=item, target=traceTarget, origin=sourceId, dismiss=traceMapping)
+
+component SegmentSkeleton
+  props
+    width: string
+  view
+    row padding="segment.inset" border-radius="radius.segmentTrack" background-color="surface.well" align-self="flex-start" flex-shrink=0 max-width="100%"
+      SkeletonBlock(kind="field", width=width)
+
+component MapBar
+  slot
+  view
+    row gap=12 padding="12px 14px" align-items="center" flex-wrap="wrap"
+      children
+
+component SubjectBar
+  props
+    tid: string
+  slot
+  view
+    row class=Island padding="8px 12px" align-items="center" gap=10 flex-wrap="wrap" testId=tid
+      children
+
+component DirectoryPane
+  props
+    single: bool
+    width: number
+  slot
+  view
+    column width=(single ? "100%" : (width < 1260 ? "184px" : "214px")) flex-shrink=0 min-width=0 min-height=0
+      children
+
+component DirectoryHead
+  slot
+  view
+    column padding="12px 14px 10px" gap=10
+      children
+
+component TypeSearch
+  slot
+  view
+    row padding="0 12px" height=38 border-radius=12 background-color="surface.well" gap=8 align-items="center"
+      children
+
+component TypeListBody
+  slot
+  view
+    column padding="0 10px 12px" gap=3
+      children
+
+component TypeTile
+  props
+    tint: string
+  slot
+  view
+    row width=25 height=25 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=tint
+      children
+
+component PaneRule
+  view
+    view width=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
+
+component TypeDetailColumn
+  props
+    width: number
+  slot
+  view
+    column padding=(width < 1260 ? 14 : 22) gap=14
+      children
+
+component TypeSubjectText
+  slot
+  view
+    column flex=1 gap=4 min-width=120
+      children
 
 component TypeFact
   props
@@ -249,9 +369,9 @@ component TypeFields
               text f.marking font="type.meta" color="ink.muted" white-space="nowrap"
           text (technical ? f.type : f.kind) font="type.meta" color="ink.faint" min-width=44 text-align="end" overflow-wrap="anywhere"
           if f.mapped > 0
-            button class=RailView press=trace(typeId + "." + f.id) min-height=32 height="auto" gap=4 padding="0 8px" testId=`field-mappings-${f.id}` aria-label=`Source mappings for ${f.label}`
+            button class=RailView press=trace(typeId + "." + f.id) min-height="segment.desktop" height="auto" gap=4 padding="0 8px" testId=`field-mappings-${f.id}` aria-label=`Source mappings for ${f.label}`
               @media (max-width: 819px)
-                min-height=44
+                min-height="segment.compact"
               text `${f.mapped} ${f.mapped == 1 ? "mapping" : "mappings"}` font="type.meta" font-variant-numeric="tabular-nums"
               image glyphDir("forward", writing.dir) font-size=11 color="ink.faint" aria-hidden=true
 
@@ -274,9 +394,9 @@ component TypeRelationships
         row align-items="center" gap=10 flex-wrap="wrap"
           text `${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" flex=1
           if canDraw
-            button class=RailView min-height=32 height="auto" gap=7 padding="0 8px" press=toggle aria-pressed=details testId="link-presentation"
+            button class=RailView min-height="segment.desktop" height="auto" gap=7 padding="0 8px" press=toggle aria-pressed=details testId="link-presentation"
               @media (max-width: 819px)
-                min-height=44
+                min-height="segment.compact"
               image (details ? glyph("layers") : glyph("list")) font-size=14 aria-hidden=true
               text (details ? "Diagram" : scene.more ? "View all links" : "Link details") font="type.meta"
         if canDraw and !details
@@ -511,7 +631,7 @@ component OntologyMap
     pagingFor = item.id
   view
     column class=Island flex=1 min-height=0 testId=`graph-layout-${plan.id}`
-      row gap=12 padding="12px 14px" align-items="center" flex-wrap="wrap"
+      MapBar()
         OptionControl(options=catalog.modes, selected="Map", pick=chooseMode, label="Ontology view", tid="ontology-view")
         column gap=4 flex=1
           text `${visible.length} of ${catalog.items.length} types · ${lines.length} ${lines.length == 1 ? "relationship" : "relationships"}` testId="graph-count" color="ink.muted" font="type.meta"
@@ -539,7 +659,7 @@ component OntologyMap
         if controls
           list appearance="none" virtualized=true estimated-item-height=34 initial-item-count=12 height=140 min-height=0
             for t in matches key=t.id
-              button class=RailView margin="1px 16px" press=toggle(t.id) testId=`show-${t.id}` aria-pressed=(!hidden.includes(t.id)) height=32 gap=10
+              button class=RailView margin="1px 16px" press=toggle(t.id) testId=`show-${t.id}` aria-pressed=(!hidden.includes(t.id)) height="segment.desktop" gap=10
                 view height=8 width=8 border-radius=4 background-color=tagInk(t.tone)
                 text t.label flex=1 text-align="start" font="type.row" color=(hidden.includes(t.id) ? "ink.muted" : "ink.primary")
                 text (hidden.includes(t.id) ? "Hidden" : "Visible") font="type.meta" color="ink.muted"

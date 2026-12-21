@@ -96,6 +96,8 @@ theme
   segment.inset: length = 3px
   segment.desktop: length = 32px
   segment.compact: length = 44px
+  rail.slim: length = 48px
+  rail.wide: length = 224px
   segment.active = light-dark(#ffffff, #2d2f35)
   radius.row: length = 7px
   radius.search: length = 8px

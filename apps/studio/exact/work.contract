@@ -1,7 +1,9 @@
 use glyph, iconSource, Writing, glyphDir from "./controls.contract"
 use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk from "./registry.contract"
 
-use ReviewDecision, ReviewChoices, ReviewSubmit, EvidenceMap, ReviewSource, shortHash from "./review.contract"
+use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
+use ActionConfirm, ActionReceipt, ActionRefusal, shortHash from "./action.contract"
+use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 
 shape WorkApp
   id: string
@@ -177,8 +179,6 @@ style WorkButton
   @media (max-width: 819px)
     min-height=44
 
-fn resultTone(status: string): string = status == "confirmed" ? "emerald" : status == "denied" or status == "refused" ? "rose" : status == "" ? "neutral" : "amber"
-fn resultTitle(status: string): string = status == "denied" ? "Not allowed" : status == "refused" ? "Not accepted" : status == "stale" ? "Record changed" : status == "unknown" ? "Not confirmed" : status == "unchecked" ? "Not checked" : status == "failed" ? "Couldn’t finish" : status == "offline" ? "Connection problem" : status == "expired" ? "Session ended" : status == "updating" ? "Still updating" : status == "invalid" ? "Check the values" : ""
 fn answerOf(answers: WorkFormAnswer[], key: string, fallback: string): string = answers.filter(item => item.key == key).length > 0 ? answers.filter(item => item.key == key).map(item => item.value).join("") : fallback
 fn answerText(kind: string, value: string): string = kind == "bool" ? value == "true" ? "Yes" : value == "false" ? "No" : "Not answered" : value == "" ? "Not entered" : value
 
@@ -332,13 +332,13 @@ component WorkLoadingRows
   props
     label: string
   view
-    column gap=16 padding=18 role="status" aria-label=label testId="work-loading"
+    Skeleton(still=false, tid="work-loading")
       for line in [1, 2, 3, 4] key=line
-        row gap=11 align-items="center"
-          view width=32 height=32 border-radius=16 flex-shrink=0 background-color="viz.track"
-          column flex=1 min-width=0 gap=7
-            view height=11 width="58%" border-radius=6 background-color="viz.track"
-            view height=9 width="34%" border-radius=6 background-color="viz.track"
+        row class=WorkListEntry cursor="default"
+          SkeletonBlock(kind="avatar", width="")
+          column flex=1 min-width=0 gap=2
+            SkeletonLine(size="strong", width=(line % 2 == 0 ? "46%" : "58%"))
+            SkeletonLine(size="meta", width=(line % 2 == 0 ? "28%" : "34%"))
 
 component WorkProblem
   props
@@ -346,21 +346,13 @@ component WorkProblem
     message: string
     busy: bool
     again: action
-  action reloadApp
-    reload()
+  action retry
+    if status == "expired"
+      reload()
+    else
+      again()
   view
-    row gap=10 align-items="center" flex-wrap="wrap" min-width=0 role="alert" testId="work-problem"
-      view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(resultTone(status)) aria-hidden=true
-      if resultTitle(status) != ""
-        text resultTitle(status) font="type.strong" color=tagInk(resultTone(status))
-      text message color="ink.primary" font="type.row" flex=1 min-width=160 overflow-wrap="anywhere"
-      if status == "expired"
-        button class=WorkButton press=reloadApp testId="work-problem-reload"
-          text "Reload workspace"
-      else if status != "invalid" and status != "refused" and status != "denied" and status != "unchecked"
-        button class=WorkButton press=again disabled=busy testId="work-problem-refresh"
-          image glyph("refresh") font-size=14 aria-hidden=true
-          text (status == "offline" ? "Try again" : "Refresh")
+    ActionRefusal(status=status, reason=message, code="", busy=busy, again=retry, tid="work-problem")
 
 component WorkNotice
   props
@@ -369,33 +361,17 @@ component WorkNotice
     status: string
     dismiss: action
     again: action
-  state copied = ""
   derive problem = status != "" and status != "confirmed" and status != "partial"
-  action copy
-    copyText(receipt)
-    copied = receipt
   view
-    column gap=7 padding="12px 19px" background-color="surface.well" testId="work-result" flex-shrink=0
-      row gap=8 align-items="center" flex-wrap="wrap"
-        if problem
-          column flex=1 min-width=128
+    column padding="12px 19px" min-width=0 flex-shrink=0 testId="work-result"
+      if problem
+        row gap=8 align-items="flex-start" min-width=0
+          column flex=1 min-width=0
             WorkProblem(status=status, message=message, busy=false, again=again)
-        else
-          row gap=8 align-items="center" flex-wrap="wrap" flex=1 min-width=128 role="status"
-            view width=7 height=7 border-radius=4 flex-shrink=0 background-color=(status == "partial" ? "viz.amber" : "viz.emerald") aria-hidden=true
-            if status == "partial"
-              text "Partly recorded" font="type.strong" color="ink.primary"
-            else if receipt != ""
-              text "Recorded" font="type.strong" color="ink.primary"
-            text message color="ink.primary" font="type.row" flex=1 min-width=128 overflow-wrap="anywhere"
-        button class=WorkIcon press=dismiss aria-label="Dismiss message"
-          image glyph("close") font-size=13 aria-hidden=true
-      if receipt != ""
-        row gap=8 align-items="center" flex-wrap="wrap" min-width=0
-          text "Receipt" font="type.meta" color="ink.muted"
-          text shortHash(receipt) font="type.mono" color="ink.primary" direction="ltr" title=receipt aria-label=receipt testId="work-receipt"
-          button class=WorkLink press=copy aria-label="Copy receipt" color="ink.primary" testId="copy-receipt"
-            text (copied == receipt ? "Copied" : "Copy") font="type.meta" aria-live="polite"
+          button class=WorkIcon press=dismiss aria-label="Dismiss message"
+            image glyph("close") font-size=13 aria-hidden=true
+      else
+        ActionReceipt(status=(status == "partial" ? "partial" : receipt != "" or status == "confirmed" ? "confirmed" : ""), message=message, who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
 
 component WorkOffline
   props
@@ -1495,6 +1471,7 @@ component WorkSteps
   derive proof = match prepared { case some(r) => r.proof, case none => "" }
   derive ready = proof != "" and !failed(prepared)
   derive summarized = ready and !step.reveal and (step.inputs.length > 0 or step.field != "")
+  derive confirming = ready and !step.reveal
   derive chosen = match first(step.choices.items.filter(o => o.id == entry)) { case some(o) => o.title, case none => entry }
   action resetStep
     chosenAt = stamp
@@ -1538,17 +1515,19 @@ component WorkSteps
         if recordId == ""
           button class=WorkIcon press=close disabled=busy aria-label="Close" title="Close" background-color="surface.well"
             image glyph("close") font-size=14 aria-hidden=true
-      if summarized
-        column gap=0 min-width=0 max-width=737 padding="4px 14px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.well" role="group" aria-label="Checked values" testId="work-checked-values"
-          if step.inputs.length > 0
-            for arg in step.inputs key=arg.key
-              row gap=12 min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
-                text arg.label font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
-                text answerText(arg.kind, answerOf(answers, arg.key, arg.value)) font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId=`step-${arg.key}-checked`
-          else
-            row gap=12 min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
-              text step.field font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
-              text chosen font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId="step-entry-checked"
+      if confirming
+        ActionConfirm(title="", effect="", policy=(step.recovery ? "Receipt found" : "Ready to confirm"), allowed=ready, confirmLabel=(step.recovery ? "Get receipt" : "Confirm"), busyLabel=(step.recovery ? "Retrieving…" : "Recording…"), busy=submitting, confirm=confirm, cancel=revise, tid="work")
+          if summarized
+            column min-width=0 role="group" aria-label="Checked values" testId="work-checked-values"
+              if step.inputs.length > 0
+                for arg in step.inputs key=arg.key
+                  row gap=12 min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
+                    text arg.label font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
+                    text answerText(arg.kind, answerOf(answers, arg.key, arg.value)) font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId=`step-${arg.key}-checked`
+              else
+                row gap=12 min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
+                  text step.field font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
+                  text chosen font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId="step-entry-checked"
       else if step.inputs.length > 0
         for arg in step.inputs key=arg.key
           row min-width=0 align-items="center" gap=12 max-width=737
@@ -1586,39 +1565,28 @@ component WorkSteps
         row gap=8 align-items="center" role="status" testId="work-step-status"
           view width=7 height=7 border-radius=4 flex-shrink=0 background-color="viz.neutral" aria-hidden=true
           text (step.recovery ? "Looking up the receipt…" : "Checking the change…") font="type.row" color="ink.muted"
-      else if submitting
+      else if submitting and !confirming
         row gap=8 align-items="center" role="status" testId="work-step-status"
           view width=7 height=7 border-radius=4 flex-shrink=0 background-color="viz.neutral" aria-hidden=true
           text (step.reveal ? "Opening the protected value…" : step.recovery ? "Retrieving the original receipt…" : "Recording…") font="type.row" color="ink.muted"
       else if failed(prepared)
         WorkProblem(status="unchecked", message="Couldn’t check this change, so nothing was submitted. Try again.", busy=busy, again=again)
-      else if ready
-        row gap=8 align-items="center" role="status" testId="work-step-status"
-          view width=7 height=7 border-radius=4 flex-shrink=0 background-color="viz.emerald" aria-hidden=true
-          text (step.recovery ? "Receipt found" : "Ready to confirm") font="type.strong" color="ink.primary"
-      else
+      else if !ready
         match prepared
           case some(r)
             WorkProblem(status=r.status, message=r.message, busy=busy, again=again)
           case none
             view height=0
-      row align-items="center" flex-wrap="wrap" gap=10
-        button class=WorkButton press=close disabled=busy
-          text "Cancel"
-        if summarized
-          button class=WorkButton press=revise disabled=busy testId="work-edit-checked"
-            text "Edit values"
-        if step.reveal
-          button class=WorkPrimary press=disclose disabled=busy testId="work-disclose"
-            text (submitting ? "Opening…" : "Reveal for review")
-        else if ready and step.choices.items.length > 0
-          ReviewSubmit(choices=step.choices, selected=entry, busy=busy, reason="The assignment takes effect on confirmation.", caption=(submitting ? "Recording…" : "Confirm"), confirm=confirm)
-        else if ready
-          button class=WorkPrimary press=confirm disabled=busy testId="work-confirm"
-            text (submitting ? step.recovery ? "Retrieving…" : "Recording…" : step.recovery ? "Get receipt" : "Confirm")
-        else
-          button class=WorkPrimary press=check disabled=(busy or (step.field != "" and entry.trim() == "")) testId="work-check"
-            text (checking ? "Checking…" : step.recovery ? "Check receipt" : "Check change")
+      if !confirming
+        row align-items="center" flex-wrap="wrap" gap=10
+          button class=WorkButton press=close disabled=busy
+            text "Cancel"
+          if step.reveal
+            button class=WorkPrimary press=disclose disabled=busy testId="work-disclose"
+              text (submitting ? "Opening…" : "Reveal for review")
+          else
+            button class=WorkPrimary press=check disabled=(busy or (step.field != "" and entry.trim() == "")) testId="work-check"
+              text (checking ? "Checking…" : step.recovery ? "Check receipt" : "Check change")
 
 component ImportRecords
   props

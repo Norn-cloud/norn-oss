@@ -361,7 +361,7 @@ component ViewDirectory
     update: action
     enter: action
   resource matches = reviewLookup(items, search) as shape ReviewMatches else empty()
-  derive ready = current(matches) and !failed(matches) and !pending(matches)
+  derive ready = current(matches) and !failed(matches)
   state anchor = ""
   action move(id: string)
     if ready
