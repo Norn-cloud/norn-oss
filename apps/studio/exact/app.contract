@@ -707,7 +707,7 @@ component App
                               if compact and c.work.local
                                 text t("Sample workspace · Local changes only") font="type.meta" color="ink.muted"
                               if !identityShown or (!current(c) and !failed(c))
-                                SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
+                                SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" or (e.name == "work" and e.params.page == "@route.drafts") ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
                               else if e.name == "operations" or e.name == "work" or e.name == "dashboard" or e.name == "order" or viewRoute
                                 if !current(c)
                                   PageNotice(title=t("Navigation unavailable"), detail=t("Check your connection, then try again."), urgent=true, tid="navigation-unavailable")
@@ -718,7 +718,7 @@ component App
                                     button class=PillAction press=retryOrders
                                       text t("Try again")
                                 else if watchingOrders and !bookShown
-                                  SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
+                                  SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" or (e.name == "work" and e.params.page == "@route.drafts") ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
                                 else if (e.name == "work" and !workBook.pages.map(p => p.id).includes(e.params.page)) or (e.name == "dashboard" and !c.work.local) or (viewRoute and (c.work.local or !workBook.pages.map(p => p.id).includes("@route.views")))
                                   PageNotice(title=t("This page isn’t available in this workspace."), detail=t("Open a page your access includes."), urgent=false, tid="work-page-unavailable")
                                     if canView
@@ -730,7 +730,7 @@ component App
                                       button class=PillAction press=syncScreens
                                         text t("Try again")
                                   else if !current(previews)
-                                    SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
+                                    SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" or (e.name == "work" and e.params.page == "@route.drafts") ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
                                   else if previews.length == 0
                                     PageNotice(title=t("No dashboards yet"), detail="", urgent=false, tid="screens-empty")
                                   else
@@ -758,7 +758,7 @@ component App
                                   SavedDashboards(still=viewport.prefersReducedMotion, selected=chosenDashboard, pages=pages, unavailable=failed(pages), loading=!current(pages), openDashboard=openDashboard, reloadPage=reloadPage)
                                 else if viewsHome or viewRoute or (e.name == "work" and e.params.page == "@route.views")
                                   InstalledViews(identity=identity.pin, narrow=(viewport.width < 950 or (viewport.width < 1050 and !floating and !slim)), selected=chosenView, expected=viewScope, linkedRow=chosenRow, visit=visitRow, pages=readings, unavailable=(failed(readings) or !accessReady), loading=(!showingViews or !current(readings) or awaitingSavedRow), choose=chooseView, reloadPage=refreshViews, filter=(restoringList ? rowQuery : ""), segment=(restoringList ? rowGroup : "all"), remember=rememberList, initialPanel=(panelContext == viewContext ? lastPanel : "overview"), keepPanel=keepPanel, draftMode=(restoringDraft ? draftAction : ""), draftKey=(restoringDraft ? draftKey : ""), draftText=(restoringDraft ? draftText : ""), startDraft=startDraft, editDraft=editDraft, discardDraft=discardReview, message=(showingReceipt ? savedMessage : ""), receipt=(showingReceipt ? savedReceipt : ""), hide=hideReceipt, saved=onReview)
-                                    SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
+                                    SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" or (e.name == "work" and e.params.page == "@route.drafts") ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
                                 else if !bookShown or !b.connected
                                   PageNotice(title=t("This page isn’t available in this workspace."), detail=t("Open a page your access includes."), urgent=false, tid="orders-disconnected")
                                     if canView
@@ -779,7 +779,7 @@ component App
                                   PageNotice(title=t("No datasets"), detail="", urgent=false, tid="datasets-empty")
                                 else
                                   if (studioSettling and !studioActive) or (inspectingData and !c.work.local and !scoped)
-                                    SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
+                                    SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" or (e.name == "work" and e.params.page == "@route.drafts") ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
                                   else if !studioPages.map(p => p.id).includes(data)
                                     PageNotice(title=t("This page isn’t available in this workspace."), detail=t("Open a page your access includes."), urgent=false, tid="studio-page-unavailable")
                                   else if data == "@route.flows"
