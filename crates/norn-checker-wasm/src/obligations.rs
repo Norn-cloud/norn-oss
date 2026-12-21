@@ -131,6 +131,7 @@ fn unavailable_summary(reason: &str) -> String {
         "reason": reason,
         "totalGoals": 0,
         "byKind": {},
+        "byAssessment": {},
         "goals": [],
         "truncated": false,
     }))
@@ -154,7 +155,8 @@ fn summarize_challenge_body(body: &Value, digest: &str) -> String {
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice);
 
-    let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_kind: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut by_assessment: BTreeMap<&str, usize> = BTreeMap::new();
     let mut goals: Vec<Value> = Vec::with_capacity(raw_goals.len().min(MAX_SUMMARY_GOALS));
 
     for raw in raw_goals {
@@ -162,7 +164,9 @@ fn summarize_challenge_body(body: &Value, digest: &str) -> String {
             .pointer("/goal/kind")
             .and_then(Value::as_str)
             .unwrap_or("unknown");
-        let count = by_kind.entry(kind.to_owned()).or_insert(0);
+        let count = by_kind.entry(kind).or_insert(0);
+        *count = count.saturating_add(1);
+        let count = by_assessment.entry(assessment(raw)).or_insert(0);
         *count = count.saturating_add(1);
 
         if goals.len() < MAX_SUMMARY_GOALS {
@@ -180,9 +184,16 @@ fn summarize_challenge_body(body: &Value, digest: &str) -> String {
         "intent":body.get("intent"),
         "totalGoals": total_goals,
         "byKind": by_kind,
+        "byAssessment": by_assessment,
         "goals": goals,
         "truncated": truncated,
     }))
+}
+
+fn assessment(raw: &Value) -> &str {
+    raw.get("assessment")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
 }
 
 fn project_goal(
@@ -200,10 +211,7 @@ fn project_goal(
         format!("{kind}:{subject}:{target}")
     };
     let description = describe_goal(kind, &subject, &target);
-    let assessment = raw
-        .get("assessment")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
+    let assessment = assessment(raw);
     json!({
         "id": id,
         "kind": kind,

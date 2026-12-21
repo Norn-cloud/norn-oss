@@ -94,6 +94,8 @@ A proposal may use `ctx.actor.id` and `ctx.today`. Induction ranges over all dec
 
 A record with one required link may read a pinned record of an independent type. For example, several writers may use the same classification. The checker assesses that type once per analysis, including its installed writers. It needs a reachable record to show that the writer can run. The preservation check covers arbitrary typed values from the pinned record. Inspect `analysis.pinnedRecord` for the target type, link and declaration digest. Changing a classification writer requires checking its dependents again.
 
+The summary lists up to 64 individual goals. When `truncated` is true, `totalGoals`, `byKind` and `byAssessment` still cover every obligation. One law can generate several obligations. A witnessed writer supplies reachability evidence only.
+
 Compare the grade’s `modelDigest` with `modelDigests` for the same law under `obligations.intent.objects`. The digest covers the exact candidate and base definitions, the proof profile and the row analysis. Changing a workflow invalidates it even if the entity’s `evidenceDigest` stays the same. Local evidence alone cannot satisfy implementation proof policy.
 
 Custom fields can coexist with a proof. The checker follows each law back through assignments to determine the fields it needs. Review `analysis.checkedFields` and `analysis.omittedRefusals`. Dropping an unrelated refusal requires the proof to cover even more inputs. The witness search still checks the original refusals, plain lifecycle transitions and assignments. A row proof does not establish uniqueness across records or the ability of a particular actor to execute a workflow.

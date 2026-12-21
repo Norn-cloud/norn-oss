@@ -1,5 +1,6 @@
 use std::collections::btree_map::Entry;
 
+use norn_ir::v2::core::RulePayloadV3;
 use norn_ir::{InterfaceDef, InterfaceName, Invariant, ObjectTypeName, ScopeRef};
 
 use super::super::InheritedLaw;
@@ -16,6 +17,7 @@ struct Source<'a, T> {
     id: &'a str,
     scope: ScopeRef,
     definition: T,
+    invariants: &'a [Value],
 }
 
 #[derive(Default)]
@@ -37,20 +39,23 @@ impl<'a> Definitions<'a> {
                         id,
                         scope: scope.clone(),
                         definition: payload,
+                        invariants: array(at(payload, "/objectType/invariants")),
                     })
                 });
         }
         if let Some(name) = string(payload, "/interface/name") {
+            let interface = at(payload, "/interface");
             self.interfaces
                 .entry(InterfaceName(name.to_owned()))
                 .and_modify(|entry| *entry = None)
                 .or_insert_with(|| {
-                    serde_json::from_value(at(payload, "/interface").clone())
+                    serde_path_to_error::deserialize::<_, InterfaceDef>(interface)
                         .ok()
                         .map(|definition| Source {
                             id,
                             scope: scope.clone(),
                             definition,
+                            invariants: array(at(interface, "/invariants")),
                         })
                 });
         }
@@ -116,20 +121,16 @@ impl<'a> Definitions<'a> {
                     .insert(format!("generated identity on {current}"));
             }
             if let Some(raw) = stored.get("invariants") {
-                let invariants: Vec<Invariant> = serde_json::from_value(raw.clone())
-                    .map_err(|error| format!("invalid invariants on {current}: {error}"))?;
+                let invariants: Vec<Invariant> =
+                    serde_path_to_error::deserialize(raw).map_err(|error| {
+                        format!("invalid invariants on {current}: {}", error.inner())
+                    })?;
                 if current == subject.name {
                     for invariant in invariants {
                         invariant.integrity_on(current, &target)?;
                     }
                 } else {
-                    subject.inherit_invariants(
-                        source.id,
-                        current,
-                        "object",
-                        &invariants,
-                        &target,
-                    )?;
+                    subject.inherit_invariants(source, current, "object", &invariants, &target)?;
                 }
             }
             if current != subject.name {
@@ -142,8 +143,10 @@ impl<'a> Definitions<'a> {
                 subject.inherit_attached(source.id, current, payload)?;
             }
             if let Some(implements) = stored.get("implements") {
-                let names: Vec<InterfaceName> = serde_json::from_value(implements.clone())
-                    .map_err(|error| format!("invalid interface list on {current}: {error}"))?;
+                let names: Vec<InterfaceName> = serde_path_to_error::deserialize(implements)
+                    .map_err(|error| {
+                        format!("invalid interface list on {current}: {}", error.inner())
+                    })?;
                 for name in names {
                     self.visible_interface(&source.scope, &name)?;
                     roots.push(name);
@@ -182,7 +185,7 @@ impl<'a> Definitions<'a> {
                 self.visible_interface(&source.scope, parent)?;
             }
             subject.inherit_invariants(
-                source.id,
+                source,
                 owner.name.as_str(),
                 "interface",
                 &owner.invariants,
@@ -225,19 +228,21 @@ impl<'a> Subject<'a> {
         Ok(())
     }
 
-    fn inherit_invariants(
+    fn inherit_invariants<T>(
         &mut self,
-        artifact: &'a str,
+        source: &Source<'a, T>,
         owner: &str,
         origin: &'static str,
         invariants: &[Invariant],
         target: &ObjectTypeName,
     ) -> Result<(), String> {
-        for invariant in invariants {
+        if invariants.len() != source.invariants.len() {
+            return Err(format!("invalid invariants on {owner}"));
+        }
+        for (invariant, raw) in invariants.iter().zip(source.invariants) {
             if let Some(rebound) = invariant.integrity_on(owner, target)? {
-                let rule = serde_json::to_value(rebound)
-                    .map_err(|error| format!("invalid invariant on {owner}: {error}"))?;
-                self.inherit_rule(artifact, owner, origin, rule)?;
+                let rule = rebind_invariant_rule(owner, invariant, raw, &rebound)?;
+                self.inherit_rule(source.id, owner, origin, rule)?;
             }
         }
         Ok(())
@@ -266,4 +271,33 @@ impl<'a> Subject<'a> {
         });
         Ok(())
     }
+}
+
+fn rebind_invariant_rule(
+    owner: &str,
+    invariant: &Invariant,
+    raw: &Value,
+    rebound: &RulePayloadV3,
+) -> Result<Value, String> {
+    if string(raw, "/id") != Some(invariant.id.as_str())
+        || string(raw, "/rule/ruleId") != Some(invariant.id.as_str())
+    {
+        return Err(format!("invalid invariant on {owner}"));
+    }
+    let mut fields = raw
+        .get("rule")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| format!("invalid invariant on {owner}"))?;
+    let slice = serde_json::to_value(&rebound.slice)
+        .map_err(|error| format!("invalid invariant on {owner}: {error}"))?;
+    fields.insert("ruleId".to_owned(), Value::String(rebound.rule_id.clone()));
+    fields.insert("slice".to_owned(), slice);
+    let rule = Value::Object(fields);
+    let decoded: RulePayloadV3 = serde_path_to_error::deserialize(&rule)
+        .map_err(|error| format!("invalid invariant on {owner}: {}", error.inner()))?;
+    if decoded != *rebound {
+        return Err(format!("invalid invariant on {owner}"));
+    }
+    Ok(rule)
 }

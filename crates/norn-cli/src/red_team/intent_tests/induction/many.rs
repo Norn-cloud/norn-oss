@@ -132,8 +132,32 @@ export const access = Norn.access(tally, {{ id: "access", roles: ["editor"], gra
     )
 }
 
+fn check_summary(report: &Value, assessments: &Value) -> Result<()> {
+    let summary = report.get("obligations").ok_or("missing summary")?;
+    assert_eq!(summary.get("truncated"), Some(&json!(true)));
+    assert_eq!(summary.get("totalGoals"), Some(&json!(135)));
+    assert_eq!(
+        summary.get("byKind"),
+        Some(&json!({
+            "non_vacuity": 9, "initialization": 9, "preservation": 117,
+        }))
+    );
+    assert_eq!(summary.get("byAssessment"), Some(assessments));
+    let goals = summary
+        .get("goals")
+        .and_then(Value::as_array)
+        .ok_or("missing goals")?;
+    assert_eq!(goals.len(), 64);
+    assert!(goals.iter().all(|goal| {
+        s(goal, "/subject").is_some_and(|law| LAWS.contains(&law))
+            && s(goal, "/assessment").is_some_and(|status| assessments.get(status).is_some())
+    }));
+    Ok(())
+}
+
 fn assert_proved(source: &str) -> Result<()> {
     let report = check(source, true)?;
+    check_summary(&report, &json!({"checked-proof":126, "witnessed":9}))?;
     assert_eq!(
         report.pointer("/obligations/intent/records"),
         Some(&json!([]))
@@ -233,10 +257,7 @@ fn assert_unknown(source: &str) -> Result<()> {
         .and_then(Value::as_object)
         .ok_or("missing preservation")?;
     assert_eq!(map.len(), LAWS.len());
-    let goals = report
-        .pointer("/obligations/goals")
-        .and_then(Value::as_array)
-        .ok_or("missing goals")?;
+    check_summary(&report, &json!({"unknown":135}))?;
     for law in LAWS {
         let preserved = law != LAST_EDIT_LAW;
         let entry = map.get(law).ok_or("missing preservation entry")?;
@@ -244,16 +265,6 @@ fn assert_unknown(source: &str) -> Result<()> {
             check_entry(entry, &WRITERS, preserved)?.is_some(),
             preserved,
             "{law}: {entry}"
-        );
-        let matched: Vec<_> = goals
-            .iter()
-            .filter(|goal| s(goal, "/subject") == Some(law))
-            .collect();
-        assert!(
-            !matched.is_empty()
-                && matched
-                    .iter()
-                    .all(|goal| s(goal, "/assessment") == Some("unknown"))
         );
     }
     check_grades(source, LAWS.len())

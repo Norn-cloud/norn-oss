@@ -161,7 +161,7 @@ fn obligation_summary(artifacts: &str, context: &str) -> Value {
         .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|error| error.to_string()))
         .unwrap_or_else(|error|serde_json::json!({
             "format":norn_checker_wasm::OBLIGATIONS_SUMMARY_FORMAT,"status":"unavailable","reason":error,
-            "totalGoals":0,"byKind":{},"goals":[],"truncated":false
+            "totalGoals":0,"byKind":{},"byAssessment":{},"goals":[],"truncated":false
         }))
 }
 

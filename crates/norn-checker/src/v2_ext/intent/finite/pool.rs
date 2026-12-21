@@ -6,6 +6,9 @@ use super::super::{Assessment, Graph, ResolvedTypes, Subject, program::Incomplet
 use super::dependency::{Dependency, Target, independent_target};
 use super::{Analysis, analyze, linked};
 
+#[cfg(test)]
+mod tests;
+
 pub(super) struct Outcome {
     assessment: Assessment,
     target: Option<Target>,

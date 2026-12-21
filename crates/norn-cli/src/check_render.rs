@@ -364,6 +364,7 @@ fn obligations_summary(value: &Value) -> Value {
             "status": value.get("status").cloned().unwrap_or(Value::Null),
             "totalGoals": value.get("totalGoals").cloned().unwrap_or(Value::Null),
             "byKind": value.get("byKind").cloned().unwrap_or_else(|| json!({})),
+            "byAssessment": value.get("byAssessment").cloned().unwrap_or_else(|| json!({})),
             "truncated": value.get("truncated").cloned().unwrap_or(Value::Bool(false)),
         })
     })
