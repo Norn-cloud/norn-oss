@@ -18,7 +18,7 @@ export type SweepConfig = {
   url:string
   boot?:string[]
   contracts?:string
-  routes:(browser:Browser)=>Promise<Screen[]>
+  routes:(browser:Browser,errors:string[])=>Promise<Screen[]>
   journeys?:Record<string,Journey>
   budget?:string
   breakpoints?:number[]
@@ -43,7 +43,10 @@ function startMeasurement() {
   tracker.observe({type:"layout-shift"})
   let last = "", changed = begin, content = 0
   function frame() {
-    const nodes = [...document.querySelectorAll("body *")].filter(el => el instanceof HTMLElement && el.checkVisibility())
+    const animated = new Set(document.getAnimations().flatMap(({effect}) =>
+      effect instanceof KeyframeEffect && effect.getTiming().iterations === Infinity ? [effect.target] : []))
+    const nodes = [...document.querySelectorAll("body *")].filter(el => el instanceof HTMLElement && el.checkVisibility() &&
+      !(el.getAttribute("aria-hidden") === "true" && animated.has(el)))
     const geometry = nodes.map(el => {
       const r = el.getBoundingClientRect()
       return [r.x,r.y,r.width,r.height].map(Math.round).join(",")
@@ -102,9 +105,9 @@ function report(out:string, rows:Result[],errors:string[]) {
     return `<article data-problems="${details.length}"><h2>${escape(row.key)}</h2><p>${timing}</p><details ${row.error ? "open":""}><summary>${details.length} findings</summary><pre>${escape(details.join("\n"))}</pre></details><img loading="lazy" alt="Screen capture" src="data:image/jpeg;base64,${row.screenshot}"></article>`
   })
   writeFileSync(join(out,"report.html"),`<!doctype html><meta charset="utf-8"><title>Screen sweep</title><style>body{font:15px system-ui;margin:2em;background:#f6f7f9;color:#162636}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(430px,100%),1fr));gap:20px}article{padding:16px;background:white;min-width:0}h2{font-size:16px;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}img{width:100%;height:340px;object-fit:contain;margin-top:12px;cursor:zoom-in}img:active{position:fixed;inset:0;height:100%;margin:0;background:#fff}</style><h1>Screen sweep · ${rows.length} captures</h1>
-<p>${count} geometry findings · ${failed} capture errors · ${errors.length} budget or fixture errors</p>
+<p>${count} geometry findings · ${failed} capture errors · ${errors.length} budget, discovery or fixture errors</p>
 <p>Click to first visible change and last geometry change, followed by 200 ms of stability.
-CLS excludes recent input. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
+CLS excludes recent input. Stability excludes continuously animated decorations marked aria-hidden. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
 <label>Filter <input id="query" type="search" placeholder="Route, role or width"></label>
 <label><input id="problems" type="checkbox"> Only screens with findings</label>
 <pre>${escape(errors.join("\n"))}</pre><main>${cards.join("")}</main>
@@ -117,6 +120,34 @@ document.addEventListener("input", () => {
 })
 </script>`)
   writeFileSync(join(out,"results.json"),JSON.stringify(rows.map(({screenshot,...r}) => r),null,2))
+}
+
+async function capture(page:Page,target:Locator,ready:Screen["ready"],row:Result) {
+  await target.click({trial:true})
+  const finish = await page.evaluateHandle(startMeasurement)
+  try {
+    await target.click()
+    await ready(page)
+    row.ms = await finish.evaluate(fn => fn())
+  } finally { await finish.dispose() }
+  row.findings = await page.evaluate(detectGeometry)
+}
+
+async function tabs(page:Page,parent:Result,out:string,rows:Result[]) {
+  const available = await page.getByRole("tab").filter({visible:true}).evaluateAll(nodes =>
+    nodes.filter(el => el.getAttribute("aria-selected") === "false" && !el.matches(":disabled"))
+      .map(el => el.getAttribute("data-testid")))
+  for (const id of available) {
+    if (!id) { parent.error = "A navigation tab has no test ID"; continue }
+    const group = parent.group+" · "+id
+    const row:Result = {key:parent.key.replace(parent.group,group),group,screenshot:"",findings:[]}
+    rows.push(row)
+    try {
+      const tab = page.getByTestId(id).filter({visible:true})
+      await capture(page,tab,() => tab.and(page.locator('[aria-selected=true]')).waitFor(),row)
+    } catch (error) { row.error = String(error) }
+    row.screenshot = (await page.screenshot({fullPage:true,quality:78,type:"jpeg",path:join(out,rows.length+".jpg")})).toString("base64")
+  }
 }
 
 export async function runSweep(config:SweepConfig) {
@@ -137,7 +168,7 @@ export async function runSweep(config:SweepConfig) {
     }
     await fixture.close()
     await record(browser,config,out,rows)
-    const screens = await config.routes(browser)
+    const screens = await config.routes(browser,errors)
     assert(screens.length && new Set(screens.map(s => JSON.stringify([s.role,s.route,s.state]))).size === screens.length)
     const cases = [1440,390].flatMap(width => ["en","ar"].flatMap(locale =>
       ["light","dark"].map(theme => ({width,locale,theme,slow:false}))))
@@ -168,15 +199,7 @@ export async function runSweep(config:SweepConfig) {
               await cdp.send("Network.emulateNetworkConditions",{offline:false,latency:150,downloadThroughput:256000,uploadThroughput:64000})
             }
           }
-          const target = await screen.prepare(page)
-          await target.click({trial:true})
-          const finish = await page.evaluateHandle(startMeasurement)
-          try {
-            await target.click()
-            await screen.ready(page)
-            row.ms = await finish.evaluate(fn => fn())
-          } finally { await finish.dispose() }
-          row.findings = await page.evaluate(detectGeometry)
+          await capture(page,await screen.prepare(page),screen.ready,row)
         } catch (e) {
           row.error = String(e)
           role = ""
@@ -184,15 +207,18 @@ export async function runSweep(config:SweepConfig) {
         if (page && row.error) console.error((await page.locator("body").innerText()).slice(0,360))
         if (page) row.screenshot = (await page.screenshot({fullPage:true,quality:78,type:"jpeg",path:join(out,rows.length+".jpg")})).toString("base64")
         console.log(key,row.ms,row.error ?? row.findings.length)
-        if (row.error && rows.slice(-4).length === 4 && rows.slice(-4).every(r => r.error === row.error)) throw Error("Repeated navigation failure: "+row.error)
+        if (page && !row.error && screen.state === "default") await tabs(page,row,out,rows)
       }
       await page?.close()
     }
     if (config.budget) errors.push(...checkBudget(config.budget,out,rows))
+  } catch (error) {
+    errors.push(String(error))
+    throw error
   } finally {
     await browser.close()
     report(out,rows,errors)
-    console.log("Budget and fixture errors",errors.length)
+    for (const error of errors) console.error(error)
   }
   if (errors.length || rows.some(row => row.error || row.findings.length)) process.exitCode = 1
 }

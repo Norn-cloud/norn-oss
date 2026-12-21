@@ -100,6 +100,9 @@ theme
   radius.search: length = 8px
   radius.card: length = 10px
   radius.pill: length = 999px
+  expression.spacing: length = 6px
+  expression.toolbar: length = 8px
+  expression.menu: length = 224px
   space.hair: length = 1px
   space.xs: length = 4px
   space.sm: length = 6px

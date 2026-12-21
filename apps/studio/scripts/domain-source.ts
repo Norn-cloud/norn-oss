@@ -1,3 +1,5 @@
+import { declarationSources } from "./studio-behavior.ts"
+import { lawMembers } from "./studio-laws.ts"
 import type { Blueprint, DraftDomain, DraftField, DraftObject, DraftType } from "../exact/studio-schema.ts"
 
 const literal = (value:unknown) => JSON.stringify(value)
@@ -59,10 +61,7 @@ export function checkDomains(project:Blueprint,publishing:boolean) {
     for (const setting of settings) checkType(setting.type,namespace+"."+setting.key)
     if (!publishing) continue
     for (const dependency of pack?.requires ?? []) if (!packs.has(dependency)) throw Error(namespace+" · Missing pack "+dependency+".")
-    if (domain.declarations.length) {
-      const declaration=domain.declarations[0]!
-      throw Error(namespace+" · No authoring support for "+declaration.kind+" "+declaration.id+".")
-    }
+    declarationSources(domain)
   }
 }
 
@@ -93,9 +92,9 @@ function propertySource(field:DraftField) {
 }
 
 const entries=(value:object)=>Object.entries(value).flatMap(([key,item])=>item===undefined?[]:[literal(key)+": "+literal(item)])
-function objectSource(object:DraftObject,reference:(id:string)=>string) {
+function objectSource(domain:DraftDomain,object:DraftObject,reference:(id:string)=>string) {
   const {fields,links,ownedRows,unique,implements:anchors,extends:parent,presentation,...options}=object
-  const lines=entries({...options,fields:presentation})
+  const lines=[...entries({...options,fields:presentation}),...lawMembers(domain,object)]
   if (parent) lines.push("extends: "+reference(parent))
   if (anchors.length) lines.push("implements: "+literal(anchors))
   lines.push("properties: "+mapSource(fields,propertySource))
@@ -107,9 +106,10 @@ function objectSource(object:DraftObject,reference:(id:string)=>string) {
 }
 
 export function domainProgram(domains:DraftDomain[]) {
-  const result=['import { Norn, T } from "@norn/authoring/v2"']
+  const result=['import { E, Norn, P, T } from "@norn/authoring/v2"']
+  const scoped=domains.map((d,i)=>({...d,binding:"domain"+i,objectBindings:new Map<string,string>()}))
   const types=new Map<string,{domain:string;object:DraftObject;binding:string}>()
-  for (const [index,d] of domains.entries()) {
+  for (const [index,d] of scoped.entries()) {
     const {namespace,version,scope,access,timezone,readerRoles}=d
     const domain="domain"+index
     result.push("export const "+domain+" = Norn.domain("+literal({namespace,version,scope,access,timezone})+")")
@@ -117,7 +117,11 @@ export function domainProgram(domains:DraftDomain[]) {
       if (!access.startsWith(namespace+".")) throw Error(namespace+" · The reader policy must belong to this domain.")
       result.push("export const reader"+index+" = Norn.access("+domain+", "+literal({id:access.slice(namespace.length+1),roles:readerRoles})+")")
     }
-    for (const object of d.objects) types.set(namespace+"."+object.name,{domain,object,binding:"object"+types.size})
+    for (const object of d.objects) {
+      const binding="object"+types.size
+      d.objectBindings.set(object.name,binding)
+      types.set(namespace+"."+object.name,{domain,object,binding})
+    }
     for (const [i,{type,...setting}] of d.settings.entries()) {
       result.push("export const setting"+index+"_"+i+" = Norn.setting("+domain+", {"+[...entries(setting),"type: "+typeSource(type)].join(", ")+"})")
     }
@@ -129,7 +133,7 @@ export function domainProgram(domains:DraftDomain[]) {
     if (active.has(id)) throw Error(id+" · Circular ownership or inheritance.")
     if (!done.has(id)) {
       active.add(id)
-      const spec=objectSource(def.object,emit)
+      const spec=objectSource(scoped.find(d=>d.binding===def.domain)!,def.object,emit)
       result.push("export const "+def.binding+" = Norn.object("+def.domain+", "+spec+")")
       active.delete(id)
       done.add(id)
@@ -137,5 +141,6 @@ export function domainProgram(domains:DraftDomain[]) {
     return def.binding
   }
   for (const id of types.keys()) emit(id)
+  for (const domain of scoped) result.push(...declarationSources(domain))
   return result.join("\n\n")+"\n"
 }

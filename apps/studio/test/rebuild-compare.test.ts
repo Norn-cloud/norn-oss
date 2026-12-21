@@ -1,4 +1,8 @@
+import assert from "node:assert/strict"
 import { expect, test } from "bun:test"
+import { publicTarget, score } from "../scripts/check-studio-rebuild.ts"
+import type { Kind } from "../scripts/rebuild/controls.ts"
+import { extension, inventory } from "../scripts/rebuild/describe.ts"
 import { compareArtifacts } from "../scripts/rebuild/compare.ts"
 
 const model = [
@@ -74,4 +78,87 @@ test("every single leaf mutation of generated definition sets is observable",()=
     }
     expect(()=>compareArtifacts(artifacts,artifacts.concat(artifacts))).toThrow(/duplicate/)
   }
+})
+
+const fixture=await publicTarget()
+const target=inventory(fixture.expected,fixture.scenarios)
+
+function measure({expected,scenarios}:typeof fixture,saved=true) {
+  const attempts=target.brief.map(construct=>({construct,saved,gap:"",file:""}))
+  return score(attempts,target,inventory(expected,scenarios))
+}
+
+const mutations:Record<Kind,[string,string,string|number|boolean]>={
+  object:["Supplier.entity","object/version","2.0.0"],
+  field:["Supplier.entity","object/properties/code/type/maxBytes",63],
+  key:["Supplier.entity","object/unique/0/0","id"],
+  numbering:["DeliveryWindow.entity","object/namingSeries/pad",6],
+  link:["PurchaseRequest.entity","object/links/supplier/cardinality/required",false],
+  action:["supplier_create.action","payload/idempotent",true],
+  binding:["request_create.action","action/contract/bindings/1/mode","pin"],
+  write:["supplier_create.action","action/writes/0/property","reference"],
+  guard:["supplier_create.action","action/preconditions/0/rule/program/body/lets/4/op/lhs",1],
+  refusal:["requests.policy","refusals/0/category","permission"],
+  expression:["request_create.action","action/writes/1/rule/program/body/lets/2/op/rounding","refuse"],
+  invariant:["PurchaseRequest.entity","payload/objectType/invariants/0/rule/program/body/lets/2/op/fun","ge"],
+  law:["DeliveryWindow.entity","laws/0/program/body/lets/6/op/fun","or"],
+  lifecycle:["PurchaseRequest.entity","payload/objectType/lifecycles/0/transitions/0/to","draft"],
+  view:["PurchaseRequest.entity","views/0/defaultLimit",9],
+  aggregate:["PurchaseRequest.entity","views/0/select/1/value/fun","min"],
+  policy:["requests.policy","access/reveal/manager/0","different"],
+  grant:["requests.policy","payload/rules/0/allOf/0/role/anyOf/0","visitor"],
+  marking:["markings.entity","payload/markings/0/severity","low"],
+  observation:["DeliveryNotice.entity","object/properties/tracking/type/maxBytes",48],
+  connector:["acknowledge.action","action/commands/0/operation","update"],
+  seed:["scenario","steps/1/input/input/code","NEW"],
+  scenario:["scenario","steps/0/expect/refusalCode","different"],
+}
+
+function change(kind:Kind) {
+  const copy=structuredClone(fixture)
+  const [id,path,value]=mutations[kind]
+  const artifact=copy.expected.find(a=>a.artifactId==="purchasing."+id)
+  const keys=path.split("/")
+  const leaf=keys.pop()!
+  let node:unknown=id==="scenario" ? copy.scenarios[0] : keys[0]==="payload" ? artifact : extension(artifact!)
+  for (const key of keys) {
+    assert(node && typeof node==="object",path)
+    node=Reflect.get(node,key)
+  }
+  assert(node && typeof node==="object" && Object.hasOwn(node,leaf),path)
+  assert.notEqual(Reflect.get(node,leaf),value)
+  Reflect.set(node,leaf,value)
+  return copy
+}
+
+const identical=measure(structuredClone(fixture))
+const absent=measure({expected:[],scenarios:[]})
+const unsaved=measure(fixture,false)
+for (const kind of Object.keys(mutations) as Kind[]) {
+  test("saved control requires an identical readback · "+kind,()=>{
+    const row=identical.summary[kind]!
+    expect(row.total).toBeGreaterThan(0)
+    expect(row.created).toBe(row.total)
+    expect(absent.summary[kind]!.created).toBe(0)
+    expect(unsaved.summary[kind]!.created).toBe(0)
+    expect(measure(change(kind)).summary[kind]!.created).toBe(row.total-1)
+  })
+}
+
+test("unattempted target constructs also require a lookup",()=>{
+  const broken={...target,lookup:(c:typeof target.brief[number])=>c.kind==="grant" ? undefined : target.lookup(c)}
+  expect(()=>score([],broken,target)).toThrow(/grant/)
+})
+
+test("replaying the target cannot supply scenario or seed creation evidence",()=>{
+  const report=measure({...fixture,scenarios:[]})
+  expect(report.summary.scenario!.created).toBe(0)
+  expect(report.summary.seed!.created).toBe(0)
+})
+
+test("a saved decimal with matching implicit rounding clears an earlier control gap",()=>{
+  const construct=target.brief.find(c=>c.kind==="field" && c.type?.kind==="decimal" && c.type.rounding===undefined)!
+  const report=score([{construct,saved:true,gap:"omit decimal rounding",file:""}],target,inventory(structuredClone(fixture.expected)))
+  expect(report.created).toBe(1)
+  expect(report.first).toBeUndefined()
 })

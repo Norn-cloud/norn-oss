@@ -41,7 +41,13 @@ for (const kind of Object.keys(controls) as Kind[]) {
 
 test("recovery, strict admission and replay expose missing workflow declarations",()=>{
   expect(report).toMatchObject({published:true,restarted:true,restored:true,control:[{passed:true}],admitted:true,equal:false,unattempted:0,
-    first:{kind:"action",control:"add action"},replay:[{passed:false,executed:scenarios[0]!.steps.length}]})
+    first:{kind:"lifecycle",control:"changed on readback"},replay:[{passed:false,executed:scenarios[0]!.steps.length}]})
+  expect(report.summary).toMatchObject({
+    action:{saved:3,total:6},binding:{created:4,total:7},write:{created:12,total:15},
+    guard:{created:2,total:6},invariant:{created:1,total:1},lifecycle:{saved:1,total:1},
+    law:{created:1,total:1},expression:{created:1,total:1},
+  })
+  expect(report.gaps.some(([message])=>message.includes("requires separation-of-duties policy control"))).toBe(true)
   expect(report.summary.object!.created).toBe(report.summary.object!.total)
   expect(report.summary.field!.created).toBe(report.summary.field!.total)
 })
