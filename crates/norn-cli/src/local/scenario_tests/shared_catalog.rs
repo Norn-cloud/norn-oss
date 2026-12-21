@@ -3,7 +3,10 @@ mod classification;
 mod customization;
 mod foundation;
 mod named_values;
+mod optional_label;
+mod refined_identity;
 mod separate;
+mod text_guards;
 mod usage;
 
 use std::error::Error;

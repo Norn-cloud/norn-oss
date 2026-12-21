@@ -121,6 +121,38 @@ fn omitted_empty_storage_keeps_inherited_fields_but_malformed_storage_does_not()
 }
 
 #[test]
+fn local_enum_can_repeat_a_plain_legacy_domain_only_in_full() {
+    let ty = CoreType::Enum {
+        values: BTreeSet::from(["company".to_owned(), "person".to_owned()]),
+    };
+    let identity = |values: &[&str]| {
+        let options: Vec<_> = values.iter().map(|value| json!({"value":value})).collect();
+        json!([{"id":"kind", "type":{"kind":"enum", "values":options}}])
+    };
+    let local = identity(&["company", "person"]);
+    let typed = json!({"kind":{"type":ty}});
+    let child = entity("Child", Some("Parent"), local.clone(), Some(typed.clone()));
+    let legacy = entity("Parent", None, identity(&["person", "company"]), None);
+    assert_eq!(
+        infer(&child, vec![&legacy]),
+        Ok(Shape::from([("kind".to_owned(), ty)]))
+    );
+    for parent in [
+        entity("Parent", None, identity(&["company"]), None),
+        entity(
+            "Parent",
+            None,
+            identity(&["person", "company", "system"]),
+            None,
+        ),
+        entity("Parent", None, identity(&["company", "company"]), None),
+        entity("Parent", None, local, Some(typed)),
+    ] {
+        assert_eq!(infer(&child, vec![&parent]), Ok(Shape::new()));
+    }
+}
+
+#[test]
 fn plain_legacy_text_can_be_refined_without_accepting_computed_or_typed_overrides() {
     let ty = CoreType::Text { max_bytes: 64 };
     let text = json!({"id":"code", "type":{"kind":"text"}});

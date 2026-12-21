@@ -68,13 +68,19 @@ pub(super) fn enrich(subject: &Subject<'_>, effective: &EffectiveObjectType, fie
             continue;
         };
         let resolved = if let Some(local_slot) = stored_by_id.get(name.as_str()).copied() {
-            if ancestors.contains_key(name.as_str()) {
-                None
-            } else {
-                local_slot.and_then(|stored_field| {
-                    named_core_type(object, name, prop, stored_field, property)
-                })
-            }
+            local_slot.and_then(|stored| {
+                let ty = named_core_type(object, name, prop, stored, property)?;
+                if let Some(ancestor) = ancestors.get(name.as_str())
+                    && (!matches!(ty, CoreType::Text { .. })
+                        || prop.get("markings").is_some()
+                        || object.get("markings").is_some()
+                        || object_type.get("markings").is_some()
+                        || !restates_legacy_field(subject, ancestor, stored))
+                {
+                    return None;
+                }
+                Some(ty)
+            })
         } else {
             resolve_inherited(object, name, prop, ancestors.get(name.as_str()), property)
         };
@@ -286,6 +292,22 @@ fn collect_ancestors<'a>(subject: &Subject<'a>) -> Option<BTreeMap<&'a str, Ance
         }
     }
     Some(by_id)
+}
+
+fn restates_legacy_field(
+    subject: &Subject<'_>,
+    ancestor: &AncestorProperty<'_>,
+    stored: &Value,
+) -> bool {
+    let StoredSlot::Unique { owner: 0, field } = ancestor.stored else {
+        return false;
+    };
+    ancestor.typed.is_empty()
+        && field == stored
+        && limited(stored, &["id", "type"]).is_ok()
+        && subject.ancestors.first().is_some_and(|parent| {
+            parent.get("extensions").is_none() && parent.pointer("/objectType/markings").is_none()
+        })
 }
 
 fn resolve_inherited(

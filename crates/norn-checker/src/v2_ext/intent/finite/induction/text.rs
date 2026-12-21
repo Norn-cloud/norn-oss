@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_core::{AdmittedCore, Totality, admit_core};
 use norn_ir::v2::{
-    core::{Block, Op, Param, UnOp},
+    core::{Block, Literal, Op, Param, UnOp},
     idx::{IdxVec, ParamId, ValueId},
     ty::CoreType,
 };
@@ -18,8 +18,16 @@ enum Observation {
     Len(ValueId),
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum TextForm {
+    Literal(String),
+    Choice(ValueId, ValueId, ValueId),
+}
+
 #[derive(Default)]
 struct Abstraction {
+    seen: BTreeSet<ValueId>,
+    forms: BTreeMap<TextForm, ValueId>,
     text: BTreeMap<ValueId, (ValueId, u32)>,
     observations: BTreeMap<Observation, (ValueId, ParamId)>,
 }
@@ -53,13 +61,41 @@ impl Abstraction {
 
     fn rewrite(&mut self, block: &mut Block, params: &mut IdxVec<ParamId, Param>) -> Result<()> {
         for term in &mut block.lets {
+            if !self.seen.insert(term.id) {
+                return Err("duplicate binding in writer condition".into());
+            }
             let mut canonical = term.id;
             if let Op::If {
-                then, otherwise, ..
+                cond,
+                then,
+                otherwise,
             } = &mut term.op
             {
                 self.rewrite(then, params)?;
                 self.rewrite(otherwise, params)?;
+                if matches!(term.ty, CoreType::Text { .. }) {
+                    let &(yes, _) = self.text.get(&then.result).ok_or("missing text branch")?;
+                    let &(no, _) = self
+                        .text
+                        .get(&otherwise.result)
+                        .ok_or("missing text branch")?;
+                    canonical = if yes == no {
+                        yes
+                    } else {
+                        *self
+                            .forms
+                            .entry(TextForm::Choice(*cond, yes, no))
+                            .or_insert(term.id)
+                    };
+                }
+            } else if let Op::Const {
+                value: Literal::Text(value),
+            } = &term.op
+            {
+                canonical = *self
+                    .forms
+                    .entry(TextForm::Literal(value.clone()))
+                    .or_insert(term.id);
             } else if let Op::Un { fun, arg } = &term.op
                 && matches!(fun, UnOp::Trim | UnOp::Len)
             {
@@ -79,10 +115,8 @@ impl Abstraction {
                 term.op = Op::Param { param };
                 canonical = first;
             }
-            if let CoreType::Text { max_bytes } = &term.ty
-                && self.text.insert(term.id, (canonical, *max_bytes)).is_some()
-            {
-                return Err("duplicate text binding in writer condition".into());
+            if let CoreType::Text { max_bytes } = &term.ty {
+                self.text.insert(term.id, (canonical, *max_bytes));
             }
         }
         Ok(())

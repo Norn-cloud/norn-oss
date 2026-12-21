@@ -94,6 +94,10 @@ A public record can carry a private audit note or decimal amount. Mark the local
 
 An inherited law can ask whether an optional field is present when the implementation requires that field. For example, an implementation that requires a currency always supplies it. The checker verifies that every stored value fits the declared read type. An enumerated unit can satisfy a bounded text presence check only if every label fits. Comparing or unwrapping the payload needs a separate compatible value type.
 
+A child type can repeat a foundation record’s enum in a different order if it preserves every value. It can also restate a plain named text field from a direct legacy parent. Keep the same stored type reference and choose a byte bound within the installed limits. The checker validates concrete witnesses against the named type. Missing ownership, defaults, conflicting types or additional markings prevent this form of proof.
+
+A guard and a law may both trim the result of `E.orElse(label, "")`. The checker can treat these observations as the same value when they use the same presence test, text and fallback. Changing the field or the fallback requires a separate check.
+
 A proposal may use `ctx.actor.id` and `ctx.today`. Induction ranges over all declared actor strings and dates. For the reachability check, the checker samples nonempty actor identifiers and resolves each action’s local date at one common instant. A workflow that needs a different day can remain unknown. An identity in a sample carries no permission grant.
 
 When a workflow consumes the shared catalog, include both `catalog.ts` and `catalog.d.ts` in the TypeScript project. The declaration file registers the existing types in `ObjectBindings` so pins such as `item: "catalog.CatalogEntry"` and links such as `T.link("catalog.Classification", "one")` use the catalog’s own properties. Norn resolves the actual records from the authored sources during admission.

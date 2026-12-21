@@ -817,3 +817,121 @@ fn denies_inherited_defaults_computed_and_dynamic_quantity_sources() -> TestResu
     );
     Ok(())
 }
+
+#[test]
+fn enriches_redeclared_named_field_from_legacy_parent() -> TestResult {
+    let catalog = foundation_catalog();
+    let text16 = CoreType::Text { max_bytes: 16 };
+    let stored = json!([{ "id": "code", "type": { "kind": "ref", "name": "core.code" } }]);
+    let parent = entity("demo.Parent", None, stored.clone(), None);
+    let child = entity(
+        "demo.Child",
+        Some("demo.Parent"),
+        stored,
+        Some(json!({ "code": { "named": "core.code", "type": text16 } })),
+    );
+    let effective = resolve(&[&child, &parent], &catalog)?;
+    assert_eq!(
+        run_enrich(
+            "demo.Child",
+            &child,
+            vec![&parent],
+            &effective,
+            Shape::new()
+        ),
+        Shape::from([("code".to_owned(), text16)])
+    );
+    Ok(())
+}
+
+#[test]
+fn denies_invalid_redeclared_named_field_from_legacy_parent() -> TestResult {
+    let catalog = foundation_catalog();
+    let text16 = CoreType::Text { max_bytes: 16 };
+    let opt_text16 = CoreType::Option {
+        inner: Box::new(text16.clone()),
+    };
+    let stored = json!([{ "id": "code", "type": { "kind": "ref", "name": "core.code" } }]);
+    let typed = json!({ "code": { "named": "core.code", "type": text16 } });
+    let parent_of = |s, t| entity("demo.Parent", None, s, t);
+    let child_of = |s, t| entity("demo.Child", Some("demo.Parent"), s, Some(t));
+    let legacy = parent_of(stored.clone(), None);
+    let base_child = child_of(stored.clone(), typed.clone());
+    let default_stored =
+        json!([{ "id": "code", "type": { "kind": "ref", "name": "core.code" }, "default": "x" }]);
+    let constrained_stored = json!([{ "id": "code", "type": { "kind": "ref", "name": "core.code" }, "constraints": { "nullable": true } }]);
+    let marked_stored = json!([{ "id": "code", "type": { "kind": "ref", "name": "core.code" }, "markings": ["demo.secret"] }]);
+    let effective = resolve(&[&base_child, &legacy], &catalog)?;
+    let ext_parent =
+        json!({ "objectType": legacy.get("objectType"), "extensions": { "demo.ext/1.0.0": {} } });
+    let cases = [
+        (
+            legacy.clone(),
+            child_of(
+                stored.clone(),
+                json!({ "code": { "named": "ucum.unit_code", "type": text16 } }),
+            ),
+        ),
+        (
+            legacy.clone(),
+            child_of(
+                stored.clone(),
+                json!({ "code": { "named": "core.code", "type": CoreType::Text { max_bytes: 141 } } }),
+            ),
+        ),
+        (
+            legacy.clone(),
+            child_of(
+                json!([{ "id": "code", "type": { "kind": "ref", "name": "ucum.unit_code" } }]),
+                json!({ "code": { "named": "ucum.unit_code", "type": text16 } }),
+            ),
+        ),
+        (
+            parent_of(default_stored.clone(), None),
+            child_of(default_stored.clone(), typed.clone()),
+        ),
+        (parent_of(default_stored, None), base_child.clone()),
+        (
+            parent_of(constrained_stored.clone(), None),
+            child_of(
+                constrained_stored,
+                json!({ "code": { "named": "core.code", "type": opt_text16 } }),
+            ),
+        ),
+        (
+            legacy.clone(),
+            child_of(
+                stored.clone(),
+                json!({ "code": { "named": "core.code", "type": text16, "extra": true } }),
+            ),
+        ),
+        (
+            parent_of(marked_stored.clone(), None),
+            child_of(
+                marked_stored,
+                json!({ "code": { "named": "core.code", "type": text16, "markings": ["demo.secret"] } }),
+            ),
+        ),
+        (
+            with_object_markings(legacy, Some(json!(["demo.secret"])), None),
+            with_object_markings(base_child.clone(), None, Some(json!(["demo.secret"]))),
+        ),
+        (ext_parent, base_child.clone()),
+        (parent_of(stored.clone(), Some(typed)), base_child.clone()),
+        (parent_of(stored, Some(json!({}))), base_child),
+    ];
+    for (parent, child) in cases {
+        assert_eq!(
+            run_enrich(
+                "demo.Child",
+                &child,
+                vec![&parent],
+                &effective,
+                Shape::new()
+            ),
+            Shape::new(),
+            "{child} against {parent}"
+        );
+    }
+    Ok(())
+}

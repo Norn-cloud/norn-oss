@@ -330,7 +330,12 @@ fn retain_supported_fields(
                 }
                 return Err(format!("missing inherited field {key}"));
             };
-            let refinement = object.is_null() && legacy_refinement(field, ty);
+            let refinement = object.is_null()
+                && (legacy_refinement(field, ty)
+                    || (local.contains(key)
+                        && parent.get("extensions").is_none()
+                        && matches!(ty, CoreType::Enum { .. })
+                        && matches_stored(field, ty, false)));
             let supplied = !object.is_null()
                 && at(object, "/properties").get(key).is_some()
                 && needs_storage.remove(key);

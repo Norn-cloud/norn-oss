@@ -23,10 +23,10 @@ type ProofSummary = (String, String, String, Value);
 
 fn distinct_dispatch() -> String {
     let party_decls = concat!(
-        "export const Party = Norn.object(dispatch, { name: \"Party\", implements: [\"core.Agent\"], properties: { code: T.text({ maxBytes: 32 }), active: T.bool() } })\n",
+        "export const Party = Norn.object(dispatch, { name: \"Party\", implements: [\"core.Agent\"], properties: { code: T.text({ maxBytes: 32 }), active: T.bool(), display_name: T.named(\"core.display_name\", T.text({ maxBytes: 128 })), kind: T.enum([\"person\", \"organization\", \"system\"]) } })\n",
         "export const partyActive = Norn.law(dispatch, { id: \"party_active\", on: Party, invariant: (row) => row.active })\n",
         "export const InactiveParty = Norn.refusal(dispatch, { code: \"inactive_party\" })\n",
-        "export const createParty = Norn.action(dispatch, { id: \"create_party\", produces: { party: Party }, refusal: [InactiveParty], input: { code: Party.properties.code, active: Party.properties.active }, decide: (ctx) => ({ refuse: [Norn.refuseIf(!ctx.input.active, InactiveParty)], write: { party: { code: ctx.input.code, active: ctx.input.active } } }) })\n",
+        "export const createParty = Norn.action(dispatch, { id: \"create_party\", produces: { party: Party }, refusal: [InactiveParty], input: { code: Party.properties.code, active: Party.properties.active, display_name: Party.properties.display_name, kind: Party.properties.kind }, decide: (ctx) => ({ refuse: [Norn.refuseIf(!ctx.input.active, InactiveParty)], write: { party: { code: ctx.input.code, active: ctx.input.active, display_name: ctx.input.display_name, kind: ctx.input.kind } } }) })\n",
         "export const Request = ",
     );
     let party_code_law = "export const partyCodeMatches = Norn.law(dispatch, { id: \"party_code_matches\", on: Request, invariant: (row) => row.party_code === row.party.code })\nexport const InactiveCategory = ";

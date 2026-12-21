@@ -210,7 +210,7 @@ fn check_upstream(report: &BTreeMap<&str, Assessment>) -> Result<()> {
     Ok(())
 }
 
-fn check_unwitnessed_child(report: &BTreeMap<&str, Assessment>) -> Result<()> {
+fn unproved_child_reason<'a>(report: &'a BTreeMap<&str, Assessment>) -> Result<&'a str> {
     let child = report.get(CHILD).ok_or("missing child assessment")?;
     assert_eq!(child.status, UNK);
     assert!(unproved(report, CHILD));
@@ -223,6 +223,11 @@ fn check_unwitnessed_child(report: &BTreeMap<&str, Assessment>) -> Result<()> {
         .filter(|text| !text.trim().is_empty())
         .ok_or("missing reason for child")?;
     assert!(!reason.contains(FUEL_ERROR));
+    Ok(reason)
+}
+
+fn check_unwitnessed_child(report: &BTreeMap<&str, Assessment>) -> Result<()> {
+    let reason = unproved_child_reason(report)?;
     assert!(
         reason.contains("could not witness reachable execution"),
         "{reason}"
@@ -355,16 +360,10 @@ fn check_proved<'a>(
 }
 
 fn check_rejected_child(report: &BTreeMap<&str, Assessment>) -> Result<()> {
-    let child = report.get(CHILD).ok_or("missing child assessment")?;
-    assert_ne!(child.status, CHECKED);
-    assert_ne!(child.status, EXHAUSTIVE);
-    assert!(unproved(report, CHILD));
-    assert!(child.evidence.get("witnessedWriters").is_none());
-    assert!(child.evidence.get("pinnedRecord").is_none());
-    if let Some(reason) = child.evidence.get("reason").and_then(Value::as_str) {
-        assert!(!reason.trim().is_empty());
-        assert!(!reason.contains(FUEL_ERROR));
-    }
+    assert_eq!(
+        unproved_child_reason(report)?,
+        "required links need an acyclic tree of independent types"
+    );
     Ok(())
 }
 
