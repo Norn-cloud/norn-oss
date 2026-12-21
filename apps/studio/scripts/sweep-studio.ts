@@ -1,3 +1,5 @@
+import { modelScreens } from "./sweep-model.ts"
+import { actionScreen } from "./sweep-actions.ts"
 import { journeys } from "./sweep-journeys.ts"
 import { previewStates } from "./sweep-states.ts"
 import { workRoutes } from "./sweep-work.ts"
@@ -38,6 +40,10 @@ export function studio(url:string): SweepConfig {
         const pages = menu.pages.flatMap(item => item.owner === "dashboards" && drafts.length ? drafts : [item])
         return pages.map((item): Screen => ({
           role:"preview", route:space.id + "/" + item.id, state:"default",
+          async enter(page) {
+            await page.goto(url,{waitUntil:"domcontentloaded"})
+            await page.getByTestId("order-ORD-1045").filter({visible:true}).waitFor({timeout:30000})
+          },
           async prepare(page) {
             const mobile = page.viewportSize()!.width < 820
             const visible = (id:string) => page.getByTestId(id).filter({visible:true})
@@ -60,6 +66,7 @@ export function studio(url:string): SweepConfig {
           async ready(page) {
             const id = page.viewportSize()!.width < 820 ? "mobile-" + item.id : "page-" + space.id + "-" + item.id
             await page.getByTestId(id).and(page.locator('[aria-current="page"]:visible')).waitFor()
+            await page.getByTestId("loading-rows").filter({visible:true}).first().waitFor({state:"hidden"})
           },
         }))
       })
@@ -73,7 +80,7 @@ export function studio(url:string): SweepConfig {
         },
         ready:page => page.getByTestId("loading-rows").filter({visible:true}).first().waitFor(),
       })
-      return [...preview,...previewStates(url),...await workRoutes(browser,errors)]
+      return [...preview,...previewStates(url),...await workRoutes(browser,errors),...modelScreens,actionScreen]
     },
   }
 }
