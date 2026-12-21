@@ -84,7 +84,7 @@ function workEntry(profile: Profile, data: Record<string,unknown>, sample: boole
   const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
     g.pages.some(p => p.id === app.id))!.id}))
   return { ...entry, ...navigation, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
-    environment: active.env, workHome: active.designs.length && workApps.length > 1 ? "@inbox" : workApps[0]?.id ?? "", workApps }
+    environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }
 }
 
 export async function studioIdentity(send: Send, origin = "", accountOrigin = origin) {
