@@ -43,7 +43,10 @@ function startMeasurement() {
   tracker.observe({type:"layout-shift"})
   let last = "", changed = begin, content = 0
   function frame() {
-    const nodes = [...document.querySelectorAll("body *")].filter(el => el instanceof HTMLElement && el.checkVisibility())
+    const animated = new Set(document.getAnimations().flatMap(({effect}) =>
+      effect instanceof KeyframeEffect && effect.getTiming().iterations === Infinity ? [effect.target] : []))
+    const nodes = [...document.querySelectorAll("body *")].filter(el => el instanceof HTMLElement && el.checkVisibility() &&
+      !(el.getAttribute("aria-hidden") === "true" && animated.has(el)))
     const geometry = nodes.map(el => {
       const r = el.getBoundingClientRect()
       return [r.x,r.y,r.width,r.height].map(Math.round).join(",")
@@ -104,7 +107,7 @@ function report(out:string, rows:Result[],errors:string[]) {
   writeFileSync(join(out,"report.html"),`<!doctype html><meta charset="utf-8"><title>Screen sweep</title><style>body{font:15px system-ui;margin:2em;background:#f6f7f9;color:#162636}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(430px,100%),1fr));gap:20px}article{padding:16px;background:white;min-width:0}h2{font-size:16px;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}img{width:100%;height:340px;object-fit:contain;margin-top:12px;cursor:zoom-in}img:active{position:fixed;inset:0;height:100%;margin:0;background:#fff}</style><h1>Screen sweep · ${rows.length} captures</h1>
 <p>${count} geometry findings · ${failed} capture errors · ${errors.length} budget, discovery or fixture errors</p>
 <p>Click to first visible change and last geometry change, followed by 200 ms of stability.
-CLS excludes recent input. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
+CLS excludes recent input. Stability excludes continuously animated decorations marked aria-hidden. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
 <label>Filter <input id="query" type="search" placeholder="Route, role or width"></label>
 <label><input id="problems" type="checkbox"> Only screens with findings</label>
 <pre>${escape(errors.join("\n"))}</pre><main>${cards.join("")}</main>

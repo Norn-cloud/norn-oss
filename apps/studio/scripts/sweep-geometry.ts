@@ -12,7 +12,7 @@ export async function installGeometrySources(page:Page, directory = join(import.
     let component = ""
     for (const line of readFileSync(join(directory,file),"utf8").split("\n")) {
       if (/^\S/.test(line)) component = /^component\s+(\w+)/.exec(line)?.[1] ?? ""
-      const id = /\btestId="([^"]+)"/.exec(line)?.[1]
+      const id = /\b(?:testId|tid)="([^"]+)"/.exec(line)?.[1]
       if (!id || !component) continue
       const location = file + ":" + component
       sources[id] = id in sources && sources[id] !== location ? null : location
@@ -118,7 +118,8 @@ export function detectGeometry(): Finding[] {
   }
   function checkIcon(el:Element,box:DOMRect) {
     const row = el.parentElement
-    if (!row || !style(row).flexDirection.startsWith("row")) return
+    if (!row || ["absolute","fixed"].includes(style(el).position) ||
+        !style(row).flexDirection.startsWith("row")) return
     const walker = document.createTreeWalker(row,NodeFilter.SHOW_TEXT)
     let line = 0
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -139,9 +140,13 @@ export function detectGeometry(): Finding[] {
     if (!actions.some(el => overlaps(el.getBoundingClientRect(),group.getBoundingClientRect()))) return
     const subtitle = title.nextElementSibling
     if (!subtitle || !shown(subtitle) || !subtitle.textContent?.trim() || subtitle.matches(control)) return
-    range.selectNodeContents(subtitle)
-    const lines = new Set([...range.getClientRects()].filter(r => r.width > 0).map(r => Math.round(r.top)))
-    if (lines.size > 1) report(title,"header-squeeze","Subtitle wraps beside a header action")
+    const text = document.createTreeWalker(subtitle,NodeFilter.SHOW_TEXT)
+    for (let node = text.nextNode(); node; node = text.nextNode()) {
+      if (!node.textContent?.trim()) continue
+      range.selectNodeContents(node)
+      const lines = new Set([...range.getClientRects()].filter(r => r.width > 0).map(r => Math.round(r.top)))
+      if (lines.size > 1) return report(title,"header-squeeze","Subtitle wraps beside a header action")
+    }
   }
   for (const icon of document.querySelectorAll('[data-symbol-source],img[aria-hidden=true],svg[aria-hidden=true],[data-icon]'))
     if (shown(icon)) checkIcon(icon,icon.getBoundingClientRect())
@@ -202,6 +207,8 @@ export async function testGeometry(page:Page) {
     <div style="width:80px;display:flex;overflow:auto"><button style="min-width:60px">One</button><button style="min-width:60px">Two</button></div>
     <div style="display:flex"><div><strong role="heading" aria-level="1">Orders</strong><div>Sample data</div></div><button>Review</button></div>
     <div style="width:50px;height:40px;overflow:auto"><span data-scroll-indicator>→</span><div style="width:200vw;height:200vh"><button>Account</button></div></div>
+    <div style="position:relative;display:flex"><svg aria-hidden="true" style="position:absolute;width:420px;height:80px"></svg><span>Diagram</span></div>
+    <div style="display:flex"><div><h1 style="line-height:1.4">Overview</h1><div><div>Owner</div><div>Manager</div></div></div><button>Review</button></div>
     <div style="display:none;width:200vw">Hidden</div>
     <div style="width:0;height:0;overflow:hidden"><div style="width:10000em;height:1em"></div></div>
     <div style="height:110vh"></div><button>Below fold</button>

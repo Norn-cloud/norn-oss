@@ -9,6 +9,7 @@ import { studioView, studioEdit } from "../exact/studio-client.ts"
 import { scoped, type InstalledCatalog } from "./studio-compile.ts"
 import { nativeCli } from "./native-cli.ts"
 import { compareArtifacts } from "./rebuild/compare.ts"
+import { declarationControls } from "./rebuild/action-controls.ts"
 import { drive, edit, route, publish, available, type Attempt, type Controls } from "./rebuild/controls.ts"
 import { inventory, type Artifact, type Scenario } from "./rebuild/describe.ts"
 
@@ -123,7 +124,8 @@ async function controlReplay(expected:Artifact[],scenarios:Scenario[]) {
 
 export async function rebuild(expected:Artifact[], scenarios:Scenario[], keepGoing:boolean, browser?: (url:string)=>Promise<Controls>) {
   const target=inventory(expected,scenarios)
-  const {brief}=target
+  const brief=structuredClone(target.brief)
+  declarationControls(brief,expected)
   assert(brief.some(c=>c.kind==="object"))
   const {start,home}=await studioFixture(false,undefined,undefined,browser ? resolve(process.env.EXACT_PREVIEW_HOME!,"sweep-work") : undefined)
   let host:Host|undefined

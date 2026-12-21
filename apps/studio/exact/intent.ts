@@ -1,3 +1,5 @@
+import { parseExpression, ExpressionError } from "./expression.ts"
+import type { DraftType } from "./studio-schema.ts"
 import { supportsComparison } from "./record-model.ts"
 import type { Input, Pick, Term } from "./studio-view.ts"
 import { amountInMinorUnits, maximumInMinorUnits, type AppTerm } from "./blueprint.ts"
@@ -125,6 +127,29 @@ const lower = (label: string) => label.toLowerCase()
 
 export function studioIntent(section: string, locale: string, title: string, terms: Term[], fields: Input[], vocabulary: AppTerm[] = []): Intent {
   if (!Array.isArray(terms) || !Array.isArray(fields)) throw Error("Choose a sentence language and valid inputs.")
+  if (section==="declarations") {
+    const selected=(key:string)=>fields.find(f=>f.key===key)?.value
+    const checked=fields.filter(field=>{
+      if (field.key==="linkValue") return selected("binding")==="@id"
+      if (field.key.includes(".") && selected("refusal")) return field.key.startsWith(selected("refusal")+".")
+      return true
+    }).map(field=>{
+      const term=terms.find(t=>t.id===field.key)
+      if (!field.multiline || !term || !field.value.trim()) return field
+      const meta=JSON.parse(term.kind) as {types:Record<string,DraftType>,expected?:DraftType,targets?:Record<string,DraftType>}
+      const {types}=meta
+      const expected=meta.targets?.[fields.find(f=>f.key==="target")?.value??""]??meta.expected
+      const scope=Object.fromEntries(Object.entries(types).map(([name,type])=>[name,{type,source:name}]))
+      try {
+        parseExpression(field.value,scope,expected)
+        return {...field,hint:expected?.kind ?? ""}
+      } catch (error) {
+        const span=error instanceof ExpressionError ? " ["+(error.start+1)+"–"+Math.max(error.end,error.start+1)+"] "+field.value.slice(error.start,error.end) : ""
+        return {...field,hint:"! "+(error instanceof Error ? error.message : String(error))+span}
+      }
+    })
+    return {label:"",words:[],warning:"",add:[],fields:checked}
+  }
   const language = Object.hasOwn(languages,locale) ? locale as keyof typeof languages : "en"
   const t = languages[language]
   const localized = (key: string, fallback: string) => vocabulary.find(term => term.key === key)?.[language]?.trim() || fallback
