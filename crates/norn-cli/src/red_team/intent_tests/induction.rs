@@ -10,6 +10,7 @@ mod custom_fields;
 mod funding;
 mod guard_inputs;
 mod inherited;
+mod linked_identity;
 mod many;
 mod mixed_guards;
 mod optional;

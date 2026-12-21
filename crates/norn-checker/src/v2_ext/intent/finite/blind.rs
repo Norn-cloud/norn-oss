@@ -155,6 +155,7 @@ impl Columns {
         mut shape: Shape,
         mut samples: Vec<Row>,
         binding: [u8; 32],
+        actions: &BTreeMap<String, Action>,
     ) -> dependency::Target {
         if self.active() {
             shape.retain(|name, _| !self.names.contains(name));
@@ -168,6 +169,7 @@ impl Columns {
             samples = public;
         }
         dependency::Target {
+            immutable: dependency::Immutable::from_writers(&shape, actions),
             shape,
             samples,
             binding,

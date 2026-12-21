@@ -11,7 +11,25 @@ use super::{
 use crate::obligations::exact_commitment;
 use crate::v2_ext::decode;
 
+pub(super) struct Immutable(Shape);
+
+impl Immutable {
+    pub(super) fn from_writers(shape: &Shape, actions: &BTreeMap<String, super::Action>) -> Self {
+        let mut fields = shape.clone();
+        for action in actions
+            .values()
+            .filter(|action| action.binding.mode != BindingMode::Produce)
+        {
+            for property in action.writes.keys() {
+                fields.remove(property);
+            }
+        }
+        Self(fields)
+    }
+}
+
 pub(super) struct Target {
+    pub(super) immutable: Immutable,
     pub(super) shape: Shape,
     pub(super) samples: Vec<Row>,
     pub(super) binding: [u8; 32],
@@ -72,13 +90,29 @@ impl Dependency<'_> {
 #[derive(Clone, Copy)]
 pub(super) enum Scope<'a> {
     Direct,
-    Pinned(linked::Link<'a>, &'a Shape),
+    Pinned(linked::Link<'a>, &'a Target),
     Coupled {
         source: &'a str,
         link: linked::Link<'a>,
         other: &'a Shape,
         joint: &'a BTreeSet<&'a str>,
+        immutable: Option<&'a Immutable>,
     },
+}
+
+impl<'a> Scope<'a> {
+    pub(super) fn law_target(self, name: &str) -> Option<(&'a str, &'a Shape)> {
+        match self {
+            Self::Pinned(link, target) => Some((link.name, &target.immutable.0)),
+            Self::Coupled {
+                source,
+                link,
+                immutable: Some(fields),
+                ..
+            } if source == name => Some((link.name, &fields.0)),
+            Self::Direct | Self::Coupled { .. } => None,
+        }
+    }
 }
 
 pub(super) struct Site<'a> {
@@ -123,15 +157,16 @@ impl<'a> Site<'a> {
         }
         let (primary, other, fields, slice, sibling) = match scope {
             Scope::Direct => return Err("multiple or absent row bindings".to_owned()),
-            Scope::Pinned(link, fields) => {
+            Scope::Pinned(link, target) => {
                 let (primary, pinned, slice) = linked::bindings(name, link, action, bindings)?;
-                (primary, pinned, fields, slice, None)
+                (primary, pinned, &target.shape, slice, None)
             }
             Scope::Coupled {
                 source,
                 link,
                 other,
                 joint,
+                ..
             } => {
                 let (child, parent, slice) = linked::pair(source, link, action, bindings)?;
                 let (row, peer) = if name == source {
@@ -199,6 +234,7 @@ impl<'a> Site<'a> {
             inputs,
             row,
             target,
-        )
+        )?
+        .with_single_peer()
     }
 }

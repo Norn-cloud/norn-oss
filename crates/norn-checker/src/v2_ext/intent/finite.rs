@@ -494,13 +494,23 @@ fn check_writers(subject: &Subject<'_>) -> Result<()> {
     Ok(())
 }
 
-fn law_program(subject: &Subject<'_>, law: &str, raw: &Value, shape: &Shape) -> Result<Program> {
+fn law_program(
+    subject: &Subject<'_>,
+    law: &str,
+    raw: &Value,
+    shape: &Shape,
+    scope: dependency::Scope<'_>,
+) -> Result<Program> {
     let alias = trigger(raw);
     if alias.is_empty() || raw.get("onUnknown").is_some() {
         return Err("expected one closed trigger row".into());
     }
     if subject.inherited.contains_key(law) {
         Program::for_inherited(raw, &alias, subject.name, shape)
+    } else if let Some((link, immutable)) = scope.law_target(subject.name)
+        && array(at(at(subject.payload, EXT), "/laws")).contains(raw)
+    {
+        Program::for_link_law(raw, &alias, subject.name, shape, link, immutable)
     } else {
         Program::for_row(
             raw,
@@ -553,7 +563,7 @@ impl Prepared {
         .map(Rc::new);
         let mut laws = BTreeMap::new();
         for (law, raw) in subject.effective_laws() {
-            let program = law_program(subject, law, raw, &shape)?;
+            let program = law_program(subject, law, raw, &shape, scope)?;
             laws.insert(law.clone(), program);
         }
         let mut actions = BTreeMap::new();
@@ -599,7 +609,7 @@ fn analyze(
     let effective = types.get(subject.name).copied();
     let shape = Prepared::shape_for(subject, effective)?;
     let scope = peer.map_or(dependency::Scope::Direct, |p| {
-        dependency::Scope::Pinned(p.link, &p.target.shape)
+        dependency::Scope::Pinned(p.link, p.target)
     });
     let prepared = Prepared::load(subject, shape, scope)?;
     if prepared.columns.active()
@@ -617,9 +627,12 @@ fn analyze(
                 }
             })?;
         let target = retain.then(|| {
-            prepared
-                .columns
-                .public_target(prepared.shape, proven.samples, proven.binding)
+            prepared.columns.public_target(
+                prepared.shape,
+                proven.samples,
+                proven.binding,
+                &prepared.actions,
+            )
         });
         return Ok(pool::Outcome::new(proven.assessment, target));
     }
@@ -629,6 +642,7 @@ fn analyze(
         actions,
         ..
     } = prepared;
+    let immutable = dependency::Immutable::from_writers(&shape, &actions);
     let states = rows(&shape)?;
     let mut permitted: BTreeSet<_> = (0..states.len()).collect();
     let empty = Row::new();
@@ -668,6 +682,7 @@ fn analyze(
         None
     } else {
         Some(dependency::Target {
+            immutable,
             shape: model.shape,
             samples,
             binding: induction::binding(subject)?,

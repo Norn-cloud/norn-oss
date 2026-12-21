@@ -251,13 +251,15 @@ impl<'a> Projection<'a> {
                 rule.include_inputs(&mut inputs)?;
             }
         }
+        let mut scale = extend_scale(0, row)?;
+        for law in laws {
+            law.include_inputs(&mut inputs)?;
+            scale = extend_program_scale(scale, law)?;
+        }
         check_size(&inputs)?;
-        let mut scale = extend_scale(extend_scale(0, row)?, &inputs)?;
+        scale = extend_scale(scale, &inputs)?;
         for rule in writes.values() {
             scale = extend_program_scale(scale, rule)?;
-        }
-        for law in laws {
-            scale = extend_program_scale(scale, law)?;
         }
         if !creates && writes.is_empty() {
             return Ok(Self {

@@ -67,10 +67,16 @@ impl Writer<'_> {
             }
             *slot = Some(row);
         }
-        for (row, side) in after.iter().zip(&self.sides) {
+        let [child, parent] = &after;
+        for ((row, peer), side) in [(child, parent), (parent, child)]
+            .into_iter()
+            .zip(&self.sides)
+        {
             if let (Some(row), Some(side)) = (row, side) {
+                let mut linked = std::borrow::Cow::Borrowed(&empty);
                 for (id, law) in &side.record.laws {
-                    if !law.test(row, &empty, fuel)? {
+                    law.bind_peer(peer.as_ref(), &mut linked)?;
+                    if !law.test(row, &linked, fuel)? {
                         return Err(format!("reached a concrete row violating law {id}").into());
                     }
                 }

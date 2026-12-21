@@ -105,7 +105,7 @@ fn accepts_dedicated_input_and_strips_public_target() -> Result<()> {
     ]);
     let mut second = row.clone();
     second.insert("secret".to_owned(), Cell::Text("another".into()));
-    let target = marked.public_target(shape(), vec![row, second], [7_u8; 32]);
+    let target = marked.public_target(shape(), vec![row, second], [7_u8; 32], &BTreeMap::new());
     assert_eq!(target.binding, [7_u8; 32]);
     assert!(!target.shape.contains_key("secret") && target.shape.get("note") == Some(&t(16)));
     assert_eq!(target.samples.len(), 1);
@@ -134,6 +134,7 @@ fn forbids_marked_reads_and_coupled_scope() -> Result<()> {
         link,
         other: &other,
         joint: &joint,
+        immutable: None,
     };
     let cmsg = "coupled writers require unmarked columns";
     err(cols(ONE).check(scope, &empty, &none), cmsg);

@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use super::super::{Graph, ResolvedTypes, Subject, program::FUEL_ERROR};
 use super::{
     Analysis, MAX_RULES, Prepared, Result, array, at,
-    dependency::{Scope, Target, independent_target},
+    dependency::{Immutable, Scope, Target, independent_target},
     induction, linked,
     pool::Outcome,
 };
@@ -102,24 +102,27 @@ impl<'a> Pair<'_, 'a> {
             return Err("coupled writers require unmarked columns".into());
         }
         let writers = self.shared_writers()?;
-        let child = Prepared::load(
-            source,
-            source_shape,
-            Scope::Coupled {
-                source: source.name,
-                link: self.link,
-                other: &target_shape.fields,
-                joint: &writers,
-            },
-        )?;
         let parent = Prepared::load(
             target,
             target_shape,
             Scope::Coupled {
                 source: source.name,
                 link: self.link,
-                other: &child.shape,
+                other: &source_shape.fields,
                 joint: &writers,
+                immutable: None,
+            },
+        )?;
+        let immutable = Immutable::from_writers(&parent.shape, &parent.actions);
+        let child = Prepared::load(
+            source,
+            source_shape,
+            Scope::Coupled {
+                source: source.name,
+                link: self.link,
+                other: &parent.shape,
+                joint: &writers,
+                immutable: Some(&immutable),
             },
         )?;
         let binding: [u8; 32] = Sha256::new()
@@ -137,6 +140,7 @@ impl<'a> Pair<'_, 'a> {
         let ([a, b], samples) =
             induction::coupled([&child, &parent], [left, right], binding, &evidence, fuel)?;
         let peer = retain.then_some(Target {
+            immutable,
             shape: parent.shape,
             samples,
             binding,

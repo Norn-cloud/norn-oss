@@ -247,6 +247,17 @@ fn certificates(
         "omittedRefusals":omitted_guards,
         "writerCertificates":evidence
     });
+    let linked_fields: BTreeSet<_> = laws
+        .values()
+        .flat_map(super::Program::peer_reads)
+        .map(|(_, key)| key)
+        .collect();
+    if !linked_fields.is_empty() {
+        report
+            .as_object_mut()
+            .ok_or("missing evidence record")?
+            .insert("linkedFields".to_owned(), json!(linked_fields));
+    }
     if columns.active() {
         report
             .as_object_mut()

@@ -139,7 +139,13 @@ impl<'a> Context<'a> {
     fn prove(&self, law: &str, raw: &Value, fuel: &mut TurnFuel) -> Result<Value> {
         fuel.charge(u64::from(super::condition::MAX_BINDINGS))
             .map_err(|_err| FUEL_ERROR)?;
-        let target = law_program(self.subject, law, raw, self.fields)?;
+        let target = law_program(
+            self.subject,
+            law,
+            raw,
+            self.fields,
+            super::dependency::Scope::Direct,
+        )?;
         target.total_program()?;
         let keys = target.read_fields().collect::<BTreeSet<_>>();
         if keys.is_empty() {
@@ -337,31 +343,24 @@ fn linear_block(
         {
             return linear_block(then, &constants) && linear_block(otherwise, &constants);
         }
-        match &term.op {
-            Op::Const { .. } => {
+        if matches!(&term.op, Op::Const { .. })
+            || matches!(&term.op, Op::Un { fun: UnOp::Neg, arg } if constants.contains(arg))
+        {
+            constants.insert(term.id);
+            return true;
+        }
+        if let Op::Bin {
+            fun: fun @ (BinOp::Add | BinOp::Sub | BinOp::Mul),
+            lhs,
+            rhs,
+        } = &term.op
+        {
+            let left = constants.contains(lhs);
+            let right = constants.contains(rhs);
+            if left && right {
                 constants.insert(term.id);
-                return true;
             }
-            Op::Un {
-                fun: UnOp::Neg,
-                arg,
-            } if constants.contains(arg) => {
-                constants.insert(term.id);
-                return true;
-            }
-            Op::Bin {
-                fun: fun @ (BinOp::Add | BinOp::Sub | BinOp::Mul),
-                lhs,
-                rhs,
-            } => {
-                let left = constants.contains(lhs);
-                let right = constants.contains(rhs);
-                if left && right {
-                    constants.insert(term.id);
-                }
-                return *fun != BinOp::Mul || left || right;
-            }
-            _ => {}
+            return *fun != BinOp::Mul || left || right;
         }
         matches!(
             &term.op,

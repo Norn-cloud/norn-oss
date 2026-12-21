@@ -252,10 +252,16 @@ fn proposal_output(rule: &mut RulePayloadV3, target: &CoreType) -> CoreType {
 
 impl Program {
     pub(super) fn load(value: &Value, alias: &str, object: &str, inputs: &Shape) -> Result<Self> {
-        Self::direct(decode(value)?, alias, object, inputs)
+        Self::direct(decode(value)?, alias, object, inputs, None)
     }
 
-    fn direct(rule: RulePayloadV3, alias: &str, object: &str, inputs: &Shape) -> Result<Self> {
+    fn direct(
+        rule: RulePayloadV3,
+        alias: &str,
+        object: &str,
+        inputs: &Shape,
+        link: Option<&str>,
+    ) -> Result<Self> {
         if rule.slice.len() > 1
             || rule.slice.iter().any(|entry| {
                 entry.name != alias
@@ -269,14 +275,14 @@ impl Program {
                 rule.rule_id
             ));
         }
-        let direct = Self::admit(rule, inputs)?;
+        let direct = Self::admit(rule, inputs, link)?;
         if direct.reads.iter().any(|path| path.alias != alias) {
             return Err(format!("{} reads outside a plain row", direct.id));
         }
         Ok(direct)
     }
 
-    fn admit(rule: RulePayloadV3, inputs: &Shape) -> Result<Self> {
+    fn admit(rule: RulePayloadV3, inputs: &Shape, link: Option<&str>) -> Result<Self> {
         if rule.params.keys().any(|key| is_peer_key(key))
             || rule
                 .program
@@ -298,7 +304,11 @@ impl Program {
         let mut unsupported = false;
         each_op(&rule.program, &mut |op| {
             if let Op::Read { path } = op {
-                unsupported |= !path.hops.is_empty();
+                unsupported |= match path.hops.as_slice() {
+                    [] => false,
+                    [hop] => Some(hop.as_str()) != link,
+                    _ => true,
+                };
                 reads.insert(path.clone());
             }
             unsupported |= matches!(
@@ -343,6 +353,39 @@ impl Program {
         Self::load(value, alias, object, inputs)?.in_row(row, expected)
     }
 
+    pub(super) fn for_link_law(
+        value: &Value,
+        alias: &str,
+        object: &str,
+        row: &Shape,
+        link: &str,
+        immutable: &Shape,
+    ) -> Result<Self> {
+        let mut law = Self::direct(decode(value)?, alias, object, &Shape::new(), Some(link))?;
+        for path in std::mem::take(&mut law.reads) {
+            if path.hops.is_empty() {
+                law.reads.insert(path);
+            } else {
+                let key = path.property.as_str();
+                let ty = immutable.get(key).ok_or_else(|| {
+                    format!(
+                        "{} requires a public constructor-only field {link}.{key}",
+                        law.id
+                    )
+                })?;
+                if law.facts.admitted().read_types().get(&path) != Some(ty) {
+                    return Err(format!(
+                        "{} reads {link}.{key} with a different type",
+                        law.id
+                    ));
+                }
+                let slot = peer_key("", key);
+                law.peers.insert(path, slot);
+            }
+        }
+        law.in_row(row, &CoreType::Bool)
+    }
+
     pub(super) fn for_inherited(
         value: &Value,
         alias: &str,
@@ -363,7 +406,7 @@ impl Program {
         let mut rule: RulePayloadV3 = decode(value)?;
         let stored = rule.output.clone();
         let raw = proposal_output(&mut rule, target);
-        let mut site = Self::direct(rule, alias, object, inputs)?.in_row(row, &raw)?;
+        let mut site = Self::direct(rule, alias, object, inputs, None)?.in_row(row, &raw)?;
         site.output = stored;
         Ok(site)
     }
@@ -392,7 +435,7 @@ impl Program {
         }
         let stored = rule.output.clone();
         let expected = proposal_output(&mut rule, expected);
-        let mut site = Self::admit(rule, inputs)?;
+        let mut site = Self::admit(rule, inputs, None)?;
         for path in std::mem::take(&mut site.reads) {
             let alias = path.alias.as_str();
             let key = path.property.as_str();
@@ -425,6 +468,33 @@ impl Program {
         let mut checked = site.in_row(row, &expected)?;
         checked.output = stored;
         Ok(checked)
+    }
+
+    pub(super) fn with_single_peer(mut self) -> Result<Self> {
+        let mut reads = self.peers.keys();
+        if let Some(first) = reads.next()
+            && reads.any(|other| other.alias != first.alias)
+        {
+            return Err("cannot identify multiple peer bindings as one required link".into());
+        }
+        for (path, key) in &mut self.peers {
+            *key = peer_key("", path.property.as_str());
+        }
+        Ok(self)
+    }
+
+    pub(super) fn bind_peer(
+        &self,
+        peer: Option<&Row>,
+        inputs: &mut std::borrow::Cow<'_, Row>,
+    ) -> Analysis<()> {
+        for (path, slot) in &self.peers {
+            let value = peer
+                .and_then(|row| row.get(path.property.as_str()))
+                .ok_or("missing required peer field")?;
+            inputs.to_mut().insert(slot.clone(), value.clone());
+        }
+        Ok(())
     }
 
     pub(super) fn peer_input(&self, path: &ReadPath) -> Option<&str> {

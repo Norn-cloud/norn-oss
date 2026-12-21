@@ -191,13 +191,13 @@ impl Formula {
                 return Err("presence-only read only supports presence checks".into());
             }
             let value = if let Op::Read { path } = &term.op {
-                if !path.hops.is_empty() {
-                    return Err("writer condition needs direct field reads".into());
-                }
                 if let Some(input) = bindings.rule.peer_input(path) {
                     let slot = bindings.input.get(input).ok_or("missing peer field")?;
                     slot.substitute(&term.ty)?
                 } else {
+                    if !path.hops.is_empty() {
+                        return Err("writer condition needs a bound linked field".into());
+                    }
                     let slot = bindings
                         .row
                         .get(path.property.as_str())
@@ -485,17 +485,17 @@ fn build<'a>(
 ) -> Result<AdmittedCore> {
     let mut formula = Formula::default();
     let mut hypotheses = Vec::new();
-    let empty = Slots::new();
     let before = if action.creates {
         Slots::new()
     } else {
-        let row = formula.variables(shape)?;
-        for law in laws {
-            hypotheses.push(formula.append(law, &row, &empty, true)?.scalar()?);
-        }
-        row
+        formula.variables(shape)?
     };
     let input = formula.variables(&action.inputs)?;
+    if !action.creates {
+        for law in laws {
+            hypotheses.push(formula.append(law, &before, &input, true)?.scalar()?);
+        }
+    }
     for &(_, refusal) in &action.refusals {
         let guard = formula.append(refusal, &before, &input, false)?.scalar()?;
         hypotheses.push(formula.not(guard)?);
@@ -513,7 +513,7 @@ fn build<'a>(
         return Err("constructor leaves a field uninitialized".into());
     }
     let result = match target {
-        Some(law) => formula.append(law, &after, &empty, true)?.scalar()?,
+        Some(law) => formula.append(law, &after, &input, true)?.scalar()?,
         None if !formula.bounds.is_empty() => formula.bind(
             CoreType::Bool,
             Op::Const {

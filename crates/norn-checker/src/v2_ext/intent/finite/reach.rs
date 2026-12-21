@@ -83,18 +83,8 @@ impl Action {
             return Ok(None);
         }
         let mut inputs = std::borrow::Cow::Borrowed(input);
-        for (alias, key) in self
-            .refusals
-            .iter()
-            .chain(self.writes.values())
-            .flat_map(Program::peer_reads)
-        {
-            let value = peer
-                .and_then(|row| row.get(key))
-                .ok_or("missing required peer field")?;
-            inputs
-                .to_mut()
-                .insert(super::super::program::peer_key(alias, key), value.clone());
+        for program in self.refusals.iter().chain(self.writes.values()) {
+            program.bind_peer(peer, &mut inputs)?;
         }
         self.result(before, &inputs, fuel)
     }
@@ -110,6 +100,10 @@ impl<'a> Search<'a> {
         fuel: &mut TurnFuel,
     ) -> Analysis<bool> {
         let empty = Row::new();
+        let mut linked = std::borrow::Cow::Borrowed(&empty);
+        for law in self.laws.values() {
+            law.bind_peer(peer, &mut linked)?;
+        }
         let max_in = writers
             .iter()
             .map(|(_, _, samples)| samples.rows.len())
@@ -140,7 +134,7 @@ impl<'a> Search<'a> {
                     continue;
                 };
                 for (law_id, law) in self.laws {
-                    if !law.test(&after, &empty, fuel)? {
+                    if !law.test(&after, &linked, fuel)? {
                         return Err(
                             format!("{id} reached a concrete row violating law {law_id}").into(),
                         );
