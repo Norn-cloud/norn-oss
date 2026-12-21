@@ -185,7 +185,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const tool = (id: string, label: string, count?: number) => tools.push({id,label,count:count === undefined ? "" : String(count)})
   tool("apps","Apps",project.apps.length)
   if (!selectedObject) tool("transfer","Reuse app")
-  if (!app) tool("model","Model",project.domains?.length ?? 0)
+  tool("model","Model",(project.domains ?? []).reduce((count,domain)=>count+domain.objects.length,project.objects.length))
   if (app) {
     if (!selectedObject) {
       tool("page","Page")
@@ -195,7 +195,6 @@ export function studioEditor(host: StudioHost, selection: Selection) {
         tool("views","Saved views",app.views?.length ?? 0)
       }
     }
-    if (records) tool("model","Model",app.model.fields.length)
     if (!selectedObject && app.pipeline) tool("data","Data",app.pipeline.fields.length)
     if (!selectedObject && records && app.pipeline) tool("feeds","Record source",app.feed ? 1 : 0)
     tool("rules","Rules",app.model.rules.length)

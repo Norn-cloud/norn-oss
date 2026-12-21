@@ -48,11 +48,11 @@ function domainForm(f:Form,project:Blueprint,domain?:DraftDomain) {
   },"danger")
 }
 
-function ownerForm(f:Form,domain:DraftDomain,kind:string,owner?:DraftObject|DraftInterface) {
+function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,owner?:DraftObject|DraftInterface) {
   const isObject=kind==="object"
   const object=owner && "unique" in owner ? owner : undefined
   f.heading(owner?.name ?? (isObject?"New object":"New interface"),isObject ? domain.namespace : "An interface name is published through the objects that implement it.")
-  if (!owner) f.field("name",isObject?"Object name":"Interface name","",[],"Start with a capital letter, for example Parcel.")
+  if (!owner || !isObject) f.field("name",isObject?"Object name":"Interface name",owner?.name,[],"Start with a capital letter, for example Parcel.")
   if (isObject) {
     f.field("title","Display name",object?.title)
     f.field("description","Description",object?.description)
@@ -62,8 +62,14 @@ function ownerForm(f:Form,domain:DraftDomain,kind:string,owner?:DraftObject|Draf
     f.field("summaryColumns","Summary fields",object?.summaryColumns?.join(", "))
   }
   f.action("save",owner?"Save properties":isObject?"Create object":"Create interface",values=>{
-    const name=owner?.name ?? fieldValue(values,"name")
-    if (!owner && [...domain.objects,...domain.interfaces].some(item=>item.name===name)) throw Error("This name is already in use.")
+    const name=object?.name ?? fieldValue(values,"name")
+    if ([...domain.objects,...domain.interfaces].some(item=>item!==owner && item.name===name)) throw Error("This name is already in use.")
+    if (!isObject && owner && owner.name!==name) {
+      const current=domain.namespace+"."+owner.name
+      for (const candidate of project.domains ?? []) for (const type of candidate.objects)
+        type.implements=type.implements.map(anchor=>anchor===current ? domain.namespace+"."+name : anchor)
+      owner.name=name
+    }
     if (isObject) {
       const next:DraftObject=object ?? {name,fields:[],links:[],unique:[],ownedRows:[],implements:[]}
       for (const key of ["title","description","extends","titleProperty"] as const) {
@@ -80,7 +86,11 @@ function ownerForm(f:Form,domain:DraftDomain,kind:string,owner?:DraftObject|Draf
   })
   if (owner) f.action("delete",isObject?"Delete object":"Delete interface",()=>{
     if ("unique" in owner) domain.objects.splice(domain.objects.indexOf(owner),1)
-    else domain.interfaces.splice(domain.interfaces.indexOf(owner),1)
+    else {
+      const id=domain.namespace+"."+owner.name
+      if (project.domains?.some(d=>d.objects.some(o=>o.implements.includes(id)))) throw Error("Remove the implementations of "+id+" before deleting the interface.")
+      domain.interfaces.splice(domain.interfaces.indexOf(owner),1)
+    }
     return {item:domain.namespace,message:owner.name+" removed from the draft. Review affected definitions before publishing."}
   },"danger")
 }
@@ -138,7 +148,8 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
     const object=project.objects.find(item=>item.source===kind)
     if (!object) throw Error("Choose an existing app object.")
     f.heading(object.name,object.source)
-    f.action("edit","Open app object",()=>({...go(""),section:"apps",item:"object/"+object.source}))
+    if (object.kind==="records") f.action("fields","Edit record fields",()=>({...go(""),app:"object/"+object.source,section:"model"}),"quiet")
+    f.action("edit","Open app object",()=>({...go("object/"+object.source),section:"apps"}))
     return
   }
   if (!domain) {
@@ -156,7 +167,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
     if (parts[0]==="field") typeEditor(f,domain,owner,base,parts)
     else memberEditor(f,project,owner,base,parts)
   } else if ((kind==="object" || kind==="interface") && (owner || name==="+")) {
-    ownerForm(f,domain,kind,owner)
+    ownerForm(f,project,domain,kind,owner)
     if (owner && kind==="interface") {
       const id=domain.namespace+"."+owner.name
       f.panel.starters=domains.flatMap(d=>d.objects.filter(o=>o.implements.includes(id)).map(o=>entry(d.namespace+"/object/"+o.name,o.name,d.namespace,"Implements")))

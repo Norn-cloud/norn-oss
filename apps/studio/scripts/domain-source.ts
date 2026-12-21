@@ -22,7 +22,7 @@ function checkMembers(names:string[], owner:string) {
 function checkType(type:DraftType,path:string) {
   if ("inner" in type) checkType(type.inner,path)
   if (type.kind==="record") {
-    checkMembers(type.members.map(item=>item.name),path)
+    distinct(type.members.map(item=>item.name),path)
     for (const field of type.members) checkType(field.type,path+"."+field.name)
   }
   if (type.kind==="int" && (!Number.isSafeInteger(type.lo) || !Number.isSafeInteger(type.hi) || type.lo>type.hi))
