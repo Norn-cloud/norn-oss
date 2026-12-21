@@ -155,17 +155,11 @@ try {
   if (sweep) {
     const { runSweep } = await import("./sweep.ts")
     const { studio } = await import("./sweep-studio.ts")
-    const work = Bun.spawn([process.execPath,join(import.meta.dir,"../dist/work/work.js"),"demo",join(temp,"sample")],{
-      stdout:"pipe",stderr:"inherit",
-    })
+    const { startDemo } = await import("./sweep-work.ts")
+    const work = await startDemo(join(temp,"sample"))
     try {
-      const first = await work.stdout.getReader().read()
-      assert.match(new TextDecoder().decode(first.value),/127[.]0[.]0[.]1:8791/)
       await runSweep(studio(url))
-    } finally {
-      work.kill()
-      await work.exited
-    }
+    } finally { await work.close() }
   } else if (process.argv[3] === "--contract") {
     const test = Bun.spawn([process.execPath, "exact.mjs", "test", "web", "--url", url], {
       stdout: "inherit", stderr: "inherit",

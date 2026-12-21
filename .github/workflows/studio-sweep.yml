@@ -56,7 +56,7 @@ jobs:
           (cd ../../tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
           bun install --frozen-lockfile --ignore-scripts --backend copyfile
           bun run pack:preview
-          bun run pack:work
+          bash scripts/exact-studio.sh sweep-work
           node node_modules/playwright-core/cli.js install chromium --only-shell
           bun scripts/check-exact-ui.ts --sweep
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
