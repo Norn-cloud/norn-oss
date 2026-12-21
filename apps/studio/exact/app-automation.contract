@@ -94,19 +94,19 @@ component MappingPipeline
               image glyph("lake") class=IconAction color=tagInk("indigo") aria-hidden=true
               column gap=2 min-width=0 flex=1
                 text ds.file font="type.strong" class=RecordLabel direction="ltr"
-                text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.faint" text-align="start"
+                text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.faint" class=RecordLabel
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.indigo" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.violet" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("mapper") class=IconAction color=tagInk("violet") aria-hidden=true
               column gap=2 min-width=0 flex=1
                 text "Map fields" font="type.strong" class=RecordLabel
-                text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" text-align="start"
+                text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" class=RecordLabel
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.emerald" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.emerald" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("ontology") class=IconAction color=tagInk("emerald") aria-hidden=true
               column gap=2 min-width=0 flex=1
                 text ds.target font="type.strong" class=RecordLabel
-                text "Destination" font="type.meta" color="ink.faint" text-align="start"
+                text "Destination" font="type.meta" color="ink.faint" class=RecordLabel
       for ds in datasets.filter(d => d.id == chosen) key=ds.id
         row gap=12 align-items="center"
           text `${ds.id} · field rules` font="type.section" flex=1 direction="ltr"
@@ -131,6 +131,8 @@ style PipelineStage
     background-color="surface.subtle"
   :focus-visible
     outline="2px solid rail.focus" outline-offset=2
+  @media (max-width: 599px)
+    flex-direction="column" align-items="stretch" gap=6 padding="9px 8px"
 
 component Automation
   props
@@ -210,8 +212,8 @@ component Automation
         row class=SegmentTrack role="tablist" aria-label="Automation view" testId="automation-view"
           if expected == ""
             SectionTab(label="Workflow DAG", active=(section != "Mappings" and section != "Forks"), choose=selectSection("Flows"), tid="automation-flows")
-            SectionTab(label="Mapping pipelines", active=(section == "Mappings"), choose=selectSection("Mappings"), tid="automation-mappings")
-            SectionTab(label="Forks & simulation", active=(section == "Forks"), choose=selectSection("Forks"), tid="automation-worlds")
+            SectionTab(label="Mappings", active=(section == "Mappings"), choose=selectSection("Mappings"), tid="automation-mappings")
+            SectionTab(label="Simulation", active=(section == "Forks"), choose=selectSection("Forks"), tid="automation-worlds")
           else
             SectionTab(label="Installed flows", active=(section != "Lab"), choose=selectSection("Flows"), tid="automation-flows")
             SectionTab(label="Workflow DAG", active=(section == "Lab"), choose=selectSection("Lab"), tid="automation-lab")

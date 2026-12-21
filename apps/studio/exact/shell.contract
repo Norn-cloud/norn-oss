@@ -4,9 +4,9 @@ shape ShellLanguage
   lang: string
   dir: string
 
-keyframes shellSweep
-  from translate="-100% 0"
-  to translate="100% 0"
+keyframes shellPulse
+  from opacity=0
+  to opacity=0.6
 
 style NoticeCard
   min-width=0 background-color="surface.island" border-radius="radius.island" overflow="hidden"
@@ -29,7 +29,7 @@ component Skeleton
     column position="relative" overflow="hidden" min-width=0 role="status" aria-label=t("Loading…") testId=tid
       children
       if !still
-        view position="absolute" inset=0 pointer-events="none" background-image="linear-gradient(100deg, transparent 38%, surface.island 50%, transparent 62%)" opacity=0.8 animation="shellSweep 1.6s linear infinite" aria-hidden=true
+        view position="absolute" inset=0 pointer-events="none" background-color="surface.island" opacity=0 animation="shellPulse 0.9s ease-in-out infinite alternate" aria-hidden=true
 
 component SkeletonLine
   props

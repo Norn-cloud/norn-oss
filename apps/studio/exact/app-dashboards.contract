@@ -1,4 +1,4 @@
-use PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
+use IconSmall, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
 use Workspace, RailView, PreviewScreen, MetricBinding, Applet, Choice, HairlineTable, Metric, Options, OptionControl, StatusPill from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use Line, Title, Tool from "./app-frame.contract"
@@ -315,7 +315,8 @@ component OrderRows
               row gap=8 align-items="center" flex=1 flex-wrap="wrap" justify-content="space-between"
                 text o.amount font="type.row" font-variant-numeric="tabular-nums" direction="ltr"
                 text (o.open ? `${o.due} due` : "Paid in full") font="type.meta" color="ink.muted" direction="ltr"
-              image glyphDir("forward", writing.dir) width=34 font-size=13 color="ink.muted" aria-hidden=true
+              row width=34 flex-shrink=0 justify-content="center"
+                image glyphDir("forward", writing.dir) class=IconSmall color="ink.muted" aria-hidden=true
       if destination != "" and visibleOrders.length > limit
         button class=PillAction press=pick(destination)
           text (destination == "@route.orders" ? "View all orders" : destination == "@route.flagged" ? "View flagged orders" : "View outstanding orders")
