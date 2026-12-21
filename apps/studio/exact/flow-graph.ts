@@ -462,3 +462,18 @@ export function workflowDiagnostics(app:AppDesign,stage:string):string[] {
   }
   return notes.slice(0,8)
 }
+
+export function lifecycleGraph(base:string,states:string[],initial:string,transitions:{from:string;to:string;action:string;refusal:string}[],selected:string):FlowGraph {
+  const edges:FlowEdge[]=[]
+  const nodes=states.map((state,i)=>node(base+"/state/"+state,"state",stageLabel(state),state===initial?"Initial state":"State","",state===initial?"indigo":"sky",24,24+160*i,252,116,state))
+  const positions=new Map(nodes.map(n=>[n.key,n]))
+  for (const [i,t] of transitions.entries()) {
+    const source=positions.get(t.from), target=positions.get(t.to)
+    if (!source || !target) throw Error("Unknown transition state.")
+    const id=base+"/transition/"+i
+    const action=node(id,"action",t.action,t.from+" → "+t.to,t.refusal,"violet",442,24+160*i,304,132)
+    nodes.push(action)
+    edges.push(edge(id+"/from",source,action,"neutral",0,-14,selected===id),edge(id+"/to",action,target,"neutral",14,0,selected===id))
+  }
+  return {title:"Lifecycle",caption:initial,facts:transitions.map(t=>({label:t.action,value:t.from+" → "+t.to})),width:780,height:Math.max(states.length,transitions.length)*160+40,selected,empty:false,canConnect:false,nodes,edges}
+}

@@ -1,3 +1,4 @@
+import type { ControlEdit } from "./action-controls.ts"
 import assert from "node:assert/strict"
 import type { Outcome, StudioPanel } from "../../exact/studio-view.ts"
 
@@ -7,9 +8,9 @@ export type Controls = {
 }
 
 export const controls = {
-  object:"domain",field:"type",key:"member",numbering:"member",link:"member",
-  action:"domain",binding:"domain",write:"domain",guard:"domain",refusal:"domain",expression:"domain",
-  invariant:"domain",law:"domain",lifecycle:"domain",view:"domain",aggregate:"domain",
+  object:"domain",lifecycle:"domain",field:"type",key:"member",numbering:"member",link:"member",
+  refusal:"domain",action:"domain",binding:"domain",write:"domain",guard:"domain",expression:"domain",
+  invariant:"domain",law:"domain",view:"domain",aggregate:"domain",
   policy:"domain",grant:"domain",marking:"domain",observation:"domain",connector:"domain",seed:"domain",scenario:"domain",
 } as const
 
@@ -20,6 +21,7 @@ export type ValueType = {
   currencySource?:{property:string;links?:string[]}; additivity?:{kind:string}
 }
 export type Construct = {
+  requiresPolicy?:string; edits?:ControlEdit[]; via?:{kind:Kind;key:string}
   kind:Kind; owner:string; key:string; type?:ValueType; marking?:string
   domain?:{version:string;scope:string;timezone:string}; anchors?:string[]
   link?:{target:string;cardinality:string}; series?:{prefix:string;reset:string;pad:string;property:string}
@@ -30,7 +32,7 @@ const file = (kind:Kind) => "apps/studio/scripts/studio-"+controls[kind]+"-edito
 export function available(panel:StudioPanel, command:string, values:Record<string,string>) {
   return panel.controls.some(c=>c.id===command) && Object.entries(values).every(([key,value])=>{
     const f=panel.fields.find(field=>field.key===key)
-    return f && (!f.options.length || f.options.some(o=>o.id===value))
+    return f && (!f.options.length || (f.multiline && panel.terms?.some(t=>t.flag && t.id===key)) || f.options.some(o=>o.id===value))
   })
 }
 
@@ -96,7 +98,23 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
     const result:Attempt={construct,saved:false,gap:"",file:file(kind)}
     attempts.push(result)
     try {
-      if (kind==="object") {
+      if (construct.requiresPolicy && !attempts.some(a=>a.saved && a.construct.kind==="policy" && a.construct.key===construct.requiresPolicy))
+        throw new Missing("requires separation-of-duties policy control")
+      if (construct.via) {
+        const {kind,key}=construct.via
+        const source=attempts.find(a=>a.construct.kind===kind && a.construct.key===key)
+        if (!source?.saved) throw new Missing("missing "+kind+" control")
+        result.file=source.file
+      } else if (construct.edits?.length) {
+        result.file="apps/studio/scripts/studio-"+(["law","invariant","lifecycle"].includes(kind)?"laws":"actions")+".ts"
+        for (const {item,values} of construct.edits) {
+          const panel=await ui.view("","declarations",item)
+          if (panel.section!=="declarations" || panel.item!==item || !available(panel,"save",values))
+            throw new Missing("missing "+kind+" declaration control")
+          const answer=await ui.submit(panel,"save",values)
+          if (!answer.ok) throw Error(item+" · "+answer.message)
+        }
+      } else if (kind==="object") {
         if (!domains.has(ns)) {
           await edit(ui,"+","save",{namespace:ns,...construct.domain})
           domains.add(ns)
