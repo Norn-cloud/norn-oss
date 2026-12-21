@@ -1379,6 +1379,16 @@ fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
         ),
         ("reads: Expense", "reads: Mandate", "reads names"),
         (
+            "company: { principal: \"company\" }",
+            "company: { principal: \"roles\" }",
+            "reserved principal attribute",
+        ),
+        (
+            "branch: { principal: \"branch\" }",
+            "branch: { principal: \"branch\", match: \"in\" }",
+            "as a single value and as a set",
+        ),
+        (
             "manager: [close, file]",
             "manager: [close, file, approve]",
             "grants of floor.desk permits it on every record",

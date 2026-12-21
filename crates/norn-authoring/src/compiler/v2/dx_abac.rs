@@ -13,6 +13,18 @@ use super::model::{AbacDecl, AbacRuleDecl, AccessDecl, MakerCheckerDecl, Princip
 use super::syntax::Scope;
 use crate::compiler::types::CompileError;
 
+const RESERVED_ATTRIBUTES: [&str; 9] = [
+    "scope",
+    "represents",
+    "acted_by",
+    "roles",
+    "org",
+    "entitlement_roles",
+    "entitlement_groups",
+    "entitlement_kinds",
+    "verified_subject",
+];
+
 pub(super) fn abac(
     scope: &Scope,
     registry: &Registry,
@@ -45,6 +57,21 @@ pub(super) fn abac(
 
 pub(super) fn conflict(registry: &Registry, declared: &AccessDecl) -> Option<String> {
     let policies = || registry.locals.access.iter().chain([declared]);
+    let mut matched: BTreeMap<&str, (ResourceCompareOp, &str)> = BTreeMap::new();
+    for policy in policies() {
+        let rules = policy.abac.iter().flat_map(|abac| &abac.rules);
+        for found in rules.flat_map(|rule| rule.principal.values()) {
+            let (op, first) = *matched
+                .entry(found.attribute.as_str())
+                .or_insert((found.op, policy.policy_id.as_str()));
+            if op != found.op {
+                return Some(format!(
+                    "principal attribute {:?} is matched as a single value and as a set, in {first} and {}",
+                    found.attribute, policy.policy_id
+                ));
+            }
+        }
+    }
     for scoped in policies() {
         let rules = scoped.abac.iter().flat_map(|abac| &abac.rules);
         for (index, rule) in rules.enumerate() {
@@ -248,6 +275,12 @@ fn principal_match(scope: &Scope, node: P<Node>) -> Result<PrincipalMatch, Compi
         return Err(access_error(
             attribute_node,
             format!("{attribute:?} is not a principal attribute name"),
+        ));
+    }
+    if RESERVED_ATTRIBUTES.contains(&attribute) {
+        return Err(access_error(
+            attribute_node,
+            format!("{attribute:?} is a reserved principal attribute"),
         ));
     }
     let op = match record.get("match") {
