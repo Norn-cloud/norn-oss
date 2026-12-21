@@ -495,6 +495,8 @@ pub(super) struct ActionDecl {
     pub(super) decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
     #[serde(default)]
     pub(super) count_binding: Option<norn_ir::v2::decision::CountBinding>,
+    #[serde(default)]
+    pub(super) preflight_only: bool,
 }
 
 #[derive(Deserialize)]

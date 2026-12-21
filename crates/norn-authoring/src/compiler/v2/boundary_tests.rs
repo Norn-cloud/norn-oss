@@ -1351,3 +1351,42 @@ fn refusal_rejects_malformed_copy() {
         );
     }
 }
+
+#[test]
+fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
+    let source = include_str!("../../../../norn-cli/tests/fixtures/v2/scoped.ts");
+    let _ = expect_ok(&[("/scoped.ts", source)], &Options::default());
+    for (old, new, reason) in [
+        (
+            "actions: [approve, quote]",
+            "actions: [file]",
+            "principal-relative rule",
+        ),
+        (
+            "id: \"approve\",",
+            "id: \"approve\", global: true,",
+            "principal-relative rule",
+        ),
+        (
+            "{ principal: \"subject_id\" }",
+            "{ principal: \"subject_id\", match: \"in\" }",
+            "match is",
+        ),
+        (
+            "branch: { principal: \"branch\" }",
+            "approved: { principal: \"branch\" }",
+            "not a text or enum property",
+        ),
+        ("reads: Expense", "reads: Mandate", "reads names"),
+    ] {
+        let mutant = source.replacen(old, new, 1);
+        assert_ne!(mutant, source, "{old}");
+        let diagnostics = expect_err(&[("/scoped.ts", mutant.as_str())], &Options::default());
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diag| diag.code == "NORN-V2-ACCESS" && diag.message.contains(reason)),
+            "{old}: {diagnostics:#?}"
+        );
+    }
+}

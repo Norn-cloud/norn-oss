@@ -19,7 +19,7 @@ use super::model::{
 use super::syntax::{Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id};
 use crate::compiler::types::CompileError;
 
-const ACTION_MEMBERS: [&str; 16] = [
+const ACTION_MEMBERS: [&str; 18] = [
     "id",
     "review",
     "decisionBasis",
@@ -36,6 +36,8 @@ const ACTION_MEMBERS: [&str; 16] = [
     "acceptReceipt",
     "distinctFrom",
     "confidentialOutcome",
+    "global",
+    "preflightOnly",
 ];
 const MODES: [(&str, BindingMode); 3] = [
     ("consumes", BindingMode::Consume),
@@ -184,6 +186,8 @@ pub(super) fn action(
         review: None,
         decision_basis,
         count_binding,
+        global: flag(scope, &record, "global")?,
+        preflight_only: flag(scope, &record, "preflightOnly")?,
     };
     if decl.decision_basis.is_some() {
         decl.system_params.insert(
@@ -209,6 +213,12 @@ fn read_aliases(lowered: &Lowered) -> BTreeSet<String> {
         }
     }
     read
+}
+
+fn flag(scope: &Scope, record: &Record, member: &str) -> Result<bool, CompileError> {
+    record
+        .get(member)
+        .map_or(Ok(false), |node| scope.boolean(node))
 }
 
 fn parse_action_access(

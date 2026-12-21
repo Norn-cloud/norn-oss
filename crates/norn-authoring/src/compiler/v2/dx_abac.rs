@@ -1,14 +1,15 @@
 use std::collections::BTreeMap;
 
+use norn_ir::access::ResourceCompareOp;
 use norn_ir::v2::claims::{BindingMode, ResourceBinding};
 use norn_ir::v2::ty::CoreType;
 use norn_ir::{ObjectTypeName, PropertyId};
-use tsrs_ast::Node;
+use tsrs_ast::{Kind, Node};
 use tsrs_core::P;
 
-use super::dx::{Registry, names};
+use super::dx::{Registry, names, object_ref};
 use super::dx_policy::action_ref;
-use super::model::{AbacDecl, AbacRuleDecl, MakerCheckerDecl};
+use super::model::{AbacDecl, AbacRuleDecl, MakerCheckerDecl, PrincipalMatch};
 use super::syntax::Scope;
 use crate::compiler::types::CompileError;
 
@@ -89,37 +90,74 @@ fn maker_checker(
 }
 
 fn rule(scope: &Scope, registry: &Registry, node: P<Node>) -> Result<AbacRuleDecl, CompileError> {
-    let record = scope.record(
-        node,
-        &["roles", "actions", "resource"],
-        &["roles", "actions"],
-    )?;
+    let record = scope.record(node, &["roles", "actions", "reads", "resource"], &["roles"])?;
     let roles = names(scope, record.require("roles")?)?;
     let mut actions = Vec::new();
     let mut resource_type: Option<ObjectTypeName> = None;
-    for item in scope.list(record.require("actions")?)? {
-        let action = action_ref(scope, registry, item)?;
-        let object_type = primary(registry, &action, item)?.object_type.clone();
+    let mut unscopable = None;
+    if let Some(list) = record.get("actions") {
+        for item in scope.list(list)? {
+            let action = action_ref(scope, registry, item)?;
+            let binding = primary(registry, &action, item)?;
+            if binding.mode == BindingMode::Produce
+                || registry.locals.global_actions.contains(&action)
+            {
+                unscopable = Some(item);
+            }
+            let object_type = binding.object_type.clone();
+            if resource_type
+                .as_ref()
+                .is_some_and(|seen| *seen != object_type)
+            {
+                return Err(access_error(
+                    item,
+                    "every action of one abac rule governs the same primary object type",
+                ));
+            }
+            resource_type = Some(object_type);
+            actions.push(action);
+        }
+    }
+    let reads = record.get("reads");
+    if let Some(item) = reads {
+        let object_type = object_ref(scope, registry, item)?;
         if resource_type
             .as_ref()
             .is_some_and(|seen| *seen != object_type)
         {
             return Err(access_error(
                 item,
-                "every action of one abac rule governs the same primary object type",
+                "reads names the primary object type of the rule's actions",
             ));
         }
         resource_type = Some(object_type);
-        actions.push(action);
     }
     let Some(resource_type) = resource_type else {
-        return Err(access_error(node, "an abac rule names at least one action"));
+        return Err(access_error(
+            node,
+            "an abac rule names at least one action or reads an object",
+        ));
     };
     let mut resource = BTreeMap::new();
+    let mut principal = BTreeMap::new();
     if let Some(node) = record.get("resource") {
         for (name, value, prop) in scope.entries(node)? {
+            let ty = property(registry, &resource_type, name);
+            if scope.deref(value).kind() == Kind::ObjectLiteralExpression {
+                if !matches!(ty, Some(CoreType::Text { .. } | CoreType::Enum { .. })) {
+                    return Err(access_error(
+                        prop,
+                        format!(
+                            "{name:?} is not a text or enum property of {}",
+                            resource_type.0
+                        ),
+                    ));
+                }
+                principal.insert(name.to_owned(), principal_match(scope, value)?);
+                continue;
+            }
             let literal = scope.string(value)?;
-            if !literal_fits(property(registry, &resource_type, name), literal) {
+            if !literal_fits(ty, literal) {
                 return Err(access_error(
                     prop,
                     format!(
@@ -131,11 +169,58 @@ fn rule(scope: &Scope, registry: &Registry, node: P<Node>) -> Result<AbacRuleDec
             resource.insert(name.to_owned(), literal.to_owned());
         }
     }
+    if let Some(item) = unscopable
+        && !principal.is_empty()
+    {
+        return Err(access_error(
+            item,
+            "a principal-relative rule cannot govern a global action or one that creates its primary record",
+        ));
+    }
     Ok(AbacRuleDecl {
         roles,
         actions,
         resource_type,
         resource,
+        principal,
+        reads: reads.is_some(),
+    })
+}
+
+fn principal_match(scope: &Scope, node: P<Node>) -> Result<PrincipalMatch, CompileError> {
+    let record = scope.record(node, &["principal", "match"], &["principal"])?;
+    let attribute_node = record.require("principal")?;
+    let attribute = scope.string(attribute_node)?;
+    let named = attribute
+        .bytes()
+        .enumerate()
+        .all(|(index, byte)| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' => true,
+            b'0'..=b'9' => index > 0,
+            _ => false,
+        });
+    if attribute.is_empty() || !named {
+        return Err(access_error(
+            attribute_node,
+            format!("{attribute:?} is not a principal attribute name"),
+        ));
+    }
+    let op = match record.get("match") {
+        None => ResourceCompareOp::Eq,
+        Some(node) => match scope.string(node)? {
+            "eq" => ResourceCompareOp::Eq,
+            "in" if !matches!(attribute, "id" | "subject_id") => ResourceCompareOp::In,
+            _ => {
+                return Err(access_error(
+                    node,
+                    "match is \"eq\", or \"in\" for a string-set attribute",
+                ));
+            }
+        },
+    };
+    Ok(PrincipalMatch {
+        attribute: attribute.to_owned(),
+        op,
     })
 }
 

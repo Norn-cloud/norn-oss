@@ -237,6 +237,10 @@ pub struct ActionDecl {
     pub decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count_binding: Option<norn_ir::v2::decision::CountBinding>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub global: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preflight_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -360,6 +364,17 @@ pub struct AbacRuleDecl {
     pub resource_type: ObjectTypeName,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resource: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub principal: BTreeMap<String, PrincipalMatch>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrincipalMatch {
+    pub attribute: String,
+    pub op: norn_ir::access::ResourceCompareOp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

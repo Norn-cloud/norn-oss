@@ -270,6 +270,11 @@ where
         .v2_policy()
         .ok_or_else(|| unwired("the host supplies no v2 definitions"))?;
     let decl = &ext.action;
+    if decl.preflight_only && capture.is_none() {
+        return Err(denied(
+            "this action is preflight-only and cannot commit".to_owned(),
+        ));
+    }
     if decl.review.is_some() && review.is_none() {
         return Err(invalid("review"));
     }

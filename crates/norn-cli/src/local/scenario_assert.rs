@@ -361,6 +361,30 @@ pub(super) fn check_action_result(
     }
 }
 
+pub(super) fn check_preflight_result(
+    status: u16,
+    body: &str,
+    expect: &StepExpect,
+) -> Result<(), String> {
+    if status == 200 {
+        return reject_unexpected_success(expect);
+    }
+    if expect_ok_default(expect) {
+        return Err(format!("expected ok, got {status} {body}"));
+    }
+    let wire = RuntimeValue::from_json_text(body).map_err(|err| err.to_string())?;
+    let code = wire
+        .get("refusal")
+        .and_then(|refusal| refusal.get("code"))
+        .and_then(RuntimeValue::as_str);
+    match &expect.status.refusal_code {
+        Some(expected) if code != Some(expected.as_str()) => {
+            Err(format!("expected refusalCode `{expected}`, got {code:?}"))
+        }
+        Some(_) | None => Ok(()),
+    }
+}
+
 pub(super) fn check_get_object_result(
     result: Result<DisclosedQueriedObject, Refusal>,
     expect: &StepExpect,
