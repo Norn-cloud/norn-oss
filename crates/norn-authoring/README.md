@@ -1,6 +1,6 @@
 # norn-authoring
 
-Native TypeScript authoring compiler and formatter for `@norn/authoring/v2`. See the [Rust API](src/lib.rs), [v2 API](../../tools/norn-ts/src/v2/index.ts), [authoring handbook](../../docs/authoring/agent-handbook.md) and [compiler parity tests](tests/compiler_parity.rs).
+Native TypeScript authoring compiler and formatter for `@norn/authoring/v2`. See the [Rust API](src/lib.rs), [v2 API](../../tools/norn-ts/src/v2/index.ts), [authoring handbook](../../docs/authoring/agent-handbook.md) and [compiler integration tests](tests/suites.rs).
 
 ## Norn v2 agent skill (typed Core)
 
