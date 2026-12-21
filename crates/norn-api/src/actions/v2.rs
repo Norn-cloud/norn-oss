@@ -248,10 +248,15 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         return Some((StatusCode::OK, rendered));
     }
     let subject = principal.subject.clone();
+    let permitted = message(action, verb, body.as_bytes())
+        .ok()
+        .and_then(|msg| native::authorizes(host, &subject, &msg, &hosted.primary(&msg)?))
+        .unwrap_or(false);
     let readable = |cell: &Cell<E>, key: &FactKey| key_readable(host, access, &subject, cell, key);
     let caller = Caller {
         principal,
         now_ms,
+        permitted,
         readable: &readable,
     };
     let Ok(mut cell) = host.cell() else {
@@ -472,6 +477,7 @@ pub type Cell<S> = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, S>;
 pub struct Caller<'r, S: SqlEngine> {
     pub principal: Principal,
     pub now_ms: u64,
+    pub permitted: bool,
     pub readable: &'r dyn Fn(&Cell<S>, &FactKey) -> bool,
 }
 
@@ -619,12 +625,12 @@ impl HostedCell {
         };
         self.shared
             .policies
-            .issue_in_scope(
+            .issue_decided(
                 &self.shared.defs,
                 &caller.principal,
                 msg,
                 &self.scope_wire,
-                &self.scope_key,
+                caller.permitted,
                 grant,
             )
             .map_err(|error| refusal("action.invalid", RefusalCategory::Invalid, &error.0))
@@ -646,6 +652,10 @@ impl HostedCell {
         caller: &Caller<'_, S>,
         msg: &ActionMsg,
     ) -> Result<(Committed, norn_cell::Receipt, super::ActionCallOutcome), Box<RefusalV2>> {
+        let declared = self.shared.defs.actions.get(&msg.action_id);
+        if let Some(refused) = declared.and_then(norn_cell_wasm::commit_refusal) {
+            return Err(Box::new(refused));
+        }
         let decided = self.decide(cell, caller, msg)?;
         if let Some(recorded) = decided.replayed {
             return self.replayed(cell, &recorded, msg);
@@ -725,6 +735,16 @@ impl HostedCell {
             },
             receipt,
             super::ActionCallOutcome::Replayed,
+        ))
+    }
+
+    fn primary(&self, msg: &ActionMsg) -> Option<FactKey> {
+        let action = self.shared.defs.actions.get(&msg.action_id)?;
+        let name = action.primary()?;
+        let object_type = action.binding_type(name)?;
+        Some(FactKey::new(
+            object_type.0.clone(),
+            msg.ids.get(name)?.clone(),
         ))
     }
 

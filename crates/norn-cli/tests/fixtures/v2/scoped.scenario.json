@@ -23,6 +23,8 @@
     {"op": "get_object", "type": "floor.Mandate", "id": "m-c1", "actor": {"userId": "c1", "roles": ["cashier"]}, "expect": {"fields": {"holder": "c1"}}},
     {"op": "get_object", "type": "floor.Mandate", "id": "m-c2", "actor": {"userId": "c1", "roles": ["cashier"]}, "expect": {"ok": false, "refusalCode": "object.not_found"}},
     {"op": "list_objects", "type": "floor.Mandate", "actor": {"userId": "o1", "roles": ["owner"]}, "expect": {"count": 2}},
+    {"op": "action", "actionId": "floor.close", "idempotencyKey": "pre-cl-c1", "actor": {"userId": "c1", "roles": ["cashier"]}, "preflight": true, "input": {"ids": {"period": "p1"}, "input": {}}, "expect": {"refusalCode": "action.permission_denied"}},
+    {"op": "action", "actionId": "floor.close", "idempotencyKey": "pre-cl-m1", "actor": {"userId": "m1", "roles": ["manager"], "attributes": {"company": "north", "branch": "east"}}, "preflight": true, "input": {"ids": {"period": "p1"}, "input": {}}, "expect": {"ok": true}},
     {"op": "action", "actionId": "floor.close", "idempotencyKey": "cl-c1", "actor": {"userId": "c1", "roles": ["cashier"]}, "input": {"ids": {"period": "p1"}, "input": {}}, "expect": {"refusalCode": "action.permission_denied"}},
     {"op": "action", "actionId": "floor.close", "idempotencyKey": "cl-o1", "actor": {"userId": "o1", "roles": ["owner"]}, "input": {"ids": {"period": "p1"}, "input": {}}, "expect": {"refusalCode": "action.permission_denied"}},
     {"op": "action", "actionId": "floor.close", "idempotencyKey": "cl-m1", "actor": {"userId": "m1", "roles": ["manager"], "attributes": {"company": "north", "branch": "east"}}, "input": {"ids": {"period": "p1"}, "input": {}}, "expect": {"assertReceipt": true}}

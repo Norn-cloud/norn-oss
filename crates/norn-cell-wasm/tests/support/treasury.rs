@@ -20,7 +20,14 @@ pub(crate) fn fixture(key: &SigningKey) -> (String, Policies) {
     let pol = Policies::compile(CEDAR, &from_str::<Vec<_>>(ACCESS).expect("a"), &sc).expect("p");
     let mut b: Value = from_str(BUNDLE).expect("b");
     let m = b.as_object_mut().expect("obj");
-    m.insert("authoring".into(), from_str(COMPILED).expect("c"));
+    let mut authoring: Value = from_str(COMPILED).expect("c");
+    let flagged = authoring
+        .pointer_mut("/definitions/9/payload")
+        .and_then(Value::as_object_mut)
+        .expect("begin_count");
+    flagged.insert("preflightOnly".into(), json!(true));
+    flagged.insert("global".into(), json!(true));
+    m.insert("authoring".into(), authoring);
     let pk = hex(key.verifying_key().as_bytes());
     m.insert("authz".into(), json!({"key": pk, "policies": pol.hashes()}));
     m.insert("scope".into(), json!(sc));

@@ -208,6 +208,10 @@ pub struct ActionDef {
     decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
     #[serde(default)]
     count_binding: Option<norn_ir::v2::decision::CountBinding>,
+    #[serde(default)]
+    pub global: bool,
+    #[serde(default)]
+    pub preflight_only: bool,
 }
 
 impl ActionDef {
@@ -383,6 +387,14 @@ impl Action {
             .chain(self.guards.iter().flat_map(|guard| {
                 std::iter::once(&guard.rule).chain(guard.payload.iter().map(|(_, rule)| rule))
             }))
+    }
+
+    pub fn primary(&self) -> Option<&str> {
+        let bindings = &self.def.contract.bindings;
+        BindingMode::PRIMARY_ORDER
+            .into_iter()
+            .find_map(|mode| bindings.iter().find(|binding| binding.mode == mode))
+            .map(|binding| binding.name.as_str())
     }
 
     pub fn trigger(&self) -> Option<&str> {

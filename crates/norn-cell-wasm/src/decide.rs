@@ -793,6 +793,14 @@ fn claims(
     Ok((delta, reads))
 }
 
+#[must_use]
+pub fn commit_refusal(action: &Action) -> Option<RefusalV2> {
+    action
+        .def
+        .preflight_only
+        .then(|| unauthorized("this action is preflight-only and cannot commit".to_owned()))
+}
+
 fn unauthorized(code: String) -> RefusalV2 {
     token_refusal(&code).unwrap_or_else(|| refuse(V2Stop::<()>::Unauthorized(code).refusal()))
 }

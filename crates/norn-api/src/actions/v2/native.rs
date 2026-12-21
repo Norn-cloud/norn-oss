@@ -10,7 +10,8 @@ use norn_cell::{HistoricalEvidence, KnowledgeCutoff, MAIN_WORLD, Receipt, engine
 use norn_cell_wasm::ActionMsg;
 use norn_ir::{ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{
-    ActionCall, ActionOutcome, DecisionTurn, LogicalTime, Refusable as _, World, commit_action,
+    ActionAuthorizer as _, ActionAuthzRequest, ActionCall, ActionOutcome, CellHost as _,
+    DecisionTurn, FactKey, LogicalTime, Refusable as _, World, commit_action,
 };
 
 use super::{Mount, message, original_receipt, output, response as wire};
@@ -179,6 +180,7 @@ pub(crate) fn call_pinned<E: SqlEngine>(
     let caller = super::Caller {
         principal,
         now_ms,
+        permitted: false,
         readable: &readable,
     };
     let _epoch = host.definition_read()?;
@@ -419,11 +421,6 @@ fn build_call<'a, E: SqlEngine>(
     actor: String,
     now: u64,
 ) -> ActionCall<'a> {
-    let ids = msg
-        .ids
-        .into_iter()
-        .map(|(name, id)| (name, RuntimeValue::String(id)))
-        .collect();
     let turn = DecisionTurn {
         id: format!("{}/{}", action.action_id, msg.idempotency_key),
         now: LogicalTime::from_millis(now),
@@ -434,24 +431,68 @@ fn build_call<'a, E: SqlEngine>(
         action,
         action_artifact_id: &artifact.artifact_id,
         action_version: &artifact.version,
-        scope: BTreeMap::from([
-            ("orgId".to_owned(), host.scope().org_id.clone()),
-            (
-                "environmentId".to_owned(),
-                host.scope().environment_id.clone(),
-            ),
-        ]),
+        scope: call_scope(host),
         actor,
         approved_intent: None,
         object_type: None,
         trace: None,
         turn,
         idempotency_key: msg.idempotency_key,
-        input: RuntimeObject::from([
-            ("ids".to_owned(), RuntimeValue::Object(ids)),
-            ("input".to_owned(), RuntimeValue::Object(msg.input)),
-        ]),
+        input: call_input(msg.ids, msg.input),
     }
+}
+
+fn call_scope<E: SqlEngine>(host: &DevHost<E>) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("orgId".to_owned(), host.scope().org_id.clone()),
+        (
+            "environmentId".to_owned(),
+            host.scope().environment_id.clone(),
+        ),
+    ])
+}
+
+fn call_input(ids: BTreeMap<String, String>, input: RuntimeObject) -> RuntimeObject {
+    let ids = ids
+        .into_iter()
+        .map(|(name, id)| (name, RuntimeValue::String(id)))
+        .collect();
+    RuntimeObject::from([
+        ("ids".to_owned(), RuntimeValue::Object(ids)),
+        ("input".to_owned(), RuntimeValue::Object(input)),
+    ])
+}
+
+pub(super) fn authorizes<E: SqlEngine>(
+    host: &DevHost<E>,
+    subject: &str,
+    msg: &ActionMsg,
+    target: &FactKey,
+) -> Option<bool> {
+    let _epoch = host.definition_read().ok()?;
+    let mut mount = host.hosted_v2.lock().ok()?;
+    let cell = host.cell().ok()?;
+    let retained = installed(&mut mount, &cell, None).ok()?;
+    drop(mount);
+    retained.check_authority(host).ok()?;
+    let (_, action) = retained.actions.get(&msg.action_id)?;
+    let values = cell.load(target).ok()?.values;
+    let scope = call_scope(host);
+    let input = call_input(msg.ids.clone(), msg.input.clone());
+    let authority = KernelAuthorizer(
+        host.authorizer.as_ref(),
+        host.scope(),
+        Some(&retained.policy),
+    );
+    let verdict = authority.authorize(&ActionAuthzRequest {
+        action,
+        scope: &scope,
+        actor: subject,
+        input: &input,
+        target,
+        target_values: values.as_ref(),
+    });
+    Some(verdict.is_ok())
 }
 
 fn receipt<E: SqlEngine>(

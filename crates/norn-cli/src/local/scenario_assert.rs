@@ -385,6 +385,38 @@ pub(super) fn check_preflight_result(
     }
 }
 
+fn wire_text(body: &str, outer: &str, inner: &str) -> Option<String> {
+    let wire = RuntimeValue::from_json_text(body).ok()?;
+    let text = wire.get(outer)?.get(inner)?.as_str()?;
+    Some(text.to_owned())
+}
+
+pub(super) fn check_replica_result(
+    native: (u16, &str),
+    capability: (u16, &str),
+    snapshot: u16,
+) -> Result<(), String> {
+    let refused = wire_text(native.1, "refusal", "code");
+    let expected = match (native.0, refused.as_deref()) {
+        (200, _) => "allow",
+        (_, Some("action.permission_denied")) => "deny",
+        _ => return Ok(()),
+    };
+    let decision = wire_text(capability.1, "claims", "decision");
+    if capability.0 != 200 || decision.as_deref() != Some(expected) {
+        return Err(format!(
+            "expected the replica capability to {expected}, got {} {}",
+            capability.0, capability.1
+        ));
+    }
+    if (snapshot == 200) != (expected == "allow") {
+        return Err(format!(
+            "expected the replica snapshot to {expected}, got {snapshot}"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn check_get_object_result(
     result: Result<DisclosedQueriedObject, Refusal>,
     expect: &StepExpect,
