@@ -41,6 +41,9 @@ impl Samples {
         trials: &mut usize,
         mut propose: impl FnMut(&Row) -> Analysis<Option<T>>,
     ) -> Analysis<Option<T>> {
+        if *trials >= MAX_TRIALS {
+            return Ok(None);
+        }
         *trials = trials.saturating_add(1);
         let result = propose(input)?;
         if result.is_none()
@@ -120,18 +123,17 @@ impl<'a> Search<'a> {
                 }
                 let Some(after) = inputs
                     .attempt(input, Some(before), peer, &mut self.trials, |candidate| {
-                        action.propose(before, candidate, peer, fuel)
+                        Ok(action
+                            .propose(before, candidate, peer, fuel)?
+                            .filter(|row| {
+                                self.effective
+                                    .is_none_or(|ty| super::named::accepts(ty, row))
+                            }))
                     })
                     .map_err(|why| why.writer(id))?
                 else {
                     continue;
                 };
-                if self
-                    .effective
-                    .is_some_and(|ty| !super::named::accepts(ty, &after))
-                {
-                    continue;
-                }
                 for (law_id, law) in self.laws {
                     if !law.test(&after, &empty, fuel)? {
                         return Err(

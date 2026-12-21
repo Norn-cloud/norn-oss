@@ -66,6 +66,35 @@ fn top_level_or_refusal_with_out_of_projection_identity_check_proves_both_rows()
 }
 
 #[test]
+fn total_conditional_alternative_cannot_hide_or_replace_the_capacity_guard() -> Result<()> {
+    let source = mixed_source(
+        r#"(ctx.pool.marker === "hold" ? true : ctx.input.marker !== ctx.pool.marker) || E.add(ctx.pool.used, ctx.input.amount) > ctx.pool.capacity"#,
+    );
+    assert_all_proved(&source, &CAPACITY)?;
+    let report = check(&source, true)?;
+    let parent = find(
+        &report,
+        "/obligations/intent/objects",
+        "/objectType",
+        CAPACITY.root.0,
+    )?;
+    assert_eq!(
+        parent
+            .pointer("/analysis/weakenedRefusals/alloc.reserve")
+            .and_then(serde_json::Value::as_u64),
+        Some(1)
+    );
+    let invalid = rewrite(
+        &source,
+        &[(
+            "|| E.add(ctx.pool.used, ctx.input.amount) > ctx.pool.capacity",
+            "|| ctx.pool.used > ctx.pool.capacity",
+        )],
+    );
+    assert_unproved_pair(&invalid, &CAPACITY)
+}
+
+#[test]
 fn weakening_does_not_turn_a_contradictory_refusal_into_a_witness() -> Result<()> {
     let source = mixed_source(&format!(
         "ctx.input.marker === ctx.pool.marker || {MIXED_OR_GUARD}"

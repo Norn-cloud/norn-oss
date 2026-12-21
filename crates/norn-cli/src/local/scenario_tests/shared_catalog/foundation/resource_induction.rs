@@ -1,3 +1,5 @@
+mod presence;
+
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};

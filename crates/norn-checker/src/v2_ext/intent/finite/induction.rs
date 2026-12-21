@@ -112,20 +112,6 @@ fn prove_writer<'a>(
         .iter()
         .map(|guard| guard.split_refusal(&mut remaining, fuel))
         .collect::<Result<Vec<_>>>()?;
-    let guards: Vec<_> = action
-        .refusals
-        .iter()
-        .zip(&alternatives)
-        .enumerate()
-        .flat_map(|(index, (guard, parts))| {
-            let terms = if parts.is_empty() {
-                std::slice::from_ref(guard)
-            } else {
-                parts.as_slice()
-            };
-            terms.iter().map(move |term| (index, term))
-        })
-        .collect();
     let mut evidence = WriterEvidence::default();
     for part in parts {
         let fields = &part.fields;
@@ -134,23 +120,27 @@ fn prove_writer<'a>(
             continue;
         }
         let laws = part.laws.values().copied();
-        let projection =
-            projection::Projection::new(fields, action, laws.clone(), guards.iter().copied())?;
-        for &(index, _) in &projection.refusals {
-            evidence.retained.insert(index);
-        }
-        for (index, parts) in alternatives
+        let choices: Vec<_> = alternatives
+            .iter()
+            .zip(&action.refusals)
+            .map(|(split, guard)| split.for_component(guard, fields))
+            .collect();
+        let guards = choices
             .iter()
             .enumerate()
-            .filter(|(_, parts)| !parts.is_empty())
-        {
+            .flat_map(|(index, (terms, _))| terms.iter().map(move |term| (index, term)));
+        let projection = projection::Projection::new(fields, action, laws.clone(), guards)?;
+        for (index, &(_, total)) in choices.iter().enumerate() {
             let used = projection
                 .refusals
                 .iter()
                 .filter(|(i, _)| *i == index)
                 .count();
-            if used > 0 && used < parts.len() {
-                evidence.partial.insert(index);
+            if used > 0 {
+                evidence.retained.insert(index);
+                if used < total {
+                    evidence.partial.insert(index);
+                }
             }
         }
         if part.laws.is_empty() {

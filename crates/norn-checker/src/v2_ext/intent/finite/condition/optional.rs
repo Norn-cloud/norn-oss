@@ -7,6 +7,8 @@ use super::{Formula, Result, Scope, exact_type};
 #[derive(Clone, Copy)]
 pub(super) enum Operand {
     Scalar(ValueId),
+    Presence(ValueId),
+    AlwaysPresent,
     Optional { present: ValueId, payload: ValueId },
 }
 
@@ -59,10 +61,17 @@ impl Formula {
             arg,
         } = &term.op
         {
-            let Operand::Optional { present, .. } = lookup(mapped, *arg)? else {
-                return Err("expected optional presence operand".into());
-            };
-            present
+            match lookup(mapped, *arg)? {
+                Operand::Optional { present, .. } | Operand::Presence(present) => present,
+                Operand::AlwaysPresent => self.bind_local(
+                    local,
+                    CoreType::Bool,
+                    Op::Const {
+                        value: Literal::Bool(true),
+                    },
+                )?,
+                Operand::Scalar(_) => return Err("expected optional presence operand".into()),
+            }
         } else if let Op::Unwrap { value } = &term.op {
             let Some((Operand::Optional { payload, .. }, CoreType::Option { inner })) =
                 mapped.get(value)

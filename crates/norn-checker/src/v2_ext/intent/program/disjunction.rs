@@ -75,6 +75,28 @@ pub(in super::super) fn slice(body: &Block, result: ValueId) -> Option<Block> {
     Some(Block { lets, result })
 }
 
+pub(in super::super) struct Split {
+    parts: Vec<Program>,
+    total: usize,
+}
+
+impl Split {
+    pub(in super::super) fn for_component<'a>(
+        &'a self,
+        original: &'a Program,
+        fields: &super::Shape,
+    ) -> (&'a [Program], usize) {
+        if self.parts.is_empty()
+            || (self.parts.len() != self.total
+                && original.read_fields().all(|key| fields.contains_key(key)))
+        {
+            (std::slice::from_ref(original), 1)
+        } else {
+            (&self.parts, self.total)
+        }
+    }
+}
+
 impl Program {
     fn branch(&self, core: &CoreProgram, body: Block) -> Option<Self> {
         let old = self.facts.admitted().read_types();
@@ -111,37 +133,41 @@ impl Program {
         &self,
         remaining: &mut usize,
         fuel: &mut TurnFuel,
-    ) -> Result<Vec<Self>> {
+    ) -> Result<Split> {
+        let mut split = Split {
+            parts: Vec::new(),
+            total: 0,
+        };
         if *remaining < 2 || self.output != CoreType::Bool || self.has_read_conversions() {
-            return Ok(Vec::new());
+            return Ok(split);
         }
         let core = self.total_program()?;
         if !core.body.lets.iter().any(|term| {
             term.id == core.body.result && matches!(&term.op, Op::Bin { fun: BinOp::Or, .. })
         }) {
-            return Ok(Vec::new());
+            return Ok(split);
         }
         let mut terms = 0usize;
         super::each_op(core, &mut |_| terms = terms.saturating_add(1));
         let work = u64::try_from(terms).map_err(|_err| FUEL_ERROR)?;
         fuel.charge(work).map_err(|_err| FUEL_ERROR)?;
         if terms > MAX_TERMS {
-            return Ok(Vec::new());
+            return Ok(split);
         }
         let outputs = leaves(core);
         if outputs.len() < 2 || outputs.len() > *remaining {
-            return Ok(Vec::new());
+            return Ok(split);
         }
-        let mut parts = Vec::with_capacity(outputs.len());
+        split.total = outputs.len();
         for output in outputs {
-            *remaining = remaining.saturating_sub(1);
             fuel.charge(work).map_err(|_err| FUEL_ERROR)?;
-            let Some(branch) = slice(&core.body, output).and_then(|block| self.branch(core, block))
-            else {
-                return Ok(Vec::new());
-            };
-            parts.push(branch);
+            if let Some(branch) =
+                slice(&core.body, output).and_then(|block| self.branch(core, block))
+            {
+                *remaining = remaining.saturating_sub(1);
+                split.parts.push(branch);
+            }
         }
-        Ok(parts)
+        Ok(split)
     }
 }

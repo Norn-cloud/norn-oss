@@ -13,6 +13,7 @@ pub(in super::super) enum ReadConversion {
     Exact,
     Narrowed,
     PresenceOnly,
+    AlwaysPresent,
 }
 
 fn currency_fits_text(max_bytes: u32, declared: &CoreType) -> Result<bool> {
@@ -147,6 +148,26 @@ fn narrow_scalar(actual: &CoreType, declared: &CoreType) -> Result<ReadConversio
     Err("incompatible inherited row read type".into())
 }
 
+fn presence_conversion(actual: &CoreType, declared: &CoreType) -> Result<bool> {
+    match (actual, declared) {
+        (CoreType::Currency, CoreType::Text { max_bytes }) => {
+            currency_fits_text(*max_bytes, declared)
+        }
+        (CoreType::Currency, CoreType::Enum { values }) => {
+            Ok(norn_ir::ISO_4217.iter().all(|code| values.contains(*code)))
+        }
+        (CoreType::Enum { values }, CoreType::Text { max_bytes }) => {
+            let domain = Abs::of(declared)?;
+            Ok(!values.is_empty()
+                && values.iter().all(|label| {
+                    u32::try_from(label.len()).is_ok_and(|n| n <= *max_bytes)
+                        && domain.contains(&norn_core::Value::Text(label.clone()))
+                }))
+        }
+        _ => Ok(false),
+    }
+}
+
 pub(in super::super) fn classify_read(
     actual: &CoreType,
     declared: &CoreType,
@@ -158,15 +179,17 @@ pub(in super::super) fn classify_read(
         {
             return Err("nested optional reads are not supported".into());
         }
-        if let (CoreType::Currency, CoreType::Text { max_bytes }) = (a.as_ref(), d.as_ref()) {
-            if presence_only_use && currency_fits_text(*max_bytes, d)? {
-                return Ok(ReadConversion::PresenceOnly);
-            }
-            return Err(
-                "optional currency to text read requires representable presence-only use".into(),
-            );
+        if presence_only_use && presence_conversion(a, d)? {
+            return Ok(ReadConversion::PresenceOnly);
         }
         return narrow_scalar(a, d);
+    }
+    if presence_only_use
+        && let CoreType::Option { inner } = declared
+        && !matches!(inner.as_ref(), CoreType::Option { .. })
+        && (presence_conversion(actual, inner)? || narrow_scalar(actual, inner).is_ok())
+    {
+        return Ok(ReadConversion::AlwaysPresent);
     }
     if matches!(actual, CoreType::Option { .. }) || matches!(declared, CoreType::Option { .. }) {
         return Err("optionality mismatch in inherited row read".into());
@@ -500,12 +523,75 @@ mod tests {
     }
 
     #[test]
+    fn inherited_presence_preserves_all_labels_and_non_null_fields() -> Result<()> {
+        let short_text = opt(CoreType::Text { max_bytes: 3 });
+        let iso = opt(enums(&norn_ir::ISO_4217));
+        let stored_unit = enums(&["kg", "día"]);
+        let text = opt(CoreType::Text { max_bytes: 4 });
+        for (stored, required) in [
+            (CoreType::Currency, short_text.clone()),
+            (CoreType::Currency, iso.clone()),
+            (stored_unit.clone(), text.clone()),
+            (CoreType::Bool, opt(CoreType::Bool)),
+            (
+                dec(2, "0.00", "1.00", None),
+                opt(dec(2, "-1.00", "1.00", None)),
+            ),
+        ] {
+            assert_eq!(
+                classify_read(&stored, &required, true)?,
+                ReadConversion::AlwaysPresent
+            );
+            assert!(classify_read(&stored, &required, false).is_err());
+        }
+        assert_eq!(
+            classify_read(&opt(stored_unit.clone()), &text, true)?,
+            ReadConversion::PresenceOnly
+        );
+        assert_eq!(
+            classify_read(&opt(CoreType::Currency), &iso, true)?,
+            ReadConversion::PresenceOnly
+        );
+        assert_classify_rejected(&[
+            (stored_unit.clone(), short_text.clone(), true),
+            (opt(stored_unit.clone()), short_text.clone(), true),
+            (opt(stored_unit), text, false),
+            (enums(&[]), short_text, true),
+            (opt(CoreType::Currency), iso, false),
+            (CoreType::Currency, opt(enums(&["USD", "EUR"])), true),
+            (
+                CoreType::Currency,
+                opt(CoreType::Text { max_bytes: 2 }),
+                true,
+            ),
+            (CoreType::Currency, opt(opt(CoreType::Currency)), true),
+            (opt(CoreType::Bool), CoreType::Bool, true),
+            (
+                dec(3, "0.000", "1.000", None),
+                opt(dec(2, "0.00", "1.00", None)),
+                true,
+            ),
+            (
+                dec(2, "0.00", "2.00", None),
+                opt(dec(2, "0.00", "1.00", None)),
+                true,
+            ),
+            (
+                qty("kg", 2, "0.00", "1.00"),
+                opt(qty("g", 2, "0.00", "1.00")),
+                true,
+            ),
+        ]);
+        Ok(())
+    }
+
+    #[test]
     fn classify_read_rejects_option_presence_and_unsupported_types() {
         assert_classify_rejected(&[
             (
                 opt(enums(&["USD"])),
                 opt(CoreType::Text { max_bytes: 16 }),
-                true,
+                false,
             ),
             (CoreType::Currency, CoreType::Text { max_bytes: 560 }, true),
             (
@@ -686,7 +772,13 @@ mod tests {
             1,
             &CoreType::Bool,
         );
-        assert_inherited_rejected(&shape, &[currency_eq, currency_unwrap, too_short]);
+        let cases = [currency_eq, currency_unwrap, too_short];
+        assert_inherited_rejected(&shape, &cases);
+        for ty in [CoreType::Currency, enums(&["USD"]), opt(enums(&["USD"]))] {
+            let mut required = shape.clone();
+            required.insert("currency".to_owned(), ty);
+            assert_inherited_rejected(&required, &cases);
+        }
     }
 
     #[test]

@@ -162,7 +162,7 @@ pub(in super::super) fn establish(
             let Some(input) = writer.inputs.rows.get(sample) else {
                 continue;
             };
-            if trials == MAX_TRIALS {
+            if trials >= MAX_TRIALS {
                 return Err("trial limit for coupled writer reachability".into());
             }
             more |= writer.inputs.rows.len() > sample.saturating_add(1);

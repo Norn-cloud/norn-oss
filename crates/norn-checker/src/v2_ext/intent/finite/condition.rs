@@ -52,17 +52,26 @@ impl Slot {
                 Ok(self.value)
             }
             Some(ReadConversion::PresenceOnly) => {
-                if !exact_type(ty.non_optional())
-                    || !matches!(self.value, Operand::Optional { .. })
-                    || !matches!(
-                        &self.range,
-                        Abs::Opt { inner, .. } if matches!(inner.as_ref(), Abs::Currency)
-                    )
+                let Operand::Optional { present, .. } = self.value else {
+                    return Err("expected optional row for a presence check".into());
+                };
+                if !matches!(&self.range, Abs::Opt { .. })
+                    || !crate::ifc::v2::admission::within(&self.range, &Abs::of(&self.ty)?)
                     || classify_read(&self.ty, ty, true)? != ReadConversion::PresenceOnly
                 {
                     return Err("incompatible presence-only row substitution".into());
                 }
-                Ok(self.value)
+                Ok(Operand::Presence(present))
+            }
+            Some(ReadConversion::AlwaysPresent) => {
+                if !matches!(self.value, Operand::Scalar(_))
+                    || matches!(&self.range, Abs::Opt { .. })
+                    || !crate::ifc::v2::admission::within(&self.range, &Abs::of(&self.ty)?)
+                    || classify_read(&self.ty, ty, true)? != ReadConversion::AlwaysPresent
+                {
+                    return Err("incompatible required row for a presence check".into());
+                }
+                Ok(Operand::AlwaysPresent)
             }
         }
     }
@@ -200,7 +209,10 @@ impl Formula {
                     if conversion.is_some() && !bindings.allow_read_conversions {
                         return Err("inherited read conversion is not allowed here".into());
                     }
-                    if conversion == Some(ReadConversion::PresenceOnly) {
+                    if matches!(
+                        conversion,
+                        Some(ReadConversion::PresenceOnly | ReadConversion::AlwaysPresent)
+                    ) {
                         presence_only.insert(term.id);
                     }
                     slot.substitute_row(&term.ty, conversion)?
@@ -862,6 +874,46 @@ mod tests {
                 )
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_presence_carries_no_extractable_payload() -> Result<()> {
+        let text = opt(CoreType::Text { max_bytes: 3 });
+        let stored = CoreType::Enum {
+            values: ["USD".to_owned()].into_iter().collect(),
+        };
+        let id = ValueId::from_raw(1);
+        let required = Slot {
+            value: Operand::Scalar(id),
+            range: Abs::of(&stored)?,
+            ty: stored.clone(),
+        };
+        let optional = Slot {
+            value: Operand::Optional {
+                present: id,
+                payload: ValueId::from_raw(2),
+            },
+            range: Abs::of(&opt(stored.clone()))?,
+            ty: opt(stored),
+        };
+        let constant = Some(ReadConversion::AlwaysPresent);
+        let presence = Some(ReadConversion::PresenceOnly);
+        assert!(matches!(
+            required.substitute_row(&text, constant)?,
+            Operand::AlwaysPresent
+        ));
+        assert!(
+            matches!(optional.substitute_row(&text, presence)?, Operand::Presence(p) if p == id)
+        );
+        assert!(required.substitute_row(&text, constant)?.scalar().is_err());
+        assert!(optional.substitute_row(&text, presence)?.scalar().is_err());
+        assert!(required.substitute_row(&text, presence).is_err());
+        assert!(optional.substitute_row(&text, constant).is_err());
+        for slot in [required, optional] {
+            assert!(slot.substitute(&text).is_err());
+            assert!(slot.substitute_row(&text, None).is_err());
+        }
         Ok(())
     }
 
