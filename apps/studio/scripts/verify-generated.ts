@@ -79,8 +79,8 @@ async function verify() {
     const page = "g-receivables-receivable", pin = identity.workPin, order = "ORD-2001"
     const opened = { order_ref: order, customer: "Harbor Supplies", account_ref: "account-usd-1", currency: "USD", amount_minor: "250000" }
     const refused = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, order_ref: "ORD-2000", customer: "   " })
-    assert(refused.check.status === "refused" && refused.check.message, "A malformed request was not refused with the engine's reason")
-    journey.push("refusal: " + refused.check.message)
+    assert(refused.check.status === "invalid" && refused.check.message === "Enter Customer", "A blank required field reached the engine: " + JSON.stringify(refused))
+    journey.push("form: blank customer stopped before submit (" + refused.check.message + ")")
     const first = await step(collector, pin, page, "", "receivables-open_receivable", opened)
     assert(first.check.status === "ready" && first.outcome?.status === "confirmed" && first.outcome.receipt, "Opening a receivable did not return a receipt: " + JSON.stringify(first))
     journey.push("queue -> confirm -> receipt: " + first.outcome.receipt.slice(0, 19))
@@ -88,6 +88,9 @@ async function verify() {
     assert(again.check.status === "replay" && again.outcome?.status === "replayed" && again.outcome.receipt === first.outcome.receipt,
       "Repeating the same request did not replay the original receipt: " + JSON.stringify(again))
     journey.push("replay: original receipt returned, nothing recorded twice")
+    const conflict = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, amount_minor: "260000" })
+    assert(conflict.check.status === "refused" && conflict.check.message, "Reopening a recorded receivable with other values was not refused by the engine: " + JSON.stringify(conflict))
+    journey.push("refusal: " + conflict.check.message)
 
     const record = await loadQueue(collector, adapters, page, pin, order, "", 0, "all")
     const detail = record.detail[0]

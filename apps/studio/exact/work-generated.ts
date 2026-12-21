@@ -8,11 +8,11 @@ import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 const accents = ["indigo", "emerald", "amber", "violet"] as const
 const definition = "0".repeat(64)
 const optionLimit = 200
-const inner = (type: CoreType): CoreType => type.kind === "option" && type.inner && typeof type.inner === "object" ? type.inner as CoreType : type
+const inner = (type: CoreType): CoreType => type.kind === "option" ? type.inner : type
 
 export function cellText(field: GeneratedField | undefined, value: unknown, values: Record<string, unknown>) {
   if (value === undefined || value === null || value === "") return ""
-  const type = field ? inner(field.type) : { kind: "text" }
+  const type: CoreType = field ? inner(field.type) : { kind: "text" }
   const currency = typeof values.currency === "string" && isCurrency(values.currency) ? values.currency : ""
   if (type.kind === "bool") return value === true ? "Yes" : value === false ? "No" : String(value)
   if ((type.kind === "int" || type.kind === "decimal") && currency && field && /_minor$/.test(field.key)) {
@@ -22,7 +22,7 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
   if (type.kind === "int" || type.kind === "decimal") return formatNumber(typeof value === "number" ? value : String(value))
   if (type.kind === "quantity" && value && typeof value === "object") {
     const amount = (value as Record<string, unknown>).amount
-    const unit = type.unit && typeof type.unit === "object" ? String((type.unit as Record<string, unknown>).code ?? "") : ""
+    const unit = type.unit?.code ?? ""
     return formatNumber(String(amount)) + (unit ? " " + unit : "")
   }
   if (type.kind === "date" && typeof value === "string") return formatDate(value)
@@ -130,8 +130,10 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
     const values = Object.fromEntries(action.input.map(field => [field.key, answers[field.key] ?? ""]))
     return { action: action.id, ids, input: formInput(action.input, values) as Command["input"] }
   }
+  const recorded = (command: Command) => action.bindings.some(binding => binding.mode === "produce" &&
+    (lookup.get(binding.objectType) ?? []).some(option => option.id === command.ids[binding.name]))
   return {
-    action: action.id, id: action.id.replace(/\./g, "-"), label: action.label, consequence, fields,
+    action: action.id, id: action.id.replace(/\./g, "-"), label: action.label, consequence, fields, recorded,
     ...(object.primary && object.primary !== action.id ? { optional: true } : !transition && row ? { optional: true } : {}),
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },

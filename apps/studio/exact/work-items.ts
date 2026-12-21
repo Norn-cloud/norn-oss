@@ -130,6 +130,7 @@ export type Offer = {
   effectSummary?: string
   command: (value: string) => Command
   commandFields?: (values: Record<string, string>) => Command
+  recorded?: (command: Command) => boolean
 }
 
 export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"

@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema"
 import { decodeStrict } from "./studio-schema.ts"
 import type { WorkEffect } from "./work-items.ts"
 
-export type CoreType = { readonly kind: string; readonly [key: string]: unknown }
+export type CoreType = import("./work-form.ts").IrType
 
 export type GeneratedField = {
   key: string
@@ -149,6 +149,7 @@ function readPolicies(artifacts: Record<string, unknown>[], actionAccess: Map<st
     for (const role of roles) current.add(role)
     map.set(key, current)
   }
+  const ruled = new Map<string, Set<string>>()
   for (const artifact of artifacts) {
     if (artifact.kind !== "policy") continue
     const { payload, ext } = v2(artifact)
@@ -165,7 +166,7 @@ function readPolicies(artifacts: Record<string, unknown>[], actionAccess: Map<st
       for (const action of strings(rule.actions)) {
         if (action === "norn.read" && resource) add(policy.reads, resource, roles)
         else if (action !== "norn.reveal" && action.includes(".")) {
-          add(policy.grants, action, roles)
+          add(ruled, action, roles)
           const checks = (Array.isArray(rule.allOf) ? rule.allOf : []).flatMap(term => dict(term) && dict(term.resource) &&
             term.resource.op === "ne" && dict(term.resource.value) && term.resource.value.principalAttribute === "subject_id"
             ? [text(term.resource.name)] : [])
@@ -174,6 +175,7 @@ function readPolicies(artifacts: Record<string, unknown>[], actionAccess: Map<st
       }
     }
   }
+  for (const [action, roles] of ruled) policy.grants.set(action, roles)
   return policy
 }
 

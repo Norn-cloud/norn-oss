@@ -18,6 +18,8 @@ function response(status: string, message: string, receipt = "", proof = "", aft
 
 type Refused = { code: string; message: string; explanation: string }
 
+const sentence = (text: string) => { const trimmed = text.trim(); return trimmed.charAt(0).toUpperCase() + trimmed.slice(1) + (/[.!?]$/.test(trimmed) ? "" : ".") }
+
 function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter) {
   const domain = adapter?.refusalMessage?.(code)
   if (domain) return response(adapter?.refusalStatus?.(code) ?? "refused", domain)
@@ -25,7 +27,7 @@ function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter)
     return response("denied", "This step needs a different authorized person. The record shows who can act.")
   if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch")
     return response("stale", "The record changed. Refresh and review the current details.")
-  const server = [message, explanation].filter(Boolean).join(" ")
+  const server = [message, explanation].filter(Boolean).map(sentence).join(" ")
   return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
 
@@ -318,7 +320,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     await work.check()
     if (result.kind === "unknown") return unchecked()
     if (result.kind === "refused") return refused(result, work.adapter)
-    if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof)
+    if ((result.replay || offer.recorded?.(command)) && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof)
     return response("ready", offer.consequence, "", proof)
   } catch (error) { return interrupted(error) }
 }
@@ -330,6 +332,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const work = await openWork(send,adapters,page,pin,{detail:id})
     const { proof, offer, command, token, binding, row } = await candidate(work,id,key,value)
     if (proof !== expected) return stale()
+    const before = offer.recorded?.(command) ?? false
     const submit: Send = (path, init) => {
       if (!path.endsWith("/preflight")) started = true
       return work.request(path,init)
@@ -338,7 +341,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
     if (result.kind === "refused") return refused(result, work.adapter)
-    if (result.replayed && !offer.recovery) return response("replayed", "Original receipt · " + offer.label, result.receipt, "", binding.after)
+    if ((result.replayed || before) && !offer.recovery) return response("replayed", "Original receipt · " + offer.label, result.receipt, "", binding.after)
     const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)
