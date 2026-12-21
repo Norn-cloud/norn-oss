@@ -111,7 +111,7 @@ describe("action form input", () => {
       ["weight", "quantity", true, "kg"], ["wait", "duration", true, ""], ["note", "text", false, ""],
       ["tags", "json", true, ""], ["line", "json", true, ""], ["extra", "json", true, ""],
     ])
-    expect(formFields(spec).find(field => field.key === "wait")?.hint).toStartWith("Hours")
+    expect(formFields(spec).find(field => field.key === "wait")?.code).toBe("duration")
     const answers = {
       weight: "12.5", wait: "1h 30m", note: "", tags: "[\"red\",\"blue\"]",
       line: "{\"qty\":2,\"price\":3.5,\"memo\":null}", extra: "{\"a\":[1,true]}",
@@ -129,7 +129,7 @@ describe("action form input", () => {
     expect(refusal(() => formInput(spec, { ...answers, weight: "1.0005" }))).toBe("Enter Weight with at most 3 decimal places")
     expect(refusal(() => formInput(spec, { ...answers, wait: "soon" }))).toStartWith("Enter Wait as a duration")
     expect(refusal(() => formInput(spec, { ...answers, tags: "[\"red\",\"red\",\"blue\"]" }))).toBe("Shorten Tags to at most 2 items")
-    expect(refusal(() => formInput(spec, { ...answers, tags: "[\"green\"]" }))).toBe("Choose Tags item 1")
+    expect(refusal(() => formInput(spec, { ...answers, tags: "[\"green\"]" }))).toBe("Choose Tags #1")
     expect(refusal(() => formInput(spec, { ...answers, tags: "red" }))).toBe("Enter Tags as valid JSON")
     expect(refusal(() => formInput(spec, { ...answers, line: "{\"qty\":2,\"price\":3}" }))).toStartWith("Enter Line memo")
     expect(refusal(() => formInput(spec, { ...answers, line: "{\"qty\":0,\"price\":3,\"memo\":null}" }))).toBe("Enter Line qty between 1 and 9")

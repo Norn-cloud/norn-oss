@@ -36,7 +36,7 @@ test("views without widgets get a metrics strip, a table, or a bar chart with a 
   const grouped = [row("a", ["customer", "text", "Acme"], ["total", "decimal", "30", "sum"]),
     row("b", ["customer", "text", "Bolt"], ["total", "decimal", "-60", "sum"])]
   const [chart, table] = viewSurfaces(grouped, [], true)
-  expect(chart).toMatchObject({ kind: "chart", chartKind: "bar", title: "Total by Customer", partial: true,
+  expect(chart).toMatchObject({ kind: "chart", chartKind: "bar", title: "Total", axis: "Customer", partial: true,
     points: [{ id: "a", label: "Acme", value: 30, share: 50 }, { id: "b", label: "Bolt", value: -60, share: 100 }] })
   expect(table).toMatchObject({ kind: "table", columns: [{ id: "customer", numeric: false }, { id: "total", numeric: true }] })
 

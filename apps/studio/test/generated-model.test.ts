@@ -1,7 +1,13 @@
-import { describe, expect, test } from "bun:test"
-import { appletSpec, entryPoints, generatedCoverage, generatedPageId, memberModel, projectModel } from "../exact/generated-model.ts"
+import { beforeAll, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
+import { appletSpec, entryPoints, generatedCoverage, generatedPageId, memberModel, projectModel, withDesks, type AppletSpec,
+  type DeskPage } from "../exact/generated-model.ts"
 import { generatedAdapter, generatedPages } from "../exact/work-generated.ts"
 import type { CellRow } from "../exact/work-items.ts"
+import { nativeCli } from "../scripts/native-cli.ts"
+import { admitWorkPage } from "../scripts/work-admission.ts"
+import { installedAdapters } from "../scripts/work-sources.ts"
 
 const ext = (value: Record<string, unknown>) => ({ extensions: { "norn.v2/1.0.0": value } })
 
@@ -97,7 +103,7 @@ describe("generated surfaces", () => {
     expect(find("shop.ship").effects).toEqual(["async", "external"])
     expect(find("shop.open_order").effects).toEqual([])
     expect(find("shop.audit").effects).toEqual(["destructive"])
-    expect(find("shop.close").timers[0]!.detail).toBe("after 24h")
+    expect(find("shop.close").timers[0]).toMatchObject({ after: "PT24H", daily: false })
     expect(model.objects.find(item => item.type === "shop.Order")!.lifecycle!.terminal).toEqual(["closed"])
   })
 
@@ -161,7 +167,7 @@ describe("generated record surfaces", () => {
     expect(draft.progress).toBeUndefined()
     const open = list.rows.find(row => row.id === "O-2")!
     expect(open.lifecycle!.transitions.map(move => move.id)).toEqual(["shop-close"])
-    expect(open.lifecycle!.timers).toEqual([{ id: "shop-close-auto_archive", label: "Auto archive", due: "On close", detail: "after 24h" }])
+    expect(open.lifecycle!.timers).toEqual([{ id: "shop-close-auto_archive", label: "Auto archive", due: "Close", after: "24h", detail: "" }])
   })
 
   test("the list table uses the object's columns, status tone and ranks for sorting", async () => {
@@ -188,6 +194,67 @@ describe("generated record surfaces", () => {
   test("consumable objects show their single-use claim", async () => {
     const list = await generatedAdapter(model, object("shop.Voucher")).load(context({
       "shop.Voucher": [{ id: "V-1", version: 1, state: "", values: { code: "V-1", value_minor: 500 } }] }))
-    expect(list.rows[0]!.lifecycle!.claims).toEqual([{ id: "consumption", label: "Can be used once", mode: "single-use", detail: "Used up by Redeem" }])
+    expect(list.rows[0]!.lifecycle!.claims).toEqual([{ id: "consumption", label: "", mode: "single-use", detail: "Redeem" }])
+  })
+})
+
+describe("bundled demo domains", () => {
+  const studio = resolve(import.meta.dir, "..")
+  const sources = { treasury: "packs/app-cash-count/src/cash-desk.norn.ts", receivables: "packs/app-receivables/src/receivables.norn.ts",
+    purchasing: "exact/purchasing.norn.ts" }
+  const demo = new Map<string, { artifacts: unknown[]; specs: AppletSpec[] }>()
+  let desks: DeskPage[] = []
+  beforeAll(() => {
+    for (const [domain, file] of Object.entries(sources)) {
+      const run = Bun.spawnSync([nativeCli(), "compile", "--no-cache", resolve(studio, file), "--org", "local", "--env", "dev"], { cwd: studio, timeout: 30_000 })
+      if (run.exitCode !== 0) throw Error(run.stderr.toString() || run.stdout.toString())
+      const artifacts = JSON.parse(run.stdout.toString()) as unknown[]
+      const applet = resolve(studio, file, "../../applet.json")
+      demo.set(domain, { artifacts, specs: domain === "treasury" ? [appletSpec(JSON.parse(readFileSync(applet, "utf8")), artifacts)] : [] })
+    }
+    const definitions = resolve(studio, "exact")
+    desks = installedAdapters(definitions).map(app => admitWorkPage(definitions, app).projection)
+      .map(page => ({ id: page.id, source: page.source, actions: page.bindings.map(binding => binding.action) }))
+  }, 120_000)
+
+  test("for every role, each granted action has one entry point and every generated surface declares coverage", () => {
+    let checked = 0
+    for (const [domain, { artifacts, specs }] of demo) {
+      const access = projectModel(artifacts, specs).access
+      const roles = [...new Set([...access.grants.values(), ...access.reads.values()].flatMap(set => [...set]))]
+      expect(roles.length).toBeGreaterThan(0)
+      for (const role of roles) for (const installed of [[], desks]) {
+        const model = withDesks(memberModel(artifacts, [role], "r1", specs), installed)
+        const granted = model.actions.map(action => action.id).sort()
+        const points = entryPoints(model)
+        expect([domain, role, points.map(point => point.action).sort()]).toEqual([domain, role, granted])
+        const pages = generatedPages(model)
+        const generated = new Set(pages.map(entry => entry.page.id))
+        const deskIds = new Set(installed.map(page => page.id))
+        for (const point of points) expect([point.action, point.scope === "desk" ? deskIds.has(point.page) : generated.has(point.page)]).toEqual([point.action, true])
+        expect(pages.flatMap(entry => entry.adapter.actions).sort()).toEqual(points.filter(point => point.scope !== "desk").map(point => point.action).sort())
+        const coverage = new Set(generatedCoverage(model).map(item => item.surface))
+        for (const { page } of pages) for (const kind of ["list", "record"]) expect(coverage.has("generated." + kind + ":" + page.source)).toBe(true)
+        expect(coverage.size).toBe(pages.length * 2)
+        for (const { app } of pages) expect(app.title).not.toMatch(/[._]|\bID\b/)
+        for (const object of model.objects) for (const field of object.fields) expect(field.label).not.toMatch(/_/)
+        checked++
+      }
+    }
+    expect(checked).toBe(10)
+  })
+
+  test("the cash count applet keeps its desk, groups the count records and hides variances", () => {
+    const { artifacts, specs } = demo.get("treasury")!
+    const supervisor = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), desks)
+    expect(supervisor.domains[0]!.objects).not.toContain("treasury.CountVariance")
+    expect(generatedPages(supervisor).map(({ app }) => [app.space, app.title])).toEqual([["Finance", "Cash counts"], ["Finance", "Count reviews"]])
+    expect(entryPoints(supervisor).every(point => point.page === "cash-count")).toBe(true)
+    const counts = supervisor.objects.find(object => object.type === "treasury.CashCount")!
+    expect([counts.columns.length, counts.sort]).toEqual([5, { field: "shift_number", descending: true }])
+    const alone = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), [])
+    expect(generatedPages(alone).map(({ app }) => app.title)).toContain("Tills")
+    const receivables = withDesks(memberModel(demo.get("receivables")!.artifacts, ["collector"], "r1"), desks)
+    expect(generatedPages(receivables).map(({ page }) => page.source)).not.toContain("receivables.Receivable")
   })
 })

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { activityFrom, fieldCategory, fieldGroups, historyRows, lifecycleStates, tableColumns, tableRows, timerLabel, type SurfaceField } from "../exact/record-surface.ts"
+import { activityFrom, fieldCategory, fieldGroups, historyRows, lifecycleStates, tableColumns, tableRows, type SurfaceField } from "../exact/record-surface.ts"
 
 const fields: SurfaceField[] = [
   { key: "notes", label: "Notes", kind: "text" },
@@ -17,13 +17,13 @@ const fields: SurfaceField[] = [
 test("default grouping puts identity, amounts, dates, people and references before the rest", () => {
   const groups = fieldGroups(fields, { title: "Beacon", total: { amount: "1200.5", currency: "EUR" }, customer: "c-7", status: "open" }, [], [],
     { customer: { type: "crm.Customer" } })
-  expect(groups.map(g => [g.label, g.values.map(v => v.id)])).toEqual([
-    ["Overview", ["title", "invoice_number"]],
-    ["Amounts", ["total", "quantity"]],
-    ["Dates and times", ["due_on", "created_at"]],
-    ["People", ["approved_by"]],
-    ["Linked records", ["customer"]],
-    ["Other details", ["notes", "status"]],
+  expect(groups.map(g => [g.code, g.label, g.values.map(v => v.id)])).toEqual([
+    ["identity", "Overview", ["title", "invoice_number"]],
+    ["amounts", "Amounts", ["total", "quantity"]],
+    ["dates", "Dates and times", ["due_on", "created_at"]],
+    ["people", "People", ["approved_by"]],
+    ["references", "Linked records", ["customer"]],
+    ["other", "Other details", ["notes", "status"]],
   ])
   const total = groups[1]!.values[0]!
   expect(total).toMatchObject({ kind: "money", state: "value", value: "1,200.5 EUR" })
@@ -36,11 +36,11 @@ test("default grouping puts identity, amounts, dates, people and references befo
 test("explicit groups come first and no group holds more than eight fields", () => {
   const many: SurfaceField[] = Array.from({ length: 19 }, (_, i) => ({ key: "extra_" + i, label: "Extra " + i, kind: "text" }))
   const groups = fieldGroups([{ key: "iban", label: "IBAN", kind: "text", group: "Bank account" }, ...many], {})
-  expect(groups.map(g => [g.id, g.label, g.values.length])).toEqual([
-    ["bank-account", "Bank account", 1],
-    ["other", "Other details", 8],
-    ["other-2", "Other details, continued", 8],
-    ["other-3", "Other details, continued", 3],
+  expect(groups.map(g => [g.id, g.label, g.code, g.values.length])).toEqual([
+    ["bank-account", "Bank account", "", 1],
+    ["other", "Other details", "other", 8],
+    ["other-2", "", "", 8],
+    ["other-3", "", "", 3],
   ])
 })
 
@@ -67,12 +67,12 @@ test("activity joins receipts to their commit and lists the newest entry first",
   expect(entries.map(e => [e.id, e.kind, e.title])).toEqual([
     ["r1", "receipt", "Reminder sent"],
     ["v3", "approval", "Approved"],
-    ["v2", "import", "Imported from source"],
+    ["v2", "import", ""],
     ["r2", "refusal", "Change refused"],
-    ["v1", "created", "Created"],
+    ["v1", "created", ""],
   ])
-  expect(entries[1]).toMatchObject({ by: "Mona", at: "3 Dec 2026, 09:00 UTC", detail: "Version 3", receipt: "sha256:" + "a".repeat(64) })
-  expect(entries[2]!.detail).toBe("erp · inv/1 · Version 2")
+  expect(entries[1]).toMatchObject({ by: "Mona", at: "3 Dec 2026, 09:00 UTC", detail: "", version: 3, receipt: "sha256:" + "a".repeat(64) })
+  expect(entries[2]).toMatchObject({ detail: "erp · inv/1", version: 2 })
   expect(activityFrom([{ version: 4, commit: 1, recordedAt: "2026-12-05T00:00:00Z", writer: "Action · reject_claim", source: "" }])[0])
     .toMatchObject({ kind: "refusal", title: "Reject claim" })
   expect(activityFrom([])).toEqual([])
@@ -118,13 +118,6 @@ test("table rows sort stably, numerically and with blanks last", () => {
   expect(tableColumns(cols).map(c => c.align)).toEqual(["start", "end", "start"])
 })
 
-test("timer labels drop the current year", () => {
-  const now = new Date("2026-12-21T12:00:00Z")
-  expect(timerLabel("Expires", "2026-12-24T09:00:00Z", now)).toBe("Expires 24 Dec, 09:00 UTC")
-  expect(timerLabel("Due", "2027-01-03T17:30:00+02:00", now)).toBe("Due 3 Jan 2027, 15:30 UTC")
-  expect(timerLabel("Due", "soon", now)).toBe("Due soon")
-})
-
 test("object lineage becomes activity rows and rejects another record's lineage", () => {
   const doc = { objectType: "shop.Order", id: "O-1", truncated: false, versions: [
     { version: 2, commit: 7, logicalTime: Date.parse("2026-12-02T10:00:00Z"), definitionsVersion: 1, changedProperties: ["status", "amount_minor"] },
@@ -136,8 +129,8 @@ test("object lineage becomes activity rows and rejects another record's lineage"
     { version: 2, commit: 7, recordedAt: "2026-12-02T10:00:00.000Z", writer: "Updated", source: "", changed: ["status", "amount_minor"] },
     { version: 1, commit: 3, recordedAt: "2026-12-01T09:00:00.000Z", writer: "Mapped from source", source: "erp · o/1", changed: ["status"] },
   ])
-  expect(activityFrom(rows).map(entry => [entry.kind, entry.title, entry.detail])).toEqual([
-    ["edit", "Updated", "Changed status, amount · Version 2"], ["created", "Created", "erp · o/1 · Version 1"]])
+  expect(activityFrom(rows).map(entry => [entry.kind, entry.title, entry.detail, entry.changed, entry.version])).toEqual([
+    ["edit", "", "", "status, amount", 2], ["created", "", "erp · o/1", "", 1]])
   expect(() => historyRows(doc, "shop.Order", "O-2")).toThrow("Invalid history")
   expect(() => historyRows({ ...doc, versions: [{ version: 0, commit: 1, logicalTime: 1 }] }, "shop.Order", "O-1")).toThrow("Invalid history")
 })

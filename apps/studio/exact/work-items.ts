@@ -109,10 +109,13 @@ export type WorkFormField = {
   value: string
   unit?: string
   hint?: string
+  code?: string
+  detail?: string
   options?: WorkFieldOption[]
 }
 
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
+export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
 
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
@@ -126,9 +129,11 @@ export type Offer = {
   fields?: WorkFormField[]
   choices?: { id: string; name: string }[]
   optional?: boolean
+  primary?: boolean
   recovery?: boolean
   effects?: WorkEffect[]
   effectSummary?: string
+  outcomes?: WorkOutcome[]
   command: (value: string) => Command
   commandFields?: (values: Record<string, string>) => Command
 }
@@ -139,7 +144,7 @@ export type WorkHighlight = { id: string; label: string; value: string; tone?: T
 export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
 export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
 
-export type Reveal = { label: string; objectType: string; id: string; version: number; property: string }
+export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
 
 export type WorkItem = {
   id: string
@@ -152,6 +157,7 @@ export type WorkItem = {
   tone: Tone
   owner: string
   reason: string
+  waiting?: string
   attention: boolean
   intake?: { action: string; label: string }
   contributions: Record<string, string>
@@ -172,6 +178,7 @@ export type WorkList = {
   rows: WorkItem[]
   metrics: (Fact & { id: string })[]
   empty: string
+  emptyCode?: "attention" | "first" | "none"
   importHint?: string
   table?: { columns: TableColumn[]; rows: TableRow[] }
   offers: Offer[]

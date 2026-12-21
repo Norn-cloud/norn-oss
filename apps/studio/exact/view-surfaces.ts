@@ -13,7 +13,7 @@ type Metric = { id: string; label: string; value: string; tone: string }
 type Entry = { key: string; title: string; subtitle: string; when: string; image: string; offset: number; span: number }
 type Group = { id: string; label: string; entries: Entry[] }
 export type ViewSurface = {
-  id: string; kind: SurfaceKind; title: string; chartKind: string; valueLabel: string; partial: boolean
+  id: string; kind: SurfaceKind; title: string; axis: string; chartKind: string; valueLabel: string; partial: boolean
   metrics: Metric[]; points: ChartPoint[]; columns: { id: string; label: string; numeric: boolean }[]
   records: { key: string; cells: { id: string; display: string; numeric: boolean; missing: boolean }[] }[]
   groups: Group[]
@@ -43,7 +43,7 @@ export function viewShape(rows: readonly Row[]) {
 }
 
 function surface(id: string, kind: SurfaceKind, title: string, partial: boolean): ViewSurface {
-  return { id, kind, title, chartKind: "", valueLabel: "", partial, metrics: [], points: [], columns: [], records: [], groups: [] }
+  return { id, kind, title, axis: "", chartKind: "", valueLabel: "", partial, metrics: [], points: [], columns: [], records: [], groups: [] }
 }
 
 function cell(row: Row, id: string | undefined) {
@@ -157,7 +157,7 @@ export function viewSurfaces(rows: readonly Row[], widgets: readonly PageWidget[
     const values = fields.filter(numeric)
     if (labels.length === 1 && values.length === 1) {
       const [label, value] = [labels[0]!, values[0]!]
-      return [{ ...surface("chart", "chart", value.label + " by " + label.label, partial), chartKind: "bar", valueLabel: value.label,
+      return [{ ...surface("chart", "chart", value.label, partial), axis: label.label, chartKind: "bar", valueLabel: value.label,
         points: pointsOf(rows, label.id, value.id, "bar") }, table(rows)]
     }
   }

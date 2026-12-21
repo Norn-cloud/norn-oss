@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOperationsHost } from "./operations-host.ts"
 import { adapters, studioIdentity } from "../exact/operations.ts"
-import { entryPoints, type MemberModel } from "../exact/generated-model.ts"
+import { entryPoints, generatedPageId, withDesks, type MemberModel } from "../exact/generated-model.ts"
 import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
 import type { Send } from "../exact/work-session.ts"
 
@@ -14,9 +14,12 @@ const users = [
   { id: "collector-one", name: "Collector", workspaceRoles: { [namespace]: ["collector"] } },
   { id: "reviewer-two", name: "Reviewer", workspaceRoles: { [namespace]: ["reviewer"] } },
   { id: "observer-three", name: "Observer", workspaceRoles: { [namespace]: ["outsider"] } },
+  { id: "supervisor-four", name: "Supervisor", workspaceRoles: { [namespace]: ["supervisor"] } },
+  { id: "cashier-five", name: "Cashier", workspaceRoles: { [namespace]: ["cashier"] } },
 ]
+const definitions = join(import.meta.dir, "../exact")
 const workspaces = [{ id: namespace, name: "Generated screens", environmentId: environment, practice: true,
-  sourcePaths: { receivables: domainPath(join(import.meta.dir, "../exact"), "receivables") } }]
+  sourcePaths: { receivables: domainPath(definitions, "receivables"), treasury: domainPath(definitions, "cash-desk") } }]
 
 function assert(condition: unknown, detail: string): asserts condition {
   if (!condition) throw Error(detail)
@@ -115,9 +118,32 @@ async function verify() {
     assert(!forced.ok && denial.refusal?.code, "A second actor without the grant could commit the action")
     journey.push("second actor without grant: not offered; forced request refused with " + denial.refusal.code)
 
+    const supervisor = await member(host.url, "supervisor-four")
+    const treasury = await model(supervisor)
+    const tills = entryPoints(withDesks(treasury, []))
+    const desk = await studioIdentity(supervisor)
+    const areas = new Set(desk.workApps.map(app => app.id))
+    assert(treasury.actions.length === 4 && tills.length === treasury.actions.length &&
+      new Set(tills.map(point => point.action)).size === treasury.actions.length && tills.every(point => areas.has(point.page)),
+      "Some granted treasury actions have no generated entry point: " + JSON.stringify(tills))
+    assert(desk.workspaces.some(group => group.title === "Finance") && !areas.has(generatedPageId("treasury.CountVariance")) &&
+      treasury.objects.every(object => object.domain === "treasury"), "The cash count applet did not group or hide treasury objects")
+    journey.push("treasury navigation: " + desk.workApps.length + " generated areas, " + tills.length + "/" + treasury.actions.length + " supervisor actions reachable, variances hidden")
+    const till = generatedPageId("treasury.CashAccount"), tillPin = desk.workPin
+    const registered = await step(supervisor, tillPin, till, "", "treasury-register_account",
+      { resource_code: "till-9", account_kind: "cash_till", currency: "USD", assigned_cashier_id: "user:cashier-five" })
+    assert(registered.check.status === "ready" && registered.outcome?.status === "confirmed" && registered.outcome.receipt,
+      "Registering a till did not return a receipt: " + JSON.stringify(registered))
+    journey.push("treasury queue -> confirm -> receipt: " + registered.outcome.receipt.slice(0, 19))
+    const stale = await step(supervisor, tillPin, till, "till-9", "treasury-open_shift", { expected_balance: "100.00", previous_shift: "4" })
+    assert(stale.check.status === "refused" && stale.check.message && !stale.outcome, "Opening a shift with a stale count was not refused by the engine: " + JSON.stringify(stale))
+    journey.push("treasury refusal: " + stale.check.message)
+
     const outsider = await model(observer)
     assert(!outsider.actions.length && !outsider.objects.length, "A member without duties saw generated areas")
-    journey.push("outsider: no generated areas")
+    const hidden = await studioIdentity(observer)
+    assert(!hidden.workApps.some(app => app.id.startsWith("g-treasury-") || app.id.startsWith("g-receivables-")), "The outsider can navigate to generated areas")
+    journey.push("outsider: no generated areas in receivables or treasury")
     process.stdout.write("Generated journey passed\n" + journey.map(line => "- " + line).join("\n") + "\n")
   } finally {
     await host.close()

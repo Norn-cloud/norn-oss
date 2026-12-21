@@ -1,16 +1,17 @@
 import { entryPoints, generatedPageId, type CoreType, type GeneratedAction, type GeneratedField, type GeneratedObject, type MemberModel } from "./generated-model.ts"
 import { formatDate, formatInstant, formatNumber, humanize } from "./record-model.ts"
-import { formField, formInput, referenceField } from "./work-form.ts"
+import { fieldError, formField, formInput, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordLifecycle, type RelatedGroup, type SurfaceField,
   type SurfaceLink } from "./record-surface.ts"
 import { isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
-  type WorkContext, type WorkFormField, type WorkItem } from "./work-items.ts"
+  type WorkContext, type WorkFormField, type WorkItem, type WorkOutcome } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 
 const accents = ["indigo", "emerald", "amber", "violet"] as const
 const definition = "0".repeat(64)
 const optionLimit = 200
 const inner = (type: CoreType): CoreType => type.kind === "option" ? type.inner : type
+const wait = (after: string) => after.replace(/^P(T?)/, "").toLowerCase()
 
 export function cellText(field: GeneratedField | undefined, value: unknown, values: Record<string, unknown>) {
   if (value === undefined || value === null || value === "") return ""
@@ -36,8 +37,9 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
 }
 
 function titleOf(object: GeneratedObject, row: CellRow) {
-  const field = object.fields.find(item => item.key === object.title)
-  return cellText(field, row.values[object.title], row.values) || row.id
+  const keys = object.key.length > 1 && object.key.includes(object.title) ? [object.title, ...object.key.filter(key => key !== object.title)] : [object.title]
+  const parts = keys.map(key => cellText(object.fields.find(item => item.key === key), row.values[key], row.values)).filter(Boolean)
+  return parts.join(" · ") || row.id
 }
 
 function stateOf(object: GeneratedObject, row: CellRow) {
@@ -129,13 +131,12 @@ function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string,
     const action = actions.find(item => transitionFor(object, item) === t)
     const open = !!action && offered.includes(action)
     return { id: action ? offerId(action) : "transition-" + t.action, label: action?.label ?? humanize(t.action), from: humanize(state), to: humanize(t.to),
-      available: open, reason: open ? "" : action ? "Needs a different person." : "Done by another role." }
+      available: open, reason: open ? "" : action ? "separation" : "role" }
   })
-  const timers = offered.flatMap(action => action.timers.map(timer =>
-    ({ id: offerId(action) + "-" + timer.id, label: humanize(timer.id), due: "On " + action.label.toLowerCase(), detail: timer.detail })))
+  const timers = offered.flatMap(action => action.timers.map(timer => ({ id: offerId(action) + "-" + timer.id, label: humanize(timer.id),
+    due: action.label, after: wait(timer.after), detail: timer.daily ? "day-start" : "" })))
   const consumers = model.actions.filter(action => action.bindings.some(b => b.mode === "consume" && b.objectType === object.type)).map(action => action.label)
-  const claims = object.consumption ? [{ id: "consumption", label: "Can be used once", mode: "single-use" as const,
-    detail: consumers.length ? "Used up by " + consumers.join(", ") : "" }] : []
+  const claims = object.consumption ? [{ id: "consumption", label: "", mode: "single-use" as const, detail: consumers.join(", ") }] : []
   const states = cycle?.states.length ? lifecycleStates(cycle.states, cycle.initial[0] ?? "", cycle.terminal, state) : []
   return states.length + transitions.length + timers.length + claims.length ? { states, transitions, timers, claims } : undefined
 }
@@ -169,8 +170,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
     const target = model.objects.find(item => item.type === binding.objectType)
     const label = target?.label ?? humanize(binding.name)
     if (binding.mode === "produce") {
-      if (!produceId(action, model, binding.name)) fields.push(formField(newKey(binding.name), { kind: "text", maxBytes: 120 },
-        { label: label + " reference", hint: "A short unique reference for the new " + label.toLowerCase() + "." }))
+      if (!produceId(action, model, binding.name)) fields.push(formField(newKey(binding.name), { kind: "text", maxBytes: 120 }, { label, code: "new-ref" }))
     } else fields.push(referenceField(refKey(binding.name), label, lookup.get(binding.objectType) ?? []))
   }
   for (const input of action.input) {
@@ -182,12 +182,13 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
   const transition = transitionFor(object, action)
   const consumed = action.bindings.filter(b => b.mode === "consume").map(b => model.objects.find(o => o.type === b.objectType)?.label ?? b.name)
   const produced = action.bindings.filter(b => b.mode === "produce").map(b => model.objects.find(o => o.type === b.objectType)?.label ?? b.name)
-  const consequence = [
-    transition && row ? "Moves this " + object.label.toLowerCase() + " to " + humanize(transition.to) + "." : "",
-    produced.length ? "Records a new " + produced.map(label => label.toLowerCase()).join(" and ") + "." : "",
-    consumed.length ? "Uses up the " + consumed.map(label => label.toLowerCase()).join(" and ") + "." : "",
-    action.timers.length ? "Starts " + action.timers.map(timer => humanize(timer.id) + " " + timer.detail).join(", ") + "." : "",
-  ].filter(Boolean).join(" ") || (row ? "Updates this " + object.label.toLowerCase() + "." : "Records the change.")
+  const outcomes: WorkOutcome[] = [
+    ...transition && row ? [{ kind: "moves" as const, value: humanize(transition.to), detail: "" }] : [],
+    ...produced.length ? [{ kind: "records" as const, value: produced.join(", "), detail: "" }] : [],
+    ...consumed.length ? [{ kind: "uses" as const, value: consumed.join(", "), detail: "" }] : [],
+    ...action.timers.map(timer => ({ kind: "starts" as const, value: humanize(timer.id), detail: timer.daily ? "day-start" : wait(timer.after) })),
+  ]
+  if (!outcomes.length) outcomes.push({ kind: row ? "updates" : "change", value: "", detail: "" })
   const commandFields = (answers: Record<string, string>): Command => {
     const ids: Record<string, string> = {}
     for (const binding of action.bindings) {
@@ -195,13 +196,12 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
       else if (binding.mode === "produce") {
         const key = produceId(action, model, binding.name)
         const id = (key ? answers[key] : answers[newKey(binding.name)])?.trim() ?? ""
-        if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(id))
-          throw Error("Enter a reference using letters, numbers, dots, dashes or underscores")
+        if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(id)) throw fieldError("enter", "", "reference")
         ids[binding.name] = id
       } else {
         const id = answers[refKey(binding.name)] ?? ""
         if (!(lookup.get(binding.objectType) ?? []).some(option => option.id === id))
-          throw Error("Choose " + (model.objects.find(o => o.type === binding.objectType)?.label ?? binding.name))
+          throw fieldError("choose", model.objects.find(o => o.type === binding.objectType)?.label ?? binding.name)
         ids[binding.name] = id
       }
     }
@@ -209,8 +209,9 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
     return { action: action.id, ids, input: formInput(action.input, values) as Command["input"] }
   }
   return {
-    action: action.id, id: offerId(action), label: action.label, consequence, fields,
-    ...(object.primary && object.primary !== action.id ? { optional: true } : !transition && row ? { optional: true } : {}),
+    action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields,
+    ...(row ? !transition && action.id !== object.primary : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
+    ...object.primary === action.id ? { primary: true } : {},
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },
     commandFields,
@@ -230,7 +231,7 @@ function item(model: MemberModel, object: GeneratedObject, row: CellRow, actions
     const transition = transitionFor(object, action)
     if (transition && transition.from.length && !transition.from.includes(state)) continue
     if (separated(action, row, context)) {
-      waiting.push(action.label + " needs a different person.")
+      waiting.push(action.label)
       continue
     }
     offers.push(actionOffer(model, object, action, row, lookup))
@@ -246,13 +247,13 @@ function item(model: MemberModel, object: GeneratedObject, row: CellRow, actions
   }))
   const reveals = (row.revealable ?? []).flatMap(property => {
     const field = object.fields.find(item => item.key === property)
-    return field?.revealable ? [{ label: "Reveal " + field.label.toLowerCase(), objectType: object.type, id: row.id, version: row.version, property }] : []
+    return field?.revealable ? [{ label: "Reveal " + field.label.toLowerCase(), subject: field.label, objectType: object.type, id: row.id, version: row.version, property }] : []
   })
   const lifecycle = lifecycleOf(model, object, state, actions, offers)
   return {
     id: row.id, version: row.version, title: titleOf(object, row), amount, amountLabel: amount ? amountField!.label : "",
     status: state ? humanize(state) : "", tone: toneOf(object, state, attention), owner: "",
-    reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : waiting[0] ?? "",
+    reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
     activity: object.type, history: [], offers,
@@ -292,7 +293,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const sort = object.sort
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || (sort
         ? compareValues(rows.find(r => r.id === a.id)!.values[sort.field], rows.find(r => r.id === b.id)!.values[sort.field]) * (sort.descending ? -1 : 1)
-        : a.title.localeCompare(b.title)) || a.id.localeCompare(b.id))
+        : a.title.localeCompare(b.title, undefined, { numeric: true })) || a.id.localeCompare(b.id))
       const states = object.lifecycle?.states ?? [...new Set(rows.map(row => stateOf(object, row)).filter(Boolean))]
       const metrics = states.length < 2 ? [] : states.map(state => ({ id: "state:" + state, label: humanize(state),
         value: formatNumber(items.filter(entry => entry.contributions["state:" + state] !== undefined).length) }))
@@ -306,9 +307,9 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         for (const key of withheld) values[key] = "Not shared"
         return { id: row.id, values, tone: shown.get(row.id)!.tone, status: shown.get(row.id)!.status }
       }), "", false, object.lifecycle?.property ?? "status") }
-      return { rows: items, records: rows, metrics, offers, table,
-        empty: rows.length ? "Nothing needs your attention here." : offers.length ? "No " + object.plural.toLowerCase() + " yet. Record the first one." :
-          "No " + object.plural.toLowerCase() + " yet." }
+      const emptyCode = rows.length ? "attention" as const : offers.length ? "first" as const : "none" as const
+      return { rows: items, records: rows, metrics, offers, table, emptyCode,
+        empty: { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet." }[emptyCode] }
     },
   }
 }
@@ -320,8 +321,9 @@ function compareValues(a: unknown, b: unknown) {
 
 export function generatedPages(model: MemberModel) {
   const shown = model.domains.flatMap((domain, index) => domain.objects.map(type => ({ domain, type, accent: accents[index % accents.length]! })))
-  return shown.map(({ domain, type, accent }) => {
+  return shown.flatMap(({ domain, type, accent }) => {
     const object = model.objects.find(item => item.type === type)!
+    if (object.desk) return []
     const adapter = generatedAdapter(model, object)
     const bindings = adapter.actions.map(action => {
       const point = entryPoints(model).find(p => p.action === action && p.object === type)!
@@ -330,8 +332,8 @@ export function generatedPages(model: MemberModel) {
     })
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
       bindings: bindings.length ? bindings : [] }
-    const app = { id: adapter.id, title: object.plural, accent, space: domain.label, icon: object.lifecycle ? "activity" : "list",
-      initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all", desk: object.desk }
-    return { adapter, page, app }
+    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: object.lifecycle ? "activity" : "list",
+      initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all" }
+    return [{ adapter, page, app }]
   })
 }

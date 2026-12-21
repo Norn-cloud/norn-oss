@@ -29,6 +29,7 @@ export type GeneratedObject = {
   sort: { field: string; descending: boolean } | null
   primary: string
   desk: string
+  group: string
   consumption: string
   lifecycle: GeneratedLifecycle | null
   links: GeneratedLink[]
@@ -36,7 +37,7 @@ export type GeneratedObject = {
 
 export type GeneratedBinding = { name: string; mode: "pin" | "consume" | "produce"; objectType: string }
 export type GeneratedInput = { key: string; label: string; type: CoreType }
-export type GeneratedTimer = { id: string; action: string; after: string; detail: string }
+export type GeneratedTimer = { id: string; action: string; after: string; daily: boolean }
 
 export type GeneratedAction = {
   id: string
@@ -50,6 +51,7 @@ export type GeneratedAction = {
   timers: GeneratedTimer[]
   separation: string[]
   roles: string[]
+  desk: string
 }
 
 export type GeneratedDomain = { id: string; label: string; objects: string[] }
@@ -99,7 +101,7 @@ const wordFixes: Record<string, string> = { ref: "reference", refs: "references"
 
 export function fieldLabel(key: string) {
   const words = key.split("_").filter(Boolean)
-  if (words.length > 1 && words.at(-1) === "minor") words.pop()
+  if (words.length > 1 && ["minor", "id", "principal"].includes(words.at(-1)!)) words.pop()
   const phrase = words.map(word => wordFixes[word] ?? word).join(" ")
   return phrase.replace(/^./, c => c.toUpperCase())
 }
@@ -126,6 +128,11 @@ function titleField(fields: GeneratedField[], key: string[], hint: string) {
   const textual = fields.filter(field => field.type.kind === "text" && !field.marking)
   return titleKeys.find(name => textual.some(field => field.key === name)) ?? key.find(name => textual.some(field => field.key === name)) ??
     textual.find(field => /(_ref|_code|reference|code)$/.test(field.key))?.key ?? textual[0]?.key ?? ""
+}
+
+function defaultSort(fields: GeneratedField[], columns: string[]) {
+  const dated = columns.find(key => ["date", "instant"].includes(fields.find(field => field.key === key)?.type.kind ?? ""))
+  return dated ? { field: dated, descending: true } : null
 }
 
 function defaultColumns(fields: GeneratedField[], title: string, lifecycle: GeneratedLifecycle | null, hinted: string[]) {
@@ -208,9 +215,7 @@ function timersOf(action: Record<string, unknown>): GeneratedTimer[] {
   return (Array.isArray(action.timers) ? action.timers : []).flatMap(timer => {
     if (!dict(timer) || !text(timer.id)) return []
     const after = text(timer.after)
-    const at = dict(timer.at) ? timer.at : undefined
-    const detail = after ? "after " + after.replace(/^P(T?)/, "").toLowerCase() : at ? "at the next local day start" : ""
-    return [{ id: text(timer.id), action: text(timer.action), after, detail }]
+    return [{ id: text(timer.id), action: text(timer.action), after, daily: !after && dict(timer.at) }]
   })
 }
 
@@ -222,6 +227,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   const objects = new Map<string, GeneratedObject>()
   const overrides = new Map((spec ?? []).flatMap(item => Object.entries(item.objects ?? {})))
   const actionNames = new Map((spec ?? []).flatMap(item => Object.entries(item.actions ?? {})))
+  const groupOf = new Map((spec ?? []).flatMap(item => item.groups ?? []).flatMap(group => group.objects.map(type => [type, group.label] as const)))
   for (const artifact of rows) {
     if (artifact.kind !== "entity") continue
     const { payload, ext } = v2(artifact)
@@ -244,14 +250,14 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const lifecycle = lifecycleOf(payload, object)
     const override = overrides.get(type)
     const title = titleField(fields, key, text(presentation.titleProperty))
+    const columns = defaultColumns(fields, title, lifecycle, [...override?.columns ?? strings(presentation.summaryColumns)])
     const label = override?.label ?? (text(presentation.title) || typeLabel(type))
     const links = dict(object.links) ? Object.entries(object.links).flatMap(([name, link]) => dict(link) && text(link.target)
       ? [{ name, label: fieldLabel(name), target: text(link.target), many: dict(link.cardinality) && link.cardinality.to === "many" }] : []) : []
     objects.set(type, {
       type, domain: type.split(".")[0]!, label, plural: override?.plural ?? pluralLabel(label), fields, key, title,
-      columns: defaultColumns(fields, title, lifecycle, [...override?.columns ?? strings(presentation.summaryColumns)]),
-      sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
-      primary: override?.primary ?? "", desk: override?.desk ?? "", consumption: text(object.consumption), lifecycle, links,
+      columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : defaultSort(fields, columns),
+      primary: override?.primary ?? "", desk: override?.desk ?? "", group: groupOf.get(type) ?? "", consumption: text(object.consumption), lifecycle, links,
     })
   }
   const actionAccess = new Map<string, string>()
@@ -277,7 +283,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       dict(item) && text(item.code) ? [{ code: text(item.code), message: text(item.message) }] : [])
     return { id, domain: id.split(".")[0]!, label: actionNames.get(id)?.label ?? fieldLabel(local(id)), bindings, input, refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
-      separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort() }
+      separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
   for (const object of objects.values()) for (const field of object.fields) if (field.marking)
     field.revealable = access.reveals.has(field.marking)
@@ -339,7 +345,17 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
   return spec
 }
 
-export type EntryPoint = { action: string; page: string; object: string; scope: "record" | "list" }
+export type EntryPoint = { action: string; page: string; object: string; scope: "record" | "list" | "desk" }
+export type DeskPage = { id: string; source: string; actions: readonly string[] }
+
+export function withDesks(model: MemberModel, pages: readonly DeskPage[]): MemberModel {
+  const installed = new Set(pages.map(page => page.id))
+  const bySource = new Map(pages.map(page => [page.source, page.id]))
+  const byAction = new Map(pages.flatMap(page => page.actions.map(action => [action, page.id] as const)))
+  return { ...model,
+    objects: model.objects.map(object => ({ ...object, desk: installed.has(object.desk) ? object.desk : bySource.get(object.type) ?? "" })),
+    actions: model.actions.map(action => ({ ...action, desk: byAction.get(action.id) ?? "" })) }
+}
 
 export const generatedPageId = (type: string) => {
   const slug = ("g-" + type.replace(".", "-").replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase().replace(/[^a-z0-9-]/g, "-"))
@@ -348,12 +364,17 @@ export const generatedPageId = (type: string) => {
 
 export function entryPoints(model: MemberModel): EntryPoint[] {
   const shown = new Set(model.domains.flatMap(domain => domain.objects))
+  const desks = new Map(model.objects.filter(object => object.desk).map(object => [object.type, object.desk]))
+  const point = (action: GeneratedAction, object: string, scope: "record" | "list"): EntryPoint => desks.has(object)
+    ? { action: action.id, page: desks.get(object)!, object, scope: "desk" } : { action: action.id, page: generatedPageId(object), object, scope }
   return model.actions.flatMap((action): EntryPoint[] => {
+    if (action.desk) return [{ action: action.id, page: action.desk, object: action.bindings[0]?.objectType ?? "", scope: "desk" }]
     const target = action.bindings.find(binding => binding.mode !== "produce" && shown.has(binding.objectType))
-    if (target) return [{ action: action.id, page: generatedPageId(target.objectType), object: target.objectType, scope: "record" as const }]
+    if (target) return [point(action, target.objectType, "record")]
     const produced = action.bindings.find(binding => shown.has(binding.objectType))
-    const fallback = produced?.objectType ?? model.domains.find(domain => domain.id === action.domain)?.objects[0]
-    return fallback ? [{ action: action.id, page: generatedPageId(fallback), object: fallback, scope: "list" as const }] : []
+    const own = model.domains.find(domain => domain.id === action.domain)?.objects ?? []
+    const fallback = produced?.objectType ?? own.find(type => !desks.has(type)) ?? own[0]
+    return fallback ? [point(action, fallback, "list")] : []
   })
 }
 
@@ -363,6 +384,7 @@ export function generatedCoverage(model: MemberModel): SurfaceCoverage[] {
   const points = entryPoints(model)
   return model.domains.flatMap(domain => domain.objects).flatMap(type => {
     const object = model.objects.find(item => item.type === type)!
+    if (object.desk) return []
     const page = generatedPageId(type)
     const kinds = [...new Set(object.fields.map(field => "render:value:" + (field.type.kind === "option" && dict(field.type.inner)
       ? text(field.type.inner.kind) : field.type.kind)))]

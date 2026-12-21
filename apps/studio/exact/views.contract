@@ -60,6 +60,7 @@ shape ViewSurface
   id: string
   kind: string
   title: string
+  axis: string
   chartKind: string
   valueLabel: string
   partial: bool
@@ -1108,7 +1109,7 @@ component ViewSurfaces
         column gap=12 min-width=0 testId=`surface-${surface.id}`
           if surface.title != "" or surface.partial
             row gap=10 align-items="center" min-width=0 flex-wrap="wrap"
-              text surface.title role="heading" aria-level=2 font="type.section" flex=1 min-width=0 overflow-wrap="anywhere"
+              text (surface.axis == "" ? surface.title : surface.title + " " + t("by") + " " + surface.axis) role="heading" aria-level=2 font="type.section" flex=1 min-width=0 overflow-wrap="anywhere"
               if surface.partial
                 StatusPill(label=t("First page"), tone="amber", tid=`surface-partial-${surface.id}`)
           if surface.kind == "metrics"

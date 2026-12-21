@@ -7,7 +7,7 @@ export type RecordValue = {
   id: string; label: string; value: string; kind: RecordValueKind; state: RecordValueState
   linkType: string; linkId: string; tone: string
 }
-export type RecordGroup = { id: string; label: string; values: RecordValue[] }
+export type RecordGroup = { id: string; label: string; code: string; values: RecordValue[] }
 
 export type FieldOption = { id: string; label?: string; tone?: string }
 export type SurfaceField = { key: string; label: string; kind: string; group?: string; options?: readonly FieldOption[] }
@@ -15,14 +15,14 @@ export type SurfaceLink = { type: string; label?: string }
 
 export type RecordState = { id: string; label: string; state: "done" | "current" | "upcoming" | "terminal"; terminal: boolean }
 export type RecordTransition = { id: string; label: string; from: string; to: string; available: boolean; reason: string }
-export type RecordTimer = { id: string; label: string; due: string; detail: string }
+export type RecordTimer = { id: string; label: string; due: string; after: string; detail: string }
 export type RecordClaim = { id: string; label: string; mode: "pinned" | "single-use" | "consumed"; detail: string }
 export type RecordLifecycle = { states: RecordState[]; transitions: RecordTransition[]; timers: RecordTimer[]; claims: RecordClaim[] }
 export type RelatedItem = { type: string; id: string; title: string; detail: string }
 export type RelatedGroup = { id: string; label: string; items: RelatedItem[] }
 
 export type ActivityKind = "edit" | "approval" | "receipt" | "refusal" | "timer" | "import" | "created"
-export type ActivityEntry = { id: string; kind: ActivityKind | ""; title: string; detail: string; by: string; at: string; receipt: string }
+export type ActivityEntry = { id: string; kind: ActivityKind | ""; title: string; detail: string; changed: string; version: number; by: string; at: string; receipt: string }
 export type HistoryRow = { version: number; commit: number; recordedAt: string; writer: string; source: string; changed?: string[]; by?: string }
 export type ActivityReceipt = {
   id?: string; kind?: "approval" | "receipt" | "refusal" | "timer"; title: string; detail?: string; by?: string
@@ -129,11 +129,11 @@ export function fieldCategory(field: Pick<SurfaceField, "key" | "kind">): Catego
 
 const slug = (label: string) => label.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "group"
 
-function chunked(id: string, label: string, values: RecordValue[]): RecordGroup[] {
+function chunked(id: string, label: string, code: string, values: RecordValue[]): RecordGroup[] {
   const groups: RecordGroup[] = []
   for (let start = 0; start < values.length; start += groupLimit) {
     const part = start / groupLimit
-    groups.push({ id: part ? id + "-" + (part + 1) : id, label: part ? label + ", continued" : label, values: values.slice(start, start + groupLimit) })
+    groups.push({ id: part ? id + "-" + (part + 1) : id, label: part ? "" : label, code: part ? "" : code, values: values.slice(start, start + groupLimit) })
   }
   return groups
 }
@@ -156,8 +156,8 @@ export function fieldGroups(fields: readonly SurfaceField[], values: Readonly<Re
     return next
   }
   return [
-    ...[...named].flatMap(([label, list]) => chunked(unique(slug(label)), label, list)),
-    ...categories.flatMap(c => chunked(unique(c.id), c.label, sorted.get(c.id)!)),
+    ...[...named].flatMap(([label, list]) => chunked(unique(slug(label)), label, "", list)),
+    ...categories.flatMap(c => chunked(unique(c.id), c.label, c.id, sorted.get(c.id)!)),
   ]
 }
 
@@ -167,14 +167,14 @@ const instant = (iso: string) => {
 }
 
 function writerActivity(writer: string, version: number): { kind: ActivityKind; title: string } {
-  if (version === 1) return { kind: "created", title: "Created" }
-  if (/^mapped|import/i.test(writer)) return { kind: "import", title: "Imported from source" }
+  if (version === 1) return { kind: "created", title: "" }
+  if (/^mapped|import/i.test(writer)) return { kind: "import", title: "" }
   const action = /^Action · (.+)$/.exec(writer)?.[1]
   if (action) {
     const name = humanize(action.split(".").pop() ?? action)
     return { kind: /approv/i.test(action) ? "approval" : /reject|refus|deny|denied/i.test(action) ? "refusal" : "edit", title: name }
   }
-  return { kind: "edit", title: "Updated" }
+  return { kind: "edit", title: "" }
 }
 
 export function activityFrom(history: readonly HistoryRow[], receipts: readonly ActivityReceipt[] = []): ActivityEntry[] {
@@ -186,17 +186,17 @@ export function activityFrom(history: readonly HistoryRow[], receipts: readonly 
     const receipt = byCommit.get(row.commit)
     if (receipt) joined.add(receipt)
     const source = /unavailable$/.test(row.source) ? "" : row.source
-    const changed = row.version > 1 && row.changed?.length ? "Changed " + row.changed.map(key => humanize(key.replace(/_minor$/, "")).toLowerCase()).join(", ") : ""
-    const detail = [receipt?.detail ?? "", changed, source, "Version " + row.version].filter(Boolean).join(" · ")
+    const changed = row.version > 1 && row.changed?.length ? row.changed.map(key => humanize(key.replace(/_minor$/, "")).toLowerCase()).join(", ") : ""
+    const detail = [receipt?.detail ?? "", source].filter(Boolean).join(" · ")
     return { ms: instant(row.recordedAt), order, entry: {
       id: "v" + row.version, kind: receipt?.kind && receipt.kind !== "receipt" ? receipt.kind : kind,
-      title: receipt?.title ?? title, detail, by: receipt?.by ?? row.by ?? "", at: timestamp(row.recordedAt), receipt: receipt?.receipt ?? "",
+      title: receipt?.title ?? title, detail, changed, version: row.version, by: receipt?.by ?? row.by ?? "", at: timestamp(row.recordedAt), receipt: receipt?.receipt ?? "",
     } }
   })
   receipts.forEach((receipt, index) => {
     if (joined.has(receipt)) return
     rows.push({ ms: instant(receipt.at), order: history.length + index, entry: {
-      id: receipt.id ?? "r" + index, kind: receipt.kind ?? "receipt", title: receipt.title, detail: receipt.detail ?? "",
+      id: receipt.id ?? "r" + index, kind: receipt.kind ?? "receipt", title: receipt.title, detail: receipt.detail ?? "", changed: "", version: 0,
       by: receipt.by ?? "", at: timestamp(receipt.at), receipt: receipt.receipt,
     } })
   })
@@ -284,11 +284,4 @@ export function tableRows(fields: readonly SurfaceField[], records: readonly Tab
         rank: ranks.get(item.key)!.get(record)! }
     }),
   }))
-}
-
-export function timerLabel(verb: string, due: string, now: Date): string {
-  const when = timestamp(due)
-  if (when === due) return verb + " " + due
-  const year = " " + now.getUTCFullYear() + ","
-  return verb + " " + (when.includes(year) ? when.replace(year, ",") : when)
 }

@@ -11,7 +11,7 @@ import { businessDay, type CellRow, type WorkAdapter, type WorkContext } from ".
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { generatedPages } from "./work-generated.ts"
-import type { MemberModel } from "./generated-model.ts"
+import { withDesks, type MemberModel } from "./generated-model.ts"
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>
 export const record = (value: unknown): value is Record<string, unknown> =>
@@ -150,7 +150,8 @@ export async function withGenerated(send: Send, active: Active): Promise<Active>
   const model = await pending
   if (!model) return active
   const taken = new Set(active.pages.map(page => page.id))
-  const built = generatedPages(model).filter(entry => !taken.has(entry.page.id) && !entry.app.desk)
+  const desks = active.pages.map(page => ({ id: page.id, source: page.source, actions: page.bindings.map(binding => binding.action) }))
+  const built = generatedPages(withDesks(model, desks)).filter(entry => !taken.has(entry.page.id))
   return { ...active, installed: [...active.installed, ...built.map(entry => entry.adapter)],
     pages: [...active.pages, ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
     generatedApps: built.map(entry => entry.app) }
