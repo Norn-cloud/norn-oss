@@ -245,14 +245,14 @@ export function securitySeparation(f: Form, ctx: Scope) {
   if (!catalog) return
   const { project, editor } = ctx
   const rules = readSecurity(project).separations.filter(rule => rule.namespace === catalog.namespace)
-  const item = f.list("Separation of duties", "Who may act after whom on " + catalog.label + ". Every rule applies to every policy that grants the action.", "Rules", [
+  const item = f.list("Separation of duties", "Who may act after whom on " + catalog.label + ". Every rule applies to everyone who may run the action.", "Rules", [
     ...rules.map(rule => entry("rule:" + rule.id, ruleLabels[rule.spec.rule] + " · " + (catalog.actions.find(action => action.id === rule.action)?.label ?? rule.action), separationSummary(rule, catalog))),
     ...(editor.assign ? [entry("+", "+ Add rule")] : []),
   ], editor.assign ? "+" : "")
   f.note(...rules.map(rule => separationSummary(rule, catalog)))
   const fields = catalog.objects.flatMap(object => object.fields.map(field => choice(field.name, field.label + (field.actor ? " · actor" : ""))))
   if (item === "+") {
-    f.heading("New separation rule", "Attach a rule to an action. Studio adds it to every policy that grants that action.")
+    f.heading("New separation rule", "Attach a rule to an action. It applies to everyone who may run that action.")
     f.select("action", "Action", catalog.actions.map(action => choice(action.id, action.label)))
     f.select("rule", "Rule", Object.entries(ruleLabels).map(([id, label]) => choice(id, label)))
     f.select("field", "Person field", fields, "created_by", "Maker-checker and independent actor compare the acting person with this field.")
@@ -272,7 +272,7 @@ export function securitySeparation(f: Form, ctx: Scope) {
         if (declarations.some(entry => entry.kind === "separation" && entry.id === id)) throw Error("This action already has that rule.")
         declarations.push({ kind: "separation", id, owner: action, spec: spec(value) })
       })
-      return { item: "rule:" + id, message: "Rule added to every policy that grants this action." }
+      return { item: "rule:" + id, message: "Rule added. It applies to everyone who may run this action." }
     })
     return
   }

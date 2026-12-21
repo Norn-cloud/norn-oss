@@ -218,10 +218,10 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     tool("roles","Duties",rolesOf(app).length)
     if (records) {
       const security=readSecurity(project)
-      tool("security","Roles and policies",security.policies.filter(item=>item.namespace===app.source).length)
-      tool("separation","Separation of duties",security.separations.filter(item=>item.namespace===app.source).length)
+      tool("security","Policies",security.policies.filter(item=>item.namespace===app.source).length)
+      tool("separation","Separation",security.separations.filter(item=>item.namespace===app.source).length)
       tool("markings","Markings",security.markings.filter(item=>item.namespace===app.source).length)
-      tool("disclosure","Disclosure preview")
+      tool("disclosure","Disclosure")
     }
     tool("people","People",new Set(project.assignments.map(grant=>grant.user)).size)
     if (editor.assign) tool("grants","Assign duties")
@@ -233,8 +233,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   if (selectedDomain) {
     const security=readSecurity(project)
     const count=(items:readonly {namespace:string}[])=>items.filter(item=>item.namespace===selectedDomain.namespace).length
-    tool("security","Roles and policies",count(security.policies))
-    tool("separation","Separation of duties",count(security.separations))
+    tool("security","Policies",count(security.policies))
+    tool("separation","Separation",count(security.separations))
     tool("markings","Markings",count(security.markings))
     tool("people","People",new Set(project.assignments.map(grant=>grant.user)).size)
   }
