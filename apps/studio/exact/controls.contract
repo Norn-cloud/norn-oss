@@ -1,5 +1,9 @@
 fn glyph(name: string): string = `symbol:icon.${name}`
-fn iconSource(source: string): string = ["symbol:activity", "symbol:adjust", "symbol:book", "symbol:bookmark", "symbol:calendar", "symbol:chart", "symbol:checkmark", "symbol:compose", "symbol:document", "symbol:globe", "symbol:help", "symbol:image", "symbol:inbox", "symbol:layers", "symbol:link", "symbol:list", "symbol:lock", "symbol:mail", "symbol:package", "symbol:people", "symbol:person", "symbol:refresh", "symbol:review", "symbol:timer"].includes(source) ? glyph(source.slice(7)) : source
+fn iconSource(source: string): string = source.startsWith("symbol:") and !source.startsWith("symbol:icon.") ? glyph(source.slice(7)) : source
+fn glyphDir(name: string, dir: string): string = glyph(dir == "rtl" ? (name == "back" ? "chevronRight" : name == "forward" ? "chevronLeft" : name == "previous" ? "arrowRight" : name == "next" ? "arrowLeft" : name == "first" ? "chevronsRight" : name == "last" ? "chevronsLeft" : name == "sidebar" ? "panelRight" : name) : (name == "back" ? "chevronLeft" : name == "forward" ? "chevronRight" : name == "previous" ? "arrowLeft" : name == "next" ? "arrowRight" : name == "first" ? "chevronsLeft" : name == "last" ? "chevronsRight" : name == "sidebar" ? "panelLeft" : name))
+
+shape Writing
+  dir: string
 
 style IconMicro
   width=10 height=10 font-size=10 flex-shrink=0
@@ -8,8 +12,10 @@ style IconSmall
   width=12 height=12 font-size=12 flex-shrink=0
 
 component RowChevron
+  props
+    dir: string
   view
-    image glyph("chevron") class=IconSmall color="ink.muted" align-self="center" aria-hidden=true
+    image glyphDir("forward", dir) class=IconSmall color="ink.muted" align-self="center" aria-hidden=true
 
 style IconControl
   width=14 height=14 font-size=14 flex-shrink=0

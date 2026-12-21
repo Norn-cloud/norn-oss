@@ -271,8 +271,8 @@ function contractShapeKeys(file: string, name: string) {
 }
 
 test("Exact runtime boundary shapes have exact key sets with zero extra or missing fields", async () => {
-  const profileKeys = contractShapeKeys("app.contract", "Profile")
-  const sessionResultKeys = contractShapeKeys("app.contract", "SessionResult")
+  const profileKeys = contractShapeKeys("app-account.contract", "Profile")
+  const sessionResultKeys = contractShapeKeys("app-account.contract", "SessionResult")
   const switchResultKeys = contractShapeKeys("registry.contract", "SwitchResult")
   const directoryKeys = contractShapeKeys("registry.contract", "OrganizationDirectory")
   const optionKeys = contractShapeKeys("registry.contract", "OrganizationOption")

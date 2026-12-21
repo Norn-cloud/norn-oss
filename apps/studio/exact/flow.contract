@@ -1,5 +1,5 @@
 use vizColor, softColor, tagInk, SegmentTrack, Segment from "./registry.contract"
-use glyph, IconControl from "./controls.contract"
+use glyph, IconControl, Writing, glyphDir from "./controls.contract"
 use StudioPress from "./intent.contract"
 
 shape FlowNode
@@ -87,6 +87,7 @@ component FlowCanvas
     canvasHeight: number
     canConnect: bool
     connectKey: string
+  resource writing = exactPage() as shape Writing
   state viewMode = ""
   state connecting = false
   state connectFrom = ""
@@ -146,7 +147,7 @@ component FlowCanvas
               outline="2px solid rail.focus" outline-offset=-2
             @media (max-width: 819px)
               min-height=44
-            image "symbol:list" font-size=14 color=(showSteps ? "ink.primary" : "ink.muted") aria-hidden=true
+            image glyph("list") font-size=14 color=(showSteps ? "ink.primary" : "ink.muted") aria-hidden=true
             text "Steps" font="type.row" font-weight=(showSteps ? 500 : 400) color=(showSteps ? "ink.primary" : "ink.muted")
           button class=Segment press=showDiagramView() aria-pressed=!showSteps testId="flow-view-diagram" gap=6
             background-color=(!showSteps ? "segment.active" : "transparent")
@@ -155,16 +156,16 @@ component FlowCanvas
               outline="2px solid rail.focus" outline-offset=-2
             @media (max-width: 819px)
               min-height=44
-            image "symbol:layers" font-size=14 color=(!showSteps ? "ink.primary" : "ink.muted") aria-hidden=true
+            image glyph("layers") font-size=14 color=(!showSteps ? "ink.primary" : "ink.muted") aria-hidden=true
             text "Diagram" font="type.row" font-weight=(!showSteps ? 500 : 400) color=(!showSteps ? "ink.primary" : "ink.muted")
         if mayConnect
           if connectionMode
             button class=StudioPress press=cancelConnecting() aria-label="Cancel connection" testId="flow-connect-cancel"
-              image "symbol:close" font-size=12 aria-hidden=true
+              image glyph("close") font-size=12 aria-hidden=true
               text "Cancel connection" font="type.meta"
           else
             button class=StudioPress press=startConnecting() aria-label="Connect workflow stages" testId="flow-connect-start"
-              image "symbol:add" font-size=13 aria-hidden=true
+              image glyph("plus") font-size=13 aria-hidden=true
               text "Connect stages" font="type.meta"
       if connectionMode
         text (connectFrom == "" ? "Choose a starting stage." : connectFromLabel + " selected. " + connectNotice) font="type.row" color="ink.muted" padding=(compact ? "0" : "8px 12px 0") overflow-wrap="anywhere" role="status"
@@ -187,7 +188,7 @@ component FlowCanvas
                   text node.detail font="type.row" color="ink.muted" overflow-wrap="anywhere"
                   if node.context != ""
                     text node.context font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-              image "symbol:forward-chevron" font-size=12 color="ink.muted" aria-hidden=true
+              image glyphDir("forward", writing.dir) font-size=12 color="ink.muted" aria-hidden=true
       else
         FlowDiagram(graph=graph, screenWidth=screenWidth, screenHeight=screenHeight, canvasWidth=canvasWidth, canvasHeight=canvasHeight, compact=compact, pick=select, connectMode=connectionMode, connectFrom=connectFrom, connectFromLabel=connectFromLabel, connectNotice=connectNotice, mayConnect=mayConnect, startConnecting=startConnecting, cancelConnecting=cancelConnecting)
 
@@ -207,6 +208,7 @@ component FlowDiagram
     mayConnect: bool
     startConnecting: action
     cancelConnecting: action
+  resource writing = exactPage() as shape Writing
   state zoomLevel = 0
   state expanded = false
   derive insetWidth = expanded ? screenWidth - 24 : canvasWidth
@@ -245,7 +247,6 @@ component FlowDiagram
       zoomLevel = event.scrollZoom
   view
     column flex=(compact and !expanded ? "none" : "1") min-width=0 min-height=0 height=(compact and !expanded ? canvasHeight : "auto") position=(expanded ? "fixed" : "relative") inset=(expanded and compact ? "0 0 84px" : "0px") z-index=(expanded ? 40 : 0) background-color=(expanded ? "surface.ground" : "transparent") padding=(expanded ? 12 : 0) gap=(expanded ? 10 : 0) key=handleKey
-      image "assets/graph-grid.svg" position="absolute" inset=0 width="100%" height="100%" object-fit="fill" aria-hidden=true pointer-events="none"
       if expanded
         row position="relative" z-index=6 gap=8 align-items="center" flex-wrap="wrap" padding="6px 8px" border-radius=10 background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
           text graph.title font="type.strong" color="ink.primary" flex=1 min-width=120 overflow-wrap="anywhere"
@@ -254,13 +255,13 @@ component FlowDiagram
               button class=StudioPress min-height=40 padding="6px 11px" press=cancelConnecting() aria-label="Cancel connection" testId="flow-expanded-connect-cancel"
                 @media (max-width: 819px)
                   min-height=44
-                image "symbol:close" font-size=12 aria-hidden=true
+                image glyph("close") font-size=12 aria-hidden=true
                 text "Cancel connection" font="type.meta"
             else
               button class=StudioPress min-height=40 padding="6px 11px" press=startConnecting() aria-label="Connect workflow stages" testId="flow-expanded-connect-start"
                 @media (max-width: 819px)
                   min-height=44
-                image "symbol:add" font-size=13 aria-hidden=true
+                image glyph("plus") font-size=13 aria-hidden=true
                 text "Connect stages" font="type.meta"
           button class=StudioPress min-height=40 padding="6px 12px" press=closeExpanded() aria-label="Close expanded diagram" aria-keyshortcuts="Escape" testId="flow-expand-close"
             @media (max-width: 819px)
@@ -289,7 +290,7 @@ component FlowDiagram
                 outline="2px solid rail.focus" outline-offset=2
               row gap=8 align-items="center" min-width=0 width="100%"
                 row width=24 height=24 flex-shrink=0 align-items="center" justify-content="center" border-radius=6 background-color=(node.tone == "neutral" ? "surface.well" : softColor(node.tone))
-                  image (node.kind == "action" ? "symbol:forward-chevron" : node.kind == "state" ? "symbol:circle" : node.kind == "transform" ? "symbol:adjust" : node.kind == "mapping" ? "symbol:link" : node.kind == "condition" ? "symbol:filter" : node.kind == "records" ? "symbol:list" : node.kind == "add" ? "symbol:add" : node.kind == "test" ? "symbol:checkmark" : "symbol:layers") font-size=12 color=tagInk(node.tone) aria-hidden=true
+                  image (node.kind == "action" ? glyphDir("forward", writing.dir) : node.kind == "state" ? glyph("circle") : node.kind == "transform" ? glyph("adjust") : node.kind == "mapping" ? glyph("link") : node.kind == "condition" ? glyph("filter") : node.kind == "records" ? glyph("list") : node.kind == "add" ? glyph("plus") : node.kind == "test" ? glyph("checkmark") : glyph("layers")) font-size=12 color=tagInk(node.tone) aria-hidden=true
                 column gap=2 flex=1 min-width=0
                   text node.title font="type.strong" overflow-wrap="anywhere" flex=1 testId=(node.id == graph.selected ? "flow-selected" : "")
                   text node.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere" max-width="100%"
@@ -300,7 +301,7 @@ component FlowDiagram
           button class=CanvasToolButton aria-label="Fit graph to view" press=fitGraph()
             text "Fit" font="type.meta"
           button class=CanvasToolButton padding=0 aria-label="Zoom out" press=magnify(zoom - 0.1) disabled=(zoom <= 0.16)
-            image "symbol:minus" font-size=14 aria-hidden=true
+            image glyph("minus") font-size=14 aria-hidden=true
           button class=CanvasToolButton min-width=54 padding="0 8px" background-color="surface.ground" aria-label="Reset zoom to 100%" press=resetZoom()
             text `${round(zoom * 100)}%` font="type.meta"
           button class=CanvasToolButton padding=0 aria-label="Zoom in" press=magnify(zoom + 0.1) disabled=(zoom >= 1.6)
