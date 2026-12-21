@@ -31,6 +31,7 @@ export function modelFields(f: Form, {app,project}: Active) {
     ...fields.map(field => entry(field.key,field.label,describe(kinds,field.kind),field.required ? "Required" : "Optional")),
     entry("+","+ Add field"),
   ])
+  f.action("ontology","Open domain model",()=>({readOnly:true,section:"ontology",item:"",message:""}),"quiet")
   const target = fields.find(x => x.key === key)
   f.heading(target ? target.label : "New field",target ? "Field key · " + target.key : "New fields also appear on the form and in the data mapping.")
   identify(f,"Field label",target)
