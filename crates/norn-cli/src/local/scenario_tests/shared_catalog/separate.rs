@@ -149,8 +149,12 @@ fn separate_root_withdraws_proof_on_wrong_copy_bad_field_or_missing_catalog() ->
     }
     let doc = check_rejected(&["dispatch"], DISPATCH_TS)?;
     let is_miss = |d: &Value| {
-        str_at(d, "/code") == Some("artifact_set.resolution.missing_dependency")
-            && str_at(d, "/message").is_some_and(|m| m.contains("catalog.Classification.entity"))
+        str_at(d, "/code") == Some("object_type.validation.unknown_link_target")
+            && str_at(d, "/artifactId") == Some("dispatch.Request.entity")
+            && str_at(d, "/span/pointer") == Some("/payload/objectType/links/0/target")
+            && str_at(d, "/remediation") == Some("resolve_dependency")
+            && str_at(d, "/message")
+                == Some("link target 'catalog.Classification' names no object type or interface")
     };
     let diags = arr_at(&doc, "/diagnostics/diagnostics")?;
     assert!(diags.iter().any(is_miss), "{doc}");
