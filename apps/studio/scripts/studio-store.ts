@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
+import { domainImpact } from "./studio-domain-impact.ts"
 import { impactGroups, releaseGroup } from "./studio-impact-view.ts"
 import { dutyChanges, type ImpactSession } from "./studio-impact.ts"
 import type { ReleaseGroup } from "../exact/studio-view.ts"
@@ -271,7 +272,12 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     return releaseGroup("Saved tests",rows,caution ? "caution" : "normal")
   }
   function draftGroups(actor:string,project:Blueprint) {
-    return [releaseGroup("Changes",impact(live.blueprint,project)),caseSummary(actor,project)].filter(group=>group.rows.length)
+    const model=domainImpact(live.blueprint,project)
+    return [
+      releaseGroup("Removed declarations",model.removals,"remove"),
+      releaseGroup("Model changes",model.changes),
+      releaseGroup("Changes",impact(live.blueprint,project)),caseSummary(actor,project),
+    ].filter(group=>group.rows.length)
   }
   async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession) {
     const {project} = assertCurrent(editor,stamp)
@@ -289,6 +295,13 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       throw Error("The cell cannot pin this release. Check the installed version and review it again.")
     assertCurrent(editor,stamp)
     const evidence=await session.capture({live,project,compiled,plan,stamp})
+    const affected=domainImpact(live.blueprint,project).affected
+    const records:string[]=[]
+    for (const id of affected) {
+      const count=await session.visibleCount?.(live.blueprint,id)
+      records.push(id+" · "+(count===undefined ? "Record count unavailable for this account." :
+        count+" visible record"+(count===1?"":"s")+" in the current workspace."))
+    }
     const confirmed=await native("plan",compiled.artifacts,plan.baseVersion,{impactContext,expectedSnapshot:plan.impactSnapshot})
     if (!isDeepStrictEqual(confirmed,plan)) throw Error("The reviewed inputs changed. Check the release again.")
     assertCurrent(editor,stamp)
@@ -308,6 +321,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const details = findings(compiled.report, JSON.parse(compiled.artifacts), plan.diagnostics)
     const groups = [
       ...draftGroups(editor.id,project),
+      releaseGroup("Existing records in affected types",records,"caution"),
       releaseGroup("Direct duty changes",directChanges(live.blueprint,project,people)),
       releaseGroup("Access granted",different(project,people,assignments,before),"grant"),
       releaseGroup("Access removed",different(live.blueprint,people,before,assignments),"remove"),
