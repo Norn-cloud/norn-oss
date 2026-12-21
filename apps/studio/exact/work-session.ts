@@ -124,7 +124,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][] }
+    memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][] }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -138,7 +138,7 @@ function memberModel(value: unknown, revision: string): MemberModel {
 }
 
 export async function withGenerated(send: Send, active: Active): Promise<Active> {
-  if (!active.pages.length && !active.roles.length) return active
+  if (!active.memberModel) return active
   let pending = models.get(active.pin)
   if (!pending) {
     pending = send("/api/work/model", { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })

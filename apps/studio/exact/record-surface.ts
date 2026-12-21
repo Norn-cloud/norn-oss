@@ -23,7 +23,7 @@ export type RelatedGroup = { id: string; label: string; items: RelatedItem[] }
 
 export type ActivityKind = "edit" | "approval" | "receipt" | "refusal" | "timer" | "import" | "created"
 export type ActivityEntry = { id: string; kind: ActivityKind | ""; title: string; detail: string; by: string; at: string; receipt: string }
-export type HistoryRow = { version: number; commit: number; recordedAt: string; writer: string; source: string; by?: string }
+export type HistoryRow = { version: number; commit: number; recordedAt: string; writer: string; source: string; changed?: string[]; by?: string }
 export type ActivityReceipt = {
   id?: string; kind?: "approval" | "receipt" | "refusal" | "timer"; title: string; detail?: string; by?: string
   at: string; receipt: string; commit?: number
@@ -186,7 +186,8 @@ export function activityFrom(history: readonly HistoryRow[], receipts: readonly 
     const receipt = byCommit.get(row.commit)
     if (receipt) joined.add(receipt)
     const source = /unavailable$/.test(row.source) ? "" : row.source
-    const detail = [receipt?.detail ?? "", source, "Version " + row.version].filter(Boolean).join(" · ")
+    const changed = row.version > 1 && row.changed?.length ? "Changed " + row.changed.map(key => humanize(key.replace(/_minor$/, "")).toLowerCase()).join(", ") : ""
+    const detail = [receipt?.detail ?? "", changed, source, "Version " + row.version].filter(Boolean).join(" · ")
     return { ms: instant(row.recordedAt), order, entry: {
       id: "v" + row.version, kind: receipt?.kind && receipt.kind !== "receipt" ? receipt.kind : kind,
       title: receipt?.title ?? title, detail, by: receipt?.by ?? row.by ?? "", at: timestamp(row.recordedAt), receipt: receipt?.receipt ?? "",
@@ -208,13 +209,12 @@ export function historyRows(doc: unknown, type: string, id: string): HistoryRow[
   return doc.versions.map((version): HistoryRow => {
     if (!dict(version) || !Number.isSafeInteger(version.version) || Number(version.version) < 1 || !Number.isSafeInteger(version.commit) ||
         !Number.isSafeInteger(version.logicalTime) || Number(version.logicalTime) < 0 || Number(version.logicalTime) > 8640000000000000 ||
-        !dict(version.writer)) throw Error("Invalid history")
-    const writer = version.writer
-    const lineage = writer.kind === "mapping" && dict(writer.lineage) && dict(writer.lineage.sourceRecordRef) ? writer.lineage.sourceRecordRef : undefined
-    const source = lineage && scalar(lineage.system) && scalar(lineage.record) ? scalar(lineage.system) + " · " + scalar(lineage.record) : ""
+        (version.changedProperties !== undefined && !Array.isArray(version.changedProperties))) throw Error("Invalid history")
+    const reported = dict(version.reportedSource) && dict(version.reportedSource.sourceRecordRef) ? version.reportedSource.sourceRecordRef : undefined
+    const source = reported && scalar(reported.system) && scalar(reported.record) ? scalar(reported.system) + " · " + scalar(reported.record) : ""
+    const changed = (Array.isArray(version.changedProperties) ? version.changedProperties : []).filter((key): key is string => typeof key === "string").slice(0, 12)
     return { version: Number(version.version), commit: Number(version.commit), recordedAt: new Date(Number(version.logicalTime)).toISOString(),
-      writer: writer.kind === "mapping" ? "Mapped from source" : writer.kind === "action" && scalar(writer.actionId) ? "Action · " + scalar(writer.actionId) : "Updated",
-      source, ...scalar(writer.actor) ? { by: scalar(writer.actor).replace(/^user:/, "") } : {} }
+      writer: reported ? "Mapped from source" : "Updated", source, changed }
   })
 }
 

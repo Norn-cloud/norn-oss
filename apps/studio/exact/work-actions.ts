@@ -144,7 +144,7 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
 
 async function objectActivity(work: Workspace, type: string, id: string): Promise<{ activity: ActivityEntry[]; activityState: string }> {
   try {
-    const response = await work.request("/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/history", {})
+    const response = await work.request("/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/lineage", {})
     if (response.ok) return { activity: activityFrom(historyRows(JSON.parse(await response.text()), type, id)), activityState: "ready" }
   } catch {}
   return { activity: [], activityState: "unavailable" }

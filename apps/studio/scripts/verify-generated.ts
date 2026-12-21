@@ -100,6 +100,9 @@ async function verify() {
       { report_code: "report-2001", report_reference: "Deposit 2001", reported_minor: "100000" })
     assert(evidence.outcome?.status === "confirmed", "Recording evidence on the record failed: " + JSON.stringify(evidence))
     journey.push("record -> evidence: buyer report recorded with receipt " + evidence.outcome.receipt.slice(0, 19))
+    const history = (await loadQueue(collector, adapters, page, pin, order, "", 0, "all")).detail[0]
+    assert(history?.activityState === "ready" && history.activity.length >= 2, "The record's activity does not show its recorded changes: " + JSON.stringify(history?.activity))
+    journey.push("activity: " + history.activity.length + " recorded changes on the record")
 
     const reviewing = await studioIdentity(reviewer)
     assert(!reviewing.workApps.length || !(await loadQueue(reviewer, adapters, page, reviewing.workPin, "", "", 0, "all"))

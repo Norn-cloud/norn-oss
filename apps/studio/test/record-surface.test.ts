@@ -125,17 +125,19 @@ test("timer labels drop the current year", () => {
   expect(timerLabel("Due", "soon", now)).toBe("Due soon")
 })
 
-test("object history becomes activity rows and rejects another record's history", () => {
+test("object lineage becomes activity rows and rejects another record's lineage", () => {
   const doc = { objectType: "shop.Order", id: "O-1", truncated: false, versions: [
-    { version: 2, commit: 7, logicalTime: Date.parse("2026-12-02T10:00:00Z"), writer: { kind: "action", actionId: "shop.approve_order", actor: "user:mona" } },
-    { version: 1, commit: 3, logicalTime: Date.parse("2026-12-01T09:00:00Z"), writer: { kind: "mapping", lineage: { sourceRecordRef: { system: "erp", record: "o/1" } } } },
+    { version: 2, commit: 7, logicalTime: Date.parse("2026-12-02T10:00:00Z"), definitionsVersion: 1, changedProperties: ["status", "amount_minor"] },
+    { version: 1, commit: 3, logicalTime: Date.parse("2026-12-01T09:00:00Z"), definitionsVersion: 1, changedProperties: ["status"],
+      reportedSource: { sourceRecordRef: { system: "erp", record: "o/1" }, sourceVersion: "1", mappingVersion: "1", fields: {} } },
   ] }
   const rows = historyRows(doc, "shop.Order", "O-1")
   expect(rows).toEqual([
-    { version: 2, commit: 7, recordedAt: "2026-12-02T10:00:00.000Z", writer: "Action · shop.approve_order", source: "", by: "mona" },
-    { version: 1, commit: 3, recordedAt: "2026-12-01T09:00:00.000Z", writer: "Mapped from source", source: "erp · o/1" },
+    { version: 2, commit: 7, recordedAt: "2026-12-02T10:00:00.000Z", writer: "Updated", source: "", changed: ["status", "amount_minor"] },
+    { version: 1, commit: 3, recordedAt: "2026-12-01T09:00:00.000Z", writer: "Mapped from source", source: "erp · o/1", changed: ["status"] },
   ])
-  expect(activityFrom(rows).map(entry => [entry.kind, entry.title, entry.by])).toEqual([["approval", "Approve order", "mona"], ["created", "Created", ""]])
+  expect(activityFrom(rows).map(entry => [entry.kind, entry.title, entry.detail])).toEqual([
+    ["edit", "Updated", "Changed status, amount · Version 2"], ["created", "Created", "erp · o/1 · Version 1"]])
   expect(() => historyRows(doc, "shop.Order", "O-2")).toThrow("Invalid history")
-  expect(() => historyRows({ ...doc, versions: [{ version: 0, commit: 1, logicalTime: 1, writer: {} }] }, "shop.Order", "O-1")).toThrow("Invalid history")
+  expect(() => historyRows({ ...doc, versions: [{ version: 0, commit: 1, logicalTime: 1 }] }, "shop.Order", "O-1")).toThrow("Invalid history")
 })
