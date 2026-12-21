@@ -86,6 +86,7 @@ theme
   type.row = 400 0.8125rem/1.45 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.meta = 400 0.75rem/1.4 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.tag = 500 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
+  type.reading = 400 0.9375rem/1.6 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.mono = 400 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
   radius.island: length = 16px
   radius.panel: length = 18px

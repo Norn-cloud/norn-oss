@@ -2,6 +2,7 @@ import { parseExpression, ExpressionError } from "./expression.ts"
 import type { DraftType } from "./studio-schema.ts"
 import { supportsComparison } from "./record-model.ts"
 import type { Input, Pick, Term } from "./studio-view.ts"
+import { behaviorText } from "./behavior-locale.ts"
 import { amountInMinorUnits, maximumInMinorUnits, type AppTerm } from "./blueprint.ts"
 
 export type IntentWord = { id: string; text: string; input: Input[] }
@@ -143,7 +144,7 @@ export function studioIntent(section: string, locale: string, title: string, ter
       try {
         const tree=parseExpression(field.value,scope,expected)
         const type=tree.type ?? expected?.kind ?? ""
-        return {...field,hint:type==="bool" ? locale==="ar" ? "قيمة منطقية" : "Boolean" : type}
+        return {...field,hint:type==="bool" && locale!=="ar" ? "Boolean" : behaviorText(type,locale)}
       } catch (error) {
         const span=error instanceof ExpressionError ? " ["+(error.start+1)+"–"+Math.max(error.end,error.start+1)+"] "+field.value.slice(error.start,error.end) : ""
         return {...field,hint:"! "+(error instanceof Error ? error.message : String(error))+span}

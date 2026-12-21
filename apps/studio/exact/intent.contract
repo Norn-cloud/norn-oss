@@ -162,6 +162,9 @@ shape StudioIntent
   add: IntentAdd[]
   fields: StudioInput[]
 
+shape InputLanguage
+  lang: string
+
 component StudioField
   props
     field: StudioInput
@@ -169,6 +172,7 @@ component StudioField
     busy: bool
     inspector: bool
     inline: bool
+  resource page = exactPage() as shape InputLanguage
   derive aligned = inline and !field.multiline
   derive hintId = field.hint != "" ? ("studio-hint-" + field.key) : ""
   view
@@ -176,9 +180,9 @@ component StudioField
       text field.label width=(aligned ? inspector ? 104 : 170 : "auto") flex-shrink=0 padding-top=(aligned ? 7 : 0) font="type.row" color="ink.primary" overflow-wrap="anywhere"
       column flex=(aligned ? "1" : "none") min-width=0 gap=6
         if field.options.length > 0
-          StudioOptions(field=field, value=field.value, changeValue=changeValue, busy=busy, inspector=inspector, direct=false, locale="en", describedBy=hintId)
+          StudioOptions(field=field, value=field.value, changeValue=changeValue, busy=busy, inspector=inspector, direct=false, locale=(page.lang.startsWith("ar") ? "ar" : "en"), describedBy=hintId)
         else if field.multiline
-          textarea class=StudioText rows=7 value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId disabled=busy font="type.mono"
+          textarea class=StudioText rows=(field.key.startsWith("in_") ? 2 : 7) value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId disabled=busy font="type.mono"
         else
           input class=StudioText value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId disabled=busy testId=("studio-field-" + field.key)
         if field.hint != ""

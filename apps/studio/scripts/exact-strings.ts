@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { behaviorMessages } from "../exact/behavior-locale.ts"
 function messageId(source: string) {
   if (source.includes("\0")) throw Error("Invalid source message")
   let hash = 0xcbf29ce484222325n
@@ -9,6 +10,7 @@ function messageId(source: string) {
 }
 
 const messages = {
+  ...behaviorMessages,
   "Actions": "الإجراءات",
   "Actions and rules": "الإجراءات والقواعد",
   "Binding": "الربط",
