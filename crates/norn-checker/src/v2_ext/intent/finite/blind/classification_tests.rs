@@ -586,7 +586,7 @@ fn inconsistent_private_amount_guards_cannot_both_be_witnessed() -> Analysis<()>
 
     let mut fuel = TurnFuel::new(100_000);
     let rows = guarded_samples(&action, &columns, &[], &mut fuel)?;
-    assert!(!rows.is_empty());
+    assert_ne!(rows, [] as [Row; 0]);
     for row in &rows {
         assert!(!allows_all(&action.refusals, row, &mut fuel)?);
     }

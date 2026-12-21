@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::super::{arr_at, u64_at};
+use super::super::{arr_at, receipt_hash, u64_at};
 use super::{
     CLASSIFICATION, Claim, NOTE_BODY, REQUEST, ROOT_ORDERS, Result, WRITERS, assert_not_full_grade,
     assert_sha256, check_with_catalog, object_preservation, object_row, relink_body, replace_once,
@@ -71,6 +71,11 @@ fn assert_three_roles(report: &Value, proved: bool) -> Result<Claim> {
         let bindings = arr_at(cert, "/bindings")?;
         assert!(!bindings.is_empty() && bindings.iter().all(Value::is_string));
     }
+    let binding = assert_role_pins(entry)?;
+    Ok(Some((digest.to_owned(), binding.to_owned())))
+}
+
+fn assert_role_pins(entry: &Value) -> Result<&str> {
     let want_fields = json!({"observer": ["code"], "receiver": ["code"], "sender": ["code"]});
     assert_eq!(entry.get("linkedFields"), Some(&want_fields), "{entry}");
     let pin = entry.get("pinnedRecord").ok_or("pinnedRecord")?;
@@ -84,12 +89,31 @@ fn assert_three_roles(report: &Value, proved: bool) -> Result<Claim> {
         .map(|link| json!({"link": link, "objectType": CLASSIFICATION, "bindingDigest": binding}))
         .collect();
     assert_eq!(pin, &json!({"targets": want}), "{entry}");
-    Ok(Some((digest.to_owned(), binding.to_owned())))
+    Ok(binding)
+}
+
+#[test]
+fn three_role_link_law_needs_a_witness_for_every_writer_in_both_orders() -> Result<()> {
+    let source = three_roles_dispatch(NOTE_BODY);
+    let mut prior = None;
+    for roots in ROOT_ORDERS {
+        let report = check_with_catalog(&roots, &source)?;
+        let (_, analysis, summary) =
+            super::assurance::assert_checked_object(&report, REQUEST, &[ROLE_LAW], &WRITERS)?;
+        let binding = assert_role_pins(analysis)?;
+        let claim = (
+            receipt_hash(&report)?.to_owned(),
+            binding.to_owned(),
+            summary,
+        );
+        assert_eq!(prior.get_or_insert_with(|| claim.clone()), &claim);
+    }
+    Ok(())
 }
 
 #[test]
 fn three_role_link_law_proves_preservation_in_both_orders() -> Result<()> {
-    let source = three_roles_dispatch(NOTE_BODY);
+    let source = three_roles_dispatch(&super::copy_note_body("note"));
     let mut prior = None;
     for roots in ROOT_ORDERS {
         let rep = check_with_catalog(&roots, &source)?;
@@ -102,7 +126,6 @@ fn three_role_link_law_proves_preservation_in_both_orders() -> Result<()> {
 #[test]
 fn missing_guard_swap_or_role_name_capture_drops_three_role_claim() -> Result<()> {
     let base = three_roles_dispatch(NOTE_BODY);
-    let [roots, _] = ROOT_ORDERS;
     let extra = format!(r#"{OPEN_PINS}, sender: "catalog.Classification""#);
     let capture_open = replace_once(
         &replace_once(&base, OPEN_PINS, &extra),
@@ -119,7 +142,9 @@ fn missing_guard_swap_or_role_name_capture_drops_three_role_claim() -> Result<()
         capture_open,
         three_roles_dispatch(CAPTURE_RELINK_BODY),
     ] {
-        assert!(assert_three_roles(&check_with_catalog(&roots, &source)?, false)?.is_none());
+        for roots in ROOT_ORDERS {
+            assert!(assert_three_roles(&check_with_catalog(&roots, &source)?, false)?.is_none());
+        }
     }
     Ok(())
 }
@@ -127,8 +152,11 @@ fn missing_guard_swap_or_role_name_capture_drops_three_role_claim() -> Result<()
 #[test]
 fn relinking_any_role_without_matching_guards_drops_three_role_claim() -> Result<()> {
     for role in ROLES {
-        let rep = check_with_catalog(&ROOT_ORDERS[0], &three_roles_dispatch(&relink_body(role)))?;
-        assert!(assert_three_roles(&rep, false)?.is_none());
+        let source = three_roles_dispatch(&relink_body(role));
+        for roots in ROOT_ORDERS {
+            let rep = check_with_catalog(&roots, &source)?;
+            assert!(assert_three_roles(&rep, false)?.is_none());
+        }
     }
     Ok(())
 }

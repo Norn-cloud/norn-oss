@@ -1,3 +1,5 @@
+mod roles;
+
 use std::collections::BTreeMap;
 
 use norn_ir::{ObjectTypeName, SliceDeclaration, SliceKey};
@@ -234,14 +236,21 @@ fn rejects_invalid_or_incompatible_metadata() {
         binding("a", TARGET, BindingMode::Pin),
         binding("b", TARGET, BindingMode::Pin),
     ];
+    let over_limit_names: Vec<String> = (0..=crate::DEFAULT_MAX_JOIN_HOPS)
+        .map(|index| format!("link_{index}"))
+        .collect();
+    let over_limit_links: Vec<Link<'_>> = over_limit_names
+        .iter()
+        .map(|name| Link {
+            name: name.as_str(),
+            target: TARGET,
+        })
+        .collect();
     let link = |name: &'static str, target: &'static str| Link { name, target };
     for (subject, links) in [
         (RECORD, vec![]),
         (RECORD, vec![link("from", TARGET)]),
-        (
-            RECORD,
-            vec![link("a", TARGET), link("b", TARGET), link("c", TARGET)],
-        ),
+        (RECORD, over_limit_links),
         (RECORD, vec![link("from", TARGET), link("from", TARGET)]),
         (RECORD, vec![link("from", TARGET), link("from", OTHER)]),
         (RECORD, vec![link("from", TARGET), link("to", OTHER)]),

@@ -3,6 +3,7 @@ mod change;
 mod distinct;
 mod immutable;
 mod joint;
+mod mixed_roles;
 mod three_roles;
 
 use serde_json::{Value, json};

@@ -21,37 +21,24 @@ pub(super) struct Link<'a> {
     pub(super) target: &'a str,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Group<'a> {
-    Single(Link<'a>),
-    Pair([Link<'a>; 2]),
-}
+pub(super) struct Group<'a>(Vec<Link<'a>>);
 
 impl<'a> Group<'a> {
-    pub(super) fn targets(self) -> impl Iterator<Item = &'a str> {
-        let (first, other) = match self {
-            Self::Single(link) => (link.target, None),
-            Self::Pair([a, b]) => (a.target, (b.target != a.target).then_some(b.target)),
-        };
-        std::iter::once(first).chain(other)
+    pub(super) fn targets(&self) -> impl Iterator<Item = &'a str> {
+        let mut seen = std::collections::BTreeSet::new();
+        self.0
+            .iter()
+            .filter_map(move |link| seen.insert(link.target).then_some(link.target))
     }
 
     pub(super) fn links(&self) -> &[Link<'a>] {
-        match self {
-            Self::Single(link) => std::slice::from_ref(link),
-            Self::Pair(links) => links,
-        }
+        &self.0
     }
 }
 
 pub(super) fn group<'a>(subject: &Subject<'a>) -> Result<Option<Group<'a>>> {
-    let declared: Vec<_> = declarations(subject)?.into_values().collect();
-    match declared.as_slice() {
-        [] => Ok(None),
-        [only] => Ok(Some(Group::Single(*only))),
-        [left, right] => Ok(Some(Group::Pair([*left, *right]))),
-        _ => Err("row induction supports at most two mandatory links".into()),
-    }
+    let links = declarations(subject)?;
+    Ok((!links.is_empty()).then(|| Group(links.into_values().collect())))
 }
 
 pub(super) fn inspect<'a>(subject: &Subject<'a>) -> Result<Option<Link<'a>>> {
@@ -81,7 +68,7 @@ pub(super) fn declarations<'a>(subject: &Subject<'a>) -> Result<BTreeMap<&'a str
         return Ok(BTreeMap::new());
     };
     let stored_links = raw_links.as_array().ok_or("malformed stored links")?;
-    if !(1..=16).contains(&stored_links.len()) {
+    if !(1..=crate::DEFAULT_MAX_JOIN_HOPS).contains(&stored_links.len()) {
         return Err("expected 1 to 16 local mandatory links".to_owned());
     }
     let typed_object = at(at(subject.payload, EXT), "/object")
@@ -140,7 +127,7 @@ pub(super) fn declarations<'a>(subject: &Subject<'a>) -> Result<BTreeMap<&'a str
             || !parsed.properties.is_empty()
         {
             return Err(
-                "linked row proofs require one mandatory non-self many-to-one link".to_owned(),
+                "linked row proofs require mandatory non-self many-to-one links".to_owned(),
             );
         }
         check_no_property_collision(stored_object, typed_object, name)?;

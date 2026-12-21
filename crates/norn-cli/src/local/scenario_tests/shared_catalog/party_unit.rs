@@ -25,22 +25,28 @@ const HIDDEN: &str = "baseline_amount,adjusted_amount,change_tier,baseline_draft
 const UNIT_ABS: &str = "isolatedFieldCount,writeOnlyFieldCount,fuelWitness,samples,witness";
 
 fn roster_source(rekey: bool) -> String {
-    let mut s = private_profile_source();
-    let mut add = |k: &str, v: &str| s = replace_once(&s, k, &format!("{k}{v}"));
-    let p = " external_code: T.text({ maxBytes: 64 }),";
-    let i = " external_code: Profile.properties.external_code,";
-    let g = ", Norn.refuseIf(E.len(E.trim(ctx.input.external_code)) === 0, BlankName)";
-    let w = " external_code: ctx.input.external_code,";
-    add(r#"status: T.enum(["active", "archived"]),"#, p);
-    add("status: Profile.properties.status,", i);
-    add("display_name)) === 0, BlankName)", g);
-    add("status: ctx.input.status,", w);
+    let mut source = private_profile_source();
+    let mut add = |before: &str, suffix: &str| {
+        source = replace_once(&source, before, &format!("{before}{suffix}"))
+    };
+    let property = " external_code: T.text({ maxBytes: 64 }),";
+    let input = " external_code: Profile.properties.external_code,";
+    let guard = ", Norn.refuseIf(E.len(E.trim(ctx.input.external_code)) === 0, BlankName)";
+    let assignment = " external_code: ctx.input.external_code,";
+    add(r#"status: T.enum(["active", "archived"]),"#, property);
+    add("status: Profile.properties.status,", input);
+    add("display_name)) === 0, BlankName)", guard);
+    add("status: ctx.input.status,", assignment);
     if rekey {
         let act = "export const rekeyProfile = Norn.action(roster, { id: \"rekey_profile\", pins: { profile: Profile }, refusal: [BlankName], input: { external_code: Profile.properties.external_code }, decide: (ctx) => ({ refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.external_code)) === 0, BlankName)], write: { profile: { external_code: ctx.input.external_code } } }) })\nexport const editor = ";
-        s = replace_once(&s, "export const editor = ", act);
-        s = replace_once(&s, "reassessProfile]", "reassessProfile, rekeyProfile]");
+        source = replace_once(&source, "export const editor = ", act);
+        source = replace_once(
+            &source,
+            "reassessProfile]",
+            "reassessProfile, rekeyProfile]",
+        );
     }
-    s
+    source
 }
 
 fn unit_source(edit: EditWriter) -> String {
@@ -80,19 +86,25 @@ fn check_with_profile(rekey: bool, edit: EditWriter) -> Result<(Value, String)> 
     let rep = check_modules(&[("roster.ts", &roster), ("structure.ts", &unit)])?;
     assert_eq!(rep.get("admitted"), Some(&json!(true)), "{rep}");
     assert_eq!(rep.pointer("/obligations/intent/records"), Some(&json!([])));
-    let (c, r) = ("roster.create_profile", "roster.reassess_profile");
-    let (k, s) = ("roster.rekey_profile", "roster.set_status");
-    let (base_w, rekey_w) = ([c, r, s], [c, r, k, s]);
-    let w: &[&'static str] = if rekey { &rekey_w } else { &base_w };
-    assert_proved(&rep, PROFILE, PROFILE_LAW, w)?;
+    let create = "roster.create_profile";
+    let reassess = "roster.reassess_profile";
+    let status = "roster.set_status";
+    let writers: &[&str] = if rekey {
+        &[create, reassess, "roster.rekey_profile", status]
+    } else {
+        &[create, reassess, status]
+    };
+    assert_proved(&rep, PROFILE, PROFILE_LAW, writers)?;
     let row = object_row(&rep, PROFILE)?;
     assert_eq!(u64_at(row, "/analysis/isolatedFieldCount"), Some(3));
     let checked = json!(["display_name"]);
     assert_eq!(row.pointer("/analysis/checkedFields"), Some(&checked));
     let abs = "pinnedRecord,linkedFields,fuelWitness,samples,witness";
     assert_clean(&rep, row, false, abs)?;
-    let d = str_at(row, &format!("/modelDigests/{PROFILE_LAW}")).ok_or("digest")?;
-    Ok((rep, d.to_owned()))
+    let digest = str_at(row, &format!("/modelDigests/{PROFILE_LAW}"))
+        .ok_or("digest")?
+        .to_owned();
+    Ok((rep, digest))
 }
 
 fn assert_unit(rep: &Value, writers: &[&str], parent: &str) -> Result<LinkedProof> {

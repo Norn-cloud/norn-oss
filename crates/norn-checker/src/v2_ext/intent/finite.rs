@@ -645,9 +645,7 @@ fn analyze(
     }
     let effective = types.get(subject.name).copied();
     let shape = Prepared::shape_for(subject, effective)?;
-    let scope = peer.map_or(dependency::Scope::Direct, |p| {
-        dependency::Scope::Pinned(p.pinned)
-    });
+    let scope = peer.map_or(dependency::Scope::Direct, dependency::Scope::Pinned);
     let prepared = Prepared::load(subject, shape, scope)?;
     let retain = retain
         && at(subject.payload, "/objectType")

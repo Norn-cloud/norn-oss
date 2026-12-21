@@ -1,4 +1,7 @@
+mod roles;
+
 use norn_core::TurnFuel;
+pub(super) use roles::several;
 
 use super::super::super::program::{FUEL_ERROR, peer_key};
 use super::super::{Analysis, Row, Subject, linked, reach};
@@ -57,16 +60,15 @@ fn flatten(groups: &[Vec<Row>]) -> Analysis<Vec<&Row>> {
     Ok(rows)
 }
 
-fn emit_pair(
-    out: &mut Vec<Row>,
-    links: &[linked::Link<'_>; 2],
-    left: &Row,
-    right: &Row,
-    fuel: &mut TurnFuel,
-) -> Analysis<bool> {
-    charge_pair(fuel, 0, left, right)?;
-    out.push(together(links, left, right));
-    Ok(out.len() == reach::MAX_ROWS)
+fn layered<'a, L, R>(left: &'a [L], right: &'a [R]) -> impl Iterator<Item = (&'a L, &'a R)> {
+    let common = left.len().min(right.len());
+    (0..left.len().max(right.len()))
+        .flat_map(move |level| {
+            std::iter::once((level, level)).chain(
+                (0..level.min(common)).flat_map(move |other| [(level, other), (other, level)]),
+            )
+        })
+        .filter_map(move |(l, r)| Some((left.get(l)?, right.get(r)?)))
 }
 
 fn candidates(
@@ -139,35 +141,13 @@ pub(super) fn disjoint(
     }
     let left_rows = mix_ends(flatten(left)?.into_iter());
     let right_rows = mix_ends(flatten(right)?.into_iter());
-    let mut out = Vec::with_capacity(
-        left_rows
-            .len()
-            .saturating_mul(right_rows.len())
-            .min(reach::MAX_ROWS),
-    );
-    let common = left_rows.len().min(right_rows.len());
-    for layer in 0..left_rows.len().max(right_rows.len()) {
-        if let (Some(&left_row), Some(&right_row)) = (left_rows.get(layer), right_rows.get(layer))
-            && emit_pair(&mut out, links, left_row, right_row, fuel)?
-        {
-            return Ok(out);
-        }
-        for other in 0..layer.min(common) {
-            if let (Some(&left_row), Some(&right_row)) =
-                (left_rows.get(layer), right_rows.get(other))
-                && emit_pair(&mut out, links, left_row, right_row, fuel)?
-            {
-                return Ok(out);
-            }
-            if let (Some(&left_row), Some(&right_row)) =
-                (left_rows.get(other), right_rows.get(layer))
-                && emit_pair(&mut out, links, left_row, right_row, fuel)?
-            {
-                return Ok(out);
-            }
-        }
-    }
-    Ok(out)
+    layered(&left_rows, &right_rows)
+        .take(reach::MAX_ROWS)
+        .map(|(&left_row, &right_row)| {
+            charge_pair(fuel, 0, left_row, right_row)?;
+            Ok(together(links, left_row, right_row))
+        })
+        .collect()
 }
 
 pub(super) fn samples(
@@ -176,6 +156,10 @@ pub(super) fn samples(
     parent: &Subject<'_>,
     fuel: &mut TurnFuel,
 ) -> Analysis<Vec<Row>> {
+    grouped(links, &target.samples, &stable_keys(target, parent)?, fuel)
+}
+
+fn stable_keys(target: &super::Target, parent: &Subject<'_>) -> Analysis<Vec<Vec<String>>> {
     let mut keys: Vec<Vec<String>> = at(at(parent.payload, EXT), "/object")
         .get("unique")
         .map(|raw| serde_json::from_value(raw.clone()))
@@ -185,7 +169,7 @@ pub(super) fn samples(
     for key in &mut keys {
         key.retain(|field| target.immutable.0.contains_key(field));
     }
-    grouped(links, &target.samples, &keys, fuel)
+    Ok(keys)
 }
 
 #[cfg(test)]

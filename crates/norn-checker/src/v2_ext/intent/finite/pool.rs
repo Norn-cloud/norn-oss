@@ -79,19 +79,19 @@ fn path<'g, 'a>(
             continue;
         }
         let edge = linked::group(row)?;
-        steps.push((row, edge));
-        if let Some(group) = edge {
+        if let Some(group) = &edge {
             for target in group.targets() {
                 pending.push(graph.subjects.get(target).ok_or("missing link target")?);
             }
         }
+        steps.push((row, edge));
     }
     Ok(steps)
 }
 
 fn with_peer(
     subject: &Subject<'_>,
-    link: linked::Group<'_>,
+    link: &linked::Group<'_>,
     graph: &Graph<'_>,
     types: &ResolvedTypes<'_, '_>,
     results: &Results<'_>,
@@ -110,7 +110,7 @@ fn with_peer(
             .filter(|t| !t.samples.is_empty() && outcome.assessment.local_proof().is_some())
             .ok_or_else(|| format!("{name} needs a proved and reachable pinned record").into())
     };
-    let dependency = Dependency::new(&link, graph, lookup, fuel)?;
+    let dependency = Dependency::new(link, graph, lookup, fuel)?;
     analyze(subject, types, Some(&dependency), retain, fuel)
 }
 
@@ -137,7 +137,7 @@ pub(in super::super) fn assess<'g, 'a>(
             Ok(steps) => {
                 for (row, edge) in steps.into_iter().rev() {
                     if planned.insert(row.name) {
-                        if let Some(link) = edge {
+                        if let Some(link) = &edge {
                             for target in link.targets() {
                                 last_use.insert(target, row.name);
                             }
@@ -168,7 +168,7 @@ pub(in super::super) fn assess<'g, 'a>(
         let retain = last_use.contains_key(subject.name);
         let outcome = match edge {
             Some(link) => {
-                let outcome = with_peer(subject, link, graph, types, &results, retain, fuel);
+                let outcome = with_peer(subject, &link, graph, types, &results, retain, fuel);
                 for target in link.targets() {
                     if last_use.get(target).copied() == Some(subject.name)
                         && let Some(Ok(owner)) = results.get_mut(target)
