@@ -18,19 +18,20 @@ use norn_cell::engine::{
 use norn_cell::{CellError, ClaimOutcome, HostStore, Model, SqliteCell, StoreOptions};
 use norn_ir::{DataQualityOutcome, ObjectTypeDef};
 use norn_kernel::cell_host::JsonObject;
+use norn_kernel::world::outbox::OutboxState;
 use norn_kernel::world::outbox_ledger::ReconciliationDecision;
 use norn_kernel::{
     CellCommit, CellHost, Command, CommandId, CommitError, CommitReceipt, Consumed, DueTimer,
     Effect, FactEvent, FactExpectation, FactKey, FactMutation, FactState, FactVersion, FactWrite,
     Generation, LinkKey, LinkMutation, LinkReadExpectation, LinkState, LinkWrite, LogicalTime,
-    Observed, OwnedRowsCommitProof, Performed, PredicateObject, PredicateQuery,
-    PredicateReadExpectation, PredicateReadMember, Timer,
+    ObservationId, Observed, OwnedRowsCommitProof, Performed, PredicateObject, PredicateQuery,
+    PredicateReadExpectation, PredicateReadMember, Timer, TimerId,
 };
 use norn_testkit::cell_host::{
     CELL_FAULT_LABELS, CELL_HOST_LABELS, CELL_NETWORK_LABELS, CellOp, Delivery, Dispatching,
-    FaultKind, FaultPlan, LawCommand, LawEvent, LawInput, LedgerEntry, Route, SimulatedCell,
-    check_cell_host, law_command, law_key, law_link_key, law_observed, law_responder, law_values,
-    run_cell_host, run_cell_host_sequence,
+    FaultKind, FaultPlan, FaultTarget, Faulted, LAW_OWNER, LawCommand, LawCommit, LawEvent,
+    LawInput, LedgerEntry, Route, SimulatedCell, check_cell_host, law_command, law_key,
+    law_link_key, law_observed, law_responder, law_values, run_cell_host, run_cell_host_sequence,
 };
 use norn_testkit::hegel::TestCase;
 use norn_testkit::{Coverage, Failure, Settings};
@@ -447,6 +448,29 @@ impl<const R: bool, S: LawEngine, const N: bool, const M: u8> SimulatedCell
             faults,
             fired: false,
             extra: 0,
+        }
+    }
+    fn sim_unresolved_claim(&self) -> Result<Option<(CommandId, Generation)>, String> {
+        let reader = self.cell.owner().read();
+        let Some(head) = reader.head_command().map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let id = head.command.command_id;
+        let ledger = reader
+            .outbox_ledger(&id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("pending command {id} has no ledger"))?;
+        match ledger.head_projection().state {
+            OutboxState::Requested | OutboxState::Succeeded | OutboxState::Failed => Ok(None),
+            OutboxState::Dispatched { generation } | OutboxState::OutcomeUnknown { generation } => {
+                Ok(Some((CommandId(id), Generation(generation))))
+            }
+            state @ (OutboxState::CompensationPending { .. }
+            | OutboxState::Compensated
+            | OutboxState::Consumed { .. }
+            | OutboxState::ReconciliationRequired { .. }) => Err(format!(
+                "unexpected pending command {id} in state {state:?}"
+            )),
         }
     }
     fn sim_arm_fault(&mut self, p: FaultPlan) {
@@ -879,6 +903,127 @@ fn nightly_host_refusals_are_atomic() {
         assert_eq!(host.perform().expect("redelivery"), Some(result));
         assert_eq!(host.sim_executions(), 1);
     });
+}
+
+fn interrupted_perform(
+    kind: FaultKind,
+    transaction: u8,
+    at_statement: u8,
+    prepare: Option<LawCommit>,
+) -> CellOp {
+    CellOp::Faulted(Box::new(Faulted {
+        plan: FaultPlan {
+            kind,
+            transaction,
+            at_statement,
+        },
+        prepare,
+        target: FaultTarget::Perform,
+    }))
+}
+
+fn interrupted_claim_history() -> [CellOp; 12] {
+    let put = |n, version, value| fw_put(law_key(n), FactVersion(version), law_values(value));
+    let owner = |source, target| {
+        lk(
+            LinkKey::new(law_key(source), LAW_OWNER, law_key(target)),
+            0,
+            true,
+            json!({}),
+        )
+    };
+    [
+        CellOp::Commit(CellCommit {
+            writes: vec![put(0, 0, 82), put(2, 0, 82)],
+            links: vec![owner(0, 2), owner(0, 0)],
+            ..CellCommit::empty()
+        }),
+        CellOp::Advance(1),
+        CellOp::Commit(CellCommit {
+            consumes: Some(Consumed::Result {
+                command: CommandId("c-unknown".to_owned()),
+                generation: Generation(0),
+            }),
+            writes: vec![put(2, 0, 178), put(2, 1, 19)],
+            events: vec![147],
+            effects: ["t0", "t1"]
+                .map(|id| Effect::CancelTimer(TimerId(id.to_owned())))
+                .to_vec(),
+            ..CellCommit::empty()
+        }),
+        CellOp::Perform,
+        CellOp::Commit(CellCommit {
+            consumes: Some(Consumed::Observation {
+                id: ObservationId("o-unknown".to_owned()),
+            }),
+            reads: vec![FactExpectation {
+                key: law_key(1),
+                expected: FactVersion(1),
+            }],
+            ..CellCommit::empty()
+        }),
+        CellOp::Inject {
+            id: 0,
+            payload: 249,
+        },
+        CellOp::Perform,
+        CellOp::Inject { id: 2, payload: 43 },
+        CellOp::Perform,
+        interrupted_perform(FaultKind::Crash, 0, 14, Some(enqueue(1, 0, 16))),
+        CellOp::Commit(CellCommit {
+            writes: vec![put(1, 0, 129), put(2, 0, 129)],
+            links: vec![owner(1, 2)],
+            ..CellCommit::empty()
+        }),
+        interrupted_perform(FaultKind::IoError, 0, 15, None),
+    ]
+}
+
+fn assert_leak_at_claim<H: SimulatedCell>(history: &[CellOp; 12]) {
+    let (prefix, _) = history.split_at(9);
+    run_cell_host_sequence::<H>(prefix.to_vec()).expect("clean prefix before claim");
+    let (through_claim, _) = history.split_at(10);
+    let first = run_cell_host_sequence::<H>(through_claim.to_vec())
+        .expect_err("the interrupted claim must already be visible");
+    assert!(
+        first.contains("host state does not refine the cell model: unresolved claim"),
+        "{first}"
+    );
+    let full =
+        run_cell_host_sequence::<H>(history.to_vec()).expect_err("claim leaked before retry");
+    assert_eq!(full, first);
+}
+
+#[test]
+fn failed_claims_are_distinct_from_claims_with_a_lost_result() {
+    let history = interrupted_claim_history();
+    run_cell_host_sequence::<FaultHost<NativeEngine>>(history.to_vec()).expect("native history");
+    run_cell_host_sequence::<FaultHost<CallbackLawEngine>>(history.to_vec())
+        .expect("callback history");
+    assert_leak_at_claim::<FaultHost<CommitsAfterFault<NativeEngine>>>(&history);
+    assert_leak_at_claim::<FaultHost<CallbackLawEngine<RollbackMutant<SWALLOW>>>>(&history);
+    let attempt = |kind, transaction, at_statement| {
+        interrupted_perform(kind, transaction, at_statement, None)
+    };
+    let mut trace = vec![
+        CellOp::Commit(enqueue(1, 0, 16)),
+        attempt(FaultKind::Crash, 0, 14),
+        attempt(FaultKind::IoError, 0, 15),
+        attempt(FaultKind::Crash, 1, u8::MAX),
+        CellOp::Perform,
+    ];
+    run_cell_host_sequence::<FaultHost<NativeEngine>>(trace.clone()).expect("native claim");
+    run_cell_host_sequence::<FaultHost<CallbackLawEngine>>(trace.clone()).expect("callback claim");
+    trace.truncate(1);
+    trace.push(attempt(FaultKind::IoError, 0, u8::MAX));
+    let reason =
+        run_cell_host_sequence::<FaultHost<CommitsAfterFault<NativeEngine>>>(trace.clone())
+            .expect_err("a leaked claim must fail before retry");
+    assert!(
+        reason.contains("host state does not refine the cell model"),
+        "{reason}"
+    );
+    run_cell_host_sequence::<FaultHost<NativeEngine>>(trace).expect("healthy rollback");
 }
 
 fn mutant() -> Settings {
