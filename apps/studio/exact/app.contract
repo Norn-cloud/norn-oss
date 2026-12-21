@@ -667,7 +667,7 @@ component App
                     view width=(slim ? "rail.slim" : "rail.wide") flex-shrink=0 aria-hidden=true
                   else if t.name == "operations"
                     SpaceRail(orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, settings=openPreferences, accountName=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), narrow=slim, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, readOnly=!c.work.local, sample=(c.work.local and (identity.pin == "" or identity.sample)), items=workPages, pins=workBook.pins, title=workBook.title, spaces=shellSpaces, selected=currentWork, destination=work, space=t.name, pick=chooseWork, switchSpace=switchSpace)
-                      if showingViews and chosenView == "" and current(readings) and !pending(readings) and !failed(readings)
+                      if showingViews and chosenView == "" and current(readings) and !failed(readings)
                         match first(readings)
                           case some(catalogPage)
                             ReviewQuickFind(title=t("Installed views"), entries=catalogPage.choices, pick=chooseListedView, busy=false, tid="views-quick-find")
