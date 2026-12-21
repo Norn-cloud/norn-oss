@@ -47,13 +47,18 @@ function startMeasurement() {
     }
     return now
   }
-  frame()
+  let tick = 0
+  function sample() {
+    if (frame() - begin < 10000) tick = requestAnimationFrame(sample)
+  }
+  sample()
   return async () => {
     await document.fonts.ready
-    while (frame() - changed < 200) {
+    while (performance.now() - changed < 200) {
       if (performance.now() - begin > 10000) throw Error("Geometry did not settle")
       await new Promise(requestAnimationFrame)
     }
+    cancelAnimationFrame(tick)
     collect(tracker.takeRecords())
     tracker.disconnect()
     let cls = 0, sum = 0, start = 0, end = 0

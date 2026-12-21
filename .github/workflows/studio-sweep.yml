@@ -51,6 +51,7 @@ jobs:
       - name: Build sample and sweep screens
         working-directory: apps/studio
         run: |
+          (cd ../../tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
           bun install --frozen-lockfile --ignore-scripts --backend copyfile
           bun run pack:preview
           node node_modules/playwright-core/cli.js install chromium --only-shell
