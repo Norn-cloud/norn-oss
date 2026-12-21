@@ -30,9 +30,6 @@ jobs:
         with:
           bun-version: 1.4.5
           no-cache: true
-      - name: Exercise the release review on the model integration
-        run: |
-          git -c user.name=ci -c user.email=ci@example.invalid merge --no-commit --no-ff 1305bbfa1354ed1b1801b3775a61d664c0198387
       - name: Fetch pinned Exact web tools
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
