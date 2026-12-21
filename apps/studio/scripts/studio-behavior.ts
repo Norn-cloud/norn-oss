@@ -65,7 +65,7 @@ export function declarations(f: Form, ctx: Context, compile: () => Compilation) 
     if (!kinds.includes(kind) || (!current && id !== "+")) throw Error("Choose an existing declaration.")
     if (actionKinds.includes(kind)) actionForm(f, domain, kind, current)
     else if (lawKinds.includes(kind)) lawForm(f, domain, kind, current)
-    else scenarioForm(f, domains, domain, current)
+    else scenarioForm(f, compile, domain, current)
     f.panel.starters = f.panel.rows.splice(count)
   }
   if (f.panel.terms.some((term) => term.flag)) {

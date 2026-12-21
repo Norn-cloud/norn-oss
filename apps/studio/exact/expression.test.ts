@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { expressionSource, formatExpression, parseExpression, type ExpressionScope } from "./expression.ts"
+import {
+  ExpressionError,
+  expressionSource,
+  formatExpression,
+  parseExpression,
+  type ExpressionScope,
+} from "./expression.ts"
 
 const scope: ExpressionScope = {
   rows: {
@@ -35,6 +41,12 @@ describe("typed draft expressions", () => {
     const tree = structuredClone(parseExpression("amount >= 1.25", scope))
     expect(tree).toMatchObject({ op: "ge", type: "bool", args: [{ type: "decimal" }, { type: "decimal" }] })
     expect(() => expressionSource(tree, { ...scope, amount: scope.flag! })).toThrow("model type changed")
+  })
+  test("keeps literal escape errors and incomplete calls inside the editor", () => {
+    for (const text of ["fold(rows", "match(maybe, none", "match(maybe, some =>", String.raw`"bad\q"`])
+      expect(() => parseExpression(text, scope)).toThrow(ExpressionError)
+    const value = parseExpression(String.raw`match('can\'t', 'can\'t' => true, any => false)`, scope)
+    expect(parseExpression(formatExpression(value), scope)).toEqual(value)
   })
   test("formats boolean conditions", () =>
     expect(formatExpression(parseExpression("flag && amount >= 1.25", scope))).toBe("(flag && (amount >= 1.25))"))

@@ -405,7 +405,9 @@ component Designer
         if result.ok
           if compact and (result.samples.length > 0 or (panel.section == "data" and command == "run") or result.section != panel.section)
             previewCanvas()
-          if result.section == "declarations" and command != "admit" and command != "validate"
+          if result.section == "declarations" and command == "run"
+            modelPane = "inspector"
+          else if result.section == "declarations" and command != "admit" and command != "validate"
             modelPane = result.item == "" ? "outline" : result.item.includes("/type") ? "inspector" : "members"
           else if (result.section == "ontology" or (result.section == "model" and result.app == "")) and command != "check"
             modelPane = result.item == "" ? "outline" : command == "add" or command == "type" or command == "nested" or command.startsWith("member") or command == "parent" ? "inspector" : "members"

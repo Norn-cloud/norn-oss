@@ -92,8 +92,29 @@ export async function checkStudioActions() {
       /Refuse when \[19–20\] == .*NORN-V2-TYPE/,
     )
     assert.equal((await builder.get("declarations", guard.item, "")).stamp, guard.stamp)
+    await builder.run(
+      "declarations",
+      "quality/refusal/low_score/payload/+",
+      "save",
+      {
+        name: "actual",
+        type: "Inspection.score",
+      },
+      "",
+    )
+    await builder.run("declarations", guard.item, "save", { "low_score.actual": "inspection.score" }, "")
+    const updated = await builder.get("declarations", guard.item, "")
+    assert.equal(updated.fields.find((field) => field.key === "low_score.actual")?.value, "inspection.score")
     await builder.run("apps", "+records", "create", { title: "Register", workflow: "simple" }, "")
     await builder.run("people", "+", "save", { user: "sam", duty: "company_register_editor" }, "register")
+    const sample = "quality/scenario/review_case"
+    await builder.run("declarations", sample + "/3", "save", { expect_observed: "27" }, "")
+    await assert.rejects(
+      builder.run("declarations", sample, "run", {}, ""),
+      /Step 4 · get_object · .*expected 27, got 85/,
+    )
+    await builder.run("declarations", sample + "/3", "save", { expect_observed: "85" }, "")
+    assert.deepEqual((await builder.run("declarations", sample, "run", {}, "")).lines, lines)
     await builder.release()
     const user = await login(host, "sam")
     const headers = { ...user.pin, "x-norn-revision": (await user.me()).revision }
@@ -132,6 +153,7 @@ export async function checkStudioActions() {
     await perform("open", { inspection: "I2" }, { score: 14 }, "open-2")
     const denied = await perform("review", { inspection: "I2", finding: "F2" }, {}, "review-2")
     assert.equal(denied.refusal.code, "quality.low_score")
+    assert.equal(denied.refusal.reason, null)
     return { receipt, refusal: denied.refusal.code, lines }
   } finally {
     await host.close()

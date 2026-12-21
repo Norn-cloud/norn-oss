@@ -13,6 +13,19 @@ export class ExpressionError extends Error {
   }
 }
 type Token = { text: string; start: number; end: number; kind: "name" | "number" | "string" | "op" | "eof" }
+function quotedValue({ text, start, end }: Token): string {
+  const value =
+    text[0] === "'"
+      ? '"' +
+        text.slice(1, -1).replace(/\\.|"/g, (token) => (token === "\\'" ? "'" : token === '"' ? '\\"' : token)) +
+        '"'
+      : text
+  try {
+    return JSON.parse(value)
+  } catch {
+    throw new ExpressionError("Check the escape sequence in this string", start, end)
+  }
+}
 const tokenize = (s: string): Token[] => {
   const out: Token[] = []
   const re =
@@ -26,6 +39,7 @@ const tokenize = (s: string): Token[] => {
     if (/^\s+$/.test(m[0])) continue
     const text = m[0],
       kind = /^['"]/.test(text) ? "string" : /^\d/.test(text) ? "number" : /^[A-Za-z_]/.test(text) ? "name" : "op"
+    if (out.length >= 1023) throw new ExpressionError("Split this expression into smaller parts", m.index, at)
     out.push({ text, start: m.index, end: at, kind })
   }
   out.push({ text: "", start: s.length, end: s.length, kind: "eof" })
@@ -61,9 +75,8 @@ const primitive = (t: DraftType): DraftType => (t.kind === "named" ? primitive(t
 const q = JSON.stringify
 export function parseExpression(text: string, scope: ExpressionScope, expected?: DraftType): Expression {
   const tokens = tokenize(text)
-  if (tokens.length > 1024) throw new ExpressionError("Split this expression into smaller parts", 0, text.length)
   let i = 0
-  const peek = () => tokens[i]!,
+  const peek = () => tokens[i] ?? tokens[tokens.length - 1]!,
     take = () => tokens[i++]!
   const fail = (message: string, token = peek()): never => {
     throw new ExpressionError(message, token.start, token.end)
@@ -80,7 +93,7 @@ export function parseExpression(text: string, scope: ExpressionScope, expected?:
     else if (t.kind === "string")
       left = {
         op: "text",
-        args: [JSON.parse(t.text[0] === "'" ? `"${t.text.slice(1, -1).replaceAll('"', '\\"')}"` : t.text)],
+        args: [quotedValue(t)],
       }
     else if (t.kind === "name" && t.text === "null") left = { op: "null", args: [] }
     else if (t.kind === "name" && (t.text === "true" || t.text === "false"))
@@ -110,7 +123,7 @@ export function parseExpression(text: string, scope: ExpressionScope, expected?:
                   : p.text === "some"
                     ? { op: "pattern:some", args: [] }
                     : p.kind === "string"
-                      ? { op: "pattern:is", args: [JSON.parse(p.text)] }
+                      ? { op: "pattern:is", args: [quotedValue(p)] }
                       : p.kind === "number"
                         ? { op: "pattern:is", args: [Number(p.text)] }
                         : p.text === "true" || p.text === "false"

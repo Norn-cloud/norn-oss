@@ -3,11 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { decodeStrict, type DraftDomain, type DraftDeclaration, type DraftType } from "../exact/studio-schema.ts"
-import { domainProgram } from "./domain-source.ts"
+import type { Compilation } from "./studio-compile.ts"
 import { nativeCli } from "./native-cli.ts"
 import { choice, entry, fieldValue, type Form, type Values } from "./studio-form.ts"
-import { declarationItem, saveDeclaration } from "./studio-declarations.ts"
-import { objectScope } from "./studio-declarations.ts"
+import { declarationItem, objectScope, saveDeclaration } from "./studio-declarations.ts"
 import { actionSpec, lookup } from "./studio-actions.ts"
 
 const text = Schema.NonEmptyString
@@ -52,30 +51,58 @@ const step = Schema.Union([
 export function scenarioSteps(decl: DraftDeclaration) {
   return decodeStrict(Schema.Struct({ steps: Schema.Array(step) }), decl.spec).steps
 }
-export function runDraftScenario(domains: DraftDomain[], decl: DraftDeclaration) {
+export function runDraftScenario({ artifacts }: Compilation, decl: DraftDeclaration) {
   const steps = scenarioSteps(decl)
   if (!steps.length) throw Error("Add a step before running this scenario.")
   const dir = mkdtempSync(join(tmpdir(), "studio-scenario-"))
   try {
-    writeFileSync(join(dir, "draft.ts"), domainProgram(domains), { mode: 0o600 })
+    const { orgId: org, environmentId: env } = decodeStrict(
+      Schema.Struct({ orgId: text, environmentId: text }),
+      JSON.parse(artifacts)[0]?.scope,
+    )
+    const file = join(dir, "admitted.json")
+    writeFileSync(file, artifacts, { mode: 0o600 })
     const path = join(dir, "trial.scenario.json")
-    writeFileSync(
-      path,
-      JSON.stringify({ name: decl.id, org: "org_demo", env: "dev", pack: { source: "./draft.ts" }, steps }),
-      { mode: 0o600 },
+    writeFileSync(path, JSON.stringify({ name: decl.id, org, env, steps }), { mode: 0o600 })
+    const result = Bun.spawnSync(
+      [
+        nativeCli(),
+        "test",
+        "--artifacts",
+        file,
+        "--foundation",
+        "--json",
+        path,
+        "--org",
+        org,
+        "--env",
+        env,
+        "--no-cache",
+      ],
+      { cwd: dir, timeout: 30000 },
     )
-    const result = Bun.spawnSync([nativeCli(), "test", "--foundation", "--json", path], { cwd: dir, timeout: 30000 })
     const out = result.stdout.toString()
-    if (result.exitCode !== 0)
-      throw Error((result.stderr.toString() || out || "Scenario stopped.").replaceAll(dir, "draft").slice(0, 1600))
-    const report = JSON.parse(out)
+    const failure = () =>
+      Error((result.stderr.toString() || out || "Scenario stopped.").replaceAll(dir, "draft").slice(0, 1600))
+    let report
+    try {
+      report = JSON.parse(out)
+    } catch {
+      throw failure()
+    }
     const observed = report.scenarios?.[0]
-    if (
-      report.ok !== true ||
-      observed?.passed !== true ||
-      observed.steps?.length !== steps.length ||
-      steps.some((_, i) => observed.steps[i]?.passed !== true)
-    )
+    if (!Array.isArray(observed?.steps)) throw failure()
+    for (const [i, step] of steps.entries()) {
+      const row = observed.steps[i]
+      const title = step.op === "action" ? step.actionId : step.op
+      if (row?.step !== i || row.op !== step.op) throw Error("Missing result for step " + (i + 1) + " · " + title)
+      if (row.passed !== true) {
+        const detail =
+          typeof row.error === "string" ? row.error.replaceAll(dir, "draft").slice(0, 1000) : "Outcome did not match."
+        throw Error("Step " + (i + 1) + " · " + title + " · " + detail)
+      }
+    }
+    if (result.exitCode !== 0 || !report.ok || !observed.passed || observed.steps.length !== steps.length)
       throw Error("The runtime did not confirm every step.")
     return steps.map((s, i) =>
       [
@@ -96,7 +123,7 @@ function sample(type: DraftType, value: string): Schema.Json {
   return value
 }
 const show = (value: unknown) => (typeof value === "string" ? value : (JSON.stringify(value) ?? ""))
-export function scenarioForm(f: Form, domains: DraftDomain[], d: DraftDomain, current?: DraftDeclaration) {
+export function scenarioForm(f: Form, compile: () => Compilation, d: DraftDomain, current?: DraftDeclaration) {
   if (!current) {
     f.heading("New scenario", d.namespace)
     return saveDeclaration(f, d, current, (v) => ({ kind: "scenario", id: fieldValue(v, "id"), spec: { steps: [] } }))
@@ -123,7 +150,7 @@ export function scenarioForm(f: Form, domains: DraftDomain[], d: DraftDomain, cu
     f.heading(current.id, "Test the saved draft in a separate workspace. Use invented sample data.")
     f.action("run", "Run scenario", () => ({
       readOnly: true,
-      lines: runDraftScenario(domains, current),
+      lines: runDraftScenario(compile(), current),
       message: "Every step matched.",
     }))
     f.action(
