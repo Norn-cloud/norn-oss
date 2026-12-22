@@ -24,13 +24,14 @@ import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { provenanceWeave } from "./provenance-weave.ts"
 import { pipelineShowcase } from "./pipeline-showcase.ts"
 import { present, type MetricValues } from "./screens.ts"
+import { liveAnswers } from "./live-answers.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
 import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
 import type { Result, Storage } from "./app.contract.d.ts"
 
-export const grants = "net.fetch https://studio.example.invalid"
+export const grants = "net.fetch https://studio.example.invalid\nnet.websocket wss://studio.example.invalid"
 
 const operationsOrigin: string = ""
 const preview = grants.includes("http://127.0.0.1:8765")
@@ -260,7 +261,21 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 }
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
-const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
+const live = liveAnswers()
+const followed = new Set(["studioAccess", "installedViews", "saved", "workQueue", "workInbox"])
+type Signals = { get(topic: string): string | null | undefined; set(topic: string, value: string): void }
+const topic = (reader: string) => "live." + reader
+
+function followUpdates(signals: Signals) {
+  const stream = live.open(reader => signals.set(topic(reader), String(Number(signals.get(topic(reader)) ?? 0) + 1)))
+  if (!stream) return live.view()
+  return fetch(studioOrigin.replace("http", "ws") + studioPath(operationsOrigin, stream.path), {
+    exactProtocols: ["norn.live.v2"], exactIdleTimeout: 30000,
+    exactStream: (event, socket) => stream.take(event, socket),
+  })
+}
+
+const tab = createWorkspaceTab(live.watch((path, init) => fetch(studioOrigin + path, init)), studioOrigin,
   undefined, path => studioPath(operationsOrigin, path))
 
 export async function session(persisted = "") {
@@ -320,11 +335,13 @@ async function importRecords(workSend: Send, storage: Storage, page: string, pin
   return importData(workSend,adapters,page,pin,contents,sample,approval)
 }
 
-export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
+export function answer(name: string, args: readonly unknown[], store: Signals, storage: Storage) {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
-  const send = tab.capture()
+  if (name === "liveUpdates" && !preview && exactHost() === "web") return followUpdates(store)
+  if (followed.has(name) || name === "profile") store.get(topic(name))
+  const send = followed.has(name) ? live.send(name, tab.capture()) : tab.capture()
   const workSend = operationsOrigin || preview ? send : mountedWork(send)
   if (name === "reviewLookup") return reviewLookup(args[0],args[1])
   if (name === "ontology" && typeof args[0] === "string") {

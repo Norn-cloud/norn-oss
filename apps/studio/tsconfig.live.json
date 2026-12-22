@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "types": [],
+    "strict": true,
+    "noCheck": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "rootDir": "../../packages/norn-sdk/src",
+    "declaration": true,
+    "emitDeclarationOnly": true
+  },
+  "files": ["../../packages/norn-sdk/src/live.ts"]
+}

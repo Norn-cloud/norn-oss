@@ -2,7 +2,8 @@ import { sign } from "node:crypto"
 import * as Schema from "effect/Schema"
 import { workspaceProjection, type StudioService, type StudioSession } from "./studio-session.ts"
 import { businessDay } from "../exact/work-items.ts"
-import { sessionBinding, type WorkClock } from "../exact/studio-schema.ts"
+import { sessionBinding } from "../exact/session-profile.ts"
+import type { WorkClock } from "../exact/studio-schema.ts"
 
 export function userSubject(id: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id) || id.includes("..")) throw Error("Invalid Work member")

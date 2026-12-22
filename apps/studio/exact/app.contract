@@ -35,6 +35,12 @@ routes nav
   tab studio "/studio"
     studioPage "/studio/:page"
 
+shape LiveView
+  state: string
+  at: number
+  wait: number
+  attempt: number
+
 shape StudioAccess
   requested: string
   index: OntologyIndex
@@ -270,10 +276,13 @@ component App
     refresh access
   action retryCatalog
     refresh c
-  action checkAccess
-    refresh access
-  task refreshModule when scoped and nav.tab == "studio" and !usingApps
-    every(30000, checkAccess)
+  derive signedIn = identityShown and !identity.signedOut and !changing and identity.pin != ""
+  resource live = liveUpdates(identity.pin, identity.workspacePin) when signedIn as shape LiveView else empty()
+  derive following = signedIn and !failed(live) and live.state == "live"
+  action reconnect
+    refresh live
+  task resume when signedIn and !following and live.wait > 0 key=live.attempt
+    after(live.wait, reconnect)
   derive legacyMap = routePage == "Knowledge graph"
   derive data = top(nav).name == "studioPage" ? requestedPage : workspaceHome
   state studioDataset = ""
@@ -444,18 +453,12 @@ component App
     pinnedScope = ""
     refresh identity
     refresh readings
-  action pollViews
-    refresh readings
-  task refreshReadings when showingViews and !pending(readings) and !failed(readings)
-    every(30000, pollViews)
   resource pages = saved(chosenDashboard, identity.workspacePin) when showingSaved as shape SavedPage[] else empty()
   action openDashboard(id: string, pin: string)
     selected = id
     scope = pin
   action reloadPage
     refresh pages
-  task updates when showingSaved and !pending(pages) and !failed(pages)
-    every(30000, reloadPage)
   derive compact = viewport.width < 820
   state showSpaces = false
   derive switching = compact and showSpaces and top(nav).name != "order"

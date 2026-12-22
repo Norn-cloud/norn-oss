@@ -212,6 +212,14 @@ bun -e '
   }
   await Bun.write("node_modules/@norn/authoring/package.json", JSON.stringify(sdk))
 ' "$source_dir/../node_modules/@norn/authoring/package.json"
+sdk="$source_dir/../../../packages/norn-sdk"
+bun build "$sdk/src/live.ts" --format=esm --outfile="$PWD/node_modules/@norn/sdk/live.js"
+bun "$source_dir/../node_modules/typescript/bin/tsc" -p "$source_dir/../tsconfig.live.json" --outDir "$PWD/node_modules/@norn/sdk/types"
+bun -e '
+  const { name, version } = await Bun.file(process.argv[1]).json()
+  await Bun.write("node_modules/@norn/sdk/package.json", JSON.stringify({ name, version, type:"module",
+    exports:{"./legacy/live":{types:"./types/live.d.ts",default:"./live.js"}} }))
+' "$sdk/package.json"
 bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio
 maps=()
 if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
@@ -226,6 +234,7 @@ bun -e '
     const flags = args.slice(args.indexOf("--") + 1)
     const preview = ["stage","pack","proof","check"].includes(mode) || (mode === "dev" && process.env.EXACT_LOCAL_PREVIEW === "1")
     const live = "https://studio.example.invalid"
+    const socket = "wss://studio.example.invalid"
     const parsed = new URL(preview ? "http://127.0.0.1:8765" : process.env.EXACT_STUDIO_ORIGIN || live)
     if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search ||
         parsed.hash || parsed.username || parsed.password) throw Error("EXACT_STUDIO_ORIGIN must be a bare http(s) origin")
@@ -245,11 +254,11 @@ bun -e '
         const app = readFileSync(source, "utf8")
         const grant = "net.fetch " + live
         if (app.split(grant).length !== 2) throw Error("Unexpected Studio grant")
-        writeFileSync(tmp, app.replace(grant, "net.fetch " + origin))
+        writeFileSync(tmp, app.replace(grant, "net.fetch " + origin).replace(socket, origin.replace("http", "ws")))
       } else if (file === "app.ts" && process.env.EXACT_STUDIO_ORIGIN) {
         const app = readFileSync(source, "utf8")
         if (!app.includes(live)) throw Error("Unexpected Studio origin")
-        const configured = app.split(live).join(origin)
+        const configured = app.split(live).join(origin).replace(socket, origin.replace("http", "ws"))
           .replace("net.fetch " + origin, "net.fetch " + origin + "\\nfs.read app:/tmp/picked")
         if (mode === "operations") {
           const mark = "const operationsOrigin: string = " + JSON.stringify("")
@@ -299,7 +308,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts session-profile.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts session-profile.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts live-answers.ts installed.ts installed-views.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then
