@@ -486,7 +486,7 @@ function typescriptText(policy: UiPolicy & { locale: LocalePolicy }, root: strin
     for (const file of readdirSync(path).filter(f => f.endsWith(".ts") && !policy.locale.skipTypescript.some(s => f.endsWith(s))).sort()) {
       const sf = ts.createSourceFile(file, readFileSync(join(path, file), "utf8"), ts.ScriptTarget.Latest, true)
       const localized = new Set<string>()
-      const table = { ...messages, ...areas[`${dir}/${file}`] }
+      const table = areas[`${dir}/${file}`] ?? messages
       const shapes = new Set(Object.keys(table).map(key => key.replace(/\{[a-z]+\}/g, "{}")))
       const said = (text: string) => Object.hasOwn(table, text) || shapes.has(text)
       const known = (text: string) => said(text) || text.split(" · ").every(part => ["", "{}"].includes(part) || said(part) || part.split(/(?<=[.}]) (?=[A-Z])/).every(line => line === "{}" || said(line)))

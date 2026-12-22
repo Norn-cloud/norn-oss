@@ -133,4 +133,5 @@ export const messages = {
   "Record this statement credit as evidence. The balance stays unchanged.": "تسجيل هذا القيد الدائن من كشف الحساب دليلًا. لا يتغيّر الرصيد.",
   "Record this statement debit as evidence. The balance stays unchanged.": "تسجيل هذا القيد المدين من كشف الحساب دليلًا. لا يتغيّر الرصيد.",
   "Check the row.": "راجع الصف.",
+  "Source reference": "مرجع المصدر",
 }

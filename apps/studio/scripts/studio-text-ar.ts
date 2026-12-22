@@ -1230,4 +1230,5 @@ export const messages = {
   "Treasury Reconcile Count": "الخزينة: تسوية الجرد",
   "Treasury Close Shift": "الخزينة: إغلاق الوردية",
   "Share treasury Blind Count": "مشاركة الخزينة: جرد دون عرض الرصيد",
+  "Initial state": "الحالة الأولية",
 }

@@ -65,7 +65,6 @@
       "exact/cash-count.ts": "exact/work-ar.ts",
       "exact/connectors.ts": "exact/page-text-ar.ts",
       "exact/dashboard.ts": "exact/page-text-ar.ts",
-      "exact/expression.ts": "scripts/studio-text-ar.ts",
       "exact/flow-graph.ts": "scripts/studio-text-ar.ts",
       "exact/layout-preview.ts": "exact/page-text-ar.ts",
       "exact/object-governance.ts": "exact/page-text-ar.ts",

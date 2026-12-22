@@ -72,7 +72,7 @@ test("reveal receipts are a deterministic sha256 prefix", () => {
 test("governance preview uses honest preview labels", () => {
   const data = project("credit.CreditFacility", ["id", "exposure", "credit_limit", "iban"])
   expect(data.laws.every(law => law.enforcement === "Preview · Law")).toBe(true)
-  expect(contract).toContain("Preview reveal · ")
+  expect(contract).toContain("Preview reveal: ")
   expect(contract).toContain("\"Receipted action\"")
   expect(contract).not.toContain("Kernel · Enforced")
   expect(contract).not.toContain("Reveal audited · ")
