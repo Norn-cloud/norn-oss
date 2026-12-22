@@ -622,11 +622,12 @@ mod tests {
         history: &[Version],
         protected: &BTreeSet<String>,
         base: u64,
+        every: bool,
     ) -> Vec<(u64, Vec<String>)> {
         let current: BTreeMap<String, RuntimeValue> = NAMES
             .map(|name| (name.to_owned(), RuntimeValue::Null))
             .into();
-        let mut walk = Walk::new(&current, protected, false);
+        let mut walk = Walk::new(&current, protected, every);
         let mut found = Vec::new();
         let numbered: Vec<_> = (1_u64..)
             .zip(history)
@@ -650,15 +651,18 @@ mod tests {
                     veiled: false,
                 },
                 hidden: named
-                    .filter(|(_, (_, hidden))| *hidden)
+                    .filter(|(_, (_, hidden))| *opaque || *hidden)
                     .map(|(name, _)| (*name).to_owned())
                     .collect(),
             };
-            found.extend(walk.older(version, (!opaque).then_some(seen)));
+            found.extend(walk.older(version, (every || !opaque).then_some(seen)));
         }
         found.extend(walk.finish(base));
         found
             .into_iter()
+            .filter(|change| {
+                !every || !change.changed_properties.is_empty() || !(change.veiled || walk.partial)
+            })
             .map(|change| (change.version, change.changed_properties))
             .collect()
     }
@@ -707,7 +711,7 @@ mod tests {
             ));
             history.push((false, [(1, false), (0, false)]));
             let newest = u64::try_from(history.len()).unwrap();
-            let found = shown(&history, &BTreeSet::new(), 0);
+            let found = shown(&history, &BTreeSet::new(), 0, false);
             let listed = found.iter().any(|(version, _)| *version == newest);
             assert_eq!(listed, compared);
             assert_eq!(found.last().unwrap().0, 1);
@@ -732,8 +736,10 @@ mod tests {
         let last = u64::try_from(history.len()).unwrap_or(0).saturating_sub(1);
         let base = tc.draw(gs::integers::<u64>().max_value(last));
         for protected in [BTreeSet::new(), BTreeSet::from(["right".to_owned()])] {
-            let found = shown(&history, &protected, base);
+            let found = shown(&history, &protected, base, false);
             assert_eq!(found, expected(&history, &protected, base), "{history:?}");
+            let audited = shown(&history, &protected, base, true);
+            assert_eq!(found, audited, "{history:?}");
             let revalued: Vec<Version> = history
                 .iter()
                 .map(|(opaque, fields)| {
@@ -746,7 +752,11 @@ mod tests {
                     (*opaque, fields)
                 })
                 .collect();
-            assert_eq!(found, shown(&revalued, &protected, base), "{history:?}");
+            assert_eq!(
+                found,
+                shown(&revalued, &protected, base, false),
+                "{history:?}"
+            );
         }
     }
 }
