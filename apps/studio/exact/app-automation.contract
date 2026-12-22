@@ -1,7 +1,6 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
 use RailView, SegmentTrack, tagInk, HairlineTable from "./registry.contract"
 use ReviewAlert from "./review.contract"
-use PipelineShowcase from "./pipeline-showcase.contract"
 use Viewport, Line, SectionTab, SampleChip, RecordLabel from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, SkeletonHeader, SkeletonRows from "./shell.contract"
 use ActionReceipt, ActionRefusal from "./action.contract"
@@ -140,7 +139,7 @@ component Automation
     datasets: Dataset[]
   resource viewport = exactViewport() as shape Viewport
   state selected = ""
-  state section = "Flows"
+  state section = "Mappings"
   state after = ""
   state cursors: string[] = []
   state runId = ""
@@ -206,23 +205,17 @@ component Automation
       send opened = readAutomationRun(runId, pin)
   view
     column gap=20 min-width=0 testId="automation"
-      PageHeader(title=t("Automations"), subtitle=(expected == "" ? "Explore source data, rules and destinations" : "Installed workflows, dependencies and committed runs"), ltr=false, level=1, tid="automation-title")
+      PageHeader(title=t("Automations"), subtitle=(expected == "" ? "Explore source data, rules and destinations" : "Installed workflows and their runs"), ltr=false, level=1, tid="automation-title")
         if expected == ""
           SampleChip()
-        row class=SegmentTrack role="tablist" aria-label="Automation view" testId="automation-view"
-          if expected == ""
-            SectionTab(label=t("Workflow DAG"), active=(section != "Mappings" and section != "Forks"), choose=selectSection("Flows"), tid="automation-flows")
-            SectionTab(label=t("Mappings"), active=(section == "Mappings"), choose=selectSection("Mappings"), tid="automation-mappings")
+        if expected == ""
+          row class=SegmentTrack role="tablist" aria-label="Automation view" testId="automation-view"
+            SectionTab(label=t("Mappings"), active=(section != "Forks"), choose=selectSection("Mappings"), tid="automation-mappings")
             SectionTab(label=t("Simulation"), active=(section == "Forks"), choose=selectSection("Forks"), tid="automation-worlds")
-          else
-            SectionTab(label=t("Installed flows"), active=(section != "Lab"), choose=selectSection("Flows"), tid="automation-flows")
-            SectionTab(label=t("Workflow DAG"), active=(section == "Lab"), choose=selectSection("Lab"), tid="automation-lab")
       if expected == "" and section == "Forks"
         LocalWhatIf(datasets=datasets)
-      else if expected == "" and section == "Mappings"
+      else if expected == ""
         MappingPipeline(datasets=datasets.filter(d => d.kind != "definition"))
-      else if expected != "" and section == "Lab"
-        PipelineShowcase(initialPipeline="")
       else
         if !current(catalog) and !failed(catalog)
           Skeleton(still=viewport.prefersReducedMotion, tid="automation-loading")
@@ -240,18 +233,13 @@ component Automation
                 SkeletonLine(size="strong", width="36%")
                 SkeletonRows(count=4, lead=false)
         else if failed(catalog) or !current(catalog)
-          ReviewAlert(title=t("Automations unavailable in this workspace."), message="", code="", actionLabel=t("Try again"), act=retryCatalog, tid="automation-error", actionTid="automation-retry")
+          ReviewAlert(title=t("Automatic workflows and their runs aren’t available in this workspace."), message=t("You can still try a workflow in Studio with a test run."), code="", actionLabel=t("Try again"), act=retryCatalog, tid="automation-error", actionTid="automation-retry")
         else
           match first(catalog)
             case none
-              if expected == ""
-                PipelineShowcase(initialPipeline="")
-              else
-                PageNotice(title=t("No flow definitions are installed in this workspace."), detail="", urgent=false, tid="automation-empty")
-                  button class=PillAction press=retryCatalog
-                    text t("Refresh")
-                  button class=PillAction press=selectSection("Lab") testId="automation-open-dag"
-                    text "View workflow DAG"
+              PageNotice(title=t("No flow definitions are installed in this workspace."), detail="", urgent=false, tid="automation-empty")
+                button class=PillAction press=retryCatalog
+                  text t("Refresh")
             case some(c)
               if c.pin != expected
                 ReviewAlert(title=t("Automations unavailable in this workspace."), message="", code="", actionLabel=t("Try again"), act=retryCatalog, tid="automation-scope-error", actionTid="automation-scope-retry")
