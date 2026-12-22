@@ -25,7 +25,7 @@ export type AssignSize = { variables: number; integers: number; rows: number; en
 export type AssignResult = {
   state: "solved" | "impossible" | "unknown"
   options: AssignOption[]; tradeoff: { changes: number; cost: number; standing: AssignStanding; cells: AssignCell[] }[]
-  conflict: AssignGroup[]; irreducible: boolean; fixes: AssignFix[]
+  conflict: AssignGroup[]; irreducible: boolean; timedOut: boolean; fixes: AssignFix[]
   size: AssignSize; seconds: number; solves: number; engine: string; method: string; model: string
 }
 

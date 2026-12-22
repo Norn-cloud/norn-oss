@@ -5,7 +5,7 @@ import { assignService } from "../scripts/assign-service.ts"
 const places = [0, 1].flatMap(day => [0, 1, 2].map(shift => ({ day, shift, starts: day * 1440 + 360 + shift * 480, ends: day * 1440 + 840 + shift * 480, skill: 0 })))
 const week = (id: string, monday: string, firstDay: number, more = {}) => ({ id, monday, firstDay, revision: 1, stage: "published", places, rides: [0, 1].map(day => ({ day, shift: 2 })), proposal: [], published: [], gaps: [], gapReason: "", returned: "", by: "", at: "", ...more })
 const book = (more = {}, open = {}) => JSON.stringify({
-  site: { id: "main", name: "Main site", rest: 660, nightShift: 2, lateFrom: 1350, shifts: [{ en: "Early", ar: "صباحية", starts: 360, ends: 840 }, { en: "Late", ar: "مسائية", starts: 840, ends: 1320 }, { en: "Night", ar: "ليلية", starts: 1320, ends: 1800 }],
+  site: { id: "main", name: "Main site", rest: 660, nightShift: 2, lateFrom: 1350, nightMore: 20, overtimeMore: 50, shifts: [{ en: "Early", ar: "صباحية", starts: 360, ends: 840 }, { en: "Late", ar: "مسائية", starts: 840, ends: 1320 }, { en: "Night", ar: "ليلية", starts: 1320, ends: 1800 }],
     skillNames: [{ en: "Packing", ar: "تعبئة" }], skills: [0, 1, 2].map(person => ({ person, skill: 0 })), away: [{ person: 2, day: 107 }], offs: [] },
   weeks: [week("w0", "2026-12-21", 100), week("w1", "2026-12-28", 107, { stage: "open", ...open }), week("w2", "2027-01-04", 114)],
   people: ["Ana Cruz", "Omar Said", "Lena Vogt"].map((name, number) => ({ id: "p" + number, number, name, nameAr: name, contract: 960, most: 1440, nights: 1 })),

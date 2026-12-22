@@ -130,7 +130,8 @@ export const groupKey = (group: AssignGroup) => [group.rule, group.person, group
 export function assignSolver(highs: Runtime, clock = () => performance.now()) {
   return function solve(p: AssignProblem, seconds = 10): AssignResult {
     const started = clock(), left = () => Math.max(0.05, seconds - (clock() - started) / 1000)
-    let solves = 0
+    let solves = 0, limited = false
+    const spent = () => limited || clock() - started >= seconds * 1000 - 100
     const run = (model: AssignModel, aim: Term[], limits: Limit[] = [], budget = left()): Run => {
       const native = highs.createModel(), at = clock()
       try {
@@ -138,6 +139,7 @@ export function assignSolver(highs: Runtime, clock = () => performance.now()) {
         native.readModel({ format: "lp", data: model.text(aim, limits) })
         const code = Number(native.run().modelStatus), info = (name: string) => Number(native.info.get(name))
         solves += 1
+        limited ||= code === 13
         const solved = info("primal_solution_status") === 2, values = new Map<string, number>()
         if (solved) native.getSolution().colValue.forEach((value, column) => { if (Math.abs(value) > 1e-6) values.set(native.getColName(column), value) })
         return { status: names[code] ?? "Status " + code, solved, proved: code === 7, impossible: code === 8, cells: solved ? model.cells(values) : [], values,
@@ -147,7 +149,7 @@ export function assignSolver(highs: Runtime, clock = () => performance.now()) {
     const model = new AssignModel(p), money = p.people.every(person => person.rate !== null), spend: AssignAim = money ? "cost" : "overtime"
     const size = { variables: model.binary.size + model.whole.size + model.aims.get("overtime")!.length + 1, integers: model.binary.size + model.whole.size, rows: model.rows.length, entries: model.rows.reduce((sum, row) => sum + row.terms.length, 0),
       families: [...Map.groupBy(model.rows, row => row.group.rule === "known_people" ? "measure" as const : row.group.rule)].map(([rule, rows]) => ({ rule, rows: rows.length })) }
-    const ends = (state: AssignResult["state"], more: Partial<AssignResult> = {}): AssignResult => ({ state, options: [], tradeoff: [], conflict: [], irreducible: false, fixes: [], size, seconds: (clock() - started) / 1000, solves, engine: "HiGHS " + highs.version.string, method: "Mixed-integer linear program, branch and bound, one aim after another", model: model.text(model.aims.get(spend)!), ...more })
+    const ends = (state: AssignResult["state"], more: Partial<AssignResult> = {}): AssignResult => ({ state, options: [], tradeoff: [], conflict: [], irreducible: false, timedOut: spent(), fixes: [], size, seconds: (clock() - started) / 1000, solves, engine: "HiGHS " + highs.version.string, method: "Mixed-integer linear program, branch and bound, one aim after another", model: model.text(model.aims.get(spend)!), ...more })
     const option = (id: AssignOption["id"], order: AssignAim[]): AssignOption | Run => {
       const phases: AssignPhase[] = [], limits: Limit[] = []
       let cells: AssignCell[] = [], first: Run | null = null
@@ -169,7 +171,7 @@ export function assignSolver(highs: Runtime, clock = () => performance.now()) {
     for (const [id, order] of [["cheapest", [spend, "changes", "wishes"]], ["calmest", ["changes", spend, "wishes"]], ["fairest", ["burden", "wishes", spend, "changes"]]] as const) {
       const made = option(id, [...order])
       if ("id" in made) options.push(made)
-      else if (made.impossible) return { ...ends("impossible"), ...(tooFew(p, run, spend) ?? explain(p, run, left)), seconds: (clock() - started) / 1000, solves }
+      else if (made.impossible) return { ...ends("impossible"), ...(tooFew(p, run, spend) ?? explain(p, run, left)), timedOut: spent(), seconds: (clock() - started) / 1000, solves }
     }
     if (!options.length) return ends("unknown")
     const low = options.find(item => item.id === "calmest"), cheap = options.find(item => item.id === "cheapest"), tradeoff: AssignResult["tradeoff"] = []

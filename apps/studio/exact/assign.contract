@@ -135,6 +135,8 @@ shape SchedulePlan
   counts: number[]
   rest: string
   noRide: string
+  noBase: bool
+  timedOut: bool
   nightMore: number
   overMore: number
   canMake: bool
@@ -164,7 +166,7 @@ fn weekStage(stage: string): string = stage == "published" ? t("Published") : st
 fn weekTone(stage: string): string = stage == "published" ? "emerald" : stage == "sent" ? "amber" : "neutral"
 fn wayName(id: string, paid: bool): string = id == "cheapest" ? (paid ? t("Lowest cost") : t("Least overtime")) : id == "calmest" ? t("Fewest changes") : id == "fairest" ? t("Fairest share") : id == "own" ? t("Your version") : id == "now" ? t("Schedule now") : t("Between cost and changes")
 fn wayNote(id: string, paid: bool): string = id == "cheapest" ? (paid ? t("Then fewest changes, then wishes") : t("Then fewest changes, then wishes")) : id == "calmest" ? (paid ? t("Then lowest cost, then wishes") : t("Then least overtime, then wishes")) : id == "fairest" ? (paid ? t("Fewest nights and weekends for any one person, then wishes, then cost, then fewest changes") : t("Fewest nights and weekends for any one person, then wishes, then overtime, then fewest changes")) : ""
-fn standingText(o: ScheduleOption): string = o.standing == "proved" ? t("Best possible") : o.standing == "first" ? t("Best possible for the first aim, but time ran out on the others") : o.standing == "found" ? (o.gap == "" ? t("Best found") : t("Best found, up to {gap} from the best possible", gap=o.gap)) : o.edited ? t("Checked by the rules, not compared with the best") : ""
+fn standingText(o: ScheduleOption): string = o.standing == "proved" ? t("Best possible") : o.standing == "first" ? t("Best possible for the first aim, not proved for the others") : o.standing == "found" ? (o.gap == "" ? t("Best found") : t("Best found, up to {gap} from the best possible", gap=o.gap)) : o.edited ? t("Checked by the rules, not compared with the best") : ""
 fn aimName(aim: string): string = aim == "cost" ? t("Cost") : aim == "overtime" ? t("Overtime hours") : aim == "changes" ? t("Changed shifts") : aim == "burden" ? t("Most nights and weekends on one person") : t("Wishes not met, by weight")
 fn statusName(status: string): string = status == "Optimal" ? t("Optimal") : status == "Infeasible" ? t("Infeasible") : status == "Time limit" ? t("Time limit") : status
 fn familyName(rule: string): string = rule == "cover" ? t("Every place filled") : rule == "not_away" ? t("Leave") : rule == "not_unavailable" ? t("Unavailable times") : rule == "enough_rest" ? t("Rest between shifts") : rule == "rest_between_weeks" ? t("Rest next to the other weeks") : rule == "weekly_hours" ? t("Weekly hours") : rule == "night_limit" ? t("Night limit") : t("Overtime, fairness and wishes, measured")
@@ -214,7 +216,7 @@ component ScheduleClash
     column class=Panel gap="space.lg" role="status" testId="schedule-clash"
       column gap="space.xs" min-width=0
         text (capped ? t("No schedule fits inside the limit on changes") : t("No schedule can keep every rule")) font="type.stat" role="heading" aria-level=2
-        text (capped ? (plan.irreducible ? t("The limit is the only thing in the way. This is the fewest changes that keep every other rule.") : t("The limit is the only thing in the way. This is the best found in the time allowed.")) : plan.conflict.length == 0 ? t("The time ran out before the rules that clash were found.") : plan.irreducible ? t("These {count} rules can’t all be kept. Without any one of them, the others can. The week may have other clashes too.", count=plan.conflict.length) : t("These {count} rules clash. A smaller set may exist: the time ran out.", count=plan.conflict.length)) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="schedule-clash-size"
+        text (capped ? (plan.irreducible ? (plan.fixes.map(f => f.amount == 1 ? t("1 change is the fewest possible. The limit is the only thing in the way.") : t("{count} changes is the fewest possible. The limit is the only thing in the way.", count=f.amount)).join(" ")) : t("The limit is the only thing in the way. Fewer changes than this may be possible: that was not proved.")) : plan.conflict.length == 0 ? (plan.timedOut ? t("The time ran out before the rules that clash were found.") : t("The rules that clash could not be named.")) : plan.irreducible ? t("These {count} rules can’t all be kept. Without any one of them, the others can. The week may have other clashes too.", count=plan.conflict.length) : (plan.timedOut ? t("These {count} rules clash. A smaller set may exist: the time ran out.", count=plan.conflict.length) : t("These {count} rules clash. A smaller set may exist.", count=plan.conflict.length))) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="schedule-clash-size"
       if plan.conflict.length > 0
         view display="grid" grid-template-columns="repeat(auto-fill, minmax(15rem, 1fr))" gap="space.xs space.lg" min-width=0 role="list" aria-label=t("Rules that clash") testId="schedule-clash-rules"
           for r in plan.conflict key=r.key
@@ -512,6 +514,10 @@ component SchedulePage
               text t("Returned: {reason}", reason=plan.returned) font="type.row" overflow-wrap="anywhere" role="status" testId="schedule-returned"
             if trouble != ""
               ActionRefusal(status=(trouble == "stale" or trouble == "denied" ? trouble : "failed"), reason=solveProblem(trouble), code="", busy=busy, again=retry, tid="schedule-trouble")
+            if plan.noRide != ""
+              text t("{shift} ends late and has no transport home. Arrange it first, or the week can’t be sent.", shift=plan.noRide) font="type.row" color="ink.primary" overflow-wrap="anywhere" role="status" testId="schedule-no-ride"
+            if plan.noBase
+              text t("No schedule can be made yet: the week before has no published schedule to compare with. Publish it first.") font="type.row" color="ink.primary" overflow-wrap="anywhere" role="status" testId="schedule-no-base"
             if plan.canMake
               row class=Panel gap="space.xl" align-items="flex-start" flex-wrap="wrap" role="group" aria-label=t("What the schedule may do")
                 column gap="space.sm" flex="1 1 18rem" min-width=0
@@ -531,8 +537,6 @@ component SchedulePage
                   text t("Always kept: {rest} hours of rest, weekly and night limits, skills, leave and unavailable times.", rest=plan.rest) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                   text (plan.seesPay ? t("Making a schedule opens {count} pay rates to work out the cost. Each opening is recorded.", count=plan.people) : t("You can’t see pay, so schedules are compared by overtime hours.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-pay-note"
                   text (plan.seesPay ? t("Counted here: night hours cost {night}% more and overtime {over}% more. Saturday and Sunday are the weekend.", night=plan.nightMore, over=plan.overMore) : t("Saturday and Sunday are counted as the weekend.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-premium-note"
-                  if plan.noRide != ""
-                    text t("{shift} ends late and has no transport home. Arrange it first, or the week can’t be sent.", shift=plan.noRide) font="type.row" color="ink.primary" overflow-wrap="anywhere" role="status" testId="schedule-no-ride"
             if plan.outcome == "impossible" and cells == ""
               ScheduleClash(plan=plan, take=take)
             else if plan.outcome == "solved" and plan.stage != "sent"
