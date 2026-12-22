@@ -81,7 +81,7 @@ function journal(context: WorkContext, reports: Row[], requests: Row[], credits:
   const events: (WorkEvent & { time: string })[] = []
   function add(row: Row, at: string, by: string, label: string, detail: string, paid = "") {
     const time = text(row, at)
-    events.push({ time, label, value: detail, by: person(text(row, by), context), at: timestamp(time), ...(paid ? { amount: paid } : {}) })
+    events.push({ time, label, value: detail, by: person(text(row, by), context), at: timestamp(time, context.locale), ...(paid ? { amount: paid } : {}) })
   }
   for (const report of reports)
     add(report, "recorded_at", "recorded_by", "Buyer report", text(report, "report_reference"), money(amount(report, "reported_minor"), currencyOf(order)))

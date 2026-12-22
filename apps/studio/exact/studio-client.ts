@@ -3,7 +3,8 @@ import { accountProfile, SessionFailure } from "./dashboard.ts"
 import { reviewStory } from "./release-review.ts"
 import type { RuleField } from "./rule-table.ts"
 import { emptyPast } from "./rule-table.ts"
-import type { Outcome, StudioPanel } from "./studio-view.ts"
+import { localInstant } from "./record-model.ts"
+import type { Entry, Outcome, StudioPanel } from "./studio-view.ts"
 import { record, type Send } from "./work-session.ts"
 
 type Route = [pin: string, app: string, section: string, item: string]
@@ -59,13 +60,14 @@ async function request(send: Send,[pin,app,section,item]: Route, change?: {stamp
 }
 
 const listed = (field: RuleField) => ({...field,values:field.values ?? []})
+const dated = ({at,...entry}: Entry,locale: string): Entry => at ? {...entry,detail:localInstant(at,locale) + " · " + entry.detail} : entry
 
-export async function studioView(send: Send,...args: Route) {
-  const panel = await request(send,args)
+export async function studioView(send: Send,...[pin,app,section,item,locale = "en"]: [...Route,locale?:string]) {
+  const panel = await request(send,[pin,app,section,item])
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
   const {story,...view} = panel as StudioPanel
-  return {...view,access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ? {...view.sheet,fields:view.sheet.fields.map(listed),measures:view.sheet.measures.map(listed)} : null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],stories:story ? ["en","ar"].map(locale=>reviewStory(locale,story)) : [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
+  return {...view,rows:view.rows.map(entry => dated(entry,locale)),access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ? {...view.sheet,fields:view.sheet.fields.map(listed),measures:view.sheet.measures.map(listed)} : null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:(view.releaseGroups ?? []).map(group => ({...group,rows:group.rows.map(row => ({...row,label:localInstant(row.label,locale)}))})),stories:story ? ["en","ar"].map(language=>reviewStory(language,story)) : [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 
 export async function studioEdit(send: Send,...args: [...Route,stamp:string,input:unknown]): Promise<Outcome> {
