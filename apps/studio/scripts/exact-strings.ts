@@ -1280,6 +1280,8 @@ export const messages = {
   "This can’t be moved.": "لا يمكن نقل هذا.",
   "Filled places": "الأماكن المشغولة",
   "Move {person}’s {block} on {day} to {place}": "نقل {block} ({person}، {day}) إلى {place}",
+  "Previous day": "اليوم السابق",
+  "Next day": "اليوم التالي",
   "Swap {person}’s {block} on {day} with {other}": "تبديل {block} ({person}، {day}) مع {other}",
   "Move {block} on {day} from {from} to {place}": "نقل {block} ({day}) من {from} إلى {place}",
   "Swap {block} on {day} in {from} with {other}": "تبديل {block} ({day}) في {from} مع {other}",
