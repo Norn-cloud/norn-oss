@@ -474,6 +474,7 @@ component WorkspaceFrame
     items: Choice[]
     pins: Applet[]
     pick: action
+    warm: action
     switchSpace: action
     account: string
     sample: bool
@@ -504,6 +505,7 @@ component WorkspaceFrame
     brand: string
     panels: string
   slot
+    warm
     open
     toggleSpaces
     compact
@@ -544,6 +546,7 @@ component WorkspaceFrame
     brand
     panels
   provide
+    warm
     open
     toggleSpaces
     compact
@@ -700,6 +703,7 @@ component FrameRail
     selected: string
     destination: string
     space: string
+    warm: action
     openView: action
     openSpace: action
     railParts: string[]
@@ -723,7 +727,7 @@ component FrameRail
         if !ready
           view width=(narrow ? "rail.slim" : "rail.wide") flex-shrink=0 aria-hidden=true
         else
-          SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, sectionTabs=sectionTabs, readOnly=readOnly, sample=sample, items=items, pins=pins, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openSpace, query=query, search=search, parts=railParts, brand=brand, panels=panels)
+          SpaceRail(warm=warm, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, sectionTabs=sectionTabs, readOnly=readOnly, sample=sample, items=items, pins=pins, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openSpace, query=query, search=search, parts=railParts, brand=brand, panels=panels)
             children
 
 component RailSwitcher
@@ -913,6 +917,7 @@ component SpaceRail
     destination: string
     space: string
     pick: action
+    warm: action
     switchSpace: action
     narrow: bool
     toggleRail: action
@@ -1005,7 +1010,7 @@ component SpaceRail
           if !choosing and query == ""
             row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap=(narrow ? 4 : 8) padding="0 0 8px"
               for pin in pins key=pin.id
-                button class=Favorite position="relative" press=openPage(pin.home) aria-current=(!pin.pageIds.includes(destination) ? "false" : pin.pageIds.length == 1 ? "page" : "true") testId=`pin-${space}-${pin.id}` aria-label=t("Open {name}", name=navTerm(pin.label, pin.id)) aria-describedby=(pin.badge != "" ? `badge-${space}-${pin.id}` : "") title=navTerm(pin.label, pin.id)
+                button class=Favorite position="relative" press=openPage(pin.home) hover=warm("page", pin.home) focus=warm("page", pin.home, true) aria-current=(!pin.pageIds.includes(destination) ? "false" : pin.pageIds.length == 1 ? "page" : "true") testId=`pin-${space}-${pin.id}` aria-label=t("Open {name}", name=navTerm(pin.label, pin.id)) aria-describedby=(pin.badge != "" ? `badge-${space}-${pin.id}` : "") title=navTerm(pin.label, pin.id)
                   width=(narrow ? "100%" : "rail.tile") height=(narrow ? 44 : "rail.tileHeight") padding=0 background-color=(pin.pageIds.includes(destination) ? "rail.current" : "rail.wash") box-shadow=(pin.pageIds.includes(destination) ? "shadow.control" : "none")
                   PinMark(pin=pin)
                   if pin.badge != ""
@@ -1029,7 +1034,7 @@ component SpaceRail
                 button class=RailAction press=browseSpaces aria-label=t("Back to views") padding="0 3px"
                   text t("Done") font="type.meta" color="space.caption"
             for destination in destinations key=destination.id
-              button class=RailView press=visit(destination.id) testId=`space-${space}-${destination.id}` aria-label=destination.label aria-current=(space == destination.id ? "true" : "false")
+              button class=RailView press=visit(destination.id) hover=warm("space", destination.id) focus=warm("space", destination.id, true) testId=`space-${space}-${destination.id}` aria-label=destination.label aria-current=(space == destination.id ? "true" : "false")
                 background-color=(space == destination.id ? "rail.current" : "transparent") box-shadow=(space == destination.id ? "shadow.control" : "none")
                 image iconSource(destination.icon) class=IconRail color=tagInk(destination.tone) aria-hidden=true
                 text destination.label font="type.row" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -1039,7 +1044,7 @@ component SpaceRail
               text t("No matches") font="type.meta" color="space.caption" padding=10
           if !choosing and (!narrow or !sectionTabs)
             for item in rows key=item.id
-              button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=navTerm(item.label, item.owner) title=navTerm(item.label, item.owner) aria-current=(selected == item.id ? "page" : "false")
+              button class=RailView press=openPage(item.id) hover=warm("page", item.id) focus=warm("page", item.id, true) testId=`page-${space}-${item.id}` aria-label=navTerm(item.label, item.owner) title=navTerm(item.label, item.owner) aria-current=(selected == item.id ? "page" : "false")
                 background-color=(selected == item.id ? "rail.current" : "transparent") box-shadow=(selected == item.id ? "shadow.control" : "none")
                 image iconSource(single.includes(item.owner) ? appMark(item.owner, item.icon) : item.icon) class=IconRail color=tagInk(item.tone) aria-hidden=true
                 if !narrow
@@ -1050,7 +1055,7 @@ component SpaceRail
                 button class=RailAction press=clearRecent testId=`clear-recent-${space}` aria-label=t("Clear recent views") padding="0 4px"
                   text t("Clear") font="type.meta" color="space.caption"
               for shortcut in shortcuts key=shortcut.id
-                button class=RailView press=openPage(shortcut.id) testId=`recent-${space}-${shortcut.id}` aria-label=t("Return to {name}", name=navTerm(shortcut.label, shortcut.owner))
+                button class=RailView press=openPage(shortcut.id) hover=warm("page", shortcut.id) focus=warm("page", shortcut.id, true) testId=`recent-${space}-${shortcut.id}` aria-label=t("Return to {name}", name=navTerm(shortcut.label, shortcut.owner))
                   image iconSource(single.includes(shortcut.owner) ? appMark(shortcut.owner, shortcut.icon) : shortcut.icon) class=IconRail color=tagInk(shortcut.tone) aria-hidden=true
                   text navTerm(shortcut.label, shortcut.owner) font="type.row" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       column gap=5
@@ -1071,7 +1076,7 @@ component SpaceRail
           if query == "" and !choosing
             row flex-direction=(narrow ? "column" : "row") align-items="center" gap=(narrow ? 0 : 3) role=(panels != "" ? "tablist" : "none") aria-label=(panels != "" ? t("Spaces") : "")
               for destination in quick key=destination.id
-                button class=RailAction role=(panels != "" ? "tab" : "button") aria-controls=(panels != "" ? `${panels}${destination.id}` : "") aria-selected=(panels != "" ? some(space == destination.id) : none) press=quickSpace(destination.id) testId=`space-${space}-${destination.id}` aria-label=destination.label title=destination.label aria-current=(panels != "" ? "" : space == destination.id ? "true" : "false") width=32 padding=0 justify-content="center"
+                button class=RailAction role=(panels != "" ? "tab" : "button") aria-controls=(panels != "" ? `${panels}${destination.id}` : "") aria-selected=(panels != "" ? some(space == destination.id) : none) press=quickSpace(destination.id) hover=warm("space", destination.id) focus=warm("space", destination.id, true) testId=`space-${space}-${destination.id}` aria-label=destination.label title=destination.label aria-current=(panels != "" ? "" : space == destination.id ? "true" : "false") width=32 padding=0 justify-content="center"
                   if space == destination.id
                     view class=IconSmall border-radius="radius.pill" background-color=vizColor(destination.tone) aria-hidden=true
                   else

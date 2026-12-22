@@ -135,7 +135,7 @@ function summary(row: WorkItem, work: Workspace, detail = false, metric?: string
     ? "Protected values are unavailable until this workspace supports version checks." : row.reason
   const initials = recordInitials(title)
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
-  return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
+  return { id, version: row.version, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
     owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference: row.coded ? "" : id, ...assignedStep(row,work) }
 }
 

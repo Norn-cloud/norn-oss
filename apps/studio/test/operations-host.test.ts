@@ -228,6 +228,12 @@ test("an address for another organization is refused, and nothing reads the expe
     expect((await real(host.url + "/api/workspaces/practice-1/activate", { method: "POST", body: "{}",
       headers: headers(host.url, { cookie, "content-type": "application/json", "x-norn-session": me.sessionPin }) })).status).toBe(200)
     const objects = "/api/host/v1/objects/purchasing.Order?limit=200&orgId="
+    const tagged = async (path: string) => (await real(host.url + path, { headers: { cookie } })).headers.get("x-norn-account")
+    const account = await real(host.url + "/api/me", { headers: { cookie } }).then(response => response.json())
+    expect(account.accountTag).toMatch(/^[a-f0-9]{64}$/)
+    expect(me.accountTag).toBeUndefined()
+    expect(await tagged(objects + "practice-1&environmentId=dev")).toBe(account.accountTag)
+    expect(await tagged(objects + "customer-1&environmentId=dev")).toBeNull()
     const mismatched = { "x-norn-expected-org": "customer-1", "x-norn-expected-env": "other" }
     const atHost = async (org: string, extra: Record<string, string> = {}) =>
       (await real(host.url + objects + org + "&environmentId=dev", { headers: { cookie, ...extra } })).status

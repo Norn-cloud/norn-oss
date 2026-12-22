@@ -145,7 +145,7 @@ function browserStorage(): TabStorage | undefined {
 }
 
 export function createWorkspaceTab(transport: Send, origin: string, storage: TabStorage | undefined = browserStorage(),
-  route: (path: string) => string = path => path) {
+  route: (path: string) => string = path => path, forget: () => void = () => {}) {
   const storageKey = "norn.workspace.v1:" + origin
   let selected: Selection | undefined
   let fence: { actor: string; reason: Reason } | undefined
@@ -160,6 +160,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
   }
   function invalidate(actor: string, reason: Reason) {
     revision++
+    forget()
     selected = undefined
     fence = { actor, reason }
     save()
@@ -314,6 +315,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
         } else await changeSession(capture(), pin, "")
       } finally {
         revision++
+        forget()
         selected = fence = undefined
         save()
       }
@@ -332,6 +334,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
       const candidate: Selection = { actor, context, selectionKey: entry.key, id: entry.id,
         environmentId: entry.environment, accessMode: entry.accessMode, sessionRevision: "" }
       const version = ++revision
+      forget()
       switching = true
       try {
         const response = await scoped("/api/me", read, candidate, version)
@@ -365,6 +368,7 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
       return
     }
     const version = ++revision
+    forget()
     switching = true
     try {
       const response = await transport("/api/workspaces?contexts=1", { ...read, method: "GET" })

@@ -41,6 +41,7 @@ shape WorkPhase
 
 shape WorkRow
   id: string
+  version: number
   initials: string
   title: string
   reference: string
@@ -56,6 +57,7 @@ shape WorkRow
 
 shape WorkDetail
   id: string
+  version: number
   initials: string
   highlights: WorkHighlight[]
   progress: WorkPhase[]
@@ -182,6 +184,7 @@ shape WorkWindow
   locale: string
 
 shape WorkQueue
+  held: bool
   blocks: WorkBlock[]
   sampleImport: bool
   available: bool
@@ -556,6 +559,31 @@ component WorkSpace
     switchSpace: action
     returnToList: action
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
+  resource writing = exactPage() as shape Writing
+  mutation warmedInbox as shape InboxGroup[]
+  mutation warmedQueue as shape WorkQueue
+  state near = ""
+  state nearPage = ""
+  state nearRecord = ""
+  state nearWindow = WorkWindow(term="", start=0, filter="", locale="")
+  action loadNear
+    if nearPage == "@inbox"
+      send warmedInbox = workInbox(pin, "ahead")
+    else
+      send warmedQueue = workQueue(nearPage, pin, nearRecord, nearWindow, "ahead")
+  task approach when near != "" and pin != "" key=near
+    after(80, loadNear)
+  action warm(kind: string, id: string, on: bool)
+    let target = kind == "space" ? id == "inbox" ? "@inbox" : match first(groups.filter(g => g.id == id)) { case some(g) => g.home, case none => "" } : id
+    near = on and target != "" and target != page ? target : ""
+    nearPage = target
+    nearRecord = ""
+    nearWindow = WorkWindow(term="", start=0, filter=(match first(apps.filter(a => a.id == target)) { case some(a) => a.initialFilter, case none => "attention" }), locale=writing.lang)
+  action warmRecord(app: string, id: string, start: number, filter: string, term: string, on: bool)
+    near = on and id != selected ? `${app}/${id}` : ""
+    nearPage = app
+    nearRecord = id
+    nearWindow = WorkWindow(term=term, start=start, filter=filter, locale=writing.lang)
   action pick(id: string)
     visit(id, "")
   view
@@ -572,7 +600,7 @@ component WorkSpace
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
       case some(group)
-        WorkspaceFrame(title=(group.id == "inbox" ? navTerm(group.title, "") : group.title), tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", sectionTabs=true, ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
+        WorkspaceFrame(title=(group.id == "inbox" ? navTerm(group.title, "") : group.title), tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, warm=warm, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", sectionTabs=true, ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             row align-items="center" gap="space.lg" padding=0 padding-inline="18 18" min-height=48 flex-shrink=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
               @media (max-width: 819px)
@@ -585,7 +613,7 @@ component WorkSpace
               if !compact and (narrow or floating) and group.id != "inbox" and group.pages.length > 1 and group.pages.length <= 4
                 row role="group" aria-label=t("Apps in this space") gap=2 padding=3 border-radius="radius.pill" background-color="surface.well" min-width=0 max-width="45%"
                   for tab in group.pages key=tab.id
-                    button class=WorkLink press=pick(tab.id) testId=("app-link-" + tab.id) min-width=0 padding="7px 14px" border-radius=18 aria-current=(tab.id == page ? "page" : "false") background-color=(tab.id == page ? "surface.island" : "transparent") box-shadow=(tab.id == page ? "shadow.control" : "none") color=(tab.id == page ? "ink.primary" : "ink.muted")
+                    button class=WorkLink press=pick(tab.id) hover=warm("page", tab.id) focus=warm("page", tab.id, true) testId=("app-link-" + tab.id) min-width=0 padding="7px 14px" border-radius=18 aria-current=(tab.id == page ? "page" : "false") background-color=(tab.id == page ? "surface.island" : "transparent") box-shadow=(tab.id == page ? "shadow.control" : "none") color=(tab.id == page ? "ink.primary" : "ink.muted")
                       text tab.label font="type.meta" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               row align-items="center" justify-content="flex-end" gap="space.md" flex=(compact ? "none" : "1") min-width=0
                 if testing != ""
@@ -597,7 +625,7 @@ component WorkSpace
                   text (sample ? t("Local sample") : t("Practice workspace")) color="ink.muted" font="type.meta"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
-                WorkInbox(pin=pin, compact=compact, visit=visit)
+                WorkInbox(pin=pin, compact=compact, visit=visit, warm=warm, warmRecord=warmRecord)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -622,9 +650,10 @@ component WorkSpace
                             button class=WorkButton press=openOrganizations
                               text t("Switch organization")
                   case some(app)
-                    WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList)
+                    WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, warmRecord=warmRecord, returnToList=returnToList)
 
 shape InboxGroup
+  held: bool
   id: string
   available: bool
   title: string
@@ -643,7 +672,13 @@ component WorkInbox
     pin: string
     compact: bool
     visit: action
-  resource inboxes = workInbox(pin) as shape InboxGroup[] else empty()
+    warm: action
+    warmRecord: action
+  resource inboxes = workInbox(pin, "show") as shape InboxGroup[] else empty()
+  action renewInboxes
+    refresh inboxes
+  task catchUpInboxes when current(inboxes) and (match first(inboxes) { case some(item) => item.held, case none => false }) and !pending(inboxes) and !failed(inboxes)
+    after(1, renewInboxes)
   state inspecting = ""
   state selected = ""
   state reviewing = ""
@@ -722,7 +757,7 @@ component WorkInbox
               else
                 column padding="0 0 16px"
                   for inbox in inboxes key=inbox.id
-                    AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
+                    AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, warm=warm, warmRecord=warmRecord, retry=retry)
         if !compact
           view class=WorkDivider aria-hidden=true
         if current(inboxes)
@@ -773,13 +808,15 @@ component AppInbox
     inspecting: action
     reviewSource: action
     visit: action
+    warm: action
+    warmRecord: action
     retry: action
   resource writing = exactPage() as shape Writing
   action inspect(id: string)
     inspecting(inbox.id, id)
   view
     WorkGroupBox()
-      button class=WorkLink press=visit(inbox.id, "") aria-label=("Open " + inbox.title + " queue") testId=`inbox-open-${inbox.id}` padding="5px 9px"
+      button class=WorkLink press=visit(inbox.id, "") hover=warm("page", inbox.id) focus=warm("page", inbox.id, true) aria-label=("Open " + inbox.title + " queue") testId=`inbox-open-${inbox.id}` padding="5px 9px"
         @media (min-width: 820px)
           min-height=34
         text inbox.title color="ink.primary" font="type.strong" overflow-wrap="anywhere"
@@ -805,7 +842,7 @@ component AppInbox
           text (inbox.all == 0 ? t("No records yet.") : t("Nothing needs your attention.")) font="type.meta" color="ink.muted" padding="3px 9px 8px"
       else
         for record in inbox.rows key=record.id
-          button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius=10 border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
+          button class=WorkListEntry press=inspect(record.id) hover=warmRecord(inbox.id, record.id, 0, "attention", "") focus=warmRecord(inbox.id, record.id, 0, "attention", "", true) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius=10 border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
             WorkListLabel(initials=record.initials, title=record.title, amount=record.amount, amountLabel="", status=(record.next == "" ? record.status : nextText(record)), tone=record.tone, reference=record.reference)
         if inbox.waiting > inbox.rows.length
           button class=WorkLink press=visit(inbox.id, "") align-self="flex-start" margin="6px 6px 0"
@@ -873,6 +910,7 @@ component WorkBoard
     selected: string
     compact: bool
     visit: action
+    warmRecord: action
     returnToList: action
   resource writing = exactPage() as shape Writing
   state query = ""
@@ -896,7 +934,11 @@ component WorkBoard
   state sortColumn = ""
   state sortDown = false
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
-  resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang)) as shape WorkQueue else empty()
+  resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang), "show") as shape WorkQueue else empty()
+  action renewBoard
+    refresh board
+  task catchUpBoard when current(board) and board.held and !pending(board) and !failed(board)
+    after(1, renewBoard)
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
   derive activeId = mode != "" ? "" : selected != "" ? selected : compact ? "" : firstId
   state seen = ""
@@ -1141,7 +1183,7 @@ component WorkBoard
                   RecordTable(columns=board.columns, rows=board.table, sortColumn=sortColumn, sortDescending=sortDown, selected=activeId, sort=sortTable, open=openRow)
                 else
                   for item in board.rows key=item.id
-                    button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
+                    button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) hover=warmRecord(app.id, item.id, start, filter, term) focus=warmRecord(app.id, item.id, start, filter, term, true) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
                       if activeId == item.id
                         view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius=2 background-color="ink.primary"
                       WorkListLabel(initials=item.initials, title=item.title, amount=item.amount, amountLabel="", status=item.status, tone=item.tone, reference=item.reference)
@@ -1453,7 +1495,11 @@ component WorkRecord
   state chosenBasis = ""
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
-  resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang)) when recordId != "" as shape WorkQueue else empty()
+  resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang), "show") when recordId != "" as shape WorkQueue else empty()
+  action renewInfo
+    refresh info
+  task catchUpInfo when current(info) and info.held and !pending(info) and !failed(info)
+    after(1, renewInfo)
   action reset
     if followed != page + ":" + recordId
       followed = page + ":" + recordId

@@ -24,6 +24,7 @@ import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { provenanceWeave } from "./provenance-weave.ts"
 import { pipelineShowcase } from "./pipeline-showcase.ts"
 import { present, type MetricValues } from "./screens.ts"
+import { createClientStore, openChannel, type Ask } from "./client-store.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
@@ -140,7 +141,7 @@ function colorDataset<T extends {target:string}>(dataset:T) {
 }
 function colorPage({assistant, ...page}: ReturnType<typeof collection> & {assistant?: "cards" | "drafts" | undefined}, denied = false) {
   const label = (state: string) => state.replace(/[_-]+/g, " ").replace(/^[a-z]/, c => c.toUpperCase())
-  return {...page, denied, tone:objectTone(page.id,objectColors), reads:{
+  return {...page, denied, held:false, tone:objectTone(page.id,objectColors), reads:{
     ...recordSupport, assistant:preview || !!assistant, dashboardDrafts:preview || assistant === "drafts",
   },
     rows:page.rows.map(item => ({...item, stateLabel:label(item.state)})),
@@ -263,8 +264,37 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 }
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
-const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
-  undefined, path => studioPath(operationsOrigin, path))
+const store = createClientStore({ channel: openChannel("norn.client-store") })
+const tab = createWorkspaceTab(store.watch((path, init) => fetch(studioOrigin + path, init)), studioOrigin,
+  undefined, path => studioPath(operationsOrigin, path), () => store.drop())
+const scopes: Record<string, number> = { workInbox: 0, workQueue: 1, studioView: 0, studioAccess: 0, objects: 1, installedViews: 2, saved: 1 }
+const linked = new Set(["workInbox", "workQueue", "studioView", "installedViews", "saved"])
+const reads = new Set([...Object.keys(scopes), "orderBook", "ontology", "objectLinks", "objectTimeline", "evidence", "fieldLineage",
+  "automationCatalog", "connectorCatalog", "checkStep"])
+type Kept = Record<string, unknown> & { held?: boolean }
+
+function shown<T>(value: T, held: boolean): T {
+  return (Array.isArray(value) ? value.map((item: Kept) => ({ ...item, held })) : { ...value, held }) as T
+}
+
+function lasting(value: unknown) {
+  const items = (Array.isArray(value) ? value : [value]) as Kept[]
+  return items.length > 0 && items.every(item => item.available !== false && item.denied !== true && !item.hideAfter)
+}
+
+function recordVersions(value: unknown) {
+  const found: Record<string, number> = {}
+  for (const item of (Array.isArray(value) ? value : [value]) as Kept[])
+    for (const row of [item.rows, item.detail].flat() as (Kept | undefined)[])
+      if (row && typeof row.id === "string" && typeof row.version === "number") found[JSON.stringify([item.id ?? "", row.id])] = row.version
+  return found
+}
+
+function asked(name: string, args: readonly unknown[], storage: Storage): Ask<Awaited<ReturnType<typeof respond>>> {
+  const owner = args[scopes[name]!]
+  return { key: [name, ...args], owner: typeof owner === "string" ? owner : "", load: async () => respond(name, args, storage),
+    mark: shown, keeps: lasting, versions: recordVersions }
+}
 
 export async function session(persisted = "", locale = "en") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
@@ -323,11 +353,17 @@ async function importRecords(workSend: Send, storage: Storage, page: string, pin
   return importData(workSend,adapters,page,pin,contents,sample,approval)
 }
 
-export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
+export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage): ReturnType<typeof respond> {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
+  if (!Object.hasOwn(scopes, name) || (preview && name === "objects")) return respond(name, args, storage)
+  const ask = asked(name, linked.has(name) ? args.slice(0, -1) : args, storage)
+  return linked.has(name) && args.at(-1) === "ahead" ? store.ahead(ask) : store.show(ask)
+}
+
+function respond(name: string, args: readonly unknown[], storage: Storage) {
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
-  const send = tab.capture()
+  const send = store.reader(tab.capture(), !reads.has(name))
   const workSend = operationsOrigin || preview ? send : mountedWork(send)
   if (name === "reviewLookup") return reviewLookup(args[0],args[1])
   if (name === "ontology" && typeof args[0] === "string") {

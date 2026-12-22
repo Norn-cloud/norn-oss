@@ -88,6 +88,7 @@ shape RecordSupport
   fieldSources: bool
 
 shape Collection
+  held: bool
   denied: bool
   incomplete: bool
   reads: RecordSupport
@@ -135,6 +136,10 @@ component ObjectBrowser
   state cursors: string[] = []
   derive scopeChanged = pin != "" and pin != expected
   resource pages = objects(kind == "" or scopeChanged ? initial : kind, expected, scopeChanged ? "" : after, scopeChanged ? "" : focus) as shape Collection[] else empty()
+  action renewPages
+    refresh pages
+  task catchUpPages when current(pages) and (match first(pages) { case some(item) => item.held, case none => false }) and !pending(pages) and !failed(pages)
+    after(1, renewPages)
   action resetScope
     choose(initial, expected)
   task resetSelection when true key=(expected + ":" + initial)

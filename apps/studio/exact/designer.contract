@@ -83,6 +83,7 @@ shape ReleaseGroup
   rows: StudioChoice[]
 
 shape StudioPanel
+  held: bool
   starters: StudioEntry[]
   releaseGroups: ReleaseGroup[]
   decisions: DecisionRow[]
@@ -172,6 +173,7 @@ component Designer
   state heldApp = ""
   state heldSection = ""
   state heldItem = ""
+  state heldStamp = ""
   state settled = ""
   state sending = false
   resource pageLocale = exactPage() as shape DesignerLanguage
@@ -231,7 +233,11 @@ component Designer
   derive item = holding ? heldItem : atItem
   derive strayed = holding and (atApp != heldApp or atSection != heldSection or atItem != heldItem)
   derive tool = section != "" ? section : testing != "" ? "test" : ""
-  resource panel = studioView(pin, app, tool, item) as shape StudioPanel else empty()
+  resource panel = studioView(pin, app, tool, item, "show") as shape StudioPanel else empty()
+  action renewPanel
+    refresh panel
+  task catchUpPanel when current(panel) and panel.held and !pending(panel) and !failed(panel)
+    after(1, renewPanel)
   derive elsewhere = !holding and current(panel) and atSection != "" and (panel.section != atSection or (atApp != "" and panel.app != atApp))
   mutation answer as shape StudioResult then applyAnswer
   derive busy = pending(answer)
@@ -307,6 +313,15 @@ component Designer
     showApps = !showApps
   action pickTool(id: string)
     goTo(panel.app, id == "model" ? "ontology" : id, "")
+  mutation warmed as shape StudioPanel
+  action warm(kind: string, id: string, on: bool)
+    let area = id == "model" ? "ontology" : id
+    near = on and kind == "page" and area != panel.section and !holding ? area : ""
+  state near = ""
+  action loadNear
+    send warmed = studioView(pin, panel.app, near, "", "ahead")
+  task approach when near != "" and !holding key=near
+    after(80, loadNear)
   action openSpace(id: string)
     if id == "inbox"
       work("@inbox")
@@ -325,6 +340,7 @@ component Designer
       heldApp = atApp
       heldSection = atSection
       heldItem = atItem
+      heldStamp = panel.stamp
   action changeValue(index: number, value: string)
     hold()
     let oldNamespace = inputText(values, "namespace")
@@ -418,6 +434,7 @@ component Designer
         refresh panel
   action run(id: string)
     if !busy and current(panel)
+      let stamp = holding ? heldStamp : panel.stamp
       hold()
       sending = true
       command = id
@@ -429,7 +446,7 @@ component Designer
       notice = ""
       output = []
       leaving = false
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review)))
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, stamp, StudioCommand(command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review)))
   action applyAnswer
     sending = false
     match answer
@@ -467,7 +484,7 @@ component Designer
         error = true
         notice = t("Couldn’t confirm the change. Reload before retrying.")
   view
-    WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=studioPages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=activeTool, readOnly=false, workspaceLabel="", sectionTabs=true, ready=true, bare=false, route=activeTool, composed=false, railParts=[], brand="", panels="")
+    WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=studioPages, pins=panel.rail.pins, pick=pickTool, warm=warm, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=activeTool, readOnly=false, workspaceLabel="", sectionTabs=true, ready=true, bare=false, route=activeTool, composed=false, railParts=[], brand="", panels="")
       column flex=1 min-width=0 min-height=0 testId="studio-editor"
         if !current(panel) and panel.stamp == ""
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
