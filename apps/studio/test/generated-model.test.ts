@@ -58,7 +58,7 @@ const artifacts = [
 const shop = artifacts
 
 describe("generated surfaces", () => {
-  test("every granted action has exactly one entry point in generated navigation and records", () => {
+  test("every granted action has one entry point, and one that starts a record from its parent also starts it from its own list", () => {
     for (const roles of [["clerk"], ["lead"], ["clerk", "lead"]]) {
       const model = memberModel(artifacts, roles, "r1")
       const granted = model.actions.map(item => item.id).sort()
@@ -69,7 +69,7 @@ describe("generated surfaces", () => {
       expect(points.every(point => navigable.has(point.page))).toBe(true)
       const reachable = pages.flatMap(entry => entry.adapter.actions)
       expect([...new Set(reachable)].sort()).toEqual(granted)
-      expect(reachable.length).toBe(granted.length)
+      expect(reachable.toSorted()).toEqual([...granted, ...granted.includes("shop.ship") ? ["shop.ship"] : []].sort())
       for (const entry of pages) expect(entry.page.bindings.map(binding => binding.action).sort()).toEqual([...entry.adapter.actions].sort())
     }
   })
@@ -157,7 +157,7 @@ describe("generated surfaces", () => {
     const model = memberModel(artifacts, ["clerk", "lead"], "r1")
     const coverage = generatedCoverage(model)
     const acted = coverage.flatMap(item => item.covers).filter(cap => cap.startsWith("act:action:")).map(cap => cap.slice(11)).sort()
-    expect(acted).toEqual(model.actions.map(item => item.id).sort())
+    expect(acted).toEqual([...model.actions.map(item => item.id), "shop.ship"].sort())
     const record = coverage.find(item => item.surface === "generated.record:shop.Order")!.covers
     for (const cap of ["render:lifecycle:shop.Order", "render:marking:shop.Order", "render:value:quantity", "render:value:currency",
       "render:effect:irreversible", "render:effect:external", "render:effect:money"]) expect(record).toContain(cap)

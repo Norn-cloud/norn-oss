@@ -165,7 +165,7 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
 
 function summary(row: WorkItem, work: Workspace, metric?: string) {
   const shown = headline(row, work, false, metric)
-  return { ...shown, aside: shown.reference ? "" : row.aside ?? "", lane: row.lane ?? "" }
+  return { ...shown, aside: row.apart ?? (shown.reference ? "" : row.aside ?? ""), lane: row.lane ?? "" }
 }
 
 async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {

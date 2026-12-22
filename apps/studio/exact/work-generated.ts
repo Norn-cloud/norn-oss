@@ -5,7 +5,7 @@ import { fieldError, formField, formInput, majorUnits, referenceField } from "./
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
-  type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, emptyList, pendingName, recordInitials } from "./work-items.ts"
+  type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkList, type WorkOutcome, emptyList, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
 import { walked } from "./generated-measures.ts"
@@ -723,6 +723,34 @@ function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefin
   return ""
 }
 
+function apartRank(object: GeneratedObject, field: GeneratedField) {
+  const kind = inner(field.type).kind
+  return linkOf(object, field.key) ? 4 : field.person ? 2 : kind === "text" ? 3 : ["enum", "date", "instant", "bool"].includes(kind) ? 2 : ["int", "decimal", "quantity"].includes(kind) ? 1 : 0
+}
+
+export function toldApart(object: GeneratedObject, items: readonly WorkItem[], rows: readonly CellRow[], known: ReadonlyMap<string, readonly CellRow[]>, typed: (type: string) => GeneratedObject | undefined, locale = "en"): WorkItem[] {
+  const held = new Map(rows.map(row => [row.id, row])), alike = new Map<string, WorkItem[]>()
+  for (const entry of items) alike.set(entry.title, [...alike.get(entry.title) ?? [], entry])
+  const groups = [...alike.values()].filter(group => group.length > 1)
+  if (!groups.length) return [...items]
+  const lead = money_(object)?.key, skip = new Set([object.title, statusKey(object), lead, ...object.detail.stamped])
+  const facts = object.fields.filter(field => !field.marking && !field.technical && !skip.has(field.key) && apartRank(object, field)).map((field, at) => {
+    const target = linkOf(object, field.key), told = new Map<string, string>()
+    for (const group of groups) for (const { id, title } of group) {
+      const row = held.get(id), raw = row?.values[field.key]
+      if (!row || blank(raw)) continue
+      const there = target && known.get(target.target)?.find(other => other.id === raw), own = target && typed(target.target)
+      const text = target ? there && own ? titleOf(own, there) : "" : cellText(field, raw, row.values, locale)
+      if (!text || text.length > 40 || text === id || text === title || coded(text)) continue
+      told.set(id, ["text", "enum"].includes(inner(field.type).kind) || field.person || target ? text : field.label + " " + text)
+    }
+    const split = groups.reduce((sum, group) => sum + new Set(group.map(({ id }) => told.get(id) ?? "")).size - 1, 0)
+    return { told, split, order: [-apartRank(object, field), object.columns.includes(field.key) ? 0 : 1, -split, at] }
+  }).filter(fact => fact.split)
+  const best = facts.sort((a, b) => a.order.map((value, at) => value - b.order[at]!).find(Boolean) ?? 0)[0]
+  return !best ? [...items] : items.map(entry => best.told.has(entry.id) ? { ...entry, apart: best.told.get(entry.id)! } : entry)
+}
+
 function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
   context: WorkContext, people: People, shared: Pick<OfferScope, "rows" | "currencies"> & { own: readonly CellRow[] }): WorkItem {
   const object = worded(given, row)
@@ -854,7 +882,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         for (const key of withheld) values[key] = "Not shared"
         return { id: row.id, values, tone: shown.get(row.id)!.tone, status: shown.get(row.id)!.status }
       }), "", false, statusKey(object), context.locale) }
-      return { rows: items, records: plain, metrics, offers, table, ...emptyList(rows.length > 0, offers.length > 0),
+      return { rows: toldApart(object, items, rows, known, typed, context.locale), records: plain, metrics, offers, table, ...emptyList(rows.length > 0, offers.length > 0),
         ...object.lifecycle?.states.length ? { lanes: lifecycleStates(object.lifecycle.states.map(id => ({ id, label: stateWord(object, id) })),
           object.lifecycle.initial[0] ?? "", object.lifecycle.terminal, "") } : {},
         shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)) }
@@ -908,6 +936,9 @@ function sameStatus(lines: readonly TableRow[], rows: readonly WorkItem[]): Tabl
   })
 }
 
+const apartIn = (object: GeneratedObject, items: readonly WorkItem[], extra: WorkList, context: WorkContext) =>
+  toldApart(object, items, named(object, extra.records ?? [], context.names), new Map(), () => undefined, context.locale)
+
 export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAdapter): { page: WorkPage; adapter: WorkAdapter } {
   const object = model.objects.find(item => item.type === page.source)
   if (!object) return { page, adapter }
@@ -931,12 +962,12 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
         const bound = (offers: readonly Offer[], scope: WorkScope) => offers.map(offer => ({ ...offer, bind: (command: Command) => generated.bind(command, scope) }))
         const known = new Set(list.rows.map(row => row.id)), rows = new Map(extra.rows.map(row => [row.id, row]))
         return { ...list, ...extra.shape && !list.shape ? { shape: extra.shape } : {}, ...extra.lanes && !list.lanes ? { lanes: extra.lanes } : {}, ...extra.table && !list.table ? { table: { columns: extra.table.columns, rows: sameStatus(extra.table.rows, list.rows) } } : {}, offers: completed(list.offers, bound(extra.offers, "setup"), english),
-          rows: [...list.rows.map(row => {
+          rows: apartIn(object, [...list.rows.map(row => {
             const same = rows.get(row.id), offers = completed(row.offers, bound(same?.offers ?? [], "record"), english)
             return { ...row, ...laneOf(same, offers), offers }
           }),
             ...extra.rows.filter(row => !known.has(row.id) && row.offers.length).map(row => ({ ...row, attention: false, contributions: {},
-              offers: completed([], bound(row.offers, "record"), english) }))] }
+              offers: completed([], bound(row.offers, "record"), english) }))], extra, context) }
       } },
   }
 }
@@ -958,12 +989,12 @@ export function detailedDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
     const [list, extra] = await Promise.all([adapter.load(shared), generated.load(shared).catch(() => null)])
     if (!extra) return list
     const rows = new Map(extra.rows.map(row => [row.id, row]))
-    return { ...list, rows: list.rows.map(row => {
+    return { ...list, rows: apartIn(object, list.rows.map(row => {
       const same = rows.get(row.id)
       if (!same?.layers) return row
       const detail: Partial<WorkItem> = Object.fromEntries(detailKeys.filter(key => same[key] !== undefined).map(key => [key, same[key]]))
       return { ...row, ...detail, highlights: [], progress: [] }
-    }) }
+    }), extra, context) }
   } }
 }
 

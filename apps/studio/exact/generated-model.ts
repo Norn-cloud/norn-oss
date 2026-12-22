@@ -523,8 +523,8 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
     if (!dict(type) || typeof type.kind !== "string") return []
     const places = placesOf(key), exact = found?.exact.get(key), floor = found?.floor.get(key)
     const equal = exact && bindings.find(binding => binding.name === exact.binding)
-    const named = inputProperty(objects, bindings, key)
-    const from = named ? { type: named.type, property: key } : places[0] ? { type: places[0].type, property: places[0].property }
+    const kept = places.find(place => place.property === key), named = kept ? undefined : inputProperty(objects, bindings, key)
+    const from = kept ? { type: kept.type, property: key } : named ? { type: named.type, property: key } : places[0] ? { type: places[0].type, property: places[0].property }
       : exact && equal && open(exact) ? { type: equal.objectType, property: exact.property } : null
     const person = !people.inputs.has(id + "." + key) ? "" : people.duties.has(id + "." + key) ? "member" as const : "account" as const
     const declared = places.map(place => suppliedBy(objects.get(place.type), place.property, overrides.get(place.type)))
@@ -801,10 +801,18 @@ export function entryPoints(model: MemberModel): EntryPoint[] {
     const fallback = produced?.objectType ?? own.find(type => !desks.has(type)) ?? own[0]
     return fallback ? point(action, fallback, "list") : undefined
   }
+  const traced = new Set(model.objects.flatMap(object => object.traces.map(trace => trace.type)))
+  const started = (action: GeneratedAction, parent: string) => {
+    const given = action.bindings.filter(binding => binding.mode !== "produce")
+    if (action.moves.length || given.some(binding => binding.mode !== "pin" || action.writes.includes(binding.name) || !binding.objectType.startsWith(action.domain + "."))) return []
+    return [...new Set(action.bindings.filter(binding => binding.mode === "produce").map(binding => binding.objectType))]
+      .filter(type => type !== parent && shown.has(type) && !traced.has(type)).slice(0, 1).map(type => point(action, type, "list"))
+  }
   return model.actions.flatMap((action): EntryPoint[] => {
     const way = natural(action), source = sources.get(action.desk)
     if (!way) return []
-    return way.scope === "list" && source && source !== way.object ? [way, point(action, source, "list")] : [way]
+    if (way.scope === "record") return [way, ...started(action, way.object)]
+    return source && source !== way.object ? [way, point(action, source, "list")] : [way]
   })
 }
 
