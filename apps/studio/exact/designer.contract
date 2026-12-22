@@ -1,5 +1,5 @@
 use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir from "./controls.contract"
-use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well from "./registry.contract"
+use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well, PanelControl, Options from "./registry.contract"
 
 use SkeletonPage from "./shell.contract"
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, StudioField, IntentLine, StudioText from "./intent.contract"
@@ -7,6 +7,8 @@ use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPan
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph, FlowFacts from "./flow.contract"
 use DecisionTable, DecisionRow from "./decision.contract"
+use Graph, GraphInput from "./graph.contract"
+use StepPanel, RunPanel, TraceStep, FlowCase, flowWord, flowWords, traceMarks from "./flow-panel.contract"
 use EvidenceMap, ReviewAlert, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
 use AccessMatrix, AccessMatrixView, DirectDuties from "./permissions.contract"
 
@@ -86,6 +88,8 @@ shape ReleaseGroup
 
 shape StudioPanel
   actionOverview: option<ActionOverview>
+  path: option<GraphInput>
+  cases: StudioEntry[]
   starters: StudioEntry[]
   releaseGroups: ReleaseGroup[]
   decisions: DecisionRow[]
@@ -133,6 +137,7 @@ shape StudioResult
   message: string
   lines: string[]
   samples: MappingSample[]
+  trace: TraceStep[]
   app: string
   section: string
   item: string
@@ -240,7 +245,40 @@ component Designer
   derive busy = pending(answer)
   state diagram = false
   derive lifecycle = panel.section == "declarations" and panel.graphs.length > 0
-  derive canvas = (panel.graphs.length > 0 and (!lifecycle or diagram)) or panel.layouts.length > 0
+  derive flowing = match panel.path { case some(_) => true, case none => false }
+  derive canvas = (panel.graphs.length > 0 and (!lifecycle or diagram)) or panel.layouts.length > 0 or flowing
+  state flowMode = "edit"
+  state trace: TraceStep[] = []
+  state runStep = ""
+  derive running = flowing and flowMode == "runs"
+  derive flowCases = panel.cases.map(item => FlowCase(id=item.id, label=item.label, detail=item.detail, tag=(match first(checks.filter(c => c.id == item.id)) { case some(found) => found.tag, case none => "" })))
+  action pickMode(id: string)
+    flowMode = id
+    runStep = ""
+    inspecting = compact and id == "runs"
+  action testNow
+    flowMode = "runs"
+    runStep = ""
+    inspecting = compact
+    run("trace")
+  state explain = false
+  action toggleExplain
+    explain = !explain
+  action pickGraph(id: string)
+    if running
+      runStep = id.startsWith("refused/") ? id.slice(8) : id.includes("/") ? "" : id
+      if compact
+        editSelection()
+    else if id.startsWith("refused/")
+      explain = true
+      pickItem(id.slice(8))
+      landing = true
+    else
+      pickItem(id)
+  action openRule(id: string)
+    goTo(panel.app, "rules", id)
+  action openCase(id: string)
+    goTo(panel.app, "scenarios", id)
   action toggleDiagram
     diagram = !diagram
     inspecting = false
@@ -248,7 +286,7 @@ component Designer
   derive mobileCanvas = canvas and compact
   derive tabsBelow = panel.apps.length > 0 and (narrow or floating) and screenWidth < 1160 and !compact
   derive editorWidth = screenWidth - (compact ? 0 : (narrow or floating) ? 68 : 264)
-  derive inspectorWidth = editorWidth < 960 ? 332 : 392
+  derive inspectorWidth = flowing ? 336 : editorWidth < 960 ? 332 : 392
   derive ontology = panel.section == "declarations" or panel.section == "ontology" or (panel.section == "model" and panel.app == "")
   derive studioPages = panel.rail.pages.map(page => studioTool(page))
   derive opened = current(panel) or tool == "" ? panel.section : tool
@@ -297,7 +335,9 @@ component Designer
     after(60, land)
   action land
     landing = false
-    if ruling
+    if flowing and explain
+      focus("flow-refusals-toggle")
+    else if ruling
       focus("rule-editing")
     else if panel.item == board
       focus("action-add-trigger")
@@ -329,7 +369,7 @@ component Designer
   derive trial = panel.section == "data" and command == "run" and output.length > 0
   derive hasResults = panel.graphs.length > 0 and (mapped.length > 0 or trial)
   derive graphHeight = screenHeight - 75 - (tabsBelow ? 56 : 0) - (hasResults ? 54 : 0) - (notice != "" or busy or panel.stale or elsewhere ? 44 : 0) - (leaving or strayed ? 55 : 0)
-  derive hasIntent = panel.section == "declarations" or (panel.section == "data" and values.filter(v => v.key == "operation").length > 0) or (panel.section == "people" and panel.fields.filter(f => f.key == "user").length > 0 and panel.fields.filter(f => f.key == "duty").length > 0) or panel.section == "rules" or panel.section == "views" or (panel.section == "workflow" and panel.fields.filter(f => f.key == "role").length > 0)
+  derive hasIntent = panel.section == "declarations" or (panel.section == "data" and values.filter(v => v.key == "operation").length > 0) or (panel.section == "people" and panel.fields.filter(f => f.key == "user").length > 0 and panel.fields.filter(f => f.key == "duty").length > 0) or panel.section == "rules" or panel.section == "views"
   resource sentence = studioIntent(panel.section, locale, title, panel.terms, values, panel.vocabulary) when current(panel) and hasIntent as shape StudioIntent else empty()
   derive blockKind = match first(values.filter(f => f.key == "kind")) { case some(f) => f.value, case none => "" }
   derive blockFields = values.filter(f => (f.key != "field" or blockKind != "instruction") and (f.key != "stage" or (blockKind != "instruction" and blockKind != "field")) and (f.key != "text" or blockKind == "instruction"))
@@ -524,6 +564,7 @@ component Designer
         observed = result.observed
         outcome = result.outcome
         stopped = result.stopped
+        trace = command == "trace" ? result.trace : trace
         output = result.lines
         if result.ok
           if compact and (result.samples.length > 0 or (panel.section == "data" and command == "run") or result.section != panel.section)
@@ -538,7 +579,7 @@ component Designer
             sampleRow = ""
           if result.restart
             work(command == "stop" ? "@studio" : panel.app)
-          else if command != "check" and command != "run" and command != "validate" and command != "try"
+          else if command != "check" and command != "run" and command != "validate" and command != "try" and command != "trace" and command != "cases"
             edited = []
             rowQuery = ""
             expressionFailure = ""
@@ -718,12 +759,23 @@ component Designer
                               else
                                 MappingReview(samples=mapped, fresh=(samples.length > 0))
                           else
+                            match panel.path
+                              case some(graph)
+                                row align-items="center" gap="space.md" flex-shrink=0 padding=(compact ? "0 0 12px" : "9px 16px") border-bottom-width=(compact ? 0 : 1) border-bottom-style="solid" border-bottom-color="line.hairline"
+                                  text t("Workflow") font="type.strong" flex=1 min-width=0
+                                  PanelControl(options=Options(items=[Choice(id="edit", label=t("Edit"), owner="", short="", tone="", icon=""), Choice(id="runs", label=t("Runs"), owner="", short="", tone="", icon="")], pills=true), selected=flowMode, label=t("Workflow view"), pick=pickMode, tid="flow-mode")
+                                  button class=StudioPress press=testNow disabled=busy testId="flow-test"
+                                    image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
+                                    text t("Test run")
+                                Graph(input=flowWords(graph), selected=(running ? runStep : panel.item), marks=(running ? traceMarks(trace) : []), editable=(!running and !busy), stacked=compact, room=max(200, editorWidth - inspectorWidth - 2), tall=max(200, graphHeight - 52), pick=pickGraph)
+                              case none
+                                view display="none"
                             match first(panel.layouts)
                               case some(layout)
                                 LayoutCanvas(layout=layout, inputs=values, pick=pickBlock, compact=compact, layered=(compact or editorWidth - inspectorWidth < 620), recordId=sampleRow, selectRecord=selectSample, destination=pickDestination)
                               case none
                                 for graph in panel.graphs key=graph.title
-                                  FlowCanvas(graph=graph, pick=pickItem, compact=compact, screenWidth=screenWidth, screenHeight=screenHeight, canvasWidth=(compact ? screenWidth - 34 : max(200, editorWidth - inspectorWidth - 10)), canvasHeight=(compact ? max(300,min(650,screenHeight - 392)) : max(200, graphHeight)), canConnect=(!busy and !modified), connectKey=panel.app + "|" + panel.stamp + "|" + panel.item)
+                                  FlowCanvas(graph=graph, pick=pickItem, compact=compact, screenWidth=screenWidth, screenHeight=screenHeight, canvasWidth=(compact ? screenWidth - 34 : max(200, editorWidth - inspectorWidth - 10)), canvasHeight=(compact ? max(300,min(650,screenHeight - 392)) : max(200, graphHeight)))
                       else if panel.section != "grants" and (!ontology or !compact or modelPane == "outline")
                         column width=(compact ? "100%" : ontology ? 244 : editorWidth > 1140 ? 322 : 273) flex-shrink=0 gap=0 min-width=0 min-height=0 box-sizing="border-box" overflow=(compact ? "visible" : "auto") padding=(compact ? 0 : "0 0 18px")
                           if withDirectory
@@ -801,7 +853,9 @@ component Designer
                                 button class=StudioLink press=backToAction disabled=busy testId="action-origin" align-self="flex-start"
                                   image glyphDir("back", writing.dir) class=IconControl color="ink.muted" aria-hidden=true
                                   text originName font="type.row" color="ink.muted"
-                          column gap=5 display=(trying ? "none" : "flex")
+                          if running
+                            RunPanel(fields=values.filter(v => v.key.startsWith("try.")), trace=trace, cases=flowCases, selected=runStep, running=(busy and command == "trace"), busy=busy, canKeep=(!modified and panel.controls.filter(c => c.id == "keep").length > 0), changeValue=changeValue, run=run, openCase=openCase, pickStep=pickGraph)
+                          column gap=5 display=(trying or running ? "none" : "flex")
                             if panel.section == "page" and canvas
                               row role="heading" aria-level=(fullHeight ? 1 : 2) align-self="flex-start" min-width=0
                                 button class=StudioLink press=toggleDestinations disabled=busy aria-expanded=destinations aria-label=(t("Page settings") + " · " + panel.heading) testId="page-settings" min-height=35 padding=0
@@ -814,7 +868,7 @@ component Designer
                                       text route.label font="type.row" color="ink.primary" flex=1 overflow-wrap="anywhere"
                                       text route.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                             else
-                              text (ontology ? modelTerm(modelHeading(panel.heading)) : panel.section == "rules" ? ruleTerm(panel.heading) : panel.heading) font="type.stat" role="heading" aria-level=(splitCanvas ? 1 : 2) overflow-wrap="anywhere"
+                              text (ontology ? modelTerm(modelHeading(panel.heading)) : panel.section == "rules" ? ruleTerm(panel.heading) : flowing ? flowWord(panel.heading) : panel.heading) font="type.stat" role="heading" aria-level=(splitCanvas ? 1 : 2) overflow-wrap="anywhere"
                             if panel.description != "" and board == "" and panel.section != "rules"
                               text (editingModel ? propertyHint(panel.description) : ontology ? modelHint(panel.description) : panel.description) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                           if panel.section == "page" and canvas and !destinations
@@ -835,7 +889,7 @@ component Designer
                               text (panel.section == "workflow" ? t("Follow this branch with the people assigned in the draft.") : amountRule ? t("Test amounts on either side of the limit in isolation. Use Test as to check assignments.") : separate ? t("Compare two people with all duties. Use Test this path in Workflow to check assignments.") : t("Test the rule with all duties. Use Workflow to check a real assignment.")) font="type.meta" color="ink.muted" flex=1 min-width=164
                           if checks.length > 0 and panel.section == "scenarios" and panel.item.startsWith("case/")
                             DecisionTrace(steps=checks)
-                          else if checks.length > 0 and !trial and !trying and panel.section != "decisions"
+                          else if checks.length > 0 and !trial and !trying and !flowing and panel.section != "decisions"
                             column gap=9 role="status"
                               for check in checks key=check.id
                                 button class=StudioLink padding=14 gap=13 align-items="flex-start" background-color=softColor(entryTone(check.tone, "amber")) disabled=busy press=pickItem(check.id) testId=("saved-" + check.id)
@@ -856,7 +910,11 @@ component Designer
                               FlowFacts(graph=graph)
                           if panel.releaseGroups.length > 0
                             ReleaseSummary(groups=panel.releaseGroups, canInspect=(panel.item == "@" and panel.review != ""), inspect=pickItem, busy=busy, compact=compact)
-                          if panel.notes.length > 0
+                          if flowing and !running
+                            StepPanel(fields=values, terms=panel.terms, checks=panel.decisions, fresh=panel.item.includes("/"), changeValue=changeValue, openRule=openRule, explain=explain, toggleExplain=toggleExplain, busy=busy)
+                          if flowing and !running and panel.notes.length > 0
+                            text panel.notes.join("\n") font="type.meta" color="ink.muted" overflow-wrap="anywhere" white-space="pre-wrap"
+                          else if panel.notes.length > 0 and !running
                             column padding=13 gap=8 background-color="surface.subtle" border-radius=11 border-width=1 border-style="solid" border-color="line.hairline"
                               text (editingModel and panel.item.includes("/field/") ? kindName(panel.notes.join("\n")) : panel.notes.join("\n")) font=(panel.section == "source" ? "type.mono" : "type.row") overflow-wrap="anywhere" white-space="pre-wrap" color="ink.primary"
                           match first(displayed.filter(v => v.key == "importText"))
@@ -864,7 +922,7 @@ component Designer
                               ImportApp(field=pickedField, changeValue=changeValue, busy=busy)
                             case none
                               view display="none"
-                          for field in displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or v.key != "discard")) key=field.key
+                          for field in displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or v.key != "discard")) key=field.key
                             if field.key == "exportText"
                               ExportApp(body=field.value, app=panel.app, busy=busy, primary=(primaryId == ""))
                             else if editingModel
@@ -882,7 +940,7 @@ component Designer
                           if panel.section == "decisions" and canSave
                             text t("Saving keeps these people and sample values in the draft and its release history. Use invented data.") font="type.meta" color="ink.muted"
                           row flex-wrap="wrap" gap=9 align-items="center"
-                            for ctl in actions.filter(c => !discarding and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or c.id != "discard")) key=ctl.id
+                            for ctl in actions.filter(c => !discarding and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or c.id != "discard")) key=ctl.id
                               button class=StudioPress press=run(ctl.id) disabled=(busy or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
                                 color=(ctl.id == primaryId and !trying ? "action.text" : ctl.tone == "danger" ? "ink.rose" : "ink.primary") testId=("studio-action-" + ctl.id)
                                 text (ontology ? modelCommand(ctl.label) : panel.section == "rules" ? ruleTerm(ctl.label) : ctl.label) overflow-wrap="anywhere"

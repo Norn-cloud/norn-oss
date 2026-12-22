@@ -1,0 +1,268 @@
+use vizColor, tagInk from "./registry.contract"
+use glyph, glyphDir, IconSmall, IconControl, Writing from "./controls.contract"
+
+shape GraphFact
+  label: string
+  value: string
+  next: string
+
+shape GraphCard
+  id: string
+  form: string
+  tone: string
+  icon: string
+  title: string
+  lead: string
+  tag: string
+  facts: GraphFact[]
+  press: string
+  foot: string
+  footValue: string
+  footPress: string
+
+shape GraphLink
+  id: string
+  from: string
+  to: string
+  label: string
+  insert: string
+  insertLabel: string
+  tone: string
+  dashed: bool
+
+shape GraphFork
+  from: string
+  label: string
+  press: string
+  insert: string
+  insertLabel: string
+
+shape GraphInput
+  cards: GraphCard[]
+  links: GraphLink[]
+  forks: GraphFork[]
+
+shape GraphNode
+  id: string
+  form: string
+  tone: string
+  icon: string
+  title: string
+  lead: string
+  tag: string
+  facts: GraphFact[]
+  press: string
+  foot: string
+  footValue: string
+  footPress: string
+  x: number
+  y: number
+  width: number
+  height: number
+  depth: number
+  above: string
+  abovePress: string
+  insert: string
+  insertLabel: string
+
+shape GraphEdge
+  id: string
+  from: string
+  to: string
+  tone: string
+  dashed: bool
+  d: string
+  startX: number
+  startY: number
+  endX: number
+  endY: number
+
+shape GraphLabel
+  id: string
+  text: string
+  press: string
+  x: number
+  y: number
+  width: number
+
+shape GraphInsert
+  id: string
+  label: string
+  x: number
+  y: number
+
+shape GraphPlan
+  width: number
+  height: number
+  dots: string
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  labels: GraphLabel[]
+  inserts: GraphInsert[]
+
+shape GraphMark
+  id: string
+  tone: string
+  icon: string
+
+fn markTone(marks: GraphMark[], id: string, plain: string): string = match first(marks.filter(m => m.id == id)) { case some(m) => m.tone, case none => plain }
+fn markIcon(marks: GraphMark[], id: string): string = match first(marks.filter(m => m.id == id)) { case some(m) => m.icon, case none => "" }
+fn marked(marks: GraphMark[], id: string): bool = marks.filter(m => m.id == id).length > 0
+fn faded(marks: GraphMark[], id: string): number = marks.length > 0 and !marked(marks, id) ? 0.42 : 1
+fn nodeName(node: GraphNode): string = [node.lead, node.title, node.tag].filter(part => part != "").concat(node.facts.map(f => f.label + " " + f.value + (f.next == "" ? "" : " → " + f.next))).join(" · ")
+fn edgeLine(tone: string): string = tone == "sky" ? "line.sky" : tone == "indigo" ? "line.indigo" : tone == "violet" ? "line.violet" : tone == "emerald" ? "line.emerald" : tone == "amber" ? "line.amber" : tone == "gold" ? "line.gold" : tone == "rose" ? "line.rose" : "line.input"
+fn edgeInk(marks: GraphMark[], edge: GraphEdge): string = marked(marks, edge.id) ? vizColor(markTone(marks, edge.id, "neutral")) : edge.tone == "neutral" ? "ink.faint" : vizColor(edge.tone)
+
+component Graph
+  props
+    input: GraphInput
+    selected: string
+    marks: GraphMark[]
+    editable: bool
+    stacked: bool
+    room: number
+    tall: number
+    pick: action
+  resource writing = exactPage() as shape Writing
+  resource graph = drawGraph(input, room) as shape GraphPlan
+  state level = 0
+  derive fit = max(0.4, min(1, min(room / graph.width, tall / graph.height)))
+  derive zoom = level > 0 ? level : 1
+  derive wide = max(graph.width, room / zoom)
+  derive high = max(graph.height, tall / zoom)
+  derive left = round((wide - graph.width) / 2)
+  derive above = round((high - graph.height) / 2)
+  action zoomTo(next: number)
+    level = max(0.4, min(1.5, next))
+  action wheel(across: number, down: number, event: ScrollEvent)
+    if event.scrollZoom != zoom
+      level = event.scrollZoom
+  view
+    if stacked
+      column gap="space.sm" min-width=0 testId="graph-list"
+        for node in graph.nodes key=node.id
+          if node.form == "card" or marks.length == 0 or marked(marks, node.id)
+            if node.above != ""
+              row align-items="center" gap="space.md" min-width=0 padding-inline="space.lg"
+                view width=1 height=24 background-color="line.input" aria-hidden=true
+                text node.above font="type.meta" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
+                if editable and node.insert != ""
+                  GraphPlus(id=node.insert, word=node.insertLabel, pick=pick)
+            GraphBox(node=node, selected=selected, marks=marks, pick=pick, dir=writing.dir, stacked=true)
+    else
+      column flex=1 min-width=0 min-height=0 position="relative" background-color="surface.subtle"
+        scroll direction=writing.dir position="relative" flex=1 width="100%" min-width=0 min-height=0 -exact-min-zoom=0.4 -exact-max-zoom=1.5 scrollZoom=zoom scroll=wheel testId="graph-canvas"
+          view position="relative" width=wide height=high flex-shrink=0 overflow="hidden"
+            svg position="absolute" inset=0 width=wide height=high aria-hidden=true pointer-events="none"
+              path d=graph.dots fill="none" stroke="line.input" stroke-width=1.6 stroke-linecap="round" stroke-dasharray="0 20"
+            svg position="absolute" top=above inset-inline-start=left width=graph.width height=graph.height aria-hidden=true pointer-events="none" scale=(writing.dir == "rtl" ? "-1 1" : "1 1")
+              for edge in graph.edges key=edge.id
+                path d=edge.d fill="none" stroke=edgeInk(marks, edge) stroke-width=(marked(marks, edge.id) ? 2.5 : 1.5) stroke-dasharray=(edge.dashed and !marked(marks, edge.id) ? "3 4" : "none") opacity=faded(marks, edge.id)
+                circle cx=edge.startX cy=edge.startY r=3.5 fill="surface.island" stroke=edgeInk(marks, edge) stroke-width=1.5 opacity=faded(marks, edge.id)
+                circle cx=edge.endX cy=edge.endY r=3.5 fill="surface.island" stroke=edgeInk(marks, edge) stroke-width=1.5 opacity=faded(marks, edge.id)
+            for label in graph.labels key=label.id
+              view position="absolute" inset-inline-start=(left + label.x) top=(above + label.y) width=label.width display="flex" justify-content="center"
+                if label.press != "" and editable
+                  button press=pick(label.press) min-height=32 padding="4px 8px" border-width=0 border-radius="radius.row" background-color=(selected == label.press ? "surface.well" : "transparent") cursor="pointer" testId=("graph-label-" + label.press)
+                    :hover
+                      background-color="fill.hover"
+                    :focus-visible
+                      outline="2px solid rail.focus" outline-offset=1
+                    text label.text font="type.meta" color="ink.muted" white-space="nowrap"
+                else
+                  text label.text font="type.meta" color="ink.muted" white-space="nowrap" padding="6px 0"
+            for node in graph.nodes key=node.id
+              view position="absolute" inset-inline-start=(left + node.x) top=(above + node.y) width=node.width opacity=faded(marks, node.id)
+                GraphBox(node=node, selected=selected, marks=marks, pick=pick, dir=writing.dir, stacked=false)
+            if editable
+              for insert in graph.inserts key=insert.id
+                view position="absolute" inset-inline-start=(left + insert.x - 16) top=(above + insert.y - 16)
+                  GraphPlus(id=insert.id, word=insert.label, pick=pick)
+        row position="absolute" bottom=14 inset-inline-start=14 gap="space.xs" padding="space.xs" align-items="center" border-radius="radius.pill" background-color="surface.raised" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.control" role="group" aria-label=t("Zoom")
+          GraphTool(icon="minus", word=t("Zoom out"), next=(zoom - 0.1), go=zoomTo)
+          text `${round(zoom * 100)}%` font="type.meta" font-variant-numeric="tabular-nums" min-width=40 text-align="center" direction="ltr"
+          GraphTool(icon="plus", word=t("Zoom in"), next=(zoom + 0.1), go=zoomTo)
+          GraphTool(icon="expand", word=t("Show everything"), next=fit, go=zoomTo)
+
+component GraphTool
+  props
+    icon: string
+    word: string
+    next: number
+    go: action
+  view
+    button press=go(next) aria-label=word title=word width=36 height=36 display="flex" align-items="center" justify-content="center" padding=0 border-width=0 border-radius="radius.pill" background-color="transparent" cursor="pointer"
+      :hover
+        background-color="fill.hover"
+      :focus-visible
+        outline="2px solid rail.focus" outline-offset=1
+      image glyph(icon) class=IconControl color="ink.muted" aria-hidden=true
+
+component GraphPlus
+  props
+    id: string
+    word: string
+    pick: action
+  view
+    button press=pick(id) aria-label=word title=word width=32 height=32 display="flex" align-items="center" justify-content="center" padding=0 border-width=1 border-style="solid" border-color="line.input" border-radius="radius.pill" background-color="surface.island" box-shadow="shadow.control" cursor="pointer" testId=("graph-insert-" + id)
+      :hover
+        border-color="ink.primary"
+      :focus-visible
+        outline="2px solid rail.focus" outline-offset=2
+      @media (max-width: 819px)
+        width=44 height=44
+      image glyph("plus") class=IconControl color="ink.primary" aria-hidden=true
+
+component GraphBox
+  props
+    node: GraphNode
+    selected: string
+    marks: GraphMark[]
+    pick: action
+    dir: string
+    stacked: bool
+  derive chosen = node.form != "pill" and node.press == selected and (node.form == "card" or node.facts.length > 0)
+  derive tint = markTone(marks, node.id, node.tone)
+  derive stopped = marked(marks, node.footPress)
+  view
+    if node.facts.length > 0
+      column width="100%" height=(stacked ? "auto" : node.height) box-sizing="border-box" min-width=0 border-radius="radius.well" background-color="surface.island" border-width=(chosen or marked(marks, node.id) ? 2 : 1) border-style=(node.form == "open" ? "dashed" : "solid") border-color=(marked(marks, node.id) or chosen ? vizColor(tint == "neutral" ? "indigo" : tint) : edgeLine(node.tone)) box-shadow="shadow.island"
+        button press=pick(node.press) aria-pressed=chosen aria-label=nodeName(node) width="100%" flex=1 min-height=0 box-sizing="border-box" display="flex" flex-direction="column" align-items="stretch" justify-content="flex-start" text-align="start" padding=0 border-width=0 border-radius="radius.well" background-color="transparent" cursor="pointer" testId=("graph-node-" + node.id)
+          :focus-visible
+            outline="2px solid rail.focus" outline-offset=2
+          row align-items="center" gap="space.md" height=(stacked ? "auto" : 42) min-height=42 padding-inline="space.lg" box-sizing="border-box" min-width=0
+            if markIcon(marks, node.id) == ""
+              view width=8 height=8 flex-shrink=0 border-radius="radius.pill" background-color=vizColor(node.tone) aria-hidden=true
+            else
+              image glyph(markIcon(marks, node.id)) class=IconControl color=tagInk(tint) aria-hidden=true
+            text node.title font="type.strong" color="ink.primary" flex=1 min-width=0 overflow="hidden" text-overflow="ellipsis" white-space=(stacked ? "normal" : "nowrap") title=node.title
+            if node.tag != ""
+              text node.tag font="type.meta" color="ink.muted" flex-shrink=0
+          column margin-inline="space.md" margin-bottom="space.md" padding-inline=10 border-radius="radius.search" background-color="surface.well" min-width=0
+            for fact, at in node.facts key=fact.label
+              row gap="space.md" align-items="flex-start" justify-content="space-between" padding="5px 0" min-width=0 border-top-width=(at == 0 ? 0 : 1) border-top-style="solid" border-top-color="line.well"
+                text fact.label font="type.row" color="ink.muted" flex-shrink=0
+                row gap="space.xs" align-items="center" justify-content="flex-end" min-width=0 flex=1
+                  text (fact.next == "" ? fact.value : fact.value + (dir == "rtl" ? " ← " : " → ") + fact.next) font="type.strong" color="ink.primary" text-align="end" min-width=0 overflow-wrap="anywhere" line-clamp=2
+        if node.foot != ""
+          button press=pick(node.footPress) aria-label=(node.title + " · " + node.foot + " " + node.footValue) width="100%" height=(stacked ? "auto" : 36) min-height=36 flex-shrink=0 box-sizing="border-box" display="flex" flex-direction="row" align-items="center" gap="space.sm" padding="6px 12px" border-width=0 border-radius="radius.search" background-color=(stopped ? "viz.rose.soft" : "transparent") cursor="pointer" testId=("graph-foot-" + node.id)
+            :hover
+              background-color="fill.hover"
+            :focus-visible
+              outline="2px solid rail.focus" outline-offset=1
+            @media (max-width: 819px)
+              min-height=44
+            text (node.foot + (node.footValue == "" ? "" : " " + node.footValue)) font="type.meta" color=(stopped ? "ink.rose" : "ink.muted") flex=1 min-width=0 text-align="start" overflow="hidden" text-overflow="ellipsis" white-space=(stacked ? "normal" : "nowrap")
+            image glyphDir("forward", dir) class=IconSmall color=(stopped ? "ink.rose" : "ink.muted") aria-hidden=true
+    else
+      button press=pick(node.press) aria-label=nodeName(node) title=(node.title == "" and node.lead == "" ? node.tag : "") height=(stacked ? "auto" : node.height) min-height=36 width=(stacked ? "auto" : "100%") max-width="100%" box-sizing="border-box" display="flex" flex-direction="row" align-items="center" justify-content=(stacked ? "flex-start" : "center") align-self="flex-start" gap="space.sm" padding="4px 12px" border-radius="radius.pill" background-color="surface.island" cursor="pointer" border-width=(marked(marks, node.id) ? 2 : 1) border-style=(node.form == "open" ? "dashed" : "solid") border-color=(marked(marks, node.id) ? vizColor(tint) : edgeLine(node.tone)) testId=("graph-node-" + node.id)
+        :focus-visible
+          outline="2px solid rail.focus" outline-offset=2
+        @media (max-width: 819px)
+          min-height=44
+        if node.icon != ""
+          image glyph(node.icon) class=IconControl color=(node.tone == "neutral" ? "ink.muted" : tagInk(node.tone)) aria-hidden=true
+        if node.lead != ""
+          text node.lead font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere"
+        if node.title != ""
+          text node.title font="type.row" color="ink.primary" min-width=0 overflow-wrap="anywhere"

@@ -18,7 +18,7 @@ export type FlowNode = {
 
 export type FlowEdge = { id: string; d: string; arrow: string; tone: string; active: boolean; label:string; labelX:number; labelY:number; startX:number; startY:number; endX:number; endY:number }
 export type FlowFact = { label:string; value:string }
-export type FlowGraph = { title: string; caption: string; facts: FlowFact[]; width: number; height: number; selected: string; empty: boolean; canConnect: boolean; nodes: FlowNode[]; edges: FlowEdge[] }
+export type FlowGraph = { title: string; caption: string; facts: FlowFact[]; width: number; height: number; selected: string; empty: boolean; nodes: FlowNode[]; edges: FlowEdge[] }
 
 const transformLabels: Record<FieldMap["transform"], string> = {
   copy: "Copy",
@@ -68,11 +68,6 @@ const cardHeight = (title:string,detail:string,context:string,width:number) => {
   const titleLines=Math.max(1,lines(title,width-68)),detailLines=Math.max(1,lines(detail,width-68)),contextLines=context ? lines(context,width-48) : 0
   return Math.max(92,26+8+Math.max(28,titleLines*22+detailLines*19)+(contextLines ? 8+contextLines*19 : 0)+24)
 }
-export function workflowConnection(item: string, stages: string[]) {
-  const match = /^connect\/([a-z][a-z0-9_]{0,23})\/([a-z][a-z0-9_]{0,23})$/.exec(item)
-  if (!match?.[1] || !match[2] || match[1] === match[2] || !stages.includes(match[1]) || !stages.includes(match[2])) return undefined
-  return { from:match[1], to:match[2] }
-}
 const arrow = (tip: {x:number;y:number},direction: {x:number;y:number}) => {
   const length=Math.hypot(direction.x,direction.y)||1,x=direction.x/length,y=direction.y/length
   const base={x:tip.x-12*x,y:tip.y-12*y},side={x:-y*5,y:x*5}
@@ -109,102 +104,7 @@ function branchLabel(gate: FlowNode,port: number,direction: number,cards: FlowNo
   return found ?? { x:Math.max(4,corner.x), y:Math.max(4,corner.y) }
 }
 
-function workflow(app: AppDesign,item: string,editable: boolean): FlowGraph {
-  const steps = app.model.steps
-  const stages = [...new Set([app.model.initial,...steps.flatMap(step => [step.from,step.to])])]
-  const branchCount = new Map<string,number>()
-  const incomingCount = new Map<string,number>()
-  for (const step of steps) {
-    branchCount.set(step.from,(branchCount.get(step.from) ?? 0)+1)
-    incomingCount.set(step.to,(incomingCount.get(step.to) ?? 0)+1)
-  }
-  const stageHeight = new Map(stages.map(stage => {
-    const title = stageLabel(stage)
-    const detail = stage === app.model.initial ? "New record" : "Record stage"
-    return [stage,Math.max(96,cardHeight(title,detail,"",252),28+(Math.max(branchCount.get(stage) ?? 0,incomingCount.get(stage) ?? 0)-1)*20)]
-  }))
-  const stageY = new Map<string,number>()
-  let nextStageY=42
-  for (const stage of stages) { stageY.set(stage,nextStageY); nextStageY+=stageHeight.get(stage)!+72 }
-  const stageId = (stage: string) => stage === app.model.initial ? "@" : `path/${stage}`
-  const nodes: FlowNode[] = stages.map(stage => node(
-    stageId(stage),"state",stageLabel(stage),stage === app.model.initial ? "New record" : "Record stage","",
-    stage === app.model.initial ? "indigo" : "sky",24,stageY.get(stage)!,252,stageHeight.get(stage)!,stage,
-  ))
-  const roles = new Map(app.model.roles.map(role => [role.key,role.label]))
-  const edges: FlowEdge[] = []
-  const occupied: { y:number; height:number }[] = []
-  const placedLabels: { y:number; height:number }[] = []
-  const branchIndex = new Map<string,number>()
-  const incomingIndex = new Map<string,number>()
-  for (const step of steps) {
-    const sourceY = stageY.get(step.from) ?? 36
-    const targetY = stageY.get(step.to) ?? sourceY+154
-    const n = branchIndex.get(step.from) ?? 0
-    branchIndex.set(step.from,n+1)
-    const incoming = incomingIndex.get(step.to) ?? 0
-    incomingIndex.set(step.to,incoming+1)
-    const branches = branchCount.get(step.from) ?? 1
-    const arrivals = incomingCount.get(step.to) ?? 1
-    const sourceCenter=sourceY+(stageHeight.get(step.from) ?? 96)/2
-    const targetCenter=targetY+(stageHeight.get(step.to) ?? 96)/2
-    const ideal = Math.max(36,Math.round((sourceCenter+targetCenter)/2 + (n-(branches-1)/2)*56))
-    const persisted = app.model.rules.filter(rule => rule.on === step.key).map(rule => rule.label).join(" · ")
-    const conditionsText = conditions(step.when,app)
-    const roleLabel = roles.get(step.role) ?? stageLabel(step.role)
-    const context = [roleLabel,step.task === false ? "On record only" : "",step.independent ? "Independent review" : "",app.destinations[app.source+"."+step.key] === "queue" ? "Queue next work" : "Return to record",conditionsText || persisted].filter(Boolean).join(" · ")
-    const detail = `${stageLabel(step.from)} → ${stageLabel(step.to)}`
-    const height = cardHeight(step.label,detail,context,304)
-    const candidates = Array.from({length:steps.length*5+12},(_,slot)=>[Math.max(36,ideal-slot*18),Math.max(36,ideal+slot*18)]).flat().sort((a,b)=>Math.abs(a-ideal)-Math.abs(b-ideal))
-    const y = candidates.find(candidate => occupied.every(previous => candidate+height+10 <= previous.y || previous.y+previous.height+10 <= candidate)) ?? (Math.max(36,...occupied.map(previous=>previous.y+previous.height+12)))
-    occupied.push({y,height})
-    const action = node(step.key,"action",step.label,detail,context,"violet",492,y,304,height,step.key)
-    nodes.push(action)
-    const source = nodes.find(candidate => candidate.id === stageId(step.from))!
-    const target = nodes.find(candidate => candidate.id === stageId(step.to))!
-    const fromPort=(n-(branches-1)/2)*18
-    const toPort=(incoming-(arrivals-1)/2)*18
-    const entry=sourceCenter <= targetCenter ? -12 : 12
-    const routeLabel = conditionsText ? `${roleLabel} · ${conditionsText}` : roleLabel
-    const fromEdge = edge(`${step.key}/from`,source,action,"neutral",fromPort,entry,step.key === item)
-    if (routeLabel) {
-      const idealLabelY = Math.max(12,Math.round((fromEdge.startY+fromEdge.endY)/2-labelHeight/2))
-      const labelCandidates = Array.from({length:steps.length*4+12},(_,slot)=>[Math.max(12,idealLabelY-slot*16),Math.max(12,idealLabelY+slot*16)]).flat().sort((a,b)=>Math.abs(a-idealLabelY)-Math.abs(b-idealLabelY))
-      const labelY = labelCandidates.find(candidate => placedLabels.every(prev => candidate+labelHeight+6 <= prev.y || prev.y+prev.height+6 <= candidate))
-        ?? (Math.max(12,...placedLabels.map(prev => prev.y+prev.height+8)))
-      placedLabels.push({y:labelY,height:labelHeight})
-      fromEdge.label = routeLabel
-      fromEdge.labelX = 310
-      fromEdge.labelY = labelY
-    }
-    edges.push(fromEdge)
-    edges.push(edge(`${step.key}/to`,action,target,"neutral",-entry,toPort,step.key === item))
-  }
-  const last = Math.max(36,...nodes.map(candidate => candidate.y + candidate.height))
-  const provisional = editable && workflowConnection(item,stages)
-  let addY = last+24
-  if (provisional) {
-    const source = nodes.find(candidate => candidate.id === stageId(provisional.from))!
-    const target = nodes.find(candidate => candidate.id === stageId(provisional.to))!
-    const draftDetail = `${stageLabel(provisional.from)} → ${stageLabel(provisional.to)}`
-    const draft = node(item,"action","New step",draftDetail,"Unsaved connection","emerald",492,addY,304,cardHeight("New step",draftDetail,"Unsaved connection",304),item)
-    nodes.push(draft)
-    const entry=source.y <= target.y ? -12 : 12
-    edges.push(edge(item+"/from",source,draft,"neutral",0,entry,true))
-    edges.push(edge(item+"/to",draft,target,"neutral",-entry,0,true))
-    addY += draft.height+24
-  }
-  const add = node("+","add","Add transition","Create a new state change","","neutral",492,addY,304,cardHeight("Add transition","Create a new state change","",304),"+")
-  if (editable) nodes.push(add)
-  const maxBottom = Math.max(
-    36,
-    ...nodes.map(candidate => candidate.y + candidate.height),
-    ...edges.filter(candidate => candidate.label !== "").map(candidate => candidate.labelY + labelHeight),
-  )
-  return {title:"Workflow",facts:[],caption:"Follow each labeled route from its starting stage to the next stage",width:840,height:maxBottom+48,selected:item,empty:editable && steps.length===0,canConnect:editable && stages.length>1,nodes,edges}
-}
-
-function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
+export function pipelineGraph(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
   const flow = app.pipeline!
   const steps: DataStep[] = flow.steps ?? []
   const nodes: FlowNode[] = []
@@ -370,11 +270,7 @@ function pipeline(app: AppDesign,item: string,origin?: AppDesign): FlowGraph {
   }
   const graphWidth=Math.max(left+(columns-1)*pitch+width+32,...nodes.map(candidate => candidate.x+candidate.width+32))
   const graphHeight=Math.max(bottom,...nodes.map(candidate => candidate.y+candidate.height))+48
-  return {title:"Data pipeline",facts:[],caption:"Source columns → typed fields → ordered transformations",width:graphWidth,height:graphHeight,selected:item,empty:flow.fields.length===0,canConnect:false,nodes,edges}
-}
-
-export function workflowGraph(app: AppDesign,section: string,item: string,origin?: AppDesign,editable=true): FlowGraph {
-  return section.toLowerCase() === "data" ? pipeline(app,item,origin) : workflow(app,item,editable)
+  return {title:"Data pipeline",facts:[],caption:"Source columns → typed fields → ordered transformations",width:graphWidth,height:graphHeight,selected:item,empty:flow.fields.length===0,nodes,edges}
 }
 
 function candidates(field:AppField,conditions:Comparison[]):unknown[] {
@@ -475,5 +371,5 @@ export function lifecycleGraph(base:string,states:string[],initial:string,transi
     nodes.push(action)
     edges.push(edge(id+"/from",source,action,"neutral",0,-14,selected===id),edge(id+"/to",action,target,"neutral",14,0,selected===id))
   }
-  return {title:"Lifecycle",caption:initial,facts:transitions.map(t=>({label:t.action,value:t.from+" → "+t.to})),width:780,height:Math.max(states.length,transitions.length)*160+40,selected,empty:false,canConnect:false,nodes,edges}
+  return {title:"Lifecycle",caption:initial,facts:transitions.map(t=>({label:t.action,value:t.from+" → "+t.to})),width:780,height:Math.max(states.length,transitions.length)*160+40,selected,empty:false,nodes,edges}
 }
