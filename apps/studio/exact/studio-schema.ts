@@ -19,7 +19,7 @@ export function memberDuties(profile:unknown, requested:readonly string[]) {
   if (!requested.length || typeof profile !== "object" || !profile || !Object.hasOwn(profile,"memberDuties") || !("memberDuties" in profile)) return []
   const duties = decodeStrict(Duties,profile.memberDuties)
   if (new Set(duties).size !== duties.length || duties.some(duty => !requested.includes(duty)))
-    throw Error("Unexpected membership duties")
+    throw Error("Unexpected membership roles")
   return duties.sort()
 }
 
@@ -114,7 +114,8 @@ export type LegacyBlueprint = Mutable<typeof LegacyBlueprintSchema.Type>
 
 export const AppProjectionSchema = Schema.Struct({...projectionFields,source:Text})
 export type AppProjection = Mutable<typeof AppProjectionSchema.Type>
-export const CompanyObjectSchema = Schema.Struct({source:Text,name:Text,nativeLabel:Schema.optional(Text),kind:Kind,history:Schema.optional(Bool),model:RecordModelSchema,bindings:Schema.Record(Text,Text)})
+export const CompanyObjectSchema = Schema.Struct({source:Text,name:Text,nativeLabel:Schema.optional(Text),kind:Kind,history:Schema.optional(Bool),
+  independentOf:Schema.optional(Schema.Struct({source:Text,reason:Text})),model:RecordModelSchema,bindings:Schema.Record(Text,Text)})
 export type CompanyObject = Mutable<typeof CompanyObjectSchema.Type>
 export const CompanyDutySchema = Schema.Struct({id:Text,label:Text})
 export type CompanyDuty = Mutable<typeof CompanyDutySchema.Type>
@@ -209,7 +210,12 @@ export const DraftDomainSchema = Schema.Struct({
 })
 export type DraftDomain = Mutable<typeof DraftDomainSchema.Type>
 
-export const BlueprintSchema = Schema.Struct({domains:Schema.optional(Schema.Array(DraftDomainSchema)),objects:Schema.Array(CompanyObjectSchema),duties:Schema.Array(CompanyDutySchema),apps:Schema.Array(AppProjectionSchema),assignments:Schema.Array(AssignmentSchema),groups:Schema.optional(Schema.Array(GroupSchema))})
+export const InstalledModuleSchema = Schema.Struct({
+  namespace:text.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/)),digest:text.check(Schema.isPattern(/^[a-f0-9]{64}$/)),roles:strings,types:strings,
+})
+export type InstalledModule = Mutable<typeof InstalledModuleSchema.Type>
+
+export const BlueprintSchema = Schema.Struct({modules:Schema.optional(Schema.Array(InstalledModuleSchema)),domains:Schema.optional(Schema.Array(DraftDomainSchema)),objects:Schema.Array(CompanyObjectSchema),duties:Schema.Array(CompanyDutySchema),apps:Schema.Array(AppProjectionSchema),assignments:Schema.Array(AssignmentSchema),groups:Schema.optional(Schema.Array(GroupSchema))})
 export type Blueprint = Mutable<typeof BlueprintSchema.Type>
 
 export const PortableAppSchema = Schema.Struct({

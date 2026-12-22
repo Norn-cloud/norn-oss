@@ -1,4 +1,5 @@
 import type { FileInput } from "./file-preview.ts"
+import type { DetailLayers } from "./generated-detail.ts"
 import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
@@ -205,6 +206,7 @@ export type WorkItem = {
   steps?: RecordSteps
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
+  layers?: () => Promise<DetailLayers>
   history: WorkEvent[]
   offers: Offer[]
 }

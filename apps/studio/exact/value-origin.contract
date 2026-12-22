@@ -142,6 +142,18 @@ component OriginValue
     button class=OriginLink press=press title=t("Where did this come from?") aria-label=(label + ". " + t("Where did this come from?")) aria-haspopup="dialog" testId=tid
       children
 
+component OriginLinkAction
+  props
+    label: string
+    press: action
+    tid: string
+  view
+    button class=WorkLink margin="-5px -7px" align-self="flex-start" max-width="100%" color="ink.muted" press=press aria-label=(label + ". " + t("Where did this come from?")) aria-haspopup="dialog" testId=tid
+      @media (max-width: 819px)
+        margin="-9px -7px"
+      image glyph("info") class=IconSmall aria-hidden=true
+      text t("Where did this come from?") font="type.meta" min-width=0 overflow-wrap="anywhere"
+
 component OriginSection
   props
     title: string

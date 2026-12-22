@@ -152,7 +152,7 @@ function stepOffer(app: AppDesign, step: AppStep, row: { id: string; version: nu
   const action = modelNamespace(app) + "." + step.key
   const duty = app.model.roles.find(role => role.key === step.role)?.label ?? step.role
   return {
-    action, id: step.key, label: step.label, consequence: "Move this record from " + stageLabel(step.from) + " to " + stageLabel(step.to) + " using the " + duty + " duty.",
+    action, id: step.key, label: step.label, consequence: "Move this record from " + stageLabel(step.from) + " to " + stageLabel(step.to) + " using the " + duty + " role.",
     ...(step.task === false ? {optional:true} : {}),
     command: () => command(app, step.key, row.id, { previous: revision }),
   }

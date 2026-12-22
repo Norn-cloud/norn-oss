@@ -51,7 +51,7 @@ function nativePolicy(object:CompanyObject,artifacts:Artifact[],installed:boolea
     throw Error("The installed permissions differ from the company bindings.")
   const translate=(source:typeof policy.grants={})=>Object.fromEntries(Object.entries(source).map(([role,grants])=>{
     const duty=keys.get(role)
-    if (!duty) throw Error("Bind each installed permission to a company duty.")
+    if (!duty) throw Error("Bind each installed permission to a company role.")
     return [duty,grants] as const
   }))
   const grants=translate(policy.grants)
@@ -104,7 +104,7 @@ export function bindFinanceAccess(source:string,object:CompanyObject) {
   if (object.kind==="records") return source
   const adapter=adapters.find(item=>item.id===object.kind)
   if (!adapter || Object.keys(object.bindings).length!==adapter.roles.length ||
-      adapter.roles.some(role=>typeof object.bindings[role]!=="string")) throw Error("Bind every finance capability to one company duty.")
+      adapter.roles.some(role=>typeof object.bindings[role]!=="string")) throw Error("Bind every finance capability to one company role.")
   const file=ts.createSourceFile("finance.norn.ts",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
   const patches:{start:number;end:number;text:string}[]=[]
   const seen=new Set<string>()
@@ -112,7 +112,7 @@ export function bindFinanceAccess(source:string,object:CompanyObject) {
   function visit(node:ts.Node) {
     if (ts.isCallExpression(node) && node.expression.getText(file)==="Norn.access") {
       const declaration=node.arguments[1]
-      if (!declaration || !ts.isObjectLiteralExpression(declaration)) throw Error("Review the finance access declaration before binding company duties.")
+      if (!declaration || !ts.isObjectLiteralExpression(declaration)) throw Error("Review the finance access declaration before binding company roles.")
       let accessId=""
       for (const prop of declaration.properties) if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text==="id" && ts.isStringLiteral(prop.initializer)) accessId=prop.initializer.text
       if (!accessId || seen.has(accessId)) throw Error("The finance access declaration is missing a unique id.")

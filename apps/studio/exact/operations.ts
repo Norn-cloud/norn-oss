@@ -21,7 +21,7 @@ function workPath(path: string) {
 }
 
 export function studioPath(origin: string, path: string) {
-  return origin.startsWith("https:") && workPath(path) ? "/work" + path : path
+  return origin.startsWith("https:") && origin !== sampleOrigin && workPath(path) ? "/work" + path : path
 }
 
 export function mountedWork(send: Send): Send {
@@ -98,7 +98,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
 export async function studioIdentity(send: Send, origin = "", accountOrigin = origin, locale = "en") {
   const sample = origin === sampleOrigin
   const {profile, data} = await readProfile(send, sample)
-  const accountUrl = accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
+  const accountUrl = !sample && accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
   const selected = !origin && scope(data) ? workspaceScope(data) : null
   const workspacePin = selected ? pinOf(data) : ""
   const browserTools = selected?.browserTools === true

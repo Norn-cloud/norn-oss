@@ -60,7 +60,7 @@ case "$mode" in
     mode=operations
     output="$(cd ../.. && pwd)/dist/work"
     export EXACT_STUDIO_ORIGIN="${EXACT_STUDIO_ORIGIN:-http://127.0.0.1:8791}"
-    if [[ $EXACT_STUDIO_ORIGIN != "http://127.0.0.1:8791" && ! $EXACT_STUDIO_ORIGIN =~ ^https://[a-z0-9.-]+$ ]]; then
+    if [[ $EXACT_STUDIO_ORIGIN != "http://127.0.0.1:8791" && ! ( ${EXACT_STUDIO_SAMPLE:-} == 1 && $EXACT_STUDIO_ORIGIN =~ ^http://127\.0\.0\.1:[1-9][0-9]{1,4}$ ) && ! $EXACT_STUDIO_ORIGIN =~ ^https://[a-z0-9.-]+$ ]]; then
       echo "Expected the Studio HTTPS origin or the fixed loopback sample" >&2
       exit 2
     fi
@@ -278,6 +278,10 @@ bun -e '
           if (configured.split(mark).length !== 2) throw Error("Unexpected Work origin")
           writeFileSync(tmp, configured.replace(mark, "const operationsOrigin: string = " + JSON.stringify(origin)))
         } else writeFileSync(tmp, configured)
+      } else if (file === "operations.ts" && mode === "operations" && process.env.EXACT_STUDIO_SAMPLE === "1") {
+        const module = readFileSync(source, "utf8"), mark = "export const sampleOrigin = " + JSON.stringify("http://127.0.0.1:8791")
+        if (module.split(mark).length !== 2) throw Error("Unexpected sample origin")
+        writeFileSync(tmp, module.replace(mark, "export const sampleOrigin = " + JSON.stringify(origin)))
       } else if (file === "behavior-locale.ts") {
         writeFileSync(tmp, readFileSync(source, "utf8").replace("../scripts/exact-strings.ts", "./studio-strings.ts"))
       } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "review-input.ts" || file === "work-session.ts" || file === "decide.ts" || file === "budget.ts") {
@@ -351,7 +355,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract graph.contract flow-panel.contract flow.contract intent.contract expression.contract rule.contract rule-table.contract access.contract decision.contract layout.contract object-governance.contract value-origin.contract file-preview.contract review.ts directory.contract lookup.ts app.ts rule-grid.ts rule-table.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts rule-sentence.ts behavior-locale.ts flow-graph.ts flow-layout.ts graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts studio-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts chart.ts decide.ts decide-plan.ts budget.ts budget-plan.ts budget-model.ts explain.ts grid.ts view-surfaces.ts view-coverage.ts work-form.ts generated-model.ts generated-inputs.ts rule-limits.ts generated-labels.ts generated-people.ts work-generated.ts work-words.ts record-surface.ts record-versions.ts chart.contract decide.contract budget.contract explain.contract grid.contract view-chart.contract record-surface.contract record-versions.contract review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts object-governance.ts value-origin.ts value-origin-work.ts file-preview.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract board.ts figure.ts timeline.ts generated-measures.ts generated-detail.ts board.contract figure.contract timeline.contract shell.contract action.contract work.contract designer.contract graph.contract flow-panel.contract flow.contract intent.contract expression.contract rule.contract rule-table.contract access.contract decision.contract layout.contract object-governance.contract value-origin.contract file-preview.contract review.ts directory.contract lookup.ts app.ts rule-grid.ts rule-table.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts rule-sentence.ts behavior-locale.ts flow-graph.ts flow-layout.ts graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts studio-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts chart.ts decide.ts decide-plan.ts budget.ts budget-plan.ts budget-model.ts explain.ts grid.ts view-surfaces.ts view-coverage.ts work-form.ts generated-model.ts generated-inputs.ts rule-limits.ts generated-labels.ts generated-people.ts work-generated.ts work-words.ts record-surface.ts record-versions.ts chart.contract decide.contract budget.contract explain.contract grid.contract view-chart.contract record-surface.contract record-versions.contract review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts object-governance.ts value-origin.ts value-origin-work.ts file-preview.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ $EXACT_STUDIO_MODE == sweep-work || ( $mode == pack && ${EXACT_SWEEP_BINDINGS:-0} == 1 ) ]]; then
@@ -374,7 +378,7 @@ if [[ "$mode" == pack ]]; then
 
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
-  cp controls.contract review.contract directory.contract views.contract chart.contract decide.contract budget.contract explain.contract grid.contract view-chart.contract record-surface.contract record-versions.contract "$generation/source/"
+  cp controls.contract board.contract figure.contract timeline.contract review.contract directory.contract views.contract chart.contract decide.contract budget.contract explain.contract grid.contract view-chart.contract record-surface.contract record-versions.contract "$generation/source/"
   cp app.contract app-*.contract registry.contract shell.contract action.contract work.contract designer.contract graph.contract flow-panel.contract flow.contract intent.contract expression.contract rule.contract rule-table.contract access.contract decision.contract layout.contract object-governance.contract value-origin.contract file-preview.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null
