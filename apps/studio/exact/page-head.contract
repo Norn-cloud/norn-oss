@@ -46,7 +46,7 @@ component HeadMenu
   view
     row flex=(title == "" ? "none" : "0 1 auto") min-width=(title == "" ? "0" : "min-content")
       if title == ""
-        button id=`${tid}-trigger` class=HeadAction popovertarget=`${tid}-list` aria-label=label title=label aria-expanded=expanded aria-controls=`${tid}-list` background-color=(on or expanded ? "surface.well" : "transparent") color=(on or expanded ? "ink.primary" : "ink.muted") testId=tid
+        button id=`${tid}-trigger` class=HeadAction popovertarget=`${tid}-list` aria-label=label title=label aria-expanded=expanded aria-controls=`${tid}-list` background-color=(icon == "plus" ? "action.fill" : on or expanded ? "surface.well" : "transparent") color=(icon == "plus" ? "action.text" : on or expanded ? "ink.primary" : "ink.muted") testId=tid
           image glyph(icon) class=IconAction aria-hidden=true
       else
         button id=`${tid}-trigger` class=HeadAction popovertarget=`${tid}-list` aria-label=label aria-expanded=expanded aria-controls=`${tid}-list` min-width=0 flex-direction="column" align-items="flex-start" flex-shrink=1 padding="0 8px" margin-inline-start="-8px" color="ink.primary" testId=tid

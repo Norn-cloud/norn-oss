@@ -876,11 +876,12 @@ component AppInbox
       button class=WorkLink press=openQueue aria-label=(t("Open queue") + " · " + inbox.title) testId=`inbox-open-${inbox.id}` padding="5px 9px"
         @media (min-width: 820px)
           min-height=34
-        text inbox.title color="ink.primary" font="type.strong" overflow-wrap="anywhere"
+        text inbox.title color="ink.primary" font="type.strong" flex="0 1 auto" min-width="min-content" overflow-wrap="break-word"
         if inbox.available and !inbox.incomplete and inbox.waiting > 0
           text `${inbox.waiting}` color="ink.muted" font="type.meta"
         view flex=1
-        text inbox.space font="type.meta" overflow-wrap="anywhere"
+        if inbox.space != inbox.title
+          text inbox.space font="type.meta" text-align="end" overflow-wrap="anywhere"
         RowChevron(dir=writing.dir)
       if inbox.sourceUnavailable
         InboxNotice(message=t("Source records unavailable."), label=t("Refresh"), tid=`inbox-source-retry-${inbox.id}`, retry=retry)
@@ -1291,12 +1292,12 @@ component WorkBoard
             if ready and board.available and !startHere
               if roomy
                 for offer in board.offers.slice(0, 1) key=offer.id
-                  button class=WorkButton press=create(offer.id) flex-shrink=0 margin-inline="space.xs" testId=`offer-${offer.id}`
+                  button class=WorkPrimary press=create(offer.id) flex-shrink=0 margin-inline="space.xs" testId=`offer-${offer.id}`
                     image glyph("plus") class=IconControl aria-hidden=true
                     text stepLabel(offer) white-space="nowrap"
               else if board.offers.length == 1
                 for offer in board.offers key=offer.id
-                  button class=WorkIcon press=create(offer.id) aria-label=offer.label title=offer.label testId=`offer-${offer.id}`
+                  button class=WorkIcon background-color="action.fill" color="action.text" margin-inline="space.xs" press=create(offer.id) aria-label=stepLabel(offer) title=stepLabel(offer) testId=`offer-${offer.id}`
                     image glyph("plus") class=IconAction aria-hidden=true
               else if board.offers.length > 1
                 HeadMenu(icon="plus", title="", note="", label=t("Add"), on=false, tid="work-add")
@@ -1375,9 +1376,7 @@ component WorkBoard
                   Board(board=board.board, label=app.title, selected=last, compact=compact, act=onBoard, tid="work-board")
                 else
                   for item in board.rows key=item.id
-                    button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
-                      if activeId == item.id
-                        view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius="radius.mark" background-color="ink.primary"
+                    button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 margin-inline="space.md" margin-top="space.hair" padding-inline="space.lg" title=(item.title + " · " + item.id)
                       WorkListLabel(initials=item.initials, icon=item.icon, title=item.title, amount=(item.open > 0 ? `${item.open} ${t("open")}` : item.amount), amountLabel="", status=item.status, tone=item.tone, reference=item.reference, aside=item.aside)
           if ready and board.count > board.size
             view class=Rule
@@ -1619,9 +1618,9 @@ component WorkListLabel
         row align-items="center" min-width=0 gap="space.sm"
           if status != ""
             view class=Dot background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
-            text status class=WorkMuted testId=`state-${reference}` flex=(aside == "" ? "1" : reference == "" ? "1 1 auto" : "0 1 auto") white-space="normal" overflow-wrap="anywhere"
-          if aside != "" and reference != ""
-            text ("· " + aside) class=WorkMuted flex=1 testId=`apart-${reference}` white-space="normal" overflow-wrap="anywhere"
+            text (aside != "" and reference != "" ? status + " · " + aside : status) class=WorkMuted testId=`state-${reference}` flex=1 white-space="normal" overflow-wrap="break-word"
+          else if aside != "" and reference != ""
+            text aside class=WorkMuted flex=1 white-space="normal" overflow-wrap="break-word"
           if reference != ""
             text reference class=WorkMuted flex=(reference.length > 24 ? "0 1 auto" : "none") white-space=(reference.length > 24 ? "normal" : "nowrap") overflow-wrap="anywhere" direction="ltr"
           else if aside != ""
@@ -1899,7 +1898,7 @@ component WorkRecord
               row gap="space.lg" align-items="center" min-width=0 flex-wrap="wrap"
                 match first(record.layers)
                   case some(l)
-                    RecordHeading(icon=l.icon, says=turnSays(l.turn, l.step), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel)
+                    RecordHeading(icon=l.icon, says=(working and l.turn == "decide" ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel)
                   case none
                     WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, tone=record.tone, status=record.status, owner=record.owner, sample=false)
                 row gap=9 align-items="center" flex-wrap="wrap" min-width=0
@@ -1909,7 +1908,7 @@ component WorkRecord
                         text record.intake
                     match first(record.layers)
                       case some(l)
-                        RecordActions(steps=(working ? [] : info.offers.filter(o => !o.reveal)), onward=(working ? [] : l.onward), tryable=(tryable.length > 0), choose=choose, visit=visit, explore=nextTab("whatif"))
+                        RecordActions(steps=(working ? [] : info.offers.filter(o => !o.reveal)), onward=(working ? [] : l.onward), tryable=(tryable.length > 0 and tab != "whatif"), choose=choose, visit=visit, explore=nextTab("whatif"))
                       case none
                         WorkOffers(steps=info.offers, choose=choose)
                   if !compact
@@ -2043,9 +2042,9 @@ component WhatIf
   action landed
     asked = round
   view
-    Framed(title=t("Try a change"), headId="", closable=false, busy=false, close=putBack, tid="what-if")
+    Framed(title=(steps.length == 1 ? steps.map(s => s.label).join("") : t("Try a change")), headId="", closable=false, busy=false, close=putBack, tid="what-if")
       FrameCard()
-        row position="sticky" top=0 z-index=1 gap="space.lg" align-items="flex-start" min-width=0 min-height=76 padding-bottom="space.lg" background-color="surface.island" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" role="status" aria-busy=waiting testId="what-if-result"
+        row position="sticky" top=0 z-index=1 gap="space.lg" align-items="flex-start" min-width=0 min-height=(inputs.length > 0 ? 76 : 0) padding-bottom="space.lg" background-color="surface.island" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" role="status" aria-busy=waiting testId="what-if-result"
           view class=Dot margin-top="space.sm" background-color=(missing.length > 0 or waiting ? "ink.faint" : allowed ? "viz.emerald" : denied ? "viz.rose" : "ink.faint") aria-hidden=true
           column flex=1 min-width=0 gap="space.xs"
             text (missing.length > 0 ? t("Fill in every required value to check it.") : waiting ? t("Checking…") : allowed ? t("This would be allowed.") : denied ? t("This would be refused.") : t("Couldn’t check this.")) font="type.strong" overflow-wrap="anywhere"

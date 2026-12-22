@@ -339,7 +339,8 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
     return field ? figure(most, inner(field.type).kind, currencyIn(field, row.values), locale) : null
   })
   const pair: DetailSecret[] = secrets.map(item => ({ id: item.spot.property, label: item.field.label, held: item.hidden }))
-  const events = traceEvents(row, object.traces, held, (id, from) => personName(id, from.values))
+  const today = localDayOf(context.clock?.asOf ?? new Date().toISOString())
+  const events = traceEvents(row, object.traces, held, (id, from) => personName(id, from.values), today)
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
   const leadText = lead && !idle(model, object, lead, row) ? cellText(lead, row.values[lead.key], row.values, locale) : ""
@@ -347,10 +348,10 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: localDayOf(event.at) }))
   const settled = !movesOn(object, row), drawn = locked || ["pair", "part"].includes(shown.visual)
   const figured = drawn || (shown.visual === "limit" && !settled)
-  const dates = figured ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), localDayOf(context.clock?.asOf ?? new Date().toISOString()), locale)
+  const dates = figured ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), today, locale)
   const drawnKeys = new Set([...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && figured ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : []])
   const used = new Set([...drawnKeys, ...object.traces.flatMap(trace => trace.type !== object.type || trace.join.length || !events.length || model.actions.find(action => action.id === trace.action)?.bindings.some(binding => binding.mode === "produce" && binding.objectType === object.type) ? [] : [trace.at, trace.by])])
-  const today = localDayOf(context.clock?.asOf ?? new Date().toISOString()), dated = days(object, row, "own", locale)
+  const dated = days(object, row, "own", locale)
   if (dated.some(day => day.at > today && !used.has(day.id.slice(4)))) for (const day of dated) if (day.at <= today) used.add(day.id.slice(4))
   const told = new Set(events.slice(0, detailLimits.events).map(event => event.by).filter(Boolean))
   if (!object.detail.facts.length) for (const field of object.fields) if (field.person && told.has(placeText(object, model.actions, field, row.values[field.key], row.values, locale))) used.add(field.key)
@@ -377,7 +378,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key), late = daysLate(object, row) ?? 0
   const choose = (skip: ReadonlySet<string>) => chosenFacts(object, row, [...late > 0 ? [object.detail.late!.done] : [], ...first, ...trend ? [trend.field] : [], ...reads], skip, titleOf(object, row), source)
   const fresh = choose(used), facts = fresh.length ? fresh : choose(drawnKeys)
-  const incoming = linesOf(model, object, row, held, localDayOf(context.clock?.asOf ?? new Date().toISOString()), locale)
+  const incoming = linesOf(model, object, row, held, today, locale)
   const visual: DetailVisual = locked ? "locked" : figured ? shown.visual : dates.ready ? "dates" : incoming.lines.count ? "" : steps.length > 1 ? "steps" : ""
   const onward = onwardOf(model, object, row, held, context)
   const acts: { kind: DetailTurn; step: string } = turn.kind === "mine" || turn.kind === "decide" || !onward.length ? turn : { kind: "mine", step: onward[0]!.label }

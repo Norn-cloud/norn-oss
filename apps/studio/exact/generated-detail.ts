@@ -109,13 +109,14 @@ export function daysLate(object: GeneratedObject, row: CellRow): number | null {
 
 export type TraceEvent = { told: string; id: string; title: string; by: string; at: string; to: string }
 
-export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type: string) => readonly CellRow[], person: (id: string, held: CellRow) => string): TraceEvent[] {
+export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type: string) => readonly CellRow[], person: (id: string, held: CellRow) => string, today: string): TraceEvent[] {
   return traces.flatMap((trace, index) => {
     const held = trace.join.length ? rows(trace.type).filter(item => trace.join.every(({ own, other }) => row.values[own] !== undefined && item.values[other] === row.values[own])) : [row]
     return held.flatMap((item): TraceEvent[] => {
-      const by = trace.by ? item.values[trace.by] : "", at = trace.at ? item.values[trace.at] : ""
+      const by = trace.by ? item.values[trace.by] : "", dated = trace.at ? item.values[trace.at] : ""
+      const at = typeof dated === "string" && dated && localDayOf(dated) <= today ? dated : ""
       if ((trace.only && item.values[trace.only.property] !== trace.only.value) || (!by && !at)) return []
-      return [{ id: index + ":" + item.id, title: happened(trace.label), told: typeof by === "string" && by ? took(trace.label, person(by, item)) : "", by: typeof by === "string" && by ? person(by, item) : "", at: typeof at === "string" ? at : "", to: trace.to }]
+      return [{ id: index + ":" + item.id, title: happened(trace.label), told: typeof by === "string" && by ? took(trace.label, person(by, item)) : "", by: typeof by === "string" && by ? person(by, item) : "", at, to: trace.to }]
     })
   }).sort((a, b) => Date.parse(b.at || "1970-01-01") - Date.parse(a.at || "1970-01-01"))
 }

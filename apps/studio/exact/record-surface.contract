@@ -325,7 +325,11 @@ component StepRow
         row align-items="baseline" flex-wrap="wrap" gap="space.xs space.md" min-width=0 min-height="size.line"
           text step.label font=(step.state == "current" ? "type.strong" : "type.row") color=(step.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
           if step.by != "" or step.at != ""
-            text (step.state == "current" and step.at != "" ? `${t("since")} ${step.at}` : [step.by, step.at].filter(part => part != "").join(" · ")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            row align-items="baseline" flex-wrap="wrap" gap="0 space.md" min-width=0
+              if step.by != "" and (step.state != "current" or step.at == "")
+                text step.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if step.at != ""
+                text (step.state == "current" ? `${t("since")} ${step.at}` : step.at) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
         children
 
 component RecordWork
@@ -602,7 +606,7 @@ component RecordOverview
             RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
           RecordLines(lines=layers.lines, openLink=openLink)
       if layers.facts.length > 0
-        view display="grid" grid-template-columns="repeat(2, minmax(0, 1fr))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
+        view display="grid" grid-template-columns="repeat(2, minmax(0, 280px))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
           for fact in layers.facts key=fact.id
             RecordFact(fact=fact, openLink=openLink, reveal=reveal, dir=dir)
       if layers.events.count > 0 or entries.length > 0

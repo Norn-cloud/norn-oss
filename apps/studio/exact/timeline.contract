@@ -11,6 +11,7 @@ shape TimelineRow
   near: string
   day: string
   time: string
+  moment: string
   title: string
   detail: string
   initials: string
@@ -63,7 +64,7 @@ shape StripEvent
 
 fn dayName(row: TimelineRow): string = row.near == "today" ? t("Today") : row.near == "yesterday" ? t("Yesterday") : row.day
 fn quietWord(row: TimelineRow, lang: string): string = `${t("Quiet for")} ${row.unit == "days" ? counted(row.count, lang, t("1 day"), t("2 days"), t("days (few)"), t("days (many)"), t("days")) : counted(row.count, lang, t("1 hour"), t("2 hours"), t("hours (few)"), t("hours (many)"), t("hours"))}`
-fn whenWord(row: TimelineRow): string = row.time == "" ? dayName(row) : `${dayName(row)}, ${row.time}`
+fn whenWord(row: TimelineRow): string = row.time == "" ? dayName(row) : `${dayName(row)}${t(", ")}${row.time}`
 fn spoken(row: TimelineRow, lang: string): string = [row.title, row.refused ? t("Refused") : "", row.detail, row.count > 1 ? countWord(row.count, lang) : "", whenWord(row)].filter(part => part != "").join(", ")
 fn countWord(count: number, lang: string): string = counted(count, lang, t("1 event"), t("2 events"), t("events (few)"), t("events (many)"), t("events"))
 fn refusedWord(count: number, lang: string): string = count == 0 ? "" : counted(count, lang, t("1 refused"), t("2 refused"), t("refused (few)"), t("refused (many)"), t("refused"))
@@ -131,7 +132,7 @@ component TimelineBody
             if row.detail != ""
               text row.detail font="type.meta" color="ink.muted" flex=1 min-width=0 white-space=(fit ? "normal" : "nowrap") overflow=(fit ? "visible" : "hidden") text-overflow="ellipsis" overflow-wrap="anywhere" title=(fit ? "" : row.detail)
         if !grouped
-          text whenWord(row) font="type.meta" color="ink.muted"
+          text whenWord(row) font="type.meta" color="ink.muted" title=(row.moment == "" ? "" : `${dayName(row)}${t(", ")}${row.moment}`)
       if row.kind == "fold"
         row gap="space.xs" align-items="center" flex-shrink=0 color="ink.muted"
           text formatNumber(row.count, "decimal") font="type.label" font-variant-numeric="tabular-nums"
