@@ -402,6 +402,7 @@ if [[ "$mode" == operations ]]; then
   if [[ $EXACT_STUDIO_MODE == sweep-work ]]; then
     target="${EXACT_PREVIEW_HOME:?Set EXACT_PREVIEW_HOME}/sweep-work"
     [[ ! -e "$target" ]] || { echo "Use a fresh sweep-work destination" >&2; exit 1; }
+    mkdir -p "$EXACT_PREVIEW_HOME"
     mv "$work/dist" "$target"
     exit 0
   fi
