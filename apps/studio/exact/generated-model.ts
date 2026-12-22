@@ -280,7 +280,7 @@ function lifecycleOf(payload: Record<string, unknown>, ext: Record<string, unkno
   const initial = dict(canonical) ? strings(canonical.initial) : declared && text(declared.initial) ? [text(declared.initial)] : []
   const states = [...new Set([...strings(declared?.states), ...initial, ...transitions.flatMap(t => [...t.from, t.to])])]
   return { property: dict(canonical) ? text(canonical.property) || "status" : "status", states, initial,
-    terminal: dict(canonical) ? strings(canonical.terminal) : [], endings: Object.fromEntries(Object.entries(dict(declared?.endings) ? declared.endings : {}).map(([state, ending]) => [state, text(ending)])), transitions, labels: {} }
+    terminal: dict(canonical) ? strings(canonical.terminal) : [], endings: Object.fromEntries((dict(canonical) && Array.isArray(canonical.endings) ? canonical.endings : []).flatMap(item => dict(item) && text(item.state) ? [[text(item.state), text(item.outcome)]] : [])), transitions, labels: {} }
 }
 
 function effectsOf(payload: Record<string, unknown>, action: Record<string, unknown>) {
