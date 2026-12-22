@@ -127,6 +127,9 @@ impl Policies {
     ) -> Result<CapabilityToken, IssueError> {
         let unknown = || IssueError(format!("{} is not a declared action", msg.action_id));
         let action = defs.actions.get(&msg.action_id).ok_or_else(unknown)?;
+        if action.def.requires_live_grant() {
+            return Err(IssueError("this action requires a live grant".into()));
+        }
         let binding = action.trigger().ok_or_else(unknown)?;
         let object = ObjectRef {
             object_type: action

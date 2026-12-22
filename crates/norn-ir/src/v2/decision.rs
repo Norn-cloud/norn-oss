@@ -52,6 +52,8 @@ pub struct CountBinding {
     pub subject: String,
     pub actor_field: String,
     pub authority: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eligibility: Option<crate::ObjectTypeName>,
     pub principal_field: String,
     pub issuer_field: String,
     pub active_field: String,
@@ -59,6 +61,78 @@ pub struct CountBinding {
     pub authority_scope_field: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<CountSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CountEligibility {
+    pub subject_type: crate::ObjectTypeName,
+    pub begin_action: String,
+    pub record_action: String,
+    pub actor_field: String,
+    pub subject_company_field: String,
+    pub subject_branch_field: String,
+    pub principal_field: String,
+    pub issuer_field: String,
+    pub active_field: String,
+    pub company_field: String,
+    pub branch_field: String,
+    pub grant_scope_field: String,
+    pub role_field: String,
+    pub branch_roles: Vec<String>,
+    pub valid_from_field: String,
+    pub valid_to_field: String,
+}
+
+impl CountEligibility {
+    #[must_use]
+    pub fn fields(&self) -> [&str; 9] {
+        [
+            &self.principal_field,
+            &self.issuer_field,
+            &self.active_field,
+            &self.company_field,
+            &self.branch_field,
+            &self.grant_scope_field,
+            &self.role_field,
+            &self.valid_from_field,
+            &self.valid_to_field,
+        ]
+    }
+
+    #[must_use]
+    pub fn permits(
+        &self,
+        contract: &super::claims::ActionContractV2,
+        basis: DecisionBasis,
+        binding: &CountBinding,
+    ) -> bool {
+        let expected = match basis {
+            DecisionBasis::BeginCount => &self.begin_action,
+            DecisionBasis::RecordCount => &self.record_action,
+            DecisionBasis::BranchMandate
+            | DecisionBasis::CompanyMandate
+            | DecisionBasis::RecordObservation => return false,
+        };
+        let Some(authority) = &binding.eligibility else {
+            return false;
+        };
+        self.begin_action != self.record_action
+            && expected == &contract.action_id
+            && contract.bindings.first().is_some_and(|subject| {
+                subject.name == binding.subject && subject.object_type == self.subject_type
+            })
+            && contract
+                .bindings
+                .iter()
+                .all(|row| row.name != binding.authority && &row.object_type != authority)
+            && binding.actor_field == self.actor_field
+            && binding.principal_field == self.principal_field
+            && binding.issuer_field == self.issuer_field
+            && binding.active_field == self.active_field
+            && binding.scope_field == self.subject_branch_field
+            && binding.authority_scope_field == self.branch_field
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

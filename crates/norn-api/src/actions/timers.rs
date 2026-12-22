@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use http::StatusCode;
 use norn_cell::due_retry;
 use norn_cell::engine::SqlEngine;
+use norn_checker::v2_ext::TimerTargetRestriction;
 use norn_ir::v2::claims::{ActionContractV2, BindingMode};
 use norn_ir::v2::timer::{
     ACTION_TIMER_PAYLOAD_TYPE, ActionTimerDeadline, ActionTimerSchedule, ActionTimerSpec,
@@ -34,11 +35,6 @@ pub struct DueWork {
     pub timers: usize,
     pub failed: Vec<(String, Refusal)>,
     pub next: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct V2ActionExt {
-    action: V2ActionDecl,
 }
 
 #[derive(Deserialize)]
@@ -83,7 +79,7 @@ pub fn v2_timer_spec(
     timer_id: &str,
     target: &str,
 ) -> Option<(ActionTimerSpec, Option<String>)> {
-    let decl = v2_declaration(action)?;
+    let decl: V2ActionDecl = serde_json::from_value(v2_declaration(action)?).ok()?;
     let timezone = decl.timezone;
     let spec = decl
         .timers
@@ -92,16 +88,21 @@ pub fn v2_timer_spec(
     Some((spec, timezone))
 }
 
-fn v2_contract(action: &ActionRoot) -> Option<ActionContractV2> {
-    v2_declaration(action).map(|decl| decl.contract)
+fn v2_declaration(action: &ActionRoot) -> Option<serde_json::Value> {
+    let raw = action.extensions.as_ref()?.get(V2_EXTENSION)?;
+    Some(serde_json::to_value(raw).ok()?.get_mut("action")?.take())
 }
 
-fn v2_declaration(action: &ActionRoot) -> Option<V2ActionDecl> {
-    let raw = action.extensions.as_ref()?.get(V2_EXTENSION)?;
-    let value = serde_json::to_value(raw).ok()?;
-    serde_json::from_value::<V2ActionExt>(value)
-        .ok()
-        .map(|ext| ext.action)
+fn timer_contract(action: &ActionRoot) -> Result<ActionContractV2, &'static str> {
+    let declaration = v2_declaration(action).ok_or("timer.declaration_removed")?;
+    match TimerTargetRestriction::for_action(&declaration) {
+        Some(TimerTargetRestriction::Review) => Err("timer.review_target"),
+        Some(TimerTargetRestriction::CountEligibility) => Err("timer.count_eligibility_target"),
+        None => match serde_json::from_value::<V2ActionDecl>(declaration) {
+            Ok(decl) => Ok(decl.contract),
+            Err(_) => Err("timer.invalid_declaration"),
+        },
+    }
 }
 
 pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal> {
@@ -422,11 +423,9 @@ fn dispatch<E: SqlEngine>(
     let Some((artifact, action)) = retained.actions.get(delivery.action) else {
         return consume_orphaned_timer(cell, &retained, delivery, due);
     };
-    if review_mapped(action) {
-        return consume_terminal_timer(cell, &retained, delivery, due, "timer.review_target");
-    }
-    let Some(contract) = v2_contract(action) else {
-        return consume_orphaned_timer(cell, &retained, delivery, due);
+    let contract = match timer_contract(action) {
+        Ok(contract) => contract,
+        Err(code) => return consume_terminal_timer(cell, &retained, delivery, due, code),
     };
     if verify_target_binding(&contract, delivery).is_err() {
         return consume_orphaned_timer(cell, &retained, delivery, due);
@@ -475,29 +474,12 @@ fn consume_terminal_timer<E: SqlEngine>(
     .map_err(Refusal::host)?
 }
 
-fn review_mapped(action: &ActionRoot) -> bool {
-    action
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get(V2_EXTENSION))
-        .and_then(|extension| serde_json::to_value(extension).ok())
-        .and_then(|extension| extension.pointer("/action/review").cloned())
-        .is_some_and(|review| !review.is_null())
-}
-
 fn link_derived_bindings(action: &ActionRoot) -> BTreeSet<String> {
-    let Some(raw) = action
-        .extensions
-        .as_ref()
-        .and_then(|ext| ext.get(V2_EXTENSION))
-    else {
-        return BTreeSet::new();
-    };
-    let Ok(value) = serde_json::to_value(raw) else {
+    let Some(value) = v2_declaration(action) else {
         return BTreeSet::new();
     };
     value
-        .pointer("/action/slice")
+        .get("slice")
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
@@ -1675,6 +1657,39 @@ mod tests {
             .read()
             .pending_timers()?;
         assert_eq!(remaining.len(), 70, "non-action timers must remain pending");
+        Ok(())
+    }
+
+    #[test]
+    fn timer_dispatch_classifies_retained_targets_before_binding_or_authorization() -> Checked {
+        for (binding, expected) in [
+            (json!({}), None),
+            (
+                json!({"countBinding":{"authority":"mandate","eligibility":null}}),
+                None,
+            ),
+            (
+                json!({"countBinding":{"eligibility":"passes.Authorization"}}),
+                Some("timer.count_eligibility_target"),
+            ),
+            (json!({"review":{}}), Some("timer.review_target")),
+            (json!({"contract":null}), Some("timer.invalid_declaration")),
+        ] {
+            let mut document = day_pass_simple_action(
+                "expire",
+                "consume",
+                "expired",
+                "UTC",
+                &json!({"type":"object"}),
+            );
+            let fields = document
+                .pointer_mut("/payload/extensions/norn.v2~11.0.0/action")
+                .and_then(Value::as_object_mut)
+                .ok_or("missing action")?;
+            fields.extend(binding.as_object().ok_or("binding")?.clone());
+            let action = serde_json::from_value(document.get("payload").ok_or("payload")?.clone())?;
+            assert_eq!(super::timer_contract(&action).err(), expected, "{binding}");
+        }
         Ok(())
     }
 

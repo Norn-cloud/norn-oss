@@ -27,6 +27,8 @@ const MAX_REF_DEPTH: usize = 16;
 pub struct BaseObjectSchema {
     pub name: ObjectTypeName,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_eligibility: Option<norn_ir::v2::decision::CountEligibility>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extends: Option<ObjectTypeName>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub implements: Vec<InterfaceName>,
@@ -54,6 +56,7 @@ impl BaseObjectSchema {
     pub(super) fn to_object_decl(&self) -> ObjectDecl {
         ObjectDecl {
             name: self.name.clone(),
+            count_eligibility: self.count_eligibility.clone(),
             implements: self.implements.clone(),
             consumption: self.consumption,
             properties: self.properties.clone(),
@@ -210,6 +213,7 @@ fn parse_base_object(
         markings,
         lifecycle,
         unique,
+        count_eligibility: None,
         naming_series: None,
         owned_rows: BTreeMap::new(),
         invariants,
@@ -303,6 +307,11 @@ fn parse_v2_extension_object(
         markings,
         lifecycle,
         unique,
+        count_eligibility: v2
+            .get("countEligibility")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .ok()?,
         naming_series,
         owned_rows,
         invariants,

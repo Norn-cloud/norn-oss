@@ -42,7 +42,7 @@ use super::{Bound, Refused, invalid, stopped, typed, unwired};
 use clauses::Transfer;
 
 const SYSTEM_PREFIX: &str = "__norn_";
-const ACTOR_ID: &str = "__norn_actor_id";
+use norn_checker::v2_ext::HOST_ACTOR_PARAM as ACTOR_ID;
 const NOW: &str = "__norn_now";
 const TODAY: &str = "__norn_today";
 const MILLIS_PER_DAY: u64 = 86_400_000;
@@ -268,6 +268,22 @@ impl Clauses {
                 .into_iter()
                 .map(|(binding, prop)| (binding.as_str(), prop.as_str()))
         })
+    }
+
+    pub(super) fn stamps_actor(&self, rule: &norn_ir::v2::core::RulePayloadV3) -> bool {
+        let Some(ty) = self.action.system_params.get(ACTOR_ID) else {
+            return false;
+        };
+        let program = &rule.program;
+        rule.params.get(ACTOR_ID) == Some(ty)
+            && program
+                .body
+                .lets
+                .iter()
+                .find(|entry| entry.id == program.body.result)
+                .is_some_and(|entry| {
+                    norn_checker::v2_ext::is_exact_host_actor_let(program, ty, entry)
+                })
     }
 
     pub(super) fn refuse_spoofed<X>(input: &JsonObject) -> Result<(), Refused<X>> {

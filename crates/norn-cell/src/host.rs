@@ -1088,6 +1088,21 @@ where
                 .map(|rec| rec.values),
         })
     }
+    fn action_write_proof(
+        &self,
+        source: &norn_kernel::FactExpectation,
+        projection: &JsonObject,
+    ) -> Result<Option<norn_kernel::cell_host::ActionWriteProof>, CellError> {
+        match self
+            .store
+            .read()
+            .action_write_proof(&self.scope, source, projection)
+        {
+            Err(CellError::HistoricalValueUnproven(_)) => Ok(None),
+            result => result,
+        }
+    }
+
     fn supports_reference_reads(&self) -> bool {
         true
     }

@@ -28,6 +28,10 @@ use super::v2_labels::HostSnapshot;
 mod confidential;
 #[path = "v2_effects.rs"]
 pub(crate) mod effects;
+#[path = "v2_eligibility.rs"]
+mod eligibility;
+#[path = "v2_issuance.rs"]
+mod issuance;
 #[path = "v2_mandate.rs"]
 mod mandate;
 #[path = "review.rs"]
@@ -54,7 +58,8 @@ mod transitions;
 pub(crate) mod values;
 
 use bind::{Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input};
-pub use bind::{claim_key, legacy_family_claim_keys};
+pub use bind::{claim_key, is_claim_slot, legacy_family_claim_keys};
+pub use issuance::ActionWriteProof;
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
@@ -336,16 +341,23 @@ where
     };
     let max_attempts = if has_series {
         super::series::MAX_NAMING_SERIES_RETRIES
+    } else if decl
+        .count_binding
+        .as_ref()
+        .is_some_and(|binding| binding.eligibility.is_some())
+    {
+        2
     } else {
         1
     };
-    for _attempt in 0..max_attempts {
+    for attempt in 0..max_attempts {
         if let Some(outcome) = commit_v2_attempt(
             host,
             catalog,
             call,
             authorizer,
             &ctx,
+            attempt != 0 && !has_series,
             capture.as_deref_mut(),
         )? {
             return Ok(outcome);
@@ -362,6 +374,7 @@ fn commit_v2_attempt<H>(
     call: &ActionCall<'_>,
     authorizer: &dyn ActionAuthorizer,
     ctx: &V2AttemptContext<'_>,
+    replay_only: bool,
     capture: Option<&mut Option<PreparedIntent>>,
 ) -> Result<Option<ActionOutcome>, Refused<H::Error>>
 where
@@ -457,8 +470,24 @@ where
         .into_iter()
         .find_map(|mode| bound.iter().position(|row| row.mode == mode))
         .ok_or_else(|| invalid("$ids"))?;
-    let (delta, claim_reads) = claims(&*host, catalog, &bound)?;
+    let eligibility = eligibility::check(&*host, ctx, catalog, call, &bound)?;
+    let grant = eligibility.as_ref();
+    let (delta, claim_reads) = claims(&*host, catalog, &bound, grant)?;
     let mut record = record(call, &bound, trigger, decl, writes, inputs, &delta)?;
+    let writers: BTreeMap<&str, usize> = decl
+        .writes
+        .iter()
+        .enumerate()
+        .map(|(at, write)| (write.binding.as_str(), at))
+        .collect();
+    let receipt_binding = admitted_clauses.receipt_binding();
+    let writes_fact = |row: &Bound| {
+        row.mode != BindingMode::Pin
+            || writers.contains_key(row.name.as_str())
+            || receipt_binding == Some(row.name.as_str())
+    };
+    let written: Vec<_> = bound.iter().filter(|row| writes_fact(row)).collect();
+    record.attribution.rule_binding = grant.map(|source| source.rule_binding().to_owned());
     if let Some(admission) = review {
         admission.bind_turn(&mut record.turn);
     }
@@ -478,7 +507,8 @@ where
                 return Err(denied(String::new()));
             }
             record.principal_inputs = Some(
-                mandate::count(basis, decl, call, &bound).ok_or_else(|| denied(String::new()))?,
+                mandate::count(basis, decl, call, &bound, eligibility.as_ref())
+                    .ok_or_else(|| denied(String::new()))?,
             );
         } else {
             if decl.count_binding.is_some() {
@@ -522,6 +552,9 @@ where
         let recorded = host.load(record_key).map_err(super::host_failure)?;
         if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
             authorize(&record).map_err(denied)?;
+            if let Some(owner) = &eligibility {
+                owner.confirm(&*host)?;
+            }
             return Ok(Some(confidential::project_replay(
                 &*host,
                 record_key,
@@ -534,25 +567,23 @@ where
         }
         recorded
     };
+    if replay_only {
+        return Err(ActionRefusal::TargetNotFound);
+    }
+    if grant.is_none() {
+        issuance::attest(
+            policy,
+            &call.scope,
+            &mut record,
+            written.iter().map(|row| &row.key),
+        )?;
+    }
     if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
         && mandate::count_status(basis, decl, &bound).is_none()
     {
         return Err(denied(String::new()));
     }
     let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();
-    let writers: BTreeMap<&str, usize> = decl
-        .writes
-        .iter()
-        .enumerate()
-        .map(|(at, write)| (write.binding.as_str(), at))
-        .collect();
-    let receipt_binding = admitted_clauses.receipt_binding();
-    let writes_fact = |row: &Bound| {
-        row.mode != BindingMode::Pin
-            || writers.contains_key(row.name.as_str())
-            || receipt_binding == Some(row.name.as_str())
-    };
-    let written: Vec<_> = bound.iter().filter(|row| writes_fact(row)).collect();
     let mut link_writes = produced_links(&*host, policy, &bound)?;
     let view = View {
         host: &*host,
@@ -634,6 +665,9 @@ where
             liveness_path(&row.name),
             (row.key.clone(), row.state.version),
         );
+    }
+    if let Some(permit) = grant {
+        permit.pin(&mut snapshot);
     }
     let (mut owned, deferred) = owned::Owned::load(
         raw,
@@ -737,7 +771,7 @@ where
             declassify_clearance,
             outcome_label,
         )
-        .map_err(stopped)
+        .map_err(|stop| eligibility::stopped(grant, stop))
     };
     let pre_admitted = plan(&[], &snapshot, &summaries.main)?;
     super::v2_labels::clear_with_outcome(
@@ -749,7 +783,7 @@ where
         outcome_label,
         &summaries.refusal_sinks,
     )
-    .map_err(|refused| stopped(V2Stop::Labels(Box::new(refused))))?;
+    .map_err(|refused| eligibility::stopped(grant, V2Stop::Labels(Box::new(refused))))?;
     admitted_clauses.check_egress(
         (&decl.slice, &bound),
         &summaries.main,
@@ -837,6 +871,7 @@ where
             };
             review::check_correction(catalog, &policy.evidence_fields, first, after)?;
             let moved = transitions(policy, call, first, after)?;
+            issuance::check_write(&*host, ctx, call, first, after)?;
             for row in rows {
                 gate.check(&row.name, &row.key, Some(&authorized(row, after, &moved)))?;
             }
@@ -1084,6 +1119,11 @@ where
                 target_version,
             }))
         }
+        Err(crate::cell_host::CommitError::Conflict { ref key, .. })
+            if grant.is_some_and(|source| eligibility::private_key(source, key)) =>
+        {
+            Err(ActionRefusal::TargetNotFound)
+        }
         Err(error) => match super::series::classify_v2_commit_error(
             &*host,
             call,
@@ -1097,6 +1137,7 @@ where
             ),
             &error,
         )? {
+            super::series::V2CommitRetry::Replayed(_) if grant.is_some() => Ok(None),
             super::series::V2CommitRetry::Replayed(record) => {
                 Ok(Some(confidential::project_replay(
                     &*host,
