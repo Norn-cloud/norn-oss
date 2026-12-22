@@ -17,8 +17,8 @@ export const tills = Norn.view(treasury, {
   orderBy: [{ column: "kind" }], limit: { default: 10, max: 24 },
 })
 export const balances = Norn.view(treasury, {
-  id: "balances", from: CashAccount, groupBy: ["account_kind"],
-  select: { kind: row => row.account_kind, low: Agg.min("expected_balance") },
+  id: "balances", from: CashAccount, groupBy: ["account_kind", "currency"],
+  select: { kind: row => row.account_kind, currency: row => row.currency, low: Agg.min("expected_balance") },
   orderBy: [{ column: "kind" }], limit: { default: 10, max: 24 },
 })
 export const shared = Norn.view(treasury, {

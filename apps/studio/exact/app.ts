@@ -4,7 +4,7 @@ import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, type QueueInput } from "./work-actions.ts"
+import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
@@ -28,9 +28,12 @@ import { createWorkspaceTab, organizationProfile, sessionResult, type Organizati
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
 import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
-import type { Result, Storage } from "./app.contract.d.ts"
+import { chartData, chartSurfaces, drawChart } from "./chart.ts"
+import type { Draw, Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
+export const surfaces = chartSurfaces
+export const draw: Draw = (surface, args, ctx, frame) => drawChart(surface, args, ctx, frame)
 
 const operationsOrigin: string = ""
 const preview = grants.includes("http://127.0.0.1:8765")
@@ -81,7 +84,6 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
   const oldest = orders[orders.length - 1]?.placed
   const range = !oldest || !newest ? "" : oldest === newest ? dateLabel(oldest)
     : (oldest.slice(0, 7) === newest.slice(0, 7) ? Number(oldest.slice(8)) : dateLabel(oldest)) + "–" + dateLabel(newest)
-  const peak = Math.max(1, ...orders.map(o => o.amount))
   const metrics = {
     total: { label: "Order value", value: money(total), tone: "indigo", share: 100 },
     received: { label: "Received", value: money(received), tone: "emerald", share: Math.round(received / Math.max(1, total) * 100) },
@@ -95,9 +97,10 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
       purchases:{preview:{caption:snapshot ? money(total) + " ordered" : "",values:[...orders].reverse().map(o => o.amount)}},
       balance:{badge:snapshot ? String(unpaid) : "",preview:{caption:snapshot ? money(total - received) + " due" : "",values:open.map(o => o.amount-o.received)}},
     }),
-    bars: [...orders].reverse().map(o => ({ id: o.id, label: dateLabel(o.placed).slice(0, -5), amount: money(o.amount),
-      received: money(o.received), due: money(o.amount - o.received),
-      height: Math.round(o.amount / peak * 110), share: Math.round(o.received / o.amount * 100) })),
+    chart: chartData({ kind: "stacked", format: /^[A-Z]{3}$/.test(currency) ? { style: "currency", currency } : { style: "number" },
+      formatter: money,
+      series: [{ id: "received", label: "Received", tone: metrics.received.tone }, { id: "due", label: "Outstanding", tone: metrics.due.tone, hollow: true }],
+      points: [...orders].reverse().map(o => ({ id: o.id, label: dateLabel(o.placed).slice(0, -5), values: [o.received, o.amount - o.received] })) }),
     share: metrics.received.share,
     previewRows: limits.preview,
     layouts: declaredOptions(limits, defaultOverview, plan => choice(plan.title, "chart", "indigo", plan.title, plan.id)),
@@ -263,13 +266,13 @@ const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example
 const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
   undefined, path => studioPath(operationsOrigin, path))
 
-export async function session(persisted = "") {
+export async function session(persisted = "", locale = "en") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
   if (preview) return empty
   try {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
-      const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin)
+      const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin, locale)
       if (!tab.recovery()) return profile
     }
   } catch (error) {
@@ -364,16 +367,16 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0])
-  if (name === "workQueue") return loadQueue(workSend,adapters,...args as QueueInput).catch(unavailableQueue)
+  if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
-  if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string])
+  if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
   if (name === "inspectImport") return importRecords(workSend,storage,...args as [string,string,string,string,string],"")
   if (name === "recordImport" && args[5]) return importRecords(workSend,storage,...args as [string,string,string,string,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
-  if (name === "profile" && (args.length === 0 || (args.length === 1 && typeof args[0] === "string"))) {
+  if (name === "profile" && args.length <= 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
-    return session(typeof args[0] === "string" ? args[0] : "")
+    return session(...args as [string?, string?])
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
     return accounts(args[0])

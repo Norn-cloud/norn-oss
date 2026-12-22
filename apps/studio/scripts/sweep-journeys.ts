@@ -1,4 +1,5 @@
-import type { Page } from "playwright-core"
+import assert from "node:assert/strict"
+import type { Locator, Page } from "playwright-core"
 import type { Journey } from "./sweep-record.ts"
 
 const sample = "http://127.0.0.1:8791"
@@ -28,15 +29,19 @@ export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
   await page.getByTestId("inbox-refresh").or(page.getByTestId("work-refresh")).filter({visible:true}).first().waitFor()
 }
 
-export async function queueTarget(page:Page,id:string) {
+export async function queueTarget(page:Page,id:string):Promise<Locator> {
   const visible = (key:string) => page.getByTestId(key).filter({visible:true})
   const inbox = visible("inbox-refresh")
   if (await inbox.isVisible()) {
-    if (id === "@inbox") return inbox
-    const profile = await (await page.request.get(sample+"/api/me",{headers:{"x-norn-session-projection":"1"}})).json()
-    const app = profile.operationPages.find((item:{id:string}) => item.id === id)
-    if (!app) throw Error("No assigned app "+id)
-    return page.getByRole("button",{name:"Open "+app.title+" queue",exact:true})
+    if (id === "@inbox") {
+      await (await queueTarget(page,"receivables")).click()
+      await visible("work-refresh").waitFor()
+      await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
+      return queueTarget(page,id)
+    }
+    await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
+    const queue = visible("inbox-open-"+id)
+    if (await queue.isVisible()) return queue
   }
   const link = visible("app-link-"+id).or(visible("mobile-"+id))
   if (await link.isVisible()) {
@@ -48,6 +53,11 @@ export async function queueTarget(page:Page,id:string) {
     const active = (await rail.getAttribute("data-testid"))!.slice(5)
     if (id === "@inbox") return visible("space-"+active+"-inbox")
     const pin = visible("pin-"+active+"-work-"+id)
+    if (!await pin.isVisible() && active !== "inbox") {
+      await visible("space-"+active+"-inbox").click()
+      await inbox.waitFor()
+      return queueTarget(page,id)
+    }
     if (await pin.getAttribute("aria-current") !== "false") return visible("work-refresh")
     return pin
   }
@@ -60,6 +70,35 @@ export async function enterBuilder(page: Page) {
   await signIn(page, "alex", "team")
   await page.getByTestId("studio-editor").waitFor()
   await page.getByTestId("studio-action-create").or(page.getByTestId("studio-app-switch")).first().waitFor()
+}
+
+export function assertSampleAccess(gains:string[]) {
+  assert.deepEqual(gains.sort(),[
+    "Gain · Role Editor · can create Expenses (Editor)",
+    "Gain · Role Editor · can edit Expenses (Editor)",
+    "Gain · Role Editor · can read expenses (Editor)",
+    "Gain · Role Editor · can submit for review Expenses (Editor)",
+    "Gain · Role Reviewer · can approve Expenses (Reviewer)",
+    "Gain · Role Reviewer · can read expenses (Reviewer)",
+  ])
+}
+
+async function reviewAccess(page:Page) {
+  const wider = page.getByRole("radiogroup",{name:"Wider access",exact:true})
+  const heading = page.getByRole("heading",{name:"Access widens",exact:true})
+  if (!await wider.isVisible()) {
+    assert(!await heading.isVisible(),"Unconfirmed access gains")
+    return
+  }
+  const lines = await heading.locator("../..").locator("[data-exact-text]").allInnerTexts()
+  assert.equal(lines.shift(),"Access widens")
+  assertSampleAccess(lines)
+  await page.getByText("Expenses · Unassigned duties · Editor, Reviewer",{exact:true}).waitFor()
+  const radio = (name:string) => wider.getByRole("radio",{name,exact:true})
+  assert.equal(await radio("Not confirmed").getAttribute("aria-checked"),"true")
+  const confirm = radio("I confirm these people gain access")
+  await confirm.click()
+  assert.equal(await confirm.getAttribute("aria-checked"),"true")
 }
 
 export const journeys: Record<string,Journey> = {
@@ -89,7 +128,10 @@ export const journeys: Record<string,Journey> = {
     await page.getByTestId("studio-notice").filter({ hasText: "Saved to your draft." }).waitFor()
     await page.getByTestId("studio-review").click()
     await page.getByTestId("studio-action-review").click()
-    await measure(() => page.getByTestId("studio-action-publish").click(),
+    const publish = page.getByRole("button",{name:"Publish release",exact:true})
+    await publish.waitFor()
+    await reviewAccess(page)
+    await measure(() => publish.click(),
       () => page.getByTestId("studio-notice").filter({ hasText: "Release 1 is live." }).waitFor())
   },
 }

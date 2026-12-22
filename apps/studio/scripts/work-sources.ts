@@ -218,7 +218,7 @@ function inspectPack(dir:string,id:string,report:boolean) {
         if (!inside(path,child)) throw Error("App packs must stay inside regular project directories without symbolic links.")
         inspect(child,key)
       } else {
-        const valid=key==="norn.json" || key==="studio.json" ||
+        const valid=key==="norn.json" || key==="studio.json" || (!report && key==="applet.json") ||
           (relativePath==="src" && key.endsWith(report ? ".ts" : ".norn.ts")) ||
           (relativePath==="exact" && key.endsWith(".screen.ts")) ||
           (relativePath==="scenarios" && key.endsWith(".json"))

@@ -1,0 +1,52 @@
+use vizColor from "./registry.contract"
+use Dot, Track from "./controls.contract"
+
+shape ChartPoint
+  id: string
+  label: string
+  value: number
+  display: string
+  tone: string
+  share: number
+
+component ViewChart
+  props
+    kind: string
+    points: ChartPoint[]
+    valueLabel: string
+  derive signed = kind == "waterfall"
+  view
+    column gap=10 min-width=0 min-height=(kind == "bar" ? 0 : 212) role="img" aria-label=valueLabel testId=`view-chart-${kind}`
+      if points.length == 0
+        column flex=1 min-height=(kind == "bar" ? 120 : 212) align-items="center" justify-content="center" gap=6 border-radius="radius.well" background-color="surface.well" testId="view-chart-empty"
+          text t("No visible rows") font="type.row" color="ink.muted" text-align="center"
+      else if kind == "bar"
+        column gap=8 min-width=0
+          for point in points key=point.id
+            row gap=10 align-items="center" min-width=0 testId=`chart-point-${point.id}`
+              text point.label flex="0 1 32%" min-width=0 font="type.row" color="ink.muted" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=point.label
+              row class=Track flex=1 min-width=0 height=10 overflow="hidden"
+                view class=Track width=`${point.share}%` height=10 background-color=vizColor(point.value < 0 ? "rose" : point.tone)
+              text point.display flex-shrink=0 max-width="30%" font="type.strong" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+      else
+        row height=172 gap=4 align-items="stretch" min-width=0 padding-inline=2 border-bottom-width=(signed ? 0 : 1) border-bottom-style="solid" border-bottom-color="line.hairline"
+          for point in points key=point.id
+            column flex=1 min-width=0 align-items="center" title=`${point.label} · ${point.display}` testId=`chart-point-${point.id}`
+              column flex=1 width="100%" min-height=0 justify-content="flex-end" align-items="center"
+                if signed
+                  if point.value >= 0
+                    view width="56%" max-width=40 height=`${point.share}%` border-radius="4px 4px 0 0" background-color=vizColor(point.tone)
+                else
+                  column height=`${point.value < 0 ? 0 : point.share}%` align-items="center" min-height=8
+                    view class=Dot background-color=vizColor(point.tone)
+                    view width=2 flex=1 background-color="viz.track"
+              if signed
+                view height=1 width="100%" flex-shrink=0 background-color="line.hairline"
+                column flex=1 width="100%" min-height=0 justify-content="flex-start" align-items="center"
+                  if point.value < 0
+                    view width="56%" max-width=40 height=`${point.share}%` border-radius="0 0 4px 4px" background-color=vizColor(point.tone)
+        row gap=4 min-width=0 padding-inline=2
+          for point in points key=point.id
+            column flex=1 min-width=0 gap=2 align-items="center"
+              text point.label font="type.meta" color="ink.muted" max-width="100%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=point.label
+              text point.display font="type.meta" font-variant-numeric="tabular-nums" max-width="100%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" direction="ltr"

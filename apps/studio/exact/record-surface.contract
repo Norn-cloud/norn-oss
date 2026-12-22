@@ -1,0 +1,337 @@
+use glyph, IconMicro, IconSmall, Dot from "./controls.contract"
+use WorkLink from "./registry.contract"
+use vizColor, TableRow from "./registry.contract"
+use shortHash from "./action.contract"
+
+shape RecordValue
+  id: string
+  label: string
+  value: string
+  kind: string
+  state: string
+  linkType: string
+  linkId: string
+  tone: string
+
+shape RecordGroup
+  id: string
+  label: string
+  code: string
+  values: RecordValue[]
+
+shape RecordState
+  id: string
+  label: string
+  state: string
+  terminal: bool
+
+shape RecordTransition
+  id: string
+  label: string
+  from: string
+  to: string
+  available: bool
+  reason: string
+
+shape RecordTimer
+  id: string
+  label: string
+  due: string
+  after: string
+  detail: string
+
+shape RecordClaim
+  id: string
+  label: string
+  mode: string
+  detail: string
+
+shape ActivityEntry
+  id: string
+  kind: string
+  title: string
+  detail: string
+  changed: string
+  version: number
+  by: string
+  at: string
+  receipt: string
+
+shape RelatedItem
+  type: string
+  id: string
+  title: string
+  detail: string
+
+shape RelatedGroup
+  id: string
+  label: string
+  items: RelatedItem[]
+
+shape TableColumn
+  id: string
+  label: string
+  align: string
+  width: string
+
+shape TableCell
+  id: string
+  value: string
+  align: string
+  width: string
+  status: bool
+  ltr: bool
+  rank: number
+
+shape TableLine
+  id: string
+  cells: TableCell[]
+  tone: string
+  status: string
+
+fn activityTone(kind: string): string = kind == "approval" ? "emerald" : kind == "receipt" ? "indigo" : kind == "refusal" ? "rose" : kind == "timer" ? "amber" : kind == "import" ? "sky" : kind == "created" ? "violet" : "neutral"
+fn activityWord(kind: string): string = kind == "approval" ? t("Approval") : kind == "receipt" ? t("Receipt") : kind == "refusal" ? t("Refused") : kind == "timer" ? t("Timer") : kind == "import" ? t("Import") : kind == "created" ? t("Created") : t("Edit")
+fn activityTitle(entry: ActivityEntry): string = entry.title != "" ? entry.title : entry.kind == "created" ? t("Created") : entry.kind == "import" ? t("Imported from source") : t("Updated")
+fn activityDetail(entry: ActivityEntry): string = [entry.detail, (entry.changed == "" ? "" : t("Changed") + " " + entry.changed), (entry.version > 0 ? t("Version") + ` ${entry.version}` : "")].filter(part => part != "").join(" · ")
+fn groupHeading(group: RecordGroup): string = group.code == "identity" ? t("Names and references") : group.code == "amounts" ? t("Amounts") : group.code == "dates" ? t("Dates and times") : group.code == "people" ? t("People") : group.code == "references" ? t("Linked records") : group.code == "other" ? t("Other details") : group.code == "technical" ? t("Details") : group.label
+fn moveReason(code: string): string = code == "separation" ? t("Needs a different person.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
+fn timerDetail(timer: RecordTimer): string = timer.after != "" ? t("after") + " " + timer.after : timer.detail == "day-start" ? t("at the next local day start") : timer.detail
+fn claimTone(mode: string): string = mode == "pinned" ? "indigo" : mode == "single-use" ? "amber" : "neutral"
+fn claimWord(mode: string): string = mode == "pinned" ? t("Pinned") : mode == "single-use" ? t("Single use") : t("Consumed")
+fn cellWord(value: string): string = value == "Yes" ? t("Yes") : value == "No" ? t("No") : value == "Protected" ? t("Protected") : value == "Not shared" ? t("Not shared") : value
+fn columnWidth(width: string): number = width == "narrow" ? 96 : width == "wide" ? 220 : 140
+fn cellLimit(width: string): number = width == "narrow" ? 160 : width == "wide" ? 420 : 260
+fn sortState(active: bool, descending: bool): string = active ? (descending ? "descending" : "ascending") : "none"
+fn rankOf(line: TableLine, column: string, down: bool): number = sum(line.cells.filter(c => c.id == column).map(c => down and c.value == "" ? -1 : c.rank))
+
+style RecordTableLine
+  cursor="pointer"
+  :hover
+    background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+
+style RecordCell
+  padding="9px 12px" vertical-align="middle" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+  @media (max-width: 819px)
+    padding="12px"
+
+component RecordStatus
+  props
+    tone: string
+    word: string
+    label: string
+    detail: string
+  view
+    row gap=8 align-items="baseline" flex-wrap="wrap" min-width=0
+      row gap=6 align-items="center" min-width=0 flex-shrink=0
+        view class=Dot background-color=vizColor(tone) aria-hidden=true
+        text word font="type.meta" color="ink.muted" white-space="nowrap"
+      if label != ""
+        text label font="type.row" color="ink.primary" flex=1 min-width=120 overflow-wrap="anywhere"
+      if detail != ""
+        text detail font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"
+
+component RecordFieldValue
+  props
+    item: RecordValue
+    openLink: action
+    reveal: action
+    revealable: bool
+  view
+    if item.state == "withheld"
+      text t("Not shared with you") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+    else if item.state == "masked"
+      row gap=6 align-items="center" flex-wrap="wrap" min-width=0
+        image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
+        text t("Protected") font="type.row" color="ink.muted"
+        if revealable
+          button class=WorkLink margin="-6px 0" color="ink.primary" press=reveal(item.id) aria-label=(t("Reveal") + " " + item.label) testId=`reveal-${item.id}`
+            text t("Reveal")
+    else if item.state == "empty"
+      text "—" font="type.row" color="ink.faint" aria-label=t("Not set")
+    else if item.kind == "reference" and item.linkType != ""
+      button class=WorkLink margin="-6px 0" color="ink.primary" text-decoration-line="underline" press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
+        text item.value overflow-wrap="anywhere" min-width=0
+    else if item.kind == "bool"
+      text cellWord(item.value) font="type.row" color="ink.primary"
+    else if item.kind == "enum" and item.tone != ""
+      row gap=6 align-items="center" min-width=0
+        view class=Dot background-color=vizColor(item.tone) aria-hidden=true
+        text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
+    else if ["money", "number", "date", "instant"].includes(item.kind)
+      text item.value font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+    else if item.kind == "json"
+      text item.value font="type.mono" color="ink.primary" overflow-wrap="anywhere" max-height=120 overflow="hidden" direction="ltr"
+    else
+      text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere"
+
+component RecordFields
+  props
+    groups: RecordGroup[]
+    openLink: action
+    reveal: action
+    canReveal: string[]
+  state expanded = false
+  derive details = groups.filter(g => g.code == "technical")
+  derive unset = groups.filter(g => g.code == "unset")
+  derive shown = groups.filter(g => g.code != "unset" and (expanded or g.code != "technical"))
+  action toggle
+    expanded = !expanded
+  view
+    if groups.length > 0
+      column gap=22 min-width=0 testId="record-fields"
+        for group in shown key=group.id
+          column gap=6 min-width=0 testId=`record-group-${group.id}`
+            if groupHeading(group) != ""
+              text groupHeading(group) font="type.strong" color="ink.primary" role="heading" aria-level=3 overflow-wrap="anywhere"
+            dl display="grid" grid-template-columns="minmax(0, 1fr)" column-gap=32 margin=0 min-width=0
+              @media (min-width: 820px)
+                grid-template-columns="repeat(2, minmax(0, 1fr))"
+              for item in group.values key=item.id
+                row class=TableRow align-items="baseline" min-width=0 testId=`field-${item.id}`
+                  dt width="38%" max-width=168 flex-shrink=0 margin=0 min-width=0
+                    text item.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                  dd display="flex" flex-direction="column" align-items="flex-start" flex=1 min-width=0 margin=0
+                    RecordFieldValue(item=item, openLink=openLink, reveal=reveal, revealable=canReveal.includes(item.id))
+        for group in unset key=group.id
+          text (t("Not filled in:") + " " + group.values.map(item => item.label).join(t(", ")) + ".") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="record-unset"
+        if details.length > 0
+          button class=WorkLink press=toggle align-self="flex-start" aria-expanded=expanded testId="record-details-toggle"
+            text (expanded ? t("Hide details") : t("Show details"))
+            image glyph("dropdown") class=IconSmall rotate=(expanded ? "180deg" : "0deg") aria-hidden=true
+
+component RecordLifecycle
+  props
+    states: RecordState[]
+    transitions: RecordTransition[]
+    timers: RecordTimer[]
+    claims: RecordClaim[]
+  derive blocked = transitions.filter(t => !t.available)
+  view
+    if states.length + blocked.length + timers.length + claims.length > 0
+      column gap=12 min-width=0 testId="record-lifecycle"
+        if states.length > 0
+          row gap=14 row-gap=6 align-items="center" flex-wrap="wrap" min-width=0 role="list" aria-label=t("Lifecycle")
+            for phase in states key=phase.id
+              row gap=6 align-items="center" min-width=0 role="listitem" aria-current=(phase.state == "current" ? "step" : "") title=(phase.terminal ? phase.label + " · " + t("Final state") : phase.label) testId=`lifecycle-${phase.id}`
+                view class=Dot border-radius=(phase.terminal ? 1 : 4) aria-hidden=true background-color=(phase.state == "current" ? "ink.primary" : phase.state == "done" ? "ink.muted" : "transparent") border-width=1 border-style="solid" border-color=(phase.state == "current" ? "ink.primary" : phase.state == "done" ? "ink.muted" : "line.input")
+                text phase.label font=(phase.state == "current" ? "type.strong" : "type.meta") color=(phase.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere" min-width=0
+                if phase.terminal
+                  text t("Final") font="type.meta" color="ink.faint" white-space="nowrap"
+        if blocked.length > 0
+          column gap=4 min-width=0
+            for move in blocked key=move.id
+              row gap=8 align-items="baseline" flex-wrap="wrap" min-width=0 testId=`transition-blocked-${move.id}`
+                text move.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                if move.reason != ""
+                  text moveReason(move.reason) font="type.meta" color="ink.faint" flex=1 min-width=120 overflow-wrap="anywhere"
+        for timer in timers key=timer.id
+          RecordStatus(tone="amber", word=(t("On") + " " + timer.due), label=timer.label, detail=timerDetail(timer))
+        for claim in claims key=claim.id
+          RecordStatus(tone=claimTone(claim.mode), word=claimWord(claim.mode), label=(claim.label != "" ? claim.label : claim.mode == "single-use" ? t("Can be used once") : ""), detail=(claim.detail == "" ? "" : t("Used up by") + " " + claim.detail))
+
+component RecordActivity
+  props
+    entries: ActivityEntry[]
+    more: bool
+  view
+    if entries.length == 0
+      text t("This page has no history to show for this record.") font="type.row" color="ink.muted" testId="record-activity-empty"
+    else
+      column gap=0 min-width=0 role="list" aria-label=t("Activity") testId="record-activity"
+        for entry, index in entries key=entry.id
+          row gap=11 align-items="flex-start" min-width=0 padding="12px 0" border-top-width=(index == 0 ? 0 : 1) border-top-style="solid" border-top-color="line.hairline" role="listitem" testId=`activity-${entry.id}`
+            column flex=1 min-width=0 gap=3
+              row gap=10 align-items="baseline" flex-wrap="wrap" min-width=0
+                if entry.kind != ""
+                  row gap=6 align-items="center" flex-shrink=0
+                    view class=Dot background-color=vizColor(activityTone(entry.kind)) aria-hidden=true
+                    if entry.title != ""
+                      text activityWord(entry.kind) font="type.meta" color="ink.muted" white-space="nowrap"
+                text activityTitle(entry) font="type.strong" color="ink.primary" flex=1 min-width=120 overflow-wrap="anywhere"
+              if activityDetail(entry) != ""
+                text activityDetail(entry) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              row gap=6 align-items="baseline" flex-wrap="wrap" min-width=0
+                if entry.by != ""
+                  text entry.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                if entry.by != "" and entry.at != ""
+                  text "·" font="type.meta" color="ink.faint" aria-hidden=true
+                if entry.at != ""
+                  text entry.at font="type.meta" color="ink.muted" white-space="nowrap" direction="ltr"
+                if entry.receipt != ""
+                  text "·" font="type.meta" color="ink.faint" aria-hidden=true
+                  text shortHash(entry.receipt) font="type.mono" color="ink.muted" title=entry.receipt aria-label=(t("Receipt") + " " + entry.receipt) overflow-wrap="anywhere" direction="ltr"
+        if more
+          text t("Older activity is not shown.") font="type.meta" color="ink.muted" padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+
+component RelatedRecords
+  props
+    groups: RelatedGroup[]
+    openLink: action
+  view
+    if groups.length > 0
+      column gap=18 min-width=0 testId="related-records"
+        for group in groups key=group.id
+          column gap=4 min-width=0
+            text group.label font="type.strong" color="ink.primary" role="heading" aria-level=3 overflow-wrap="anywhere"
+            if group.items.length == 0
+              text t("None yet.") font="type.row" color="ink.muted" padding="6px 0"
+            else
+              column gap=0 min-width=0 margin-inline=-10
+                for item in group.items key=`${item.type}:${item.id}`
+                  button class=WorkLink width="100%" padding="8px 10px" color="ink.primary" press=openLink(item.type, item.id) title=(item.detail == "" ? item.title : `${item.title} · ${item.detail}`) testId=`related-${group.id}-${item.id}`
+                    column flex=1 min-width=0 gap=2
+                      text item.title font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                      if item.detail != ""
+                        text item.detail font="type.meta" color="ink.muted" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+
+component RecordTableEntry
+  props
+    line: TableLine
+    selected: bool
+    open: action
+  action pressKey(key: string)
+    if key == "Enter" or key == " "
+      open(line.id)
+  view
+    tr class=RecordTableLine tabindex=0 press=open(line.id) key=pressKey aria-selected=selected background-color=(selected ? "surface.selection" : "transparent") testId=`table-row-${line.id}`
+      for cell, index in line.cells key=cell.id
+        td class=RecordCell text-align=(cell.align == "end" ? "end" : "start")
+          if cell.status
+            row gap=6 align-items="center" min-width=0 max-width=cellLimit(cell.width) title=cell.value
+              view class=Dot background-color=vizColor(line.tone) aria-hidden=true
+              text cellWord(cell.value) white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+          else if cell.value == ""
+            text "—" color="ink.faint" aria-label=t("Not set")
+          else
+            row min-width=0 justify-content=(cell.align == "end" ? "flex-end" : "flex-start")
+              text cellWord(cell.value) min-width=0 direction=(cell.ltr ? "ltr" : "inherit") max-width=cellLimit(cell.width) white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=cell.value font=(index == 0 ? "type.strong" : "type.row") font-variant-numeric="tabular-nums"
+
+component RecordTable
+  props
+    columns: TableColumn[]
+    rows: TableLine[]
+    sortColumn: string
+    sortDescending: bool
+    selected: string
+    sort: action
+    open: action
+  derive ordered = sortColumn == "" ? rows : sortDescending ? sortBy(rows, line => rankOf(line, sortColumn, true), "desc") : sortBy(rows, line => rankOf(line, sortColumn, false))
+  view
+    column min-width=0 max-width="100%" testId="record-table"
+      view min-width=0 max-width="100%" max-height="72vh" overflow="auto" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+        table width="100%" border-spacing=0 font="type.row" color="ink.primary"
+          thead
+            tr
+              for column in columns key=column.id
+                th scope="col" aria-sort=sortState(sortColumn == column.id, sortDescending) min-width=columnWidth(column.width) padding=0 position="sticky" top=0 z-index=1 background-color="surface.subtle" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" font="type.meta"
+                  button class=WorkLink width="100%" padding="9px 12px" border-radius=0 font="type.meta" press=sort(column.id) justify-content=(column.align == "end" ? "flex-end" : "flex-start") color=(sortColumn == column.id ? "ink.primary" : "ink.muted") title=column.label testId=`sort-${column.id}`
+                    text column.label white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+                    if sortColumn == column.id
+                      image glyph("down") class=IconMicro rotate=(sortDescending ? "0deg" : "180deg") aria-hidden=true
+          tbody
+            for line in ordered key=line.id
+              RecordTableEntry(line=line, selected=(selected == line.id), open=open)
+      if rows.length == 0
+        text t("No records to show.") font="type.row" color="ink.muted" padding="14px 12px"

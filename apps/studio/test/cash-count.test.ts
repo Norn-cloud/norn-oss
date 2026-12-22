@@ -67,6 +67,8 @@ describe("cash count work adapter", () => {
       ids: { account: "main-till", count: "count-main-till-1" },
       input: { counted_amount: "995.50", shift_number: 1 },
     })
+    expect(assigned.rows[0]?.offers[0]?.command("1,250.00")).toMatchObject({ input: { counted_amount: "1250.00" } })
+    expect(() => assigned.rows[0]?.offers[0]?.command("1,25.00")).toThrow("Enter an amount in USD with up to two decimal places")
 
     const other = await cashCount.load(context("someone-else", ["cashier"], rows))
     expect(other.rows[0]?.offers).toEqual([])

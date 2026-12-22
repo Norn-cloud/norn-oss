@@ -111,7 +111,7 @@ test("mode-specific overloads and fixed host calls preserve declared arities", (
     expect(() => assertHostBinding(projection,"orderBook",invalid,false,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"orderBook",[],false,"web")).toThrow("Norn denied")
   expect(assertHostBinding(projection,"profile",[],true,"web").arity).toBe(0)
-  expect(assertHostBinding(projection,"profile",[""],false,"web").id).toBe("profile.1")
+  expect(assertHostBinding(projection,"profile",["","ar"],false,"web").id).toBe("profile.2")
   expect(() => assertHostBinding(projection,"automationCatalog",["pin"],true,"web")).toThrow("Norn denied")
   expect(() => assertHostBinding(projection,"objects",["Order","pin","after"],false,"native")).toThrow("Norn denied")
 })

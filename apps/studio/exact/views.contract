@@ -1,6 +1,7 @@
-use IconControl, IconLarge, PillAction, PrimaryAction, TextField, glyph, Writing, glyphDir from "./controls.contract"
+use IconControl, IconSmall, IconLarge, PillAction, PrimaryAction, TextField, glyph, Writing, glyphDir, RowChevron, Rule, TabAction, Track from "./controls.contract"
 use ReviewAlert, ReviewReceipt, ReviewRow, ReviewSearch, ReviewReadings, ReviewSource from "./review.contract"
 use StatusPill, Well, tagInk from "./registry.contract"
+use ChartPoint, ViewChart from "./view-chart.contract"
 
 use ReviewPagedList, ReviewMatches, ReviewIndexRow from "./directory.contract"
 
@@ -25,6 +26,54 @@ shape ViewMetric
   label: string
   value: string
   tone: string
+
+shape SurfaceColumn
+  id: string
+  label: string
+  numeric: bool
+
+shape SurfaceCell
+  id: string
+  display: string
+  numeric: bool
+  missing: bool
+
+shape SurfaceRecord
+  key: string
+  cells: SurfaceCell[]
+
+shape SurfaceEntry
+  key: string
+  title: string
+  subtitle: string
+  when: string
+  image: string
+  offset: number
+  span: number
+
+shape SurfaceGroup
+  id: string
+  label: string
+  entries: SurfaceEntry[]
+
+shape ViewSurface
+  id: string
+  kind: string
+  title: string
+  axis: string
+  chartKind: string
+  valueLabel: string
+  partial: bool
+  metrics: ViewMetric[]
+  points: ChartPoint[]
+  columns: SurfaceColumn[]
+  records: SurfaceRecord[]
+  groups: SurfaceGroup[]
+
+shape ViewDomain
+  id: string
+  title: string
+  views: ReviewIndexRow[]
 
 shape RecordedReport
   id: string
@@ -88,6 +137,8 @@ shape InstalledPage
   canDecide: bool
   review: bool
   choices: ReviewIndexRow[]
+  domains: ViewDomain[]
+  surfaces: ViewSurface[]
   rows: InstalledRow[]
   limit: number
   atLimit: bool
@@ -122,8 +173,6 @@ shape ReportResult
   title: string
   checks: ViewMetric[]
 
-style ViewDivider
-  height=1 flex-shrink=0 background-color="line.hairline"
 
 style ViewLink
   display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
@@ -138,17 +187,6 @@ style ViewLink
   @media (max-width: 819px)
     min-height=44 min-width=44
 
-style ViewTab
-  display="flex" align-items="center" gap=6 min-height=38 padding="0 1px" cursor="pointer"
-  border-width=0 border-bottom-width=2 border-bottom-style="solid" background-color="transparent" font="type.strong"
-  :hover
-    color="ink.primary"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=2
-  :disabled
-    opacity=0.5
-  @media (max-width: 819px)
-    min-height=44
 
 style ViewField
   display="flex" flex-direction="row" align-items="center" text-align="start" min-width=0 gap=14
@@ -290,7 +328,15 @@ component InstalledViews
           image glyph("layers") class=IconControl aria-hidden=true
           text t("All views")
       else if loading
-        children
+        match first(pages.filter(p => selected != "" and p.id == selected and p.surfaces.length > 0))
+          case some(prior)
+            column gap=16 min-width=0 testId="views-loading"
+              row gap=10 align-items="center" min-height=32
+                text prior.heading role="heading" aria-level=1 font="type.stat" flex=1 min-width=0 overflow-wrap="anywhere"
+              view class=Rule
+              ViewSurfaces(surfaces=prior.surfaces, loading=true, picked="", select=selectRow)
+          case none
+            children
       else
         match first(pages)
           case none
@@ -307,7 +353,7 @@ component InstalledViews
               if p.choices.length == 0
                 ViewEmpty(title=t("No views available"), message=t("Publish a view in this workspace to see it here."), icon="layers", tid="views-empty")
               else
-                ViewDirectory(items=p.choices, pin=p.pin, search=search, update=searchViews, enter=enter)
+                ViewDirectory(items=p.choices, domains=p.domains, pin=p.pin, search=search, update=searchViews, enter=enter)
             else
               row gap=10 align-items="center"
                 if narrow and detailOpen and !p.denied
@@ -334,7 +380,7 @@ component InstalledViews
                   image glyph("refresh") class=IconControl aria-hidden=true
               if narrow and (!detailOpen or p.denied)
                 text p.heading role="heading" aria-level=1 font="type.stat" overflow-wrap="anywhere"
-              view class=ViewDivider
+              view class=Rule
               if p.denied
                 ViewEmpty(title=t("Access required"), message=t("You don’t have permission to read this view in the current workspace."), icon="lock", tid="view-denied")
               else if p.id != selected or (expected != "" and p.pin != expected)
@@ -348,14 +394,28 @@ component InstalledViews
                   ReviewAlert(title=t("This draft is unavailable. The report or your access has changed."), message="", code="", actionLabel=t("Discard draft"), act=stopReview, tid="draft-unavailable", actionTid="discard-draft")
                 if message != "" and receipt != ""
                   ReviewReceipt(message=message, receipt=receipt, receiptLabel=t("Receipt"), copyLabel=t("Copy"), copiedLabel=t("Copied"), dismissLabel=t("Dismiss"), dismiss=dismiss, tid="review-outcome")
-                if p.rows.length == 0 and operation == ""
+                if !p.review
+                  if !narrow or !detailOpen
+                    ViewSurfaces(surfaces=p.surfaces, loading=false, picked=picked, select=selectRow)
+                    if picked == "" and p.surfaces.filter(s => s.kind == "metrics" or s.kind == "chart").length == p.surfaces.length
+                      match first(p.rows)
+                        case some(only)
+                          button class=ViewLink press=selectRow(only.key) align-self="flex-start" gap=6 testId="view-details"
+                            image glyph("list") class=IconControl aria-hidden=true
+                            text t("Details")
+                        case none
+                          view display="none"
+                  if picked != ""
+                    ViewRows(page=p, rows=p.rows, listed=false, narrow=narrow, picked=picked, draftText=draftText, editDraft=editDraft, filter=filter, segment=segment, panel=panel, inspected=inspect, identity=identity, mode=operation, selectRow=selectRow, rowsMatching=rowsMatching, showGroup=showGroup, clearFilters=clearFilters, back=list, seePanel=seePanel, inspectField=inspectField, startReview=startReview, stopReview=stopReview, complete=complete)
+                else if p.rows.length == 0 and operation == ""
                   ViewEmpty(title=t("No visible rows"), message=(p.incomplete ? t("Review the stored summaries before trying again.") : p.review and p.canSubmit ? t("Add a report summary to start an independent review.") : t("This view returned no rows for your current access.")), icon="inbox", tid="view-empty")
                 else
-                  ViewRows(page=p, rows=p.rows.filter(r => r.latest and (segment == "all" or (segment == "pending" and r.status == "pending") or (segment == "issues" and r.flagged)) and r.search.includes(query)), narrow=narrow, picked=(operation != "" and draftKey != "" ? draftKey : picked), draftText=draftText, editDraft=editDraft, filter=filter, segment=segment, panel=panel, inspected=inspect, identity=identity, mode=operation, selectRow=selectRow, rowsMatching=rowsMatching, showGroup=showGroup, clearFilters=clearFilters, back=list, seePanel=seePanel, inspectField=inspectField, startReview=startReview, stopReview=stopReview, complete=complete)
+                  ViewRows(page=p, listed=true, rows=p.rows.filter(r => r.latest and (segment == "all" or (segment == "pending" and r.status == "pending") or (segment == "issues" and r.flagged)) and r.search.includes(query)), narrow=narrow, picked=(operation != "" and draftKey != "" ? draftKey : picked), draftText=draftText, editDraft=editDraft, filter=filter, segment=segment, panel=panel, inspected=inspect, identity=identity, mode=operation, selectRow=selectRow, rowsMatching=rowsMatching, showGroup=showGroup, clearFilters=clearFilters, back=list, seePanel=seePanel, inspectField=inspectField, startReview=startReview, stopReview=stopReview, complete=complete)
 
 component ViewDirectory
   props
     items: ReviewIndexRow[]
+    domains: ViewDomain[]
     pin: string
     search: string
     update: action
@@ -369,6 +429,8 @@ component ViewDirectory
   action searchFor(value: string)
     anchor = ""
     update(value)
+  action openView(id: string)
+    enter(id, pin)
   action select(id: string)
     if ready and matches.hits.map(item => item.id).includes(id)
       enter(id, pin)
@@ -376,6 +438,19 @@ component ViewDirectory
     if failed(matches)
       ReviewSearch(query=search, update=searchFor, label=t("Find a view or object type"), placeholder=t("Find a view or object type"), busy=false, tid="views-search-retry")
       ViewEmpty(title=t("Search unavailable"), message=t("Try a different name or clear the search."), icon="search", tid="views-search-error")
+    else if search.trim() == ""
+      column max-height=570 min-height=0 flex=1 gap=10
+        row padding="0 6px" gap=6 align-items="center"
+          text t("All views") flex=1 font="type.strong"
+          text items.length.toString() font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" testId="view-count"
+        ReviewSearch(query=search, update=searchFor, label=t("Find a view or object type"), placeholder=t("Find a view or object type"), busy=false, tid="view-search")
+        scroll flex=1 min-width=0 min-height=0
+          column gap=16
+            for domain in domains key=domain.id
+              column gap=3 min-width=0 testId=`view-domain-${domain.id}`
+                text domain.title role="heading" aria-level=2 font="type.meta" color="ink.muted" padding="0 6px 2px" overflow-wrap="anywhere"
+                for item in domain.views key=item.id
+                  ReviewRow(itemId=item.id, title=item.title, subtitle=item.subtitle, icon=item.icon, tone=item.tone, accent="indigo", complete=false, active=false, select=openView, busy=false, tid=`view-item-${item.id}`)
     else
       column max-height=570 min-height=0 flex=1
         ReviewPagedList(title=t("All views"), placeholder=t("Find a view or object type"), query=search, matches=matches, active=anchor, update=searchFor, select=select, busy=false, accent="indigo", emptyLabel=t("No views available"), tid="view", turnPage=move, searching=!ready)
@@ -384,6 +459,7 @@ component ViewRows
   props
     page: InstalledPage
     rows: InstalledRow[]
+    listed: bool
     narrow: bool
     picked: string
     draftText: string
@@ -406,15 +482,15 @@ component ViewRows
     complete: action
   resource writing = exactPage() as shape Writing
   derive firstId = match first(rows) { case some(r) => r.key, case none => "" }
-  derive activeId = picked != "" ? picked : narrow ? "" : firstId
+  derive activeId = picked != "" ? picked : narrow or !listed ? "" : firstId
   resource locale = exactPage() as shape ViewLanguage
   derive arabic = locale.lang.startsWith("ar")
   state history = ""
   action toggleHistory(id: string)
     history = history == id ? "" : id
   derive adding = mode == "open" and page.canSubmit
-  derive showList = (!narrow or (activeId == "" and !adding)) and (page.rows.length > 0 or !adding)
-  derive showItem = !adding and (!narrow or activeId != "")
+  derive showList = listed and (!narrow or (activeId == "" and !adding)) and (page.rows.length > 0 or !adding)
+  derive showItem = !adding and (listed ? !narrow or activeId != "" : activeId != "")
   derive reports = page.rows.filter(r => r.latest)
   derive focused = page.rows.filter(r => r.key == activeId)
   derive currentRef = match first(focused) { case some(r) => r.heading, case none => "" }
@@ -426,11 +502,11 @@ component ViewRows
           ReviewSearch(query=filter, placeholder=t("Search these rows"), label=t("Search these rows"), update=rowsMatching, busy=(mode != ""), tid="row-search")
           if page.review
             row gap=12 align-items="center" flex-wrap="wrap"
-              button class=ViewTab press=showGroup("all") disabled=(mode != "") aria-pressed=(segment == "all") border-bottom-color=(segment == "all" ? "ink.primary" : "transparent") color=(segment == "all" ? "ink.primary" : "ink.muted") testId="rows-all"
+              button class=TabAction press=showGroup("all") disabled=(mode != "") aria-pressed=(segment == "all") border-bottom-color=(segment == "all" ? "ink.primary" : "transparent") color=(segment == "all" ? "ink.primary" : "ink.muted") testId="rows-all"
                 text t("All")
-              button class=ViewTab press=showGroup("pending") disabled=(mode != "") aria-pressed=(segment == "pending") border-bottom-color=(segment == "pending" ? "ink.primary" : "transparent") color=(segment == "pending" ? "ink.primary" : "ink.muted") testId="rows-pending"
+              button class=TabAction press=showGroup("pending") disabled=(mode != "") aria-pressed=(segment == "pending") border-bottom-color=(segment == "pending" ? "ink.primary" : "transparent") color=(segment == "pending" ? "ink.primary" : "ink.muted") testId="rows-pending"
                 text t("Pending")
-              button class=ViewTab press=showGroup("issues") disabled=(mode != "") aria-pressed=(segment == "issues") border-bottom-color=(segment == "issues" ? "ink.primary" : "transparent") color=(segment == "issues" ? "ink.primary" : "ink.muted") testId="rows-issues"
+              button class=TabAction press=showGroup("issues") disabled=(mode != "") aria-pressed=(segment == "issues") border-bottom-color=(segment == "issues" ? "ink.primary" : "transparent") color=(segment == "issues" ? "ink.primary" : "ink.muted") testId="rows-issues"
                 text t("Discrepancies")
           row gap=8 align-items="center"
             text (page.review ? t("Reports") : page.type) font="type.strong" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
@@ -456,10 +532,10 @@ component ViewRows
           ReviewEditor(pin=page.pin, identity=identity, rowKey="", value=draftText, editDraft=editDraft, mode=mode, heading=t("Add report"), cancel=stopReview, saved=complete)
       if showItem
         column flex=1 min-width=0 gap=16
-          if !narrow and picked != "" and focused.length == 0
+          if !narrow and picked != "" and (focused.length == 0 or !listed)
             button class=ViewLink press=back align-self="flex-start" testId="rows-back"
-              image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
-              text t("Back to list")
+              image (listed ? glyphDir("back", writing.dir) : glyph("close")) class=IconControl aria-hidden=true
+              text (listed ? t("Back to list") : t("Hide details"))
           match first(focused)
             case none
               if picked != ""
@@ -505,22 +581,18 @@ component ViewRows
                       if version.latest
                         text t("Current") color="ink.muted" font="type.meta"
                       if mode == ""
-                        image glyphDir("forward", writing.dir) class=IconControl color="ink.faint" aria-hidden=true
+                        RowChevron(dir=writing.dir)
               if item.metrics.length > 0
-                row gap=10 flex-wrap="wrap" min-width=0
-                  for metric in item.metrics key=metric.id
-                    column class=Well padding=14 gap=9 flex=1 min-width=130 testId=`metric-${metric.id}`
-                      text metric.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                      text metric.value font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+                ViewMetricStrip(metrics=item.metrics, loading=false, tid="row-metrics")
               if mode != "" and page.writable
                 ReviewEditor(pin=page.pin, identity=identity, rowKey=item.key, value=draftText, editDraft=editDraft, mode=mode, heading=item.heading, cancel=stopReview, saved=complete)
               column gap=16 min-width=0
-                row role="tablist" aria-label=item.heading gap=22 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-                  button role="tab" class=ViewTab id=`row-overview-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("overview") aria-selected=(panel == "overview") color=(panel == "overview" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "overview" ? "ink.primary" : "transparent") testId="show-overview"
+                row role="tablist" aria-label=item.heading gap=22 background-color="transparent" border-top-width=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+                  button role="tab" class=TabAction id=`row-overview-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("overview") aria-selected=(panel == "overview") color=(panel == "overview" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "overview" ? "ink.primary" : "transparent") testId="show-overview"
                     text t("Overview")
-                  button role="tab" class=ViewTab id=`row-source-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("source") aria-selected=(panel == "source") color=(panel == "source" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "source" ? "ink.primary" : "transparent") testId="show-source"
+                  button role="tab" class=TabAction id=`row-source-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("source") aria-selected=(panel == "source") color=(panel == "source" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "source" ? "ink.primary" : "transparent") testId="show-source"
                     text (page.review ? t("Evidence") : t("Sources"))
-                  button role="tab" class=ViewTab id=`row-details-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("details") aria-selected=(panel == "details") color=(panel == "details" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "details" ? "ink.primary" : "transparent") testId="show-details"
+                  button role="tab" class=TabAction id=`row-details-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("details") aria-selected=(panel == "details") color=(panel == "details" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "details" ? "ink.primary" : "transparent") testId="show-details"
                     text t("Details")
                 column role="tabpanel" id=`report-panel-${item.key}` aria-labelledby=`row-${panel}-${item.key}` gap=16 min-width=0
                   if panel == "overview" and page.review
@@ -581,7 +653,7 @@ component ReportEvidence
                 text item.total color=(item.differs ? "ink.rose" : "ink.primary") font="type.strong" font-variant-numeric="tabular-nums" testId=`page-total-${item.id}` direction="ltr"
               else
                 text t("SHA-256") color="ink.muted" font="type.mono" direction="ltr"
-              image (expanded == item.id ? glyph("down") : glyphDir("forward", writing.dir)) class=IconControl color="ink.faint" aria-hidden=true
+              image (expanded == item.id ? glyph("down") : glyphDir("forward", writing.dir)) class=IconSmall color="ink.muted" aria-hidden=true
             if expanded == item.id
               column class=Well padding=12
                 text item.digest font="type.mono" overflow-wrap="anywhere" testId=`page-hash-${item.id}` direction="ltr"
@@ -639,7 +711,7 @@ component FieldValues
               text field.source.field font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
           if field.markings != "" or field.purposes != ""
             image glyph("lock") class=IconControl color="ink.muted" aria-label=t("Access labels")
-          image (field.id == inspected ? glyph("down") : glyphDir("forward", writing.dir)) class=IconControl color="ink.faint" aria-hidden=true
+          image (field.id == inspected ? glyph("down") : glyphDir("forward", writing.dir)) class=IconSmall color="ink.muted" aria-hidden=true
         if field.id == inspected
           column class=Well gap=8 padding=14 min-width=0 testId=`field-definition-${field.id}`
             text t("View definition") font="type.strong"
@@ -705,7 +777,7 @@ component ReportReview
           image glyph("document") class=IconControl aria-hidden=true
           text t("Inspect evidence")
       if !editing
-        view class=ViewDivider
+        view class=Rule
       if editing
         text (!latest ? t("A newer revision is available in History.") : t("Check the references before saving.")) font="type.meta" color="ink.muted"
       else if !latest
@@ -875,7 +947,7 @@ component ReviewEditor
                     row gap=8 align-items="baseline" flex-wrap="wrap" min-width=0
                       text check.label font="type.row" color="ink.muted" flex=1 min-width=125 overflow-wrap="anywhere"
                       text check.value font="type.strong" font-variant-numeric="tabular-nums" color=(check.tone == "neutral" ? "ink.primary" : tagInk(check.tone)) overflow-wrap="anywhere" testId=`summary-${check.id}` direction="ltr"
-                view class=ViewDivider
+                view class=Rule
               text plan.message role="status" font="type.row" color=(ready ? "ink.primary" : "ink.rose") overflow-wrap="anywhere"
               if plan.code != "" and !ready
                 text plan.code font="type.mono" color="ink.muted" overflow-wrap="anywhere" testId="review-check-code" direction="ltr"
@@ -899,3 +971,157 @@ component ReviewEditor
         else if !changedRequest and !checkUnavailable and (!adding or (value != "" and !badFile)) and match result { case some(r) => r.status != "unavailable", case none => true }
           button class=PrimaryAction press=check disabled=(busy or (ask and value.trim() == "")) testId="review-check"
             text (busy ? t("Checking…") : recovering ? t("Check receipt") : t("Check change"))
+
+style ViewTile
+  display="flex" flex-direction="column" align-items="stretch" gap=0 min-width=0 padding=0 text-align="start"
+  border-width=0 border-radius="radius.well" background-color="transparent" color="ink.primary" cursor="pointer"
+  :hover
+    background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+
+
+component ViewMetricStrip
+  props
+    metrics: ViewMetric[]
+    loading: bool
+    tid: string
+  view
+    row flex-wrap="wrap" gap=24 row-gap=14 min-width=0 min-height=56 align-items="flex-start" testId=tid
+      if metrics.length == 0 and !loading
+        text t("No visible rows") role="status" font="type.row" color="ink.muted" align-self="center"
+      for metric in metrics key=metric.id
+        column flex="1 1 128px" min-width=0 min-height=56 gap=6 testId=`metric-${metric.id}`
+          if loading
+            view class=Track width="48%"
+            view class=Track height=26 width="72%"
+          else
+            text metric.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            text metric.value font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+
+component ViewChartLoading
+  props
+    kind: string
+    points: ChartPoint[]
+  view
+    if kind == "bar"
+      column gap=8 min-width=0 min-height=120 testId="view-chart-loading"
+        for point in points key=point.id
+          row gap=10 align-items="center" min-width=0 min-height=20
+            view class=Track flex="0 1 32%" min-width=0
+            view class=Track flex=1 min-width=0
+            view class=Track width=48
+    else
+      column min-height=212 min-width=0 border-radius="radius.well" background-color="viz.track" testId="view-chart-loading"
+
+component ViewTable
+  props
+    surface: ViewSurface
+    loading: bool
+    picked: string
+    select: action
+  derive wide = `${surface.columns.length * 128}px`
+  view
+    if surface.records.length == 0 and !loading
+      ViewEmpty(title=t("No visible rows"), message=t("This view returned no rows for your current access."), icon="inbox", tid="view-empty")
+    else
+      column min-width=0 overflow-x="auto" testId="view-table"
+        column min-width=wide
+          row gap=14 padding="0 10px 8px" min-width=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+            for c in surface.columns key=c.id
+              text c.label flex="1 1 0" min-width=0 font="type.meta" color="ink.muted" text-align=(c.numeric ? "end" : "start") overflow-wrap="anywhere"
+          for r in surface.records key=r.key
+            button class=ViewField press=select(r.key) disabled=loading aria-label=(loading ? t("Loading…") : r.cells.map(c => c.missing ? "—" : c.display).join(" · ")) padding="8px 10px" aria-current=(r.key == picked ? "true" : "false") background-color=(r.key == picked ? "surface.selection" : "transparent") testId=`table-row-${r.key}`
+              for c in r.cells key=c.id
+                if loading
+                  view class=Track flex="1 1 0" min-width=0
+                else
+                  text (c.missing ? "—" : c.display) flex="1 1 0" min-width=0 font=(c.numeric ? "type.strong" : "type.row") color=(c.missing ? "ink.faint" : "ink.primary") font-variant-numeric="tabular-nums" text-align=(c.numeric ? "end" : "start") overflow-wrap="anywhere"
+
+component ViewSchedule
+  props
+    surface: ViewSurface
+    loading: bool
+    picked: string
+    select: action
+  derive timeline = surface.kind == "timeline"
+  view
+    if surface.groups.length == 0 and !loading
+      ViewEmpty(title=t("No visible rows"), message=t("This view returned no rows for your current access."), icon=(surface.kind == "roster" ? "people" : surface.kind == "calendar" ? "calendar" : "timer"), tid=`${surface.kind}-empty`)
+    else
+      column gap=18 min-width=0 testId=`view-${surface.kind}`
+        for group in surface.groups key=group.id
+          column gap=0 min-width=0
+            row gap=8 align-items="center" min-width=0 padding="0 10px 6px"
+              text group.label role="heading" aria-level=3 font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
+              text group.entries.length.toString() font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
+            for entry in group.entries key=entry.key
+              button class=ViewField press=select(entry.key) disabled=loading aria-label=(loading ? t("Loading…") : [entry.title, entry.when, entry.subtitle].filter(part => part != "").join(" · ")) padding="8px 10px" min-height=52 aria-current=(entry.key == picked ? "true" : "false") background-color=(entry.key == picked ? "surface.selection" : "transparent") testId=`entry-${entry.key}`
+                column flex=(timeline ? "0 1 34%" : "1 1 0") min-width=0 gap=3
+                  if loading
+                    view class=Track width="70%"
+                    view class=Track width="45%"
+                  else
+                    text entry.title font="type.strong" overflow-wrap="anywhere"
+                    if entry.when != ""
+                      text entry.when font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                    if entry.subtitle != ""
+                      text entry.subtitle font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                if timeline
+                  row class=Track flex=1 min-width=0 height=8 aria-hidden=true
+                    if !loading
+                      view class=Track margin-inline-start=`${entry.offset}%` width=`${entry.span}%` height=8 background-color="viz.indigo"
+
+component ViewGallery
+  props
+    surface: ViewSurface
+    loading: bool
+    picked: string
+    select: action
+  derive tiles = surface.groups.map(g => g.entries).flat()
+  view
+    if tiles.length == 0 and !loading
+      ViewEmpty(title=t("No visible rows"), message=t("This view returned no rows for your current access."), icon="image", tid="gallery-empty")
+    else
+      row flex-wrap="wrap" gap=14 min-width=0 testId="view-gallery"
+        for tile in tiles key=tile.key
+          button class=ViewTile press=select(tile.key) disabled=loading aria-label=(loading ? t("Loading…") : tile.subtitle == "" ? tile.title : tile.title + " · " + tile.subtitle) flex="1 1 168px" aria-current=(tile.key == picked ? "true" : "false") testId=`tile-${tile.key}`
+            column height=128 align-items="center" justify-content="center" border-radius="radius.well" background-color=(loading ? "viz.track" : "surface.well") overflow="hidden"
+              if !loading
+                image glyph("image") class=IconLarge color="ink.faint" aria-hidden=true
+            column gap=2 padding="8px 4px 4px" min-width=0 min-height=44
+              if loading
+                view class=Track width="66%"
+              else
+                text tile.title font="type.strong" overflow-wrap="anywhere"
+                if tile.subtitle != ""
+                  text tile.subtitle font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
+component ViewSurfaces
+  props
+    surfaces: ViewSurface[]
+    loading: bool
+    picked: string
+    select: action
+  view
+    column gap=28 min-width=0 testId="view-surfaces"
+      for surface in surfaces key=surface.id
+        column gap=12 min-width=0 testId=`surface-${surface.id}`
+          if surface.title != "" or surface.partial
+            row gap=10 align-items="center" min-width=0 flex-wrap="wrap"
+              text (surface.axis == "" ? surface.title : surface.title + " " + t("by") + " " + surface.axis) role="heading" aria-level=2 font="type.section" flex=1 min-width=0 overflow-wrap="anywhere"
+              if surface.partial
+                StatusPill(label=t("First page"), tone="amber", tid=`surface-partial-${surface.id}`)
+          if surface.kind == "metrics"
+            ViewMetricStrip(metrics=surface.metrics, loading=loading, tid=`metrics-${surface.id}`)
+          else if surface.kind == "chart"
+            if loading
+              ViewChartLoading(kind=surface.chartKind, points=surface.points)
+            else
+              ViewChart(kind=surface.chartKind, points=surface.points, valueLabel=surface.valueLabel)
+          else if surface.kind == "table"
+            ViewTable(surface=surface, loading=loading, picked=picked, select=select)
+          else if surface.kind == "gallery"
+            ViewGallery(surface=surface, loading=loading, picked=picked, select=select)
+          else
+            ViewSchedule(surface=surface, loading=loading, picked=picked, select=select)

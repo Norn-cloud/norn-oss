@@ -1,4 +1,4 @@
-use IconAction, IconControl, IconMicro, IconRail, IconSmall, IconTile, PillAction, PrimaryAction, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
+use IconAction, IconControl, IconMicro, IconRail, IconSmall, IconTile, PillAction, PrimaryAction, RowChevron, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
 
 shape PreviewBlock
   id: string
@@ -114,6 +114,8 @@ shape SwitchResult
 
 fn labelDirection(value: string): string = (value.trim() >= "\u0590" and value.trim() <= "\u08ff") or (value.trim() >= "\ufb1d" and value.trim() <= "\ufeff") ? "rtl" : "ltr"
 fn captionPart(part: string): string = part == "prod" or part == "production" ? t("Production") : part == "staging" ? t("Staging") : part == "dev" or part == "development" ? t("Development") : part == "sandbox" ? t("Sandbox") : part == "local" ? t("Local") : part == "owner" or part == "Owner" ? t("Owner") : part == "admin" or part == "Admin" ? t("Admin") : part == "member" or part == "Member" ? t("Member") : part == "viewer" or part == "Viewer" ? t("Viewer") : part == "guest" or part == "Guest" ? t("Guest") : part == "practice" or part == "Practice" ? t("Practice") : part == "sample" or part == "Sample" ? t("Sample") : part
+fn pageTitle(raw: string): string = raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Data lake" ? t("Data lake") : raw == "Lineage" ? t("Lineage") : raw
+fn amountLabel(raw: string): string = raw == "Order value" ? t("Order value") : raw == "Received" ? t("Received") : raw == "Outstanding" ? t("Outstanding") : raw
 fn formatOrgContext(raw: string): string = raw == "" ? "" : raw.split(" · ").map(part => captionPart(part)).join(" · ")
 fn orgNoticeText(raw: string): string = raw == "The workspace selection is invalid. Choose a workspace again." ? t("The workspace selection is invalid. Choose a workspace again.") : raw == "Your session ended. Sign in again." ? t("Your session ended. Sign in again.") : raw == "Workspace access was denied. Choose another workspace." ? t("Workspace access was denied. Choose another workspace.") : raw == "Your workspace changed. Choose a workspace again." ? t("Your workspace changed. Choose a workspace again.") : raw == "The workspace is unavailable. Choose another workspace." ? t("The workspace is unavailable. Choose another workspace.") : raw
 
@@ -247,26 +249,7 @@ component OptionControl
     label: string
     pick: action
     tid: string
-  state expanded = false
-  state term = ""
   derive items = options.items
-  derive matches = items.filter(o => o.label.toLowerCase().includes(term.toLowerCase()))
-  derive title = match first(items.filter(o => o.id == selected)) { case some(o) => o.label, case none => label }
-  action toggle
-    expanded = !expanded
-    term = ""
-  action search(value: string)
-    term = value
-  action select(id: string)
-    expanded = false
-    term = ""
-    focus(`${tid}-trigger`)
-    pick(id)
-  action dismiss(pressed: string)
-    if pressed == "Escape" and expanded
-      expanded = false
-      term = ""
-      focus(`${tid}-trigger`)
   view
     if options.pills and items.length <= 6
       row class=SegmentTrack role="radiogroup" aria-label=label testId=tid
@@ -276,21 +259,101 @@ component OptionControl
             box-shadow=(selected == o.id ? "shadow.control" : "none")
             text o.label font="type.meta" color=(selected == o.id ? "ink.primary" : "ink.muted")
     else
-      column gap=6 max-width="100%" min-width=164 testId=tid key=dismiss
-        button id=`${tid}-trigger` class=RailView press=toggle aria-label=label aria-haspopup="listbox" aria-expanded=expanded aria-controls=`${tid}-options` background-color="surface.well" height=36
-          text title flex=1 font="type.row"
-          image glyph("dropdown") class=IconMicro aria-hidden=true
+      OptionPicker(items=items.map(o => PickItem(id=o.id, label=o.label, note="")), selected=selected, label=label, empty=label, entry=false, optional=false, typed=false, busy=false, hintId="", pick=pick, tid=tid)
+
+shape PickItem
+  id: string
+  label: string
+  note: string
+
+fn pickTestId(tid: string, items: PickItem[], id: string): string = id == "" ? `${tid}-none` : items.filter(o => o.id == id).length > 0 ? `${tid}-${id}` : `${tid}-typed`
+
+component OptionPicker
+  props
+    items: PickItem[]
+    selected: string
+    label: string
+    empty: string
+    entry: bool
+    optional: bool
+    typed: bool
+    busy: bool
+    hintId: string
+    pick: action
+    tid: string
+  state expanded = false
+  state term = ""
+  state chosen = 0
+  state span = 0
+  derive needle = foldAccents(term.trim().toLowerCase())
+  derive searchable = typed or items.length > 6
+  derive found = needle == "" ? items : items.filter(o => foldAccents(o.label.toLowerCase()).includes(needle) or o.id.toLowerCase().includes(needle))
+  derive extra = typed and needle != "" and items.filter(o => o.id.toLowerCase() == term.trim().toLowerCase()).length == 0 ? [PickItem(id=term.trim(), label=t("Use") + " “" + term.trim() + "”", note="")] : optional and needle == "" and selected != "" ? [PickItem(id="", label=t("Clear the choice"), note="")] : []
+  derive shown = found.slice(0, 50).concat(extra)
+  derive title = match first(items.filter(o => o.id == selected)) { case some(o) => o.label, case none => selected == "" ? empty : selected }
+  derive active = expanded and shown.length > 0 ? `${tid}-option-${chosen}` : ""
+  action fit(width: number, height: number)
+    span = max(width, 224)
+  action changed(e: ToggleEvent)
+    expanded = e.newState == "open"
+    term = ""
+    chosen = max(items.map(o => o.id).indexOf(selected), 0)
+    if e.newState == "open"
+      focus(searchable ? `${tid}-search` : `${tid}-options`)
+      scrollIntoView(`${tid}-option-${max(items.map(o => o.id).indexOf(selected), 0)}`, block="nearest")
+  action search(value: string)
+    term = value
+    chosen = 0
+  action select(id: string)
+    hidePopover(`${tid}-list`)
+    focus(`${tid}-trigger`)
+    pick(id)
+  action openKey(k: string, e: KeyboardEvent)
+    if !expanded and !busy and (k == "ArrowDown" or k == "ArrowUp")
+      preventDefault()
+      showPopover(`${tid}-list`, source=`${tid}-trigger`)
+  action listKey(k: string, e: KeyboardEvent)
+    if !e.isComposing
+      if shown.length > 0 and (k == "ArrowDown" or k == "ArrowUp" or k == "Home" or k == "End")
+        preventDefault()
+        let next = k == "Home" ? 0 : k == "End" ? shown.length - 1 : k == "ArrowDown" ? min(chosen + 1, shown.length - 1) : max(chosen - 1, 0)
+        chosen = next
+        scrollIntoView(`${tid}-option-${next}`, block="nearest")
+      else if k == "Enter" or (k == " " and !searchable)
+        preventDefault()
+        match shown.at(chosen)
+          case some(option)
+            select(option.id)
+          case none
+            chosen = 0
+      else if k == "Escape" or k == "Tab"
+        hidePopover(`${tid}-list`)
+        focus(`${tid}-trigger`)
+        if k == "Escape"
+          preventDefault()
+          stopPropagation()
+  view
+    column min-width=(entry ? 0 : 164) max-width="100%" resize=fit testId=tid
+      button id=`${tid}-trigger` class=RailView popovertarget=`${tid}-list` key=openKey disabled=busy aria-label=(title == label ? label : label + ": " + title) aria-haspopup="listbox" aria-expanded=expanded aria-controls=`${tid}-list` aria-describedby=hintId testId=`${tid}-trigger` width="100%" box-sizing="border-box" height="auto" min-height="size.row" background-color=(entry ? "surface.island" : "surface.well") border-width=(entry ? "space.hair" : "0px") border-style="solid" border-color="line.input" border-radius=(entry ? "radius.card" : "rail.radius")
+        text title flex=1 min-width=0 font="type.row" color=(entry and selected == "" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere" testId=`${tid}-chosen`
+        image glyph("dropdown") class=IconMicro color="ink.muted" aria-hidden=true
+      column id=`${tid}-list` popover="auto" toggle=changed position-area="block-end span-inline-end" position-try-fallbacks="flip-block" width=span margin="space.xs" margin-inline=0 padding="space.xs" gap="space.xs" box-sizing="border-box" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.overlay"
         if expanded
-          input value=term input=search autofocus aria-label=`${t("Find an option")} · ${label}` placeholder=t("Find an option") class=TextField
-          scroll max-height=222
-            column id=`${tid}-options` role="listbox" aria-label=label gap=2
-              if matches.length == 0
-                text t("No matching options") role="status" font="type.meta" color="ink.muted" padding="6px 7px"
-              for option in matches key=option.id
-                button class=RailView role="option" press=select(option.id) aria-selected=(selected == option.id) testId=`${tid}-${option.id}` height=36
-                  text option.label flex=1 font="type.row" text-align="start"
+          if searchable
+            input id=`${tid}-search` role="combobox" value=term input=search key=listKey autocomplete="off" aria-expanded=true aria-controls=`${tid}-options` aria-activedescendant=active aria-label=(t("Find an option") + " · " + label) placeholder=(typed ? t("Search or type a value") : t("Find an option")) class=TextField testId=`${tid}-search`
+          scroll max-height="min(264px, 38vh)"
+            column id=`${tid}-options` role="listbox" tabindex=(searchable ? -1 : 0) key=listKey aria-activedescendant=(searchable ? "" : active) aria-label=label
+              for option, at in shown key=option.id
+                button id=`${tid}-option-${at}` class=RailView role="option" tabindex=-1 retainFocus=true press=select(option.id) aria-selected=(selected == option.id) background-color=(at == chosen ? "fill.hover" : "transparent") height="auto" min-height="size.head" box-sizing="border-box" testId=pickTestId(tid, items, option.id)
+                  text option.label flex=1 min-width=0 font="type.row" text-align="start" overflow-wrap="anywhere"
+                  if option.note != ""
+                    text option.note font="type.mono" color="ink.muted" direction="ltr" max-width="45%" overflow-wrap="anywhere"
                   if selected == option.id
                     image glyph("checkmark") class=IconSmall aria-hidden=true
+          if shown.length == 0
+            text t("No matching options") role="status" font="type.meta" color="ink.muted" padding="space.md"
+          if found.length > 50
+            text (t("More results") + ": " + `${found.length - 50}` + ". " + t("Refine the search to see them.")) font="type.meta" color="ink.muted" padding="space.md" overflow-wrap="anywhere"
 
 component MapperRow
   props
@@ -1246,19 +1309,19 @@ component OrganizationPicker
         column gap=10 padding="12px 14px" background-color="viz.gold.soft" role="alert" testId="org-unsaved"
           text t("You have unsaved edits in this tab.") font="type.row" color="ink.primary" overflow-wrap="anywhere"
           row gap=8 justify-content="flex-end" align-items="center" flex-wrap="wrap"
-            button class=PillAction press=keepWorking autofocus testId="org-keep-working"
-              text t("Keep working")
             button class=PrimaryAction press=discardAndSwitch align-self="center" testId="org-discard-switch"
               text t("Discard and switch")
+            button class=PillAction press=keepWorking autofocus testId="org-keep-working"
+              text t("Keep working")
       view height=1 flex-shrink=0 background-color="line.hairline"
       if leaving
         column gap=10 padding="12px 14px" testId="org-sign-out-confirm"
           text t("Sign out across this browser?") role="alert" font="type.row" overflow-wrap="anywhere"
           row gap=8 justify-content="flex-end" align-items="center" flex-wrap="wrap"
-            button class=PillAction press=askSignOut autofocus
-              text t("Cancel")
             button class=PrimaryAction press=signOut align-self="center" testId="org-sign-out-now"
               text t("Sign out")
+            button class=PillAction press=askSignOut autofocus
+              text t("Cancel")
       else
         row align-items="center" gap=4 padding=6
           button class=RailAction press=settings padding="0 10px" testId="org-settings"
@@ -1300,16 +1363,16 @@ component EntryOption
   resource writing = exactPage() as shape Writing
   view
     button class=WorkLink padding="13px 10px" gap=14 press=choose(item) disabled=busy testId=tid min-height=68 border-radius=12
-      row width=38 height=38 border-radius=19 background-color="surface.well" flex-shrink=0 justify-content="center" align-items="center" aria-hidden=true
+      row width=38 height=38 border-radius="radius.pill" background-color="surface.well" flex-shrink=0 justify-content="center" align-items="center" aria-hidden=true
         if mark != ""
           text mark color="ink.primary" font="type.strong"
         else
-          image iconSource(icon) font-size=17 color="ink.primary"
+          image iconSource(icon) class=IconAction color="ink.primary"
       column flex=1 min-width=0 gap=2
         text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
         if note != ""
           text note font="type.row" color="ink.muted" overflow-wrap="anywhere"
-      image glyphDir("forward", writing.dir) font-size=13 color="ink.muted" aria-hidden=true
+      RowChevron(dir=writing.dir)
 
 component HairlineTable
   slot

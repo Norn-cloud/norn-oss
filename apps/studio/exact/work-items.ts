@@ -1,5 +1,6 @@
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
+import type { RecordGroup, RecordLifecycle, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
@@ -25,11 +26,13 @@ export function dayLabel(iso: string) {
 }
 
 export function recordInitials(title:string) {
-  return title.normalize("NFC").trim().split(/\s+/).flatMap(word => {
+  const marks = title.normalize("NFC").trim().split(/\s+/).flatMap(word => {
     const first = word.replace(/^ال(?=\p{L}{2})/u,"").match(/\p{L}\p{M}*/u)?.[0]
     const initial = first?.toLocaleUpperCase().match(/^\p{L}\p{M}*/u)?.[0]
     return initial ? [initial] : []
-  }).slice(0,2).join("")
+  })
+  const arabic = /^\p{Script=Arabic}/u
+  return marks.filter(mark => arabic.test(mark) === arabic.test(marks[0] ?? "")).slice(0,2).join("")
 }
 
 export async function digest(value: unknown) {
@@ -90,20 +93,37 @@ export type WorkContext = {
   roles: readonly string[]
   practice: boolean
   clock?: WorkClock
+  locale?: string
   assignees?: readonly { id: string; name: string }[]
   read: (objectType: string) => Promise<CellRow[]>
+  names?: ReadonlyMap<string, string>
+  people?: (action: string) => Promise<Record<string, { id: string; name: string }[]> | null>
 }
 
 export type Command = WorkCommand
 
+export type WorkFieldKind = "text" | "int" | "decimal" | "bool" | "date" | "instant" | "duration" | "enum" |
+  "currency" | "quantity" | "reference" | "json" | "money"
+export type WorkFieldOption = { id: string; label: string; unit?: string; fills?: WorkFormAnswer[] }
+
 export type WorkFormField = {
   key: string
   label: string
-  kind: "text" | "int" | "bool" | "date"
+  kind: WorkFieldKind
   required: boolean
   value: string
+  unit?: string
+  unitFrom?: string
+  hint?: string
+  code?: string
+  detail?: string
+  options?: WorkFieldOption[]
 }
 
+export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
+export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
+
+export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean }
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
 
@@ -116,9 +136,17 @@ export type Offer = {
   fields?: WorkFormField[]
   choices?: { id: string; name: string }[]
   optional?: boolean
+  primary?: boolean
   recovery?: boolean
+  effects?: WorkEffect[]
+  effectSummary?: string
+  outcomes?: WorkOutcome[]
+  supplied?: string[]
+  elsewhere?: boolean
   command: (value: string) => Command
-  commandFields?: (values: Record<string, string>) => Command
+  commandFields?: (values: Record<string, string>) => Command | Promise<Command>
+  supply?: (values: Record<string, string>) => Promise<Record<string, string>>
+  review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
 }
 
 export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"
@@ -127,7 +155,7 @@ export type WorkHighlight = { id: string; label: string; value: string; tone?: T
 export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
 export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
 
-export type Reveal = { label: string; objectType: string; id: string; version: number; property: string }
+export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
 
 export type WorkItem = {
   id: string
@@ -135,11 +163,13 @@ export type WorkItem = {
   title: string
   amount: string
   amountLabel?: string
+  coded?: boolean
   amountDetailOnly?: boolean
   status: string
   tone: Tone
   owner: string
   reason: string
+  waiting?: string
   attention: boolean
   intake?: { action: string; label: string }
   contributions: Record<string, string>
@@ -147,6 +177,12 @@ export type WorkItem = {
   highlights?: WorkHighlight[]
   progress?: WorkProgress[]
   reveals?: Reveal[]
+  groups?: RecordGroup[]
+  lifecycle?: RecordLifecycle
+  related?: RelatedGroup[]
+  activity?: string
+  guarded?: boolean
+  fieldNames?: Readonly<Record<string, string>>
   history: WorkEvent[]
   offers: Offer[]
 }
@@ -156,7 +192,9 @@ export type WorkList = {
   rows: WorkItem[]
   metrics: (Fact & { id: string })[]
   empty: string
+  emptyCode?: "attention" | "first" | "none"
   importHint?: string
+  table?: { columns: TableColumn[]; rows: TableRow[] }
   offers: Offer[]
 }
 
@@ -175,9 +213,11 @@ export type WorkAdapter = {
   namespace: string
   roles: readonly string[]
   actions: readonly string[]
+  stepNames?: readonly { id: string; label: string }[]
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   refusalMessage?: (code: string) => string | undefined
   refusalStatus?: (code: string) => RefusalStatus | undefined
   load: (context: WorkContext) => Promise<WorkList>
+  bind?: (command: Command, scope: "record" | "setup" | "import") => import("./work-pages.ts").WorkBinding
 }

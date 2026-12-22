@@ -1,0 +1,131 @@
+use IconControl, PillAction, glyph from "./controls.contract"
+use chartInk from "./chart.contract"
+
+shape GridColumn
+  id: string
+  label: string
+  kind: string
+  width: number
+  numeric: bool
+  sortable: bool
+  sort: string
+
+shape GridCell
+  id: string
+  kind: string
+  text: string
+  full: string
+  tone: string
+  ref: string
+  width: number
+  numeric: bool
+
+shape GridRow
+  key: string
+  label: string
+  cells: GridCell[]
+
+shape GridData
+  state: string
+  columns: GridColumn[]
+  rows: GridRow[]
+  total: number
+  hasMore: bool
+  sortBy: string
+  sortDir: string
+  width: number
+
+component Grid
+  props
+    grid: GridData
+    label: string
+    height: number
+    selectable: bool
+    emptyLabel: string
+    sort: action
+    more: action
+    open: action
+    tid: string
+  slot
+    selectedKeys = picked
+    allSelected = everything
+    selectedCount = count
+    clearSelection = clear
+  state everything = false
+  state picked: string[] = []
+  state expanded = ""
+  derive count = everything ? max(0, grid.total - picked.length) : picked.length
+  derive span = grid.width + (selectable ? 44 : 0)
+  derive ready = grid.state == "ready"
+  action toggle(key: string, on: bool)
+    if on == everything
+      picked = picked.filter(k => k != key)
+    else
+      picked = picked.concat([key])
+  action toggleAll(on: bool)
+    everything = on
+    picked = []
+  action clear
+    everything = false
+    picked = []
+  action reveal(key: string)
+    expanded = key
+  action conceal(key: string, e: FocusEvent)
+    if expanded == key and !e.within
+      expanded = ""
+  action reach
+    if grid.hasMore
+      more()
+  view
+    column height=height min-width=0 box-sizing="border-box" overflow="hidden" border-radius="radius.panel" background-color="surface.island" border-width="space.hair" border-style="solid" border-color="line.border" testId=tid
+      if selectable and count > 0
+        row min-height="segment.compact" flex-shrink=0 gap="space.md" align-items="center" flex-wrap="wrap" padding="space.xs space.md space.xs space.lg" background-color="surface.selection" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" role="group" aria-label=t("Bulk actions") testId=`${tid}-bulk`
+          text `${formatNumber(count, "decimal")} ${t("selected")}` font="type.row" font-weight=500 font-variant-numeric="tabular-nums" flex="1 1 auto" min-width=0 role="status"
+          children
+          button class=PillAction press=clear testId=`${tid}-clear`
+            text t("Clear selection")
+      view flex=1 min-height=0 overflow-x="auto" overflow-y="hidden" testId=`${tid}-scroller`
+        column height="100%" min-width=span
+          row flex-shrink=0 min-height="size.head" align-items="center" background-color="surface.ground" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
+            if selectable
+              view width="segment.compact" flex-shrink=0 display="flex" align-items="center" justify-content="center"
+                input type="checkbox" checked=(everything and picked.length == 0) change=toggleAll disabled=!ready aria-label=t("Select all rows") testId=`${tid}-all`
+            for c in grid.columns key=c.id
+              button press=sort(c.id) display="flex" flex-direction="row" align-items="center" gap="space.xs" min-width=0 height="size.head" box-sizing="border-box" padding="0 space.lg" border-width=0 background-color="transparent" color="ink.muted" font="type.meta" font-weight=500 cursor="pointer" disabled=(!c.sortable or !ready) flex-grow=1 flex-shrink=0 flex-basis=c.width justify-content=(c.numeric ? "flex-end" : "flex-start") aria-label=(c.sort == "asc" ? `${c.label}, ${t("sorted ascending")}` : c.sort == "desc" ? `${c.label}, ${t("sorted descending")}` : c.label) title=c.label testId=`${tid}-head-${c.id}`
+                :focus-visible
+                  outline="focus.ring solid rail.focus" outline-offset="-2px"
+                text c.label min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color=(c.sort == "" ? "ink.muted" : "ink.primary")
+                if c.sort != ""
+                  image (c.sort == "asc" ? glyph("up") : glyph("down")) class=IconControl aria-hidden=true
+          if grid.state == "loading"
+            column flex=1 min-height=0 overflow="hidden" aria-busy=true role="status" aria-label=t("Loading")
+              for i in range(8) key=i
+                row min-height="size.row" flex-shrink=0 gap="space.xl" align-items="center" padding="0 space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" aria-hidden=true
+                  for c in grid.columns key=c.id
+                    view flex-grow=1 flex-shrink=0 flex-basis=(c.width - 24) height="space.md" border-radius="radius.pill" background-color="viz.track"
+          else if !ready
+            column flex=1 min-height=0 align-items="center" justify-content="center" padding="space.xl"
+              text emptyLabel font="type.row" color="ink.muted" text-align="center" role="status" testId=`${tid}-empty`
+          else
+            list appearance="none" virtualized=true estimated-item-height=41 initial-item-count=24 flex=1 min-height=0 reachend=reach reach-margin="100%" aria-label=label testId=`${tid}-rows`
+              for r in grid.rows key=r.key
+                row min-height="size.row" align-items="center" box-sizing="border-box" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" background-color=(everything != picked.includes(r.key) ? "surface.selection" : "surface.island") tabindex=0 aria-label=r.label focusin=reveal(r.key) focusout=conceal(r.key) testId=`${tid}-row-${r.key}`
+                  if selectable
+                    view width="segment.compact" flex-shrink=0 display="flex" align-items="center" justify-content="center"
+                      input type="checkbox" checked=(everything != picked.includes(r.key)) change=toggle(r.key) aria-label=`${t("Select row")} ${r.key}` testId=`${tid}-pick-${r.key}`
+                  for c in r.cells key=c.id
+                    view flex-grow=1 flex-shrink=0 flex-basis=c.width min-width=0 box-sizing="border-box" padding="space.md space.lg" display="flex" align-items="center" gap="space.sm" justify-content=(c.numeric ? "flex-end" : "flex-start") title=c.full
+                      if c.kind == "status" and c.full != ""
+                        view width="space.sm" height="space.sm" flex-shrink=0 border-radius="radius.pill" background-color=chartInk(c.tone) aria-hidden=true
+                      if c.kind == "reference" and c.ref != ""
+                        button press=open(c.ref) display="flex" align-items="center" min-width=0 max-width="100%" padding=0 border-width=0 background-color="transparent" color="ink.indigo" font="type.row" cursor="pointer" text-align="start" aria-label=c.full testId=`${tid}-open-${r.key}-${c.id}`
+                          :focus-visible
+                            outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+                          text c.text min-width=0 white-space=(expanded == r.key ? "normal" : "nowrap") overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
+                      else
+                        text c.text font="type.row" color=(c.full == "" ? "ink.muted" : "ink.primary") min-width=0 white-space=(expanded == r.key ? "normal" : "nowrap") overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric=(c.numeric ? "tabular-nums" : "normal") direction=(c.numeric ? "ltr" : "inherit") text-align=(c.numeric ? "end" : "start")
+      row flex-shrink=0 min-height="segment.desktop" align-items="center" gap="space.md" padding="0 space.lg" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" testId=`${tid}-count`
+        text (ready ? `${formatNumber(grid.rows.length, "decimal")} / ${formatNumber(grid.total, "decimal")}` : "") font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" direction="ltr" role="status"
+        if grid.hasMore
+          button class=PillAction press=reach testId=`${tid}-more`
+            text t("Show more")

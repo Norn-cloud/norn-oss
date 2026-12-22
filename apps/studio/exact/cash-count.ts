@@ -1,3 +1,4 @@
+import { numeral } from "./work-form.ts"
 import { minorUnits, money } from "./work-items.ts"
 import type { Command, Fact, Offer, RefusalStatus, WorkAdapter, WorkContext, WorkHighlight, WorkItem, WorkList } from "./work-items.ts"
 
@@ -14,7 +15,7 @@ function text(input: unknown): string {
 function amount(input: unknown): string | undefined {
   if (typeof input === "number" && Number.isFinite(input)) input = String(input)
   if (typeof input !== "string") return undefined
-  const raw = input.trim()
+  const raw = numeral(input)
   if (!/^(?:0|[1-9]\d{0,6})(?:\.\d{1,2})?$/.test(raw)) return undefined
   const [whole = "0", fraction = ""] = raw.split(".")
   const cents = BigInt(whole) * 100n + BigInt((fraction + "00").slice(0, 2))
@@ -36,7 +37,7 @@ function recordedVariance(input: unknown, currency: string): bigint | undefined 
 
 function person(id: string, context: WorkContext) {
   const handle = id.replace(/^user:/,"")
-  return context.assignees?.find(member => member.id === id || member.id === handle)?.name ?? handle
+  return context.assignees?.find(member => member.id === id || member.id === handle)?.name ?? context.names?.get(id) ?? handle
 }
 
 const refusals: Readonly<Record<string, readonly [RefusalStatus, string]>> = {
@@ -97,7 +98,7 @@ function activeOffers(account: Row, count: Row | undefined, review: Row | undefi
       field: "Starting float in " + currency,
       command: raw => {
         const expected_balance = amount(raw)
-        if (!expected_balance) throw Error("Enter a " + currency + " amount with up to two decimal places")
+        if (!expected_balance) throw Error("Enter an amount in " + currency + " with up to two decimal places")
         return action("open_shift", { account: account.id }, { expected_balance, previous_shift: shift })
       },
     }]
@@ -120,7 +121,7 @@ function activeOffers(account: Row, count: Row | undefined, review: Row | undefi
       field: "Cash counted in " + currency,
       command: raw => {
         const counted_amount = amount(raw)
-        if (!counted_amount) throw Error("Enter a " + currency + " amount with up to two decimal places")
+        if (!counted_amount) throw Error("Enter an amount in " + currency + " with up to two decimal places")
         return action("submit_count", {
           account: account.id,
           count: "count-" + key,

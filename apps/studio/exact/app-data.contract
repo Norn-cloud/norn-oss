@@ -1,5 +1,5 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use SegmentTrack, tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well from "./registry.contract"
+use SegmentTrack, tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle from "./registry.contract"
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 use ProvenanceWeave from "./provenance-weave.contract"
 use Line, Viewport, SectionTab, SampleChip from "./app-frame.contract"
@@ -136,7 +136,7 @@ component Studio
       traceView = id
   view
     column gap=20 testId="studio"
-      PageHeader(title=page, subtitle=(lake ? t("Source files and their destinations") : trace ? t("Follow a value from the source to its destination") : t("Source fields and transformation rules")), ltr=false, level=1, tid="data-title")
+      PageHeader(title=pageTitle(page), subtitle=(lake ? t("Source files and their destinations") : trace ? t("Follow a value from the source to its destination") : t("Source fields and transformation rules")), ltr=false, level=1, tid="data-title")
         if expected == ""
           SampleChip()
         if !lake

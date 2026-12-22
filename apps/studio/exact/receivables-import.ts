@@ -155,7 +155,7 @@ export async function planReceivables(context: WorkContext, source: string, samp
       const fixed = { source_system: system, source_ref: reference, order_ref: order, customer, account_ref: account, currency }
       const fields = { credit_code: code, source_version: Number(version), direction: kind, amount_minor: amount,
         booking_date: booked, observed_at: instant(booked,observed,context.clock) }
-      const input = { ...fields, digest: await digest([fixed,fields]) }
+      const input = { ...fields, digest: await digest([fixed,fields]), entry_method: "statement_import" }
       const existing = byCredit.get(code)
       if (existing) {
         if (existing.values.digest !== input.digest) throw Error("This statement version has different data. Use a new version for a correction.")

@@ -34,12 +34,15 @@ test("Exact consumes admitted explorer tabs, grouping, palette, and selection po
   expect(view.tabs.items.find(x => x.id === "Lineage")?.label).toBe("Mappings")
   expect(view.tabs.items.map(x => x.id)).toEqual(["Relationships","Fields","Records","Lineage"])
   expect(view.groupings.items.map(x => x.id)).toEqual(["Links","Source"])
-  expect(view.layouts[0]?.windows[0]?.islands[0]?.tone).toBe(config.palette[3])
+  const island = (layouts: typeof view.layouts, index: number) => layouts[index]?.windows[0]?.islands[0]
+  expect(island(view.layouts,0)).toMatchObject({id:"Unlinked",tone:"neutral"})
+  expect(island(view.layouts,1)?.tone).toBe(config.palette[0]!)
   expect(view.items.find(x => x.id === "asset.A")?.tone).toBe("gold")
   expect(exploreOntology(types,uiLimits(),{},{...config,selection:"first"}).initial).toBe("asset.A")
   const custom = {...config,palette:[...config.palette].reverse()}
   expect(exploreOntology(types,uiLimits(),{},custom).items.find(x => x.id === "asset.A")?.tone).toBe(custom.palette[6]!)
   expect(objectTone("asset.A",explorerColors(custom))).toBe(custom.palette[6]!)
+  expect(island(exploreOntology(types,uiLimits(),{},custom).layouts,1)?.tone).toBe(custom.palette[0]!)
 })
 
 test("mapping definitions cannot be labeled as record lineage", () => {

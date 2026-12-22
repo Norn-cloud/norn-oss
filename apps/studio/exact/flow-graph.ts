@@ -4,7 +4,7 @@ import { pipelineTrace } from "./pipeline.ts"
 
 export type FlowNode = {
   id: string
-  key?: string
+  key: string
   kind: "state" | "action" | "source" | "mapping" | "transform" | "condition" | "join" | "records" | "add" | "test"
   title: string
   detail: string
