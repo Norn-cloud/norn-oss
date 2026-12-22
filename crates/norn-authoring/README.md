@@ -269,6 +269,22 @@ record ending in `recorded`. Keep measured values on the original observation.
 The recording step reads only its own status. Keep expected quantities out of
 the recorder's read grants and handle adjustments and approvals separately.
 
+### Check authority again on a repeat
+
+A repeated request with the same idempotency key returns its recorded result
+without running the action's refusals again. Set `authority` on an action to the
+name of the consumed or pinned object that carries the caller's authority, such
+as a grant. A repeat then runs every refusal that reads that object against its
+current state. The author of the original request receives
+`action.recorded_access_ended` once one of them refuses. Nothing is written.
+
+At least one refusal must read the named object. It may not read a value that
+the action itself changes or release a marked value. `authority` cannot be
+combined with `review`, `confidentialOutcome` or a produced type that uses a
+naming series. The compiler reserves the boolean system parameter
+`__norn_replay_authority_v1` for these actions. Older native hosts refuse them.
+WebAssembly can load the pack but refuses these actions locally.
+
 ### Record a blind count
 
 Use the paired [survey actions](../norn-cli/tests/fixtures/v2/count_recording.ts)

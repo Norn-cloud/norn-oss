@@ -665,6 +665,37 @@ mod tests {
     }
 
     #[test]
+    fn a_declared_authority_needs_a_check_that_the_action_cannot_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = crate::test_support::authorized_visit()?;
+        let (report, admitted) = count_fixture_admission(&source)?;
+        assert!(admitted, "{report}");
+        for (from, to, reason) in [
+            (
+                "authority: \"auth\"",
+                "authority: \"site\"",
+                "no refusal checks authority",
+            ),
+            (
+                "authority: \"auth\"",
+                "authority: \"visit\"",
+                "is not a valid name here",
+            ),
+            (
+                "  id: \"suspend_authority\",\n",
+                "  id: \"suspend_authority\",\n  authority: \"auth\",\n",
+                "which the action can change",
+            ),
+        ] {
+            let changed = source.replacen(from, to, 1);
+            assert_ne!(changed, source);
+            let (report, admitted) = count_fixture_admission(&changed)?;
+            assert!(!admitted && report.contains(reason), "{reason}: {report}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn reopening_requires_a_fresh_revision_and_independent_approval()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut parts =

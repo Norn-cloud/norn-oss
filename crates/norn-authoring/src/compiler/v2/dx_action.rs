@@ -19,10 +19,11 @@ use super::model::{
 use super::syntax::{Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id};
 use crate::compiler::types::CompileError;
 
-const ACTION_MEMBERS: [&str; 18] = [
+const ACTION_MEMBERS: [&str; 19] = [
     "id",
     "review",
     "decisionBasis",
+    "authority",
     "ownedRows",
     "consumes",
     "pins",
@@ -166,6 +167,18 @@ pub(super) fn action(
         }
         None => (None, None),
     };
+    let authority = record
+        .get("authority")
+        .map(|node| {
+            let name = scope.string(node)?;
+            contract
+                .bindings
+                .iter()
+                .any(|binding| binding.name == name && binding.mode != BindingMode::Produce)
+                .then(|| name.to_owned())
+                .ok_or_else(|| name_error(node, name))
+        })
+        .transpose()?;
     let mut decl = ActionDecl {
         contract,
         input_schema: inputs,
@@ -188,7 +201,14 @@ pub(super) fn action(
         review: None,
         decision_basis,
         count_binding,
+        authority,
     };
+    if decl.authority.is_some() {
+        decl.system_params.insert(
+            norn_ir::v2::decision::AUTHORITY_CAPABILITY.into(),
+            CoreType::Bool,
+        );
+    }
     if decl.decision_basis.is_some() {
         decl.system_params.insert(
             norn_ir::v2::decision::DECISION_CAPABILITY.into(),
