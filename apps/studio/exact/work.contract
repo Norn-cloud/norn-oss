@@ -6,7 +6,7 @@ use Island from "./app-frame.contract"
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
 use DecidePage from "./decide.contract"
-use ChatPage, NewChat, ChatsPage, ChatSpace, ChatLines, ChatFound, ChatPlace, Presence, chatUnread from "./chat.contract"
+use ChatPage, NewChat, ChatsPage, ChatSpace, ChatLines, ChatFound, ChatPlace, ChatAsk, Presence, chatUnread from "./chat.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
@@ -631,7 +631,7 @@ component WorkSpace
     switchSpace("studio")
   resource presence = exactPage() as shape Presence
   derive chatSource = chatSpaces.filter(c => c.space == spaceId).map(c => c.source).join("")
-  resource chats = chatList(pin, chatSource, "latest", writing.lang) when chatSource != "" as shape ChatLines else empty()
+  resource chats = workQueue("@chats:" + chatSource, pin, "", ChatAsk(ask="latest", page="", record="", locale=writing.lang)) when chatSource != "" as shape ChatLines else empty()
   derive talks = apps.filter(a => chatSpaces.some(c => c.canStart and c.space == a.space)).map(a => a.id)
   state lastPage = ""
   state lastRecord = ""
@@ -661,7 +661,7 @@ component WorkSpace
     aboutRecord = record
     match first(apps.filter(a => a.id == place))
       case some(app)
-        send found = chatAbout(pin, chatSpaces.filter(c => c.space == app.space).map(c => c.source).join(""), place, record)
+        send found = workQueue("@chats:" + chatSpaces.filter(c => c.space == app.space).map(c => c.source).join(""), pin, "", ChatAsk(ask="about", page=place, record=record, locale=writing.lang))
       case none
         aboutPage = ""
   action goToChat

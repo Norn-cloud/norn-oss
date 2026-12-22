@@ -11,7 +11,7 @@ import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailab
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
 import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
-import { chatAbout, chatAct, chatCard, chatList, chatPage } from "./chats.ts"
+import { chatRead, chatStep, isChats } from "./chats.ts"
 import { workNames, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
@@ -388,6 +388,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
+  if (name === "workQueue" && isChats(args[0])) return chatRead(workSend,adapters,...args as [string,string,string,unknown])
   if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
   if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
   if (name === "previewPlan") return previewPlan(...args as [string,unknown])
@@ -396,12 +397,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "submitStep" && isChats(args[0])) return chatStep(workSend,adapters,...args as [string,string,string,string,unknown])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
-  if (name === "chatList") return chatList(workSend,adapters,...args as [string,string,string,string])
-  if (name === "chatPage") return chatPage(workSend,adapters,...args as [string,string,string,string])
-  if (name === "chatAbout") return chatAbout(workSend,adapters,...args as [string,string,string,string])
-  if (name === "chatCard") return chatCard(workSend,adapters,...args as [string,string,string,string,string])
-  if (name === "chatAct") return chatAct(workSend,adapters,...args as [string,string,string,string,unknown])
   if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
   if (name === "workReturn") return workReturn(workSend,...args as [string,string,string,string,string,unknown])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])

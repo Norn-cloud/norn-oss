@@ -30,6 +30,7 @@ shape ChatCard
   tone: string
   note: string
   label: string
+  reference: string
   page: string
   record: string
 
@@ -80,6 +81,12 @@ shape ChatDraft
   page: string
   record: string
 
+shape ChatAsk
+  ask: string
+  page: string
+  record: string
+  locale: string
+
 shape ChatPlace
   page: string
   record: string
@@ -127,6 +134,8 @@ component AttachedCard
               text t("Page") font="type.meta" color="ink.muted"
             else
               text card.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if card.reference != ""
+                text card.reference font="type.meta" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
               if card.status != ""
                 view class=Dot background-color=vizColor(card.tone) aria-hidden=true
                 text card.status font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -229,7 +238,7 @@ component ChatPage
     manageTest: action
   resource writing = exactPage() as shape Writing
   resource presence = exactPage() as shape Presence
-  resource info = chatPage(pin, source, chatId, writing.lang) as shape ChatView else empty()
+  resource info = workQueue("@chats:" + source, pin, chatId, ChatAsk(ask="page", page="", record="", locale=writing.lang)) as shape ChatView else empty()
   state words = ""
   state page = ""
   state record = ""
@@ -237,7 +246,7 @@ component ChatPage
   state renaming = false
   state title = ""
   state shownFor = ""
-  resource attached = chatCard(pin, source, page, record, writing.lang) when page != "" as shape ChatCard else empty()
+  resource attached = workQueue("@chats:" + source, pin, "", ChatAsk(ask="card", page=page, record=record, locale=writing.lang)) when page != "" as shape ChatCard else empty()
   mutation posted as shape ChatResult then sent
   mutation altered as shape ChatResult then settled
   derive busy = pending(posted) or pending(altered)
@@ -277,7 +286,7 @@ component ChatPage
   action post
     if !busy and (words.trim() != "" or page != "")
       altered = none
-      send posted = chatAct(pin, source, "post_message", chatId, draft("", words, "", page, record))
+      send posted = submitStep("@chats:" + source, pin, chatId, "post_message", draft("", words, "", page, record), "")
   action typed(k: string, e: KeyboardEvent)
     if k == "Enter" and !compact and !e.shiftKey and !e.isComposing
       preventDefault()
@@ -304,10 +313,10 @@ component ChatPage
         shownFor = chatId
   action save(id: string, value: string)
     posted = none
-    send altered = chatAct(pin, source, "edit_message", chatId, draft(id, value, "", "", ""))
+    send altered = submitStep("@chats:" + source, pin, chatId, "edit_message", draft(id, value, "", "", ""), "")
   action remove(id: string)
     posted = none
-    send altered = chatAct(pin, source, "delete_message", chatId, draft(id, "", "", "", ""))
+    send altered = submitStep("@chats:" + source, pin, chatId, "delete_message", draft(id, "", "", "", ""), "")
   action retitle(value: string)
     title = value
   action choose(id: string)
@@ -316,13 +325,13 @@ component ChatPage
       renaming = true
     else
       posted = none
-      send altered = chatAct(pin, source, (id == "archive" ? "archive_chat" : "reopen_chat"), chatId, draft("", "", "", "", ""))
+      send altered = submitStep("@chats:" + source, pin, chatId, (id == "archive" ? "archive_chat" : "reopen_chat"), draft("", "", "", "", ""), "")
   action stopRename
     renaming = false
   action rename
     if !busy and title.trim() != ""
       posted = none
-      send altered = chatAct(pin, source, "rename_chat", chatId, draft("", "", title, "", ""))
+      send altered = submitStep("@chats:" + source, pin, chatId, "rename_chat", draft("", "", title, "", ""), "")
   view
     PageHead(title=(ready ? info.title : t("Chat")), note="", level=1, testing=testing, manageTest=manageTest)
       view flex=1
@@ -420,7 +429,7 @@ component NewChat
     testing: string
     manageTest: action
   resource writing = exactPage() as shape Writing
-  resource attached = chatCard(pin, source, about.page, about.record, writing.lang) when about.record != "" as shape ChatCard else empty()
+  resource attached = workQueue("@chats:" + source, pin, "", ChatAsk(ask="card", page=about.page, record=about.record, locale=writing.lang)) when about.record != "" as shape ChatCard else empty()
   state title = ""
   state touched = false
   mutation started as shape ChatResult then finish
@@ -430,7 +439,7 @@ component NewChat
     touched = true
   action start
     if !pending(started) and named.trim() != ""
-      send started = chatAct(pin, source, "start_chat", "", draft("", "", named, about.page, about.record))
+      send started = submitStep("@chats:" + source, pin, "", "start_chat", draft("", "", named, about.page, about.record), "")
   action finish
     match started
       case some(r)
@@ -470,7 +479,7 @@ component ChatsPage
     testing: string
     manageTest: action
   resource writing = exactPage() as shape Writing
-  resource all = chatList(pin, source, "all", writing.lang) as shape ChatLines else empty()
+  resource all = workQueue("@chats:" + source, pin, "", ChatAsk(ask="all", page="", record="", locale=writing.lang)) as shape ChatLines else empty()
   action update
     refresh all
   view

@@ -8,7 +8,7 @@ const together = 5 * 60_000
 const tones = ["violet", "sky", "emerald", "amber"] as const
 
 type Target = { kind: string; type: string; id: string }
-const noCard = { kind: "", state: "", title: "", status: "", tone: "neutral", note: "", label: "", page: "", record: "" }
+const noCard = { kind: "", state: "", title: "", status: "", tone: "neutral", note: "", label: "", reference: "", page: "", record: "" }
 type Card = typeof noCard
 const refusedCard = (kind: string): Card => ({ ...noCard, kind, state: "denied" })
 
@@ -71,7 +71,8 @@ function cards(send: Send, adapters: readonly WorkAdapter[], { active }: Room, l
       if (!lists.has(page.id)) lists.set(page.id, listed(page.id))
       const list = await lists.get(page.id)!.catch(() => undefined)
       const row = list?.rows.find(row => row.id === id)
-      if (list && row) return { kind, state: "ready", title: row.title, status: row.status, tone: row.tone, note: row.amountDetailOnly ? "" : row.amount, label: list.label, page: page.id, record: id }
+      if (list && row) return { kind, state: "ready", title: row.title, status: row.status, tone: row.tone, note: row.amountDetailOnly ? "" : row.amount, label: list.label,
+        reference: row.coded || row.title.split(" · ").includes(id) ? "" : id, page: page.id, record: id }
     }
     return refusedCard(kind)
   }
@@ -169,3 +170,23 @@ function commandOf(source: GeneratedChats, verb: string, chat: string, key: stri
     default: throw Error("Unknown chat action")
   }
 }
+
+const mark = "@chats:"
+export const isChats = (page: unknown): page is string => typeof page === "string" && page.startsWith(mark)
+
+export async function chatRead(send: Send, adapters: readonly WorkAdapter[], place: string, pin: string, id: string, raw: unknown) {
+  const { ask, page, record, locale } = raw && typeof raw === "object" ? raw as Record<string, unknown> : {}, source = place.slice(mark.length)
+  if (![ask, page, record, locale].every(item => typeof item === "string")) throw Error("Invalid chat question")
+  const from = page as string, item = record as string, language = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale as string) ? locale as string : "en"
+  switch (ask) {
+    case "latest":
+    case "all": return chatList(send, adapters, pin, source, ask, language)
+    case "page": return chatPage(send, adapters, pin, source, id, language)
+    case "about": return chatAbout(send, adapters, pin, source, from, item)
+    case "card": return chatCard(send, adapters, pin, source, from, item, language)
+    default: throw Error("Unknown chat question")
+  }
+}
+
+export const chatStep = (send: Send, adapters: readonly WorkAdapter[], place: string, pin: string, chat: string, verb: string, value: unknown) =>
+  chatAct(send, adapters, pin, place.slice(mark.length), verb, chat, value)
