@@ -1821,7 +1821,7 @@ component WorkRecord
       ended()
     ran = info.running ? recordId : ""
   task tellEnd when current(info) and info.available key=(recordId + (info.running ? ":running" : ""))
-    change(followRunning)
+    after(1, followRunning)
   action nextTab(id: string)
     tab = id
   action showAll
