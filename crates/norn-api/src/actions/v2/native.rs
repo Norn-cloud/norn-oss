@@ -463,6 +463,26 @@ fn call_input(ids: BTreeMap<String, String>, input: RuntimeObject) -> RuntimeObj
     ])
 }
 
+pub(super) fn preflights<E: SqlEngine>(
+    host: &DevHost<E>,
+    subject: &str,
+    msg: ActionMsg,
+    now: u64,
+) -> bool {
+    !msg.idempotency_key
+        .starts_with(crate::principal::TIMER_KEY_PREFIX)
+        && execute(
+            host,
+            subject.to_owned(),
+            msg,
+            now,
+            Execution::Preview,
+            None,
+            None,
+        )
+        .is_ok()
+}
+
 pub(super) fn authorizes<E: SqlEngine>(
     host: &DevHost<E>,
     subject: &str,

@@ -249,9 +249,7 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
     }
     let subject = principal.subject.clone();
     let permitted = message(action, verb, body.as_bytes())
-        .ok()
-        .and_then(|msg| native::authorizes(host, &subject, &msg, &hosted.primary(&msg)?))
-        .unwrap_or(false);
+        .is_ok_and(|msg| hosted.permits(host, &subject, msg, now_ms));
     let readable = |cell: &Cell<E>, key: &FactKey| key_readable(host, access, &subject, cell, key);
     let caller = Caller {
         principal,
@@ -745,6 +743,21 @@ impl HostedCell {
             receipt,
             super::ActionCallOutcome::Replayed,
         ))
+    }
+
+    fn permits<E: SqlEngine>(
+        &self,
+        host: &DevHost<E>,
+        subject: &str,
+        msg: ActionMsg,
+        now_ms: u64,
+    ) -> bool {
+        if self.shared.defs.server_decides(&msg.action_id) {
+            return native::preflights(host, subject, msg, now_ms);
+        }
+        self.primary(&msg)
+            .and_then(|target| native::authorizes(host, subject, &msg, &target))
+            .unwrap_or(false)
     }
 
     fn primary(&self, msg: &ActionMsg) -> Option<FactKey> {
