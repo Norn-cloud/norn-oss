@@ -34,6 +34,7 @@ const AskSchema = Schema.Struct({
   week: Text.check(Schema.isMaxLength(200)), chosen: Text.check(Schema.isMaxLength(20)), cells: Text.check(Schema.isMaxLength(4000)),
   out: Schema.Array(Text.check(Schema.isMaxLength(4))).check(Schema.isMaxLength(40)), most: Schema.Int.check(Schema.isBetween({ minimum: -1, maximum: 96 })),
   answer: Text.check(Schema.isMaxLength(900000)), reason: Text.check(Schema.isMaxLength(300)),
+  from: Text.check(Schema.isMaxLength(10)), days: Schema.Literals([1, 7, 14]),
   words: Schema.Struct({ open: Text, away: Text, cost: Text, changes: Text, plan: Text, broken: Text, counts: Text }), locale: localeText,
 })
 type Ask = typeof AskSchema.Type
@@ -43,7 +44,7 @@ export type SchedulePhase = { option: string; aim: string; status: string; figur
 export type ScheduleRule = { key: string; rule: string; name: string; day: string; shift: string; skill: string; otherDay: string; otherShift: string; hours: string; limit: string; busy: boolean; count: number }
 export type ScheduleFix = { kind: string; amount: number; proved: boolean; usable: boolean; cells: string; where: ScheduleRule[] }
 export type SchedulePlan = {
-  state: "ready" | "missing"; week: string; weeks: { id: string; label: string }[]; stage: string; by: string; when: string; returned: string; gapReason: string
+  state: "ready" | "missing"; week: string; weeks: { id: string; label: string }[]; dates: { day: string; week: string }[]; stage: string; by: string; when: string; returned: string; gapReason: string
   title: string; people: number; places: number; schedule: ScheduleData; current: ScheduleOption; shown: ScheduleOption; options: ScheduleOption[]
   outcome: string; proved: boolean; phases: SchedulePhase[]; variables: number; integers: number; rows: number; entries: number; families: { rule: string; rows: number }[]; seconds: string; solves: number; engine: string; method: string; model: string
   conflict: ScheduleRule[]; irreducible: boolean; fixes: ScheduleFix[]; tradeoff: ChartData; problems: ScheduleRule[]
@@ -189,6 +190,8 @@ function speaker(book: Book, week: Week, locale: string) {
     wall: (minute: number) => date(Math.floor(minute / 1440)).toISOString().slice(0, 10) + "T" + clock(minute), iso: (day: number) => date(day).toISOString().slice(0, 10) }
 }
 type Speaker = ReturnType<typeof speaker>
+const weekDays = [0, 1, 2, 3, 4, 5, 6]
+const dateAfter = (monday: string, days: number) => new Date(Date.parse(monday + "T00:00:00Z") + days * 86400000).toISOString().slice(0, 10)
 
 function sayBreak(item: AssignBreak, p: AssignProblem, say: Speaker): ScheduleRule {
   const place = p.places[item.place], other = item.other < 0 ? undefined : p.places[item.other], hours = item.rule === "enough_rest" || item.rule === "weekly_hours"
@@ -204,7 +207,7 @@ function sayGroup(group: AssignGroup, p: AssignProblem, say: Speaker): ScheduleR
 }
 
 const blankOption = (): ScheduleOption => ({ id: "", standing: "", gap: "", cost: "", costMore: "", costLess: "", changes: 0, refused: 0, wishes: 0, burden: 0, overtime: "0", open: 0, chosen: false, edited: false })
-const blank = (): SchedulePlan => ({ state: "missing", week: "", weeks: [], stage: "", by: "", when: "", returned: "", gapReason: "", title: "", people: 0, places: 0,
+const blank = (): SchedulePlan => ({ state: "missing", week: "", weeks: [], dates: [], stage: "", by: "", when: "", returned: "", gapReason: "", title: "", people: 0, places: 0,
   schedule: scheduleView({ rows: [], blocks: [], needs: [], closed: [], from: "2026-01-01", days: 7, today: "2026-01-01", locale: "en", adds: false }),
   current: blankOption(), shown: blankOption(), options: [], outcome: "", proved: false, phases: [], variables: 0, integers: 0, rows: 0, entries: 0, families: [], seconds: "", solves: 0, engine: "", method: "", model: "", conflict: [], irreducible: false, fixes: [],
   tradeoff: chartData({ kind: "scatter", series: [], axes: [{ label: "", format: { style: "number" } }, { label: "", format: { style: "number" } }], points: [] }), problems: [], crew: [], most: -1, reach: 0, counts: [], rest: "",
@@ -218,23 +221,27 @@ function drawSchedule(book: Book, week: Week, p: AssignProblem, cells: readonly 
   const grown = p.base.length ? Math.max(...p.base.map(cell => cell.place)) + 1 : p.places.length
   const isRow = (person: number) => String(person)
   const bad = new Set(found.map(item => item.place)), rows = book.people.map(person => ({ id: isRow(person.number), label: say.person(person.number),
-    detail: book.site.skills.filter(item => item.person === person.number).map(item => say.skill(item.skill)).join(arabic(ask.locale) ? "، " : ", "), mark: personMark({ id: person.id, name: say.person(person.number) }), limit: person.most }))
+    detail: book.site.skills.filter(item => item.person === person.number).map(item => say.skill(item.skill)).join(arabic(ask.locale) ? "، " : ", "), mark: personMark({ id: person.id, name: say.person(person.number) }), limit: ask.days === 1 ? null : person.most * ask.days / 7 }))
   const shifts = book.site.shifts.map((_, at) => at)
+  const next = ask.days === 14 ? neighbours(book, week).after : undefined, later = new Map(next?.published.map(cell => [cell.place, cell.person]))
+  const first = ask.days === 1 && weekDays.some(day => say.iso(day) === ask.from) ? ask.from : week.monday
+  const cover = (from: number, places: Week["places"], taken: ReadonlyMap<number, number>) => weekDays.flatMap(day => [undefined, ...shifts].map(shift => {
+    const wanted = places.flatMap((place, at) => place.day === day && (shift === undefined || place.shift === shift) ? [at] : [])
+    return { day: say.iso(from + day), have: wanted.filter(at => taken.has(at)).length, need: wanted.length, ...shift === undefined ? {} : { shift: say.shift(shift) } }
+  }))
+  const shut = (from: number) => book.people.flatMap(person => weekDays.filter(day => (from ? book.site.away.some(item => item.person === person.number && item.day === week.firstDay + from + day) : p.away.some(item => item.person === person.number && item.day === day)) ||
+    shifts.every(shift => p.offs.some(item => item.person === person.number && item.weekday === day && item.shift === shift))).map(day => ({ row: isRow(person.number), day: say.iso(from + day), label: ask.words.away })))
   return scheduleView({
     rows: [{ id: openRow, label: ask.words.open, detail: "", mark: { shape: "square" as const, picture: "", initials: "", icon: "people", tone: "neutral" as const }, limit: null }, ...rows],
-    blocks: p.places.map((place, at) => {
+    blocks: [...p.places.map((place, at) => {
       const person = held.get(at)
       return { id: "p" + at, row: person === undefined ? openRow : isRow(person), start: say.wall(place.starts), end: say.wall(place.ends), label: say.shift(place.shift) + " · " + say.skill(place.skill), tone: shiftTones[place.shift] ?? "neutral",
         problem: bad.has(at) && person !== undefined ? ask.words.broken : "", change: at >= grown ? "new" as const : person !== undefined && !known.has(person + ":" + placeGroup(place)) ? "moved" as const : "" as const,
         move: edit ? { step: "move", available: true, reason: "" } : null }
-    }),
-    needs: [0, 1, 2, 3, 4, 5, 6].flatMap(day => [undefined, ...shifts].map(shift => {
-      const wanted = p.places.flatMap((place, at) => place.day === day && (shift === undefined || place.shift === shift) ? [at] : [])
-      return { day: say.iso(day), have: wanted.filter(at => held.has(at)).length, need: wanted.length, ...shift === undefined ? {} : { shift: say.shift(shift) } }
-    })),
-    closed: book.people.flatMap(person => [0, 1, 2, 3, 4, 5, 6].filter(day => p.away.some(item => item.person === person.number && item.day === day) ||
-      shifts.every(shift => p.offs.some(item => item.person === person.number && item.weekday === day && item.shift === shift))).map(day => ({ row: isRow(person.number), day: say.iso(day), label: ask.words.away }))),
-    from: week.monday, days: 7, today: new Date().toISOString().slice(0, 10), locale: ask.locale, adds: false, counts: ask.words.counts,
+    }), ...(next?.places ?? []).map((place, at) => ({ id: "n" + at, row: later.has(at) ? isRow(later.get(at)!) : openRow, start: say.wall(place.starts + weekMinutes), end: say.wall(place.ends + weekMinutes), label: say.shift(place.shift) + " · " + say.skill(place.skill),
+      tone: shiftTones[place.shift] ?? "neutral", problem: "", change: "" as const, move: null }))],
+    needs: [...cover(0, p.places, held), ...next ? cover(7, next.places, later) : []], closed: [...shut(0), ...next ? shut(7) : []],
+    from: first, days: ask.days, today: new Date().toISOString().slice(0, 10), locale: ask.locale, adds: false, counts: ask.words.counts,
   })
 }
 
@@ -256,7 +263,7 @@ export function previewSchedule(text: string, raw: unknown): SchedulePlan {
   const usable = (fix: AssignFix) => fix.kind === "open" && !fix.where.length
   const scale = 10 ** currencyDigits(book.currency || "USD")
   return {
-    state: "ready", week: week.id, weeks: book.weeks.map(item => ({ id: item.id, label: localShortDate(item.monday, ask.locale) })), stage: week.stage, by: book.names[week.by] ?? "", when: week.at ? localInstant(week.at, ask.locale) : "", returned: week.stage === "open" ? week.returned : "", gapReason: waiting ? week.gapReason : "",
+    state: "ready", week: week.id, weeks: book.weeks.map(item => ({ id: item.id, label: localShortDate(item.monday, ask.locale) })), dates: book.weeks.flatMap(item => weekDays.map(day => ({ day: dateAfter(item.monday, day), week: item.id }))), stage: week.stage, by: book.names[week.by] ?? "", when: week.at ? localInstant(week.at, ask.locale) : "", returned: week.stage === "open" ? week.returned : "", gapReason: waiting ? week.gapReason : "",
     title: localShortDate(week.monday, ask.locale) + " – " + localShortDate(say.iso(6), ask.locale), people: book.people.length, places: week.places.length, schedule: drawSchedule(book, week, p, cells, found, ask, say, edit),
     current: own("now", "", 0, base, !named && !at && !edited), shown: own(edited ? "own" : at ? ask.chosen : named?.id ?? "now", edited ? "" : at?.standing ?? named?.standing ?? "", named?.gap ?? 0, score(p, cells), true, edited),
     options: (result?.options ?? []).map(item => own(item.id, item.standing, item.gap, score(p, item.cells), item === named && !edited)), outcome: result?.state ?? "", proved: !!result?.options.length && result.options.every(item => item.standing === "proved"),

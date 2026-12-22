@@ -11,7 +11,7 @@ const book = (more = {}, open = {}) => JSON.stringify({
   people: ["Ana Cruz", "Omar Said", "Lena Vogt"].map((name, number) => ({ id: "p" + number, number, name, nameAr: name, contract: 960, most: 1440, nights: 1 })),
   wishes: [], pay: [], currency: "", seesPay: false, can: ["send"], actor: "user:sam", names: { "user:sam": "Sam" }, ...more,
 })
-const ask = (more = {}) => ({ week: "w1", chosen: "", cells: "", out: [], most: -1, answer: "", reason: "", locale: "en",
+const ask = (more = {}) => ({ week: "w1", chosen: "", cells: "", out: [], most: -1, answer: "", reason: "", from: "", days: 7, locale: "en",
   words: { open: "Open places", away: "Not available", cost: "Cost", changes: "Changes", plan: "Schedule", broken: "Breaks a rule", counts: "People on shift" }, ...more })
 
 test("a schedule shows open places, cover for each shift and who is not available", () => {
@@ -21,6 +21,13 @@ test("a schedule shows open places, cover for each shift and who is not availabl
   expect(plan.schedule.rows[3]!.cells[0]!.closed).toBe("Not available")
   expect(plan.schedule.days[0]).toMatchObject({ have: 2, need: 3, short: 1 })
   expect(plan.schedule.shifts.map(shift => [shift.label, shift.seats[0]!.have, shift.seats[0]!.need])).toEqual([["Early", 1, 1], ["Late", 1, 1], ["Night", 0, 1]])
+})
+
+test("one day and two weeks show the right dates, and the next week can’t be moved", () => {
+  const day = previewSchedule(book(), ask({ cells: "0.0", from: "2026-12-29", days: 1 })).schedule, two = previewSchedule(book(), ask({ cells: "0.0", days: 14 })).schedule
+  expect([day.from, day.days.length, day.rows[1]!.limit, two.days.length, two.rows[1]!.limit]).toEqual(["2026-12-29", 1, -1, 14, 2880])
+  expect(two.days[7]).toMatchObject({ day: "2027-01-04", have: 0, need: 3 })
+  expect(two.rows[0]!.cells[7]!.blocks.every(block => !block.move.length)).toBe(true)
 })
 
 test("a hand change that breaks a rule is named with its numbers", () => {

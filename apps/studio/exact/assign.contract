@@ -24,6 +24,8 @@ shape ScheduleAsk
   most: number
   answer: string
   reason: string
+  from: string
+  days: number
   words: ScheduleWords
   locale: string
 
@@ -79,6 +81,10 @@ shape ScheduleWeek
   id: string
   label: string
 
+shape ScheduleDate
+  day: string
+  week: string
+
 shape ScheduleFamily
   rule: string
   rows: number
@@ -92,6 +98,7 @@ shape SchedulePlan
   state: string
   week: string
   weeks: ScheduleWeek[]
+  dates: ScheduleDate[]
   stage: string
   by: string
   when: string
@@ -273,6 +280,8 @@ component SchedulePage
     record: string
   resource writing = exactPage() as shape Writing
   state week = ""
+  state from = ""
+  state days = 7
   state chosen = ""
   state cells = ""
   state past: string[] = []
@@ -291,7 +300,7 @@ component SchedulePage
   state message = ""
   state code = ""
   derive words = ScheduleWords(open=t("Open places"), away=t("Not available"), cost=t("Cost"), changes=t("Changed shifts"), plan=t("Schedule"), broken=t("Breaks a rule now"), counts=t("People on shift"))
-  derive ask = ScheduleAsk(week=(week == "" ? record : week), chosen=chosen, cells=cells, out=out, most=most, answer=answer, reason=reason, words=words, locale=writing.lang)
+  derive ask = ScheduleAsk(week=(week == "" ? record : week), chosen=chosen, cells=cells, out=out, most=most, answer=answer, reason=reason, from=from, days=days, words=words, locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource plan = previewSchedule(base.facts, ask) as shape SchedulePlan else empty()
   mutation solved as shape ScheduleResult then settleSolve
@@ -380,8 +389,17 @@ component SchedulePage
       case none
         trouble = "failed"
   action act(event: ScheduleEvent)
+    hush()
+    if event.kind == "range"
+      match first(plan.dates.filter(d => d.day == event.from))
+        case some(d)
+          from = event.from
+          days = event.days
+          if d.week != plan.week
+            show(d.week)
+        case none
+          days = event.days
     if event.kind == "move" and steady
-      hush()
       checking = event.id
       send moved = actSchedule(page, pin, base.facts, ask, "move", `${event.id} ${event.row} ${event.start}`)
   action settleMove
