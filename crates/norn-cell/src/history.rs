@@ -10,6 +10,7 @@ use crate::error::CellError;
 use crate::export::ExportRecord;
 use crate::export_journal::{ConsumedInput, JournalObservation, JournalTimer};
 use crate::read::{HostReader, LedgerEntry, ObjectRecord, to_i64, to_u64};
+use crate::record_proof::ReceiptProof;
 use crate::system::{FACT_VALUES, RECEIPT, RUN};
 use crate::{HostStore, Receipt};
 
@@ -60,16 +61,26 @@ impl<E: SqlEngine> HostReader<'_, E> {
         world: &str,
         record: &ObjectRecord,
     ) -> Result<String, CellError> {
+        self.snapshot_hash_under(world, record, self.model.model_hash(), &record.values)
+    }
+
+    pub(crate) fn snapshot_hash_under<V: Serialize>(
+        &self,
+        world: &str,
+        record: &ObjectRecord,
+        model_hash: &str,
+        values: V,
+    ) -> Result<String, CellError> {
         let snapshot = FactSnapshot {
             world,
             root_type: self.root_type(&record.object_type)?,
             object_type: record.object_type.as_str(),
             lineage: self.model.chain(&record.object_type)?,
-            model_hash: self.model.model_hash(),
+            model_hash,
             key: record.id.as_str(),
             scope: record.scope.as_str(),
             version: record.version,
-            values: Some(&record.values),
+            values: Some(values),
         };
         hash_json(&snapshot)
     }
@@ -80,12 +91,15 @@ impl<E: SqlEngine> HostReader<'_, E> {
         record: &ObjectRecord,
         commitment: &str,
     ) -> Result<bool, CellError> {
+        if self.proven_record_matches(world, record, commitment)? {
+            return Ok(true);
+        }
         if self.current_snapshot_hash(world, record)? == commitment {
             return Ok(true);
         }
-        let snapshot =
+        let (snapshot, receipt) =
             match self.proven_snapshot(world, &record.object_type, &record.id, record.version) {
-                Ok((snapshot, _)) => snapshot,
+                Ok(proven) => proven,
                 Err(CellError::HistoricalValueUnproven(_)) => return Ok(false),
                 Err(error) => return Err(error),
             };
@@ -97,7 +111,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         {
             return Ok(false);
         }
-        let Some(prior) = snapshot.values else {
+        let Some(prior) = &snapshot.values else {
             return Ok(false);
         };
         if snapshot.lineage != self.model.chain(&record.object_type)?
@@ -117,7 +131,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 object_type: &record.object_type,
             },
         };
-        for source in columns {
+        let mut added = BTreeMap::new();
+        for source in &columns {
             let name = source.column.property.as_str();
             if prior.contains_key(name) {
                 continue;
@@ -136,7 +151,12 @@ impl<E: SqlEngine> HostReader<'_, E> {
             if record.values.get(name) != Some(&expected) {
                 return Ok(false);
             }
+            added.insert(name.to_owned(), expected);
         }
+        let proof = receipt
+            .and_then(|receipt| ReceiptProof::issue(&snapshot, commitment, receipt.as_ref()));
+        let columns = columns.len();
+        self.remember_record(proof, snapshot, added, columns);
         Ok(true)
     }
 }

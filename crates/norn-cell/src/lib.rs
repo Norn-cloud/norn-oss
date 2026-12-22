@@ -51,6 +51,7 @@ pub mod reactive;
 mod reactive_read;
 pub mod read;
 mod read_envelope;
+mod record_proof;
 #[cfg(feature = "native")]
 pub mod restore;
 pub mod retained;

@@ -968,7 +968,7 @@ fn run_timer_wake_loop<E: SqlEngine>(state: &ServerState<E>) {
         let wait = next.map_or(IDLE_POLL, |due| {
             Duration::from_millis(due.saturating_sub(state.runtime.clock_ms())).min(IDLE_POLL)
         });
-        if wait.is_zero() {
+        if wait.is_zero() || state.runtime.prove_next_records().unwrap_or(false) {
             continue;
         }
         let Ok(guard) = state.timer_wake.0.lock() else {

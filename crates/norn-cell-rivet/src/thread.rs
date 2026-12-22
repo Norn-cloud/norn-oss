@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
 use norn_api::CellRuntime;
@@ -127,10 +128,42 @@ impl std::fmt::Display for CellGone {
 
 impl std::error::Error for CellGone {}
 
+struct Proving(Arc<AtomicBool>);
+
+impl Drop for Proving {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+async fn prove_records(owner: Weak<Mutex<Slot>>, _proving: Proving) {
+    loop {
+        tokio::task::yield_now().await;
+        let Some(slot) = owner.upgrade() else {
+            return;
+        };
+        let slot = slot.lock_owned().await;
+        let Ok(permit) = Arc::clone(global_workers()).acquire_owned().await else {
+            return;
+        };
+        let more = tokio::task::spawn_blocking(move || {
+            let _worker = permit;
+            slot.runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.prove_next_records().unwrap_or(false))
+        })
+        .await;
+        if !more.unwrap_or(false) {
+            return;
+        }
+    }
+}
+
 #[doc = "`pub struct CellThread`"]
 pub struct CellThread {
     slot: Arc<Mutex<Slot>>,
     pending: Arc<Semaphore>,
+    proving: Arc<AtomicBool>,
 }
 
 impl CellThread {
@@ -148,6 +181,7 @@ impl CellThread {
                 checkpoint_key,
             })),
             pending: Arc::new(Semaphore::new(MAX_PENDING_PER_ACTOR)),
+            proving: Arc::default(),
         })
     }
 
@@ -166,6 +200,7 @@ impl CellThread {
             .await
             .map_err(|_closed| CellGone::Stopped)?;
         let owner = Arc::downgrade(&self.slot);
+        let prover = (Arc::downgrade(&self.slot), Arc::clone(&self.proving));
         tokio::task::spawn_blocking(move || {
             let opening = slot.runtime.is_none();
             let result =
@@ -185,6 +220,16 @@ impl CellThread {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(runtime.scope().key(), owner);
+            }
+            if slot
+                .runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.has_unproven_records())
+            {
+                let (slot, proving) = prover;
+                if !proving.swap(true, Ordering::AcqRel) {
+                    tokio::spawn(prove_records(slot, Proving(proving)));
+                }
             }
             result
         })

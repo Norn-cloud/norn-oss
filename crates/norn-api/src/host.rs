@@ -553,6 +553,14 @@ impl<E: SqlEngine> DevHost<E> {
         Reading { _pinned: pinned }
     }
 
+    pub(crate) fn prove_next_records(&self) -> Result<bool, Refusal> {
+        self.let_waiting_requests_in();
+        self.cell()?
+            .owner()
+            .prove_next_records()
+            .map_err(Refusal::host)
+    }
+
     fn let_waiting_requests_in(&self) {
         let started = std::time::Instant::now();
         while self.waiting.load(std::sync::atomic::Ordering::Acquire) > 0

@@ -716,6 +716,7 @@ pub struct HostStore<E: SqlEngine = DefaultEngine> {
     pub(crate) export_notify: Arc<Notify>,
     verified: RefCell<LedgerHead>,
     pub(crate) verified_receipts: RefCell<crate::history::VerifiedReceipts>,
+    pub(crate) record_proofs: RefCell<crate::record_proof::RecordProofs>,
     pub(crate) quantity_boundary: Cell<Option<crate::quantity::FormatBoundary>>,
     boundary_validated: Cell<Option<BoundaryValidationStamp>>,
     pub(crate) fork: Option<crate::fork::ForkPin>,
@@ -1075,6 +1076,7 @@ impl<E: SqlEngine> HostStore<E> {
             export_notify: Arc::new(Notify::new()),
             verified: RefCell::new(LedgerHead::genesis()),
             verified_receipts: RefCell::default(),
+            record_proofs: RefCell::default(),
             quantity_boundary: Cell::new(None),
             boundary_validated: Cell::new(None),
             fork: None,
@@ -1379,6 +1381,7 @@ impl<E: SqlEngine> HostStore<E> {
     }
     pub(crate) fn served_reader(&self) -> HostReader<'_, E> {
         self.verifier()
+            .with_record_proofs(&self.record_proofs)
             .with_liveness(self.fork.as_ref(), &self.fork_state)
     }
     #[must_use]
