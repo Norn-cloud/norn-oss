@@ -300,6 +300,15 @@ pub(super) fn scope_key_from_map(scope: &BTreeMap<String, String>) -> Option<Sco
     })
 }
 
+fn confined_rules(model: &Model, reads: &ScopedReads, access: &AccessIr) -> Option<AccessIr> {
+    let mut confined = access.clone();
+    confined.generic_rules.clear();
+    confined
+        .rules
+        .retain(|rule| stays_in_scope(model, reads, rule));
+    (!confined.rules.is_empty()).then_some(confined)
+}
+
 fn compile_policy_artifact(
     model: &Model,
     (types, interfaces, property_types, actions): (
@@ -361,15 +370,9 @@ fn compile_policy_artifact(
         Pdp::new(compiled, &[]).ok()
     };
     let base = compile(&access)?;
-    let mut confined = access.clone();
-    confined.generic_rules.clear();
-    confined
-        .rules
-        .retain(|rule| stays_in_scope(model, reads, rule));
-    let confined = if confined.rules.is_empty() {
-        None
-    } else {
-        Some(compile(&confined)?)
+    let confined = match confined_rules(model, reads, &access) {
+        Some(confined) => Some(compile(&confined)?),
+        None => None,
     };
     let row_scoped = access
         .scoped_rules()
