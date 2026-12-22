@@ -49,7 +49,7 @@ for (const [site, port] of [...Object.entries(sites), ["Exact 2 early", 4878], [
   if (!loaded) process.exit(1)
 }
 const turn = run => { const all = Object.entries(sites); return all.map((_, i) => all[(i + run) % all.length]) }
-for (let run = 0; run < 26; run++) for (const [site, port] of turn(run)) {
+for (let run = 0; run < 2; run++) for (const [site, port] of turn(run)) {
   const context = await open(port)
   const page = await context.newPage()
   page.setDefaultTimeout(15000)
@@ -118,7 +118,7 @@ for (const [site, table] of Object.entries(seen)) { console.log(`${site}, 25 fre
 const slow = { "Exact 2": 4872, "Exact 2 with table in TypeScript": 4875, "Exact 2 with table in TypeScript, list requested with the page": 4878, "Exact 3 with table in TypeScript": 4873, "Exact 3 with table in TypeScript, list requested with the page": 4877, "Exact 3 split into shared files": 4876, "Exact 3 split, data in a package": 4881, "Exact 3 split, data in a package, list requested with the page": 4882 }
 for (const [site, port] of Object.entries(slow)) for (const again of [false, true]) try {
   const paint = [], shown = []
-  for (let run = 0; run < 10; run++) {
+  for (let run = 0; run < 1; run++) {
     const context = await open(port), page = await context.newPage()
     const cdp = await context.newCDPSession(page)
     await cdp.send("Network.enable")
@@ -139,13 +139,21 @@ for (const [site, port] of Object.entries(files)) {
   const sums = {}
   for (let run = 0; run < 12; run++) {
     const context = await open(port), page = await context.newPage(), cdp = await context.newCDPSession(page), events = []
+    await page.addInitScript(() => { const seen = () => { if (!globalThis.inPage && document.querySelector('[data-testid^="order-row-"]')) { globalThis.inPage = performance.now(); performance.mark("inPage") } }; new MutationObserver(seen).observe(document, { childList: true, subtree: true, attributes: true }) })
     await page.addInitScript(want => { const f = () => { if (new Function("return " + want)()) { const n = new MessageChannel(); n.port1.onmessage = () => { performance.mark("s1"); globalThis.started = 1 }; n.port2.postMessage(0) } else requestAnimationFrame(f) }; requestAnimationFrame(f) }, rows)
     cdp.on("Tracing.dataCollected", e => events.push(...e.value))
     await cdp.send("Tracing.start", { transferMode: "ReportEvents", traceConfig: { includedCategories: ["devtools.timeline", "blink.user_timing", "v8", "disabled-by-default-devtools.timeline", "disabled-by-default-v8.compile"] } })
     await page.goto(`${at(port)}/`); await page.waitForFunction(() => globalThis.started); await page.waitForTimeout(60)
     const got = await page.evaluate(() => performance.getEntriesByType("resource").find(e => e.name.endsWith("/orders.json"))?.responseEnd ?? 0), s1At = await page.evaluate(() => performance.getEntriesByName("s1")[0].startTime)
     const ended = new Promise(r => cdp.once("Tracing.tracingComplete", r)); await cdp.send("Tracing.end"); await ended
+    const inPage = await page.evaluate(() => globalThis.inPage ?? 0); (sums["rows in page"] ??= []).push(inPage); (sums["rows ready to paint"] ??= []).push(s1At)
     const s1 = events.find(e => e.name === "s1"), zero = s1.ts - s1At * 1000, names = { ...kinds, "v8.compile": "compile", "v8.compileModule": "compile", ParseHTML: "parse", ParseAuthorStyleSheet: "parse" }
+    if (run === 3) {
+      const threads = new Map(events.filter(e => e.name === "thread_name").map(e => [`${e.pid}/${e.tid}`, e.args.name]))
+      console.log("TIMELINE", site, "list", got.toFixed(1), "in page", inPage.toFixed(1), "s1", s1At.toFixed(1))
+      for (const e of events.filter(e => e.ph === "X" && e.dur >= 3000 && e.ts >= zero && e.ts < s1.ts && e.pid === s1.pid).sort((a, b) => a.ts - b.ts)) console.log("  ", ((e.ts - zero) / 1000).toFixed(1), (e.dur / 1000).toFixed(1), e.tid === s1.tid ? "main" : threads.get(`${e.pid}/${e.tid}`) ?? e.tid, e.name, (e.args?.data?.url ?? e.args?.data?.functionName ?? "").slice(-60))
+      for (const e of events.filter(e => e.ph !== "X" && e.pid === s1.pid && e.ts >= zero && e.ts <= s1.ts && /Paint|Frame|markDOM|Load|Font|Block/.test(e.name))) console.log("  ", ((e.ts - zero) / 1000).toFixed(1), e.ph, e.name)
+    }
     for (const [part, a0, b0] of [["before list", zero, zero + got * 1000], ["after list", zero + got * 1000, s1.ts]]) {
       const main = events.filter(e => e.ph === "X" && e.tid === s1.tid && e.pid === s1.pid && names[e.name] && e.ts + e.dur > a0 && e.ts < b0).sort((a, b) => a.ts - b.ts || b.dur - a.dur), total = {}, stack = []
       const spend = (k, us) => { total[k] = (total[k] ?? 0) + us / 1000 }
