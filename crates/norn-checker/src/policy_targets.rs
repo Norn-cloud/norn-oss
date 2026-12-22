@@ -120,7 +120,7 @@ mod tests {
             assert!(
                 found
                     .iter()
-                    .all(|finding| finding.code.to_string() == codes::BUILT_IN_TARGET)
+                    .all(|finding| finding.code == codes::BUILT_IN_TARGET)
             );
         }
         let undeclared = check(&[policy("norn.SourceDocument", "norn.read")], &[]);
