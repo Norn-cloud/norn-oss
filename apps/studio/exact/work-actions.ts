@@ -113,7 +113,7 @@ function people(choices: Offer["choices"]) {
 }
 
 const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(field =>
-  ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "",
+  ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "", guarded: !!field.guarded,
     options: (field.options ?? []).map(option => ({ id: option.id, label: option.label, unit: option.unit ?? "", fills: option.fills ?? [] })) }))
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
@@ -123,7 +123,7 @@ function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   return allowed.map(o => ({
     id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: formInputs(o.fields), choices: people(o.choices),
     recovery: !!o.recovery, reveal: false, primary: o.id === primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
-    outcomes: o.outcomes ?? [], subject: "", blocked: !!o.blocked, supplied: (o.supplied ?? []).join(", "),
+    outcomes: o.outcomes ?? [], subject: "", blocked: !!o.blocked, supplied: (o.supplied ?? []).join(", "), guarded: !!o.guarded,
   }))
 }
 
@@ -328,7 +328,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     presented(selected ? selected.offers : list.offers,work,selected ? "record" : "setup")
   if (selected && !incomplete && work.active.versionedReveal) {
     for (const [i, field] of (selected.reveals ?? []).entries())
-      offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true, effects: [], effectSummary: "",
+      offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true, guarded: false, effects: [], effectSummary: "",
         outcomes: [], subject: field.subject ?? "", blocked: false, supplied: "",
         consequence: "This opens the protected value for this review. Access is recorded.", primary: false })
   }

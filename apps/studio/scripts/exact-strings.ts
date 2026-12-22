@@ -1313,6 +1313,7 @@ export const messages = {
   "Not filled in:": "لم تُملأ:",
   "Filled in for you": "عبّأها النظام لك",
   "Still needed:": "ما زال مطلوبًا:",
+  "Still needed": "ما زال مطلوبًا",
   "and {count} more": "و{count} أخرى",
   "Filled in for you when you check:": "يعبّئها النظام لك عند الفحص:",
   "This comes from the source system. It can’t be typed here.": "تأتي هذه القيمة من النظام المصدر، ولا يمكن كتابتها هنا.",

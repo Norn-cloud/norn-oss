@@ -94,6 +94,7 @@ shape WorkFormField
   code: string
   detail: string
   options: WorkFieldOption[]
+  guarded: bool
 
 shape WorkFormAnswer
   key: string
@@ -134,6 +135,7 @@ shape WorkStep
   subject: string
   blocked: bool
   supplied: string
+  guarded: bool
 
 shape FilledValue
   key: string
@@ -276,6 +278,8 @@ fn unitOf(field: WorkFormField, inputs: WorkFormField[], answers: WorkFormAnswer
 fn onlyOption(field: WorkFormField, value: string): bool = field.required and field.options.length == 1 and field.code != "known" and field.options.map(o => o.id).includes(value)
 fn filledFrom(inputs: WorkFormField[], answers: WorkFormAnswer[], key: string, value: string): string = value == "" ? "" : inputs.filter(f => f.key != key and answerOf(fillsFor(inputs, f.key, answerOf(answers, f.key, "")), key, "") == value).map(f => f.label).slice(0, 1).join("")
 fn missingFields(step: WorkStep, answers: WorkFormAnswer[]): WorkFormField[] = step.inputs.filter(f => f.required and f.code != "source" and answerOf(answers, f.key, f.value).trim() == "")
+fn heldText(shelf: string, key: string): string = match first(shelf.split("|").filter(e => e.startsWith(key + "="))) { case some(e) => e.slice(key.length + 1), case none => "" }
+fn openAnswers(step: WorkStep, answers: WorkFormAnswer[]): WorkFormAnswer[] = answers.filter(a => !step.inputs.filter(f => f.guarded).map(f => f.key).includes(a.key))
 fn missingText(labels: string[]): string = t("Still needed:") + " " + labels.slice(0, 3).join(t(", ")) + (labels.length > 3 ? " " + t("and {count} more", count=labels.length - 3) : "")
 fn answerText(kind: string, value: string): string = kind == "bool" ? value == "true" ? t("Yes") : value == "false" ? t("No") : t("Not answered") : value == "" ? t("Not entered") : value
 fn optionLabel(options: WorkFieldOption[], value: string): string = options.filter(o => o.id == value).length > 0 ? options.filter(o => o.id == value).map(o => o.label).join("") : value
@@ -621,7 +625,8 @@ component WorkSpace
     shelf: string
     shelve: action
   derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
-  state opened = shelf
+  derive mine = shelf.split("|").filter(e => e.startsWith(person + "/")).map(e => e.slice(person.length + 1)).join("|")
+  state opened = heldText(shelf, person + "/" + page + "/" + selected)
   resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
   state taken = false
   derive resume = taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
@@ -629,7 +634,6 @@ component WorkSpace
     visit(id, "")
   action resumed
     taken = true
-    shelve("")
   action returnToDraft
     if held.step == "" or !apps.map(a => a.id).includes(held.page)
       resumed()
@@ -676,7 +680,7 @@ component WorkSpace
                   text (sample ? t("Local sample") : t("Practice workspace")) color="ink.muted" font="type.meta"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve)
+                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=mine, shelve=shelve)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -701,7 +705,7 @@ component WorkSpace
                             button class=WorkButton press=openOrganizations
                               text t("Switch organization")
                   case some(app)
-                    WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
+                    WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=mine, shelve=shelve)
 
 shape InboxGroup
   id: string
@@ -968,7 +972,6 @@ component WorkBoard
     resumed: action
     shelf: string
     shelve: action
-  mutation kept as shape HeldDraft then store
   resource writing = exactPage() as shape Writing
   state query = ""
   state term = ""
@@ -1010,17 +1013,6 @@ component WorkBoard
   action keep(of: string, values: WorkFormAnswer[])
     draftOf = of
     draft = values
-  action store
-    match kept
-      case some(r)
-        shelve(r.saved)
-      case none
-        shelve("")
-  action holdForm
-    if mode == "create" and draftOf != ""
-      send kept = workReturn(pin, "", app.id, "", setup, WorkFormValue(value=answerOf(draft, "", ""), answers=draft.filter(a => a.key != ""), locale=writing.lang))
-  task holdUnread when offline key=app.id
-    change(holdForm)
   action resumeForm
     setup = resume.step
     mode = "create"
@@ -1189,7 +1181,7 @@ component WorkBoard
     if notice != ""
       WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
     if offline
-      WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
+      WorkOffline(pin=pin, kept=(heldText(shelf, app.id + "/") != ""), reloadApp=reloadApp)
     else
       if ready and board.incomplete
         row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
@@ -1642,7 +1634,6 @@ component WorkRecord
     resumed: action
     shelf: string
     shelve: action
-  mutation kept as shape HeldDraft then store
   resource writing = exactPage() as shape Writing
   state tab = "overview"
   state offer = ""
@@ -1658,17 +1649,6 @@ component WorkRecord
   resource past = workQueue(page, pin, recordId, WorkWindow(term="", start=0, filter="all", locale=writing.lang, versions=true)) when recordId != "" and (tab == "history" or tab == "activity") as shape WorkQueue else empty()
   derive offline = failed(info) or (current(info) and !info.available)
   derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "") : []
-  action store
-    match kept
-      case some(r)
-        shelve(r.saved)
-      case none
-        shelve("")
-  action holdForm
-    if offer != "" and draftOf != ""
-      send kept = workReturn(pin, "", page, recordId, offer, WorkFormValue(value=answerOf(draft, "", ""), answers=draft.filter(a => a.key != ""), locale=writing.lang))
-  task holdUnread when offline key=recordId
-    change(holdForm)
   action resumeForm
     chosenAt = info.stamp
     chosenLang = writing.lang
@@ -1774,7 +1754,7 @@ component WorkRecord
                 text t("Next case")
                 image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
         if offline
-          WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
+          WorkOffline(pin=pin, kept=(heldText(shelf, page + "/" + recordId) != ""), reloadApp=reloadApp)
         else if !current(info)
           WorkLoadingRows(label=t("Loading record"), lead="")
         else
@@ -1998,6 +1978,9 @@ component WorkSteps
   state answers: WorkFormAnswer[] = []
   state showFilled = false
   state ended = false
+  state opening = ""
+  state touched = false
+  resource earlier = workReturn(pin, opening, page, recordId, "", WorkFormValue(value="", answers=[], locale="")) when opening != "" as shape HeldDraft else empty()
   mutation kept as shape HeldDraft then store
   mutation prepared as shape WorkResult then land
   mutation applied as shape WorkResult then settle
@@ -2024,36 +2007,45 @@ component WorkSteps
     prepared = none
     applied = none
     ended = false
+    touched = false
+    opening = heldText(shelf, page + "/" + recordId)
+  action bringBack
+    if !touched and draftOf != basis + ":" + step.id
+      entry = earlier.value
+      answers = step.inputs.map(field => WorkFormAnswer(key=field.key, value=answerOf(earlier.answers, field.key, field.value)))
+      keep(basis + ":" + step.id, step.inputs.map(field => WorkFormAnswer(key=field.key, value=answerOf(earlier.answers, field.key, field.value))).concat([WorkFormAnswer(key="", value=earlier.value)]))
+  task findEarlier when opening != "" and current(earlier) and earlier.step == step.id key=(stamp + ":" + step.id + ":" + opening)
+    after(1, bringBack)
   task currentRecord when true key=(stamp + ":" + step.id)
     change(resetStep)
   action edit(value: string)
     entry = value
+    touched = true
     prepared = none
     keep(basis + ":" + step.id, [WorkFormAnswer(key="", value=value)])
-    if ended
-      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=value, answers=answers, locale=writing.lang))
+    if !step.guarded
+      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=value, answers=openAnswers(step, answers), locale=writing.lang))
   action editField(key: string, value: string)
     let next = answered(answers, step.inputs, key, value)
     answers = next
+    touched = true
     prepared = none
     keep(basis + ":" + step.id, next)
-    if ended
-      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=next, locale=writing.lang))
+    send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=openAnswers(step, next), locale=writing.lang))
   action toggleFilled
     showFilled = !showFilled
   action store
     match kept
       case some(r)
-        shelve(r.saved)
+        shelve(page + "/" + recordId, r.saved)
       case none
-        shelve("")
+        shelve(page + "/" + recordId, "")
   action pauseForSignIn
     ended = true
     prepared = none
-    send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=answers, locale=writing.lang))
     focus("work-sign-in")
   action leave
-    shelve("")
+    shelve(page + "/" + recordId, "")
     quit()
   action land
     if match prepared { case some(r) => r.status == "expired", case none => false }
@@ -2086,7 +2078,8 @@ component WorkSteps
           if result.status == "expired"
             pauseForSignIn()
           else
-            shelve("")
+            if result.status == "confirmed" or result.status == "replay"
+              shelve(page + "/" + recordId, "")
             done(result.message, result.receipt, result.after, result.status, step.id, step.label, result.about, result.record, result.page)
         case none
           done("Couldn’t confirm the outcome. Refresh and check the record before retrying.", "", step.reveal ? "queue" : "", "unknown", step.id, step.label, "", "", "")
@@ -2139,9 +2132,14 @@ component WorkSteps
           row min-width=0 align-items="flex-start" gap="space.lg" max-width=737
             @media (max-width: 1039px)
               flex-direction="column" gap=7 align-items="stretch"
-            text (arg.required ? arg.label : arg.label + " " + t("(optional)")) font="type.row" color="ink.primary" width="31%" max-width=195 padding-top=11 overflow-wrap="anywhere"
+            row align-items="baseline" gap="space.md" width="31%" max-width=195 padding-top=11 min-width=0
               @media (max-width: 1039px)
                 padding-top=0 width="100%" max-width="none"
+              text (arg.required ? arg.label : arg.label + " " + t("(optional)")) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+              if missing.map(f => f.key).includes(arg.key)
+                text t("Still needed") display="none" font="type.meta" color="ink.muted" white-space="nowrap" testId=`step-${arg.key}-needed`
+                  @media (max-width: 1039px)
+                    display="block"
             column flex=1 min-width=0
               @media (max-width: 1039px)
                 flex="none"
@@ -2164,7 +2162,7 @@ component WorkSteps
           view class=Dot background-color="viz.neutral" aria-hidden=true
           text (step.reveal ? t("Opening the protected value…") : step.recovery or replay ? t("Retrieving the original receipt…") : t("Recording…")) font="type.row" color="ink.muted"
       else if ended
-        WorkSessionEnded(gate="expired", kept=(shelf != ""))
+        WorkSessionEnded(gate="expired", kept=(heldText(shelf, page + "/" + recordId) != "" and step.inputs.filter(f => f.guarded).length == 0))
       else if failed(prepared)
         WorkProblem(status="unchecked", message=t("Couldn’t check this change, so nothing was submitted. Try again."), busy=busy, again=again)
       else if !ready

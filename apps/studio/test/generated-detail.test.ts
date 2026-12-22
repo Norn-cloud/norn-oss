@@ -125,6 +125,13 @@ test("a hidden amount gives the same page whatever it is, and nothing is drawn u
   expect([open.visual, open.marks.expected, open.marks.actual, open.marks.gap]).toEqual(["pair", "$300.00", "$298.50", "$1.50"])
 })
 
+test("a form says which of its values are protected, so a draft leaves them out", async () => {
+  const roles = ["cashier"], open = { ...till("till-1", []), state: "open" }
+  const { record } = await detail(member("treasury", roles), roles, "user:sam", "treasury.CashAccount", "till-1", { "treasury.CashAccount": [{ ...open, values: { ...open.values, status: "open" } }] })
+  const fields = record.offers.find(offer => offer.action === "treasury.submit_count")!.fields!
+  expect(fields.filter(field => field.guarded).map(field => field.key)).toEqual(["counted_amount"])
+})
+
 test("the next step on a linked record is offered to the person who may take it, and not to the one who asked", async () => {
   const receivable: CellRow = { id: "ORD-1", version: 1, state: "open", values: { id: "ORD-1", order_ref: "ORD-1", customer: "Harbor Supplies", account_ref: "Operating", currency: "USD", amount_minor: 125050, received_minor: 25050, status: "open", selection: 1 } }
   const proposal = (status: string): CellRow => ({ id: "P-1", version: 1, state: status, values: { proposal_code: "P-1", order_ref: "ORD-1", status, requested_by: "user:sam", requested_at: "2026-12-20T09:00:00Z", reviewer: "", decided_at: null, expires_on: "2026-12-31", amount_minor: 125050 } })

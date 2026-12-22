@@ -346,7 +346,7 @@ function draftFields(raw: unknown) {
 
 function heldDraft(pin: string, saved: string, now: number): typeof noDraft {
   try {
-    const draft: unknown = JSON.parse(saved)
+    const draft: unknown = JSON.parse(decodeURIComponent(saved))
     if (!record(draft) || draft.owner !== draftOwner(pin) || typeof draft.at !== "number" || now - draft.at > draftLife ||
         typeof draft.record !== "string") return noDraft
     return { saved, page: text(draft.page), record: draft.record, step: text(draft.step), ...draftFields(draft) }
@@ -355,10 +355,14 @@ function heldDraft(pin: string, saved: string, now: number): typeof noDraft {
 
 export async function workReturn(send: Send, pin: string, saved: string, page: string, id: string, step: string, form: unknown, now = Date.now()) {
   if (page === "") return { gate: await workGate(send, pin), ...heldDraft(pin, saved, now) }
+  if (step === "") {
+    const draft = heldDraft(pin, saved, now)
+    return { gate: "", ...draft.page === page && draft.record === id ? draft : noDraft }
+  }
   try {
     const next = JSON.stringify({ owner: draftOwner(pin), at: now, page: text(page), record: id, step: text(step), ...draftFields(form) })
-    if (new TextEncoder().encode(JSON.stringify(next)).length > draftLimit) return { gate: "", ...noDraft }
-    return { gate: "", ...heldDraft(pin, next, now) }
+    if (new TextEncoder().encode(next).length > draftLimit) return { gate: "", ...noDraft }
+    return { gate: "", ...heldDraft(pin, encodeURIComponent(next), now) }
   } catch { return { gate: "", ...noDraft } }
 }
 

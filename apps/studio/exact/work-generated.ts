@@ -472,6 +472,12 @@ const routine = new Set(["id", "code", "label", "reference", "revision", "create
 
 const slug = (binding: string) => binding.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60)
 
+const markedInput = (model: MemberModel, action: GeneratedAction, input: GeneratedInput) => {
+  const marked = (type: string | undefined, property: string) => !!model.objects.find(object => object.type === type)?.fields.find(field => field.key === property)?.marking
+  return (!!input.from && marked(input.from.type, input.from.property)) || action.bindings.some(binding => marked(binding.objectType, input.key)) ||
+    action.saved.some(item => item.input === input.key && marked(action.bindings.find(binding => binding.name === item.binding)?.objectType, item.property))
+}
+
 export function actionOffer(model: MemberModel, object: GeneratedObject, action: GeneratedAction, row: CellRow | undefined, scope: OfferScope): Offer {
   const { lookup, people } = scope
   const own = row ? action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type) : undefined
@@ -531,6 +537,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
     const from = kept && object.fields.find(item => item.key === kept.property)
     if (from && inner(from.type).kind !== "bool") field.now = cellText(from, row.values[from.key], row.values, scope.context.locale)
   }
+  for (const field of fields) if (action.input.some(input => input.key === field.key && markedInput(model, action, input))) field.guarded = true
   for (const field of fields) if (field.required && !field.value && field.options?.length === 1 && field.code !== "known") field.value = field.options[0]!.id
   const transition = transitionFor(object, action)
   const consumed = action.bindings.filter(b => b.mode === "consume").map(labelOf)

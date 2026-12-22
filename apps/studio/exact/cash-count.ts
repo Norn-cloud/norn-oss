@@ -96,6 +96,7 @@ function activeOffers(account: Row, count: Row | undefined, review: Row | undefi
       label: "Open shift",
       consequence: "Records the starting float and creates a new count for this shift.",
       field: "Starting float in " + currency,
+      guarded: true,
       command: raw => {
         const expected_balance = amount(raw)
         if (!expected_balance) throw Error("Enter an amount in " + currency + " with up to two decimal places")
@@ -119,6 +120,7 @@ function activeOffers(account: Row, count: Row | undefined, review: Row | undefi
       label: "Submit count",
       consequence: "Records the cash observed by the assigned cashier. The expected float remains hidden.",
       field: "Cash counted in " + currency,
+      guarded: true,
       command: raw => {
         const counted_amount = amount(raw)
         if (!counted_amount) throw Error("Enter an amount in " + currency + " with up to two decimal places")

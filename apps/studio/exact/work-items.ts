@@ -124,6 +124,7 @@ export type WorkFormField = {
   code?: string
   detail?: string
   options?: WorkFieldOption[]
+  guarded?: boolean
 }
 
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
@@ -150,6 +151,7 @@ export type Offer = {
   effectSummary?: string
   outcomes?: WorkOutcome[]
   supplied?: string[]
+  guarded?: boolean
   elsewhere?: boolean
   lands?: { page: string; binding: string }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
