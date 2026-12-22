@@ -49,7 +49,7 @@ function sample(adapters:ReturnType<typeof installedAdapters>): Config {
     users: [...members.map(([id,name,note,roles]) => ({ id, name, note,
       workspaceRoles: { practice: roles, connected: roles } })),{id:"alex",name:"Alex",note:"build",workspaceRoles:{}}],
     workspaces: [
-      { id: "practice", name: "Juniper Foods", environmentId: "local", practice: true, apps: adapters.map(a => a.id) },
+      { id: "practice", name: "Harbour Works", environmentId: "local", practice: true, apps: adapters.map(a => a.id) },
       { id: "connected", name: "Empty sample", environmentId: "local", practice: false, apps: adapters.map(a => a.id) },
       { id:"team", name:"New company", environmentId:"local", practice:true, apps:[],
         studio:{members:["sam","kim","alex"],authors:["alex"],publishers:["alex"],managers:["alex"]} },

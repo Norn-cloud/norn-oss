@@ -90,7 +90,7 @@ export async function startDemo(home:string) {
       {id:"alex",name:"Alex",note:"build",workspaceRoles:{}},
     ],
     workspaces:[
-      {id:"practice",name:"Juniper Foods",environmentId:"local",practice:true,sourcePaths},
+      {id:"practice",name:"Harbour Works",environmentId:"local",practice:true,sourcePaths},
       {id:"team",name:"New company",environmentId:"local",practice:true,sourcePaths:{},
         studio:{members:["sam","kim","alex"],authors:["alex"],publishers:["alex"],managers:["alex"]}},
     ],

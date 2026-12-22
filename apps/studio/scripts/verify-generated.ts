@@ -82,6 +82,10 @@ async function verify() {
       const work = await openWork(send, adapters, app.id, who.workPin)
       const known = await work.adapter.load(work.context)
       const actions = new Map([...known.offers, ...known.rows.flatMap(row => row.offers)].map(offer => [offer.id, offer.action]))
+      for (const offer of [...list.offers, ...records.flatMap(record => record.offers)]) {
+        const linked = offer.inputs.filter(input => input.key.startsWith("x_ref_")).map(input => input.label)
+        assert(new Set(linked).size === linked.length, "The step " + offer.id + " asks for two records with the same label: " + linked.join(", "))
+      }
       for (const offer of [...list.offers, ...records.flatMap(record => record.offers)]) if (!offer.recovery && !offer.reveal) offers.add(actions.get(offer.id)!)
     }
     return offers

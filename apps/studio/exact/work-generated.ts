@@ -490,7 +490,8 @@ const slug = (binding: string) => binding.toLowerCase().replace(/[^a-z0-9]+/g, "
 export function actionOffer(model: MemberModel, object: GeneratedObject, declared: GeneratedAction, row: CellRow | undefined, scope: OfferScope): Offer {
   const { lookup, people } = scope
   const own = row ? declared.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type) : undefined
-  const labelOf = (binding: GeneratedBinding) => model.objects.find(item => item.type === binding.objectType)?.label ?? humanize(binding.name)
+  const twice = (binding: GeneratedBinding) => binding.mode !== "produce" && declared.bindings.some(other => other !== binding && other.mode !== "produce" && other.objectType === binding.objectType)
+  const labelOf = (binding: GeneratedBinding) => (twice(binding) ? undefined : model.objects.find(item => item.type === binding.objectType)?.label) ?? humanize(binding.name)
   const automatic = (input: GeneratedInput) => !!input.supply && input.supply !== "source" &&
     !(input.follow && input.follow.binding === own?.name && blank(row!.values[input.follow.property]))
   const action: GeneratedAction = { ...declared, input: declared.input.map(input => {
