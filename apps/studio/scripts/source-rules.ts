@@ -7,7 +7,7 @@ import type { CellOperator, RuleRow } from "../exact/rule-table.ts"
 import type { SourceModule } from "./source-modules.ts"
 
 export type SourceAction = { id: string; label: string; creates: boolean }
-export type SourceRow = RuleRow & { source: SourceTest | null; edited: boolean; clash: boolean }
+export type SourceRow = RuleRow & { source: SourceTest | null; sourceLabel?: string | undefined; edited: boolean; clash: boolean }
 export type SourceObject = {
   id: string; label: string; path: string; actions: SourceAction[]; fields: Measure[]
   rows: SourceRow[]; locked: { key: string; label: string; actions: string[] }[]
@@ -249,17 +249,22 @@ export function sourceRuleChanges(before: readonly SourceRule[], after: readonly
   const told = (rule: SourceRule, test: SourceTest = rule) => testWords(test, objectOf(rule)?.fields)
   const sourceOf = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)?.source ?? rule.source
   const same = (rule: SourceRule) => (item: SourceRule) => item.object === rule.object && item.key === rule.key
-  const title = (rule: SourceRule) => "rule " + rule.label + " in " + words(rule.object.slice(rule.object.indexOf(".") + 1))
+  const place = (rule: SourceRule) => " in " + words(rule.object.slice(rule.object.indexOf(".") + 1)), title = (rule: SourceRule) => "rule " + rule.label + place(rule)
+  const sourceLabel = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)?.sourceLabel ?? rule.label
+  const change = (rule: SourceRule, was: string, now: string, same: boolean, line: string) => [
+    ...was === now ? [] : ["Change the refusal message" + place(rule) + ": “" + was + "” → “" + now + "”."],
+    ...was !== now && same ? [] : [line],
+  ]
   return [
     ...after.flatMap(rule => {
       const old = before.find(same(rule)), was = old ?? sourceOf(rule)
       if (!was) return ["Add " + title(rule) + " (refuses when " + told(rule) + ")."]
       if (old && sameTest(old, rule) && old.label === rule.label) return []
-      return ["Change " + title(rule) + ": refuses when " + told(rule, was) + " → " + told(rule) + "."]
+      return change(rule, old?.label ?? sourceLabel(rule), rule.label, sameTest(was, rule), "Change " + title(rule) + ": refuses when " + told(rule, was) + " → " + told(rule) + ".")
     }),
-    ...before.filter(rule => !after.some(same(rule))).map(rule => {
+    ...before.filter(rule => !after.some(same(rule))).flatMap(rule => {
       const source = sourceOf(rule)
-      return source ? "Use the source again for " + title(rule) + ": refuses when " + told(rule) + " → " + told(rule, source) + "." : "Remove " + title(rule) + " (refuses when " + told(rule) + ")."
+      return source ? change(rule, rule.label, sourceLabel(rule), sameTest(rule, source), "Use the source again for " + title(rule) + ": refuses when " + told(rule) + " → " + told(rule, source) + ".") : ["Remove " + title(rule) + " (refuses when " + told(rule) + ")."]
     }),
   ]
 }
@@ -314,7 +319,7 @@ function objectRules(reading: Reading, type: string) {
     }
     const twins = found.filter(item => item.refusal.code === place.code).length
     found.push({ was, refusal, places: [{ action, place }], row: { key: place.code + (twins ? "#" + (twins + 1) : ""), label, on: action.id, person: "", either: !!test.either && test.conditions.length > 1, off: false,
-      parts: test.conditions.map((item, at) => ({ id: "need" + at, field: item.field, operator: item.operator, value: item.value, other: !!item.other, need: true })), edited: false, clash: false,
+      parts: test.conditions.map((item, at) => ({ id: "need" + at, field: item.field, operator: item.operator, value: item.value, other: !!item.other, need: true })), edited: false, clash: false, sourceLabel: label,
       source: { on: [action.id], conditions: test.conditions, ...(test.either && test.conditions.length > 1 ? { either: true } : {}) } } })
   }
   return { id, type, actions, found, locked: [...locked.values()], fields: named(actions, known, used) }
@@ -359,7 +364,7 @@ export function readSourceRules(modules: readonly SourceModule[], edits: readonl
       const { id, actions, found, locked, fields } = objectRules(reading, object.name)
       const own = edits.filter(edit => edit.object === id), rows = found.map(({ row }) => {
         const edit = own.find(item => item.key === row.key)
-        return edit ? { ...editedRow(edit), source: row.source, clash: !settledWith(edit, row.source!) } : row
+        return edit ? { ...editedRow(edit), source: row.source, sourceLabel: row.sourceLabel, clash: !settledWith(edit, row.source!) } : row
       })
       const all = [...rows, ...own.filter(edit => !found.some(({ row }) => row.key === edit.key)).map(edit => ({ ...editedRow(edit), source: null, clash: !!edit.source }))]
       return { id, label: reading.words.get("objectType/" + id) ?? words(object.name), path: module.path, fields: settled(fields, all, creatingOf(actions)), rows: all, locked,
