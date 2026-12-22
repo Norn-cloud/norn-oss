@@ -98,6 +98,13 @@ export function recordTypeLabel(app: Pick<AppDesign, "title"> & { name?: unknown
   return typeof app.name === "string" && app.name.trim() ? app.name.trim() : singular(app.title) || "Record"
 }
 
+export function newRecordLabel(app: Pick<AppDesign, "title"> & { name?: unknown }, locale = "en"): string {
+  const title = app.title.trim(), named = typeof app.name === "string" ? app.name.trim() : ""
+  const many = named || title, one = /(?:news|series|species)$/i.test(many) ? many : singular(many)
+  if (!/^en\b/i.test(locale) || !/^[a-z]/i.test(one) || (one === many && (!named || named === title))) return "New record"
+  return "New " + (/^[A-Z][a-z]/.test(one) ? one[0]!.toLowerCase() + one.slice(1) : one)
+}
+
 export function recordDisplayFields(app: AppDesign, fields = app.model.fields) {
   const text = fields.filter(field => field.kind === "text")
   const titleField = fields.find(field => field.key === app.titleField) ??

@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
+import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, newRecordLabel, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import { emptyList, type Command, type Fact, type Offer, type WorkAdapter, type WorkContext, type WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
@@ -91,12 +91,12 @@ function brokenRule(app: AppDesign, code: string, input: Command["input"]): Limi
   return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "" }
 }
 
-function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
+function initialRecord(app: AppDesign, fields: AppField[], locale?: string): Offer | undefined {
   const createRoles = app.model.roles.filter(role => role.create)
   if (!createRoles.length) return undefined
   const action = modelNamespace(app) + ".create"
   return {
-    action, id: "create-record", label: "Create " + recordTypeLabel(app),
+    action, id: "create-record", label: newRecordLabel(app, locale),
     consequence: "The new record starts in " + stageLabel(app.model.initial) + ".",
     fields: [{ key: "reference", label: "Reference", kind: "text", required: true, value: "" }, ...fieldInputs(fields)],
     command: () => { throw Error("Enter the record fields") },
@@ -231,7 +231,7 @@ export function recordsAdapter(app: AppDesign): WorkAdapter {
         .sort((a, b) => Number(b.attention) - Number(a.attention) || a.id.localeCompare(b.id))
       const offers = []
       const create = context.roles.some(role => app.model.roles.some(item => item.create && role === modelRole(app, item.key)))
-        ? initialRecord(app, fields) : undefined
+        ? initialRecord(app, fields, context.locale) : undefined
       if (create) offers.push(create)
       const stages = new Set([app.model.initial, ...app.model.steps.map(step => step.to)])
       const metrics = stages.size < 2 ? [] : [...stages].map(stage => ({ id: "stage:" + stage,
