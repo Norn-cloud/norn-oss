@@ -67,7 +67,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   const trials = new Map<string,Trial>()
   const answering = new Map<string,Promise<Outcome>>()
   const published = new Map<string,{request:string;outcome:Outcome}>()
-  const publishing = new Map<string,Promise<Outcome>>()
+  const publishing = new Map<string,Promise<unknown>>()
   const starting = new Set<string>()
   let closing = false
 
@@ -348,7 +348,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const input = isRecord(command?.input) ? command.input : {}
     const sent = command && typeof input.digest === "string" ? sentAs(editor.id,command.stamp,input.digest) : ""
     if (command && sent && input.command === "published") {
-      await publishing.get(sent)?.catch(() => undefined)
+      while (publishing.has(sent)) await publishing.get(sent)
       const {revision,ready} = store.settled(editor,command.stamp,String(input.digest),test.impact.binding)
       return {ok:revision>0,outcome:revision ? "published" : ready ? "ready" : "changed",message:revision ? "Release " + revision + " is live." : "Not published.",
         app:param("app"),section:param("section"),item:revision ? String(revision) : param("item"),
@@ -360,15 +360,16 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     if (!request || !command) throw Error("Invalid Studio action.")
     const answer = view.submit(command.stamp,command.input)
     answering.set(request,answer)
-    if (input.command === "publish") publishing.set(sent,answer)
+    const running = Promise.allSettled([publishing.get(sent),answer])
+    if (input.command === "publish") {
+      publishing.set(sent,running)
+      void running.then(() => { if (publishing.get(sent) === running) publishing.delete(sent) })
+    }
     try {
       const outcome = await answer
       if (input.command === "publish") published.set(editor.id,{request,outcome})
       return outcome
-    } finally {
-      answering.delete(request)
-      if (publishing.get(sent) === answer) publishing.delete(sent)
-    }
+    } finally { answering.delete(request) }
   }
   async function close() {
     closing = true
