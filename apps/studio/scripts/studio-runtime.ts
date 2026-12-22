@@ -9,7 +9,7 @@ import { resolveApps, dutyOf } from "./studio-ontology.ts"
 import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import { type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
+import { Unanswered, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
@@ -53,6 +53,13 @@ export async function readCatalog(origin:string,target:Target,bearer:string):Pro
   return data
 }
 
+async function answered(url:string,init:RequestInit) {
+  try {
+    const response=await fetch(url,init)
+    return {response,data:await response.json() as Record<string,unknown>}
+  } catch (cause) { throw new Unanswered("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
+}
+
 export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
@@ -67,12 +74,11 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       if (op === "apply" && (!Number.isSafeInteger(version) || (cell===origin && !review?.expectedSnapshot)))
         throw Error("A checked publication is required.")
       const options=JSON.stringify({expectedVersion:version,...review})
-      const response = await fetch(cell + "/v1/cell/definitions:" + op + "?" + query,{
-        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(20000),
+      const {response,data} = await answered(cell + "/v1/cell/definitions:" + op + "?" + query,{
+        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(120_000),
         headers:{authorization:"Bearer " + sign(session),"content-type":"application/json"},
         body:'{"artifacts":' + artifacts + (options==="{}" ? "}" : ","+options.slice(1)),
       })
-      const data = await response.json() as Record<string,unknown>
       if (!response.ok) {
         if (data.code === "defs.live_data_refused")
           throw Error("Stored records fail a new requirement. Review required fields and workflow stages before publishing. Your draft is saved and live records are unchanged.")

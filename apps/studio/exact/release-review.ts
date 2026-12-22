@@ -1,0 +1,87 @@
+import type { Measure } from "./formula.ts"
+import { ruleWords } from "./rule-grid.ts"
+import type { PastReport, RuleRow } from "./rule-table.ts"
+
+export type RuleChange = { app: string; object: string; measures: Measure[]; actions: { id: string; label: string }[]; before: RuleRow | null; after: RuleRow | null }
+export type WaitingRecords = { fits: string[]; refused: string[]; freed: string[] }
+export type RuleEffect = { app: string; object: string; past: PastReport | null; problem: string; waiting: WaitingRecords | null; blocked: string[]; steps: string[]; people: string[] }
+export type WriteFinding = { action: string; object: string; app: string }
+export type ReleaseStory = {
+  checked: boolean; rules: RuleChange[]; changes: string[]; effects: RuleEffect[]
+  gains: string[]; losses: string[]; findings: WriteFinding[]; concerns: string[]
+}
+export type ReviewChange = { id: string; title: string; place: string; before: string; after: string; app: string; item: string }
+export type ReviewLine = { id: string; text: string; tone: "" | "good" | "wrong" | "quiet"; app: string; section: string; item: string; link: string }
+export type ReviewPart = { id: "effect" | "people" | "concerns"; label: string; lines: ReviewLine[] }
+export type ReviewStory = { locale: string; stops: string[]; heading: string; now: string; next: string; changes: ReviewChange[]; others: ReviewLine[]; more: string; parts: ReviewPart[] }
+
+const named = 6
+const shown = 6
+
+export const refusesAll = ({ past }: RuleEffect) => !!past?.checked && past.refused === past.checked
+export function stopsWork(locale: string, story: Pick<ReleaseStory, "effects">): string[] {
+  const { say, comma, amount } = ruleWords(locale, [])
+  return story.effects.flatMap(effect => [
+    ...(refusesAll(effect) ? [say("This would refuse all {total} past records in {name}.", { total: amount(effect.past!.checked), name: effect.object })] : []),
+    ...(effect.blocked.length ? [say("Nothing can pass {action}. Together these rules refuse every record.", { action: effect.blocked.map(step => say(step)).join(comma) })] : []),
+  ])
+}
+
+export function reviewStory(locale: string, story: ReleaseStory): ReviewStory {
+  const { say, comma, amount } = ruleWords(locale, [])
+  const line = (id: string, text: string, rest: Partial<ReviewLine> = {}): ReviewLine => ({ id, text, tone: "", app: "", section: "", item: "", link: "", ...rest })
+  const joined = (names: string[]) => names.length <= named ? names.join(comma) : say("{names} and {count} more", { names: names.slice(0, named).join(comma), count: amount(names.length - named) })
+  const people: Record<string, string> = { creator: say("Who created it"), updater: say("Who last changed it"), both: say("Who created or changed it") }
+  const changes = story.rules.map(({ app, object, measures, actions, before, after }, index): ReviewChange => {
+    const words = ruleWords(locale, measures), row = after ?? before!
+    const steps = (rule: RuleRow) => rule.on === "all" ? say("Every change") : rule.on.split("+").map(id => say(actions.find(action => action.id === id)?.label ?? id)).join(comma)
+    const told = (rule: RuleRow | null) => {
+      if (!rule) return say("No rule")
+      if (rule.off) return say("Turned off")
+      const parts = [...(rule.person ? [say("And the person is") + ": " + people[rule.person]] : []), ...(rule.parts.length ? [words.stated(rule.parts, rule.either)] : [])]
+      return [...(before && after && before.label !== after.label ? [rule.label] : []), ...parts, ...(before && after && before.on !== after.on ? [steps(rule)] : [])].join(" · ")
+    }
+    return { id: String(index), title: row.label, place: object, before: told(before), after: told(after), app, item: after?.key ?? "" }
+  })
+  const effect = story.effects.flatMap(({ app, object, past, problem, waiting, blocked }): ReviewLine[] => {
+    const at = (key: string) => app + "/" + key
+    const none = blocked.length ? [line(at("blocked"), say("Nothing can pass {action}. Together these rules refuse every record.", { action: blocked.map(step => say(step)).join(comma) }), { tone: "wrong" })] : []
+    if (!past) return [...none, line(at("past"), problem ? say("Past records of {name} could not be checked: {reason}", { name: object, reason: problem }) : say("{name} has no past records to check.", { name: object }), { tone: problem ? "wrong" : "quiet" })]
+    const { missed } = ruleWords(locale, []), name = object
+    const lines = !past.checked ? [line(at("past"), say("{name} has no past records to check.", { name }), { tone: "quiet" })] : [
+      line(at("past"), past.refused === past.checked ? say("This would refuse all {total} past records in {name}.", { total: amount(past.checked), name }) : past.refused ? say("{count} of {total} past records in {name} would be refused.", { count: amount(past.refused), total: amount(past.checked), name })
+        : say("None of the {total} past records in {name} would be refused.", { total: amount(past.checked), name }), { tone: past.refused ? "wrong" : "good" }),
+      ...(past.added ? [line(at("added"), past.added === past.refused ? say("The rule in force accepts all of them today.") : say("The rule in force accepts {count} of them today.", { count: amount(past.added) }), { tone: "wrong" })] : []),
+      ...(past.freed ? [line(at("freed"), say("{count} that the rule in force refuses would now be accepted.", { count: amount(past.freed) }), { tone: "good" })] : []),
+    ]
+    if (waiting && waiting.fits.length + waiting.refused.length) {
+      const { fits, refused, freed } = waiting, total = fits.length + refused.length
+      if (fits.length) lines.push(line(at("fits"), say("Waiting now: {count} of {total} fit the new rule ({names}).", { count: amount(fits.length), total: amount(total), names: joined(fits) }), { tone: "good" }))
+      if (refused.length) lines.push(line(at("held"), say("Waiting now: {count} of {total} do not fit the new rule ({names}).", { count: amount(refused.length), total: amount(total), names: joined(refused) }), { tone: "wrong" }))
+      lines.push(freed.length ? line(at("opened"), say("The rule in force holds these back today: {names}.", { names: joined(freed) }), { tone: "good" }) : line(at("opened"), say("The rule in force holds none of them back today."), { tone: "quiet" }))
+    }
+    return [...none, ...lines, ...missed(past).map((text, index) => line(at("missed/" + index), text, { tone: "quiet" }))]
+  })
+  const reach = story.effects.flatMap(({ app, steps, people: names }) => [
+    ...(steps.length ? [line(app + "/steps", say("The rule is checked at: {steps}.", { steps: steps.map(step => say(step)).join(comma) })),
+      line(app + "/who", names.length ? say("{names} can do these steps.", { names: joined(names) }) : say("Nobody has a role for these steps yet."), names.length ? {} : { tone: "wrong" })] : []),
+  ])
+  const access = [
+    ...story.gains.map((text, index) => line("gain/" + index, say("Gains access: {text}", { text }), { tone: "good" })),
+    ...story.losses.map((text, index) => line("loss/" + index, say("Loses access: {text}", { text }), { tone: "wrong" })),
+  ]
+  const concerns = [
+    ...story.findings.map((item, index) => line("finding/" + index, say("No access rule says who may use “{action}”, which changes {object}.", item), { tone: "wrong", ...(item.app ? { app: item.app, section: "rules", link: say("Open {name}", { name: item.object }) } : {}) })),
+    ...story.concerns.map((text, index) => line("concern/" + index, text, { tone: "wrong" })),
+  ]
+  const others = story.changes.slice(0, shown).map((text, index) => line("other/" + index, text)), left = story.changes.length - others.length
+  const parts: ReviewPart[] = [
+    { id: "effect", label: say("What it does"), lines: effect },
+    { id: "people", label: say("Who it affects"), lines: [...reach, ...(access.length ? access : [line("access", say("Nobody gains or loses access."), { tone: "quiet" })])] },
+    { id: "concerns", label: say("Look at this first"), lines: concerns },
+  ]
+  return {
+    locale, stops: stopsWork(locale, story), heading: say("What changes"), now: say("Now"), next: say("After publishing"), changes, others, more: left > 0 ? say("{count} more under Technical details.", { count: amount(left) }) : "",
+    parts: parts.filter(part => part.lines.length),
+  }
+}

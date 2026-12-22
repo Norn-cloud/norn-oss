@@ -28,6 +28,7 @@ export type DefinitionsPlan = {
   newObjectTypes: string[]; checkedObjects?: number; receiptSha256: string; impactSnapshot?:string
   diagnostics: { code:string; message:string }[]
 }
+export class Unanswered extends Error {}
 export type ReviewPin = { impactContext:string; expectedSnapshot?:string }
 export type NativeRequest = (operation: "plan" | "apply", artifacts: string, version?: number, review?:ReviewPin) => Promise<DefinitionsPlan>
 export type Compilation = { report: unknown; artifacts: string; receipt: string; pages: WorkPage[] }
@@ -263,7 +264,7 @@ export function impact(live: Blueprint, draft: Blueprint, modules: readonly Sour
   }
   const add = (value: string) => { if (changes.length < 100) changes.push(value); else if (changes.length === 100) changes[99] = "Additional release changes omitted." }
   const edited = draft.sourceRules?.length || live.sourceRules?.length ? readSourceRules(modules) : []
-  for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [],id => edited.find(object => object.id === id)?.fields)) add(line)
+  for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [],edited)) add(line)
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
   for (const object of draft.objects) {
     const before=live.objects.find(o=>o.source===object.source)

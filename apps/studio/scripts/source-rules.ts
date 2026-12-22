@@ -238,18 +238,23 @@ export function testWords(test: SourceTest, fields: readonly Measure[] = []) {
   }
   return test.off ? "off" : test.conditions.map(item => [named(item.field), signs[item.operator], item.operator === "present" || item.operator === "empty" ? "" : item.other ? named(item.value).toLowerCase() : valued(item.field, item.value)].filter(Boolean).join(" ")).join(test.either ? " or " : " and ")
 }
-export function sourceRuleChanges(before: readonly SourceRule[], after: readonly SourceRule[], fields: (object: string) => readonly Measure[] | undefined = () => undefined): string[] {
-  const told = (rule: SourceRule, test: SourceTest = rule) => testWords(test, fields(rule.object))
+export function sourceRuleChanges(before: readonly SourceRule[], after: readonly SourceRule[], installed: readonly SourceObject[] = []): string[] {
+  const objectOf = (rule: SourceRule) => installed.find(object => object.id === rule.object)
+  const told = (rule: SourceRule, test: SourceTest = rule) => testWords(test, objectOf(rule)?.fields)
+  const sourceOf = (rule: SourceRule) => objectOf(rule)?.rows.find(row => row.key === rule.key)?.source ?? rule.source
   const same = (rule: SourceRule) => (item: SourceRule) => item.object === rule.object && item.key === rule.key
   const title = (rule: SourceRule) => "rule " + rule.label + " in " + words(rule.object.slice(rule.object.indexOf(".") + 1))
   return [
     ...after.flatMap(rule => {
-      const old = before.find(same(rule)), was = old ?? rule.source
+      const old = before.find(same(rule)), was = old ?? sourceOf(rule)
       if (!was) return ["Add " + title(rule) + " (refuses when " + told(rule) + ")."]
       if (old && sameTest(old, rule) && old.label === rule.label) return []
       return ["Change " + title(rule) + ": refuses when " + told(rule, was) + " → " + told(rule) + "."]
     }),
-    ...before.filter(rule => !after.some(same(rule))).map(rule => rule.source ? "Use the source again for " + title(rule) + ": refuses when " + told(rule) + " → " + told(rule, rule.source) + "." : "Remove " + title(rule) + " (refuses when " + told(rule) + ")."),
+    ...before.filter(rule => !after.some(same(rule))).map(rule => {
+      const source = sourceOf(rule)
+      return source ? "Use the source again for " + title(rule) + ": refuses when " + told(rule) + " → " + told(rule, source) + "." : "Remove " + title(rule) + " (refuses when " + told(rule) + ")."
+    }),
   ]
 }
 

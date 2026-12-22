@@ -386,7 +386,7 @@ export const messages = {
   "The record changed. Refresh and review the current details.": "تغيّر السجل. حدّث وراجع التفاصيل الحالية.",
   "No receipt was confirmed. Refresh the record and check its history before retrying the same step.": "لم يُؤكَّد أي إيصال. حدّث السجل وراجع سجل نشاطه قبل إعادة الخطوة نفسها.",
   "Couldn’t check this change, so nothing was submitted. Try again.": "تعذّر فحص هذا التغيير، لذا لم يُرسل شيء. حاول مرة أخرى.",
-  "The record or your access changed. Refresh and review the current details.": "تغيّر السجل أو صلاحيتك. حدّث وراجع التفاصيل الحالية.",
+  "The record, its rules or your access changed. Refresh and review the current details.": "تغيّر السجل أو قواعده أو صلاحيتك. حدّث وراجع التفاصيل الحالية.",
   "Couldn’t reach the workspace. Check your connection, then try again.": "تعذّر الوصول إلى مساحة العمل. تحقق من الاتصال ثم حاول مرة أخرى.",
   "Your session ended. Sign in again.": "انتهت جلستك. سجّل الدخول مرة أخرى.",
   "Something went wrong before anything was submitted. Refresh and try again.": "حدث خطأ قبل إرسال أي شيء. حدّث ثم حاول مرة أخرى.",

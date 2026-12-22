@@ -1,0 +1,157 @@
+use glyph, glyphDir, IconControl, IconSmall, Writing from "./controls.contract"
+use StudioChoice, StudioLink, StudioPress from "./intent.contract"
+
+shape ReleaseGroup
+  label: string
+  tone: string
+  rows: StudioChoice[]
+
+shape ReviewChange
+  id: string
+  title: string
+  place: string
+  before: string
+  after: string
+  app: string
+  item: string
+
+shape ReviewLine
+  id: string
+  text: string
+  tone: string
+  app: string
+  section: string
+  item: string
+  link: string
+
+shape ReviewPart
+  id: string
+  label: string
+  lines: ReviewLine[]
+
+shape ReviewStory
+  locale: string
+  stops: string[]
+  heading: string
+  now: string
+  next: string
+  changes: ReviewChange[]
+  others: ReviewLine[]
+  more: string
+  parts: ReviewPart[]
+
+component ReviewSide
+  props
+    label: string
+    value: string
+    strong: bool
+  view
+    column flex=1 min-width=0 gap="space.xs"
+      text label font="type.meta" color="ink.muted"
+      text value font=(strong ? "type.strong" : "type.row") color=(strong ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
+
+component ReviewLineRow
+  props
+    line: ReviewLine
+    open: action
+    busy: bool
+  action go
+    open(line.app, line.section, line.item)
+  view
+    row gap="space.md" align-items="flex-start" min-width=0 testId=("release-line-" + line.id)
+      if line.tone == "good" or line.tone == "wrong"
+        image glyph(line.tone == "good" ? "checkmark" : "alert") class=IconSmall color=(line.tone == "good" ? "ink.emerald" : "ink.amber") margin-top=3 aria-hidden=true
+      column flex=1 min-width=0 gap="space.xs" align-items="flex-start"
+        text line.text font="type.row" color=(line.tone == "quiet" ? "ink.muted" : "ink.primary") max-width="100%" overflow-wrap="anywhere"
+        if line.link != ""
+          button class=StudioLink press=go disabled=busy padding=0
+            text line.link font="type.row" color="ink.indigo" overflow-wrap="anywhere"
+
+component ReleaseReview
+  props
+    story: ReviewStory
+    open: action
+    busy: bool
+    compact: bool
+  resource writing = exactPage() as shape Writing
+  view
+    column gap="space.xl" min-width=0 testId="release-review"
+      column gap="space.lg" min-width=0
+        text story.heading font="type.strong" role="heading" aria-level=3
+        for change in story.changes key=change.id
+          column gap="space.sm" min-width=0 testId=("release-change-" + change.item)
+            button class=StudioLink press=open(change.app, "rules", change.item) disabled=busy padding=0 align-self="flex-start" gap="space.md"
+              text change.title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+              text change.place font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            row gap="space.lg" align-items=(compact ? "stretch" : "center") flex-direction=(compact ? "column" : "row") min-width=0 padding="space.lg" border-radius="radius.well" background-color="surface.well"
+              ReviewSide(label=story.now, value=change.before, strong=false)
+              if !compact
+                image glyphDir("forward", writing.dir) class=IconControl color="ink.muted" flex-shrink=0 aria-hidden=true
+              ReviewSide(label=story.next, value=change.after, strong=true)
+        for line in story.others key=line.id
+          ReviewLineRow(line=line, open=open, busy=busy)
+        if story.more != ""
+          text story.more font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      for part in story.parts key=part.id
+        column gap="space.md" min-width=0 testId=("release-" + part.id)
+          text part.label font="type.strong" role="heading" aria-level=3
+          for line in part.lines key=line.id
+            ReviewLineRow(line=line, open=open, busy=busy)
+
+component ReleaseStop
+  props
+    reasons: string[]
+    busy: bool
+    keep: action
+    publish: action
+  task land when true key="stop"
+    after(30, arrive)
+  action arrive
+    focus("release-stop")
+  view
+    column id="release-stop" tabindex=-1 outline="none" gap="space.md" align-items="flex-start" min-width=0 padding="space.lg" border-radius="radius.well" background-color="surface.well" role="alert" testId="release-stop"
+      text t("Publish anyway?") font="type.strong"
+      for reason in reasons key=reason
+        text reason font="type.row" color="ink.primary" max-width="100%" overflow-wrap="anywhere"
+      row gap="space.md" align-items="center" flex-wrap="wrap"
+        button class=StudioPress press=keep disabled=busy testId="release-keep"
+          text t("Keep the draft")
+        button class=StudioPress press=publish disabled=busy color="ink.rose" testId="release-publish-anyway"
+          text t("Publish anyway")
+
+component ReleaseDetails
+  props
+    groups: ReleaseGroup[]
+    compact: bool
+  state shown = false
+  action toggle
+    shown = !shown
+  view
+    column gap="space.md" min-width=0
+      button class=StudioLink press=toggle aria-expanded=shown align-self="flex-start" padding="5px 0" testId="release-technical"
+        image glyph("dropdown") class=IconControl rotate=(shown ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
+        text t("Technical details") font="type.row" color="ink.primary"
+      if shown
+        ReleaseSummary(groups=groups, compact=compact)
+
+fn releaseHeading(raw: string): string = raw == "People who gain access" ? t("People who gain access") : raw == "People who lose access" ? t("People who lose access") : raw
+
+component ReleaseSummary
+  props
+    groups: ReleaseGroup[]
+    compact: bool
+  view
+    column min-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId="studio-release-summary"
+      for group in groups key=group.label
+        row min-width=0 flex-direction=(compact ? "column" : "row") align-items="flex-start" gap=(compact ? 8 : 20) padding="14px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+          row width=(compact ? "100%" : "27%") max-width=202 gap=8 align-items="center"
+            if group.tone != "normal"
+              image (group.tone == "warning" or group.tone == "caution" ? glyph("adjust") : group.tone == "grant" ? glyph("plus") : group.tone == "remove" ? glyph("close") : glyph("document")) class=IconControl color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.muted") aria-hidden=true
+            text releaseHeading(group.label) font="type.strong" color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.primary") role="heading" aria-level=3 overflow-wrap="anywhere"
+          column flex=(compact ? "none" : "1") gap=6 min-width=0 max-width="100%"
+            if group.tone == "warning"
+              text t("You can publish with these findings. Review them with the people responsible for this app.") font="type.row" color="ink.muted"
+            if group.tone == "caution"
+              text t("Inspect the saved tests before you decide whether to publish.") font="type.row" color="ink.muted"
+            for line in group.rows key=line.id
+              text line.label font=(group.tone == "receipt" ? "type.mono" : "type.row") color=(group.tone == "receipt" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere"

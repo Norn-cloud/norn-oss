@@ -87,6 +87,9 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
       fields: panel.sheet.fields.map(field => ({ ...field, label: visit(field.label, "named") })),
       actions: panel.sheet.actions.map(action => ({ ...action, label: visit(action.label, "named") })) } } : {}),
     ...(panel.path ? { path: graphs(panel.path, visit) } : {}),
+    ...(panel.story ? { story: { ...panel.story,
+      changes: panel.story.changes.map(line => visit(line, "named")), gains: panel.story.gains.map(line => visit(line, "named")), losses: panel.story.losses.map(line => visit(line, "named")),
+      concerns: panel.story.concerns.map(line => visit(line, "named")), effects: panel.story.effects.map(effect => ({ ...effect, problem: visit(effect.problem, "ours") })) } } : {}),
     ...(panel.releaseGroups ? { releaseGroups: panel.releaseGroups.map(group => ({
       ...group, label: visit(group.label, "ours"), rows: group.rows.map(row => ({ ...row, label: visit(row.label, "named") })),
     })) } : {}),

@@ -12,6 +12,7 @@ use Graph, GraphInput, GraphCard, GraphFact, GraphLink from "./graph.contract"
 use StepPanel, RunPanel, TraceStep, FlowCase, flowWord, flowWords, traceMarks from "./flow-panel.contract"
 use EvidenceMap, ReviewAlert, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
 use AccessPage, AccessView from "./access.contract"
+use ReleaseGroup, ReleaseSummary, ReleaseDetails, ReleaseReview, ReleaseStop, ReviewStory from "./release-review.contract"
 
 fn domainCommand(raw: string): string = raw == "Add field" ? t("Add field") : raw == "Add interface" ? t("Add interface") : raw == "Add key field" ? t("Add key field") : raw == "Add member" ? t("Add member") : raw == "Add numbering series" ? t("Add numbering series") : raw == "Add object" ? t("Add object") : raw == "Add owned collection" ? t("Add owned collection") : raw == "Add relationship" ? t("Add relationship") : raw == "Add setting" ? t("Add setting") : raw == "Add unique key" ? t("Add unique key") : raw == "Check model" ? t("Check model") : raw == "Create domain" ? t("Create domain") : raw == "Create interface" ? t("Create interface") : raw == "Create object" ? t("Create object") : raw == "Delete domain" ? t("Delete domain") : raw == "Delete field" ? t("Delete field") : raw == "Delete interface" ? t("Delete interface") : raw == "Delete object" ? t("Delete object") : raw == "Delete setting" ? t("Delete setting") : raw == "Edit nested type" ? t("Edit nested type") : raw == "Edit type" ? t("Edit type") : raw == "Implement interface" ? t("Implement interface") : raw == "Install a pack" ? t("Install a pack") : raw == "Remove collection" ? t("Remove collection") : raw == "Remove interface" ? t("Remove interface") : raw == "Remove key" ? t("Remove key") : raw == "Remove last field" ? t("Remove last field") : raw == "Remove numbering series" ? t("Remove numbering series") : raw == "Remove relationship" ? t("Remove relationship") : raw == "Save collection" ? t("Save collection") : raw == "Save domain" ? t("Save domain") : raw == "Save field" ? t("Save field") : raw == "Save interface" ? t("Save interface") : raw == "Save key" ? t("Save key") : raw == "Save properties" ? t("Save properties") : raw == "Save relationship" ? t("Save relationship") : raw == "Save series" ? t("Save series") : raw == "Save setting" ? t("Save setting") : raw == "Save type" ? t("Save type") : raw
 
@@ -77,11 +78,6 @@ shape MappingSample
   error: string
   steps: ReviewReading[]
 
-shape ReleaseGroup
-  label: string
-  tone: string
-  rows: StudioChoice[]
-
 shape StudioPanel
   actionOverview: option<ActionOverview>
   path: option<GraphInput>
@@ -89,6 +85,7 @@ shape StudioPanel
   cases: StudioEntry[]
   starters: StudioEntry[]
   releaseGroups: ReleaseGroup[]
+  stories: ReviewStory[]
   decisions: DecisionRow[]
   samples: MappingSample[]
   rail: WorkspaceViews
@@ -410,7 +407,7 @@ component Designer
   derive directory = !canvas and !sheeted and panel.section != "access"
   derive withDirectory = directory and !compact
   derive fullHeight = withDirectory or splitCanvas or (sheeted and !compact)
-  derive modified = edited.filter(f => !f.key.startsWith("try.") and f.value != priorValue(panel.fields.at(f.index))).length > 0
+  derive modified = edited.filter(f => !f.key.startsWith("try.") and f.key != "anyway" and f.value != priorValue(panel.fields.at(f.index))).length > 0
   derive board = match panel.actionOverview { case some(info) => info.item, case none => "" }
   derive ruling = board != "" and panel.item.startsWith(board + "/guards/")
   derive trying = board != "" and (ruling or panel.item == board)
@@ -486,10 +483,11 @@ component Designer
   derive amountRule = panel.section == "rules" and panel.terms.filter(t => t.kind == "money").length > 0
   derive separate = panel.section == "rules" and values.filter(v => v.key == "kind" and v.value.startsWith("different_")).length > 0
   derive discarding = panel.section == "releases" and values.filter(v => v.key == "discard" and v.value == "confirm").length > 0
+  derive doubted = panel.section == "releases" and values.filter(v => v.key == "anyway" and v.value == "confirm").length > 0
   derive canSave = outcome == "allowed" or outcome == "blocked"
   derive warning = error or outcome == "blocked" or outcome == "earlier" or outcome == "changed"
   derive actions = panel.controls.filter(c => c.id != "try" and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
-  derive primaryId = discarding ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
+  derive primaryId = discarding or doubted ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
   derive exporting = displayed.filter(v => v.key == "exportText").length > 0
   action findRow(value: string)
     rowQuery = value
@@ -550,6 +548,21 @@ component Designer
       heldApp = atApp
       heldSection = atSection
       heldItem = atItem
+  state kept = false
+  action keepDraft
+    reset()
+    kept = true
+  task landKept when kept key="kept"
+    after(60, returnToPublish)
+  action returnToPublish
+    kept = false
+    focus("studio-do-publish")
+  action press(id: string)
+    match first(values.filter(v => id == "publish" and v.key == "anyway" and v.value != "confirm"))
+      case some(field)
+        changeValue(field.index, "confirm")
+      case none
+        run(id)
   action changeValue(index: number, value: string)
     hold()
     if values.filter(v => v.index == index and v.key.startsWith("try.")).length == 0
@@ -1073,8 +1086,10 @@ component Designer
                           for graph in panel.graphs key=graph.title
                             if graph.facts.length > 0 and !panel.item.includes("/transition/")
                               FlowFacts(graph=graph)
-                          if panel.releaseGroups.length > 0
-                            ReleaseSummary(groups=panel.releaseGroups, canInspect=(panel.item == "@" and panel.review != ""), inspect=pickItem, busy=busy, compact=compact)
+                          for told in panel.stories.filter(s => s.locale == locale) key=told.locale
+                            ReleaseReview(story=told, open=goTo, busy=busy, compact=compact)
+                          if panel.releaseGroups.length > 0 and panel.stories.length == 0
+                            ReleaseSummary(groups=panel.releaseGroups, compact=compact)
                           if flowing and !running
                             StepPanel(fields=(onField ? values.map(f => StudioInput(f, hint=(f.key == faulty ? "! " + notice : ""))) : values), terms=panel.terms, checks=panel.decisions, fresh=panel.item.includes("/"), changeValue=changeValue, openRule=openRule, explain=explain, toggleExplain=toggleExplain, busy=busy)
                           if flowing and !running and panel.notes.length > 0
@@ -1087,7 +1102,7 @@ component Designer
                               ImportApp(field=pickedField, changeValue=changeValue, busy=busy, locale=locale)
                             case none
                               view display="none"
-                          for field in displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or v.key != "discard")) key=field.key
+                          for field in displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or (v.key != "discard" and v.key != "anyway"))) key=field.key
                             if field.key == "exportText"
                               ExportApp(body=field.value, app=panel.app, busy=busy, primary=(primaryId == ""))
                             else if editingModel
@@ -1102,15 +1117,17 @@ component Designer
                                 RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=busy, locale=locale)
                             else
                               StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : field), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)), locale=locale)
+                          if doubted
+                            ReleaseStop(reasons=(match first(panel.stories.filter(s => s.locale == locale)) { case some(told) => told.stops, case none => [] }), busy=busy, keep=keepDraft, publish=run("publish"))
                           row flex-wrap="wrap" gap=9 align-items="center"
-                            for ctl in actions.filter(c => !discarding and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or c.id != "discard")) key=ctl.id
-                              button class=StudioPress press=run(ctl.id) disabled=(busy or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
-                                color=(ctl.id == primaryId and !trying ? "action.text" : ctl.tone == "danger" ? "ink.rose" : "ink.primary") testId=("studio-action-" + ctl.id)
+                            for ctl in actions.filter(c => !discarding and !doubted and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or c.id != "discard")) key=ctl.id
+                              button class=StudioPress press=press(ctl.id) disabled=(busy or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
+                                color=(ctl.id == primaryId and !trying ? "action.text" : ctl.tone == "danger" ? "ink.rose" : "ink.primary") id=("studio-do-" + ctl.id) testId=("studio-action-" + ctl.id)
                                 text (ontology ? modelCommand(ctl.label) : panel.section == "rules" ? ruleTerm(ctl.label) : ctl.label) overflow-wrap="anywhere"
-                            if modified and !leaving and !strayed and !discarding and (!trying or settingsOpen) and !ruling
+                            if modified and !leaving and !strayed and !discarding and !doubted and (!trying or settingsOpen) and !ruling
                               button class=StudioLink press=reset disabled=busy
                                 text t("Reset form") color="ink.muted"
-                          if panel.section == "releases" and actions.filter(c => c.id == "discard").length > 0
+                          if panel.section == "releases" and !doubted and actions.filter(c => c.id == "discard").length > 0
                             for field in values.filter(v => v.key == "discard").slice(0, 1) key=field.key
                               if discarding
                                 column gap=10 align-items="flex-start" testId="studio-confirm-discard" role="alert"
@@ -1124,6 +1141,8 @@ component Designer
                               else
                                 button class=StudioLink press=changeValue(field.index, "confirm") align-self="flex-start" disabled=busy testId="studio-request-discard" padding="5px 0"
                                   text t("Discard draft…") color="ink.muted" font="type.meta"
+                          if panel.releaseGroups.length > 0 and panel.stories.length > 0
+                            ReleaseDetails(groups=panel.releaseGroups, compact=compact)
 
 
                           if !ontology and panel.starters.length > 0 and !beside
@@ -1247,36 +1266,6 @@ component StarterPreview
               text step.tag font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             text step.detail font="type.meta" color="ink.muted" padding-top=3
       text (workflow == "approval" ? t("Assign people after creating the app. A different person must approve each record.") : t("Assign editors after creating the app. You can add review steps later.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-
-fn releaseHeading(raw: string): string = raw == "People who gain access" ? t("People who gain access") : raw == "People who lose access" ? t("People who lose access") : raw
-
-component ReleaseSummary
-  props
-    groups: ReleaseGroup[]
-    compact: bool
-    canInspect: bool
-    inspect: action
-    busy: bool
-  resource writing = exactPage() as shape Writing
-  view
-    column min-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId="studio-release-summary"
-      for group in groups key=group.label
-        row min-width=0 flex-direction=(compact ? "column" : "row") align-items="flex-start" gap=(compact ? 8 : 20) padding="14px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-          row width=(compact ? "100%" : "27%") max-width=202 gap=8 align-items="center"
-            if group.tone != "normal"
-              image (group.tone == "warning" or group.tone == "caution" ? glyph("adjust") : group.tone == "grant" ? glyph("plus") : group.tone == "remove" ? glyph("close") : glyph("document")) class=IconControl color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.muted") aria-hidden=true
-            text releaseHeading(group.label) font="type.strong" color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.primary") role="heading" aria-level=3 overflow-wrap="anywhere"
-          column flex=(compact ? "none" : "1") gap=6 min-width=0 max-width="100%"
-            if group.tone == "warning"
-              text t("You can publish with these findings. Review them with the people responsible for this app.") font="type.row" color="ink.muted"
-            if group.tone == "caution"
-              text t("Inspect the saved tests before you decide whether to publish.") font="type.row" color="ink.muted"
-            for line in group.rows key=line.id
-              text line.label font=(group.tone == "receipt" ? "type.mono" : "type.row") color=(group.tone == "receipt" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere"
-      if canInspect
-        button class=StudioLink press=inspect("details") disabled=busy align-self="flex-start" padding="10px 0" gap=5 testId="studio-check-findings"
-          text t("Inspect access and object lineage") font="type.row"
-          image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
 
 shape AppFile
   text: string

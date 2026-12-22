@@ -41,6 +41,7 @@ import type { Result, Storage } from "./app.contract.d.ts"
 export const grants = "net.fetch https://studio.example.invalid"
 
 const operationsOrigin: string = ""
+const sampleRoot: string = ""
 const preview = grants.includes("http://127.0.0.1:8765")
 function localScreens() {
   if (!preview) throw Error("Local preview only")
@@ -280,7 +281,7 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 }
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
-const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
+const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + sampleRoot + path, init), studioOrigin,
   path => studioPath(operationsOrigin, path))
 
 export async function session(persisted = "", locale = "en") {
