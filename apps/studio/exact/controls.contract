@@ -110,3 +110,8 @@ style TabAction
     opacity=0.5
   @media (max-width: 819px)
     min-height=44
+
+style RangeControl
+  height="size.head" margin=0 min-width=0 cursor="pointer" accent-color="ink.primary"
+  @media (max-width: 819px)
+    height="size.row"

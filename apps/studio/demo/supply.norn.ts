@@ -1,0 +1,260 @@
+import { E, Norn, T } from "@norn/authoring/v2"
+
+const Text = T.text({ maxBytes: 120 })
+const Units = T.int({ lo: 0, hi: 100000 })
+const Money = T.int({ lo: 0, hi: 100000000 })
+const Total = T.int({ lo: 0, hi: 10000000000000 })
+const Margin = T.int({ lo: -100000000, hi: 100000000 })
+const Revision = T.int({ lo: 1, hi: 2000000000 })
+const Person = T.text({ maxBytes: 256 })
+const Stage = T.text({ maxBytes: 24 })
+
+export const supply = Norn.domain({
+  namespace: "supply",
+  version: "1.0.0",
+  scope: ["org", "environment"],
+  access: "supply.reader",
+})
+
+export const reader = Norn.access(supply, { id: "reader", roles: ["supply_buyer", "supply_approver"] })
+export const NoUnits = Norn.refusal(supply, { code: "no_units", status: "precondition" })
+export const OverLimit = Norn.refusal(supply, { code: "over_limit", status: "precondition" })
+export const PromisedEarly = Norn.refusal(supply, { code: "promised_before_ordered", status: "precondition" })
+export const StaleRevision = Norn.refusal(supply, { code: "stale_revision", status: "conflict" })
+export const WrongStage = Norn.refusal(supply, { code: "wrong_stage", status: "precondition" })
+export const IndependentStep = Norn.refusal(supply, { code: "independent_step", status: "permission" })
+
+export const Order = Norn.object(supply, {
+  name: "Record",
+  implements: ["core.Process"],
+  properties: {
+    id: Text, code: Text, label: Text, reference: Text,
+    supplier: Text,
+    product: Text,
+    units: Units,
+    unit_cost_minor: Money,
+    unit_price_minor: Money,
+    ordered_on: T.date(),
+    promised_on: T.date(),
+    received_on: T.option(T.date()),
+    approval_asked_on: T.option(T.date()),
+    approval_given_on: T.option(T.date()),
+    currency: T.currency(),
+    order_total_minor: Total,
+    unit_margin_minor: Margin,
+    stage: Stage, revision: Revision,
+    created_by: Person, updated_by: Person, updated_at: T.instant(),
+  },
+  unique: [["reference"]],
+})
+
+export const StepEvent = Norn.object(supply, {
+  name: "StepEvent",
+  implements: ["core.Process"],
+  properties: {
+    record_ref: Text, revision: Revision, step_key: Stage, step_label: Text,
+    from_stage: Stage, to_stage: Stage, actor_id: Person, occurred_at: T.instant(),
+  },
+  links: { record: T.link(Order, "one") },
+  unique: [["record_ref", "revision"]],
+})
+
+export const create = Norn.action(supply, {
+  id: "create",
+  access: "supply.permissions",
+  produces: { record: Order, event: StepEvent },
+  input: { reference: Text, currency: T.currency(), supplier: Text, product: Text, units: Units, unit_cost_minor: Money, unit_price_minor: Money, ordered_on: T.date(), promised_on: T.date(), },
+  refusal: [NoUnits, PromisedEarly, OverLimit],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.input.units <= 0, NoUnits), Norn.refuseIf(E.lt(ctx.input.promised_on, ctx.input.ordered_on), PromisedEarly), Norn.refuseIf(ctx.input.unit_cost_minor * ctx.input.units > 4000000, OverLimit)],
+    write: { record: {
+      id: ctx.input.reference, code: ctx.input.reference, label: ctx.input.product, reference: ctx.input.reference, currency: ctx.input.currency,
+      supplier: ctx.input.supplier,
+      product: ctx.input.product,
+      units: ctx.input.units,
+      unit_cost_minor: ctx.input.unit_cost_minor,
+      unit_price_minor: ctx.input.unit_price_minor,
+      ordered_on: ctx.input.ordered_on,
+      promised_on: ctx.input.promised_on,
+      order_total_minor: ctx.input.unit_cost_minor * ctx.input.units, unit_margin_minor: ctx.input.unit_price_minor - ctx.input.unit_cost_minor,
+      received_on: null, approval_asked_on: null, approval_given_on: null,
+      stage: "draft", revision: 1, created_by: ctx.actor.id, updated_by: ctx.actor.id, updated_at: ctx.now,
+    }, event: {
+      record: ctx.input.reference, record_ref: ctx.input.reference, revision: 1, step_key: "create", step_label: "Created",
+      from_stage: "", to_stage: "draft", actor_id: ctx.actor.id, occurred_at: ctx.now,
+    } },
+  }),
+})
+
+export const bring_in = Norn.action(supply, {
+  id: "bring_in",
+  access: "supply.permissions",
+  produces: { record: Order, event: StepEvent },
+  input: { reference: Text, currency: T.currency(), supplier: Text, product: Text, units: Units, unit_cost_minor: Money, unit_price_minor: Money, ordered_on: T.date(), promised_on: T.date(), received_on: T.option(T.date()), approval_asked_on: T.option(T.date()), approval_given_on: T.option(T.date()), },
+  refusal: [NoUnits, PromisedEarly, OverLimit],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.input.units <= 0, NoUnits), Norn.refuseIf(E.lt(ctx.input.promised_on, ctx.input.ordered_on), PromisedEarly), Norn.refuseIf(ctx.input.unit_cost_minor * ctx.input.units > 4000000, OverLimit)],
+    write: { record: {
+      id: ctx.input.reference, code: ctx.input.reference, label: ctx.input.product, reference: ctx.input.reference, currency: ctx.input.currency,
+      supplier: ctx.input.supplier,
+      product: ctx.input.product,
+      units: ctx.input.units,
+      unit_cost_minor: ctx.input.unit_cost_minor,
+      unit_price_minor: ctx.input.unit_price_minor,
+      ordered_on: ctx.input.ordered_on,
+      promised_on: ctx.input.promised_on,
+      received_on: ctx.input.received_on,
+      approval_asked_on: ctx.input.approval_asked_on,
+      approval_given_on: ctx.input.approval_given_on,
+      order_total_minor: ctx.input.unit_cost_minor * ctx.input.units, unit_margin_minor: ctx.input.unit_price_minor - ctx.input.unit_cost_minor,
+      stage: "received", revision: 1, created_by: ctx.actor.id, updated_by: ctx.actor.id, updated_at: ctx.now,
+    }, event: {
+      record: ctx.input.reference, record_ref: ctx.input.reference, revision: 1, step_key: "bring_in", step_label: "Brought in",
+      from_stage: "", to_stage: "received", actor_id: ctx.actor.id, occurred_at: ctx.now,
+    } },
+  }),
+})
+
+export const edit = Norn.action(supply, {
+  id: "edit",
+  access: "supply.permissions",
+  pins: { record: Order },
+  produces: { event: StepEvent },
+  input: { previous: Revision, supplier: Text, product: Text, units: Units, unit_cost_minor: Money, unit_price_minor: Money, ordered_on: T.date(), promised_on: T.date() },
+  refusal: [StaleRevision, WrongStage, NoUnits, PromisedEarly, OverLimit],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.record.revision !== ctx.input.previous, StaleRevision), Norn.refuseIf(ctx.record.stage !== "draft", WrongStage), Norn.refuseIf(ctx.input.units <= 0, NoUnits), Norn.refuseIf(E.lt(ctx.input.promised_on, ctx.input.ordered_on), PromisedEarly), Norn.refuseIf(ctx.input.unit_cost_minor * ctx.input.units > 4000000, OverLimit)],
+    write: { record: {
+      supplier: ctx.input.supplier,
+      product: ctx.input.product,
+      units: ctx.input.units,
+      unit_cost_minor: ctx.input.unit_cost_minor,
+      unit_price_minor: ctx.input.unit_price_minor,
+      ordered_on: ctx.input.ordered_on,
+      promised_on: ctx.input.promised_on,
+      order_total_minor: ctx.input.unit_cost_minor * ctx.input.units, unit_margin_minor: ctx.input.unit_price_minor - ctx.input.unit_cost_minor,
+      label: ctx.input.product,
+      revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now,
+    }, event: {
+      record: ctx.record, record_ref: ctx.record.reference, revision: ctx.record.revision + 1, step_key: "edit", step_label: "Edited",
+      from_stage: ctx.record.stage, to_stage: "draft", actor_id: ctx.actor.id, occurred_at: ctx.now,
+    } },
+  }),
+})
+
+export const submit = Norn.action(supply, {
+  id: "submit",
+  access: "supply.permissions",
+  pins: { record: Order },
+  produces: { event: StepEvent },
+  input: { previous: Revision },
+  refusal: [StaleRevision, WrongStage],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.record.revision !== ctx.input.previous, StaleRevision), Norn.refuseIf(ctx.record.stage !== "draft", WrongStage)],
+    write: { record: {
+      stage: "pending",
+      revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now,
+    }, event: {
+      record: ctx.record, record_ref: ctx.record.reference, revision: ctx.record.revision + 1, step_key: "submit", step_label: "Send for approval",
+      from_stage: ctx.record.stage, to_stage: "pending", actor_id: ctx.actor.id, occurred_at: ctx.now,
+    } },
+  }),
+})
+
+export const withdraw = Norn.action(supply, {
+  id: "withdraw",
+  access: "supply.permissions",
+  pins: { record: Order },
+  produces: { event: StepEvent },
+  input: { previous: Revision },
+  refusal: [StaleRevision, WrongStage],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.record.revision !== ctx.input.previous, StaleRevision), Norn.refuseIf(ctx.record.stage !== "pending", WrongStage)],
+    write: { record: {
+      stage: "draft",
+      revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now,
+    }, event: {
+      record: ctx.record, record_ref: ctx.record.reference, revision: ctx.record.revision + 1, step_key: "withdraw", step_label: "Withdraw",
+      from_stage: ctx.record.stage, to_stage: "draft", actor_id: ctx.actor.id, occurred_at: ctx.now,
+    } },
+  }),
+})
+
+export const approve = Norn.action(supply, {
+  id: "approve",
+  access: "supply.permissions",
+  pins: { record: Order },
+  produces: { event: StepEvent },
+  input: { previous: Revision },
+  refusal: [StaleRevision, WrongStage, IndependentStep],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.record.revision !== ctx.input.previous, StaleRevision), Norn.refuseIf(ctx.record.stage !== "pending", WrongStage), Norn.refuseIf(E.or(ctx.actor.id === ctx.record.created_by, ctx.actor.id === ctx.record.updated_by), IndependentStep)],
+    write: { record: {
+      stage: "approved",
+      revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now,
+    }, event: {
+      record: ctx.record, record_ref: ctx.record.reference, revision: ctx.record.revision + 1, step_key: "approve", step_label: "Approve",
+      from_stage: ctx.record.stage, to_stage: "approved", actor_id: ctx.actor.id, occurred_at: ctx.now,
+    } },
+  }),
+})
+
+export const decline = Norn.action(supply, {
+  id: "decline",
+  access: "supply.permissions",
+  pins: { record: Order },
+  produces: { event: StepEvent },
+  input: { previous: Revision },
+  refusal: [StaleRevision, WrongStage, IndependentStep],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.record.revision !== ctx.input.previous, StaleRevision), Norn.refuseIf(ctx.record.stage !== "pending", WrongStage), Norn.refuseIf(E.or(ctx.actor.id === ctx.record.created_by, ctx.actor.id === ctx.record.updated_by), IndependentStep)],
+    write: { record: {
+      stage: "declined",
+      revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now,
+    }, event: {
+      record: ctx.record, record_ref: ctx.record.reference, revision: ctx.record.revision + 1, step_key: "decline", step_label: "Decline",
+      from_stage: ctx.record.stage, to_stage: "declined", actor_id: ctx.actor.id, occurred_at: ctx.now,
+    } },
+  }),
+})
+
+export const permissions = Norn.access(supply, {
+  id: "permissions",
+  grants: {
+    supply_buyer: [create, bring_in, edit, submit, withdraw, approve],
+    supply_approver: [approve, decline],
+  },
+})
+
+export const labels = Norn.lexicon(supply, {
+  id: "labels",
+  requiredLocales: ["en", "ar"],
+  reviewStatus: "needs_review",
+  entries: [
+    { target: { kind: "objectType", objectType: "supply.Record" }, label: { en: "Purchase order", ar: "طلب شراء" }, plural: { en: { other: "Purchase orders" }, ar: { other: "طلبات الشراء" } } },
+    { target: { kind: "objectType", objectType: "supply.StepEvent" }, label: { en: "Order step", ar: "خطوة طلب" }, plural: { en: { other: "Order steps" }, ar: { other: "خطوات الطلبات" } } },
+    { target: { kind: "property", objectType: "supply.Record", property: "supplier" }, label: { en: "Supplier", ar: "المورّد" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "product" }, label: { en: "Product", ar: "المنتج" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "units" }, label: { en: "Units", ar: "الوحدات" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "unit_cost_minor" }, label: { en: "Cost per unit", ar: "تكلفة الوحدة" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "unit_price_minor" }, label: { en: "Sale price per unit", ar: "سعر بيع الوحدة" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "order_total_minor" }, label: { en: "Order cost", ar: "تكلفة الطلب" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "unit_margin_minor" }, label: { en: "Margin per unit", ar: "هامش الوحدة" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "ordered_on" }, label: { en: "Ordered", ar: "تاريخ الطلب" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "promised_on" }, label: { en: "Promised", ar: "موعد التسليم" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "received_on" }, label: { en: "Received", ar: "تاريخ الاستلام" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "approval_asked_on" }, label: { en: "Approval asked", ar: "طُلبت الموافقة" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "approval_given_on" }, label: { en: "Approval given", ar: "تاريخ الموافقة" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "currency" }, label: { en: "Currency", ar: "العملة" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "stage" }, label: { en: "Stage", ar: "المرحلة" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "reference" }, label: { en: "Order number", ar: "رقم الطلب" } },
+    { target: { kind: "property", objectType: "supply.Record", property: "created_by" }, label: { en: "Bought by", ar: "المشتري" } },
+    { target: { kind: "action", actionId: "supply.create" }, label: { en: "New order", ar: "طلب جديد" } },
+    { target: { kind: "action", actionId: "supply.bring_in" }, label: { en: "Bring in a past order", ar: "إضافة طلب سابق" } },
+    { target: { kind: "action", actionId: "supply.edit" }, label: { en: "Edit", ar: "تعديل" } },
+    { target: { kind: "action", actionId: "supply.submit" }, label: { en: "Send for approval", ar: "إرسال للموافقة" } },
+    { target: { kind: "action", actionId: "supply.withdraw" }, label: { en: "Withdraw", ar: "سحب" } },
+    { target: { kind: "action", actionId: "supply.approve" }, label: { en: "Approve", ar: "موافقة" } },
+    { target: { kind: "action", actionId: "supply.decline" }, label: { en: "Decline", ar: "رفض" } },
+  ],
+})

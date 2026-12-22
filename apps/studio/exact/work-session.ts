@@ -362,8 +362,10 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
   } catch { return { gate: "", ...noDraft } }
 }
 
+export type ReadShare = Map<string, ReturnType<typeof readRows>>
+
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
-  {snapshot,detail = "",locale = "en"}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string} = {}) {
+  {snapshot,detail = "",locale = "en",shared}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; shared?: ReadShare} = {}) {
   const check = () => currentWork(send,adapters,expected,{locale,page:id})
   const active = snapshot ?? await check()
   if (active.pin !== expected) throw Error("Workspace changed")
@@ -419,7 +421,9 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     },
     read: async type => {
       if (!type.startsWith(adapter.namespace + ".")) throw Error("Wrong application")
-      const data = await readRows(read, active.org + "/" + active.env, type)
+      const reading = shared?.get(type) ?? readRows(read, active.org + "/" + active.env, type)
+      shared?.set(type,reading)
+      const data = await reading
       incomplete ||= data.incomplete
       for (const row of data.rows) {
         if (row.revealable) row.revealable = row.revealable.filter(property => {

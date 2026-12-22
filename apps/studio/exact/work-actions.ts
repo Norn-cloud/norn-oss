@@ -4,25 +4,28 @@ import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } fr
 import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
+import { recordVersions } from "./record-versions.ts"
 import { activityFrom, historyRows, type ActivityEntry, type RecordTransition } from "./record-surface.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
+import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
-import { currentWork, hideProtected, openWork, revealField, StaleSelection, type Send } from "./work-session.ts"
+import { currentWork, hideProtected, openWork, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
-export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string]
+export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string, versions?: boolean]
 
 const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "" }
 
-type Review = { checked: WorkFormAnswer[]; filled: FilledValue[] }
+type Review = { checked: WorkFormAnswer[]; filled: FilledValue[]; limit?: LimitText; changes?: ChangeText[]; calculated?: string[] }
 const noReview: Review = { checked: [], filled: [] }
+const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "" }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
-  return { status, message, receipt, proof, after, problem, ...review }
+  return { status, message, receipt, proof, after, problem, limit: noLimit, changes: [], calculated: [], ...review }
 }
 
 type FilterChoice = { id: string; label: string; owner: string; short: string; tone: string; icon: string }
@@ -50,6 +53,12 @@ function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter)
   if (plain) return response(plain[2], plain[1])
   const server = [message, hidden ? "" : explanation].filter(Boolean).map(sentence).join(" ")
   return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
+}
+
+function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command) {
+  const answer = refused(result, adapter)
+  const limit = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
+  return limit ? { ...answer, limit } : answer
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
@@ -103,7 +112,7 @@ function people(choices: Offer["choices"]) {
 }
 
 const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(field =>
-  ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "",
+  ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "",
     options: (field.options ?? []).map(option => ({ id: option.id, label: option.label, unit: option.unit ?? "", fills: option.fills ?? [] })) }))
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
@@ -199,7 +208,9 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   const lists = new Map<string,WorkList>()
   const destinations = new Set<string>()
   const noSource = {incoming:0,sourceTitle:"",sourceUnavailable:false}
-  const apps = snapshot.pages.filter(page => !snapshot.generated.has(page.id)).flatMap(page => {
+  const placed = new Set(snapshot.pages.filter(page => !snapshot.generated.has(page.id)).map(page => page.source))
+  const working = new Map(snapshot.generatedApps.filter(app => app.tasks).map(app => [app.id, app.space]))
+  const apps = snapshot.pages.filter(page => !snapshot.generated.has(page.id) || (working.has(page.id) && !placed.has(page.source))).flatMap(page => {
     const design = snapshot.designs.find(d => d.id === page.id)
     return design && design.id !== design.sourceId ? [] : [{page,design}]
   })
@@ -208,13 +219,21 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
     const source = apps[index]!.design?.source
     return source === undefined ? index : apps.findIndex(app => app.design?.source === source)
   }
-  const open = async (id: string) => {
-    const work = await openWork(send,adapters,id,pin,view)
-    return {work,list:await work.adapter.load(work.context)}
+  const shared: ReadShare = new Map(), turns = [0,1,2,3].map(() => Promise.resolve())
+  let turn = 0
+  const open = (id: string) => {
+    const read = async () => {
+      const work = await openWork(send,adapters,id,pin,{...view,...snapshot.generated.has(id) ? {shared} : {}})
+      return {work,list:await work.adapter.load(work.context)}
+    }
+    if (!snapshot.generated.has(id)) return read()
+    const lane = turn++ % turns.length, result = turns[lane]!.then(read)
+    turns[lane] = result.then(() => {},() => {})
+    return result
   }
   const leading = apps.map((app,index) => leader(index) === index ? open(app.page.id).catch(() => undefined) : undefined)
   const loaded = await Promise.all(apps.map(async ({page:{id,title,accent,size},design},index) => {
-    const space = design?.space ?? "Finance"
+    const space = design?.space ?? working.get(id) ?? "Finance"
     const failed = {entry:{...noSource,id,title,accent,space,available:false,incomplete:true,rows:[],waiting:0,all:0}}
     const shared = leading[index] ? undefined : await leading[leader(index)]
     try {
@@ -263,9 +282,9 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
 
 export function queueInput(page: string, pin: string, id: string, raw: unknown): QueueInput {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid queue window")
-  const { term, start, filter, locale } = raw as Record<string, unknown>
+  const { term, start, filter, locale, versions } = raw as Record<string, unknown>
   if (typeof term !== "string" || typeof start !== "number" || typeof filter !== "string") throw Error("Invalid queue window")
-  return [page, pin, id, term, start, filter, localeOf(locale)]
+  return [page, pin, id, term, start, filter, localeOf(locale), versions === true]
 }
 
 const viewLabels: Partial<Record<Presentation, string>> = { "list-detail": "List", table: "Table", board: "Board", calendar: "Calendar",
@@ -287,7 +306,7 @@ export function unavailableQueue() {
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
-  const [page, pin, id, term, offset, filter, locale = "en"] = args
+  const [page, pin, id, term, offset, filter, locale = "en", versions = false] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
   const work = await openWork(send, adapters, page, pin, {detail:id,locale})
   const list = await work.adapter.load(work.context)
@@ -324,6 +343,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     await recordHistory(work,list,selected) : selected?.history ?? []
   const activity = !selected?.activity ? { activity: [], activityState: "", activityMore: false } : incomplete ? { activity: [], activityState: "unavailable", activityMore: false } :
     await objectActivity(work,selected.activity,selected.id,selected.fieldNames,locale,!!selected.guarded)
+  const versioned = selected && versions ? await recordVersions(work,list,selected,locale).catch(() => []) : []
   const opened = new Set(offers.map(offer => offer.id))
   const lifecycle = selected?.lifecycle
   const transitions = permitted(lifecycle?.transitions ?? [], opened, incomplete)
@@ -349,7 +369,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
       evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
-      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], related: selected.related ?? [], reveals, ...activity }] : [],
+      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], related: selected.related ?? [], reveals, versions: versioned, ...activity }] : [],
     offers, stamp: await stamp(work,list,selected), basis: await digest([work.active.pin, page, id, selected?.version ?? 0]), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
@@ -397,7 +417,7 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
   const token = await identity(work, command)
   const proof = await digest([current, id, key, token])
   await work.check()
-  return { current, proof, offer, command, token, binding, row, review: offer.review?.(answers) ?? noReview }
+  return { current, proof, offer, command, token, binding, row, answers, review: { ...offer.review?.(answers) ?? noReview, ...offer.changes?.(command.input) } }
 }
 
 export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
@@ -405,12 +425,12 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
   const locale = formLocale(value)
   try {
     const work = await openWork(send,adapters,page,pin,{detail:id,locale})
-    const { current, proof, offer, command, token, review } = await candidate(work,id,key,value,true)
+    const { current, proof, offer, command, token, review, answers } = await candidate(work,id,key,value,true)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return unchecked()
-    if (result.kind === "refused") return refused(result, work.adapter)
+    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
     if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof, "", noProblem, review)
     return response("ready", offer.consequence, "", proof, "", noProblem, review)
   } catch (error) { return interrupted(error) }
@@ -422,7 +442,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
   let started = false
   try {
     const work = await openWork(send,adapters,page,pin,{detail:id,locale})
-    const { proof, offer, command, token, binding, row } = await candidate(work,id,key,value)
+    const { proof, offer, command, token, binding, row, answers } = await candidate(work,id,key,value)
     if (proof !== expected) return stale()
     const submit: Send = (path, init) => {
       if (!path.endsWith("/preflight")) started = true
@@ -431,7 +451,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
-    if (result.kind === "refused") return refused(result, work.adapter)
+    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
     if (result.replayed && !offer.recovery) return response("replayed", offer.label, result.receipt, "", binding.after)
     const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()

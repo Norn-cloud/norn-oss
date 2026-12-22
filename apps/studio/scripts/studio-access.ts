@@ -327,12 +327,14 @@ export function people(f: Form, ctx: Active) {
   const pair=(user:string,duty:string)=>JSON.stringify([user,duty])
   const currentKey=requested.startsWith("grant:")?requested.slice(6):""
   const current=project.assignments.find(grant=>pair(grant.user,grant.duty)===currentKey)
-  const requestedUser=requested.startsWith("user:")?requested.slice(5):""
+  const testing=requested.startsWith("test:")
+  const requestedUser=testing||requested.startsWith("user:")?requested.slice(5):""
   const grants=project.assignments
   f.list("People","Assign a company duty once. It applies to every object bound to that duty.","Company assignments",[
     ...grants.map(grant=>entry("grant:"+pair(grant.user,grant.duty),members.find(person=>person.id===grant.user)?.name??"Former member",
       project.duties.find(duty=>duty.id===grant.duty)?.label??grant.duty,grant.user)),
     ...(editor.assign?[entry("+","+ Assign company duty")]:[]),
+    ...(editor.assign&&testing?[entry(requested,"Assign a duty to "+(members.find(person=>person.id===requestedUser)?.name??"this person"),"For testing "+ctx.app.title)]:[]),
   ],editor.assign?"+":"")
   f.heading(current?"Change company assignment":"Assign a company duty",current?
     (members.find(person=>person.id===current.user)?.name??"Former member")+" · "+(project.duties.find(duty=>duty.id===current.duty)?.label??current.duty):
@@ -342,7 +344,8 @@ export function people(f: Form, ctx: Active) {
   if(current&&sources(current.user,current.duty).length)f.note("Also provided by · "+sources(current.user,current.duty).map(group=>group.label).join(" · ")+
     ". Remove the group grant before moving this assignment.")
   const peopleOptions=members.map(person=>choice(person.id,person.name+" · "+person.id))
-  const dutyOptions=project.duties.map(duty=>choice(duty.id,companyDutyLabel(ctx,duty.id)))
+  const own=new Set(rolesOf(ctx.app).map(role=>dutyOf(ctx.app,role.key)))
+  const dutyOptions=(testing?[...project.duties].sort((a,b)=>Number(own.has(b.id))-Number(own.has(a.id))):project.duties).map(duty=>choice(duty.id,companyDutyLabel(ctx,duty.id)))
   if(!peopleOptions.length||!dutyOptions.length)return f.note("Add workspace members and define company duties before assigning access.")
   f.select("user","Person",[choice("","Choose a person"),...peopleOptions],current?.user??requestedUser)
   f.select("duty","Company duty",[choice("","Choose a duty"),...dutyOptions],current?.duty??"")
@@ -362,8 +365,9 @@ export function people(f: Form, ctx: Active) {
       assignments.push({user:person.id,duty:duty.id})
     }
     checkBlueprint({...project,assignments},members);project.assignments=assignments
-    return {item:"+",message:"Assigned "+duty.label+" to "+chosen.length+" "+(chosen.length===1?"person":"people")+" across its bound objects."}
+    return {...(testing?{section:"test",item:chosen[0]!.id}:{item:"+"}),message:"Assigned "+duty.label+" to "+chosen.length+" "+(chosen.length===1?"person":"people")+" across its bound objects."}
   })
+  if(testing)f.action("back","Back to test",()=>({readOnly:true,section:"test",item:requestedUser}),"quiet")
   if(current)f.action("remove","Remove company assignment",()=>{
     assertCanAssign(ctx);const groupSources=sources(current.user,current.duty)
     if(groupSources.length)throw Error("This person still receives the duty through "+groupSources.map(group=>group.label).join(", ")+").")

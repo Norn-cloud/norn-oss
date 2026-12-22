@@ -4,6 +4,7 @@ import type { WorkEffect } from "./work-items.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
 import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
+import { leaves, type RuleLimit, type SavedValue } from "./rule-limits.ts"
 
 export type CoreType = import("./work-form.ts").IrType
 
@@ -69,10 +70,14 @@ export type GeneratedAction = {
   needs: Need[]
   writes: string[]
   refusals: { code: string; message: string }[]
+  limits: RuleLimit[]
+  saved: SavedValue[]
+  moves: { binding: string; property: string; from: string; to: string; back: boolean }[]
   effects: WorkEffect[]
   effectSummary: string
   timers: GeneratedTimer[]
   separation: string[]
+  apart: Place[]
   roles: string[]
   desk: string
 }
@@ -397,12 +402,22 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const input = inputsOf({ id, schema, bindings, objects, overrides, evidence, people, word })
     const refusals = (Array.isArray(ext.refusals) ? ext.refusals : []).flatMap(item =>
       dict(item) && text(item.code) ? [{ code: text(item.code), message: word("refusal:" + text(item.code)) ?? text(item.message) }] : [])
+    const known = evidence.actions.get(id)
+    const saved = (known?.saved ?? []).filter(item => shownPlace(objects, bindings, item))
+    const needs = (known?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other)))
+    const limits = (known?.limits ?? []).filter(limit => [...leaves(limit.value), ...leaves(limit.bound)].every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) &&
+      (!limit.field || objects.get(limit.field.type)?.fields.some(field => field.key === limit.field!.property && !field.marking)))
+    const moves = saved.flatMap(({ binding, property, value }) => {
+      const from = needs.find(need => need.binding === binding && need.property === property && !need.other && !need.not)?.value
+      return typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : []
+    })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
-      needs: (evidence.actions.get(id)?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other))),
+      needs, limits, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)),
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
+  markReturns(actions, evidence)
   for (const object of objects.values()) for (const field of object.fields) if (field.marking)
     field.revealable = access.reveals.has(field.marking)
   const hidden = new Set([...overrides].flatMap(([type, item]) => item.hidden ? [type] : []))
@@ -422,6 +437,23 @@ type InputScope = {
   id: string; schema: Record<string, unknown>; bindings: readonly GeneratedBinding[]; objects: ReadonlyMap<string, GeneratedObject>
   overrides: ReadonlyMap<string, { readonly supplied?: Readonly<Record<string, InputSupply>> }>; evidence: InputEvidence; people: ReturnType<typeof personEvidence>
   word: (key: string) => string | undefined
+}
+
+function markReturns(actions: readonly GeneratedAction[], evidence: InputEvidence) {
+  const placeOf = (action: GeneratedAction, place: Place) => action.bindings.find(binding => binding.name === place.binding)?.objectType + "." + place.property
+  const steps = actions.flatMap(action => action.moves.map(move => ({ move, place: placeOf(action, move) })))
+  const started = actions.flatMap(action => (evidence.actions.get(action.id)?.saved ?? []).flatMap(item => typeof item.value === "string" &&
+    action.bindings.some(binding => binding.name === item.binding && binding.mode === "produce") ? [{ place: placeOf(action, item), value: item.value }] : []))
+  const distances = (place: string, from: readonly string[]) => {
+    const found = new Map(from.map(value => [value, 0]))
+    for (const [value, far] of found) for (const step of steps) if (step.place === place && step.move.from === value && !found.has(step.move.to)) found.set(step.move.to, far + 1)
+    return found
+  }
+  for (const { move, place } of steps) {
+    const reached = distances(place, started.filter(item => item.place === place).map(item => item.value))
+    const from = reached.get(move.from), to = reached.get(move.to)
+    move.back = from !== undefined && to !== undefined && to < from && distances(place, [move.to]).has(move.from)
+  }
 }
 
 function shownPlace(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], place: Place) {

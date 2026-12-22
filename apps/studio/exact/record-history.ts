@@ -6,7 +6,8 @@ type Change = {
   version:number; commit:number; logicalTime:number; fields:string[]
   report?: {source:string; mapping:string; rules:Map<string,Rule>}
 }
-type History = {versions:Change[]; truncated:boolean}
+type Day = {day:string; fields:string[]}
+type History = {versions:Change[]; truncated:boolean; days?:Day[]}
 
 const record = (value:unknown):value is Record<string,unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 const natural = (value:unknown):value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0
@@ -47,6 +48,16 @@ export async function recordHistory(send:Parameters<typeof workspace>[0], type:s
   const doc:unknown = JSON.parse(await request(path,{
     headers:{"x-norn-expected-org":active.org,"x-norn-expected-env":active.env},
   }))
+  if (record(doc) && doc.partial === true && doc.objectType === type && doc.id === id && Array.isArray(doc.versions) &&
+      !doc.versions.length && Array.isArray(doc.days) && doc.days.length <= 32 && typeof doc.truncated === "boolean") {
+    const days = doc.days.map((entry:unknown):Day => {
+      if (!record(entry) || !natural(entry.day) || !Array.isArray(entry.changedProperties) || !entry.changedProperties.every(identifier))
+        throw Error("Invalid field changes")
+      return {day:new Date(entry.day * 86_400_000).toISOString().slice(0,10),fields:entry.changedProperties}
+    })
+    await confirm()
+    return {versions:[],truncated:doc.truncated,days}
+  }
   if (!record(doc) || doc.objectType !== type || doc.id !== id || !Array.isArray(doc.versions) ||
       doc.versions.length !== Math.min(version,32) || doc.truncated !== (version > 32))
     throw Error("Record history changed")
@@ -61,6 +72,7 @@ function description(row:Change) {
 
 export function changeSummary(history:History) {
   const rows = history.versions.map(row=>({id:"Version "+row.version,value:description(row)+" · Commit "+row.commit}))
+  for (const {day,fields} of history.days ?? []) rows.push({id:day,value:fields.join(", ")})
   if (history.truncated) rows.push({id:"History",value:"Earlier changes are outside the available window"})
   return rows
 }
@@ -88,7 +100,9 @@ export function changeTimeline(history:History) {
       : "Source details unavailable",
     document:"",mapping:row.report?.mapping ?? "",
   }))
-  return {events,truncated:history.truncated}
+  const days = (history.days ?? []).map(({day,fields}):TimelineEvent => ({id:day,version:0,commit:0,recordedAt:"Some fields are not shared with you",
+    writer:day+" · "+fields.join(", "),source:"Source details unavailable",document:"",mapping:""}))
+  return {events:[...events,...days],truncated:history.truncated}
 }
 
 export function reportedField(history:History, field:string):FieldLineage & {status:string} {
@@ -96,7 +110,7 @@ export function reportedField(history:History, field:string):FieldLineage & {sta
   const match = history.versions.find(row=>row.fields.includes(field))
   const rule = match?.report?.rules.get(field)
   const recordedAt = match ? "Version "+match.version+" · Commit "+match.commit+" · Logical time "+match.logicalTime : ""
-  const status = rule ? "reported" : match ? "undeclared" : history.truncated ? "earlier" : "absent"
+  const status = rule ? "reported" : match ? "undeclared" : history.truncated || history.days ? "earlier" : "absent"
   return {field,status,recordedAt,observedAt:"",sourceFields:rule?.sourceFields ?? [],transform:rule?.transform ?? "",
     source:rule && match?.report ? match.report.source : "",mapping:rule ? match?.report?.mapping ?? "" : "",upstream:[]}
 }
