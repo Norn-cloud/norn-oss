@@ -21,6 +21,7 @@ import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { Unanswered, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
+import { labelChanges } from "./record-labels.ts"
 import { checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type PageProblems = (artifacts: readonly unknown[], people: readonly (readonly string[])[]) => string[]
@@ -329,6 +330,9 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const compiled = compileProject(dir,target,project,people,sources(project),matches=>comparisons.set(editor.id,{stamp,matches}),
       new Set(installed.map(item=>item.artifactId)))
     if (live.revision) checkKept(installed,JSON.parse(compiled.artifacts))
+    for (const {type,name,field} of labelChanges(installed,JSON.parse(compiled.artifacts))) if (await session.visibleCount?.(live.blueprint,type)!==0)
+      throw Error("Choose who may see "+(field ? "“"+field.replaceAll("_"," ")+"” on " : "")+"“"+name+"” before its first record is saved. "+
+        (field ? "Add a new optional field instead." : "Create a new object instead."))
     await checkPages(project,JSON.parse(compiled.artifacts))
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
