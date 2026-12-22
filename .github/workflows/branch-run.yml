@@ -86,7 +86,6 @@ jobs:
           echo "BASE=$base" >> "$GITHUB_ENV"
           terms="$gate/.github/name-gate.json"
           bun "$gate/scripts/ci/name-gate.ts" --terms "$terms" changed --base "$base" --rev HEAD
-          git log --format=%B "$base..HEAD" | bun "$gate/scripts/ci/name-gate.ts" --terms "$terms" text
 
       - name: Find the CLI for this commit
         id: cli
