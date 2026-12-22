@@ -54,6 +54,7 @@ if (mode === "collect") {
       bun: Bun.version,
     },
     ...read("loopback.json"),
+    fanout: read("live.json"),
   }
   if (examples) {
     for (const name of ["core", "checker", "cell", "olap"]) {
@@ -99,6 +100,11 @@ if (mode === "collect") {
   }
   line(["Metric", ...reports.map((r) => r.revision.slice(0, 10))])
   line(["---", ...reports.map(() => "---:")])
+  for (const [name, label] of [["ownRecord", "own record"], ["samePage", "same page"]])
+    for (const [index, count] of [1, 50, 500].entries())
+      for (const p of ["p50", "p99"])
+        metrics["Write to last update, " + label + " × " + count + " " + p + " (ms)"] =
+          "fanout." + name + "." + index + ".lastUpdateMs." + p
   for (const name of ["core", "checker", "cell", "olap"])
     metrics[name + " peak RSS (KiB)"] = name + ".process.peakRssKiB"
   for (const [label, path] of Object.entries(metrics)) {

@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{ErrorKind, Read as _, Write as _};
-use std::net::TcpStream;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::{
@@ -23,7 +23,8 @@ const MAX_SUBSCRIPTIONS: usize = 8;
 const MAX_MESSAGE: usize = 4096;
 const MAX_PATH: usize = 512;
 const MAX_LIVE_SOCKETS: usize = 64;
-const POLL_TIMEOUT: Duration = Duration::from_millis(25);
+const STOP_CHECK: Duration = Duration::from_millis(100);
+const MAX_WAITING_FRAMES: usize = 16;
 const SHUTDOWN_POLL_SLICE: Duration = Duration::from_millis(50);
 const FRAME_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -135,14 +136,84 @@ pub(super) struct LiveCaller {
 }
 
 #[derive(Default)]
+struct Pending {
+    committed: bool,
+    closed: bool,
+    frames: VecDeque<FrameRead>,
+}
+
+#[derive(Default)]
+struct Mailbox {
+    pending: Mutex<Pending>,
+    arrived: Condvar,
+    taken: Condvar,
+}
+
+impl Mailbox {
+    fn lock(&self) -> MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wake(&self) {
+        self.lock().committed = true;
+        self.arrived.notify_one();
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        self.taken.notify_one();
+    }
+
+    fn deliver(&self, frame: FrameRead) -> bool {
+        let mut pending = self
+            .taken
+            .wait_while(self.lock(), |pending| {
+                !pending.closed && pending.frames.len() >= MAX_WAITING_FRAMES
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        if pending.closed {
+            return false;
+        }
+        pending.frames.push_back(frame);
+        drop(pending);
+        self.arrived.notify_one();
+        true
+    }
+
+    fn take(&self) -> Option<FrameRead> {
+        let (mut pending, _waited) = self
+            .arrived
+            .wait_timeout_while(self.lock(), STOP_CHECK, |pending| {
+                !pending.committed && pending.frames.is_empty()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        pending.committed = false;
+        let frame = pending.frames.pop_front();
+        drop(pending);
+        self.taken.notify_one();
+        frame
+    }
+}
+
+#[derive(Default)]
+struct Sockets {
+    opened: u64,
+    open: BTreeMap<u64, Arc<Mailbox>>,
+}
+
+#[derive(Default)]
 pub(super) struct LiveHub {
     epoch: AtomicU64,
-    active: AtomicUsize,
+    sockets: Mutex<Sockets>,
 }
 
 impl LiveHub {
     pub(super) fn notify_commit(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
+        let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
+        for mailbox in sockets.open.values() {
+            mailbox.wake();
+        }
     }
 
     pub(super) fn epoch(&self) -> u64 {
@@ -150,29 +221,38 @@ impl LiveHub {
     }
 
     fn try_acquire(self: &Arc<Self>) -> Option<SocketPermit> {
-        let mut current = self.active.load(Ordering::Acquire);
-        loop {
-            if current >= MAX_LIVE_SOCKETS {
-                return None;
-            }
-            match self.active.compare_exchange(
-                current,
-                current.saturating_add(1),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Some(SocketPermit(Arc::clone(self))),
-                Err(observed) => current = observed,
-            }
+        let mut sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
+        if sockets.open.len() >= MAX_LIVE_SOCKETS {
+            return None;
         }
+        let mailbox = Arc::new(Mailbox::default());
+        let id = sockets.opened;
+        sockets.opened = id.saturating_add(1);
+        sockets.open.insert(id, Arc::clone(&mailbox));
+        drop(sockets);
+        Some(SocketPermit {
+            hub: Arc::clone(self),
+            id,
+            mailbox,
+        })
     }
 }
 
-pub(super) struct SocketPermit(Arc<LiveHub>);
+pub(super) struct SocketPermit {
+    hub: Arc<LiveHub>,
+    id: u64,
+    mailbox: Arc<Mailbox>,
+}
 
 impl Drop for SocketPermit {
     fn drop(&mut self) {
-        self.0.active.fetch_sub(1, Ordering::AcqRel);
+        self.mailbox.close();
+        self.hub
+            .sockets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .open
+            .remove(&self.id);
     }
 }
 
@@ -321,61 +401,101 @@ pub(super) fn serve_live_socket(
     stream: TcpStream,
     initial_bytes: Vec<u8>,
     caller: &LiveCaller,
-    _permit: SocketPermit,
+    permit: SocketPermit,
 ) {
     let _write_timeout = stream.set_write_timeout(Some(FRAME_IO_TIMEOUT));
     let _nodelay = stream.set_nodelay(true);
+    let Ok(incoming) = stream.try_clone() else {
+        return;
+    };
     let mut conn = BufferedStream {
-        stream,
+        stream: incoming,
         prefix: initial_bytes,
         offset: 0,
     };
+    let mailbox = Arc::clone(&permit.mailbox);
+    let stop = runtime.stop;
+    let mut stream = stream;
+    std::thread::scope(move |scope| {
+        let reader = std::thread::Builder::new()
+            .name("norn-live-read".to_owned())
+            .spawn_scoped(scope, move || read_frames(&mut conn, stop, &mailbox));
+        if reader.is_ok() {
+            write_answers(runtime, caller, &mut stream, &permit.mailbox);
+        }
+        let _closed = stream.shutdown(Shutdown::Both);
+        drop(permit);
+    });
+}
+
+fn read_frames(conn: &mut BufferedStream, stop: &AtomicBool, mailbox: &Mailbox) {
+    while !stop.load(Ordering::Acquire) {
+        let frame = read_ws_frame(conn, MAX_MESSAGE, stop).unwrap_or(FrameRead::Eof);
+        if matches!(frame, FrameRead::Idle) {
+            continue;
+        }
+        let ended = !matches!(frame, FrameRead::Frame { .. });
+        if !mailbox.deliver(frame) || ended {
+            break;
+        }
+    }
+}
+
+fn write_answers(
+    runtime: &LiveRuntime<'_>,
+    caller: &LiveCaller,
+    stream: &mut TcpStream,
+    mailbox: &Mailbox,
+) {
     let mut subs: BTreeMap<String, Subscription> = BTreeMap::new();
     let mut seen_epoch = runtime.hub.epoch();
     let mut fragmented: Option<Vec<u8>> = None;
 
     loop {
         if runtime.stop.load(Ordering::Acquire) {
-            let _closed = write_ws_close(&mut conn.stream, 1001, "server shutting down");
+            let _closed = write_ws_close(stream, 1001, "server shutting down");
             break;
         }
         if caller_expired(caller) {
-            let _closed = write_ws_close(&mut conn.stream, 4401, "token expired");
+            let _closed = write_ws_close(stream, 4401, "token expired");
             break;
         }
         let current_epoch = runtime.hub.epoch();
         if current_epoch != seen_epoch {
             seen_epoch = current_epoch;
-            if !evaluate_all(runtime, caller, &mut subs, &mut conn.stream) {
+            if !evaluate_all(runtime, caller, &mut subs, stream) {
                 break;
             }
         }
-        match read_ws_frame(&mut conn, MAX_MESSAGE, runtime.stop) {
-            Ok(FrameRead::Idle) => {}
-            Ok(FrameRead::Shutdown) => {
-                let _closed = write_ws_close(&mut conn.stream, 1001, "server shutting down");
+        let Some(frame) = mailbox.take() else {
+            continue;
+        };
+        match frame {
+            FrameRead::Idle => {}
+            FrameRead::Shutdown => {
+                let _closed = write_ws_close(stream, 1001, "server shutting down");
                 break;
             }
-            Ok(FrameRead::Eof | FrameRead::TimedOut) | Err(_) => break,
-            Ok(FrameRead::TooLarge) => {
-                let _closed = write_ws_close(&mut conn.stream, 1009, "message too large");
+            FrameRead::Eof | FrameRead::TimedOut => break,
+            FrameRead::TooLarge => {
+                let _closed = write_ws_close(stream, 1009, "message too large");
                 break;
             }
-            Ok(FrameRead::ProtocolError) => {
-                let _closed = write_ws_close(&mut conn.stream, 1002, "protocol error");
+            FrameRead::ProtocolError => {
+                let _closed = write_ws_close(stream, 1002, "protocol error");
                 break;
             }
-            Ok(FrameRead::Frame {
+            FrameRead::Frame {
                 fin,
                 opcode,
                 payload,
-            }) => {
+            } => {
                 if !handle_frame(
                     runtime,
                     caller,
                     &mut subs,
                     &mut fragmented,
-                    &mut conn.stream,
+                    stream,
                     (fin, opcode, payload),
                 ) {
                     break;
@@ -639,7 +759,7 @@ impl BufferedStream {
             self.offset = self.offset.saturating_add(1);
             return Ok(Some(byte));
         }
-        self.stream.set_read_timeout(Some(POLL_TIMEOUT))?;
+        self.stream.set_read_timeout(Some(STOP_CHECK))?;
         let mut buf = [0_u8; 1];
         loop {
             match self.stream.read(&mut buf) {

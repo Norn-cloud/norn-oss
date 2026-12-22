@@ -58,6 +58,7 @@ jobs:
           bin=target/release/norn
           if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
           bun benchmarks/performance/measure.mjs "$bin" 128 > loopback.json
+          bun benchmarks/performance/live.mjs "$bin" 200 > live.json
       - name: Read recent CI durations
         env:
           GH_TOKEN: ${{ github.token }}
