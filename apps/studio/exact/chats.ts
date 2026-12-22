@@ -35,7 +35,7 @@ async function room(send: Send, adapters: readonly WorkAdapter[], pin: string, s
 }
 type Room = Awaited<ReturnType<typeof room>>
 
-export async function chatList(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, which: string, locale: string) {
+async function chatList(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, which: string, locale: string) {
   const { active, chats, read } = await room(send, adapters, pin, source, locale), every = which === "all"
   const open = (await read(chats.chat)).rows.filter(row => every || text(row, "status") === "open")
     .map(row => ({ row, at: moment(row, "last_at") })).sort((a, b) => b.at - a.at || a.row.id.localeCompare(b.row.id))
@@ -47,7 +47,7 @@ export async function chatList(send: Send, adapters: readonly WorkAdapter[], pin
   })) }
 }
 
-export async function chatAbout(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, page: string, record: string) {
+async function chatAbout(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, page: string, record: string) {
   const { active, chats, read } = await room(send, adapters, pin, source, "en")
   const type = active.pages.find(item => item.id === page)?.source
   if (!type) throw Error("Page unavailable")
@@ -79,7 +79,7 @@ function cards(send: Send, adapters: readonly WorkAdapter[], { active }: Room, l
   }
 }
 
-export async function chatCard(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, page: string, record: string, locale: string) {
+async function chatCard(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, page: string, record: string, locale: string) {
   const place = await room(send, adapters, pin, source, locale)
   const type = place.active.pages.find(item => item.id === page)?.source ?? ""
   return cards(send, adapters, place, locale)(record ? { kind: "record", type, id: record } : { kind: "page", type: "", id: page })
@@ -106,7 +106,7 @@ function dayName(at: Date, now: Date, locale: string) {
 
 const noPage = { state: "missing", id: "", title: "", canWrite: false, opener: false, archived: false, older: false, last: 0, lastMine: false, about: [] as Card[], days: [] as { id: string; label: string; messages: unknown[] }[] }
 
-export async function chatPage(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, id: string, locale: string) {
+async function chatPage(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, id: string, locale: string) {
   const place = await room(send, adapters, pin, source, locale), { active, chats, read } = place
   const [found, sent] = await Promise.all([read(chats.chat, { property: "chat_ref", value: id, sort: "opened_at" }), read(chats.message, { property: "chat_ref", value: id, sort: "number" })])
   const chat = found.rows.find(row => row.id === id)
@@ -135,9 +135,8 @@ export async function chatPage(send: Send, adapters: readonly WorkAdapter[], pin
 const attempts = new Map<string, string>()
 const answers = { status: "", code: "", id: "" }
 
-export async function chatAct(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, verb: string, chat: string, raw: unknown) {
-  const { message = "", words = "", title = "", page = "", record = "" } = raw && typeof raw === "object" ? raw as Record<string, unknown> : {}
-  if (![message, words, title, page, record].every((item): item is string => typeof item === "string")) throw Error("Invalid message")
+async function chatAct(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, verb: string, chat: string, given: Readonly<Record<string, string>>) {
+  const { message = "", words = "", title = "", page = "", record = "" } = given
   const bytes = (value: string) => new TextEncoder().encode(value.trim()).length
   if (bytes(words) > 4000 || bytes(title) > 160) return { ...answers, status: "refused", code: "too_long" }
   const attempt = JSON.stringify([pin, source, verb, chat, message, words, title, page, record]), key = attempts.get(attempt) ?? crypto.randomUUID()
