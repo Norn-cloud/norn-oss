@@ -14,7 +14,7 @@ use crate::authz::{
     Authorize, Capability, CapabilityToken, DENIED, Decision, ObjectRef, authority, hex,
 };
 use crate::decide::{ActionMsg, Principal};
-use crate::defs::{Action, Definitions, DefsError};
+use crate::defs::{Definitions, DefsError};
 
 pub struct Policies {
     compiled: BTreeMap<String, (Pdp, String)>,
@@ -65,9 +65,9 @@ impl Policies {
         })
     }
 
-    fn scoping(mut self, access: &[AccessIr]) -> Self {
-        let rules = access.iter().flat_map(|policy| &policy.rules);
-        for rule in rules.filter(|rule| rule.scopes_rows()) {
+    #[must_use]
+    pub fn scoping(mut self, access: &[AccessIr]) -> Self {
+        for rule in access.iter().flat_map(AccessIr::scoped_rules) {
             for action in &rule.actions {
                 self.scoped
                     .entry(action.clone())
@@ -78,26 +78,40 @@ impl Policies {
         self
     }
 
-    #[must_use]
-    pub fn scoped(&self, defs: &Definitions) -> BTreeSet<String> {
-        let reads: BTreeSet<&String> = [READ_ACTION, SLICE_READ_ACTION]
+    fn scoped_reads(&self) -> impl Iterator<Item = &String> {
+        [READ_ACTION, SLICE_READ_ACTION]
             .into_iter()
             .filter_map(|action| self.scoped.get(action))
             .flatten()
-            .collect();
-        let depth = defs.object_parents.len().saturating_add(1);
-        let reads_scoped = |action: &Action| {
-            action.def.contract.bindings.iter().any(|binding| {
-                std::iter::successors(Some(&binding.object_type), |ty| {
-                    defs.object_parents.get(*ty)?.as_ref()
-                })
-                .take(depth)
-                .any(|ty| reads.contains(&ty.0))
-            })
-        };
+    }
+
+    #[must_use]
+    pub fn scopes_reads(&self) -> bool {
+        self.scoped_reads().next().is_some()
+    }
+
+    #[must_use]
+    pub fn scoped(&self, defs: &Definitions) -> BTreeSet<String> {
+        self.scoped_by(defs, |object_type, ancestor| {
+            defs.is_a(object_type, ancestor)
+        })
+    }
+
+    #[must_use]
+    pub fn scoped_by(
+        &self,
+        defs: &Definitions,
+        is_a: impl Fn(&str, &str) -> Option<bool>,
+    ) -> BTreeSet<String> {
         defs.actions
             .iter()
-            .filter(|(id, action)| self.scoped.contains_key(*id) || reads_scoped(action))
+            .filter(|(id, action)| {
+                self.scoped.contains_key(*id)
+                    || action.def.contract.bindings.iter().any(|binding| {
+                        self.scoped_reads()
+                            .any(|read| is_a(binding.object_type.as_str(), read).unwrap_or(true))
+                    })
+            })
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -147,12 +161,7 @@ impl Policies {
             rules: policy
                 .rules
                 .iter()
-                .filter(|rule| {
-                    !rule
-                        .all_of
-                        .iter()
-                        .any(|condition| matches!(condition, AccessCondition::Resource(_)))
-                })
+                .filter(|rule| !rule.all_of.iter().any(AccessCondition::reads_row))
                 .cloned()
                 .collect(),
             ..policy.clone()

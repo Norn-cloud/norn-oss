@@ -17,6 +17,8 @@ use crate::declared_reads::{ReadCaller, row_attributes};
 
 struct CompiledActionPolicy {
     base: Pdp,
+    standing: Pdp,
+    row_scoped: BTreeSet<String>,
     principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
     attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
     action_ids: BTreeSet<String>,
@@ -88,10 +90,34 @@ impl DeclaredActions {
             .is_some_and(|compiled| compiled.action_ids.contains(action_id))
     }
 
+    pub(super) fn scopes_rows(&self, action_id: &str) -> bool {
+        self.by_action
+            .get(action_id)
+            .and_then(|policy_id| self.by_artifact.get(policy_id))
+            .is_none_or(|compiled| compiled.row_scoped.contains(action_id))
+    }
+
     pub(super) fn permits(
         &self,
         caller: &ReadCaller<'_>,
         request: &ActionAuthzRequest<'_>,
+    ) -> bool {
+        self.decide(caller, request, |compiled| &compiled.base)
+    }
+
+    pub(super) fn admits_caller(
+        &self,
+        caller: &ReadCaller<'_>,
+        request: &ActionAuthzRequest<'_>,
+    ) -> bool {
+        self.decide(caller, request, |compiled| &compiled.standing)
+    }
+
+    fn decide(
+        &self,
+        caller: &ReadCaller<'_>,
+        request: &ActionAuthzRequest<'_>,
+        policy: impl FnOnce(&CompiledActionPolicy) -> &Pdp,
     ) -> bool {
         let Some(access_ref) = &request.action.access else {
             return false;
@@ -135,8 +161,7 @@ impl DeclaredActions {
             BTreeMap::new(),
             Binding::Unbound(UnboundProfile::HostedAction),
         );
-        compiled
-            .base
+        policy(compiled)
             .decide_with_direct_grant(
                 &access_request,
                 caller.subject_id,
@@ -228,9 +253,21 @@ fn compile_policy_artifact(
     let host = project_host_access_schema(types);
     let schema =
         AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host]).ok()?;
-    let compiled =
-        authz::compile_all_projected(&schema, std::slice::from_ref(&access), &projection).ok()?;
-    let base = Pdp::new(compiled, &[]).ok()?;
+    let compile = |access: &AccessIr| {
+        let compiled =
+            authz::compile_all_projected(&schema, std::slice::from_ref(access), &projection)
+                .ok()?;
+        Pdp::new(compiled, &[]).ok()
+    };
+    let base = compile(&access)?;
+    let row_scoped = access
+        .scoped_rules()
+        .flat_map(|rule| rule.actions.iter().cloned())
+        .collect();
+    for rule in &mut access.rules {
+        rule.all_of.retain(|condition| !condition.reads_row());
+    }
+    let standing = compile(&access)?;
     let attributes = projection
         .attributes
         .into_iter()
@@ -249,6 +286,8 @@ fn compile_policy_artifact(
         .collect();
     Some(CompiledActionPolicy {
         base,
+        standing,
+        row_scoped,
         principal_attributes: principal,
         attributes,
         action_ids,

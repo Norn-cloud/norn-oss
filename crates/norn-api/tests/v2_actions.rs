@@ -663,6 +663,42 @@ mod confidential_outcome {
         }
     }
 
+    #[test]
+    fn a_pinned_repeat_returns_only_what_the_caller_may_still_read() {
+        use norn_api::actions::v2::{Caller, HostedCell};
+        let mut f = count_fixture(true, true);
+        let set = f
+            .cell
+            .owner()
+            .read()
+            .installed_definitions(None)
+            .unwrap()
+            .unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let hosted = HostedCell::from_installed(&set, &demo_scope(), key, 60_000)
+            .unwrap()
+            .unwrap();
+        let msg = serde_json::from_value(json!({"actionId":"treasury.begin_count",
+            "ids":{"shift":"shift-1"},"input":{},"idempotencyKey":"pinned-begin"}))
+        .unwrap();
+        for (readable, status) in [
+            (true, RuntimeValue::from("counting")),
+            (true, RuntimeValue::from("counting")),
+            (false, RuntimeValue::Null),
+        ] {
+            let caller = Caller {
+                principal: serde_json::from_value(json!({"subject":"cashier","kind":"user",
+                    "roles":["cashier"],"clearance":[]}))
+                .unwrap(),
+                now_ms: 10_000,
+                permitted: true,
+                readable: &|_, _| readable,
+            };
+            let done = hosted.commit(&mut f.cell, &caller, &msg).unwrap();
+            assert_eq!(done.output["shift"]["status"], status);
+        }
+    }
+
     fn served_count_host() -> DevHost<NativeEngine> {
         let (store, _, _) = count_store(true);
         dev_host(store, demo_scope(), ServedCountAuthz).unwrap()
@@ -1551,7 +1587,7 @@ mod confidential_outcome {
         assert_eq!(history(&host, "operator"), shown);
         assert_eq!(
             (&full["partial"], &full["days"]),
-            (&json!(false), &json!([]))
+            (&Value::Null, &Value::Null)
         );
         let both = json!(["balance", "label"]);
         assert_eq!(
@@ -1819,6 +1855,43 @@ mod confidential_outcome {
     }
 
     #[test]
+    fn activity_looks_at_the_latest_256_versions_and_says_when_there_are_more() {
+        for (last, truncated) in [(256, false), (260, true)] {
+            let revisions: Vec<Revision> = (1..=last).map(|label| (0, "till", label, 70)).collect();
+            let host = revised(true, &revisions);
+            let (mut versions, mut cursor) = (Vec::new(), None);
+            loop {
+                let page = activity(
+                    &host,
+                    "auditor",
+                    ActivityParams {
+                        limit: Some("100".into()),
+                        cursor: cursor.take(),
+                        ..till()
+                    },
+                )
+                .unwrap();
+                assert_eq!(page.get("truncated").is_some(), truncated);
+                versions.extend(
+                    page["entries"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|entry| entry["change"]["version"].as_i64().unwrap()),
+                );
+                cursor = page["nextCursor"].as_str().map(str::to_owned);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            let oldest = (last - 255).max(1);
+            assert_eq!(versions, (oldest..=last).rev().collect::<Vec<_>>());
+            let reduced = activity(&host, "operator", till()).unwrap();
+            assert_eq!(reduced.get("truncated").is_some(), truncated);
+        }
+    }
+
+    #[test]
     fn the_audit_permission_adds_who_and_when_but_no_protected_value() {
         let host = dev_host(revised_store(true, TILL), demo_scope(), AuditedTreasury).unwrap();
         let page = activity(&host, "supervisor", till()).unwrap();
@@ -1833,6 +1906,17 @@ mod confidential_outcome {
         assert!(!page.to_string().contains("balance"));
         let other = activity(&host, "operator", till()).unwrap();
         assert!(other["entries"][0].get("change").is_none());
+
+        let unseen: &[Revision] = &[(0, "till", 1, 70), (3, "till", 1, 71)];
+        let host = dev_host(revised_store(true, unseen), demo_scope(), AuditedTreasury).unwrap();
+        let page = activity(&host, "supervisor", till()).unwrap();
+        let newest = &page["entries"][0];
+        assert_eq!(newest["change"]["at"], 3 * DAY_MS + 3);
+        assert_eq!(newest["change"]["actor"], "operator");
+        assert_eq!(newest["change"]["fields"], json!([]));
+        assert!(!page.to_string().contains("balance"));
+        let other = activity(&host, "operator", till()).unwrap();
+        assert_eq!(other["entries"].as_array().unwrap().len(), 1);
     }
 
     #[hegel::test(crate::hegel_cases(24))]

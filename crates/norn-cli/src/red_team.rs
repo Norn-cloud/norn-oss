@@ -122,9 +122,18 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
     if !admitted {
         return Ok((report, false));
     }
+    let artifacts: Vec<norn_ir::ArtifactEnvelope> =
+        serde_json::from_str(artifacts_json).map_err(|error| error.to_string())?;
+    let context: AdvisoryContext =
+        serde_json::from_str(context_json).map_err(|error| error.to_string())?;
+    if let Some(reason) = scope_conflict(&artifacts, &context.base) {
+        refuse_report(&mut value, vec![reason]);
+        let refused = serde_json::to_string(&value).map_err(|error| error.to_string())?;
+        return Ok((refused, false));
+    }
     let _advisory = crate::cache::stage("checker_advisory");
     let (verification, obligations, red_team, cardinality) =
-        run_advisory_analyses(artifacts_json, context_json)?;
+        run_advisory_analyses((artifacts_json, &artifacts), (context_json, &context))?;
     if let Some(object) = value.as_object_mut() {
         attach_scope_checks(object, &verification, cardinality)?;
         object.insert("redTeam".into(), red_team);
@@ -135,13 +144,24 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
     Ok((enriched, true))
 }
 
+fn scope_conflict(
+    artifacts: &[norn_ir::ArtifactEnvelope],
+    base: &[norn_ir::ArtifactEnvelope],
+) -> Option<Value> {
+    let message = norn_api::kernel_set::project_scope_conflict(artifacts, base)?;
+    Some(serde_json::json!({
+        "severity": "error",
+        "code": "access.scope_conflict",
+        "artifactId": Value::Null,
+        "message": message,
+        "fix": "Change one of the two rules so that they do not overlap, then check again.",
+    }))
+}
+
 fn run_advisory_analyses(
-    artifacts_json: &str,
-    context_json: &str,
+    (artifacts_json, artifacts): (&str, &[norn_ir::ArtifactEnvelope]),
+    (context_json, context): (&str, &AdvisoryContext),
 ) -> Result<(Vec<Value>, Value, Value, Value), String> {
-    let artifacts: Vec<norn_ir::ArtifactEnvelope> =
-        serde_json::from_str(artifacts_json).map_err(|e| e.to_string())?;
-    let context: AdvisoryContext = serde_json::from_str(context_json).map_err(|e| e.to_string())?;
     let (verification, obligations, cardinality_res) = std::thread::scope(|scope| {
         let obligations_task = scope.spawn(|| {
             match norn_checker_wasm::analyze_obligations_json(artifacts_json, context_json)
@@ -166,7 +186,7 @@ fn run_advisory_analyses(
                 .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|e| e.to_string()))
         });
         let verification =
-            norn_api::kernel_set::scope_reports(&artifacts, &context.base, &context.registry);
+            norn_api::kernel_set::scope_reports(artifacts, &context.base, &context.registry);
         let obligations = obligations_task.join().unwrap_or(Value::Null);
         let cardinality = cardinality_task
             .join()
@@ -665,6 +685,37 @@ mod tests {
     }
 
     #[test]
+    fn a_declared_authority_needs_a_check_that_the_action_cannot_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = crate::test_support::authorized_visit()?;
+        let (report, admitted) = count_fixture_admission(&source)?;
+        assert!(admitted, "{report}");
+        for (from, to, reason) in [
+            (
+                "authority: \"auth\"",
+                "authority: \"site\"",
+                "no refusal checks authority",
+            ),
+            (
+                "authority: \"auth\"",
+                "authority: \"visit\"",
+                "is not a valid name here",
+            ),
+            (
+                "  id: \"suspend_authority\",\n",
+                "  id: \"suspend_authority\",\n  authority: \"auth\",\n",
+                "which the action can change",
+            ),
+        ] {
+            let changed = source.replacen(from, to, 1);
+            assert_ne!(changed, source);
+            let (report, admitted) = count_fixture_admission(&changed)?;
+            assert!(!admitted && report.contains(reason), "{reason}: {report}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn reopening_requires_a_fresh_revision_and_independent_approval()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut parts =
@@ -886,6 +937,17 @@ export const desk=Norn.access(d,{id:"desk",roles:["staff"]})
                 check_with_red_team(&format!("[{ent}]"), ctx.as_deref().unwrap_or("{}"))?;
             let msg = wp.then_some(r#""missingReadPolicies":[]"#);
             assert!(ok == wp && out.contains(msg.unwrap_or("missing_read_policy")));
+            let mut own = br.clone();
+            own["artifactId"] = json!("acme.own.read.policy");
+            own["payload"]["policyId"] = json!("acme.own.read");
+            own["payload"]["rules"][0]["allOf"] = json!([{"role":{"anyOf":["member"]}},{"resource":{"name":"id","op":"eq","value":{"principalAttribute":"company"}}}]);
+            let (set, base) = if wp {
+                (json!([ent, own]), json!({"base":[br]}))
+            } else {
+                (json!([ent, own, br]), json!({}))
+            };
+            let (out, ok) = check_with_red_team(&set.to_string(), &base.to_string())?;
+            assert!(!ok && out.contains("access.scope_conflict"), "{out}");
             Ok(())
         });
         let mut it = include_str!("../tests/fixtures/sod_typed_cases.ts.txt").split("===CASE===");

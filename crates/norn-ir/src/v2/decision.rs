@@ -14,6 +14,7 @@ pub enum DecisionBasis {
 }
 
 pub const DECISION_CAPABILITY: &str = "__norn_decision_basis_v1";
+pub const AUTHORITY_CAPABILITY: &str = "__norn_replay_authority_v1";
 
 impl DecisionBasis {
     #[must_use]

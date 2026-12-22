@@ -24,6 +24,8 @@ use super::types::{
 use super::v2_commit::{V2Admitted, V2CommitPlan, V2Stop, WriteLaw};
 use super::v2_labels::HostSnapshot;
 
+#[path = "v2_authority.rs"]
+mod authority;
 #[path = "v2_confidential.rs"]
 mod confidential;
 #[path = "v2_effects.rs"]
@@ -285,7 +287,7 @@ where
         call,
         &decl.input_schema,
         &mut inputs,
-        decl.decision_basis.is_some(),
+        (decl.decision_basis.is_some(), decl.authority.is_some()),
     )?;
     let written_props: BTreeSet<(&str, &PropertyId)> = decl
         .writes
@@ -301,6 +303,7 @@ where
     if has_series && decl.decision_basis.is_some() {
         return Err(invalid("decisionBasis"));
     }
+    authority::validate(decl, has_series)?;
     let gate = Gate::new(call, authorizer, decl);
     let labels = cached_label_catalog(&policy.markings);
     let clearance = resolve_clearance(call, authorizer, &labels, policy, false)?;
@@ -341,18 +344,22 @@ where
     };
     let max_attempts = if has_series {
         super::series::MAX_NAMING_SERIES_RETRIES
+    } else if decl.authority.is_some() {
+        2
     } else {
         1
     };
     for _attempt in 0..max_attempts {
-        if let Some(outcome) = commit_v2_attempt(
+        let attempt = commit_v2_attempt(
             host,
             catalog,
             call,
             authorizer,
             &ctx,
             capture.as_deref_mut(),
-        )? {
+        )
+        .map_err(|error| authority::ended(&*host, decl, call, &record_key, error))?;
+        if let Some(outcome) = attempt {
             return Ok(outcome);
         }
     }
@@ -526,7 +533,14 @@ where
     } else {
         let recorded = host.load(record_key).map_err(super::host_failure)?;
         if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
+            gate.admit_created(&bound)?;
             authorize(&record).map_err(denied)?;
+            authority::still_holds(
+                &*host,
+                (decl, guards),
+                (&bound, inputs, today),
+                (policy, labels, clearance),
+            )?;
             return Ok(Some(confidential::project_replay(
                 &*host,
                 record_key,
@@ -539,6 +553,7 @@ where
         }
         recorded
     };
+    gate.unused_ids(&bound, &claim_reads)?;
     if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
         && mandate::count_status(basis, decl, &bound).is_none()
     {
@@ -1102,6 +1117,7 @@ where
             ),
             &error,
         )? {
+            super::series::V2CommitRetry::Replayed(_) if decl.authority.is_some() => Ok(None),
             super::series::V2CommitRetry::Replayed(record) => {
                 Ok(Some(confidential::project_replay(
                     &*host,

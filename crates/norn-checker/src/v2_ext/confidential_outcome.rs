@@ -401,7 +401,7 @@ fn is_lifecycle_property(world: &World, object_type: &str, property: &str) -> bo
         .any(|lc| at(lc, "/property").as_str() == Some(property))
 }
 
-fn has_naming_series(world: &World, object_type: &str) -> bool {
+pub(super) fn has_naming_series(world: &World, object_type: &str) -> bool {
     world.objects.get(object_type).is_some_and(|object| {
         !at(object, "/namingSeries").is_null()
             || array(at(object, "/identity"))
