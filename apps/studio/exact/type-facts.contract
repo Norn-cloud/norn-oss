@@ -52,7 +52,7 @@ component TypeRoles
     ShellCard(title=t("Who can do what"), icon=glyph("people"), meta=`${roles.length}`, tid="type-roles", grow=1)
       FactBody()
         for role in roles key=role.id
-          column class=Line gap=2 padding="8px 0" testId=`type-role-${role.id}`
+          column class=Line align-items="flex-start" gap=2 padding="8px 0" testId=`type-role-${role.id}`
             text role.label font="type.strong" overflow-wrap="anywhere"
             FactNote(value=(role.reads == "all" ? t("Reads every record") : role.reads == "some" ? t("Reads some records only") : t("No rule lets this role read records")))
             if role.actions != ""
@@ -71,7 +71,7 @@ component TypeStages
           for stage in stages key=stage.id
             StatusPill(label=(stage.step == "first" ? stage.label + " · " + t("first") : stage.step == "last" ? stage.label + " · " + t("last") : stage.label), tone=(stage.step == "last" ? "emerald" : "indigo"), tid=`type-stage-${stage.id}`)
         for move in moves key=move.id
-          column class=Line gap=2 padding="8px 0" testId=`type-move-${move.id}`
+          column class=Line align-items="flex-start" gap=2 padding="8px 0" testId=`type-move-${move.id}`
             text move.label font="type.strong" overflow-wrap="anywhere"
             FactNote(value=(t("From") + " " + move.from + " · " + t("to") + " " + move.to))
             if move.roles != ""
@@ -87,7 +87,7 @@ component TypeRules
     ShellCard(title=t("Rules"), icon=glyph("checkmark"), meta=`${rules.length}`, tid="type-rules", grow=1)
       FactBody()
         for rule in (whole ? rules : rules.slice(0, 6)) key=rule.id
-          column class=Line gap=2 padding="8px 0" testId=`type-rule-${rule.id}`
+          column class=Line align-items="flex-start" gap=2 padding="8px 0" testId=`type-rule-${rule.id}`
             text (rule.person == "" ? rule.label : t("Not by the same person as:") + " " + rule.person) font="type.row" overflow-wrap="anywhere"
             if rule.action != ""
               FactNote(value=rule.action)
