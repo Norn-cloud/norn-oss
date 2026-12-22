@@ -1,4 +1,5 @@
 import { workNavigation, type AuthorizedPage } from "./workspace-navigation.ts"
+import type { AppMark } from "./navigation.ts"
 import { organizationProfile } from "./workspace-context.ts"
 import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
@@ -86,6 +87,8 @@ function scope(data: unknown) {
 
 type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
+const templateMarks:Partial<Record<string,AppMark>> = {receivables:"collections","cash-count":"treasury"}
+
 async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
   const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, appPin:profile.pin }
   const designer = !!profile.org && data.studio === true
@@ -95,16 +98,16 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const accentOf = (domain: string) => active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))?.accent ?? "indigo"
   const plans = [...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) =>
     ({id,title:label,accent:accentOf(domain),initialFilter:"",view,app:active.apps.find(app => app.id === domain)?.id ?? active.apps.find(app => app.domain === domain)?.id ?? domain,icon:view === "budget" ? "chart" : "flows"}))
-  const desks = new Map<string,string>()
+  const desks = new Map<string,{label:string;icon:AppMark | ""}>()
   const listed = [...plans,...active.pages.map(({id,title,accent}) => {
     const generated = active.generatedApps.find(app => app.id === id)
     if (generated) return {id,title,accent,view:"",initialFilter:generated.initialFilter,app:generated.app,icon:generated.icon}
     const design = active.designs.find(d => d.id === id), place = design?.space ?? "Finance", app = "desk-" + place.toLowerCase().replaceAll(/[^\p{L}\p{N}]+/gu,"-")
-    desks.set(app,active.say(place))
+    desks.set(app,{label:active.say(place),icon:desks.get(app)?.icon || templateMarks[design?.kind ?? id] || ""})
     return {id,title,accent,view:"",initialFilter:design?.initialFilter ?? "attention",app,icon:deskIcon(active.designs,id)}
   })]
   const first = active.spaces[0]?.id ?? "work"
-  const navigation = workNavigation(listed,{spaces:active.spaces,apps:[...active.apps,...[...desks].map(([id,label]) => ({id,label,icon:"",space:first}))]},designer)
+  const navigation = workNavigation(listed,{spaces:active.spaces,apps:[...active.apps,...[...desks].map(([id,desk]) => ({id,...desk,space:first}))]},designer)
   const workApps = listed.map(({icon: _,app: _app,...page}) => ({...page,space:navigation.workspaces.find(space => space.pages.some(p => p.id === page.id))!.id}))
   return { ...entry, ...navigation, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
     environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }

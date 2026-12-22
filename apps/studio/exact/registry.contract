@@ -224,7 +224,9 @@ component PillFace
   props
     item: PillItem
   view
-    if item.icon != ""
+    if item.icon.startsWith("app:")
+      AppMark(icon=item.icon, size="size.iconLarge")
+    else if item.icon != ""
       image iconSource(item.icon) class=IconControl color=(item.tone == "" ? "currentColor" : tagInk(item.tone)) aria-hidden=true
     text item.label
 
@@ -809,7 +811,7 @@ component FrameRail
           SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=foldRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, readOnly=readOnly, sample=sample, items=items, pins=pins, counts=counts, artifacts=artifacts, chats=chats, beside=aside, showBeside=showBeside, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openSpace, query=query, search=search, parts=railParts, brand=brand, panels=panels)
             children
           if aside
-            column position="absolute" inset-inline-start="rail.slim" top=8 width="rail.wide" max-height="calc(100% - 16px)" box-sizing="border-box" padding="space.md" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.overlay" testId=`beside-${space}`
+            column position="absolute" inset-inline-start="rail.slim" top="space.md" width="rail.wide" max-height="90%" box-sizing="border-box" padding="space.md" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.overlay" testId=`beside-${space}`
               scroll flex="0 1 auto" min-height=0
                 SpaceContents(scope=space, pins=pins, open=openApp(pins, destination), counts=counts, artifacts=artifacts, chats=chats, selected=selected, pick=openRow)
 
@@ -923,11 +925,11 @@ component MobileApplets
               text t("No matching apps or pages") role="status" font="type.row" color="space.caption"
             for item in apps key=item.id
               button class=RailView press=pick(item.home) aria-label=t("Open {name}", name=appName(item))
-                PageMark(page=tileOf(item), single=false)
+                PageMark(page=tileOf(item))
                 text appName(item) font="type.strong" flex=1 min-width=0 text-align="start"
             for result in results key=result.id
               button class=RailView press=pick(result.id) aria-label=t("Go to {name}", name=navTerm(result.label, result.owner))
-                PageMark(page=result, single=false)
+                PageMark(page=result)
                 text navTerm(result.label, result.owner) font="type.row" flex=1 min-width=0 text-align="start"
       SpaceStrip(scope="open", spaces=spaces, space=space, pick=visit, panels="", narrow=false)
       row background-color="surface.island" border-radius="radius.pill" align-items="center" padding="0 14px" gap=8 height=50
@@ -939,20 +941,27 @@ component MobileApplets
 
 fn navTerm(raw: string, owner: string): string = owner.startsWith("work-") ? raw : raw == "Access" ? t("Access") : raw == "Roles" ? t("Roles") : raw == "Apps" ? t("Apps") : raw == "Page" ? t("Page") : raw == "Page blocks" ? t("Page blocks") : raw == "Saved views" ? t("Saved views") : raw == "Shared pages" ? t("Shared pages") : raw == "Reuse app" ? t("Reuse app") : raw == "Model and rules" ? t("Model and rules") : raw == "Model" ? t("Model") : raw == "Rules" ? t("Rules") : raw == "Decision table" ? t("Decision table") : raw == "Vocabulary" ? t("Vocabulary") : raw == "Definitions" ? t("Definitions") : raw == "Data" ? t("Data") : raw == "Record source" ? t("Record source") : raw == "Workflow" ? t("Workflow") : raw == "Actions" ? t("Actions") : raw == "Scenarios" ? t("Scenarios") : raw == "Groups" ? t("Groups") : raw == "Test and publish" ? t("Test and publish") : raw == "Test as" ? t("Test as") : raw == "Releases" ? t("Releases") : raw == "Purchasing" ? t("Purchasing") : raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Collections" ? t("Collections") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Dashboards" ? t("Dashboards") : raw == "Views" ? t("Views") : raw == "Data lake" ? t("Data lake") : raw == "Datasets" ? t("Datasets") : raw == "Ontology" ? t("Ontology") : raw == "Mapper" ? t("Mapper") : raw == "Mappings" ? t("Mappings") : raw == "Lineage" ? t("Lineage") : raw == "Automations" ? t("Automations") : raw == "Connectors" ? t("Connectors") : raw == "My work" ? t("My work") : raw == "Home" ? t("Home") : raw == "Review" ? t("Review") : raw == "Due" ? t("Due") : raw == "Lake" ? t("Lake") : raw == "Map" ? t("Map") : raw
 
-fn appMark(id: string, icon: string): string = ["requests", "history", "lake", "ontology", "mapper", "connections", "flows", "purchasing", "collections", "dashboards"].includes(id) ? glyph(id) : icon
+component AppMark
+  props
+    icon: string
+    size: string
+  view
+    image (icon == "app:access" ? "assets/app-access.svg" : icon == "app:approvals" ? "assets/app-approvals.svg" : icon == "app:chat" ? "assets/app-chat.svg" : icon == "app:collections" ? "assets/app-collections.svg" : icon == "app:connections" ? "assets/app-connections.svg" : icon == "app:dashboards" ? "assets/app-dashboards.svg" : icon == "app:flows" ? "assets/app-flows.svg" : icon == "app:history" ? "assets/app-history.svg" : icon == "app:inventory" ? "assets/app-inventory.svg" : icon == "app:lake" ? "assets/app-lake.svg" : icon == "app:mapper" ? "assets/app-mapper.svg" : icon == "app:ontology" ? "assets/app-ontology.svg" : icon == "app:people" ? "assets/app-people.svg" : icon == "app:plan" ? "assets/app-plan.svg" : icon == "app:purchasing" ? "assets/app-purchasing.svg" : icon == "app:releases" ? "assets/app-releases.svg" : icon == "app:requests" ? "assets/app-requests.svg" : icon == "app:rules" ? "assets/app-rules.svg" : icon == "app:shifts" ? "assets/app-shifts.svg" : icon == "app:stores" ? "assets/app-stores.svg" : icon == "app:supply" ? "assets/app-supply.svg" : icon == "app:treasury" ? "assets/app-treasury.svg" : icon == "app:work" ? "assets/app-work.svg" : "assets/app-app.svg") width=size height=size flex-shrink=0 object-fit="contain" aria-hidden=true
 
 component TileMark
   props
     page: Choice
   view
-    image iconSource(appMark(page.owner, page.icon)) class=IconTile color=vizColor(page.tone) aria-hidden=true
+    AppMark(icon=page.icon, size="rail.tileIcon")
 
 component PageMark
   props
     page: Choice
-    single: bool
   view
-    image iconSource(single ? appMark(page.owner, page.icon) : page.icon) class=IconRail color="space.caption" aria-hidden=true
+    if page.icon.startsWith("app:")
+      AppMark(icon=page.icon, size="size.iconLarge")
+    else
+      image iconSource(page.icon) class=IconRail color="space.caption" aria-hidden=true
 
 style RailView
   display="flex" flex-direction="row" align-items="center" height="rail.row" padding="0 11px" gap=11
@@ -983,7 +992,7 @@ component PageRow
     button class=RailView press=pick(page.id) testId=`page-${space}-${page.id}` aria-label=navTerm(page.label, page.owner) aria-current=(selected == page.id ? "page" : "false") aria-describedby=(count == "" ? "" : `count-${space}-${page.id}`)
       height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
       background-color=(selected == page.id ? "rail.current" : "transparent") box-shadow=(selected == page.id ? "shadow.control" : "none")
-      PageMark(page=page, single=false)
+      PageMark(page=page)
       text navTerm(page.label, page.owner) font=(selected == page.id ? "type.strong" : "type.row") flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
       if count != ""
         text count id=`count-${space}-${page.id}` aria-label=t("{count} waiting", count=count) font="type.meta" font-variant-numeric="tabular-nums" color="space.caption" testId=`count-${space}-${page.id}`
@@ -1059,7 +1068,7 @@ component SpaceContents
                   text item.lastSender font="type.meta" color="space.caption" min-width=0 overflow-wrap="anywhere"
                   text item.when font="type.meta" color="space.caption"
               if item.unread
-                view width=8 height=8 flex-shrink=0 border-radius="radius.pill" background-color="rail.focus" role="img" aria-label=t("Unread")
+                view width="space.md" height="space.md" flex-shrink=0 border-radius="radius.pill" background-color="rail.focus" role="img" aria-label=t("Unread")
           if chats.more > 0
             button class=RailView press=pick("@chats") testId=`chats-all-${scope}`
               text t("+{count} more", count=chats.more) font="type.row" color="space.caption" flex=1 text-align="start"
@@ -1078,7 +1087,7 @@ component SpaceStrip
       row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" flex-shrink=0 gap="space.xs" padding-top="space.md" border-top-width="space.hair" border-top-style="solid" border-top-color="rail.rule" role=(panels != "" ? "tablist" : "group") aria-label=t("Spaces") testId=`spaces-${scope}`
         for item in spaces key=item.id
           button class=Favorite press=pick(item.id) role=(panels != "" ? "tab" : "button") aria-controls=(panels != "" ? `${panels}${item.id}` : "") aria-selected=(panels != "" ? some(space == item.id) : none) aria-current=(panels != "" ? "" : space == item.id ? "true" : "false") testId=`space-${scope}-${item.id}` aria-label=item.label title=(narrow ? item.label : "")
-            flex-direction=(stacked ? "column" : "row") flex=(narrow ? "0 0 auto" : "1 1 0") width=(narrow ? "100%" : "auto") min-width=(narrow ? 0 : 54) min-height="segment.compact" padding="space.xs" gap=(stacked ? "space.hair" : "space.sm") background-color=(space == item.id ? "rail.current" : "transparent") box-shadow=(space == item.id ? "shadow.control" : "none")
+            flex-direction=(stacked ? "column" : "row") flex=(narrow ? "0 0 auto" : "1 1 0") width=(narrow ? "100%" : "auto") min-width=0 min-height="segment.compact" padding="space.xs" gap=(stacked ? "space.hair" : "space.sm") background-color=(space == item.id ? "rail.current" : "transparent") box-shadow=(space == item.id ? "shadow.control" : "none")
             image iconSource(item.icon) class=IconRail color=(space == item.id ? "ink.primary" : "space.caption") aria-hidden=true
             if !narrow
               text item.label font=(stacked ? "type.meta" : "type.row") color=(space == item.id ? "ink.primary" : "space.caption") text-align="center" min-width=0 overflow-wrap="anywhere"
@@ -1205,7 +1214,7 @@ component SpaceRail
           if !choosing and query == ""
             row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap="space.xs" role="group" aria-label=t("Apps") testId=`apps-${space}`
               for slot in slots key=slot.id
-                button class=Favorite press=openTile(slot.id, slot.home) aria-current=(open == slot.id ? "true" : "false") aria-expanded=(narrow ? some(open == slot.id and beside) : none) testId=`app-${space}-${slot.id}` aria-label=appName(slot) title=(narrow ? appName(slot) : "")
+                button class=Favorite press=openTile(slot.id, slot.home) aria-current=(open == slot.id ? "true" : "false") aria-expanded=(narrow ? some(open == slot.id and beside) : none) testId=`app-${space}-${slot.id}` aria-label=t("Open {name}", name=appName(slot)) title=(narrow ? appName(slot) : "")
                   width=(narrow ? "100%" : inTwoLines(appName(slot), 15) ? tile : "100%") min-height=(narrow ? "segment.compact" : "rail.tileHeight") justify-content=(narrow ? "center" : "flex-start") padding=(narrow ? "0px" : "space.sm") padding-inline=(narrow ? "space.xs" : "space.md") background-color=(open == slot.id ? "rail.current" : "rail.wash") box-shadow=(open == slot.id ? "shadow.control" : "none")
                   TileMark(page=tileOf(slot))
                   if !narrow
@@ -1233,7 +1242,7 @@ component SpaceRail
               button class=RailView press=openTile(app.id, app.home) testId=`app-${space}-${app.id}` aria-label=appName(app) aria-current=(open == app.id ? "true" : "false")
                 height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
                 background-color=(open == app.id ? "rail.current" : "transparent") box-shadow=(open == app.id ? "shadow.control" : "none")
-                PageMark(page=tileOf(app), single=true)
+                PageMark(page=tileOf(app))
                 text appName(app) font="type.row" flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
                 if open == app.id
                   image glyph("checkmark") class=IconSmall color="space.caption" aria-hidden=true
@@ -1243,7 +1252,7 @@ component SpaceRail
             button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=navTerm(item.label, item.owner) aria-current=(selected == item.id ? "page" : "false")
               height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
               background-color=(selected == item.id ? "rail.current" : "transparent") box-shadow=(selected == item.id ? "shadow.control" : "none")
-              PageMark(page=item, single=false)
+              PageMark(page=item)
               text navTerm(item.label, item.owner) font=(selected == item.id ? "type.strong" : "type.row") flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
       SpaceStrip(scope=space, spaces=spaces, space=space, pick=visit, panels=panels, narrow=narrow)
       column gap=5

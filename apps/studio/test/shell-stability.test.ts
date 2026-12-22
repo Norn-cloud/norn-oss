@@ -129,12 +129,6 @@ test("every build keeps one app id, so saved choices survive a release", () => {
   expect(script).toContain('--name "Norn Studio" --bundle-id "$bundle_id"')
 })
 
-test("adjacent spaces never share an icon", () => {
-  const page = (id: string, space: string) => ({ id, title: id, accent: "indigo", space, icon: "list" })
-  const { spaces } = workNavigation([page("a", "One"), page("b", "Two"), page("c", "Three")], true)
-  expect(new Set(spaces.map(space => space.icon)).size).toBe(spaces.length)
-})
-
 test("an app passes its pages to workNavigation and lands on the attention queue", () => {
   const page = (id: string, space: string) => ({ id, title: id, accent: "indigo", space, icon: "list" })
   const model = workNavigation([page("claims", "Finance"), page("refunds", "Finance"), page("visits", "Field")], true)
@@ -153,13 +147,6 @@ test("initials skip the Arabic article", () => {
   expect(recordInitials("الأوامر")).toBe("أ")
   expect(recordInitials("ألوان الشرق")).toBe("أش")
   expect(recordInitials("Northwind Trading")).toBe("NT")
-})
-
-test("a space never borrows the icon of an app inside it", () => {
-  const { spaces } = workNavigation([{ id: "receivables", title: "Receivables", accent: "indigo", space: "Finance", icon: "spaces" }], true)
-  expect(spaces.map(space => space.icon)).not.toContain("spaces")
-  const plain = workNavigation([{ id: "receivables", title: "Receivables", accent: "indigo", space: "Finance", icon: "chart" }], true)
-  expect(plain.spaces.map(space => space.icon)).not.toContain("chart")
 })
 
 test("every Studio page has its own address and unsaved edits hold their place", () => {

@@ -42,7 +42,8 @@ export async function workRoutes(browser:Browser,errors:string[]) {
       },workSession(profile,adapters))
       const generated = new Map(active?.generatedApps?.map(app => [app.id,app]))
       const menu = !active ? await builderMenu(probe) : workNavigation(active.pages.map(({id,title,accent}) =>
-        ({id,title,accent,space:generated.get(id)?.space ?? "Finance",icon:generated.get(id)?.icon ?? "list"})),false).workspaces[0]!
+        ({id,title,accent,app:generated.get(id)?.app ?? "desk-finance",icon:generated.get(id)?.icon ?? "list"})),
+        {spaces:[],apps:[...active.apps,{id:"desk-finance",label:"Finance",icon:"" as const,space:""}].map(app => ({...app,space:"work"}))},false).workspaces[0]!
       const cold:Screen[] = []
       for (const item of menu.pages) {
         const inbox = item.id === "@inbox"

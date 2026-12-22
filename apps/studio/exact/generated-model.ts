@@ -2,6 +2,7 @@ import { BudgetSpecSchema, projectBudget, readableBudgets, type GeneratedBudget 
 import * as Schema from "effect/Schema"
 import { decodeStrict } from "./studio-schema.ts"
 import type { WorkEffect } from "./work-items.ts"
+import { appMarks, type AppMark } from "./navigation.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
 import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
@@ -101,7 +102,7 @@ export type GeneratedDecision = {
   horizon: number; history: number
 }
 
-export type GeneratedApp = { id: string; domain: string; label: string; icon: string; space: string; objects: string[] }
+export type GeneratedApp = { id: string; domain: string; label: string; icon: AppMark | ""; space: string; objects: string[] }
 export type GeneratedSpace = { id: string; label: string; icon: string }
 
 export type MemberModel = {
@@ -125,6 +126,7 @@ const Label = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)
 const Locale = Schema.String.check(Schema.isPattern(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/))
 const iconWords: readonly string[] = ["activity", "book", "calendar", "chart", "collections", "document", "gauge", "globe", "history", "layers", "list", "lock", "mail", "mapper", "money", "package", "people", "purchasing", "receipt", "requests", "review", "spaces", "tag", "timer"]
 const fieldIconWords: readonly string[] = ["activity", "book", "calendar", "checkmark", "compose", "document", "globe", "link", "mail", "money", "package", "people", "person", "quantity", "spaces", "tag", "timer"]
+const Mark = Schema.Literals(appMarks)
 const Text = Schema.Union([Label, Schema.Record(Locale, Label)])
 const Field = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/))
 const AppName = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}(\.[a-z0-9][a-z0-9_]{0,63})?$/))
@@ -134,8 +136,8 @@ export const AppletSpecSchema = Schema.Struct({
   spaces: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Field, label: Text, icon: Schema.optionalKey(Label), apps: Schema.optionalKey(Schema.Array(AppName).check(Schema.isMaxLength(64))) }))
     .check(Schema.isMinLength(1), Schema.isMaxLength(8))),
   space: Schema.optionalKey(Field),
-  domain: Schema.optionalKey(Schema.Struct({ id: Field, label: Text, icon: Schema.optionalKey(Label) })),
-  groups: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.optionalKey(Field), label: Text, icon: Schema.optionalKey(Label), space: Schema.optionalKey(Field),
+  domain: Schema.optionalKey(Schema.Struct({ id: Field, label: Text, icon: Schema.optionalKey(Mark) })),
+  groups: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.optionalKey(Field), label: Text, icon: Schema.optionalKey(Mark), space: Schema.optionalKey(Field),
     objects: Schema.Array(Name).check(Schema.isMinLength(1)) }))
     .check(Schema.isMaxLength(24))),
   objects: Schema.optionalKey(Schema.Record(Name, Schema.Struct({
@@ -316,7 +318,7 @@ function timersOf(action: Record<string, unknown>): GeneratedTimer[] {
 
 const enumValues = (type: CoreType): string[] => type.kind === "option" ? enumValues(type.inner) : type.kind === "enum" ? type.values : []
 
-type Grouped = { id: string; domain: string; label?: typeof Text.Type; icon: string; space: string; objects: readonly string[] }
+type Grouped = { id: string; domain: string; label?: typeof Text.Type; icon: AppMark | ""; space: string; objects: readonly string[] }
 
 function groupedApps(item: AppletSpec): Grouped[] {
   const groups = item.groups ?? []
@@ -342,10 +344,10 @@ export function appPlaces(spec: readonly AppletSpec[], domains: readonly Generat
     const rest = domain.objects.filter(type => !held.has(type))
     const whole = groups.find(group => group.id === domain.id)
     const listed = [...groups.map(group => ({ ...group, objects: [...domain.objects.filter(type => group.objects.includes(type)), ...group === whole ? rest : []] })),
-      ...rest.length && !whole ? [{ id: domain.id, domain: domain.id, icon: "", space: "", objects: rest }] : []]
+      ...rest.length && !whole ? [{ id: domain.id, domain: domain.id, icon: "" as const, space: "", objects: rest }] : []]
     return listed.map((app): Omit<GeneratedApp, "label"> => {
       const hint = app.space || own(domain.id)?.space || ""
-      return { id: app.id, domain: domain.id, icon: app.icon || (app.id === domain.id ? own(domain.id)?.domain?.icon ?? "" : ""), objects: app.objects,
+      return { id: app.id, domain: domain.id, icon: app.icon || own(domain.id)?.domain?.icon || "", objects: app.objects,
         space: claimed(app.id) ?? claimed(domain.id) ?? (known.has(hint) ? hint : spaces[0]?.id ?? firstSpace.id) }
     })
   })
@@ -847,17 +849,13 @@ export function eligiblePeople(artifacts: readonly unknown[], roles: readonly st
 
 export function unknownIcons(raw: unknown) {
   const spec = decodeStrict(AppletSpecSchema, raw)
-  const placed = [...(spec.spaces ?? []).map(({ id, icon }) => ["space " + id, icon]), ...spec.domain ? [["app " + spec.domain.id, spec.domain.icon]] : [],
-    ...(spec.groups ?? []).map(({ id, icon, objects }) => ["app " + (id ?? objects[0]!), icon])]
-  return [...placed.flatMap(([name, icon]) => icon && !iconWords.includes(icon) ? [name + ": " + icon] : []), ...Object.entries(spec.objects ?? {}).flatMap(([type, { icon, detail }]) => [
+  return [...(spec.spaces ?? []).flatMap(({ id, icon }) => icon && !iconWords.includes(icon) ? ["space " + id + ": " + icon] : []), ...Object.entries(spec.objects ?? {}).flatMap(([type, { icon, detail }]) => [
     ...icon && !iconWords.includes(icon) ? [type + ": " + icon] : [],
     ...Object.entries(detail?.icons ?? {}).filter(([, word]) => !fieldIconWords.includes(word)).map(([field, word]) => type + "." + field + ": " + word)])]
 }
 
 function knownIcons(spec: AppletSpec): AppletSpec {
-  const drawn = <T extends { icon?: string }>({ icon, ...rest }: T) => ({ ...rest, ...icon && iconWords.includes(icon) ? { icon } : {} })
-  const placed = { ...spec, ...spec.spaces ? { spaces: spec.spaces.map(drawn) } : {}, ...spec.domain ? { domain: drawn(spec.domain) } : {},
-    ...spec.groups ? { groups: spec.groups.map(drawn) } : {} }
+  const placed = { ...spec, ...spec.spaces ? { spaces: spec.spaces.map(({ icon, ...space }) => ({ ...space, ...icon && iconWords.includes(icon) ? { icon } : {} })) } : {} }
   if (!spec.objects) return placed
   return { ...placed, objects: Object.fromEntries(Object.entries(spec.objects).map(([type, { icon, detail, ...rest }]) => [type, { ...rest,
     ...icon && iconWords.includes(icon) ? { icon } : {},

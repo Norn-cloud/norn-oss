@@ -1,6 +1,6 @@
 {
   "format": "norn-applet/1",
-  "domain": { "id": "receivables", "label": { "en": "Receivables", "ar": "المستحقات" } },
+  "domain": { "id": "receivables", "label": { "en": "Receivables", "ar": "المستحقات" }, "icon": "collections" },
   "actions": {
     "receivables.decide_allocation": { "inputs": { "decision": { "en": "Decision", "ar": "القرار" } } }
   },
