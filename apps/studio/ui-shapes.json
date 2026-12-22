@@ -61,7 +61,6 @@
       "FieldRules": { "owner": "screens", "until": "2027-01-31" },
       "LayoutCanvas": { "owner": "workflows", "until": "2027-01-31" },
       "MappingPipeline": { "owner": "workflows", "until": "2027-01-31" },
-      "MobileApplets": { "owner": "shell", "until": "2027-01-31" },
       "ObjectSpace": { "owner": "workflows", "until": "2027-01-31" },
       "PersonAccessView": { "owner": "access", "until": "2027-01-31" },
       "RecordAssistant": { "owner": "screens", "until": "2027-01-31" },

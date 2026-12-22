@@ -88,7 +88,7 @@ test "ontology preserves typed links and graph visibility"
   size 1440x960
   clock data
   tap "space-operations-studio"
-  tap "pin-studio-ontology"
+  tap "page-studio-Ontology"
   clock data
   expect text "object-title" == "Holding"
   expect tree has "relation-owner"
@@ -135,8 +135,7 @@ test "compact screens switch spaces through tabs"
   size 390x844
   clock data
   expect tree missing "rail-operations"
-  tap "switch-spaces"
-  tap "tab-studio"
+  tap "mobile-studio"
   expect state nav.tab == "studio"
   tap "data-view-datasets"
   tap "browse-mappings"
@@ -144,8 +143,7 @@ test "compact screens switch spaces through tabs"
   expect text "selected-field" == "Order.paid"
   expect text "source-Email" == "20,000.00"
   expect text "source-ERP" == "0.00"
-  tap "switch-spaces"
-  tap "tab-operations"
+  tap "mobile-operations"
   expect text "work-title" == "Overview"
 
 test "a picker opens by key and not on focus, closes by Escape and Tab, and gives focus back to its field"

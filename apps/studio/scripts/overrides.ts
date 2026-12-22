@@ -5,7 +5,7 @@ export const baseAccent = "norn"
 export const screens = {
   WorkSpace: "records, lists and inbox", ObjectRecords: "records", InstalledViews: "report", SavedDashboards: "dashboard", DashboardContent: "dashboard",
   WorkspaceFrame: "shell", FrameMain: "shell", FrameRail: "shell", FrameOverview: "shell", FrameSpaces: "shell", RailFind: "shell", ReviewQuickFind: "shell",
-  OrgTrigger: "shell", OrganizationSwitcher: "shell", ShellLinks: "shell", ShellBoot: "shell", ShellState: "shell", AccountEntry: "shell", WorkspacePicker: "shell",
+  PageHead: "shell", OrgTrigger: "shell", OrganizationSwitcher: "shell", ShellLinks: "shell", ShellBoot: "shell", ShellState: "shell", AccountEntry: "shell", WorkspacePicker: "shell",
   Preferences: "shell", TestBar: "shell", Title: "shell", SkeletonPage: "loading", PageNotice: "state", ActionRefusal: "state",
 } as const satisfies Readonly<Record<string, string>>
 
