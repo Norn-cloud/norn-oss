@@ -3,7 +3,7 @@ import { gridData, type GridColumnInput, type GridData, type GridInputValue, typ
 import { trialRow, type CellOperator, type RuleField, type PastRecord, type RuleFinding, type RuleInput, type RulePart, type RuleProof, type RuleRow, type RuleSheet } from "./rule-table.ts"
 
 export type RulePlace = { row: string; column: string }
-export type RuleNotice = { row: string; text: string }
+export type RuleNotice = { row: string; text: string; wrong: boolean }
 export type RuleVerdict = { outcome: string; row: string; title: string; detail: string }
 export type RulePastItem = { id: string; title: string; detail: string; values: string[] }
 export type RulePast = { title: string; change: string; left: string[]; shown: RulePastItem[]; more: string; source: string }
@@ -40,14 +40,14 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     if (item.kind === "partial") return say("Overlaps row {rows}. The higher row decides.", { rows: listed(item.by) })
     return blank ? say("{name} is required, so an empty one is refused before this rule.", { name: blank.label }) : say("Never matches. Its conditions cannot all be true.")
   }
-  const notices = [
-    ...sheet.blocked.map(action => ({ row: "", text: say("Nothing can pass {action}. Together these rules refuse every record.", { action: actionName(action) }) })),
-    ...sheet.findings.map(item => ({ row: item.key, text: say("Row {row}", { row: place.get(item.key)! }) + " · " + finding(item) })),
-    ...sheet.gaps.map(gap => ({ row: gap.above, text: say("Between rows {above} and {below}, {field} {range} is in neither.", {
+  const notices: RuleNotice[] = [
+    ...sheet.blocked.map(action => ({ row: "", wrong: true, text: say("Nothing can pass {action}. Together these rules refuse every record.", { action: actionName(action) }) })),
+    ...[...sheet.findings].sort((left, right) => Number(left.kind === "partial") - Number(right.kind === "partial")).map(item => ({ row: item.key, wrong: item.kind !== "partial", text: say("Row {row}", { row: place.get(item.key)! }) + " · " + finding(item) })),
+    ...sheet.gaps.map(gap => ({ row: gap.above, wrong: false, text: say("Between rows {above} and {below}, {field} {range} is in neither.", {
       above: place.get(gap.above)!, below: place.get(gap.below)!, field: sheet.fields.find(field => field.key === gap.field)?.label ?? gap.field,
       range: gap.from === gap.to ? amount(Number(gap.from)) : say("{from} to {to}", { from: amount(Number(gap.from)), to: amount(Number(gap.to)) }),
     }) + (gap.action === "create" ? "" : " · " + actionName(gap.action)) })),
-    ...(sheet.complete ? [] : [{ row: "", text: say("There are too many combinations to look for overlaps here. Test the records you care about.") }]),
+    ...(sheet.complete ? [] : [{ row: "", wrong: false, text: say("There are too many combinations to look for overlaps here. Test the records you care about.") }]),
   ]
   const answer = proof.outcome ? {
     outcome: proof.outcome, at: proof.at, reason: proof.stopped,

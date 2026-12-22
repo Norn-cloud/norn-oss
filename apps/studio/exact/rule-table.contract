@@ -127,6 +127,7 @@ shape RuleVerdict
 shape RuleNotice
   row: string
   text: string
+  wrong: bool
 
 shape RulePastItem
   id: string
@@ -305,7 +306,7 @@ component RuleEditor
               column gap="space.xs" min-width=0 padding=(compact ? 0 : "0 16px") testId="rule-notices"
                 for notice in drawn.notices key=notice.text
                   row gap="space.md" align-items="flex-start" min-width=0
-                    image glyph("alert") class=IconSmall color="ink.amber" margin-top=2 aria-hidden=true
+                    image glyph(notice.wrong ? "alert" : "circle") class=IconSmall color=(notice.wrong ? "ink.amber" : "ink.muted") margin-top=2 aria-hidden=true
                     text notice.text font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
       if !compact
         view width=1 flex-shrink=0 background-color="line.hairline"
