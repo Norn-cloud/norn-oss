@@ -1,5 +1,5 @@
 use glyph, glyphDir, IconControl, IconSmall, Writing from "./controls.contract"
-use StudioChoice, StudioLink from "./intent.contract"
+use StudioChoice, StudioLink, StudioPress from "./intent.contract"
 
 shape ReleaseGroup
   label: string
@@ -31,6 +31,7 @@ shape ReviewPart
 
 shape ReviewStory
   locale: string
+  stops: string[]
   heading: string
   now: string
   next: string
@@ -96,6 +97,27 @@ component ReleaseReview
           text part.label font="type.strong" role="heading" aria-level=3
           for line in part.lines key=line.id
             ReviewLineRow(line=line, open=open, busy=busy)
+
+component ReleaseStop
+  props
+    reasons: string[]
+    busy: bool
+    keep: action
+    publish: action
+  task land when true key="stop"
+    after(30, arrive)
+  action arrive
+    focus("release-stop")
+  view
+    column id="release-stop" tabindex=-1 outline="none" gap="space.md" align-items="flex-start" min-width=0 padding="space.lg" border-radius="radius.well" background-color="surface.well" role="alert" testId="release-stop"
+      text t("Publish anyway?") font="type.strong"
+      for reason in reasons key=reason
+        text reason font="type.row" color="ink.primary" max-width="100%" overflow-wrap="anywhere"
+      row gap="space.md" align-items="center" flex-wrap="wrap"
+        button class=StudioPress press=keep disabled=busy testId="release-keep"
+          text t("Keep the draft")
+        button class=StudioPress press=publish disabled=busy color="ink.rose" testId="release-publish-anyway"
+          text t("Publish anyway")
 
 component ReleaseDetails
   props

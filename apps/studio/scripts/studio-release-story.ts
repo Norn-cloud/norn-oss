@@ -3,7 +3,7 @@ import { fieldMeasures } from "../exact/formula.ts"
 import { projectModel } from "../exact/generated-model.ts"
 import { recordAccess } from "../exact/records.ts"
 import type { ReleaseStory, RuleChange, RuleEffect, WriteFinding } from "../exact/release-review.ts"
-import { ruleRow, type PastReport, type RuleRow } from "../exact/rule-table.ts"
+import { reviewRows, ruleRow, type PastReport, type RuleRow } from "../exact/rule-table.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { SourceModule } from "./source-modules.ts"
 import { readSourceRules, type SourceObject } from "./source-rules.ts"
@@ -89,6 +89,8 @@ export async function ruleEffects(live: Blueprint, project: Blueprint, modules: 
     const steps = actions.filter(action => touched.includes("all") || touched.includes(action.id))
     const allowed = new Set(steps.flatMap(step => access ? access.actions.find(item => item.key === step.id)?.roles ?? [] : model.actions.find(item => item.id === source.split(".")[0] + "." + step.id)?.roles ?? []))
     const base = { app, object: pair ? model.objects.find(item => item.type === type)?.plural ?? object : object, steps: steps.map(step => step.label), people: people.filter(person => assignedRoles(project, person.id).some(role => allowed.has(role))).map(person => person.name) }
+    const rows = pair ? pair.now.rows : record!.model.rules.map(ruleRow), shut = reviewRows(rows, pair ? pair.now.fields : fieldMeasures(record!.model.fields), steps.map(step => step.id)).blocked
+    const blocked = steps.filter(step => shut.includes(step.id)).map(step => step.label)
     const open = waitingFor(model, type), waiting = { fits: [] as string[], refused: [] as string[], freed: [] as string[] }
     const watch: Watch = (row, refused, change) => {
       if (!open?.(row)) return
@@ -100,9 +102,9 @@ export async function ruleEffects(live: Blueprint, project: Blueprint, modules: 
     try {
       const past: PastReport = pair ? await tryPast(pair.now, pair.live, await readers.pastOf(source), "", app, () => [], watch)
         : await tryPastRecords(designFor(record!, record!.name, "Company", app), people, await readers.past(source), "", () => [], watch)
-      effects.push({ ...base, past: { ...past, records: [] }, problem: "", waiting: open ? waiting : null })
+      effects.push({ ...base, past: { ...past, records: [] }, problem: "", blocked, waiting: open ? waiting : null })
     } catch (error) {
-      effects.push({ ...base, past: null, problem: error instanceof Error ? error.message : "Try again.", waiting: null })
+      effects.push({ ...base, past: null, problem: error instanceof Error ? error.message : "Try again.", blocked, waiting: null })
     }
   }
   return effects

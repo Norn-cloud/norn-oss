@@ -6,6 +6,7 @@ import type { AppDesign } from "../exact/blueprint.ts"
 import { designFor, type Editor, type Person } from "./studio-project.ts"
 import type { StudioStore } from "./studio-store.ts"
 import { releaseGroup } from "./studio-impact-view.ts"
+import { stopsWork } from "../exact/release-review.ts"
 import type { ImpactSession } from "./studio-impact.ts"
 import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
 import { ontologyEditor } from "./studio-domain-editor.ts"
@@ -171,13 +172,18 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
-  if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
-    const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
-    const waited = !!store.refusedInstall()
-    if (waited) await install()
-    const installed = waited && !store.refusedInstall()
-    return {readOnly:true,restart:installed,message:"Release " + result.revision + " is live." + (installed ? " The updated source is installed." : ""),item:String(result.revision)}
-  })
+  const stops = review ? stopsWork("en",review) : []
+  if (review && editor.publish && !test.person) {
+    if (stops.length) f.select("anyway","Publish anyway",[choice("no","Keep the draft"),choice("confirm","Publish anyway")])
+    f.action("publish","Publish release",async v => {
+      if (stops.length && fieldValue(v,"anyway") !== "confirm") throw Error(stops.join(" ") + " Confirm that you want to publish it.")
+      const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
+      const waited = !!store.refusedInstall()
+      if (waited) await install()
+      const installed = waited && !store.refusedInstall()
+      return {readOnly:true,restart:installed,message:"Release " + result.revision + " is live." + (installed ? " The updated source is installed." : ""),item:String(result.revision)}
+    })
+  }
   if (saved) {
     f.action("review",review ? "Check again" : "Review release",async () => {
       await store.review(editor,stamp,native,test.impact,test)
