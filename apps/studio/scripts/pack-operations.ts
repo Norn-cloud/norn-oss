@@ -2,7 +2,7 @@ import { nativeCli } from "./native-cli.ts"
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
-import { checkFiles, fileHash, isBareServiceOrigin, pageRelease } from "./operations-files.ts"
+import { checkFiles, fileHash, isBareServiceOrigin, pageRelease, solverFiles } from "./operations-files.ts"
 import { installedAdapters } from "./work-sources.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import { hash, load } from "./screen-admission.ts"
@@ -65,9 +65,9 @@ try {
   const solver = await Bun.build({ entrypoints:[join(import.meta.dir,"assign-worker.ts")], target:"bun", minify:true,
     define: { __dirname:"import.meta.dir", __filename:"import.meta.path" } })
   if (!solver.success || solver.outputs.length !== 1) throw Error("The schedule solver failed to bundle. " + solver.logs.join("\n"))
-  await Bun.write(join(stage,"assign-worker.js"),solver.outputs[0]!)
-  files.push("assign-worker.js")
-  copy(join(app,"node_modules/highs/build/highs.wasm"),"highs.wasm")
+  await Bun.write(join(stage,solverFiles.worker),solver.outputs[0]!)
+  files.push(solverFiles.worker)
+  copy(join(app,"node_modules/highs/build/highs.wasm"),solverFiles.engine)
   copy(join(app,"node_modules/highs/LICENSE"),"licenses/highs-LICENSE")
   copy(nativeCli(),"bin/norn")
   chmodSync(join(stage,"bin/norn"),0o755)
