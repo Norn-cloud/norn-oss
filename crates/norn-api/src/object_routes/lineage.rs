@@ -264,32 +264,32 @@ impl Walk {
         }
     }
 
-    fn older(&mut self, seen: Option<Seen>) -> Vec<FieldChanges> {
+    fn older(&mut self, version: u64, seen: Option<Seen>) -> Vec<FieldChanges> {
         let veiled = seen.as_ref().is_none_or(|seen| !seen.hidden.is_empty());
         if veiled && let Some(newer) = self.open.back_mut() {
             newer.veiled = true;
         }
-        let Some(seen) = seen else {
-            return Vec::new();
-        };
-        let version = seen.changes.version;
-        for name in &self.names {
-            if seen.hidden.contains(name) {
-                continue;
+        if let Some(seen) = seen {
+            for name in &self.names {
+                if seen.hidden.contains(name) {
+                    continue;
+                }
+                let value = seen.values.get(name).cloned();
+                let newer = self.held.insert(name.clone(), (version, value.clone()));
+                if let Some((at, newer)) = newer
+                    && newer != value
+                {
+                    mark(&mut self.open, at, name, Some(version));
+                }
             }
-            let value = seen.values.get(name).cloned();
-            let newer = self.held.insert(name.clone(), (version, value.clone()));
-            if let Some((at, newer)) = newer
-                && newer != value
-            {
-                mark(&mut self.open, at, name, Some(version));
-            }
+            self.open.push_back(Entry {
+                changes: seen.changes,
+                changed: BTreeMap::new(),
+                veiled,
+            });
         }
-        self.open.push_back(Entry {
-            changes: seen.changes,
-            changed: BTreeMap::new(),
-            veiled,
-        });
+        self.held
+            .retain(|_name, (at, _)| at.saturating_sub(version) < WINDOW);
         let unsettled = self.held.values().map(|(at, _)| *at).max();
         self.settle(unsettled.unwrap_or(version))
     }
@@ -365,13 +365,14 @@ impl Trail {
         history: &History<'_, E>,
         protected: &BTreeSet<String>,
         newest: u64,
+        depth: u64,
     ) -> Self {
         let walk = Walk::new(&history.current.values, protected, history.audits);
         let blind = walk.partial && walk.names.is_empty() && !walk.every;
         let base = if blind {
             0
         } else {
-            history.current.version.saturating_sub(WINDOW)
+            history.current.version.saturating_sub(depth)
         };
         Self {
             sources: !walk.partial && !walk.every,
@@ -390,11 +391,12 @@ impl Trail {
         &mut self,
         history: &History<'_, E>,
         start: &mut Pin,
+        until: u64,
     ) -> Result<Option<FieldChanges>, Refusal> {
-        while self.ready.is_empty() && self.next > 0 {
+        while self.ready.is_empty() && self.next > 0 && self.next.saturating_add(WINDOW) >= until {
             let sources = self.sources && self.next > self.base;
             let seen = history.seen(start, self.next, sources)?;
-            self.ready.extend(self.walk.older(seen));
+            self.ready.extend(self.walk.older(self.next, seen));
             self.next = if self.next <= self.base.max(1) {
                 self.ready.extend(self.walk.finish(self.base));
                 0
@@ -490,9 +492,9 @@ impl<E: SqlEngine> History<'_, E> {
         start: &mut Pin,
         protected: &BTreeSet<String>,
     ) -> Result<(Vec<FieldChanges>, bool), Refusal> {
-        let mut trail = Trail::new(self, protected, self.current.version);
+        let mut trail = Trail::new(self, protected, self.current.version, WINDOW);
         let mut found = Vec::new();
-        while let Some(changes) = trail.next(self, start)? {
+        while let Some(changes) = trail.next(self, start, 0)? {
             found.push(changes);
         }
         Ok((found, trail.truncated()))
@@ -607,7 +609,7 @@ pub fn get_object_lineage<E: SqlEngine>(
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{FieldChanges, LIMIT, Seen, Walk};
+    use super::{FieldChanges, LIMIT, Seen, WINDOW, Walk};
     use hegel::generators as gs;
     use norn_ir::RuntimeValue;
     use std::collections::{BTreeMap, BTreeSet};
@@ -652,7 +654,7 @@ mod tests {
                     .map(|(name, _)| (*name).to_owned())
                     .collect(),
             };
-            found.extend(walk.older((!opaque).then_some(seen)));
+            found.extend(walk.older(version, (!opaque).then_some(seen)));
         }
         found.extend(walk.finish(base));
         found
@@ -692,6 +694,24 @@ mod tests {
         }
         found.reverse();
         found
+    }
+
+    #[test]
+    fn a_change_is_compared_only_with_the_256_versions_before_it() {
+        let window = usize::try_from(WINDOW).unwrap();
+        for (unseen, compared) in [(window - 1, true), (window, false)] {
+            let mut history: Vec<Version> = vec![(false, [(0, false), (0, false)])];
+            history.extend(std::iter::repeat_n(
+                (true, [(1, false), (0, false)]),
+                unseen,
+            ));
+            history.push((false, [(1, false), (0, false)]));
+            let newest = u64::try_from(history.len()).unwrap();
+            let found = shown(&history, &BTreeSet::new(), 0);
+            let listed = found.iter().any(|(version, _)| *version == newest);
+            assert_eq!(listed, compared);
+            assert_eq!(found.last().unwrap().0, 1);
+        }
     }
 
     #[hegel::test(crate::hegel_cases(256))]

@@ -1855,10 +1855,10 @@ mod confidential_outcome {
     }
 
     #[test]
-    fn activity_looks_at_the_latest_256_versions_and_says_when_there_are_more() {
-        for (last, truncated) in [(256, false), (260, true)] {
-            let revisions: Vec<Revision> = (1..=last).map(|label| (0, "till", label, 70)).collect();
-            let host = revised(true, &revisions);
+    fn activity_keeps_changes_older_than_256_versions() {
+        let revisions: Vec<Revision> = (1..=260).map(|label| (0, "till", label, 70)).collect();
+        let host = revised(true, &revisions);
+        let listed = |asked: &dyn Fn() -> ActivityParams| {
             let (mut versions, mut cursor) = (Vec::new(), None);
             loop {
                 let page = activity(
@@ -1866,29 +1866,29 @@ mod confidential_outcome {
                     "auditor",
                     ActivityParams {
                         limit: Some("100".into()),
-                        cursor: cursor.take(),
-                        ..till()
+                        cursor,
+                        ..asked()
                     },
                 )
                 .unwrap();
-                assert_eq!(page.get("truncated").is_some(), truncated);
+                assert!(page.get("truncated").is_none());
                 versions.extend(
                     page["entries"]
                         .as_array()
                         .unwrap()
                         .iter()
+                        .filter(|entry| entry["id"] == "till")
                         .map(|entry| entry["change"]["version"].as_i64().unwrap()),
                 );
                 cursor = page["nextCursor"].as_str().map(str::to_owned);
                 if cursor.is_none() {
-                    break;
+                    break versions;
                 }
             }
-            let oldest = (last - 255).max(1);
-            assert_eq!(versions, (oldest..=last).rev().collect::<Vec<_>>());
-            let reduced = activity(&host, "operator", till()).unwrap();
-            assert_eq!(reduced.get("truncated").is_some(), truncated);
-        }
+        };
+        let every: Vec<i64> = (1..=260).rev().collect();
+        assert_eq!(listed(&till), every);
+        assert_eq!(listed(&ActivityParams::default), every);
     }
 
     #[test]
