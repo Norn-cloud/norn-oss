@@ -1290,7 +1290,7 @@ export const messages = {
   "Catalog unavailable": "الفهرس غير متاح",
   "No datasets": "لا توجد مجموعات بيانات",
   "Studio": "الاستوديو",
-  "Change sample person": "تغيير الشخص التجريبي",
+  "Change person": "تغيير الشخص",
   "Saved dashboards": "لوحات المعلومات المحفوظة",
   "Local sample": "عيّنة محلية",
   "Choose a person": "اختر شخصًا",
