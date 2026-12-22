@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
+import { recordInitials } from "../exact/work-items.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
 
 const dir = join(import.meta.dir, "../exact")
@@ -125,4 +126,22 @@ test("an app passes its pages to workNavigation and lands on the attention queue
   expect(model.workspaces.map(space => [space.id, space.home])).toEqual([["inbox", "@inbox"], ["group-claims", "claims"], ["group-visits", "visits"]])
   expect(model.workspaces[0]!.pages.map(item => item.id)).toEqual(["@inbox", "claims", "refunds", "visits"])
   expect(readFileSync(join(dir, "operations.ts"), "utf8")).toContain('workHome: workApps.length ? "@inbox" : ""')
+})
+
+test("bottom tabs wrap long page names instead of cutting them", () => {
+  const tabs = /^component MobilePages$[\s\S]*?(?=^shape )/m.exec(read("registry.contract"))![0]
+  expect(tabs).toContain('overflow-wrap="anywhere"')
+  expect(tabs).not.toContain("ellipsis")
+  expect(tabs).not.toContain("nowrap")
+})
+
+test("shell controls name their target through the translation table", () => {
+  expect(read("registry.contract")).not.toMatch(/aria-label=`(?:Open|Go to|Return to) /)
+})
+
+test("initials skip the Arabic article", () => {
+  expect(recordInitials("المطالبات المستحقة")).toBe("مم")
+  expect(recordInitials("الأوامر")).toBe("أ")
+  expect(recordInitials("ألوان الشرق")).toBe("أش")
+  expect(recordInitials("Northwind Trading")).toBe("NT")
 })
