@@ -2,7 +2,9 @@ import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } fr
 import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
+import { activityFrom, historyRows, type ActivityEntry } from "./record-surface.ts"
 import { installedAction, preflightAction } from "./installed.ts"
+import { FieldError, type FieldProblem } from "./work-form.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
@@ -12,11 +14,15 @@ type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
 export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string]
 
-function response(status: string, message: string, receipt = "", proof = "", after = "") {
-  return { status, message, receipt, proof, after }
+const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "" }
+
+function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem) {
+  return { status, message, receipt, proof, after, problem }
 }
 
 type Refused = { code: string; message: string; explanation: string }
+
+const sentence = (text: string) => { const trimmed = text.trim(); return trimmed.charAt(0).toUpperCase() + trimmed.slice(1) + (/[.!?]$/.test(trimmed) ? "" : ".") }
 
 function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter) {
   const domain = adapter?.refusalMessage?.(code)
@@ -25,7 +31,7 @@ function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter)
     return response("denied", "This step needs a different authorized person. The record shows who can act.")
   if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch")
     return response("stale", "The record changed. Refresh and review the current details.")
-  const server = [message, explanation].filter(Boolean).join(" ")
+  const server = [message, explanation].filter(Boolean).map(sentence).join(" ")
   return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
 
@@ -38,6 +44,7 @@ const changed = /^(?:Workspace changed|Unavailable (?:selection|input|action)|Wr
 
 function interrupted(error: unknown) {
   const message = error instanceof Error ? error.message : ""
+  if (error instanceof FieldError) return response("invalid", message, "", "", "", error.problem)
   if (/^(Enter|Choose|Shorten) /.test(message)) return response("invalid", message)
   if (message === "Invalid form values") return response("invalid", "Check the values and try again.")
   if (message === "Session expired") return signedOut()
@@ -78,13 +85,17 @@ function people(choices: Offer["choices"]) {
   })))
 }
 
+const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(field =>
+  ({ ...field, unit: field.unit ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "", options: field.options ?? [] }))
+
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   const allowed = offers.filter(o => permit(work, o.action, scope))
   const direct = allowed.filter(o => !o.recovery && !o.optional)
-  const primary = direct.length === 1 ? direct[0]!.id : undefined
+  const primary = direct.find(o => o.primary)?.id ?? (direct.length === 1 ? direct[0]!.id : undefined)
   return allowed.map(o => ({
-    id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: o.fields ?? [], choices: people(o.choices),
-    recovery: !!o.recovery, reveal: false, primary: o.id === primary,
+    id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: formInputs(o.fields), choices: people(o.choices),
+    recovery: !!o.recovery, reveal: false, primary: o.id === primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
+    outcomes: o.outcomes ?? [], subject: "",
   }))
 }
 
@@ -136,6 +147,14 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
   } catch { return [unavailable] }
 }
 
+async function objectActivity(work: Workspace, type: string, id: string): Promise<{ activity: ActivityEntry[]; activityState: string }> {
+  try {
+    const response = await work.request("/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/lineage", {})
+    if (response.ok) return { activity: activityFrom(historyRows(JSON.parse(await response.text()), type, id)), activityState: "ready" }
+  } catch {}
+  return { activity: [], activityState: "unavailable" }
+}
+
 async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
   if (!selected) return digest([work.active.pin, work.page, [list.rows.map(r => [r.id, r.version]), list.offers]])
   const { highlights: _highlights, progress: _progress, amountDetailOnly: _amountDetailOnly, ...current } = selected
@@ -147,7 +166,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   const lists = new Map<string,WorkList>()
   const destinations = new Set<string>()
   const noSource = {incoming:0,sourceTitle:"",sourceUnavailable:false}
-  const apps = snapshot.pages.flatMap(page => {
+  const apps = snapshot.pages.filter(page => !snapshot.generated.has(page.id)).flatMap(page => {
     const design = snapshot.designs.find(d => d.id === page.id)
     return design && design.id !== design.sourceId ? [] : [{page,design}]
   })
@@ -209,7 +228,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
 
 export function unavailableQueue() {
   return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], sampleImport:false, empty: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "" }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "" }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -232,7 +251,8 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     presented(selected ? selected.offers : list.offers,work,selected ? "record" : "setup")
   if (selected && !incomplete && work.active.versionedReveal) {
     for (const [i, field] of (selected.reveals ?? []).entries())
-      offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true,
+      offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true, effects: [], effectSummary: "",
+        outcomes: [], subject: field.subject ?? "",
         consequence: "This opens the protected value for this review. Access is recorded.", primary: false })
   }
   const position = matching.findIndex(r => r.id === id)
@@ -247,18 +267,28 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     ? origin.title + (selector ? " · " + selector.label : "") : ""
   const history = selected && design?.history && design.kind === "records" ?
     await recordHistory(work,list,selected) : selected?.history ?? []
+  const activity = !selected?.activity ? { activity: [], activityState: "" } : incomplete ? { activity: [], activityState: "unavailable" } :
+    await objectActivity(work,selected.activity,selected.id)
+  const opened = new Set(offers.map(offer => offer.id))
+  const lifecycle = selected?.lifecycle
+  const transitions = (lifecycle?.transitions ?? []).map(move => !move.available || opened.has(move.id) ? move :
+    { ...move, available: false, reason: incomplete ? "paused" : "unavailable" })
+  const reveals = (selected?.reveals ?? []).flatMap((field, i) => opened.has("reveal-" + i) ? [{ id: field.property, label: field.label, value: "reveal-" + i }] : [])
   const result = {
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
     sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
+    columns: list.table?.columns ?? [], table: rows.flatMap(row => list.table?.rows.filter(line => line.id === row.id) ?? []),
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
     metrics: incomplete ? [] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
-    detail: selected ? [{ ...summary(selected,work,true),
+    emptyCode: query ? "search" : metric ? "view" : list.emptyCode ?? "",
+    detail: selected ? [{ ...summary(selected,work,true), waiting: selected.waiting ?? "",
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
-      evidence: comparison(selected.facts), history: events(history) }] : [],
+      evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
+      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], related: selected.related ?? [], reveals, ...activity }] : [],
     offers, stamp: await stamp(work,list,selected), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
@@ -298,7 +328,7 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
   if (!permit(work, offer.action, scope)) throw Error("Unavailable action")
   const command = offer.commandFields ? offer.commandFields(answers) : offer.command(value)
   if (command.action !== offer.action) throw Error("Wrong action")
-  const binding = bindCommand(work.page, scope, command)
+  const binding = work.adapter.bind ? work.adapter.bind(command, scope) : bindCommand(work.page, scope, command)
   const token = await identity(work, command)
   const proof = await digest([current, id, key, token])
   await work.check()
@@ -315,6 +345,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     await work.check()
     if (result.kind === "unknown") return unchecked()
     if (result.kind === "refused") return refused(result, work.adapter)
+    if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof)
     return response("ready", offer.consequence, "", proof)
   } catch (error) { return interrupted(error) }
 }
@@ -334,6 +365,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
     if (result.kind === "refused") return refused(result, work.adapter)
+    if (result.replayed && !offer.recovery) return response("replayed", offer.label, result.receipt, "", binding.after)
     const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)
