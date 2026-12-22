@@ -1,3 +1,4 @@
+import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
 import type { RecordGroup, RecordLifecycle, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
@@ -196,6 +197,7 @@ export type WorkList = {
   emptyCode?: "attention" | "first" | "none"
   importHint?: string
   table?: { columns: TableColumn[]; rows: TableRow[] }
+  shape?: Cardinality
   offers: Offer[]
 }
 

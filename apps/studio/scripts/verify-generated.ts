@@ -1,4 +1,5 @@
 import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
+import { assertShape } from "./contract-shapes.ts"
 import { domainPath } from "./work-sources.ts"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -75,6 +76,9 @@ async function verify() {
       const list = await loadQueue(send, adapters, app.id, who.workPin, "", "", 0, "all")
       assert(list.available, "The page " + app.id + " did not load")
       const records = await Promise.all(list.rows.map(row => loadQueue(send, adapters, app.id, who.workPin, row.id, "", 0, "all")))
+      for (const line of list.table) for (const cell of line.cells) if (cell.status)
+        assert(cell.value === list.rows.find(row => row.id === line.id)?.status, "The table and the list of " + app.id + " disagree about " + line.id)
+      for (const result of [list, ...records]) assertShape(join(import.meta.dir, ".."), "WorkQueue", result, "work.contract")
       const work = await openWork(send, adapters, app.id, who.workPin)
       const known = await work.adapter.load(work.context)
       const actions = new Map([...known.offers, ...known.rows.flatMap(row => row.offers)].map(offer => [offer.id, offer.action]))

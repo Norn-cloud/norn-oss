@@ -44,6 +44,7 @@ theme
   shadow.island: box-shadow = 0 1px 2px shade.edge, 0 12px 28px -10px shade.ambient
   shadow.control: box-shadow = inset 0 1px 0 shade.rim, 0 1px 2px shade.contact, 0 3px 6px -3px shade.ambient
   shadow.action: box-shadow = inset 0 1px 0 shade.glint, inset 0 -2px 2px shade.ambient, 0 1px 2px shade.contact, 0 4px 8px -3px shade.ambient
+  shadow.focus: box-shadow = inset 0 0 0 2px rail.focus
   shadow.frame: box-shadow = inset 0 0 0 1px line.border
   shadow.panel: box-shadow = inset 0 1px 0 shade.rim, 0 1px 1px shade.edge, 0 2px 4px shade.edge, 0 12px 28px -10px shade.ambient
   shadow.overlay: box-shadow = 0 2px 4px shade.edge, 0 12px 28px -10px shade.ambient
@@ -93,6 +94,8 @@ theme
   type.strong = 500 0.8125rem/1.45 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.row = 400 0.8125rem/1.45 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.meta = 400 0.75rem/1.4 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.label = 500 0.75rem/1.4 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.entry = 400 1rem/1.4 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.tag = 500 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
   type.mono = 400 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
   radius.island: length = 16px
@@ -116,6 +119,15 @@ theme
   radius.search: length = 8px
   radius.card: length = 10px
   radius.pill: length = 999px
+  radius.mark: length = 2px
+  radius.chip: length = 4px
+  radius.sheet: length = 22px
+  size.iconMicro: length = 10px
+  size.iconSmall: length = 12px
+  size.iconControl: length = 14px
+  size.iconAction: length = 16px
+  size.iconLarge: length = 20px
+  size.iconHero: length = 26px
   expression.spacing: length = 6px
   expression.toolbar: length = 8px
   expression.menu: length = 224px

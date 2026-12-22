@@ -35,7 +35,7 @@ component CashDesk
         row align-items="center" gap=12 flex-wrap="wrap"
           text t("Cash drawer") font="type.strong" flex=1
           input class=TextField value=drawer input=edit placeholder=t("Drawer number") aria-label=t("Drawer number") disabled=pending(opened) width=150
-          row gap=4 padding=3 background-color="surface.island" border-radius=21
+          row gap=4 padding=3 background-color="surface.island" border-radius="radius.pill"
             button class=PillAction press=selectCurrency("USD") disabled=pending(opened) aria-pressed=(currency == "USD") background-color=(currency == "USD" ? "space.operations.selected" : "surface.island")
               text "USD"
             button class=PillAction press=selectCurrency("EGP") disabled=pending(opened) aria-pressed=(currency == "EGP") background-color=(currency == "EGP" ? "space.operations.selected" : "surface.island")
@@ -79,7 +79,7 @@ component OrderInbox
           if page == "@route.orders"
             OptionControl(options=book.scopes, selected=filter, label="Order filter", pick=scope, tid="order-filter")
         row align-items="center" padding="10px 18px" gap=10 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-          image glyph("search") font-size=15 color="ink.muted" aria-hidden=true
+          image glyph("search") font-size="size.iconAction" color="ink.muted" aria-hidden=true
           input class=TextField value=query input=search placeholder="Order or customer" aria-label="Order or customer" flex=1 min-width=0
           text `${rows.length}` color="ink.muted" font="type.meta" testId="order-count"
         if rows.length == 0
@@ -88,13 +88,13 @@ component OrderInbox
           list appearance="none" virtualized=true estimated-item-height=74 initial-item-count=16 flex=1 min-height=0
             for o in rows key=o.id
               button class=RecordButton press=choose(o.id) testId=`order-${o.id}` aria-current=(active == o.id ? "true" : "false") background-color=(active == o.id ? "space.operations" : "surface.island")
-                view width=3 height=38 border-radius=3 background-color=(active == o.id ? "viz.indigo" : "transparent")
+                view width=3 height=38 border-radius="radius.chip" background-color=(active == o.id ? "viz.indigo" : "transparent")
                 column flex=1 gap=6 min-width=0
                   row align-items="center" gap=8
                     text o.customer class=RecordLabel font="type.strong" flex=1
                     text o.amount font="type.row" font-variant-numeric="tabular-nums" direction="ltr"
                   row align-items="center" gap=6
-                    view width=6 height=6 border-radius=3 background-color=(o.open ? (o.receivedShare == 0 ? "viz.amber" : "viz.indigo") : "viz.emerald")
+                    view width=6 height=6 border-radius="radius.chip" background-color=(o.open ? (o.receivedShare == 0 ? "viz.amber" : "viz.indigo") : "viz.emerald")
                     text o.status class=RecordLabel font="type.meta" color="ink.muted" flex=1
                     text o.id font="type.meta" color="ink.muted" direction="ltr"
       scroll flex=1 class=Island
@@ -123,14 +123,14 @@ component OrderSummary
   view
     column gap=26 testId=`order-detail-${o.id}`
       row gap=12 flex-wrap="wrap" align-items="center"
-        row width=42 height=42 align-items="center" justify-content="center" border-radius=21 background-color=(o.tone == "amber" ? "viz.rose.soft" : o.tone == "emerald" ? "viz.indigo.soft" : "viz.emerald.soft")
+        row width=42 height=42 align-items="center" justify-content="center" border-radius="radius.pill" background-color=(o.tone == "amber" ? "viz.rose.soft" : o.tone == "emerald" ? "viz.indigo.soft" : "viz.emerald.soft")
           text o.initials font="type.strong" color=(o.tone == "amber" ? "ink.rose" : o.tone == "emerald" ? "ink.indigo" : "ink.emerald")
         column gap=6 flex=1 min-width=170
           Title(label=o.customer, level=2, grow=false, tid="order-customer")
           text `${o.id} · ${o.day}` font="type.meta" color="ink.muted" direction="ltr"
         if o.canReview
           button class=PillAction press=flag(o.id, o.version, !o.flagged) disabled=(status == "saving") testId="flag" gap=7
-            image glyph("bookmark") font-size=15 color=(o.flagged ? "ink.rose" : "ink.muted") aria-hidden=true
+            image glyph("bookmark") font-size="size.iconAction" color=(o.flagged ? "ink.rose" : "ink.muted") aria-hidden=true
             text (reviewing == o.id and status == "saving" ? "Saving…" : o.flagged ? "Undo flag" : "Flag for review") testId="flag-label" direction="ltr"
         else
           text t("Read only") font="type.meta" color="ink.muted"
@@ -142,8 +142,8 @@ component OrderSummary
         row gap=8 align-items="center"
           text `${o.receivedShare}% received` font="type.strong" flex=1 direction="ltr"
           StatusPill(label=o.status, tone=o.tone, tid=`payment-${o.id}`)
-        row height=7 border-radius=4 overflow="hidden" background-color="line.input"
-          view width=`${o.receivedShare}%` background-color="viz.indigo" border-radius=4
+        row height=7 border-radius="radius.chip" overflow="hidden" background-color="line.input"
+          view width=`${o.receivedShare}%` background-color="viz.indigo" border-radius="radius.chip"
         TraceAmount(label="Order value", value=o.amount, tid="detail-total", select=trace)
         TraceAmount(label="Received", value=o.received, tid="detail-received", select=trace)
         TraceAmount(label="Outstanding", value=o.due, tid="detail-due", select=trace)
@@ -165,17 +165,7 @@ component TraceAmount
     button class=RailView press=select(label) padding="0 0 12px" height=38 border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid" border-radius=0 aria-label=`${t("Trace")} ${amountLabel(label)} · ${value}`
       text amountLabel(label) font="type.row" color="ink.muted" flex=1
       text value font="type.strong" font-variant-numeric="tabular-nums" testId=tid direction="ltr"
-      image glyphDir("forward", writing.dir) font-size=14 color="ink.muted" aria-hidden=true
-
-component AmountLine
-  props
-    label: string
-    value: string
-    tid: string
-  view
-    row align-items="center" gap=12 padding="0 0 14px" border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid"
-      text label font="type.row" color="ink.muted" flex=1
-      text value font="type.strong" font-variant-numeric="tabular-nums" testId=tid direction="ltr"
+      image glyphDir("forward", writing.dir) font-size="size.iconControl" color="ink.muted" aria-hidden=true
 
 component OrderDetail
   props
@@ -201,13 +191,13 @@ component DepositHistory
     order: Order
     focus: string
   view
-    column gap=16 padding=18 border-radius=18 background-color="surface.well"
+    column gap=16 padding=18 border-radius="radius.panel" background-color="surface.well"
       row align-items="center" gap=12
         text (order.reported != "" and focus != "Order value" ? "Deposit history" : "Order history") role="heading" aria-level=2 font="type.strong" testId="history" flex=1
         text order.id font="type.meta" color="ink.muted" direction="ltr"
       column gap=0
         row gap=12 align-items="center"
-          row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius=12
+          row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius="radius.well"
             image glyph("purchasing") class=IconAction color=tagInk("violet") aria-hidden=true
           column gap=4 flex=1
             text "Order placed" font="type.strong"
@@ -217,21 +207,21 @@ component DepositHistory
           if order.reported != ""
             view width=2 height=18 margin-inline-start=16 background-color="line.border"
             row gap=12 align-items="center"
-              row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius=12
-                image glyph("mail") font-size=17 color=tagInk("amber") aria-hidden=true
+              row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius="radius.well"
+                image glyph("mail") font-size="size.iconAction" color=tagInk("amber") aria-hidden=true
               column gap=4 flex=1
                 text "Transfer reported" font="type.strong"
                 text order.reference font="type.meta" color="ink.muted" direction="ltr"
               text order.reported font="type.strong" color=tagInk("amber") direction="ltr"
           view width=2 height=18 margin-inline-start=16 background-color="line.border"
           row gap=12 align-items="center"
-            row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius=12
+            row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius="radius.well"
               image glyph("lake") class=IconAction color=tagInk("indigo") aria-hidden=true
             column gap=4 flex=1
               text "Receipt total" font="type.strong"
               text "Order ledger" font="type.meta" color="ink.muted"
             text order.received font="type.strong" direction="ltr"
       if focus == "Outstanding"
-        row padding=14 border-radius=12 align-items="center" gap=10 background-color="surface.island"
+        row padding=14 border-radius="radius.well" align-items="center" gap=10 background-color="surface.island"
           text "Outstanding" font="type.strong" flex=1
           text `${order.amount} − ${order.received} = ${order.due}` font="type.strong" font-variant-numeric="tabular-nums" direction="ltr"

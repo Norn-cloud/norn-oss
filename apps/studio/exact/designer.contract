@@ -48,7 +48,7 @@ component StudioSections
         row gap=2 padding=3 border-radius="radius.pill" background-color="surface.well" flex-shrink=0 role="group" aria-label=t("Studio sections")
           for page in applet.pages key=page.id
             button press=pickTool(page.id) disabled=busy aria-current=(section == page.id ? "page" : "false") testId=("studio-section-" + page.id)
-              min-height=32 padding="6px 12px" box-sizing="border-box" border-radius=16 border-width=0 cursor="pointer"
+              min-height=32 padding="6px 12px" box-sizing="border-box" border-radius="radius.island" border-width=0 cursor="pointer"
               background-color=(section == page.id ? "surface.island" : "transparent")
               box-shadow=(section == page.id ? "shadow.control" : "none")
               color=(section == page.id ? "ink.primary" : "ink.muted")
@@ -690,13 +690,13 @@ component Designer
                     text (t("Testing as") + " " + testing) color="ink.amber"
                 else if !compact or modified or panel.stale
                   row align-items="center" gap=6 padding="0 6px"
-                    view width=6 height=6 border-radius=3 background-color=(modified or panel.stale ? "viz.amber" : vizColor(entryTone(panel.stateTone, "neutral"))) aria-hidden=true
+                    view width=6 height=6 border-radius="radius.chip" background-color=(modified or panel.stale ? "viz.amber" : vizColor(entryTone(panel.stateTone, "neutral"))) aria-hidden=true
                     text (modified ? t("Unsaved") : studioState(panel.state)) font="type.meta" color=(modified or panel.stale ? "ink.amber" : "ink.muted")
                 if panel.apps.length > 0 and panel.section != "test" and testing == "" and (!compact or !panel.saved)
-                  button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app" border-radius=19
+                  button class=StudioPress press=goTo(panel.app, "test", "") disabled=busy testId="studio-test-app" border-radius="radius.pill"
                     text t("Test app")
                 if panel.saved and panel.section != "releases"
-                  button class=StudioPress background-color=(primaryId == "" and !exporting ? "action.fill" : "surface.island") color=(primaryId == "" and !exporting ? "action.text" : "ink.primary") press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review" border-radius=19
+                  button class=StudioPress background-color=(primaryId == "" and !exporting ? "action.fill" : "surface.island") color=(primaryId == "" and !exporting ? "action.text" : "ink.primary") press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review" border-radius="radius.pill"
                     text t("Review")
             if tabsBelow
               row justify-content="center" padding="9px 12px" flex-shrink=0
@@ -705,7 +705,7 @@ component Designer
               row gap=7 flex-wrap="wrap" align-items="center" padding="0 24px 12px"
                 for appItem in panel.apps key=appItem.id
                   button class=StudioLink press=goTo(appItem.id, "page", "@") disabled=busy background-color=(appItem.id == panel.app ? "space.studio" : "surface.well")
-                    view width=8 height=8 border-radius=4 background-color=vizColor(appItem.tag) aria-hidden=true
+                    view width=8 height=8 border-radius="radius.chip" background-color=vizColor(appItem.tag) aria-hidden=true
                     text appItem.label font="type.strong" overflow-wrap="anywhere"
                 button class=StudioPress press=goTo("", "apps", "+records") disabled=busy testId="studio-new"
                   text t("+ New app")
@@ -769,7 +769,7 @@ component Designer
                     if panel.section == "decisions"
                       row gap=7 flex-wrap="wrap" aria-label=t("Test an action")
                         for action in panel.rows key=action.id
-                          button class=StudioLink border-width=1 border-style="solid" border-color=(panel.item == action.id ? "ink.muted" : "line.hairline") border-radius=18 padding="6px 13px" background-color=(panel.item == action.id ? "surface.well" : "surface.island") disabled=busy aria-pressed=(panel.item == action.id) press=pickItem(action.id) testId=("decision-action-" + action.id)
+                          button class=StudioLink border-width=1 border-style="solid" border-color=(panel.item == action.id ? "ink.muted" : "line.hairline") border-radius="radius.panel" padding="6px 13px" background-color=(panel.item == action.id ? "surface.well" : "surface.island") disabled=busy aria-pressed=(panel.item == action.id) press=pickItem(action.id) testId=("decision-action-" + action.id)
                             text action.label font=(panel.item == action.id ? "type.strong" : "type.row") overflow-wrap="anywhere"
                     if !piping and samples.length > 0
                       MappingReview(samples=samples, fresh=true)
@@ -850,7 +850,7 @@ component Designer
                               if modelling
                                 ModelSwitch(listing=true, pick=pickModelView)
                               if panel.caption != ""
-                                button class=StudioLink press=toggleHelp aria-label=t("About this page") aria-expanded=showHelp width=32 min-height=32 padding=0 justify-content="center" border-radius=14 background-color="surface.well" title=(panel.section == "rules" ? ruleTerm(panel.caption) : panel.caption)
+                                button class=StudioLink press=toggleHelp aria-label=t("About this page") aria-expanded=showHelp width=32 min-height=32 padding=0 justify-content="center" border-radius="radius.island" background-color="surface.well" title=(panel.section == "rules" ? ruleTerm(panel.caption) : panel.caption)
                                   text "?" font="type.meta" color="ink.muted"
                             if showHelp
                               text (ontology ? modelHint(panel.caption) : panel.section == "rules" ? ruleTerm(panel.caption) : panel.caption) font="type.row" color="ink.muted" padding="0 18px 15px"
@@ -870,7 +870,7 @@ component Designer
                               position="relative" border-width=0 border-radius=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
                               aria-pressed=(rowItem.id == listed) press=goTo(panel.app, panel.section, rowItem.id) disabled=busy testId=("studio-item-" + rowItem.id)
                               if rowItem.id == listed
-                                view position="absolute" width=2 top=9 bottom=9 inset-inline-start=0 border-radius=2 background-color="ink.primary"
+                                view position="absolute" width=2 top=9 bottom=9 inset-inline-start=0 border-radius="radius.mark" background-color="ink.primary"
                               row align-items="center" gap=6 flex-wrap="wrap"
                                 if ontology
                                   image glyph(rowItem.id == "+" ? "plus" : rowItem.id == "+packs" ? "package" : rowItem.tag == "Domain" ? "layers" : "document") class=IconSmall color="ink.muted" aria-hidden=true
@@ -945,7 +945,7 @@ component Designer
                                   text panel.heading font="type.stat" overflow-wrap="anywhere" color="ink.primary"
                                   image glyph("dropdown") class=IconAction rotate=(destinations ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
                               if destinations
-                                column gap=3 padding=5 border-radius=12 background-color="surface.raised" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.panel" max-height=276 overflow="auto" flex-shrink=0
+                                column gap=3 padding=5 border-radius="radius.well" background-color="surface.raised" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.panel" max-height=276 overflow="auto" flex-shrink=0
                                   for route in panel.rows key=route.id
                                     button class=StudioLink flex-shrink=0 padding="8px 11px" press=pickItem(route.id) aria-pressed=(route.id == panel.item) disabled=busy testId=("studio-item-" + route.id) background-color=(route.id == panel.item ? "surface.well" : "transparent")
                                       text route.label font="type.row" color="ink.primary" flex=1 overflow-wrap="anywhere"
@@ -998,7 +998,7 @@ component Designer
                           if flowing and !running and panel.notes.length > 0
                             text panel.notes.join("\n") font="type.meta" color="ink.muted" overflow-wrap="anywhere" white-space="pre-wrap"
                           else if panel.notes.length > 0 and !running
-                            column padding=13 gap=8 background-color="surface.subtle" border-radius=11 border-width=1 border-style="solid" border-color="line.hairline"
+                            column padding=13 gap=8 background-color="surface.subtle" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hairline"
                               text (editingModel and panel.item.includes("/field/") ? kindName(panel.notes.join("\n")) : panel.notes.join("\n")) font=(panel.section == "source" ? "type.mono" : "type.row") overflow-wrap="anywhere" white-space="pre-wrap" color="ink.primary"
                           match first(displayed.filter(v => v.key == "importText"))
                             case some(pickedField)
@@ -1142,7 +1142,7 @@ component StarterPreview
   view
     column min-width=0 gap=17 testId="studio-starter-preview" padding-top=(beside ? 0 : 20) border-top-width=(beside ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
       row gap=11 align-items="center" min-width=0
-        row align-items="center" justify-content="center" width=38 height=38 border-radius=12 flex-shrink=0 background-color="surface.well"
+        row align-items="center" justify-content="center" width=38 height=38 border-radius="radius.well" flex-shrink=0 background-color="surface.well"
           image glyph("list") class=IconLarge color="ink.muted" aria-hidden=true
         column gap=2 flex=1 min-width=0
           text (title == "" ? t("New record app") : title) font="type.strong" overflow-wrap="anywhere" testId="studio-starter-title"
@@ -1160,7 +1160,7 @@ component StarterPreview
         text t("Workflow") font="type.strong" padding-bottom=6 role="heading" aria-level=2
         for step in route key=step.id
           row gap=11 align-items="flex-start" padding="6px 0" min-width=0
-            row width=25 height=25 border-radius=8 flex-shrink=0 background-color="surface.well" align-items="center" justify-content="center"
+            row width=25 height=25 border-radius="radius.search" flex-shrink=0 background-color="surface.well" align-items="center" justify-content="center"
               image (step.id == "approval/approve" ? glyph("checkmark") : step.id == "approval/submit" ? glyphDir("forward", writing.dir) : glyph("plus")) class=IconControl color="ink.muted" aria-hidden=true
             column gap=3 flex=1 min-width=0
               text step.label font="type.row" overflow-wrap="anywhere"
@@ -1260,10 +1260,10 @@ component DecisionTrace
   view
     column min-width=0 gap=9 role="status" testId="studio-decision-trace"
       text t("Test run") font="type.strong" role="heading" aria-level=2
-      column border-color="line.hairline" border-width=1 border-style="solid" border-radius=13 background-color="surface.subtle" padding="0 14px" min-width=0
+      column border-color="line.hairline" border-width=1 border-style="solid" border-radius="radius.well" background-color="surface.subtle" padding="0 14px" min-width=0
         for step in steps key=step.id
           row gap=11 min-width=0 align-items="center" padding="10px 0" border-top-width=(step.id == "1" ? 0 : 1) border-top-style="solid" border-top-color="line.hairline"
-            view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(entryTone(step.tone, "amber")) aria-hidden=true
+            view width=7 height=7 border-radius="radius.chip" flex-shrink=0 background-color=vizColor(entryTone(step.tone, "amber")) aria-hidden=true
             row flex=1 min-width=0 gap=9 align-items="baseline" flex-wrap="wrap"
               text step.label font="type.row" flex="1 1 190px" min-width=0 overflow-wrap="anywhere"
               text step.detail font="type.meta" color="ink.muted" flex="1 1 156px" min-width=0 overflow-wrap="anywhere"
@@ -1281,7 +1281,7 @@ component ImportResults
       column gap=0 margin-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
         for result in checks key=result.id
           row align-items="flex-start" gap=12 padding="16px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" min-width=0 testId=("test-row-" + result.id)
-            view width=7 height=7 border-radius=4 margin-top=7 flex-shrink=0 background-color=vizColor(entryTone(result.tone, "neutral"))
+            view width=7 height=7 border-radius="radius.chip" margin-top=7 flex-shrink=0 background-color=vizColor(entryTone(result.tone, "neutral"))
             column gap=4 min-width=0 flex=1
               row gap=7 align-items="center" flex-wrap="wrap"
                 text result.label font="type.strong" overflow-wrap="anywhere"

@@ -38,7 +38,7 @@ component DecisionTable
     column gap=11 min-width=0
       if hasOutcome
         column gap=5 padding-top=9 padding-bottom=11 padding-inline-start=12 padding-inline-end=0 position="relative" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="decision-outcome"
-          view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius=2 background-color=outcomeDot aria-hidden=true
+          view position="absolute" inset-inline-start=0 top=8 bottom=9 width=2 border-radius="radius.mark" background-color=outcomeDot aria-hidden=true
           row gap=7 align-items="center" min-width=0 flex-wrap="wrap"
             view width=6 height=6 border-radius="radius.pill" flex-shrink=0 background-color=outcomeDot aria-hidden=true
             text outcomeTitle font="type.strong" color="ink.primary" overflow-wrap="anywhere"
@@ -68,7 +68,7 @@ component DecisionTable
               @media (max-width: 999px)
                 flex-direction="column" align-items="stretch" gap=8
               if outcome == "blocked" and stopped == check.code
-                view position="absolute" inset-inline-start=0 top=6 bottom=6 width=2 border-radius=2 background-color="viz.amber" aria-hidden=true
+                view position="absolute" inset-inline-start=0 top=6 bottom=6 width=2 border-radius="radius.mark" background-color="viz.amber" aria-hidden=true
               column width="26%" min-width=0 gap=6 align-items="flex-start" role="cell"
                 @media (max-width: 999px)
                   width="100%" gap=5
