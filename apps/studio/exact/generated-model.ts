@@ -39,7 +39,7 @@ export type GeneratedField = {
 
 export type GeneratedLink = { name: string; label: string; target: string; many: boolean }
 export type GeneratedTransition = { action: string; from: string[]; to: string }
-export type GeneratedLifecycle = { property: string; states: string[]; initial: string[]; terminal: string[]; transitions: GeneratedTransition[]
+export type GeneratedLifecycle = { property: string; states: string[]; initial: string[]; terminal: string[]; endings: Readonly<Record<string, string>>; transitions: GeneratedTransition[]
   labels: Record<string, string> }
 
 export type GeneratedObject = {
@@ -300,7 +300,7 @@ function lifecycleOf(payload: Record<string, unknown>, ext: Record<string, unkno
   const initial = dict(canonical) ? strings(canonical.initial) : declared && text(declared.initial) ? [text(declared.initial)] : []
   const states = [...new Set([...strings(declared?.states), ...initial, ...transitions.flatMap(t => [...t.from, t.to])])]
   return { property: dict(canonical) ? text(canonical.property) || "status" : "status", states, initial,
-    terminal: dict(canonical) ? strings(canonical.terminal) : [], transitions, labels: {} }
+    terminal: dict(canonical) ? strings(canonical.terminal) : [], endings: Object.fromEntries((dict(canonical) && Array.isArray(canonical.endings) ? canonical.endings : []).flatMap(item => dict(item) && text(item.state) ? [[text(item.state), text(item.outcome)]] : [])), transitions, labels: {} }
 }
 
 function effectsOf(payload: Record<string, unknown>, action: Record<string, unknown>) {
@@ -1052,7 +1052,7 @@ export function entryPoints(model: MemberModel): EntryPoint[] {
     const held = action.bindings.filter(binding => binding.mode !== "produce")
     const made = action.bindings.find(binding => binding.mode === "produce" && shown.has(binding.objectType))?.objectType
     return made && made !== parent && made.split(".")[0] === action.domain && held.every(binding => binding.mode === "pin" && !action.writes.includes(binding.name)) &&
-      (!held.length || held.some(binding => binding.objectType.split(".")[0] === action.domain)) ? [point(action, made, "list")] : []
+      (!held.length || held.some(binding => binding.objectType.split(".")[0] === action.domain) || model.objects.some(object => object.type === made && object.primary === action.id)) ? [point(action, made, "list")] : []
   }
   return model.actions.flatMap((action): EntryPoint[] => {
     const way = natural(action), source = sources.get(action.desk)
