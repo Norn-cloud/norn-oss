@@ -357,6 +357,36 @@ component RecordFigure
     else if layers.visual == "steps"
       RecordSteps(steps=layers.steps)
 
+component Framed
+  props
+    title: string
+    headId: string
+    closable: bool
+    busy: bool
+    close: action
+    tid: string
+  slot
+  view
+    column padding="space.xs" gap="space.xs" min-width=0 border-radius="radius.island" background-color="surface.well" role="group" aria-label=title testId=tid
+      row align-items="center" gap="space.md" min-width=0 min-height="segment.desktop" padding-inline="space.lg space.xs"
+        text title id=headId tabindex=-1 outline="none" font="type.strong" color="ink.muted" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
+        if closable
+          button class=WorkLink press=close disabled=busy aria-label=t("Close") title=t("Close")
+            image glyph("close") class=IconControl aria-hidden=true
+      children
+
+component FrameCard
+  slot
+  view
+    column gap="space.xl" padding="space.xl" min-width=0 border-radius="radius.well" background-color="surface.island"
+      children
+
+component FrameFoot
+  slot
+  view
+    row align-items="center" flex-wrap="wrap" gap="space.md" min-width=0 padding="space.sm space.lg"
+      children
+
 component ObjectMark
   props
     initials: string
