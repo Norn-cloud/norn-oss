@@ -49,7 +49,7 @@ assert.equal(imported.id,"leave-requests-copy")
 assert.equal(imported.source,"company_leave_requests_copy")
 const keyedImport=importStudioApp(exported,{id:"leave-requests-keyed",title:"Leave requests copy",space:"People",objectKey:"leave_review",existingIds:[],existingSources:[]})
 assert.equal(keyedImport.source,"company_leave_review")
-assert.throws(()=>importStudioApp(exported,{id:"another-copy",title:"Another copy",space:"People",objectKey:"leave_review",existingIds:[],existingSources:["company_leave_review"]}),/object key/)
+assert.throws(()=>importStudioApp(exported,{id:"another-copy",title:"Another copy",space:"People",objectKey:"leave_review",existingIds:[],existingSources:["company_leave_review"]}),/already uses this ID/)
 assert.equal(imported.title,"Leave requests copy")
 assert.equal(imported.space,"People")
 assert.deepEqual(imported.identity,{icon:"leave",tone:"petrol"},"the chosen icon and colour travel with the app")
@@ -63,7 +63,7 @@ assert.deepEqual(imported.pipeline?.steps?.[0]?.when,source.pipeline!.steps![0]?
 assert(!("examples" in imported)&&!exported.includes("Secret test")&&!exported.includes("secret-actor"))
 assert.equal(imported.destinations[modelNamespace(imported)+".approve"],"queue","record destinations are rebound to the new object identity")
 assert(!("scenario" in imported)&&!("sampleCsv" in imported),"private test inputs do not enter the imported design")
-assert.throws(()=>importStudioApp(exported,{id:"leave-requests-copy",title:"Duplicate",space:"People",existingIds:["leave-requests-copy"],existingSources:[]}),/already in use/)
+assert.throws(()=>importStudioApp(exported,{id:"leave-requests-copy",title:"Duplicate",space:"People",existingIds:["leave-requests-copy"],existingSources:[]}),/already uses this address/)
 
 const independentOf={source:source.source,reason:'Internal leave and contractor "time off" have separate schedules.'}
 const separate={...imported,independentOf}
@@ -103,7 +103,7 @@ assert.throws(()=>importStudioApp(financialExport,{id:"receivables",title:"New d
 assert.throws(()=>fixed({...template,app:{...template.app,model:{...template.app.model,fields:source.model.fields}}}))
 assert.throws(()=>fixed({...template,app:{...template.app,destinations:{"receivables.open_receivable":"record"}}}))
 assert.throws(()=>fixed({...template,app:{...template.app,pipeline:null}}))
-assert.throws(()=>importStudioApp(financialExport,{id:"receivables",title:"New desk",space:"Finance",existingIds:["receivables"],existingSources:[]},[],dir),/already in use/)
+assert.throws(()=>importStudioApp(financialExport,{id:"receivables",title:"New desk",space:"Finance",existingIds:["receivables"],existingSources:[]},[],dir),/already uses this address/)
 const financeImport=importStudioApp(financialExport,{id:"receivables",title:"Receivables review",space:"Finance",existingIds:[],existingSources:[]},[],dir)
 assert.equal(financeImport.model.rules[0]?.value,"50000.00")
 assert.equal(financeImport.destinations["receivables.propose_allocation"],"queue")

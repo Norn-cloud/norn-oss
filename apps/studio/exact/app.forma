@@ -280,7 +280,7 @@ icons
   icon.panelRight = icon(svg "lucide-panel-right.svg")
   icon.parcel = icon(svg "lucide-container.svg")
   icon.payment = icon(svg "lucide-credit-card.svg")
-  icon.payroll = icon(svg "lucide-banknote.svg")
+  icon.payroll = icon.money
   icon.pentagon = icon(svg "lucide-pentagon.svg")
   icon.people = icon(svg "lucide-users.svg")
   icon.period = icon(svg "lucide-calendar-range.svg")
@@ -313,7 +313,7 @@ icons
   icon.spaces = icon(svg "lucide-briefcase-business.svg")
   icon.square = icon(svg "lucide-square.svg")
   icon.star = icon(svg "lucide-star.svg")
-  icon.stock = icon(svg "lucide-boxes.svg")
+  icon.stock = icon.quantity
   icon.store = icon(svg "lucide-store.svg")
   icon.sun = icon(svg "lucide-sun.svg")
   icon.supplier = icon(svg "lucide-factory.svg")
