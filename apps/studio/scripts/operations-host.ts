@@ -84,7 +84,6 @@ type Cell = { origin: string; child: ReturnType<typeof Bun.spawn> }
 
 function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number) {
   const subject = userSubject(session.user.id)
-  const owns = roles.includes("owner") && Object.values(workspace.firstRoles ?? {}).some(given => given.includes("owner"))
   return {
     iss: issuer,
     aud: audience,
@@ -95,9 +94,9 @@ function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: St
       kind: subject.kind,
       org: workspace.id,
       env: workspace.environmentId,
-      role: owns ? "owner" : "member",
+      role: "member",
       amr: session.amr,
-      domainRoles: owns ? roles.filter(role => role !== "owner") : roles,
+      domainRoles: roles,
     },
   }
 }
