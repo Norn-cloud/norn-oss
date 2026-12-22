@@ -1,4 +1,4 @@
-use glyph, IconMicro, IconControl, PrimaryAction, PillAction from "./controls.contract"
+use glyph, IconMicro, IconControl, Panel, PrimaryAction, PillAction from "./controls.contract"
 use tagInk, vizColor, softColor from "./registry.contract"
 
 fn shortHash(value: string): string = value.length > 30 ? `${value.slice(0, 19)}…${value.slice(value.length - 8)}` : value
@@ -12,17 +12,17 @@ fn actionNext(status: string): string = status == "denied" ? t("Ask a workspace 
 fn actionRetry(status: string): string = status == "expired" ? t("Reload workspace") : status == "offline" or status == "failed" ? t("Try again") : status == "stale" or status == "unknown" or status == "updating" ? t("Refresh") : ""
 
 style ActionTool
-  display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
-  height=32 min-width=32 padding="0 8px" border-radius="radius.row" border-width=0 cursor="pointer"
+  display="flex" flex-direction="row" align-items="center" justify-content="center" gap="space.sm"
+  height="segment.desktop" min-width="segment.desktop" padding="0 space.md" border-radius="radius.row" border-width=0 cursor="pointer"
   font="type.meta" color="ink.muted" background-color="transparent"
   :hover
     background-color="fill.hover"
   :focus-visible
-    outline="2px solid rail.focus" outline-offset=-2
+    outline="focus.ring solid rail.focus" outline-offset=-2
   :disabled
     opacity=0.5
   @media (max-width: 819px)
-    height=44 min-width=44
+    height="segment.compact" min-width="segment.compact"
 
 component ActionStatus
   props
@@ -30,7 +30,7 @@ component ActionStatus
     label: string
     tid: string
   view
-    row align-items="center" gap=6 min-width=0 testId=tid
+    row align-items="center" gap="space.sm" min-width=0 testId=tid
       view width=7 height=7 border-radius="radius.pill" flex-shrink=0 background-color=vizColor(actionTone(status)) aria-hidden=true
       text (label != "" ? label : actionTitle(status)) font="type.strong" color=tagInk(actionTone(status)) overflow-wrap="anywhere"
 
@@ -48,9 +48,9 @@ component ActionConfirm
     tid: string
   slot
   view
-    column gap=12 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="group" aria-label=(title != "" ? title : confirmLabel) aria-busy=busy testId=tid
+    column gap="space.lg" padding="space.lg size.iconControl" min-width=0 border-radius="radius.well" background-color="surface.well" role="group" aria-label=(title != "" ? title : confirmLabel) aria-busy=busy testId=tid
       if title != "" or effect != ""
-        column gap=4 min-width=0
+        column gap="space.xs" min-width=0
           if title != ""
             text title font="type.strong" overflow-wrap="anywhere"
           if effect != ""
@@ -58,11 +58,63 @@ component ActionConfirm
       children
       if policy != ""
         ActionStatus(status=(allowed ? "confirmed" : "denied"), label=policy, tid=`${tid}-policy`)
-      row gap=8 align-items="center" flex-wrap="wrap"
+      row gap="space.md" align-items="center" flex-wrap="wrap"
         button class=PrimaryAction press=confirm disabled=(busy or !allowed) testId=`${tid}-confirm`
           text (!busy ? confirmLabel : busyLabel != "" ? busyLabel : t("Recording…")) aria-live="polite"
         button class=PillAction press=cancel disabled=busy testId=`${tid}-cancel`
           text t("Cancel")
+
+component ReceiptLine
+  props
+    receipt: string
+    receiptTid: string
+    tid: string
+  state copied = ""
+  action copy
+    copyText(receipt)
+    copied = receipt
+  view
+    row align-items="center" gap="space.sm" flex-wrap="wrap" min-width=0
+      text t("Receipt") font="type.meta" color="ink.muted"
+      text shortHash(receipt) font="type.mono" color="ink.primary" title=receipt aria-label=receipt overflow-wrap="anywhere" direction="ltr" testId=receiptTid
+      button class=ActionTool press=copy aria-label=t("Copy receipt") testId=`${tid}-copy`
+        text (copied == receipt ? t("Copied") : t("Copy")) font="type.meta" color="ink.primary" aria-live="polite"
+
+component ActionToast
+  props
+    status: string
+    message: string
+    code: string
+    receipt: string
+    busy: bool
+    closable: bool
+    again: action
+    dismiss: action
+    tid: string
+  state shown = false
+  action reveal
+    shown = !shown
+  view
+    row position="absolute" bottom="space.xl" inset-inline="space.xl" z-index=1 justify-content="center" pointer-events="none"
+      column class=Panel gap="space.sm" pointer-events="auto" max-width="page.aside" width="100%" testId=`${tid}-toast`
+        if status == "confirmed"
+          row align-items="center" gap="space.md" min-width=0 role="status" testId=tid
+            image glyph("checkmark") class=IconControl color=tagInk("emerald") aria-hidden=true
+            text message font="type.row" flex=1 min-width=0 overflow-wrap="anywhere" testId=`${tid}-message`
+            if receipt != ""
+              button class=ActionTool press=reveal aria-expanded=shown testId=`${tid}-view`
+                text (shown ? t("Hide receipt") : t("View receipt")) color="ink.primary"
+            button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
+              image glyph("close") class=IconMicro aria-hidden=true
+          if shown
+            ReceiptLine(receipt=receipt, receiptTid=`${tid}-receipt`, tid=tid)
+        else
+          row align-items="flex-start" gap="space.sm" min-width=0
+            column flex=1 min-width=0
+              ActionRefusal(status=status, reason=message, code=code, busy=busy, again=again, tid=tid)
+            if closable
+              button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
+                image glyph("close") class=IconMicro aria-hidden=true
 
 component ActionReceipt
   props
@@ -77,12 +129,8 @@ component ActionReceipt
     open: action
     dismiss: action
     tid: string
-  state copied = ""
-  action copy
-    copyText(receipt)
-    copied = receipt
   view
-    column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color=softColor(actionTone(status)) testId=tid
+    column gap="space.md" padding="space.lg size.iconControl" min-width=0 border-radius="radius.well" background-color=softColor(actionTone(status)) testId=tid
       row align-items="center" gap=10 min-width=0 role="status"
         image glyph("checkmark") class=IconControl color=tagInk(actionTone(status)) aria-hidden=true
         column flex=1 min-width=0
@@ -95,12 +143,9 @@ component ActionReceipt
       if who != "" or at != "" or version != ""
         text [who, at, version].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-facts`
       if receipt != "" or linkLabel != ""
-        row align-items="center" gap=8 flex-wrap="wrap" min-width=0
+        row align-items="center" gap="space.md" flex-wrap="wrap" min-width=0
           if receipt != ""
-            text t("Receipt") font="type.meta" color="ink.muted"
-            text shortHash(receipt) font="type.mono" color="ink.primary" title=receipt aria-label=receipt overflow-wrap="anywhere" direction="ltr" testId=receiptTid
-            button class=ActionTool press=copy aria-label=t("Copy receipt") testId=`${tid}-copy`
-              text (copied == receipt ? t("Copied") : t("Copy")) font="type.meta" color="ink.primary" aria-live="polite"
+            ReceiptLine(receipt=receipt, receiptTid=receiptTid, tid=tid)
           if linkLabel != ""
             button class=ActionTool press=open testId=`${tid}-open`
               text linkLabel font="type.meta" color="ink.primary"
@@ -114,8 +159,8 @@ component ActionRefusal
     again: action
     tid: string
   view
-    column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="alert" testId=tid
-      row align-items="center" gap=8 min-width=0
+    column gap="space.md" padding="space.lg size.iconControl" min-width=0 border-radius="radius.well" background-color="surface.well" role="alert" testId=tid
+      row align-items="center" gap="space.md" min-width=0
         column flex=1 min-width=0
           ActionStatus(status=status, label="", tid=`${tid}-status`)
         if actionRetry(status) != ""
