@@ -285,6 +285,7 @@ fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), B
         ("e-se", "south", "east"),
         ("e-sw", "south", "west"),
         ("e-c1", "north", "east"),
+        ("e-m1", "north", "east"),
     ];
     let steps = doc["steps"].as_array_mut().ok_or("steps")?;
     for company in [Some("north"), Some("south"), None] {
@@ -316,6 +317,78 @@ fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), B
         }
     }
     let path = ws.write("scoped.scenario.json", &doc.to_string())?;
+    let mut args = args_for(vec![path]);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
+fn an_installed_policy_cannot_widen_a_scoped_role() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("scoped-overlap")?;
+    ws.write(
+        "scoped.ts",
+        include_str!("../../tests/fixtures/v2/scoped.ts"),
+    )?;
+    let owner = json!({"userId": "o1", "roles": ["owner"]});
+    let mut steps = Vec::new();
+    for (role, expect) in [
+        ("inspector", json!({"ok": true})),
+        (
+            "manager",
+            json!({"ok": false, "refusalCode": "defs.refused"}),
+        ),
+    ] {
+        let artifact = json!([{
+            "irVersion": "0.1", "artifactId": "floor.wide.policy", "kind": "policy",
+            "namespace": "floor", "name": "wide", "version": "1.0.0", "lifecycle": "active",
+            "scope": {}, "provenance": {"source": "system"},
+            "dependencies": [{"artifactId": "floor.Expense.entity", "kind": "entity", "version": "1.0.0", "required": true}],
+            "payload": {"accessVersion": "0.1", "policyId": "floor.wide", "rules": [{
+                "ruleId": "read_all", "actions": ["norn.read"], "resourceType": "floor.Expense",
+                "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": [role]}}]
+            }]}
+        }]);
+        let name = format!("{role}.artifacts.json");
+        ws.write(&name, &artifact.to_string())?;
+        steps.push(json!({"op": "plan", "artifacts": name, "actor": owner, "expect": expect}));
+    }
+    let path = ws.write(
+        "overlap.scenario.json",
+        &json!({"name": "overlap", "org": "org_demo", "env": "dev", "pack": {"source": "scoped.ts"}, "steps": steps}).to_string(),
+    )?;
+    let mut args = args_for(vec![path]);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
+fn capability_and_snapshot_routes_enforce_the_mandate() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("mandate-replica")?;
+    let source = format!(
+        "{}{}",
+        include_str!("../../tests/fixtures/decision_basis.ts.txt"),
+        r#"
+export const issue = Norn.action(d, { id: "issue", produces: { mandate: Mandate }, decide: _ctx => ({ write: { mandate: { company_id: "north", branch_id: "east", principal_id: "s1", action_id: "ops.finish", grant_state: "active", valid_from: "2020-01-01", valid_until: "2099-01-01" } } }) })
+"#
+    );
+    ws.write("mandate.ts", &source)?;
+    let actor = json!({"userId": "s1", "roles": ["staff"]});
+    let path = ws.write(
+        "mandate.scenario.json",
+        &json!({"name": "mandate", "org": "org_demo", "env": "dev", "pack": {"source": "mandate.ts"}, "steps": [
+            {"op": "action", "actionId": "ops.create", "idempotencyKey": "e1", "actor": actor,
+                "input": {"ids": {"entry": "e1"}, "input": {"company": "north", "branch": "east"}}, "expect": {"assertReceipt": true}},
+            {"op": "action", "actionId": "ops.issue", "idempotencyKey": "m1", "actor": actor,
+                "input": {"ids": {"mandate": "m1"}, "input": {}}, "expect": {"assertReceipt": true}},
+            {"op": "action", "actionId": "ops.finish", "idempotencyKey": "f1", "actor": actor, "preflight": true,
+                "input": {"ids": {"entry": "e1", "mandate": "m1"}, "input": {}}, "expect": {"refusalCode": "action.permission_denied"}}
+        ]})
+        .to_string(),
+    )?;
     let mut args = args_for(vec![path]);
     args.pack.foundation.foundation = true;
     let run = execute_test(&args);

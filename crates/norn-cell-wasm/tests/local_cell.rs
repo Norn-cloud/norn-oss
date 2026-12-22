@@ -104,6 +104,67 @@ fn preflight_never_reuses_an_unreadable_or_deleted_replay_slot() -> Res {
     Ok(())
 }
 
+fn reconcile(change: impl FnOnce(&mut Value)) -> Res<(LocalCell, wasm::CapabilityToken)> {
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let (definitions, policies) = fixture(&signer);
+    let mut bundle: Value = from_str(&definitions)?;
+    change(
+        &mut bundle["authoring"]["definitions"]
+            .as_array_mut()
+            .ok_or("definitions")?
+            .iter_mut()
+            .find(|def| def["binding"] == "reconcileCount")
+            .ok_or("action")?["payload"]["contract"],
+    );
+    let definitions = bundle.to_string();
+    let defs = Definitions::from_json(&definitions)?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let keys: Vec<_> = raw
+        .into_iter()
+        .map(|(ty, id)| FactKey::new(ty, id))
+        .collect();
+    let grant = Grant {
+        now_ms: 10,
+        ttl_ms: 10,
+        nonce: "once".into(),
+        key: &signer,
+    };
+    let token = policies.issue(&defs, &sup, &msg("reconcile_count", "t1"), grant)?;
+    let snapshot = wasm::Snapshot::capture(&seeded()?, sup, &keys, BTreeSet::new(), 10)?;
+    let local = LocalCell::load(&definitions, &serde_json::to_string(&snapshot)?)?;
+    Ok((local, token))
+}
+
+#[test]
+fn a_preflight_only_decision_yields_no_commit_and_keeps_the_token() -> Res {
+    let input = msg("reconcile_count", "t1");
+    for preflight_only in [true, false] {
+        let (mut local, token) = reconcile(|contract| {
+            contract["preflightOnly"] = json!(preflight_only);
+        })?;
+        for spent in [false, true] {
+            let decided = local.decide(&input, Some(&token), 10);
+            assert_eq!(decided.preflight.can_run, preflight_only || !spent);
+            assert_eq!(decided.commit.is_some(), !preflight_only && !spent);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_signed_row_is_the_consumed_row_in_any_binding_order() -> Res {
+    let (mut local, token) = reconcile(|contract| {
+        if let Some(bindings) = contract["bindings"].as_array_mut() {
+            bindings.reverse();
+        }
+    })?;
+    assert_eq!(token.claims.object.as_ref().ok_or("object")?.key, "s1");
+    let decided = local.decide(&msg("reconcile_count", "t1"), Some(&token), 10);
+    assert!(decided.commit.is_some(), "{:?}", decided.preflight.refusal);
+    Ok(())
+}
+
 #[test]
 fn saved_counts_defer_only_the_bound_action_to_the_server() -> Res {
     let (definitions, policies) = fixture(&SigningKey::from_bytes(&[7; 32]));
