@@ -74,7 +74,7 @@ const Failures=Schema.fromJsonString(Schema.Struct({failures:Schema.Array(Schema
   diagnostics:Schema.Array(Schema.Struct({message:Schema.String,start:Schema.optional(Schema.Struct({line:Schema.Number}))}))}))}))
 function compileFailure(output:string) {
   const failures=Option.match(Schema.decodeUnknownOption(Failures)(output.trim()),{onNone:()=>[],onSome:value=>value.failures})
-  const [first]=failures.flatMap(({file,diagnostics})=>diagnostics.map(({message,start})=>file.replace(/^source_/,"")+(start ? " line "+start.line : "")+": "+message+"."))
+  const [first]=failures.flatMap(({file,diagnostics})=>diagnostics.map(({message,start})=>file+(start ? " line "+start.line : "")+": "+message+"."))
   return first ?? output.trim().slice(0,600)
 }
 
@@ -85,7 +85,7 @@ export function describeSources(target:Target,sources:readonly SourceModule[]):I
   try {
     for (const module of sources) writeFileSync(join(staging,stagedSource(namespaceOf(module))),module.source,{flag:"wx",mode:0o600})
     const result=Bun.spawnSync([nativeCli(),"compile",staging,"--org",target.id,"--env",target.environmentId],{timeout:20_000,cwd:staging})
-    if (result.exitCode!==0) throw Error("The source does not compile. "+compileFailure((result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"source")))
+    if (result.exitCode!==0) throw Error("The source does not compile. "+compileFailure((result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"source").replace(/\bsource_(?=[a-z0-9_]+\.norn\.ts)/g,"")))
     const artifacts:unknown=JSON.parse(result.stdout.toString())
     if (!Array.isArray(artifacts)) throw Error("The installed source has no compiled definitions.")
     const roles=new Map(sources.map(module=>[namespaceOf(module),new Set<string>()]))
