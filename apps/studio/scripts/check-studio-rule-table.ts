@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert"
-import { readFileSync } from "node:fs"
 import type { AppRule, Blueprint } from "../exact/blueprint.ts"
 import type { SourceRule } from "../exact/studio-schema.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
@@ -148,7 +147,53 @@ for (const sample of mixed.sheet.samples) for (const values of [sample.refused, 
 }
 assert.equal(agreed, joined.length * 2)
 
-const module = { path: "supply.norn.ts", source: readFileSync(new URL("../demo/supply.norn.ts", import.meta.url), "utf8") }, order = readSourceRules([module]).find(item => item.id === "supply.PurchaseOrder")!
+const orderInput = "units: Units, unit_cost: Money, currency: T.currency(), ordered_on: T.date(), promised_on: T.date()"
+const orderChecks = 'Norn.refuseIf(ctx.input.units <= 0, NoUnits), Norn.refuseIf(E.lt(ctx.input.promised_on, ctx.input.ordered_on), PromisedEarly), Norn.refuseIf(ctx.input.currency !== "USD", OtherCurrency), Norn.refuseIf(E.gt(E.mul(ctx.input.unit_cost, ctx.input.units), E.dec("40000.00")), OverLimit)'
+const orderValues = "units: ctx.input.units, unit_cost: ctx.input.unit_cost, currency: ctx.input.currency, ordered_on: ctx.input.ordered_on, promised_on: ctx.input.promised_on"
+const module = { path: "orders.norn.ts", source: `import { E, Norn, T } from "@norn/authoring/v2"
+
+const Text = T.text({ maxBytes: 120 })
+const Units = T.int({ lo: 0, hi: 100000 })
+const Money = T.decimal({ scale: 2, lo: "0.00", hi: "1000000.00" })
+const Cost = T.decimal({ scale: 2, lo: "0.00", hi: "1000000.00", currencySource: { property: "currency" } })
+
+export const orders = Norn.domain({ namespace: "orders", version: "1.0.0", scope: ["org", "environment"], access: "orders.reader" })
+export const NoUnits = Norn.refusal(orders, { code: "no_units", status: "precondition" })
+export const OverLimit = Norn.refusal(orders, { code: "over_limit", status: "precondition" })
+export const PromisedEarly = Norn.refusal(orders, { code: "promised_before_ordered", status: "precondition" })
+export const OtherCurrency = Norn.refusal(orders, { code: "other_currency", status: "precondition" })
+
+export const Order = Norn.object(orders, {
+  name: "Order",
+  implements: ["core.Process"],
+  properties: { id: Text, units: Units, unit_cost: Cost, currency: T.currency(), ordered_on: T.date(), promised_on: T.date() },
+})
+
+export const new_order = Norn.action(orders, {
+  id: "new_order",
+  access: "orders.permissions",
+  produces: { record: Order },
+  input: { reference: Text, ${orderInput} },
+  refusal: [NoUnits, PromisedEarly, OtherCurrency, OverLimit],
+  decide: ctx => ({
+    refuse: [${orderChecks}],
+    write: { record: { id: ctx.input.reference, ${orderValues} } },
+  }),
+})
+
+export const edit_order = Norn.action(orders, {
+  id: "edit_order",
+  access: "orders.permissions",
+  pins: { record: Order },
+  input: { ${orderInput} },
+  refusal: [NoUnits, PromisedEarly, OtherCurrency, OverLimit],
+  decide: ctx => ({
+    refuse: [${orderChecks}],
+    write: { record: { ${orderValues} } },
+  }),
+})
+` }, order = readSourceRules([module]).find(item => item.id === "orders.Order")!
+assert.ok(order.rows.length >= 3, "the source has rules to change")
 const changed = (row: (typeof order.rows)[number], test = rowTest(row)): SourceRule => ({ object: order.id, key: row.key, label: row.label, ...(row.source ? { source: row.source } : {}), by: "sam", at: "2026-01-01T00:00:00.000Z", ...test })
 for (const row of order.rows) assert.equal(applySourceRules([module], [changed(row)])[0]!.source, module.source, "an unchanged rule leaves the source as it is")
 const limit = order.rows.find(row => row.key === "over_limit")!, cap = rowTest(limit).conditions[0]!
