@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert"
 import { randomBytes } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { Database } from "bun:sqlite"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 
@@ -120,7 +121,7 @@ async function boot(scratch, extra) {
       "127.0.0.1:0",
       "--no-cache",
     ],
-    { stdout: "ignore", stderr: "pipe" },
+    { stdout: Bun.file(scratch + "/said"), stderr: "pipe" },
   )
   const reader = child.stderr.getReader()
   let banner = "",
@@ -131,7 +132,7 @@ async function boot(scratch, extra) {
       await child.exited
       const used = child.resourceUsage()
       const ending = { exit: child.exitCode, signal: child.signalCode, peakBytes: used?.maxRSS }
-      throw new Error("No listener: " + JSON.stringify(ending) + " " + banner.slice(-1500))
+      throw new Error("No listener: " + JSON.stringify(ending) + " " + readFileSync(scratch + "/said", "utf8").slice(0, 1500) + banner.slice(-1500))
     }
     banner += new TextDecoder().decode(value)
     base = banner.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1]
@@ -192,6 +193,27 @@ async function settle(pid) {
 async function stop(child) {
   child.kill("SIGTERM")
   await child.exited
+}
+
+function differences(left, right, at = "") {
+  if (Bun.deepEquals(left, right)) return []
+  if (typeof left !== "object" || typeof right !== "object" || !left || !right) return [at]
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])].flatMap((key) =>
+    differences(left[key], right[key], at + "/" + key),
+  )
+}
+
+function stored(scratch) {
+  const store = new Database(scratch + "/cell.db", { readonly: true })
+  try {
+    const check = store.query("PRAGMA integrity_check").all().map((found) => found.integrity_check)
+    const tables = store.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
+    const rows = {}
+    for (const { name } of tables) rows[name] = store.query(`SELECT count(*) AS n FROM "${name}"`).get().n
+    return { check, rows }
+  } finally {
+    store.close()
+  }
 }
 
 async function measure(count) {
@@ -269,9 +291,24 @@ async function measure(count) {
       }
     }
     await phase("fresh")
+    const page = (await good("/v1/objects/ledger.Entry" + query + "&limit=200")).value
     await stop(child)
+    const kept = stored(scratch)
     const reopened = now()
-    running = await boot(scratch, "\n    memo: T.option(T.text({ maxBytes: 64 })),")
+    try {
+      running = await boot(scratch, "\n    memo: T.option(T.text({ maxBytes: 64 })),")
+    } catch (error) {
+      out.refusedChange = String(error)
+      out.afterRefusal = stored(scratch)
+      running = await boot(scratch, "")
+      const again = (await running.good("/v1/objects/ledger.Entry" + query + "&limit=200")).value
+      out.opensAgain = {
+        sameRows: Bun.deepEquals(kept, out.afterRefusal),
+        pageDifferences: differences(page, again).slice(0, 40),
+        writes: (await running.write("add", ["entry"], extra++)).value.ok,
+      }
+      return out
+    }
     out.reopenMs = round(now() - reopened)
     ;({ child, request, good, write } = running)
     out.reopenedReadMs = round((await good(reads.page)).wall)
