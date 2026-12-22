@@ -37,11 +37,6 @@
       "reachable": true
     },
     {
-      "id": "norn-api/explore",
-      "source": "crates/norn-api/src/lib.rs",
-      "reachable": false
-    },
-    {
       "id": "norn-api/guest",
       "source": "crates/norn-api/src/lib.rs",
       "reachable": true
@@ -87,11 +82,6 @@
       "reachable": true
     },
     {
-      "id": "norn-api/net",
-      "source": "crates/norn-api/src/lib.rs",
-      "reachable": false
-    },
-    {
       "id": "norn-api/nornfs",
       "source": "crates/norn-api/src/lib.rs",
       "reachable": true
@@ -130,11 +120,6 @@
       "id": "norn-api/principal",
       "source": "crates/norn-api/src/lib.rs",
       "reachable": true
-    },
-    {
-      "id": "norn-api/principal_member",
-      "source": "crates/norn-api/src/lib.rs",
-      "reachable": false
     },
     {
       "id": "norn-api/privacy",
@@ -402,11 +387,6 @@
       "reachable": true
     },
     {
-      "id": "norn-checker/connector_path",
-      "source": "crates/norn-checker/src/lib.rs",
-      "reachable": false
-    },
-    {
       "id": "norn-checker/consumption",
       "source": "crates/norn-checker/src/lib.rs",
       "reachable": false
@@ -522,11 +502,6 @@
       "reachable": false
     },
     {
-      "id": "norn-checker/lifecycle_writes",
-      "source": "crates/norn-checker/src/lib.rs",
-      "reachable": false
-    },
-    {
       "id": "norn-checker/lifecycles",
       "source": "crates/norn-checker/src/lib.rs",
       "reachable": true
@@ -550,11 +525,6 @@
       "id": "norn-checker/obligations",
       "source": "crates/norn-checker/src/lib.rs",
       "reachable": true
-    },
-    {
-      "id": "norn-checker/parameter",
-      "source": "crates/norn-checker/src/lib.rs",
-      "reachable": false
     },
     {
       "id": "norn-checker/partition_analysis",
@@ -603,11 +573,6 @@
     },
     {
       "id": "norn-checker/soundness",
-      "source": "crates/norn-checker/src/lib.rs",
-      "reachable": false
-    },
-    {
-      "id": "norn-checker/table_analysis",
       "source": "crates/norn-checker/src/lib.rs",
       "reachable": false
     },
@@ -732,16 +697,6 @@
       "reachable": false
     },
     {
-      "id": "norn-olap-datafusion/datafusion",
-      "source": "crates/norn-olap-datafusion/src/lib.rs",
-      "reachable": false
-    },
-    {
-      "id": "norn-olap-datafusion/datalog_bridge",
-      "source": "crates/norn-olap-datafusion/src/lib.rs",
-      "reachable": false
-    },
-    {
       "id": "norn-olap-datafusion/live_introspect",
       "source": "crates/norn-olap-datafusion/src/lib.rs",
       "reachable": false
@@ -790,11 +745,6 @@
       "id": "norn-projections/sqlite_ddl",
       "source": "crates/norn-projections/src/lib.rs",
       "reachable": true
-    },
-    {
-      "id": "norn-projections/tool_manifest",
-      "source": "crates/norn-projections/src/lib.rs",
-      "reachable": false
     }
   ]
 }

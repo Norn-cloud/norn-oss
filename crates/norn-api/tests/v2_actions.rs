@@ -909,6 +909,21 @@ mod confidential_outcome {
     }
 
     #[test]
+    fn an_action_body_that_names_its_own_principal_is_refused() {
+        let host = served_count_host();
+        let actor = LocalActor::new("cashier", vec!["cashier".into()]);
+        let mut body = json!({"ids":{"shift":"shift-1"},"idempotencyKey":"served-begin"});
+        body["principal"] = json!("supervisor");
+        let (status, response) =
+            send_served_count_action(&host, &actor, "treasury.begin_count", &body.to_string());
+        assert_eq!(status, http::StatusCode::BAD_REQUEST, "{response}");
+        body.as_object_mut().unwrap().remove("principal");
+        let (status, response) =
+            send_served_count_action(&host, &actor, "treasury.begin_count", &body.to_string());
+        assert!(status.is_success(), "{status}: {response}");
+    }
+
+    #[test]
     fn served_treasury_count_hides_marked_values_until_a_governed_read() {
         let host = served_count_host();
         let actor = LocalActor::new("cashier", vec!["cashier".into()]);

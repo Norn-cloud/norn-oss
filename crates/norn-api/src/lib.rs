@@ -13,7 +13,6 @@ mod enterprise_effect;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 mod enterprise_guard;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
-pub mod explore;
 pub mod guest;
 pub mod host;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
@@ -25,7 +24,6 @@ pub mod label_routes;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod local_cell;
 pub mod mcp;
-pub mod net;
 pub mod nornfs;
 pub mod object_query;
 pub mod object_routes;
@@ -34,7 +32,6 @@ pub mod openapi;
 pub mod pack_registry;
 pub mod policy;
 pub mod principal;
-pub mod principal_member;
 pub mod privacy;
 pub mod provision;
 pub mod refusal;

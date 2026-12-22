@@ -266,29 +266,10 @@ mod native_rt {
             with_local_runtime(|rt| rt.block_on(future))
         }
     }
-
-    pub(crate) fn block_on_borrowed<F>(future: F) -> Result<F::Output, String>
-    where
-        F: std::future::Future + Send,
-        F::Output: Send,
-    {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            std::thread::scope(|s| {
-                std::thread::Builder::new()
-                    .name("norn-datafusion".to_owned())
-                    .spawn_scoped(s, || with_local_runtime(|rt| rt.block_on(future)))
-                    .map_err(|e| e.to_string())?
-                    .join()
-                    .map_err(|_p| "OLAP worker panicked".to_owned())?
-            })
-        } else {
-            with_local_runtime(|rt| rt.block_on(future))
-        }
-    }
 }
 
 #[cfg(feature = "native")]
-pub(crate) use native_rt::{block_on_borrowed, block_on_static};
+pub(crate) use native_rt::block_on_static;
 
 #[cfg(not(feature = "native"))]
 #[allow(
@@ -299,19 +280,6 @@ pub(crate) fn block_on_static<F>(future: F) -> Result<F::Output, String>
 where
     F: std::future::Future + Send + 'static,
     F::Output: Send + 'static,
-{
-    Ok(futures::executor::block_on(future))
-}
-
-#[cfg(not(feature = "native"))]
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "matches the native fallible runtime bridge signature"
-)]
-pub(crate) fn block_on_borrowed<F>(future: F) -> Result<F::Output, String>
-where
-    F: std::future::Future + Send,
-    F::Output: Send,
 {
     Ok(futures::executor::block_on(future))
 }

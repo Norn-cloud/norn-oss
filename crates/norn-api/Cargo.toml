@@ -20,7 +20,6 @@ datafusion = ["dep:norn-olap-datafusion"]
 scenario-harness = ["native", "dep:tempfile"]
 
 [dependencies]
-ipnet = { version = "2.12.0", default-features = false }
 anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }

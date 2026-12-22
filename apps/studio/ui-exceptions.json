@@ -135,28 +135,7 @@
       "expires": "2027-02-28"
     },
     {
-      "subject": "module:norn-api/explore",
-      "mode": "see",
-      "owner": "engine",
-      "reason": "No host reaches this module. Connect it or remove it.",
-      "expires": "2027-02-28"
-    },
-    {
       "subject": "module:norn-api/intelligence_routes",
-      "mode": "see",
-      "owner": "engine",
-      "reason": "No host reaches this module. Connect it or remove it.",
-      "expires": "2027-02-28"
-    },
-    {
-      "subject": "module:norn-api/net",
-      "mode": "see",
-      "owner": "engine",
-      "reason": "No host reaches this module. Connect it or remove it.",
-      "expires": "2027-02-28"
-    },
-    {
-      "subject": "module:norn-api/principal_member",
       "mode": "see",
       "owner": "engine",
       "reason": "No host reaches this module. Connect it or remove it.",
@@ -191,13 +170,6 @@
       "expires": "2027-02-28"
     },
     {
-      "subject": "module:norn-checker/connector_path",
-      "mode": "see",
-      "owner": "checker",
-      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
-      "expires": "2027-02-28"
-    },
-    {
       "subject": "module:norn-checker/consumption",
       "mode": "see",
       "owner": "checker",
@@ -219,20 +191,6 @@
       "expires": "2027-02-28"
     },
     {
-      "subject": "module:norn-checker/lifecycle_writes",
-      "mode": "see",
-      "owner": "checker",
-      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
-      "expires": "2027-02-28"
-    },
-    {
-      "subject": "module:norn-checker/parameter",
-      "mode": "see",
-      "owner": "checker",
-      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
-      "expires": "2027-02-28"
-    },
-    {
       "subject": "module:norn-checker/posting",
       "mode": "see",
       "owner": "checker",
@@ -247,28 +205,7 @@
       "expires": "2027-02-28"
     },
     {
-      "subject": "module:norn-checker/table_analysis",
-      "mode": "see",
-      "owner": "checker",
-      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
-      "expires": "2027-02-28"
-    },
-    {
       "subject": "module:norn-olap-datafusion/compose",
-      "mode": "see",
-      "owner": "reports",
-      "reason": "No host uses it. Combining reports is planned.",
-      "expires": "2027-02-28"
-    },
-    {
-      "subject": "module:norn-olap-datafusion/datafusion",
-      "mode": "see",
-      "owner": "reports",
-      "reason": "No host uses it. Combining reports is planned.",
-      "expires": "2027-02-28"
-    },
-    {
-      "subject": "module:norn-olap-datafusion/datalog_bridge",
       "mode": "see",
       "owner": "reports",
       "reason": "No host uses it. Combining reports is planned.",
@@ -278,21 +215,21 @@
       "subject": "module:norn-olap-datafusion/live_introspect",
       "mode": "see",
       "owner": "data",
-      "reason": "No host uses it. Waiting for a decision to connect or remove it.",
+      "reason": "Warehouse connection, not offered yet.",
       "expires": "2027-01-31"
     },
     {
       "subject": "module:norn-olap-datafusion/remote",
       "mode": "see",
       "owner": "analytics",
-      "reason": "Off by default. Waiting for a decision to connect or remove it.",
+      "reason": "Warehouse connection, not offered yet.",
       "expires": "2027-01-31"
     },
     {
       "subject": "module:norn-olap-datafusion/sql_guard",
       "mode": "see",
       "owner": "data",
-      "reason": "No host uses it. Waiting for a decision to connect or remove it.",
+      "reason": "Warehouse connection, not offered yet.",
       "expires": "2027-01-31"
     },
     {
@@ -300,13 +237,6 @@
       "mode": "see",
       "owner": "analytics",
       "reason": "No host uses it. Usage reports are planned.",
-      "expires": "2027-02-28"
-    },
-    {
-      "subject": "module:norn-projections/tool_manifest",
-      "mode": "see",
-      "owner": "engine",
-      "reason": "No host reaches this module. Connect it or remove it.",
       "expires": "2027-02-28"
     },
     {

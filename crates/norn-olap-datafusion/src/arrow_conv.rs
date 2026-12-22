@@ -147,30 +147,6 @@ impl<'a> TypedArray<'a> {
         }
     }
 
-    pub(crate) fn u64_value(self, row: usize) -> Option<u64> {
-        if self.is_null(row) {
-            return None;
-        }
-        match self {
-            Self::UInt64(a) => Some(a.value(row)),
-            Self::Int64(a) => u64::try_from(a.value(row)).ok(),
-            Self::Bool(_)
-            | Self::Int8(_)
-            | Self::Int16(_)
-            | Self::Int32(_)
-            | Self::UInt8(_)
-            | Self::UInt16(_)
-            | Self::UInt32(_)
-            | Self::Float32(_)
-            | Self::Float64(_)
-            | Self::Utf8(_)
-            | Self::LargeUtf8(_)
-            | Self::Utf8View(_)
-            | Self::Decimal128(_)
-            | Self::Date32(_) => None,
-        }
-    }
-
     pub(crate) fn i64_value(self, row: usize) -> Option<i64> {
         if self.is_null(row) {
             return None;

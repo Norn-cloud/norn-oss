@@ -67,7 +67,6 @@
         "crates/norn-ir/src/lib.rs",
         "crates/norn-ir/src/labels.rs",
         "crates/norn-ir/src/setting.rs",
-        "crates/norn-checker/src/parameter.rs",
         "crates/norn-checker/src/labels.rs",
         "crates/norn-checker/src/receipt.rs",
         "crates/norn-api/src/cell_definitions.rs"
@@ -323,15 +322,13 @@
         "crates/norn-ir/src/rule.rs",
         "crates/norn-ir/src/jdm.rs",
         "crates/norn-kernel/src/decider.rs",
-        "crates/norn-checker/src/jdm_profile.rs",
-        "crates/norn-checker/src/table_analysis.rs"
+        "crates/norn-checker/src/jdm_profile.rs"
       ],
       "invariants": [
-        "checker:crates/norn-checker/src/jdm_profile.rs",
-        "checker:crates/norn-checker/src/table_analysis.rs"
+        "checker:crates/norn-checker/src/jdm_profile.rs"
       ],
       "probe": {
-        "drive": "Compare the rule definitions in `crates/norn-ir/src/rule.rs` with the closure bounds in `crates/norn-checker/src/jdm_profile.rs` and the analysis limits in `crates/norn-checker/src/table_analysis.rs`.",
+        "drive": "Compare the rule definitions in `crates/norn-ir/src/rule.rs` with the closure bounds in `crates/norn-checker/src/jdm_profile.rs`.",
         "observableEndState": "The checker declares explicit depth, closure and evaluation bounds. This structural check does not establish runtime decision behavior.",
         "gotchas": [
           "Modulo `%` and host callbacks are rejected by `norn-zen/7`; default outputs apply only when zero rows match."
