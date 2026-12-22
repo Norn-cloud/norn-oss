@@ -96,7 +96,6 @@ component RecordVersions
                   text t("Older activity is not shown.") font="type.meta" color="ink.muted"
             else if set.stops.length > 0
               VersionSlider(set=set, dir=writing.dir)
-              children
             else
               children
           case none
@@ -159,7 +158,7 @@ component VersionSlider
               text (base > 0 ? versionName(base) : t("Before it was created")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               text versionName(at) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             for field in stop.fields key=field.id
-              VersionLine(field=field, before=fieldAt(before, field.id), existed=(base > 0), changed=differs(fieldAt(before, field.id), field, at, from, to), was=(base > 0 ? versionName(base) : t("Before it was created")), now=versionName(at))
+              VersionLine(field=field, before=fieldAt(before, field.id), existed=(base > 0), changed=differs(fieldAt(before, field.id), field, at, from, to), was=(base > 0 ? versionName(base) : t("Before it was created")), now=versionName(at), side=(dir == "rtl" ? "right" : "left"))
           if !set.complete
             text t("“Not shown” means the field changed later and its earlier value isn’t available to this page.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="version-gap"
           if set.truncated
@@ -173,6 +172,7 @@ component VersionLine
     changed: bool
     was: string
     now: string
+    side: string
   view
     row class=VersionRow role="group" aria-label=fieldName(field) background-color=(changed ? "fill.hover" : "transparent") testId=`version-field-${field.id}`
       row gap="space.md" align-items="baseline" min-width=0
@@ -180,5 +180,5 @@ component VersionLine
           grid-column="1 / -1"
         view class=Dot background-color=(changed ? "viz.amber" : "transparent") role="img" aria-label=(changed ? t("Changed") : "") aria-hidden=!changed
         text fieldName(field) font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
-      text beforeText(before, existed) aria-label=(was + ": " + beforeText(before, existed)) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere" direction=figure(field.kind) text-align="start"
-      text fieldText(field) aria-label=(now + ": " + fieldText(field)) font=(changed ? "type.strong" : "type.row") color=(known(field) ? "ink.primary" : "ink.muted") min-width=0 overflow-wrap="anywhere" direction=figure(field.kind) text-align="start"
+      text beforeText(before, existed) aria-label=(was + ": " + beforeText(before, existed)) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere" direction=figure(field.kind) text-align=side
+      text fieldText(field) aria-label=(now + ": " + fieldText(field)) font=(changed ? "type.strong" : "type.row") color=(known(field) ? "ink.primary" : "ink.muted") min-width=0 overflow-wrap="anywhere" direction=figure(field.kind) text-align=side

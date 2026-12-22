@@ -1,7 +1,7 @@
 import type { AppField } from "./blueprint.ts"
 import { historyRows, displayText, valueKind } from "./record-surface.ts"
 import { stageLabel } from "./record-model.ts"
-import type { CellRow, RecordSteps, WorkItem, WorkList } from "./work-items.ts"
+import type { CellRow, WorkItem, WorkList } from "./work-items.ts"
 import { modelNamespace } from "./blueprint.ts"
 import { openWork, record } from "./work-session.ts"
 
@@ -14,9 +14,10 @@ export type VersionDay = { id: string; day: string; changed: string }
 export type RecordVersions = { stops: VersionStop[]; days: VersionDay[]; partial: boolean; truncated: boolean; named: boolean; complete: boolean }
 
 export type CurrentField = Omit<VersionField, "touched">
-export type VersionStep = { version: number; at: number; by: string; label: string; from: string; to: string; stage: string | undefined }
+export type VersionStep = { version: number; at: number; by: string; label: string; from: string; to: string; stage: string }
 
 const stepLimit = 40
+const bookkeeping = new Set(["id", "code", "label", "reference", "revision", "created_by", "updated_by", "updated_at"])
 const dayMs = 86_400_000
 
 export function buildVersions(doc: unknown, type: string, id: string, version: number, current: readonly CurrentField[],
@@ -45,7 +46,9 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
     return { row, changed: changes[index]!, step: step && step.at === Date.parse(row.recordedAt) ? step : undefined }
   })
   const whole = truncated !== true && ascending[0]!.row.version === 1
-  const valued = current.map(field => {
+  const edited = new Set(ascending.slice(1).flatMap(({ changed }) => [...changed]))
+  const ordered = [...current.filter(field => edited.has(field.id)), ...current.filter(field => !edited.has(field.id))]
+  const valued = ordered.map(field => {
     const touched = ascending.flatMap(({ changed }, index) => changed.has(field.id) ? [index] : [])
     return ascending.map((_, index): VersionField => {
       const last = touched.filter(at => at <= index).pop()
@@ -68,11 +71,6 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
 
 const shown = (field: AppField, value: unknown, locale: string) => displayText(valueKind(field.kind), value, [], locale)
 
-export const appText = (fields: readonly AppField[], locale: string): RecordSteps["text"] => (key, raw) => {
-  const field = fields.find(entry => entry.key === key)
-  return field ? shown(field, raw, locale) : key === "stage" && typeof raw === "string" ? stageLabel(raw) : undefined
-}
-
 export function appFields(fields: readonly AppField[], values: Readonly<Record<string, unknown>>, staged: boolean, locale: string): CurrentField[] {
   return [
     ...fields.map((field): CurrentField => {
@@ -93,14 +91,14 @@ export function generatedFields(item: Pick<WorkItem, "facts" | "groups">): Curre
 }
 
 export function appSteps(events: readonly CellRow[], reference: string, revision: number, version: number,
-  text: RecordSteps["text"], names: ReadonlyMap<string, string>): VersionStep[] {
+  names: ReadonlyMap<string, string>): VersionStep[] {
   return events.slice(0, stepLimit).flatMap(({ values }) => {
     if (values.record_ref !== reference || !Number.isSafeInteger(values.revision) || typeof values.actor_id !== "string" ||
         typeof values.step_label !== "string" || typeof values.from_stage !== "string" || typeof values.to_stage !== "string" ||
         typeof values.occurred_at !== "string") return []
     return [{ version: version - revision + Number(values.revision), at: Date.parse(values.occurred_at), label: values.step_label,
       by: names.get(values.actor_id) ?? values.actor_id.replace(/^user:/, ""), from: values.from_stage && stageLabel(values.from_stage), to: stageLabel(values.to_stage),
-      stage: text("stage", values.to_stage) }]
+      stage: stageLabel(values.to_stage) }]
   })
 }
 
@@ -118,11 +116,12 @@ export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>,
   const doc: unknown = JSON.parse(await response.text())
   let steps: VersionStep[] = []
   const own = app && design!.history && typeof values!.reference === "string" && Number.isSafeInteger(values!.revision)
-    ? { reference: values!.reference, revision: Number(values!.revision), text: appText(app.fields, locale) } : selected.steps
+    ? { reference: values!.reference, revision: Number(values!.revision) } : selected.steps
   if (own && !(record(doc) && doc.partial === true)) {
     const events = await work.timeline(own.reference).catch(() => undefined)
-    steps = appSteps(events?.rows ?? [], own.reference, own.revision, selected.version, own.text, work.context.names ?? new Map())
+    steps = appSteps(events?.rows ?? [], own.reference, own.revision, selected.version, work.context.names ?? new Map())
   }
-  const current = app ? appFields(app.fields, app.values, app.staged, locale) : generatedFields(selected)
+  const current = app ? appFields(app.fields, app.values, app.staged, locale) : generatedFields(selected).filter(field => !selected.steps || !bookkeeping.has(field.id))
+    .map(field => selected.steps && field.id === "stage" ? { ...field, label: "", kind: "stage", value: stageLabel(field.value) } : field)
   return [{ ...buildVersions(doc, type, id, selected.version, current, steps, locale), state: "ready" }]
 }

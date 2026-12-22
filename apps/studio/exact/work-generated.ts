@@ -1,4 +1,4 @@
-import { entryPoints, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
+import { entryPoints, fieldLabel, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
 import { formatNumber, humanize, localDate, localInstant } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField,
@@ -144,15 +144,12 @@ function surfaceField(model: MemberModel, object: GeneratedObject, field: Genera
 
 const stepFields = ["record_ref", "revision", "step_label", "from_stage", "to_stage", "actor_id", "occurred_at"]
 
-function stepped(model: MemberModel, object: GeneratedObject, row: CellRow, locale?: string): Pick<WorkItem, "steps"> {
+function stepped(model: MemberModel, object: GeneratedObject, row: CellRow): Pick<WorkItem, "steps"> {
   const { reference, revision } = row.values
   const events = object.type === object.domain + ".Record" ? model.objects.find(entry => entry.type === object.domain + ".StepEvent") : undefined
   if (!events || !stepFields.every(key => events.fields.some(field => field.key === key)) || typeof reference !== "string" ||
       typeof revision !== "number" || object.fields.some(field => field.marking)) return {}
-  return { steps: { reference, revision, text: (key, raw) => {
-    const field = object.fields.find(entry => entry.key === key)
-    return field && !field.technical ? cellText(field, raw, { ...row.values, [key]: raw }, locale) : undefined
-  } } }
+  return { steps: { reference, revision } }
 }
 
 function surfaceValues(object: GeneratedObject, row: CellRow) {
@@ -506,7 +503,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
-    activity: object.type, ...stepped(model, object, row, context.locale), guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
+    activity: object.type, ...stepped(model, object, row), guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }
 
@@ -528,7 +525,12 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
   return {
     id: generatedPageId(object.type), namespace: object.domain, roles: [...new Set(used.flatMap(action => action.roles))],
     actions: used.map(action => action.id), stepNames: used.map(action => ({ id: offerId(action), label: action.label })),
-    refusalMessage: code => used.flatMap(action => action.refusals).find(refusal => refusal.code === code)?.message || undefined,
+    refusalMessage: code => {
+      const refusal = used.flatMap(action => action.refusals).find(item => item.code === code)
+      if (!refusal || refusal.message) return refusal?.message
+      const rule = code.slice(code.lastIndexOf(".") + 1)
+      return rule === "independent_step" ? "A different person must take this step." : fieldLabel(rule) + "."
+    },
     bind(command, scope) {
       const binding = bindingOf(command.action, scope)
       if (Object.keys(command.ids).sort().join() !== [...binding.ids].sort().join()) throw Error("The action targets do not match the installed model.")

@@ -189,6 +189,12 @@ describe("generated record surfaces", () => {
   const context = (rows: Record<string, CellRow[]>) => ({ actor: "user:clerk", roles: ["clerk"], practice: false,
     read: async (type: string) => rows[type] ?? [] })
 
+  test("a refusal without its own message still names the rule", () => {
+    const silent = { ...model, actions: model.actions.map(action => ({ ...action, refusals: [{ code: "shop.over_limit", message: "" }, { code: "shop.independent_step", message: "" }] })) }
+    const say = generatedAdapter(silent, object("shop.Order")).refusalMessage!
+    expect([say("shop.over_limit"), say("shop.independent_step"), say("shop.other")]).toEqual(["Over limit.", "A different person must take this step.", undefined])
+  })
+
   test("generated items carry field groups, lifecycle, timers and an activity source", async () => {
     const list = await generatedAdapter(model, object("shop.Order")).load(context({ "shop.Order": orders }))
     const draft = list.rows.find(row => row.id === "O-1")!

@@ -1527,6 +1527,7 @@ component WorkRecord
   resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) when recordId != "" as shape WorkQueue else empty()
   resource past = workQueue(page, pin, recordId, WorkWindow(term="", start=0, filter="all", locale=writing.lang, versions=true)) when recordId != "" and (tab == "history" or tab == "activity") as shape WorkQueue else empty()
   derive offline = failed(info) or (current(info) and !info.available)
+  derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "") : []
   action store
     match kept
       case some(r)
@@ -1703,7 +1704,10 @@ component WorkRecord
                 else
                   button class=TabAction role="tab" id="work-tab-activity" aria-controls="work-panel" press=nextTab("activity") aria-selected=(tab == "activity") color=(tab == "activity" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "activity" ? "ink.primary" : "transparent") testId="work-activity"
                     text t("Activity")
-              column role="tabpanel" id="work-panel" aria-labelledby=("work-tab-" + (tab == "evidence" and record.evidence.length == 0 ? "overview" : tab)) gap=22 min-width=0
+                if tryable.length > 0
+                  button class=TabAction role="tab" id="work-tab-whatif" aria-controls="work-panel" press=nextTab("whatif") aria-selected=(tab == "whatif") color=(tab == "whatif" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "whatif" ? "ink.primary" : "transparent") testId="work-whatif"
+                    text t("Try a change")
+              column role="tabpanel" id="work-panel" aria-labelledby=("work-tab-" + ((tab == "evidence" and record.evidence.length == 0) or (tab == "whatif" and tryable.length == 0) ? "overview" : tab)) gap=22 min-width=0
                 @media (max-width: 819px)
                   gap=18
                 if tab == "evidence" and record.evidence.length > 0
@@ -1713,6 +1717,8 @@ component WorkRecord
                         view height=0
                     case none
                       view height=0
+                else if tab == "whatif" and tryable.length > 0
+                  WhatIf(page=page, pin=pin, recordId=recordId, stamp=info.stamp, steps=tryable, days=info.days)
                 else if tab == "history"
                   RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
                     RecordActivity(entries=eventEntries(record.history), more=false)
@@ -1724,6 +1730,86 @@ component WorkRecord
                     text activityGap(record.activityState) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
                 else
                   WorkSummary(record=record, blocks=info.blocks.filter(b => b.kind == "instruction"), showAll=showAll, reveal=reveal, openLink=visit)
+
+component WhatIf
+  props
+    page: string
+    pin: string
+    recordId: string
+    stamp: string
+    steps: WorkStep[]
+    days: DayEntry
+  resource writing = exactPage() as shape Writing
+  state picked = ""
+  state answers: WorkFormAnswer[] = []
+  state round = 0
+  state asked = -1
+  mutation outcome as shape WorkResult then landed
+  derive step = steps.filter(s => s.id == picked).concat(steps).slice(0, 1)
+  derive inputs = step.map(s => s.inputs).flat()
+  derive moved = inputs.filter(f => answerOf(answers, f.key, f.value) != f.value)
+  derive missing = step.map(s => missingFields(s, answers)).flat()
+  derive waiting = pending(outcome) or asked != round
+  derive allowed = match outcome { case some(r) => r.status == "ready", case none => false }
+  derive denied = match outcome { case some(r) => r.status == "refused" or r.status == "denied" or r.status == "withheld" or r.status == "invalid", case none => false }
+  action begin
+    answers = inputs.map(f => WorkFormAnswer(key=f.key, value=f.value))
+    round = round + 1
+  task follow when step.length > 0 key=(stamp + ":" + step.map(s => s.id).join(""))
+    change(begin)
+  action choose(id: string)
+    picked = id
+    outcome = none
+  action editField(key: string, value: string)
+    answers = answered(answers, inputs, key, value)
+    round = round + 1
+  action putBack
+    answers = inputs.map(f => WorkFormAnswer(key=f.key, value=f.value))
+    round = round + 1
+  action judge
+    if missing.length == 0
+      match first(step)
+        case some(s)
+          asked = round
+          send outcome = checkStep(page, pin, recordId, s.id, WorkFormValue(value="", answers=answers, locale=writing.lang), stamp)
+        case none
+          asked = round
+  task check when round > 0 and asked != round and missing.length == 0 key=round
+    after(350, judge)
+  action landed
+    asked = round
+  view
+    column gap="space.xl" min-width=0 testId="what-if"
+      column gap="space.xs" min-width=0
+        text t("Try a change") font="type.strong" role="heading" aria-level=2
+        text t("Nothing here is saved. The workspace checks your values against its real rules and your access, then discards them.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      if steps.length > 1
+        row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
+          text t("Action") font="type.row" color="ink.muted"
+          OptionPicker(items=steps.map(s => PickItem(id=s.id, label=s.label, note="")), selected=step.map(s => s.id).join(""), label=t("Action"), empty="", entry=true, optional=false, typed=false, busy=false, hintId="", pick=choose, tid="what-if-action")
+      row class=Well gap="space.lg" align-items="flex-start" min-width=0 min-height="size.row" padding="space.xl" role="status" aria-busy=waiting testId="what-if-result"
+        view class=Dot margin-top="space.sm" background-color=(missing.length > 0 or waiting ? "ink.faint" : allowed ? "viz.emerald" : denied ? "viz.rose" : "ink.faint") aria-hidden=true
+        column flex=1 min-width=0 gap="space.xs"
+          text (missing.length > 0 ? t("Fill in every required value to check it.") : waiting ? t("Checking…") : allowed ? t("This would be allowed.") : denied ? t("This would be refused.") : t("Couldn’t check this.")) font="type.strong" overflow-wrap="anywhere"
+          text (missing.length > 0 or waiting ? step.map(s => s.label).join("") : allowed ? step.map(s => stepConsequence(s)).join("") : match outcome { case some(r) => resultText(r), case none => t("Couldn’t check this change, so nothing was submitted. Try again.") }) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      for arg in inputs key=arg.key
+        row min-width=0 align-items="flex-start" gap="space.lg"
+          @media (max-width: 1039px)
+            flex-direction="column" gap="space.sm" align-items="stretch"
+          column width="31%" min-width=0 gap="space.xs"
+            @media (max-width: 1039px)
+              width="100%"
+            text arg.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
+            row gap="space.xs" flex-wrap="wrap" align-items="baseline" min-width=0 testId=`what-if-now-${arg.key}`
+              text (t("Now") + ":") font="type.meta" color="ink.muted"
+              text checkedText(arg, arg.value) font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" direction=(arg.value == "" ? "auto" : ["date", "instant", "int", "decimal", "money"].includes(arg.kind) ? "ltr" : "auto")
+          column flex=1 min-width=0
+            @media (max-width: 1039px)
+              flex="none"
+            WorkField(field=arg, unit=unitOf(arg, inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from="", busy=false, edit=editField)
+      if inputs.length > 0
+        button class=WorkButton press=putBack disabled=(moved.length == 0) align-self="flex-start" testId="what-if-reset"
+          text t("Put the real values back")
 
 component WorkSteps
   props

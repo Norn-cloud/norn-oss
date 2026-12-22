@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { appFields, appSteps, appText, buildVersions, generatedFields } from "../exact/record-versions.ts"
+import { appFields, appSteps, buildVersions, generatedFields } from "../exact/record-versions.ts"
 import type { AppField } from "../exact/blueprint.ts"
 
 const type = "leave.Record", id = "LV-1", start = Date.parse("2026-05-01T09:00:00.000Z")
@@ -16,14 +16,13 @@ const event = (revision: number, from: string, to: string, label: string) => ({ 
   record_ref: id, revision, actor_id: "user:sam", step_label: label, from_stage: from, to_stage: to, occurred_at: new Date(start + revision * 1000).toISOString() } })
 const events = [event(4, "draft", "draft", "Edited"), event(3, "pending", "draft", "Withdraw"), event(2, "draft", "pending", "Edited"), event(1, "", "draft", "Created")]
 const now = appFields(fields, { name: "Mona", days: 9, note: "Family", stage: "draft" }, true, "en")
-const text = appText(fields, "en")
 const names = new Map([["user:sam", "Sam"]])
 const values = (stop: { fields: { id: string; value: string; state: string }[] } | undefined) =>
   Object.fromEntries(stop!.fields.map(field => [field.id, field.state === "value" ? field.value : field.state]))
 
 describe("record versions", () => {
   test("takes each stage and person from the step recorded at that version", () => {
-    const built = buildVersions(doc(history), type, id, 4, now, appSteps(events, id, 4, 4, text, names), "en")
+    const built = buildVersions(doc(history), type, id, 4, now, appSteps(events, id, 4, 4, names), "en")
     expect(built.stops.map(values)).toEqual([
       { name: "Mona", days: "unknown", note: "empty", stage: "Draft" },
       { name: "Mona", days: "unknown", note: "Family", stage: "Draft" },
@@ -32,7 +31,8 @@ describe("record versions", () => {
     ])
     expect(built.stops.map(stop => [stop.version, stop.by, stop.step, stop.commit])).toEqual(
       [[1, "Sam", "Created", 11], [2, "Sam", "Edited", 12], [3, "Sam", "Withdraw", 13], [4, "Sam", "Edited", 14]])
-    expect(built.stops[2]!.fields.map(field => field.touched)).toEqual([1, 2, 2, 3])
+    expect(built.stops[2]!.fields.map(field => field.touched)).toEqual([2, 2, 3, 1])
+    expect(built.stops[0]!.fields.map(field => field.id)).toEqual(["days", "note", "stage", "name"])
     expect(built).toMatchObject({ complete: false, named: true, partial: false })
   })
 
@@ -48,8 +48,8 @@ describe("record versions", () => {
   })
 
   test("ignores steps of another record or recorded at another time", () => {
-    const late = appSteps(events, id, 4, 4, text, names).map(step => ({ ...step, at: step.at + 1 }))
-    for (const steps of [late, appSteps(events, "LV-2", 4, 4, text, names)])
+    const late = appSteps(events, id, 4, 4, names).map(step => ({ ...step, at: step.at + 1 }))
+    for (const steps of [late, appSteps(events, "LV-2", 4, 4, names)])
       expect(buildVersions(doc(history), type, id, 4, now, steps, "en").stops.every(stop => stop.by === "" && stop.step === "")).toBe(true)
   })
 
@@ -69,7 +69,7 @@ describe("record versions", () => {
 
   test("shows only days to a reader with partial history", () => {
     const partial = { ...doc([]), partial: true, days: [{ day: 20574, changedProperties: ["days", "secret"], withheldProperties: ["secret"] }] }
-    const built = buildVersions(partial, type, id, 4, now, appSteps(events, id, 4, 4, text, names), "en")
+    const built = buildVersions(partial, type, id, 4, now, appSteps(events, id, 4, 4, names), "en")
     expect(built.stops).toEqual([])
     expect(built.days).toEqual([{ id: "20574", day: "1 May 2026", changed: "Days" }])
     expect(() => buildVersions({ ...partial, versions: history }, type, id, 4, now, [], "en")).toThrow()
