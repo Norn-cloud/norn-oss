@@ -21,8 +21,9 @@ import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { Outdated, Unanswered, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
-import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
+import { checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
+export type PageProblems = (artifacts: readonly unknown[], people: readonly (readonly string[])[]) => string[]
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
 export type Review = { digest: string; groups: ReleaseGroup[]; details: string[]; plan: DefinitionsPlan }
 
@@ -36,7 +37,7 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
     throw Error("Keep the published company object "+object.name+" even when no app uses it.")
 }
 
-export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[]) {
+export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[],pageProblems:PageProblems=()=>[]) {
   const path = join(home,"studio.sqlite")
   if (existsSync(path) && (!lstatSync(path).isFile() || realpathSync(path) !== path))
     throw Error("Use a private Studio database.")
@@ -299,6 +300,13 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       releaseGroup("Changes",impact(live.blueprint,project)),caseSummary(actor,project),
     ].filter(group=>group.rows.length)
   }
+  async function checkPages(project:Blueprint,artifacts:unknown[]) {
+    const found=pageProblems(artifacts,people.map(person=>assignedRoles(project,person.id)))
+    if (!found.length) return
+    const known=pageProblems((await catalog()).artifacts,people.map(person=>assignedRoles(live.blueprint,person.id)))
+    const [problem]=found.filter(item=>!known.includes(item))
+    if (problem) throw Error("This change would leave part of a page without what it shows. "+problem+". Undo your last change, or ask the person who maintains the model.")
+  }
   async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession, prior?:Preview) {
     const {project} = assertCurrent(editor,stamp)
     if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
@@ -306,6 +314,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     keepPublishedObjects(live.blueprint,project)
     comparisons.delete(editor.id)
     const compiled = compileProject(dir,target,project,people,sources(project),matches=>comparisons.set(editor.id,{stamp,matches}))
+    await checkPages(project,JSON.parse(compiled.artifacts))
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
       live.receipt,live.nativeVersion,live.at,hash(project),hash(compiled.artifacts),compiled.pages,
