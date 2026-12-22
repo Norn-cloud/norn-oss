@@ -1,5 +1,5 @@
 import { boardView } from "./board.ts"
-import { builtCollectionViews, collectionSwitch, fixedOptions, uiLimits, type Presentation } from "./cardinality.ts"
+import { builtCollectionViews, collectionSwitch, declaredOptions, fixedOptions, uiLimits, type Presentation } from "./cardinality.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
 import { stageLabel } from "./record-model.ts"
@@ -112,8 +112,17 @@ function people(choices: Offer["choices"]) {
   })))
 }
 
+const switchRoom = 36
+
+export function fieldSwitch(field: Pick<NonNullable<Offer["fields"]>[number], "kind" | "options">) {
+  const limits = uiLimits()
+  const values = field.kind === "bool" ? [{ id: "true", label: "Yes" }, { id: "false", label: "No" }] : field.kind === "enum" ? field.options ?? [] : []
+  const fits = values.length > 1 && values.length <= limits.pills && values.reduce((sum, value) => sum + value.label.length, 0) <= switchRoom
+  return declaredOptions(limits, (fits ? values : []) as unknown as readonly [{ id: string; label: string }], ({ id, label }) => ({ id, label, owner: "", short: "", tone: "", icon: "" }))
+}
+
 const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(field =>
-  ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "", guarded: !!field.guarded,
+  ({ ...field, switched: fieldSwitch(field), unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", now: field.now ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "", guarded: !!field.guarded,
     options: (field.options ?? []).map(option => ({ id: option.id, label: option.label, unit: option.unit ?? "", fills: option.fills ?? [] })) }))
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {

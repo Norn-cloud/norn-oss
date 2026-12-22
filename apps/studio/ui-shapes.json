@@ -39,7 +39,6 @@
       "Studio": { "owner": "shell", "until": "2027-01-31" },
       "StudioOptions": { "owner": "shell", "until": "2027-01-31" },
       "ViewRows": { "owner": "shell", "until": "2027-01-31" },
-      "WorkField": { "owner": "shell", "until": "2027-01-31" },
       "WorkRecord": { "owner": "shell", "until": "2027-01-31" },
       "WorkspaceFrame": { "owner": "shell", "until": "2027-01-31" }
     },

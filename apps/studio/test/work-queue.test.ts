@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
+import { fieldSwitch, loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
 import { openWork, readRows, workNames, workReturn, workSession, type Send } from "../exact/work-session.ts"
 import { receivables } from "../exact/receivables.ts"
 import { sessionOwner, studioIdentity } from "../exact/operations.ts"
@@ -256,4 +256,16 @@ test("records never wait for a name, and a known name is not asked for again", a
   await later.context.read(objectType)
   expect([later.context.names!.get("user:lee"), later.naming]).toEqual(["Lee", false])
   expect(calls.filter(path => path === "/api/work/people")).toHaveLength(1)
+})
+
+test("a short declared choice is a switch, and a long or open one is a list", () => {
+  const options = (...labels: string[]) => labels.map((label, at) => ({ id: String(at), label }))
+  const ids = (kind: "bool" | "enum" | "reference", ...labels: string[]) => fieldSwitch({ kind, options: options(...labels) }).items.map(item => item.id)
+  expect(ids("bool")).toEqual(["true", "false"])
+  expect(ids("enum", "Credit", "Debit")).toEqual(["0", "1"])
+  expect(fieldSwitch({ kind: "enum", options: options("Credit", "Debit") }).pills).toBe(true)
+  expect(ids("enum", "Only one")).toEqual([])
+  expect(ids("enum", "A", "B", "C", "D", "E")).toEqual([])
+  expect(ids("enum", "Returned to the supplier", "Kept in the warehouse")).toEqual([])
+  expect(ids("reference", "Credit", "Debit")).toEqual([])
 })

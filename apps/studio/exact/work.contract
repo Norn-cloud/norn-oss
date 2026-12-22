@@ -94,6 +94,7 @@ shape WorkFormField
   code: string
   detail: string
   options: WorkFieldOption[]
+  switched: Options
   guarded: bool
 
 shape WorkFormAnswer
@@ -2463,25 +2464,14 @@ component WorkField
   derive numeric = field.kind == "int" or field.kind == "decimal" or field.kind == "quantity" or field.kind == "money"
   action put(next: string)
     edit(field.key, next)
+  action choose(next: string)
+    if !busy
+      put(next)
   view
     column gap=5 min-width=0
-      if field.kind == "bool"
-        row id=`step-${field.key}-trigger` tabindex=-1 outline="none" role="radiogroup" aria-label=name gap="space.sm" align-self="flex-start"
-          button class=WorkButton role="radio" aria-checked=(value == "true") press=put("true") disabled=busy background-color=(value == "true" ? "surface.well" : "surface.island") testId=`step-${field.key}-yes`
-            if value == "true"
-              image glyph("checkmark") class=IconSmall aria-hidden=true
-            text t("Yes")
-          button class=WorkButton role="radio" aria-checked=(value == "false") press=put("false") disabled=busy background-color=(value == "false" ? "surface.well" : "surface.island") testId=`step-${field.key}-no`
-            if value == "false"
-              image glyph("checkmark") class=IconSmall aria-hidden=true
-            text t("No")
-      else if field.kind == "enum" and field.options.length <= 4 and !onlyOption(field, value)
-        row id=`step-${field.key}-trigger` tabindex=-1 outline="none" role="radiogroup" aria-label=name aria-describedby=hintId gap="space.sm" flex-wrap="wrap" align-self="flex-start" min-width=0
-          for option in field.options key=option.id
-            button class=WorkButton role="radio" aria-checked=(value == option.id) press=put(option.id) disabled=busy background-color=(value == option.id ? "surface.well" : "surface.island") testId=`step-${field.key}-${option.id}`
-              if value == option.id
-                image glyph("checkmark") class=IconSmall aria-hidden=true
-              text option.label overflow-wrap="anywhere"
+      if field.switched.items.length > 0 and !onlyOption(field, value)
+        column id=`step-${field.key}-trigger` tabindex=-1 outline="none" role="group" aria-label=name aria-describedby=hintId aria-disabled=busy min-width=0 opacity=(busy ? 0.6 : 1)
+          OptionControl(options=Options(field.switched, items=field.switched.items.map(o => Choice(o, label=(field.kind == "bool" ? (o.id == "true" ? t("Yes") : t("No")) : o.label)))), selected=value, label=name, pick=choose, tid=`step-${field.key}`)
       else if field.kind == "enum" or field.kind == "reference"
         WorkLookup(field=field, value=value, busy=busy, hintId=hintId, pick=put)
       else if field.kind == "date" or field.kind == "instant"
