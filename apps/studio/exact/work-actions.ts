@@ -2,6 +2,7 @@ import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } fr
 import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
+import { recordVersions } from "./record-versions.ts"
 import { activityFrom, historyRows, type ActivityEntry } from "./record-surface.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
@@ -12,7 +13,7 @@ import { currentWork, hideProtected, openWork, revealField, StaleSelection, type
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
-export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string]
+export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string, versions?: boolean]
 
 const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "" }
 
@@ -251,9 +252,9 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
 
 export function queueInput(page: string, pin: string, id: string, raw: unknown): QueueInput {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid queue window")
-  const { term, start, filter, locale } = raw as Record<string, unknown>
+  const { term, start, filter, locale, versions } = raw as Record<string, unknown>
   if (typeof term !== "string" || typeof start !== "number" || typeof filter !== "string") throw Error("Invalid queue window")
-  return [page, pin, id, term, start, filter, localeOf(locale)]
+  return [page, pin, id, term, start, filter, localeOf(locale), versions === true]
 }
 
 export function unavailableQueue() {
@@ -262,7 +263,7 @@ export function unavailableQueue() {
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
-  const [page, pin, id, term, offset, filter, locale = "en"] = args
+  const [page, pin, id, term, offset, filter, locale = "en", versions = false] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
   const work = await openWork(send, adapters, page, pin, {detail:id,locale})
   const list = await work.adapter.load(work.context)
@@ -299,6 +300,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     await recordHistory(work,list,selected) : selected?.history ?? []
   const activity = !selected?.activity ? { activity: [], activityState: "", activityMore: false } : incomplete ? { activity: [], activityState: "unavailable", activityMore: false } :
     await objectActivity(work,selected.activity,selected.id,selected.fieldNames,locale,!!selected.guarded)
+  const versioned = selected && versions ? await recordVersions(work,list,selected,locale).catch(() => []) : []
   const opened = new Set(offers.map(offer => offer.id))
   const lifecycle = selected?.lifecycle
   const transitions = (lifecycle?.transitions ?? []).map(move => !move.available || opened.has(move.id) ? move :
@@ -319,7 +321,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
       evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
-      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], related: selected.related ?? [], reveals, ...activity }] : [],
+      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], related: selected.related ?? [], reveals, versions: versioned, ...activity }] : [],
     offers, stamp: await stamp(work,list,selected), basis: await digest([work.active.pin, page, id, selected?.version ?? 0]), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),

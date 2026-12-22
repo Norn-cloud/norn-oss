@@ -142,6 +142,19 @@ function surfaceField(model: MemberModel, object: GeneratedObject, field: Genera
     ({ id, label: field.values[id] ?? humanize(id), ...toneNames[field.tones[id] ?? ""] ? { tone: toneNames[field.tones[id]!] } : {} })) } : {} }
 }
 
+const stepFields = ["record_ref", "revision", "step_label", "from_stage", "to_stage", "actor_id", "occurred_at"]
+
+function stepped(model: MemberModel, object: GeneratedObject, row: CellRow, locale?: string): Pick<WorkItem, "steps"> {
+  const { reference, revision } = row.values
+  const events = object.type === object.domain + ".Record" ? model.objects.find(entry => entry.type === object.domain + ".StepEvent") : undefined
+  if (!events || !stepFields.every(key => events.fields.some(field => field.key === key)) || typeof reference !== "string" ||
+      typeof revision !== "number" || object.fields.some(field => field.marking)) return {}
+  return { steps: { reference, revision, text: (key, raw) => {
+    const field = object.fields.find(entry => entry.key === key)
+    return field && !field.technical ? cellText(field, raw, { ...row.values, [key]: raw }, locale) : undefined
+  } } }
+}
+
 function surfaceValues(object: GeneratedObject, row: CellRow) {
   const values: Record<string, unknown> = { ...row.values }
   for (const field of object.fields) {
@@ -476,7 +489,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const amountField = money_(object)
   const amount = amountField ? cellText(amountField, row.values[amountField.key], row.values) : ""
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({
-    id: field.key, label: field.label,
+    id: field.key, label: field.label, ...field.technical ? { technical: true } : {},
     value: row.revealable?.includes(field.key) ? "Protected" : field.marking && !(field.key in row.values) ? "Not shared with you"
       : cellText(field, row.values[field.key], row.values, context.locale) || "—",
   }))
@@ -493,7 +506,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
-    activity: object.type, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
+    activity: object.type, ...stepped(model, object, row, context.locale), guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }
 

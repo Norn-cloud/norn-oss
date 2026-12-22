@@ -150,12 +150,14 @@ export type Offer = {
 }
 
 export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"
-export type Fact = { id?: string; label: string; value: string; reading?: string }
+export type Fact = { id?: string; label: string; value: string; reading?: string; technical?: boolean }
 export type WorkHighlight = { id: string; label: string; value: string; tone?: Tone; money?: boolean }
 export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
 export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
 
 export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
+
+export type RecordSteps = { reference: string; revision: number; text: (key: string, raw: unknown) => string | undefined }
 
 export type WorkItem = {
   id: string
@@ -181,6 +183,7 @@ export type WorkItem = {
   lifecycle?: RecordLifecycle
   related?: RelatedGroup[]
   activity?: string
+  steps?: RecordSteps
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
   history: WorkEvent[]

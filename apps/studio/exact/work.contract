@@ -4,6 +4,7 @@ use OptionPicker, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, O
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
+use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
 use RecordFields, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 
 shape Membership
@@ -85,6 +86,7 @@ shape WorkDetail
   activity: ActivityEntry[]
   activityState: string
   activityMore: bool
+  versions: VersionSet[]
 
 shape WorkFieldOption
   id: string
@@ -174,12 +176,6 @@ shape WorkBlock
   label: string
   value: string
   detail: string
-
-shape WorkWindow
-  term: string
-  start: number
-  filter: string
-  locale: string
 
 shape WorkQueue
   blocks: WorkBlock[]
@@ -896,7 +892,7 @@ component WorkBoard
   state sortColumn = ""
   state sortDown = false
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
-  resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang)) as shape WorkQueue else empty()
+  resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) as shape WorkQueue else empty()
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
   derive activeId = mode != "" ? "" : selected != "" ? selected : compact ? "" : firstId
   state seen = ""
@@ -1453,7 +1449,8 @@ component WorkRecord
   state chosenBasis = ""
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
-  resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang)) when recordId != "" as shape WorkQueue else empty()
+  resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) when recordId != "" as shape WorkQueue else empty()
+  resource past = workQueue(page, pin, recordId, WorkWindow(term="", start=0, filter="all", locale=writing.lang, versions=true)) when recordId != "" and (tab == "history" or tab == "activity") as shape WorkQueue else empty()
   action reset
     if followed != page + ":" + recordId
       followed = page + ":" + recordId
@@ -1473,8 +1470,10 @@ component WorkRecord
   action refreshWork
     offer = ""
     refresh info
+    refresh past
   action reread
     refresh info
+    refresh past
   task conceal when current(info) and info.available and info.hideAfter > 0 key=info.stamp
     after(info.hideAfter, refreshWork)
   action nextTab(id: string)
@@ -1509,18 +1508,22 @@ component WorkRecord
     if importOutcome == "recorded"
       done("Import recorded. Check the updated record details.", "", "record", "confirmed", "", "", recordId, recordId)
       refresh info
+      refresh past
     else if importOutcome == "partial"
       done("Some rows were recorded and others need review. Check the record before importing the rest.", "", "record", "partial", "", "", recordId, recordId)
       refresh info
+      refresh past
     else if importOutcome == "unconfirmed"
       done("The import wasn’t confirmed. Check the record before importing again.", "", "record", "unknown", "", "", recordId, recordId)
       refresh info
+      refresh past
   action inspectSummary(id: string)
     scrollIntoView("work-evidence-target-" + id, block="nearest", behavior="instant")
   action complete(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string)
     cancel()
     done(message, hash, after, status, step, was, (match first(info.detail) { case some(r) => r.reference == "" ? r.title : recordId, case none => recordId }), recordId)
     refresh info
+    refresh past
   action reloadApp
     reload()
   view
@@ -1613,11 +1616,14 @@ component WorkRecord
                     case none
                       view height=0
                 else if tab == "history"
-                  RecordActivity(entries=eventEntries(record.history), more=false)
+                  RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
+                    RecordActivity(entries=eventEntries(record.history), more=false)
                 else if tab == "activity" and record.activityState == "ready"
-                  RecordActivity(entries=record.activity, more=record.activityMore)
+                  RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
+                    RecordActivity(entries=record.activity, more=record.activityMore)
                 else if tab == "activity"
-                  text activityGap(record.activityState) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
+                  RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
+                    text activityGap(record.activityState) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
                 else
                   WorkSummary(record=record, blocks=info.blocks.filter(b => b.kind == "instruction"), showAll=showAll, reveal=reveal, openLink=visit)
 
