@@ -587,7 +587,7 @@ component RecordLines
             button class=WorkLink width="100%" padding-top="space.md" padding-bottom="space.md" padding-left=0 padding-right=0 border-radius=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" color="ink.primary" press=openLink(lines.page, line.id) testId=`line-${line.id}`
               column flex=1 min-width=0 gap="space.hair"
                 row gap="space.md" align-items="baseline" min-width=0
-                  text line.title font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  text line.title font="type.strong" text-align="start" min-width=0 overflow-wrap="anywhere"
                   if line.code != ""
                     text line.code font="type.meta" color="ink.muted" flex-shrink=0 direction="ltr"
                 if line.note != "" or line.late > 0
