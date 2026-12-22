@@ -508,7 +508,7 @@ component WorkNotice
     else
       column id="work-result" tabindex=-1 outline="none" position="fixed" bottom="space.xl" inset-inline-end="space.xl" z-index=8 width=360 max-width="calc(100vw - 40px)" min-width=0 border-radius="radius.well" background-color="surface.island" box-shadow="shadow.control" opacity=(leaving ? 0 : 1) transition="opacity 300ms ease" testId="work-result"
         @media (max-width: 819px)
-          bottom=84
+          bottom=100
         ActionReceipt(status=(status == "partial" or status == "replayed" or status == "accepted" ? status : receipt != "" or status == "confirmed" ? "confirmed" : ""), message=message, who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
 
 component WorkSessionEnded
