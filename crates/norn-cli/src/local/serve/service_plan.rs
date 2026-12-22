@@ -53,6 +53,10 @@ pub(super) struct Service {
     pub(super) dynamic_user: bool,
     pub(super) command: Vec<String>,
     pub(super) state_directory: Option<PathBuf>,
+    pub(super) working_directory: Option<String>,
+    pub(super) environment_sha256: Option<String>,
+    #[serde(default)]
+    pub(super) private_network: bool,
     pub(super) listen: Option<SocketAddr>,
     pub(super) key_server: Option<SocketAddr>,
     pub(super) calls: Vec<SocketAddr>,
@@ -148,7 +152,12 @@ fn check_command(s: &Service) -> Result<(), String> {
     let data = single_option(&s.command, "--data-dir")?;
     if data.is_some() || s.role == Role::Business {
         let dir = data.and_then(|raw| Path::new(raw).strip_prefix("/var/lib").ok());
-        if dir.is_none() || dir != s.state_directory.as_deref() {
+        if !dir.is_some_and(|path| {
+            validate_state(path)
+                && s.state_directory
+                    .as_deref()
+                    .is_some_and(|state| path.starts_with(state))
+        }) {
             return Err(format!("{} state differs from command", s.unit));
         }
     }
@@ -174,6 +183,23 @@ fn validate_service(s: &Service) -> Result<(), String> {
         || (s.role == Role::Collector && s.state_directory.is_none())
     {
         return Err(format!("{} requires private state", s.unit));
+    }
+    if s.environment_sha256.as_deref().is_some_and(|digest| {
+        digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }) {
+        return Err(format!("{} needs a lowercase environment digest", s.unit));
+    }
+    if s.working_directory.as_deref().is_some_and(|dir| {
+        !dir.strip_prefix('/')
+            .is_some_and(|value| validate_state(Path::new(value)))
+    }) {
+        return Err(format!("{} needs an absolute working directory", s.unit));
+    }
+    if s.private_network && (s.listen.is_some() || s.key_server.is_some() || !s.calls.is_empty()) {
+        return Err(format!("{} needs the host loopback network", s.unit));
     }
     for endpoint in s.listen.iter().chain(&s.key_server).chain(&s.calls) {
         if !endpoint.ip().is_loopback() || endpoint.port() == 0 {

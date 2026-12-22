@@ -38,6 +38,24 @@ const SELECT: &[&str] = &[
     "ProtectSystem",
     "ProtectHome",
     "ActiveEnterTimestampMonotonic",
+    "PrivateNetwork",
+    "WorkingDirectory",
+    "RootDirectory",
+    "RootImage",
+    "ReadWritePaths",
+    "BindPaths",
+    "Environment",
+    "PassEnvironment",
+    "UnsetEnvironment",
+];
+
+const EXTRA: &[&str] = &[
+    "EnvironmentFiles",
+    "ExecStartPre",
+    "ExecStartPost",
+    "ExecStop",
+    "ExecStopPost",
+    "ExecReload",
 ];
 
 struct EffectiveUnit<'a> {
@@ -75,6 +93,20 @@ impl<'a> EffectiveUnit<'a> {
             ("User", s.identity.as_str()),
             ("DynamicUser", if s.dynamic_user { "yes" } else { "no" }),
             ("StateDirectory", state),
+            (
+                "PrivateNetwork",
+                if s.private_network { "yes" } else { "no" },
+            ),
+            (
+                "WorkingDirectory",
+                s.working_directory.as_deref().unwrap_or_default(),
+            ),
+            ("RootDirectory", ""),
+            ("RootImage", ""),
+            ("ReadWritePaths", ""),
+            ("BindPaths", ""),
+            ("PassEnvironment", ""),
+            ("UnsetEnvironment", ""),
             ("Restart", s.restart.as_str()),
             ("LoadState", "loaded"),
             ("ActiveState", "active"),
@@ -88,6 +120,15 @@ impl<'a> EffectiveUnit<'a> {
             if self.get(key)? != value {
                 return Err(key);
             }
+        }
+        let environment = self.get("Environment")?;
+        let expected = s.environment_sha256.as_deref();
+        if let Some(digest) = expected {
+            if norn_api::uploads::sha256_hex(environment.as_bytes()) != digest {
+                return Err("Environment");
+            }
+        } else if !environment.is_empty() {
+            return Err("undeclared environment");
         }
         if !state.is_empty() && self.get("StateDirectoryMode")? != "0700" {
             return Err("private state mode");
@@ -195,9 +236,10 @@ pub(super) fn compare(
         .iter()
         .map(|s| s.unit.as_str())
         .collect::<BTreeSet<_>>();
+    let fields = [SELECT, EXTRA].concat();
     let mut stamps = Vec::new();
     for service in services {
-        let text = properties(&service.unit, SELECT)?;
+        let text = properties(&service.unit, &fields)?;
         let observed = EffectiveUnit::parse(&text)
             .map_err(|problem| format!("{}: {problem}", service.unit))?;
         observed
@@ -207,7 +249,7 @@ pub(super) fn compare(
         stamps.push((&service.unit, text));
     }
     for (unit, old) in stamps {
-        if properties(unit, SELECT)? != old {
+        if properties(unit, &fields)? != old {
             return Err(format!("{unit} changed during comparison"));
         }
     }

@@ -423,6 +423,15 @@ profiles = ["native"]
 layers = ["delivery", "durable", "external"]
 entries = ["cli serve drive"]
 
+[features.service-independence]
+role = "Operator checking a local service layout before a rollout"
+when = "A bounded layout identifies each service and its local dependencies, with optional read access to running system units"
+success = "Reject direct and transitive application dependencies on collectors and, when requested, compare the declared settings with the loaded units and main process arguments"
+forbid = "Accepting an unresolved dependency, treating a declaration as a running check, printing command arguments or changing the running services"
+profiles = ["native"]
+layers = ["delivery", "external"]
+entries = ["cli serve check-services"]
+
 [features.health]
 role = "Unauthenticated probe"
 when = "Host running or starting"
