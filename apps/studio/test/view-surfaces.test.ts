@@ -7,6 +7,7 @@ import { pageWidgets, viewShape, viewSurfaces } from "../exact/view-surfaces.ts"
 import { ViewWidgetSchema, type ViewWidget } from "../exact/view-widgets.ts"
 import { viewPage } from "../exact/view-present.ts"
 import { workspaceScope } from "../exact/dashboard.ts"
+import { contractShapes } from "../scripts/contract-shapes.ts"
 
 type Spec = [id: string, type: string, value: string | null, source?: string]
 const row = (key: string, ...specs: Spec[]) => ({ key, fields: specs.map(([id, type, value, source = "field"]) => ({
@@ -121,4 +122,37 @@ test("view pages name views from the model, group them by domain and render inst
   expect(opened!.surfaces[0]).toMatchObject({ title: "Sales", chartKind: "bar", valueLabel: "Revenue",
     points: [{ label: "Acme", value: 30, share: 100 }, { label: "Bolt", value: 10, share: 33 }] })
   expect(opened!.surfaces[1]!.columns.map(c => c.label)).toEqual(["Customer", "Revenue"])
+})
+
+test("a money total never mixes currencies", async () => {
+  const money = (key: string, currency: string, value: string) => ({ key, fields: row(key, ["currency", "currency", currency], ["due_minor", "int", value]).fields
+    .map(field => field.id === "due_minor" ? { ...field, currency } : field) })
+  const rows = [money("a", "USD", "100"), money("b", "EUR", "50"), money("c", "USD", "25")]
+  const widget = page({ kind: "metrics", view: "sales.due", columns: ["due_minor"] })
+  expect(viewSurfaces(rows, widget, false)[0]!.metrics.map(m => [m.id, m.label, m.value])).toEqual([
+    ["due_minor-EUR", "Due_minor · EUR", "50"], ["due_minor-USD", "Due_minor · USD", "125"]])
+  expect(viewSurfaces([rows[0]!, rows[2]!], widget, false)[0]!.metrics.map(m => m.value)).toEqual(["125"])
+  const [chart] = viewSurfaces(rows, page({ kind: "chart", view: "sales.due", label: "currency", value: "due_minor" }), false)
+  expect(chart!.points.map(p => p.share)).toEqual([100, 100, 25])
+
+  const me = { user: { id: "reader" }, organization: { id: "org", role: "member" }, environmentId: "dev" }
+  const property = (id: string) => ({ name: id, value: { kind: "field", path: { property: id } } })
+  const total = { name: "due_minor", ty: { kind: "int" }, value: { kind: "aggregate", fun: "sum", path: { property: "due_minor" } } }
+  const open = async (select: unknown[], rows: unknown[]) => {
+    const view = { viewId: "sales.due", from: "sales.Order", defaultLimit: 5, maxLimit: 5, select }
+    const catalog = { version: 1, receiptSha256: "b".repeat(64), admitted: true, artifacts: [{ lifecycle: "draft", scope: { orgId: "org", environmentId: "dev" },
+      payload: { objectType: { name: "sales.Order", properties: [{ id: "due_minor", type: { kind: "integer" } }, { id: "currency", type: { kind: "enum" } }] },
+        extensions: { "norn.v2/1.0.0": { object: { name: "sales.Order" }, views: [view] } } } }] }
+    const send = async (url: string) => url === "/api/me" ? Response.json(me) : url.startsWith("/api/host/v1/definitions") ? Response.json(catalog)
+      : Response.json({ viewId: "sales.due", snapshotVersion: 1, limit: 5, rows })
+    return (await viewPage(send, "sales.due", "", JSON.stringify(workspaceScope(me))))[0]!
+  }
+  expect((await open([total], [{ due_minor: "175" }])).surfaces[0]!.metrics.map(m => m.value)).toEqual(["Not split by currency"])
+  const split = await open([{ ...property("currency"), ty: { kind: "currency" } }, total], [{ currency: "USD", due_minor: "125" }, { currency: "EUR", due_minor: "50" }])
+  const declared = contractShapes({ "views.contract": contracts })
+  const keys = (name: string) => Object.keys(declared.get(name)![0]!.fields).sort()
+  expect(Object.keys(split.rows[0]!.fields[1]!).sort()).toEqual(keys("InstalledField"))
+  expect(Object.keys(split.rows[0]!).sort()).toEqual(keys("InstalledRow"))
+  expect(Object.keys(split).sort()).toEqual(keys("InstalledPage"))
+  expect(split.surfaces[0]!.points.map(p => [p.label, p.value, p.share])).toEqual([["USD", 125, 100], ["EUR", 50, 100]])
 })

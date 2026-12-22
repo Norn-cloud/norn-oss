@@ -38,11 +38,6 @@
     "stable": 16,
     "cls": 0
   },
-  "preview · studio/Data lake · default · data-view-datasets": {
-    "content": 25,
-    "stable": 25,
-    "cls": 0
-  },
   "preview · studio/Ontology · default": {
     "content": 87,
     "stable": 87,
@@ -71,11 +66,6 @@
   "preview · studio/Lineage · default": {
     "content": 27,
     "stable": 27,
-    "cls": 0
-  },
-  "preview · studio/Lineage · default · data-view-weave": {
-    "content": 26,
-    "stable": 26,
     "cls": 0
   },
   "preview · studio/Automations · default": {
