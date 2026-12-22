@@ -1067,10 +1067,9 @@ component SpaceContents
                   text item.note font="type.meta" color="space.caption" text-align="start" min-width=0 overflow-wrap="anywhere"
               if item.pinned
                 image glyph("bookmark") class=IconSmall color="space.caption" role="img" aria-label=t("Pinned")
-          if artifacts.total > artifacts.items.length
-            button class=RailView press=pick("@artifacts") testId=`artifacts-all-${scope}` aria-current=(selected == "@artifacts" ? "page" : "false") background-color=(selected == "@artifacts" ? (raised ? "fill.hover" : "rail.current") : "transparent")
-              text t("Show all") font="type.row" color="space.caption" flex=1 text-align="start"
-              text artifacts.total.toString() font="type.meta" font-variant-numeric="tabular-nums" color="space.caption"
+          button class=RailView press=pick("@artifacts") testId=`artifacts-all-${scope}` aria-current=(selected == "@artifacts" ? "page" : "false") background-color=(selected == "@artifacts" ? (raised ? "fill.hover" : "rail.current") : "transparent")
+            text t("Show all") font="type.row" color="space.caption" flex=1 text-align="start"
+            text artifacts.total.toString() font="type.meta" font-variant-numeric="tabular-nums" color="space.caption"
       if chats.canStart or chats.rows.length > 0
         column gap="space.hair" min-width=0 role="group" aria-label=t("Chats") testId=`chats-${scope}`
           RailHeading(label=t("Chats"))
