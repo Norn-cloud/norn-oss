@@ -34,6 +34,7 @@ publish)
   bun gen2.ts 20 7 big
   "$exe" compile big --org practice --env local --no-cache --out big.json
   export SOURCE=$PWD/big ARTIFACTS=$PWD/big.json ROLES=member,owner,admin,clerk,keeper,checker NOSHIM=1
+  unset LOAD; export WRITES=0
   PUBLISH=4 bun probe.ts "$exe" times none 2>&1 | tee times.log
   sudo apt-get update -q > /dev/null; sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" > /dev/null
   PERF=1 PUBLISH=2 bun probe.ts "$exe" perf none 2>&1 | tee perf-run.log
