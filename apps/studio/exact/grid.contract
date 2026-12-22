@@ -114,16 +114,16 @@ component Grid
                     view width="segment.compact" flex-shrink=0 display="flex" align-items="center" justify-content="center"
                       input type="checkbox" checked=(everything != picked.includes(r.key)) change=toggle(r.key) aria-label=`${t("Select row")} ${r.key}` testId=`${tid}-pick-${r.key}`
                   for c in r.cells key=c.id
-                    view flex-grow=1 flex-shrink=0 flex-basis=c.width min-width=0 box-sizing="border-box" padding="space.md space.lg" display="flex" align-items="center" gap="space.sm" justify-content=(c.numeric ? "flex-end" : "flex-start") title=c.full
+                    view flex-grow=1 flex-shrink=0 flex-basis=c.width min-width=0 box-sizing="border-box" min-height="size.row" padding=(c.kind == "reference" and c.ref != "" ? "0" : "space.md space.lg") display="flex" align-items="center" gap="space.sm" justify-content=(c.numeric ? "flex-end" : "flex-start") title=c.full
                       if c.kind == "status" and c.full != ""
                         view width="space.sm" height="space.sm" flex-shrink=0 border-radius="radius.pill" background-color=chartInk(c.tone) aria-hidden=true
                       if c.kind == "reference" and c.ref != ""
-                        button press=open(c.ref) display="flex" align-items="center" min-width=0 max-width="100%" padding=0 border-width=0 background-color="transparent" color="ink.indigo" font="type.row" cursor="pointer" text-align="start" aria-label=c.full testId=`${tid}-open-${r.key}-${c.id}`
+                        button press=open(c.ref) display="flex" align-items="center" align-self="stretch" flex=1 min-width=0 box-sizing="border-box" padding="0 space.lg" border-width=0 background-color="transparent" color="ink.indigo" font="type.row" cursor="pointer" text-align="start" aria-label=c.full testId=`${tid}-${c.ref}`
                           :focus-visible
-                            outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+                            outline="focus.ring solid rail.focus" outline-offset="-2px"
                           text c.text min-width=0 white-space=(expanded == r.key ? "normal" : "nowrap") overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
                       else
-                        text c.text font="type.row" color=(c.full == "" ? "ink.muted" : "ink.primary") min-width=0 white-space=(expanded == r.key ? "normal" : "nowrap") overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric=(c.numeric ? "tabular-nums" : "normal") direction=(c.numeric ? "ltr" : "inherit") text-align=(c.numeric ? "end" : "start")
+                        text c.text font="type.row" color=(c.full == "" ? "ink.muted" : "ink.primary") min-width=0 white-space=(expanded == r.key ? "normal" : "nowrap") overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric=(c.numeric ? "tabular-nums" : "normal") direction=(c.numeric or c.kind == "date" ? "ltr" : "inherit") text-align=(c.numeric ? "end" : "start")
       row flex-shrink=0 min-height="segment.desktop" align-items="center" gap="space.md" padding="0 space.lg" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" testId=`${tid}-count`
         text (ready ? `${formatNumber(grid.rows.length, "decimal")} / ${formatNumber(grid.total, "decimal")}` : "") font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" direction="ltr" role="status"
         if grid.hasMore
