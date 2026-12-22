@@ -132,7 +132,7 @@ if (mode === "collect") {
 } else if (mode === "budget") {
   const { live, publish } = read(files[0])
   assert.equal(publish.publications, 10)
-  const limits = { peakPrivateKiB: 256 * 1024, settledPrivateKiB: 64 * 1024, settledRssKiB: 100 * 1024 }
+  const limits = { peakPrivateKiB: 160 * 1024, settledPrivateKiB: 48 * 1024, settledRssKiB: 100 * 1024 }
   const missed = Object.entries(limits)
     .filter(([key, limit]) => !(publish[key] > 0 && publish[key] <= limit))
     .map(([key, limit]) => `${key} missed: ${publish[key]} of ${limit} KiB`)
