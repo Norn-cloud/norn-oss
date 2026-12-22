@@ -128,7 +128,7 @@ component ReleaseDetails
     shown = !shown
   view
     column gap="space.md" min-width=0
-      button class=StudioLink press=toggle aria-expanded=shown align-self="flex-start" padding-block="space.xs" padding-inline=0 testId="release-technical"
+      button class=StudioLink press=toggle aria-expanded=shown align-self="flex-start" padding-top="space.xs" padding-bottom="space.xs" padding-left=0 padding-right=0 testId="release-technical"
         image glyph("dropdown") class=IconControl rotate=(shown ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
         text t("Technical details") font="type.row" color="ink.primary"
       if shown
@@ -143,7 +143,7 @@ component ReleaseSummary
   view
     column min-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId="studio-release-summary"
       for group in groups key=group.label
-        row min-width=0 flex-direction=(compact ? "column" : "row") align-items="flex-start" gap=(compact ? "space.md" : "space.xl") padding-block="space.lg" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+        row min-width=0 flex-direction=(compact ? "column" : "row") align-items="flex-start" gap=(compact ? "space.md" : "space.xl") padding-top="space.lg" padding-bottom="space.lg" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
           row width=(compact ? "100%" : "27%") max-width=202 gap="space.md" align-items="center"
             if group.tone != "normal"
               image (group.tone == "warning" or group.tone == "caution" ? glyph("adjust") : group.tone == "grant" ? glyph("plus") : group.tone == "remove" ? glyph("close") : glyph("document")) class=IconControl color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.muted") aria-hidden=true
