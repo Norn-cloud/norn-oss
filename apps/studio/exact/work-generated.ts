@@ -935,7 +935,7 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
     page: { ...page, bindings: [...page.bindings, ...bindings] },
     adapter: { ...adapter, actions: [...new Set([...adapter.actions, ...generated.actions])],
       stepNames: [...adapter.stepNames ?? [], ...generated.stepNames ?? []],
-      refusalMessage: code => adapter.refusalMessage?.(code) ?? generated.refusalMessage?.(code),
+      refusalMessage: async (code, language) => await adapter.refusalMessage?.(code, language) ?? await generated.refusalMessage?.(code, language),
       async load(context) {
         const reads = new Map<string, Promise<CellRow[]>>()
         const shared: WorkContext = { ...context, read: type => {
