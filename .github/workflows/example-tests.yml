@@ -40,3 +40,24 @@ jobs:
           else
             bun tools/norn-ts/test-policy.ts
           fi
+  studio:
+    name: Studio rules and laws
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # Compare the screen budgets with the branch this commit merges into.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - name: Install Studio packages
+        run: |
+          (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
+          (cd apps/studio && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
+      - name: Check types, screen rules and laws
+        working-directory: apps/studio
+        run: bun run check:types && bun run check:screens && bun run check:laws

@@ -217,7 +217,7 @@ The preview shows the impact and returns `digest`, `expectedRevision` and `curre
 
 ## Reproduce the journey
 
-From `apps/studio` run `bun run check:types` for strict TypeScript and `bun run check:schema` for structure and malformed inputs. With the native `norn` on PATH, run `bun run verify:ontology` for old releases, independent review across apps, duty changes, projections of the finance templates, removal and restart. These checks use disposable local data and simulated identities.
+From `apps/studio` run `bun run check:types` for strict TypeScript and `bun run check:laws` for access, hidden values, amounts and repeated requests. With the native `norn` on PATH, run `bun run verify:authoring` to compare the access page with the compiled policy and to check page approvals. These checks use disposable local data and simulated identities.
 
 From a sample package, run `bun work.js verify` and follow the finance walkthrough above in separate regular and private windows. Use a fresh data directory. From a Studio source checkout, follow the build instructions in [the Studio guide](https://github.com/Norn-cloud/norn-oss/tree/main/apps/studio) and run `bun scripts/verify-operations.ts` with a current native `norn` on PATH. The script starts fresh signed cells, exercises the sample and a simulated account service through the same gateway, interrupts requests and responses and removes its temporary state. It exits unsuccessfully on an unexpected outcome.
 

@@ -36,7 +36,7 @@ Sign in with an existing Norn account and choose a workspace. **My work** opens 
 
 The [operator guide](WORK-HOST.md#hosted-workspace-setup) describes the source packs, account mount and initial authoring access. The [local sample](WORK-HOST.md#start-with-synthetic-data) uses isolated fictional accounts.
 
-Use `bun run verify:work` for a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery. Use `bun run check:authoring` for editor and draft checks and `bun run verify:authoring` for native scenarios, publication, access changes and recovery. These checks use the native `norn` on PATH.
+Use `bun run verify:work` for a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery. Use `bun run check:authoring` for types, screen rules and the laws of access, hidden values, amounts and repeated requests. Use `bun run verify:authoring` to compare access and page approvals with the native `norn` on PATH.
 
 ## Work with installed views
 
@@ -163,11 +163,7 @@ This mode covers staging, preview packaging, checks, proofs and the Work
 and Studio web packages. The live design server requires Cargo. Use the
 packaged preview for local use. Without this option, preview packaging
 prefers the same complete cache and falls back to the pinned Rust toolchain
-on a build host. Native preparation is separate. Run
-`bun scripts/check-studio-tools.ts` to exercise the missing-cache refusals
-against the pinned checkout with a disposable home. Pass the directory of a
-trusted installed set as its only argument to exercise fresh and repeated
-staging alongside a newer set for a different revision. Studio selects a
+on a build host. Native preparation is separate. Studio selects a
 complete match, isolates the tools for each invocation, and creates the
 web project without probing native build prerequisites.
 
@@ -254,28 +250,20 @@ Cursors bind to the workspace, native catalog and installation revision.
 The remote interface cannot drive a browser tab, preview drafts, save pages or
 grant business permissions.
 
-## Exercise a release review
-
-With a current native CLI on the path, run these checks from the Studio directory. They use synthetic inputs and disposable signed cells on loopback.
-
-```sh
-bun scripts/check-studio-impact-shell.ts
-bun scripts/check-studio-impact-replay.ts
-bun scripts/check-studio-impact-replay.ts --reviewed --release
-```
-
-The [signed release flow](WORK.md#preview-a-change) covers a new mapping, withheld evidence, stale review, restart and policy changes. The replay compares holiday hours against saved inputs and a signed calendar. `--reviewed` additionally changes a calendar entry after inspection and exercises stale apply in a disposable cell. Only `--release` runs the separate simulated listing update. It requires snapshot support, rechecks the signed source before each attempt and runs before the stale-input test. Its local adapter checks authority, revision, receipt replay after restart and readback of untouched fields. These checks do not require a provider account.
-
 ## Checks and boundaries
 
 ```sh
-bun test ./test/*.test.ts
+bun run check:screens
+bun run check:laws
+bun run verify:authoring
 bun run check
 CHROME=/path/to/chromium bun run proof
 ```
 
-The first command exercises projections, refusal handling and screen rules.
-The next two build the web target and exercise Exact contract scenarios and browser flows.
+The first command holds every screen to the shared rules. The second checks the laws of access,
+hidden values, amounts and repeated requests on generated inputs. The third needs a current
+native `norn` on the path and compares the access page and page releases with the compiled model.
+The last two build the web target and exercise Exact contract scenarios and browser flows.
 Run them separately with the preview stopped.
 
 [Presentation limits](exact/cardinality.ts) apply when staging the project.

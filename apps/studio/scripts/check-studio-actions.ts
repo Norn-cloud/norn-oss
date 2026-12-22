@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { rm } from "node:fs/promises"
-import { login, studioFixture } from "./check-studio-authoring.ts"
+import { login, studioFixture } from "./studio-fixture.ts"
 
 type Builder = Awaited<ReturnType<typeof login>>
 export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">) {

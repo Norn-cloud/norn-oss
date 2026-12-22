@@ -1,4 +1,4 @@
-export const EXAMPLE_TESTS: number = 802
+export const EXAMPLE_TESTS: number = 99
 
 export const RELEASE_DRIVERS: readonly string[] = [
   "apps/studio/demo/run.ts",

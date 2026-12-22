@@ -1,4 +1,3 @@
-import assert from "node:assert/strict"
 import { join } from "node:path"
 import { type StudioPanel } from "../exact/studio-view.ts"
 import type { PastReport } from "../exact/rule-table.ts"
@@ -39,7 +38,7 @@ async function studio(url: string) {
   }
   const run = async (section: string, item: string, command: string, given: Record<string, string> = {}, of = app) => {
     const panel = await read(section, item, of)
-    for (const key of Object.keys(given)) assert(panel.fields.some(field => field.key === key), `${section} ${item} has no ${key}`)
+    for (const key of Object.keys(given)) if (!panel.fields.some(field => field.key === key)) throw Error(`${section} ${item} has no ${key}`)
     const response = await send(at(panel.section, panel.item, panel.app), { method: "POST", headers: await pins(),
       body: JSON.stringify({ stamp: panel.stamp, input: { command, digest: panel.review, values: panel.fields.map(field => given[field.key] ?? field.value) } }) })
     const reply = await response.json() as Reply
@@ -74,8 +73,9 @@ export async function seedRules(url: string) {
     const started = performance.now(), report = (await run("rules", "", "past")).past!
     timings.push(Math.round(performance.now() - started))
     const expected = costingOver(amount * 100)
-    assert.deepEqual([report.checked, report.refused, report.missing, report.broken, report.silent, report.skipped], [past.length, expected.length, 0, 0, 0, 0], `limit ${amount}`)
-    if (expected.length <= 50) assert.deepEqual(report.records.map(item => item.id).sort(), expected.sort(), `limit ${amount}`)
+    const counted = [report.checked, report.refused, report.missing, report.broken, report.silent, report.skipped].join()
+    if (counted !== [past.length, expected.length, 0, 0, 0, 0].join()) throw Error(`limit ${amount} checked ${counted}`)
+    if (expected.length <= 50 && report.records.map(item => item.id).sort().join() !== [...expected].sort().join()) throw Error(`limit ${amount} names other orders`)
   }
   await run("releases", "@", "discard", { discard: "confirm" })
   return { orders: past.length, timings }

@@ -14,18 +14,11 @@
     "scripts/model-source.ts",
     "scripts/operations-*.ts",
     "scripts/verify-operations.ts",
-    "scripts/check-company-*.ts",
     "scripts/check-studio-*.ts",
-    "scripts/check-counterexample.ts",
-    "scripts/check-flow-graph.ts",
-    "scripts/check-layout-preview.ts",
-    "scripts/check-pipeline.ts",
-    "scripts/check-record-blocks.ts",
-    "scripts/check-scenario.ts",
-    "scripts/check-template-*.ts",
     "scripts/check-work-recovery.ts",
-    "scripts/check-work-package.ts",
     "scripts/pack-operations.ts",
-    "scripts/coverage-admission.ts"
+    "scripts/coverage-admission.ts",
+    "scripts/screen-rules.ts",
+    "test/**/*.test.ts"
   ]
 }
