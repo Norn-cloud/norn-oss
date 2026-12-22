@@ -94,7 +94,7 @@ component ShowcaseStatus
   view
     row align-items="center" gap=6 min-height=24 min-width=0 max-width="100%" padding="2px 10px" border-radius="radius.pill" background-color=softColor(tone) role="status" testId=tid
       view width=6 height=6 flex-shrink=0 border-radius="radius.pill" background-color=vizColor(tone) aria-hidden=true
-      text label font="type.meta" font-weight=500 color=tagInk(tone) overflow-wrap="anywhere"
+      text label font="type.label" color=tagInk(tone) overflow-wrap="anywhere"
 
 component ShowcaseFact
   props
@@ -153,7 +153,7 @@ component PipelineShowcase
                 if edge.label != ""
                   row position="absolute" left=edge.labelX top=edge.labelY width=edge.labelWidth justify-content="center" pointer-events="none" testId=`pipeline-branch-${edge.id}`
                     row align-items="center" padding="0 7px" border-radius="radius.pill" background-color=(edge.active ? softColor(edge.tone) : "surface.island") border-width=1 border-style="solid" border-color=(edge.active ? "transparent" : "line.border")
-                      text edge.label font="type.meta" font-weight=(edge.active ? 500 : 400) color=(edge.active ? tagInk(edge.tone) : "ink.muted") white-space="nowrap"
+                      text edge.label font=(edge.active ? "type.label" : "type.meta") color=(edge.active ? tagInk(edge.tone) : "ink.muted") white-space="nowrap"
               for step in view.steps key=step.id
                 button press=chooseStep(step.id) aria-label=step.ariaLabel aria-pressed=step.selected testId=`pipeline-step-${step.id}` position="absolute" left=step.x top=step.y width=step.width height=step.height display="flex" flex-direction="column" justify-content="space-between" align-items="stretch" gap=4 padding="8px 8px" box-sizing="border-box" text-align="start" border-radius="radius.card" border-width=1 border-style=(step.status == "skipped" and !step.selected ? "dashed" : "solid") border-color=(step.status == "skipped" and !step.selected ? "line.input" : pipelineStepBorder(step)) background-color=pipelineStepFill(step) color="ink.primary" cursor="pointer" box-shadow=(step.selected ? "shadow.overlay" : step.status == "skipped" ? "none" : "shadow.control") transition="background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease"
                   :hover
@@ -161,8 +161,8 @@ component PipelineShowcase
                   :focus-visible
                     outline="2px solid rail.focus" outline-offset=2
                   row align-items="flex-start" gap=7 min-width=0
-                    row position="relative" width=20 height=20 flex-shrink=0 align-items="center" justify-content="center" border-radius=6 background-color=(step.selected ? "surface.island" : softColor(step.tone)) aria-hidden=true
-                      image iconSource(step.icon) font-size=12 color=tagInk(step.tone) aria-hidden=true
+                    row position="relative" width=20 height=20 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.row" background-color=(step.selected ? "surface.island" : softColor(step.tone)) aria-hidden=true
+                      image iconSource(step.icon) font-size="size.iconSmall" color=tagInk(step.tone) aria-hidden=true
                       view position="absolute" right=-3 bottom=-3 width=8 height=8 box-sizing="border-box" border-radius="radius.pill" background-color=vizColor(step.tone) border-width=2 border-style="solid" border-color=pipelineStepFill(step) testId=`pipeline-status-${step.id}`
                     text step.title font="type.strong" color=(step.status == "skipped" ? "ink.muted" : "ink.primary") flex=1 min-width=0 overflow-wrap="break-word" line-clamp=2
                   row align-items="center" justify-content="space-between" gap=6 min-width=0

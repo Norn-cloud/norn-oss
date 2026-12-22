@@ -51,10 +51,13 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
       await click("studio-item-"+owner)
       if (owner!==target) {
         if (mobile) await click("model-members")
-        await click("studio-member-"+target)
+        if (parts[1]==="action" && target.endsWith("/+")) {
+          await click("action-add-trigger")
+          await click("action-add-"+parts[3])
+        } else await click("studio-member-"+target)
       }
     }
-    if (mobile) await click("model-inspector")
+    if (mobile && !target.includes("/guards/")) await click("model-inspector")
   }
   return {
     async view(app,section,item) {
@@ -66,11 +69,18 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
       if (panel.section==="model" || panel.section==="declarations") await select(panel.item,panel.section)
       if (command==="review") await click("studio-review")
       const button="studio-action-"+command
+      if (panel.actionOverview?.item===panel.item && command!=="try" && !await id(button).isVisible()) await click("action-settings")
       await id(button).waitFor()
+      const ruling=panel.item.includes("/guards/")
       for (const [key,value] of Object.entries(changes)) {
         const field=panel.fields.find(f=>f.key===key)!
         if (field.options.length && !field.multiline) {
           if (field.value===value) continue
+          if (ruling && key==="refusal") {
+            await click("rule-message-trigger")
+            await click("rule-message-"+value)
+            continue
+          }
           const name=field.options.find(o=>o.id===value)!.label
           const list=key==="kind" ? id("studio-choice-kind") : page.locator(`[data-testid="studio-choice-${key}-trigger"],[data-testid="studio-choice-${key}-picker-trigger"]`).filter({visible:true})
           const listed=await list.isVisible()
@@ -78,7 +88,10 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
           const options=listed && key!=="kind" ? page.getByRole("listbox",{name:field.label,exact:true}).getByRole("option",{name,exact:true})
             : page.getByRole("radiogroup",{name:field.label,exact:true}).getByRole("radio",{name,exact:true})
           await options.click()
-        } else if (field.multiline) await page.getByLabel(field.label,{exact:true}).fill(value)
+        } else if (field.multiline) {
+          if (!await id("studio-field-"+key).isVisible()) await click("rule-formula-"+key)
+          await id("studio-field-"+key).fill(value)
+        }
         else await id("studio-field-"+key).fill(value)
       }
       if (command==="publish") await capture("review")

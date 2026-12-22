@@ -91,7 +91,7 @@ test("the Work list loads inside its scroller and keeps the previous rows throug
   expect(work).toContain("derive ready = current(board) or (seen == app.id and !failed(board))")
   expect(work).toContain('scroll flex=1 min-height=0 aria-busy=(!current(inboxes))\n              if !current(inboxes)\n                WorkLoadingRows(')
   expect(work).toContain('text (compact ? t("My work") : t("Waiting for you"))')
-  expect(work).toContain("text group.title")
+  expect(work).toContain('text (group.id == "inbox" ? navTerm(group.title, "") : group.title)')
   for (const file of ["shell.contract", "app-frame.contract", "app-data.contract"])
     expect([file, read(file).includes("letter-spacing")]).toEqual([file, false])
 })
@@ -199,16 +199,11 @@ test("diagram controls take their own row", () => {
   expect(controls).not.toContain("absolute")
 })
 
-test("the sidebar names a group only when its first page does not, and never lists a one-page app twice", () => {
+test("the sidebar names a group only when none of its pages does, and never lists a one-page app twice", () => {
   const registry = read("registry.contract")
-  expect(registry).toContain("pin.pageIds.length > 1 and items.filter(item => item.id == pin.home and item.label == pin.label).length == 0)")
+  expect(registry).toContain("pin.pageIds.length > 1 and !namesItself(pin, items))")
   expect(registry).toContain("(item.owner == owner and !single.includes(owner))")
   expect(registry).toContain("for item in items.filter(item => !single.includes(item.owner))")
-})
-
-test("a space whose page has the same name is not named twice", () => {
-  const registry = read("registry.contract")
-  expect(registry).toContain("pins.filter(pin => pin.pageIds.includes(destination) and pin.pageIds.length > 1 and !namesItself(pin, items))")
 })
 
 test("on a phone, tabs that do not fit scroll on one track and hold the chosen one in view", () => {

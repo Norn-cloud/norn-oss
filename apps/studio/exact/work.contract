@@ -463,7 +463,7 @@ component WorkNotice
           column flex=1 min-width=0
             WorkProblem(status=status, message=message, busy=false, again=again)
           button class=WorkIcon press=dismiss aria-label=t("Dismiss message")
-            image glyph("close") font-size=13 aria-hidden=true
+            image glyph("close") font-size="size.iconControl" aria-hidden=true
       else
         ActionReceipt(status=(status == "partial" or status == "replayed" or status == "accepted" ? status : receipt != "" or status == "confirmed" ? "confirmed" : ""), message=message, who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
 
@@ -642,7 +642,7 @@ component WorkSpace
                   case none
                     column class=WorkCanvas align-items="center" justify-content="center"
                       if apps.length == 0
-                        image glyph("layers") font-size=30 color="ink.muted" aria-hidden=true
+                        image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true
                         text t("No apps assigned") font="type.stat" role="heading" aria-level=1
                         text t("An app will appear here when someone assigns you a duty in it.") font="type.row" color="ink.muted" text-align="center"
                         if spaces.map(s => s.id).includes("studio")
@@ -781,12 +781,12 @@ component WorkInbox
                   case none
                     column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                       if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
-                        image glyph("refresh") font-size=26 color="ink.muted" aria-hidden=true
+                        image glyph("refresh") font-size="size.iconHero" color="ink.muted" aria-hidden=true
                         text t("Some apps are unavailable") font="type.stat" role="status" text-align="center"
                         button class=WorkButton press=retry
                           text t("Check again")
                       else if inboxes.filter(g => g.incoming > 0).length > 0
-                        image glyph("link") font-size=26 color="ink.muted" aria-hidden=true
+                        image glyph("link") font-size="size.iconHero" color="ink.muted" aria-hidden=true
                         text t("New source records") font="type.stat" role="status" text-align="center"
                         text t("Choose a source to review the records before importing them.") font="type.row" color="ink.muted" text-align="center"
                       else
@@ -847,7 +847,7 @@ component AppInbox
           text (inbox.all == 0 ? t("No records yet.") : t("Nothing needs your attention.")) font="type.meta" color="ink.muted" padding="3px 9px 8px"
       else
         for record in inbox.rows key=record.id
-          button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius=10 border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
+          button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
             WorkListLabel(initials=record.initials, title=record.title, amount=record.amount, amountLabel="", status=(record.next == "" ? record.status : nextText(record)), tone=record.tone, reference=record.reference)
         if inbox.waiting > inbox.rows.length
           button class=WorkLink press=visit(inbox.id, "") align-self="flex-start" margin="6px 6px 0"
@@ -1208,7 +1208,7 @@ component WorkBoard
                   for item in board.rows key=item.id
                     button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
                       if activeId == item.id
-                        view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius=2 background-color="ink.primary"
+                        view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius="radius.mark" background-color="ink.primary"
                       WorkListLabel(initials=item.initials, title=item.title, amount=item.amount, amountLabel="", status=item.status, tone=item.tone, reference=item.reference)
           if ready and board.count > board.size
             view class=Rule
@@ -1249,7 +1249,7 @@ component WorkBoard
                 else if startHere
                   for offer in board.offers key=offer.id
                     column gap=16 align-items="flex-start" min-width=0 max-width=520 padding="18px 0"
-                      row width=42 height=42 border-radius=14 align-items="center" justify-content="center" background-color="surface.well"
+                      row width=42 height=42 border-radius="radius.island" align-items="center" justify-content="center" background-color="surface.well"
                         image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
                       column gap=7
                         text app.title font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
@@ -1407,7 +1407,7 @@ component WorkProgress
       column gap=7 min-width=0 aria-label=t("Progress") testId="work-progress"
         row gap=7 min-width=0
           for phase in progress key=phase.id
-            view flex=1 min-width=0 height=5 border-radius=4 aria-current=(phase.state == "current" ? "step" : "false") aria-label=phase.label background-color=(phase.state == "upcoming" ? "line.border" : phase.state == "current" ? "ink.primary" : "ink.muted")
+            view flex=1 min-width=0 height=5 border-radius="radius.chip" aria-current=(phase.state == "current" ? "step" : "false") aria-label=phase.label background-color=(phase.state == "upcoming" ? "line.border" : phase.state == "current" ? "ink.primary" : "ink.muted")
         if shortPath and !complete
           row gap=7 min-width=0
             @media (max-width: 383px)
@@ -1474,7 +1474,7 @@ component WorkSummary
     RecordLifecycle(states=record.states, transitions=record.transitions, timers=record.timers, claims=record.claims)
     if (record.reason != "" and record.reason != record.next) or record.waiting != ""
       row gap=11 padding="4px 0" align-items="flex-start"
-        view width=3 border-radius=2 background-color=vizColor(record.tone) align-self="stretch" flex-shrink=0
+        view width=3 border-radius="radius.mark" background-color=vizColor(record.tone) align-self="stretch" flex-shrink=0
         text (record.waiting != "" ? record.waiting + " · " + t("Needs a different person.") : record.reason) font="type.row" overflow-wrap="anywhere" flex=1
     WorkBlocks(blocks=blocks)
     if record.groups.length > 0
@@ -1825,7 +1825,7 @@ component WorkSteps
             text stepConsequence(step) font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if recordId == ""
           button class=WorkIcon press=leave disabled=busy aria-label=t("Close") title=t("Close") background-color="surface.well"
-            image glyph("close") font-size=14 aria-hidden=true
+            image glyph("close") font-size="size.iconControl" aria-hidden=true
       if confirming
         ActionConfirm(title="", effect="", policy=(replay ? t("Already recorded") : step.recovery ? t("Receipt found") : t("Ready to confirm")), allowed=ready, confirmLabel=(step.recovery or replay ? t("Get receipt") : final ? t("Confirm, can’t be undone") : t("Confirm")), busyLabel=(step.recovery or replay ? t("Retrieving…") : t("Recording…")), busy=submitting, confirm=confirm, cancel=revise, tid="work")
           if summarized

@@ -6,8 +6,8 @@ export default Norn.page({
   id: "receivables",
   title: "Receivables",
   source: Receivable,
-  accent: "indigo",
-  view: [
+  accent: UI.override("indigo", "Receivables keep their own colour so people can tell them from till work"),
+  view: UI.custom([
     UI.workQueue(12),
     UI.interaction("receivables.open_receivable", "import", "queue"),
     UI.interaction("receivables.record_report", "import", "queue"),
@@ -19,5 +19,5 @@ export default Norn.page({
     UI.interaction("receivables.propose_allocation", "record", "record"),
     UI.interaction("receivables.decide_allocation", "record", "record"),
     UI.interaction("receivables.apply_allocation", "record", "record"),
-  ],
+  ], "Kept until the generated page covers imports, matching and one shared history"),
 })

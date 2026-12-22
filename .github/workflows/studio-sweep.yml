@@ -16,6 +16,10 @@ on:
         description: Also compare these screens with the base on one machine, separated by semicolons
         type: string
         default: ""
+      rounds:
+        description: How many times to measure the base and this commit in turn, three samples each time
+        type: string
+        default: "2"
       only:
         description: Capture only these screens, separated by semicolons. A partial run never passes.
         type: string
@@ -74,6 +78,7 @@ jobs:
         run: |
           (cd ../../tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
           bun install --frozen-lockfile --ignore-scripts --backend copyfile
+          bash scripts/exact-studio.sh operations
           bun run pack:preview
           bash scripts/exact-studio.sh sweep-work
           node node_modules/playwright-core/cli.js install chromium --only-shell
@@ -84,6 +89,7 @@ jobs:
         env:
           TEST_BASE: ${{ inputs.tests }}
           SWEEP_COMPARE: ${{ inputs.timings }}
+          SWEEP_ROUNDS: ${{ inputs.rounds }}
         run: |
           set -euo pipefail
           git worktree add --detach base "$(git rev-parse --verify --end-of-options "origin/$TEST_BASE^{commit}" 2>/dev/null || git rev-parse --verify --end-of-options "$TEST_BASE^{commit}")"

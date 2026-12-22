@@ -47,7 +47,7 @@ style Island
 
 style Tool
   display="flex" align-items="center" justify-content="center" cursor="pointer"
-  width=34 height=34 padding=0 border-width=0 border-radius=20 background-color="surface.well" color="ink.primary"
+  width=34 height=34 padding=0 border-width=0 border-radius="radius.pill" background-color="surface.well" color="ink.primary"
   :hover
     background-color="space.studio.selected"
   :focus-visible
@@ -62,7 +62,7 @@ component SampleChip
     text t("Sample data") font="type.meta" color="ink.muted" flex-shrink=0 white-space="nowrap" padding="2px 8px" border-radius="radius.pill" background-color="surface.subtle" border-width=1 border-style="solid" border-color="line.hairline"
 
 style PageStep
-  display="flex" align-items="center" justify-content="center" width=32 height=32 padding=0 border-width=0 border-radius=8 cursor="pointer" background-color="transparent" color="ink.primary"
+  display="flex" align-items="center" justify-content="center" width=32 height=32 padding=0 border-width=0 border-radius="radius.search" cursor="pointer" background-color="transparent" color="ink.primary"
   :hover
     background-color="fill.hover"
   :focus-visible

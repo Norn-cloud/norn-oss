@@ -20,7 +20,7 @@ fn chooseLabel(locale: string): string = locale == "fr" ? "Choisir…" : locale 
 
 style StudioPress
   display="flex" flex-direction="row" align-items="center" justify-content="center"
-  gap=8 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius=9 cursor="pointer"
+  gap=8 box-sizing="border-box" min-width=0 min-height=35 padding="6px 13px" border-radius="radius.card" cursor="pointer"
   font="type.strong" color="ink.primary" background-color="surface.island" box-shadow="shadow.control"
   border-width=1 border-style="solid" border-color="line.hairline"
   :hover
@@ -34,7 +34,7 @@ style StudioPress
 
 style StudioLink
   display="flex" flex-direction="row" align-items="center" gap=9 box-sizing="border-box" min-width=0 min-height=35
-  text-align="start" padding="8px 11px" cursor="pointer" border-width=0 border-radius=11
+  text-align="start" padding="8px 11px" cursor="pointer" border-width=0 border-radius="radius.card"
   font="type.row" color="ink.primary" background-color="transparent"
   :hover
     background-color="rail.wash"
@@ -46,7 +46,7 @@ style StudioLink
     min-height=44
 
 style StudioText
-  font="type.row" color="ink.primary" background-color="surface.island" border-radius=10
+  font="type.row" color="ink.primary" background-color="surface.island" border-radius="radius.card"
   border-width=1 border-color="line.input" border-style="solid" padding="7px 10px" min-width=0
   width="100%" box-sizing="border-box"
   :focus-visible
@@ -160,7 +160,7 @@ component IntentLine
           match first(word.input)
             case some(field)
               row align-items="baseline" gap=1 min-width=0 max-width="100%"
-                button class=StudioLink gap=5 min-width=0 min-height=32 max-width="100%" border-radius=7 padding="5px 10px" press=toggle(word.id) disabled=busy
+                button class=StudioLink gap=5 min-width=0 min-height=32 max-width="100%" border-radius="radius.row" padding="5px 10px" press=toggle(word.id) disabled=busy
                   background-color=(word.id == active ? "surface.island" : "surface.well") border-width=1 border-style="solid" border-color=(word.id == active ? "ink.primary" : "line.hairline") aria-expanded=(word.id == active)
                   aria-label=(field.label + " · " + word.text) testId=("phrase-" + field.key)
                   :focus-visible
@@ -168,7 +168,7 @@ component IntentLine
                   @media (max-width: 819px)
                     min-height=44 padding="8px 11px"
                   text word.text font=(small ? "type.strong" : "type.stat") color="ink.primary" overflow-wrap="anywhere" min-width=0
-                  image glyph("dropdown") font-size=10 rotate=(word.id == active ? "180deg" : "0deg") color=(word.id == active ? "ink.primary" : "ink.muted") aria-hidden=true
+                  image glyph("dropdown") font-size="size.iconMicro" rotate=(word.id == active ? "180deg" : "0deg") color=(word.id == active ? "ink.primary" : "ink.muted") aria-hidden=true
                 if word.suffix != ""
                   text word.suffix font=(small ? "type.row" : "type.stat") color="ink.primary"
             case none
@@ -194,5 +194,5 @@ component IntentLine
                 outline="2px solid rail.focus" outline-offset=2
               @media (max-width: 819px)
                 min-height=44 padding="8px 11px"
-              image glyph("plus") font-size=12 color="ink.muted" aria-hidden=true
+              image glyph("plus") font-size="size.iconSmall" color="ink.muted" aria-hidden=true
               text entry.label font="type.row" color="ink.primary"
