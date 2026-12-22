@@ -247,7 +247,7 @@ component Board
       row id=`${tid}-port` key=pressed role="group" aria-label=label flex=1 min-height=0 min-width=0 gap="space.lg" align-items="stretch" overflow-x="auto" overflow-y="hidden" padding=(compact ? "0 space.lg space.lg" : "space.lg") testId=`${tid}-lanes`
         for l, i in lanes key=l.id
           column id=`${tid}-lane-${i}` role="group" aria-label=laneTitle(l) flex=(compact ? "1 1 0px" : "1 0 240px") min-width=0 max-width=(compact ? "100%" : "360px") min-height=0 box-sizing="border-box" border-radius="radius.panel" border-width="space.hair" border-style=(lifted != "" and openInto(moving, l.id).length > 0 ? "dashed" : "solid") border-color=(lifted != "" and openInto(moving, l.id).length > 0 ? "rail.focus" : "line.hairline") background-color=(lifted != "" and over == i and openInto(moving, l.id).length > 0 ? "surface.selection" : "surface.ground") testId=`${tid}-lane-${l.id}`
-            column gap="space.xs" flex-shrink=0 padding=(compact ? "space.md 0 0" : "space.lg space.lg space.md")
+            column gap="space.xs" flex-shrink=0 padding=(compact ? "space.md 0 0" : "space.lg space.lg space.xs")
               if !compact
                 row gap="space.md" align-items="baseline" min-width=0
                   text laneTitle(l) font="type.strong" role="heading" aria-level=3 flex=1 min-width=0 overflow-wrap="anywhere"
@@ -256,12 +256,12 @@ component Board
               if lifted != "" and openInto(moving, l.id).length == 0 and l.id != leaving
                 text refusal(board, moving, leaving, l.id) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-why-${l.id}`
             if stopped.length > 0 and l.id == stopLane
-              view flex-shrink=0 padding="0 space.md space.md"
+              view flex-shrink=0 padding="space.xs space.md"
                 RefusalCard(title=stopTitle, reason=stopWhy, dismiss=dismiss, tid=tid)
-            column role="list" aria-label=laneTitle(l) flex=1 min-height=0 overflow-y="auto" gap="space.md" padding="0 space.md space.md" opacity=(lifted != "" and openInto(moving, l.id).length == 0 and l.id != leaving ? 0.5 : 1)
+            column role="list" aria-label=laneTitle(l) flex=1 min-height=0 overflow-y="auto" gap="space.md" padding="space.xs space.md space.md" opacity=(lifted != "" and openInto(moving, l.id).length == 0 and l.id != leaving ? 0.5 : 1)
               for c in l.items key=c.row.id
                 BoardCard(row=c.row, place=`${tid}-lane-${i}-card-${c.row.id}`, focused=(tabbed == c.row.id), selected=(selected == c.row.id), lifted=(lifted == c.row.id), movable=(c.moves.length > 0), open=openCard, grab=grab, carry=carry, release=release, ask=ask, enter=enter, tid=tid)
-              if l.items.length == 0
+              if l.items.length == 0 and (stopped.length == 0 or l.id != stopLane)
                 text t("Nothing here") font="type.meta" color="ink.muted" padding="space.md"
       row role="status" position="absolute" bottom=0 inset-inline-start=0 width=1 height=1 overflow="hidden" opacity=0
         text (stopTitle != "" ? `${stopTitle}. ${stopWhy}` : "") testId=`${tid}-said`
