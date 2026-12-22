@@ -425,6 +425,6 @@ component SchedulePage
             if stop != ""
               row gap="space.sm" flex-wrap="wrap" min-width=0
                 text t("The move was refused when checked against the live rules.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                text stop font="type.meta" color="ink.muted" direction="ltr" overflow-wrap="anywhere" testId="schedule-stop-code"
+                text stop font="type.mono" color="ink.muted" direction="ltr" overflow-wrap="anywhere" testId="schedule-stop-code"
       if outcome != ""
         ActionToast(status=outcome, message=(outcome == "confirmed" ? stepDone(step) : outcome == "stale" ? t("The people, leave or week changed while you had this open. Nothing was saved. Load it again to go on.") : message), code=code, receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="schedule-done")
