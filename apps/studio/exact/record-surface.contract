@@ -437,6 +437,7 @@ fn linesSay(lines: DetailLines): string = lines.open < 0 ? "" : lines.open == 0 
 component RecordLines
   props
     lines: DetailLines
+    titled: bool
     openLink: action
   state all = false
   derive whole = lines.items.length + lines.more.length == lines.count
@@ -447,9 +448,10 @@ component RecordLines
       column gap="space.sm" min-width=0 testId="record-lines"
         if lines.open >= 0
           FigureSays(says=linesSay(lines), alarm=false, tid="record-lines")
-        row gap="space.md" align-items="baseline" min-width=0
-          text lines.label font="type.strong" role="heading" aria-level=2 min-width=0 overflow-wrap="anywhere"
-          text formatNumber(lines.count, "decimal") font="type.meta" color="ink.muted"
+        if titled
+          row gap="space.md" align-items="baseline" min-width=0
+            text lines.label font="type.strong" role="heading" aria-level=2 min-width=0 overflow-wrap="anywhere"
+            text formatNumber(lines.count, "decimal") font="type.meta" color="ink.muted"
         column gap=0 min-width=0
           for line in (all ? lines.items.concat(lines.more) : lines.items) key=line.id
             button class=WorkLink width="100%" padding-top="space.md" padding-bottom="space.md" padding-left=0 padding-right=0 border-radius=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" color="ink.primary" press=openLink(lines.page, line.id) testId=`line-${line.id}`
@@ -473,6 +475,27 @@ component RecordLines
         if all and !whole
           text `${lines.items.length + lines.more.length} ${t("of")} ${lines.count}` font="type.meta" color="ink.muted" testId="record-lines-part"
 
+component LinkedLines
+  props
+    lines: DetailLines
+    folded: bool
+    openLink: action
+  state open = false
+  action toggle
+    open = !open
+  view
+    if !folded
+      RecordLines(lines=lines, titled=true, openLink=openLink)
+    else
+      column gap="space.sm" min-width=0 border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" padding-top="space.md"
+        button class=WorkLink margin-inline=-7 press=toggle aria-expanded=open color="ink.primary" testId="record-linked-toggle"
+          text lines.label font="type.strong" min-width=0 overflow-wrap="anywhere"
+          text formatNumber(lines.count, "decimal") font="type.meta" color="ink.muted"
+          view flex=1
+          image glyph("dropdown") class=IconSmall rotate=(open ? "180deg" : "0deg") aria-hidden=true
+        if open
+          RecordLines(lines=lines, titled=false, openLink=openLink)
+
 component RecordOverview
   props
     layers: DetailLayers
@@ -492,7 +515,7 @@ component RecordOverview
     view display="grid" grid-template-columns="minmax(0, 1fr)" gap=22 min-width=0 testId="record-overview"
       column gap=22 min-width=0
         RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
-        RecordLines(lines=layers.lines, openLink=openLink)
+        RecordLines(lines=layers.lines, titled=true, openLink=openLink)
       if layers.facts.length > 0
         view display="grid" grid-template-columns="repeat(2, minmax(0, 1fr))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
           for fact in layers.facts key=fact.id
@@ -510,8 +533,8 @@ component RecordOverview
           else
             RecordActivity(entries=entries.slice(0, 3), more=false)
       for group in layers.linked key=group.label
-        RecordLines(lines=group, openLink=openLink)
-      RecordLines(lines=layers.others, openLink=openLink)
+        LinkedLines(lines=group, folded=(layers.lines.count + layers.others.count > 0), openLink=openLink)
+      RecordLines(lines=layers.others, titled=true, openLink=openLink)
       RecordDetails(groups=rest, openLink=openLink, reveal=reveal, canReveal=canReveal)
         children
 

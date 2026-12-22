@@ -271,7 +271,8 @@ function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string,
 
 function money_(object: GeneratedObject) {
   const shown = object.fields.filter(field => !field.marking && ["int", "decimal"].includes(inner(field.type).kind))
-  const chosen = object.desk ? shown.find(field => field.key === object.detail.lead) : undefined
+  const chosen = object.desk ? object.fields.find(field => field.key === object.detail.lead) : undefined
+  if (chosen?.marking) return undefined
   return chosen ?? [/^amount(_minor)?$/, /^(total|balance)(_|$)/, /amount|total|balance|price|_minor$/]
     .flatMap(pattern => shown.find(field => pattern.test(field.key)) ?? [])[0]
 }
@@ -437,12 +438,13 @@ function pointingLines(model: MemberModel, object: GeneratedObject, row: CellRow
 }
 
 const lineDay = (from: GeneratedObject) => {
-  const dated = from.dated[0] ?? from.fields.find(field => field.type.kind === "date" && !field.marking)?.key ?? ""
+  const dated = from.dated.find(key => !from.fields.find(field => field.key === key)?.marking) ?? from.fields.find(field => field.type.kind === "date" && !field.marking)?.key ?? ""
   return (item: CellRow) => String(item.values[dated] ?? "")
 }
 
 function newestFirst(from: GeneratedObject, rows: readonly CellRow[], today: string) {
-  const day = lineDay(from), open = (item: CellRow) => isOpen(from, item, today)
+  const guarded = from.fields.some(field => field.key === from.path?.property && field.marking)
+  const day = lineDay(from), open = (item: CellRow) => !guarded && isOpen(from, item, today)
   return [...rows].sort((a, b) => Number(open(b)) - Number(open(a)) || (day(a) < day(b) ? 1 : day(a) > day(b) ? -1 : a.id < b.id ? -1 : 1))
 }
 
