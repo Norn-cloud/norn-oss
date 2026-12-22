@@ -141,6 +141,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   f.select("try.action", "Action", actions, chosen)
   for (const field of inputsOf) {
     if (field.kind === "bool") f.select("try.value." + field.key, field.label, yesNo.map(({ id, label }) => choice(id === "yes" ? "true" : "false", label)), String(allowed[field.key] ?? "false"))
+    else if (field.values?.length) f.select("try.value." + field.key, field.label, field.values.map(({ id, label }) => choice(id, label)), String(allowed[field.key] ?? field.values[0]!.id))
     else f.field("try.value." + field.key, field.label, String(allowed[field.key] ?? samples[field.kind]))
   }
   const inputs = (changes: Record<string, string>) => f.panel.fields.map(field => changes[field.key] ?? field.value)

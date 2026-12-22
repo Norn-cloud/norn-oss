@@ -4,7 +4,8 @@ import { currencyDigits, isCurrency, money } from "./work-items.ts"
 export type FormulaOp = "add" | "sub" | "mul"
 export type Formula = string | { op: FormulaOp; left: Formula; right: Formula }
 export type MeasureKind = "text" | "int" | "bool" | "date" | "money" | "decimal"
-export type Measure = { key: string; label: string; kind: MeasureKind; required: boolean; scale: number; currency: string; formula: string; lo: string; hi: string }
+export type MeasureValue = { id: string; label: string; arabic: string }
+export type Measure = { key: string; label: string; kind: MeasureKind; required: boolean; scale: number; currency: string; formula: string; lo: string; hi: string; values?: MeasureValue[] }
 export type Exact = { units: bigint; scale: number }
 
 const signs = { add: "+", sub: "-", mul: "*" } as const

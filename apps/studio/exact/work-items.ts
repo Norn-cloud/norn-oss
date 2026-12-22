@@ -1,3 +1,4 @@
+import { formatInstant } from "./record-model.ts"
 import type { DetailLayers } from "./generated-detail.ts"
 import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
@@ -20,6 +21,7 @@ const monthName = (index: number, language: string) => (isArabic(language) ? ara
 export function timestamp(iso: string, language = "en") {
   const instant = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(iso) ? Date.parse(iso) : NaN
   if (!Number.isFinite(instant)) return iso
+  if (new Date(instant).getTimezoneOffset() !== 0) return formatInstant(new Date(instant).toISOString())
   const utc = new Date(instant), pad = (part: number) => String(part).padStart(2,"0")
   return rightToLeft(utc.getUTCDate() + " " + monthName(utc.getUTCMonth(), language) + " " + utc.getUTCFullYear() + (isArabic(language) ? "، " : ", ") +
     pad(utc.getUTCHours()) + ":" + pad(utc.getUTCMinutes()) + " UTC", language)

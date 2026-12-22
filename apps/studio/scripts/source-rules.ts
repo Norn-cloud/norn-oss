@@ -18,7 +18,7 @@ type Test = { either?: boolean | undefined; conditions: Condition[] }
 type Place = { node: ts.CallExpression; condition: ts.Expression; code: string; list: ts.ArrayLiteralExpression }
 type Action = { name: string; id: string; spec: ts.ObjectLiteralExpression; ctx: string; bindings: Map<string, { object: string; mode: string }>; inputs: Map<string, ts.Expression>; own: string; refusal: ts.ArrayLiteralExpression | undefined; places: Place[]; names: Map<string, string>; statement: ts.Statement }
 type Refusal = { name: string; code: string; label: string; status: string }
-type Reading = { module: SourceModule; file: ts.SourceFile; namespace: string; domain: string; constants: Map<string, ts.Expression>; refusals: Map<string, Refusal>; objects: Map<string, { name: string; spec: ts.ObjectLiteralExpression }>; actions: Action[]; words: Map<string, string>; said: { type: string; texts: string[]; arabic: string }[]; lexicon: Lexicon | undefined }
+type Reading = { module: SourceModule; file: ts.SourceFile; namespace: string; domain: string; constants: Map<string, ts.Expression>; refusals: Map<string, Refusal>; objects: Map<string, { name: string; spec: ts.ObjectLiteralExpression }>; actions: Action[]; words: Map<string, string>; arabic: Map<string, string>; said: { type: string; texts: string[]; arabic: string }[]; lexicon: Lexicon | undefined }
 type Lexicon = { entries: ts.ArrayLiteralExpression; locales: string[]; refusals: Map<string, ts.Expression> }
 
 const comparing = { gt: "gt", ge: "ge", lt: "lt", le: "le", eq: "eq", ne: "ne" } as const
@@ -72,7 +72,7 @@ function read(module: SourceModule): Reading | undefined {
   })
   if (domains.length !== 1) return undefined
   const { name: domain, namespace } = domains[0]!
-  const reading: Reading = { module, file, namespace, domain, constants, refusals: new Map(), objects: new Map(), actions: [], words: new Map(), said: [], lexicon: undefined }
+  const reading: Reading = { module, file, namespace, domain, constants, refusals: new Map(), objects: new Map(), actions: [], words: new Map(), arabic: new Map(), said: [], lexicon: undefined }
   for (const [name, node] of constants) {
     const call = called(node, "Norn"), alone = call?.name === "lexicon" && call.args.length === 1, spec = call?.args[alone ? 0 : 1]
     if (!call || !spec || !ts.isObjectLiteralExpression(spec) || (!alone && path(call.args[0]!)?.join(".") !== domain)) continue
@@ -95,7 +95,11 @@ function read(module: SourceModule): Reading | undefined {
       if (target.get("kind") === "refusal") lexicon.refusals.set(target.get("code") ?? "", entry)
       const type = target.get("objectType") ?? "", named = target.get("property") ?? (type || target.get("actionId"))?.split(".").at(-1)
       if (arabic) reading.said.push({ type, texts: [...label ? [label] : [], ...named && target.get("kind") !== "enumValue" ? [words(named)] : []], arabic })
-      if (label) reading.words.set([target.get("kind"), target.get("objectType") ?? target.get("actionId") ?? target.get("code"), target.get("property")].filter(Boolean).join("/"), label)
+      const place = [target.get("kind"), target.get("objectType") ?? target.get("actionId") ?? target.get("code"), target.get("property"), target.get("value")].filter(Boolean).join("/")
+      if (label) reading.words.set(place, label)
+      if (arabic) reading.arabic.set(place, arabic)
+      const several = (locale: string) => text(entries(entries(member(item, "plural")).find(([key]) => key === locale)?.[1]).find(([key]) => key === "other")?.[1]), many = several("en"), arabicMany = several("ar")
+      if (many && arabicMany) reading.said.push({ type, texts: [many], arabic: arabicMany })
     }
   }
   for (const [name, node] of constants) {
@@ -285,7 +289,11 @@ function objectRules(reading: Reading, type: string) {
   const types = properties.map(([key, node]) => ({ key, typed: typeOf(reading, node) }))
   const only = new Map(types.flatMap(({ key, typed }) => typed?.choices?.length === 1 && isCurrency(typed.choices[0]!) ? [["@" + key, typed.choices[0]!] as const] : []))
   for (const { key, typed } of types) {
-    if (typed) known.set(key, { key, label: reading.words.get("property/" + id + "/" + key) ?? words(key), required: typed.kind !== "text" || !!typed.choices, formula: "", kind: typed.kind, scale: typed.scale, currency: only.get(typed.currency) ?? typed.currency, lo: typed.lo, hi: typed.hi })
+    if (typed) known.set(key, { key, label: reading.words.get("property/" + id + "/" + key) ?? words(key), required: typed.kind !== "text" || !!typed.choices, formula: "", kind: typed.kind, scale: typed.scale, currency: only.get(typed.currency) ?? typed.currency, lo: typed.lo, hi: typed.hi,
+      ...(typed.choices?.length ? { values: typed.choices.map(value => {
+        const place = "enumValue/" + id + "/" + key + "/" + value
+        return { id: value, label: reading.words.get(place) ?? (/^[a-z][a-z0-9_]*$/.test(value) ? words(value) : value), arabic: reading.arabic.get(place) ?? "" }
+      }) } : {}) })
   }
   const found: Found[] = [], locked = new Map<string, { key: string; label: string; actions: string[] }>()
   for (const action of actions) for (const place of action.places) {

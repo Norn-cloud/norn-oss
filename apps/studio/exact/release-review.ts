@@ -2,9 +2,9 @@ import type { Measure } from "./formula.ts"
 import { ruleWords } from "./rule-grid.ts"
 import type { PastReport, RuleRow } from "./rule-table.ts"
 
-export type RuleChange = { app: string; object: string; measures: Measure[]; actions: { id: string; label: string }[]; before: RuleRow | null; after: RuleRow | null }
+export type RuleChange = { app: string; object: string; measures: Measure[]; actions: { id: string; label: string }[]; before: RuleRow | null; after: RuleRow | null; arabic?: Record<string, string> }
 export type WaitingRecords = { fits: string[]; refused: string[]; freed: string[] }
-export type RuleEffect = { app: string; object: string; past: PastReport | null; problem: string; waiting: WaitingRecords | null; blocked: string[]; steps: string[]; people: string[] }
+export type RuleEffect = { app: string; object: string; past: PastReport | null; problem: string; waiting: WaitingRecords | null; blocked: string[]; steps: string[]; people: string[]; arabic?: Record<string, string> }
 export type WriteFinding = { action: string; object: string; app: string }
 export type ReleaseStory = {
   checked: boolean; rules: RuleChange[]; changes: string[]; effects: RuleEffect[]
@@ -29,7 +29,24 @@ export function stopsWork(locale: string, story: Pick<ReleaseStory, "effects">):
   ])
 }
 
-export function reviewStory(locale: string, story: ReleaseStory): ReviewStory {
+function inWords(locale: string, story: ReleaseStory): ReleaseStory {
+  if (!locale.startsWith("ar")) return story
+  const said = (names: Record<string, string> | undefined) => (label: string) => names && Object.hasOwn(names, label) ? names[label]! : label
+  return {
+    ...story,
+    rules: story.rules.map(rule => {
+      const word = said(rule.arabic)
+      return { ...rule, object: word(rule.object), measures: rule.measures.map(measure => ({ ...measure, label: word(measure.label) })), actions: rule.actions.map(action => ({ ...action, label: word(action.label) })) }
+    }),
+    effects: story.effects.map(effect => {
+      const word = said(effect.arabic)
+      return { ...effect, object: word(effect.object), blocked: effect.blocked.map(word), steps: effect.steps.map(word) }
+    }),
+  }
+}
+
+export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
+  const story = inWords(locale, given)
   const { say, amount } = ruleWords(locale, [])
   const line = (id: string, text: string, rest: Partial<ReviewLine> = {}): ReviewLine => ({ id, text, tone: "", app: "", section: "", item: "", link: "", ...rest })
   const joined = (names: string[]) => names.length <= named ? series(locale, names) : say("{names} and {count} more", { names: series(locale, names.slice(0, named)), count: amount(names.length - named) })
