@@ -1,3 +1,4 @@
+import type { PastReport, RuleSheet } from "./rule-table.ts"
 import type { ReviewReading, ReviewSource } from "./review.ts"
 import type { AppTerm } from "./blueprint.ts"
 import type { AccessPage } from "./access-matrix.ts"
@@ -50,6 +51,7 @@ export type StudioPanel = Selection & {
   starters?: Entry[]
   actionOverview?: ActionOverview | null
   path?: GraphInput | null
+  sheet?: RuleSheet | null
   cases?: Entry[]
   stamp: string
   release: string
@@ -78,4 +80,4 @@ export type StudioPanel = Selection & {
   testing: string
 }
 export type { StudioAction } from "./studio-boundary.ts"
-export type Outcome = Selection & { field?: string; outcome:string; stopped:string; observed:string; checks:Entry[]; ok: boolean; message: string; lines: string[]; samples: MappingSample[]; trace?: TraceStep[]; restart: boolean }
+export type Outcome = Selection & { field?: string; outcome:string; stopped:string; observed:string; checks:Entry[]; ok: boolean; message: string; lines: string[]; samples: MappingSample[]; trace?: TraceStep[]; past?: PastReport; restart: boolean }

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { FormRefusal } from "../scripts/studio-form-errors.ts"
 import { ruleHarness } from "./rule-harness.ts"
 
-const passive = ["publish", "review", "discard", "start", "stop", "export", "undo", "rebase", "restore"]
+const passive = ["publish", "review", "discard", "start", "stop", "export", "undo", "rebase", "restore", "try", "keep", "past"]
 const sections = ["apps", "transfer", "model", "page", "surfaces", "blocks", "views", "data", "rules", "vocabulary", "roles", "groups"]
 const raw = /RegExp|Expected |Missing key|JSON Parse|\["|\[\d+\]|is not a function|^[a-z]+\.[a-z]|Enter a [aeiou]/
 
@@ -46,7 +46,7 @@ test("an empty name or message is refused on its own field", async () => {
   const refusal = (section: string, item: string, command: string, changes: Record<string, string>) =>
     studio.run(section, item, command, changes, "site-requests").then(() => undefined, (error) => [error.field, error.message])
   try {
-    expect(await refusal("rules", "+", "save", { label: "" })).toEqual(["label", "Write the message people will see."])
+    expect(await refusal("rules", "", "add", { "edit.row": "create", "edit.column": "amount", "edit.operator": "gt", "edit.value": "5", "edit.label": "" })).toEqual(["edit.label", "Write the message people will see."])
     expect(await refusal("apps", "+records", "create", { title: "" })).toEqual(["title", "Write the app name."])
     expect(await refusal("apps", "+records", "create", { title: "Visits", space: "" })).toEqual(["space", "Write the space."])
   } finally { studio.close() }
@@ -55,7 +55,7 @@ test("an empty name or message is refused on its own field", async () => {
 test("names in any script get a working key", async () => {
   const studio = await setup()
   try {
-    await studio.run("rules", "+", "save", { label: "اكتب مبلغًا موجبًا", field: "amount", operator: "gt", value: "0" }, "site-requests")
+    await studio.run("rules", "", "add", { "edit.row": "create", "edit.column": "amount", "edit.operator": "le", "edit.value": "0", "edit.label": "اكتب مبلغًا موجبًا" }, "site-requests")
     await studio.run("model", "+", "save", { label: "٢ الموقع" }, "site-requests")
     await studio.run("apps", "+records", "create", { title: "طلبات المواقع" })
     expect(studio.project().objects.map((object) => object.name)).toContain("طلبات المواقع")

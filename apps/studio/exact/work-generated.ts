@@ -7,7 +7,7 @@ import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
   type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
-import { brokenLimit, type ChangeText, type LimitText } from "./rule-limits.ts"
+import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
 
 const accents = ["indigo", "emerald", "amber", "violet"] as const
 const definition = "0".repeat(64)
@@ -158,9 +158,12 @@ function surfaceField(model: MemberModel, object: GeneratedObject, field: Genera
 
 const stepFields = ["record_ref", "revision", "step_label", "from_stage", "to_stage", "actor_id", "occurred_at"]
 
+const stepLog = (model: MemberModel, object: GeneratedObject) =>
+  model.objects.find(entry => entry.type === object.domain + ".StepEvent" && entry.links.some(link => link.target === object.type))
+
 function stepped(model: MemberModel, object: GeneratedObject, row: CellRow, locale?: string): Pick<WorkItem, "steps"> {
   const { reference, revision } = row.values
-  const events = model.objects.find(entry => entry.type === object.domain + ".StepEvent" && entry.links.some(link => link.name === "record" && link.target === object.type))
+  const events = stepLog(model, object)
   if (!events || !stepFields.every(key => events.fields.some(field => field.key === key)) || typeof reference !== "string" ||
       typeof revision !== "number" || object.fields.some(field => field.marking)) return {}
   const prefix = object.domain + "."
@@ -399,7 +402,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   for (const field of fields) if (field.required && !field.value && field.options?.length === 1 && field.code !== "known") field.value = field.options[0]!.id
   const transition = transitionFor(object, action)
   const consumed = action.bindings.filter(b => b.mode === "consume").map(labelOf)
-  const produced = action.bindings.filter(b => b.mode === "produce" && !(object.type === object.domain + ".Record" && b.objectType === object.domain + ".StepEvent")).map(labelOf)
+  const produced = action.bindings.filter(b => b.mode === "produce" && b.objectType !== stepLog(model, object)?.type).map(labelOf)
   const move = transition ? undefined : action.moves.find(item => item.binding === own?.name)
   const outcomes: WorkOutcome[] = [
     ...transition && row ? [{ kind: "moves" as const, value: stateWord(object, transition.to), detail: "" }] : [],
@@ -469,9 +472,9 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     if (input.money) return shownMoney(input, answers)
     return kind === "date" ? localDate(String(value), scope.context.locale) : kind === "instant" ? localInstant(String(value), scope.context.locale) : kind === "int" || kind === "decimal" ? formatNumber(String(value)) : input.supply === "entry" ? input.values[String(value)] ?? humanize(String(value)) : ""
   }
-  const amountText = (input: GeneratedInput, value: bigint, answers: Readonly<Record<string, string>>) => {
-    const currency = currencyFor(input, answers)
-    return !input.money ? formatNumber(String(value)) : currency ? money(value, currency) : ""
+  const amountText = (input: GeneratedInput, value: bigint | string, answers: Readonly<Record<string, string>>) => {
+    const currency = currencyFor(input, answers), minor = !currency ? undefined : typeof value === "string" ? minorUnits(value, currency) : value
+    return !input.money ? formatNumber(String(value)) : minor === undefined ? "" : money(minor, currency!)
   }
   const apart = (text: string) => text && scope.context.locale?.startsWith("ar") && !/^[\u2066\u2067]/.test(text) ? "\u2068" + text + "\u2069" : text
   const limit = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]): LimitText | undefined => {
@@ -479,6 +482,10 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const preferred = [...changed, ...action.input.filter(item => !item.money).map(item => item.key)]
     const range = (key: string) => {
       const type = action.input.find(item => item.key === key)?.type
+      if (type?.kind === "decimal") {
+        const scale = type.scale, edge = (value: unknown, open: bigint) => { const own = exactOf(value); return own && own.scale <= scale ? own.steps * 10n ** BigInt(scale - own.scale) : open }
+        return { lo: edge(type.lo, -(10n ** 18n)), hi: edge(type.hi, 10n ** 18n), scale }
+      }
       return type?.kind === "int" ? { lo: BigInt(type.lo ?? Number.MIN_SAFE_INTEGER), hi: BigInt(type.hi ?? Number.MAX_SAFE_INTEGER) } : undefined
     }
     for (const rule of action.limits) {
@@ -488,7 +495,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       const field = target?.fields.find(item => item.key === rule.field!.property)
       const own = "input" in rule.value ? action.input.find(item => item.key === (rule.value as { input: string }).input) : undefined
       const values = { ...row?.values, ...input }
-      const show = (value: bigint | string) => typeof value === "string" ? localDate(value, scope.context.locale) : own ? amountText(own, value, answers)
+      const show = (value: bigint | string) => typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value) ? localDate(value, scope.context.locale) : own ? amountText(own, value, answers)
         : field && (!field.money || currencyIn(field, values)) ? cellText(field, String(value), values, scope.context.locale) : ""
       const name = own?.label ?? field?.label ?? "", value = show(broken.value), bound = show(broken.bound)
       if (!name || !value || !bound) continue
@@ -793,19 +800,18 @@ function bindingsFor(model: MemberModel, adapter: ReturnType<typeof generatedAda
 }
 
 const icons = ["purchasing", "package", "document", "people", "chart", "calendar", "collections", "review", "timer", "book", "requests", "mapper", "mail", "list", "activity", "history"]
-const meant: readonly [RegExp, string][] = [[/event|history|log$/i, "history"], [/person|people|employee|member|customer|supplier|vendor/i, "people"], [/order|purchase/i, "purchasing"],
+const meant: readonly [RegExp, string][] = [[/event|history|log$/i, "history"], [/person|people|employee|member|customer|supplier|vendor/i, "people"], [/purchase/i, "purchasing"], [/order/i, "purchasing"],
   [/product|item|stock|parcel|shipment/i, "package"], [/invoice|bill|payment|receipt|contract/i, "document"], [/shift|leave|booking|schedule/i, "calendar"], [/request|ticket/i, "requests"]]
 
-function distinctIcons(model: MemberModel, types: readonly string[]) {
-  const chosen = new Map<string, string>(), taken = new Set<string>()
+function distinctIcons(model: MemberModel, types: readonly string[], used: readonly string[]) {
+  const chosen = new Map<string, string>(), taken = new Set(used)
   const put = (type: string, icon: string) => { chosen.set(type, icon); taken.add(icon) }
   const icon = (type: string) => model.objects.find(object => object.type === type)!.icon
   const sorted = [...types].sort()
   for (const type of sorted) if (icon(type)) put(type, icon(type))
-  for (const type of sorted) {
-    const natural = meant.find(([pattern]) => pattern.test(type.slice(type.indexOf(".") + 1)))?.[1]
-    if (!chosen.has(type) && natural && !taken.has(natural)) put(type, natural)
-  }
+  const natural = new Map(sorted.map(type => [type, meant.find(([pattern]) => pattern.test(type.slice(type.indexOf(".") + 1)))]))
+  for (const meaning of meant) for (const type of sorted)
+    if (natural.get(type) === meaning && !chosen.has(type) && !taken.has(meaning[1])) put(type, meaning[1])
   for (const type of sorted) if (!chosen.has(type)) {
     const start = [...type].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)!) % 65521, 7) % icons.length
     const order = [...icons.slice(start), ...icons.slice(0, start)]
@@ -814,9 +820,9 @@ function distinctIcons(model: MemberModel, types: readonly string[]) {
   return chosen
 }
 
-export function generatedPages(model: MemberModel) {
+export function generatedPages(model: MemberModel, used: readonly string[] = []) {
   const shown = model.domains.flatMap((domain, index) => domain.objects.map(type => ({ domain, type, accent: accents[index % accents.length]! })))
-  const marks = distinctIcons(model, shown.map(item => item.type).filter(type => !model.objects.find(object => object.type === type)!.desk))
+  const marks = distinctIcons(model, shown.map(item => item.type).filter(type => !model.objects.find(object => object.type === type)!.desk), used)
   return shown.flatMap(({ domain, type, accent }) => {
     const object = model.objects.find(item => item.type === type)!
     if (object.desk) return []

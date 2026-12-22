@@ -1,5 +1,5 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use SegmentTrack, tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle from "./registry.contract"
+use tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle, PillSwitch, pill from "./registry.contract"
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 use Line, Viewport, SampleChip from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
@@ -340,7 +340,7 @@ component SheetEditor
             text `${focusField.from} → ${draft.target}.${focusField.to} · ${focusField.held == 1 ? t("1 row held") : t("{count} rows held", count=focusField.held)}` font="type.strong"
             if selected == 3
               text draft.explanation color="ink.muted" font="type.row"
-            OptionControl(options=draft.sources, selected=focusField.from, label=t("Source column"), pick=assign, tid="use")
+            OptionControl(options=draft.sources, selected=focusField.from, label=t("Source column"), pick=assign, tid="use", tabs=false)
             HairlineTable()
               for result in focusField.cells key=result.id
                 row class=Line
