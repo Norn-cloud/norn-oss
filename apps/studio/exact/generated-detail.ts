@@ -8,14 +8,14 @@ import { formatNumber, localDate, localDayOf } from "./record-model.ts"
 export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 6, events: 3, lines: 5, more: 45 } as const
 
 export type DetailStep = { id: string; label: string; state: "done" | "current" | "upcoming" | "stopped"; by: string; initials: string; at: string }
-export type DetailFact = { id: string; label: string; value: string; icon: string; initials: string; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
+export type DetailFact = { id: string; explained: boolean; label: string; value: string; icon: string; initials: string; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
   linkType: string; linkId: string; trend: TrendData }
 export type DetailOnward = { id: string; label: string; page: string; record: string }
 export type DetailLine = { id: string; title: string; code: string; status: string; tone: string; note: string; amount: string }
 export type DetailLines = { label: string; page: string; count: number; items: DetailLine[]; more: DetailLine[] }
 export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailLayers = {
-  icon: string; lead: string; leadLabel: string; visual: "" | "limit" | "part" | "pair" | "locked"; label: string; other: string
+  icon: string; lead: string; leadLabel: string; leadField: string; figureField: string; visual: "" | "limit" | "part" | "pair" | "locked"; label: string; other: string
   limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines
 }
 

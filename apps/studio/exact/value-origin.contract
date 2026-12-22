@@ -1,0 +1,341 @@
+use glyph, glyphDir, IconSmall, IconControl, Writing, RowChevron, Rule, PillAction from "./controls.contract"
+use WorkLink from "./registry.contract"
+use SkeletonLine from "./shell.contract"
+
+shape Known
+  state: string
+  text: string
+
+shape OriginRef
+  kind: string
+  source: string
+  type: string
+  id: string
+  field: string
+  commit: number
+  at: string
+
+shape OriginStep
+  id: string
+  label: string
+  text: string
+
+shape OriginMethod
+  state: string
+  kind: string
+  name: string
+  version: string
+  steps: OriginStep[]
+
+shape OriginInput
+  id: string
+  label: string
+  detail: string
+  value: Known
+  ref: OriginRef
+
+shape OriginInputs
+  state: string
+  items: OriginInput[]
+  more: bool
+
+shape OriginSource
+  id: string
+  field: string
+  system: string
+  record: string
+  version: string
+  fields: string
+  rule: string
+  at: Known
+
+shape OriginSources
+  state: string
+  items: OriginSource[]
+  more: bool
+
+shape OriginChange
+  id: string
+  version: number
+  commit: number
+  at: string
+  first: bool
+  fields: string
+  who: Known
+  act: Known
+  why: Known
+  before: Known
+  after: Known
+
+shape OriginChanges
+  state: string
+  items: OriginChange[]
+  more: bool
+
+shape OriginUse
+  id: string
+  kind: string
+  label: string
+  how: string
+
+shape OriginUses
+  state: string
+  items: OriginUse[]
+  more: bool
+
+shape OriginPlace
+  type: string
+  id: string
+
+shape OriginDetail
+  id: string
+  text: string
+
+shape LimitLine
+  id: string
+  place: string
+  value: string
+  change: string
+  before: string
+  by: string
+  at: string
+  release: number
+
+shape ValueOrigin
+  available: bool
+  label: string
+  subject: string
+  value: Known
+  trueAt: Known
+  learnedAt: Known
+  method: OriginMethod
+  limits: LimitLine[]
+  inputs: OriginInputs
+  sources: OriginSources
+  changes: OriginChanges
+  uses: OriginUses
+  record: OriginPlace
+  technical: OriginDetail[]
+
+fn knownText(item: Known): string = item.state == "shown" ? item.text : item.state == "hidden" ? t("Hidden from you") : item.state == "empty" ? t("Blank") : item.state == "not-recorded" ? t("Not recorded") : t("Not available yet")
+fn knownInk(item: Known): string = item.state == "shown" ? "ink.primary" : "ink.muted"
+fn methodText(method: OriginMethod): string = method.state == "hidden" ? t("Hidden from you") : method.state == "unavailable" ? t("Not available yet") : method.state == "not-recorded" ? t("This page works it out, but the calculation isn’t recorded.") : method.kind == "count" ? t("A count of the records below.") : method.kind == "total" ? t("The amounts below, added together.") : method.kind == "difference" ? t("The first value below, less the second.") : method.kind == "product" ? t("The two values below, multiplied.") : method.kind == "running" ? t("It starts at zero, and an action adds to it each time.") : method.kind == "sum" ? t("The two values below, added together.") : method.kind == "copied" ? t("Copied from the source below.") : method.kind == "estimate" ? t("An estimate, not a recorded value.") : method.kind == "entered" ? t("Entered in a step, not calculated.") : t("Saved on the record. No calculation is shown for it.")
+fn stepText(step: OriginStep): string = step.id == "from" ? t("Records counted") : step.id == "add" ? t("Records added") : step.id == "amount" ? t("Amount added") : step.id == "by" ? t("Added by") : step.id == "who" ? t("Entered by") : step.id == "step" ? t("Step") : step.id == "is" ? (step.label == "" ? t("Counted as") : step.label) : step.id == "rule" ? t("Rule") : t("Source fields")
+fn limitChange(l: LimitLine): string = l.change == "none" ? t("no change recorded") : l.change == "unread" ? t("earlier history isn’t available") : l.change == "removed" ? (l.by == "" ? t("removed") : t("removed by {name}", name=l.by)) : l.change == "added" ? (l.by == "" ? t("added") : t("added by {name}", name=l.by)) : l.change == "raised" ? (l.by == "" ? t("raised from {value}", value=l.before) : t("raised from {value} by {name}", value=l.before, name=l.by)) : l.by == "" ? t("lowered from {value}", value=l.before) : t("lowered from {value} by {name}", value=l.before, name=l.by)
+fn limitHead(l: LimitLine): string = l.value == "" ? (l.change == "unread" ? t("Limit") : l.place == "now" ? t("No limit now") : t("No limit")) : l.place == "now" ? t("Limit now {value}", value=l.value) : l.place == "later" ? t("Then {value}", value=l.value) : t("Limit {value}", value=l.value)
+fn limitText(l: LimitLine): string = limitHead(l) + " · " + limitChange(l) + (l.at == "" ? "" : " · " + l.at + " · " + t("release {number}", number=`${l.release}`))
+fn stepName(text: string): string = text == "Created" ? t("Created") : text == "Edited" ? t("Edited") : text
+fn detailText(id: string): string = id == "type" ? t("Record type") : id == "record" ? t("Record ID") : id == "field" ? t("Field ID") : id == "action" ? t("Action ID") : id == "version" ? t("Record version") : t("Change number")
+fn gapText(changes: OriginChange[]): string = changes.filter(c => c.who.state == "unavailable").length > 0 ? t("Some changes don’t show who made them, why, or the value before.") : changes.filter(c => c.before.state == "unavailable").length > 0 ? t("The value before each change isn’t available here yet.") : ""
+fn useText(entry: OriginUse): string = entry.how == "checks" ? t("Checked when somebody does this step") : entry.how == "reads" ? t("Used when somebody does this step") : entry.how == "changes" ? t("Can change it") : entry.how == "currency" ? t("Shown in this currency") : entry.how == "adds" ? t("Adds it up") : entry.how == "calculates" ? t("Worked out from it") : t("Shows it")
+fn useIcon(kind: string): string = kind == "view" ? "chart" : kind == "action" ? "activity" : "list"
+
+component OriginValue
+  props
+    label: string
+    press: action
+    tid: string
+  slot
+  view
+    button display="flex" align-items="center" gap="space.sm" padding=0 border-width=0 border-radius="radius.row" background-color="transparent" color="ink.primary" font="type.row" text-align="start" cursor="pointer" min-width=0 max-width="100%" text-decoration-line="underline" text-decoration-style="dotted" text-decoration-color="transparent" press=press title=t("Where did this come from?") aria-label=(label + ". " + t("Where did this come from?")) aria-haspopup="dialog" testId=tid
+      :hover
+        text-decoration-color="ink.primary"
+      :focus-visible
+        text-decoration-color="ink.primary" outline="size.stroke solid rail.focus"
+      @media (max-width: 819px)
+        padding="space.lg 0" margin="calc(-1 * space.lg) 0"
+      children
+
+component OriginLinkAction
+  props
+    label: string
+    press: action
+    tid: string
+  view
+    button class=WorkLink padding-inline=0 align-self="flex-start" max-width="100%" color="ink.muted" press=press aria-label=(label + ". " + t("Where did this come from?")) aria-haspopup="dialog" testId=tid
+      image glyph("help") class=IconSmall aria-hidden=true
+      text t("Where did this come from?") font="type.meta" min-width=0 overflow-wrap="anywhere"
+
+component OriginSection
+  props
+    title: string
+    tid: string
+  slot
+  view
+    column gap="space.md" min-width=0 padding="space.xl 0" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" testId=tid
+      text title font="type.section" color="ink.primary" role="heading" aria-level=3 overflow-wrap="anywhere"
+      children
+
+component OriginFact
+  props
+    label: string
+    value: Known
+  view
+    row gap="space.lg" align-items="baseline" min-width=0
+      text label font="type.row" color="ink.muted" width="42%" flex-shrink=0 overflow-wrap="anywhere"
+      text knownText(value) font="type.row" color=knownInk(value) flex=1 min-width=0 overflow-wrap="anywhere"
+
+component OriginChangeRow
+  props
+    change: OriginChange
+  derive moved = change.before.state == "shown" or change.after.state == "shown" or change.after.state == "empty"
+  view
+    row gap="space.lg" align-items="flex-start" min-width=0 role="listitem" testId=`origin-change-${change.id}`
+      image glyph(change.first ? "plus" : "history") class=IconSmall color="ink.muted" margin-top="space.xs" aria-hidden=true
+      column flex=1 min-width=0 gap="space.xs"
+        row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
+          text (change.act.state == "shown" ? stepName(change.act.text) : change.first ? t("First recorded") : t("Changed")) font="type.strong" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+          text change.at font="type.meta" color="ink.muted" white-space="nowrap"
+        if change.fields != ""
+          text change.fields font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        if moved
+          row gap="space.sm" align-items="baseline" flex-wrap="wrap" min-width=0
+            if change.first
+              text t("As") font="type.meta" color="ink.muted"
+            else if change.before.state != "unavailable"
+              text knownText(change.before) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              text t("to") font="type.meta" color="ink.muted"
+            else
+              text t("Now") font="type.meta" color="ink.muted"
+            text knownText(change.after) font="type.row" color=knownInk(change.after) overflow-wrap="anywhere"
+        if change.who.state == "shown"
+          text change.who.text font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        if change.why.state == "shown"
+          text change.why.text font="type.row" color="ink.primary" overflow-wrap="anywhere"
+
+component ValueOriginPanel
+  props
+    pin: string
+    place: OriginRef
+    depth: number
+    follow: action
+    back: action
+    dismiss: action
+    openRecord: action
+  resource writing = exactPage() as shape Writing
+  state take = 12
+  resource origin = valueOrigin(pin, place, writing.lang) as shape ValueOrigin else empty()
+  state technical = false
+  derive missing = current(origin) ? gapText(origin.changes.items) : ""
+  action toggleTechnical
+    technical = !technical
+  action showMore
+    take = take + 12
+  action again
+    refresh origin
+  action settle
+    take = 12
+    scrollIntoView("origin-top", block="start", behavior="instant")
+  task followValue when true key=`${depth}:${place.source}:${place.id}:${place.field}`
+    change(settle)
+  view
+    column min-width=0 height="100%" testId="value-origin"
+      row align-items="center" gap="space.md" min-height="size.row" padding="space.md space.xl" flex-shrink=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
+        if depth > 1
+          button class=WorkLink press=back aria-label=t("Back") title=t("Back") testId="origin-back"
+            image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
+        text t("Where did this come from?") font="type.strong" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
+        button class=WorkLink press=dismiss aria-label=t("Close") title=t("Close") testId="origin-close"
+          image glyph("close") class=IconControl aria-hidden=true
+      scroll flex=1 min-height=0 min-width=0 testId="origin-scroll"
+        column id="origin-top" min-width=0 padding="0 space.xl"
+          if failed(origin)
+            column gap="space.lg" padding="space.xl 0" align-items="flex-start" role="alert" testId="origin-failed"
+              text t("Couldn’t read where this came from. Check your connection, then try again.") font="type.row" overflow-wrap="anywhere"
+              button class=PillAction press=again
+                text t("Try again")
+          else if !current(origin)
+            column gap="space.lg" padding="space.xl 0" role="status" aria-label=t("Loading…")
+              SkeletonLine(size="row", width="40%")
+              SkeletonLine(size="stat", width="65%")
+              SkeletonLine(size="row", width="90%")
+          else if !origin.available
+            text t("This value is no longer on the page. Close this and refresh.") font="type.row" color="ink.muted" padding="space.xl 0" role="status" testId="origin-gone"
+          else
+            column gap="space.xs" padding="space.xl 0" min-width=0
+              text (origin.label == "" ? origin.subject : origin.label + " · " + origin.subject) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              text knownText(origin.value) font="type.hero" color=knownInk(origin.value) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" testId="origin-value"
+              if origin.limits.length > 0
+                column gap="space.xs" min-width=0 role="list" aria-label=t("Limit it was checked against") testId="origin-limit"
+                  for line in origin.limits key=line.id
+                    text limitText(line) font="type.row" color=(line.place == "then" ? "ink.primary" : "ink.muted") role="listitem" overflow-wrap="anywhere"
+            if origin.trueAt.state == "shown" or place.kind != "count"
+              OriginSection(title=t("When"), tid="origin-when")
+                if origin.trueAt.state == "shown"
+                  OriginFact(label=t("True as of"), value=(origin.trueAt.text == "" ? Known(state="shown", text=t("Now")) : origin.trueAt))
+                if place.kind != "count"
+                  OriginFact(label=t("Recorded here"), value=origin.learnedAt)
+            OriginSection(title=t("How it was worked out"), tid="origin-method")
+              text methodText(origin.method) font="type.row" color="ink.primary" overflow-wrap="anywhere"
+              for step in origin.method.steps key=(step.id + step.text)
+                OriginFact(label=stepText(step), value=Known(state="shown", text=(step.id == "step" ? stepName(step.text) : step.text)))
+              if origin.inputs.items.length > 0
+                column min-width=0 testId="origin-inputs"
+                  for input in origin.inputs.items.slice(0, take) key=input.id
+                    button class=WorkLink gap="space.lg" width="100%" min-width=0 padding="space.lg 0" color="ink.primary" press=follow(input.ref) disabled=(input.ref.kind == "") testId=`origin-input-${input.id}`
+                      column flex=1 min-width=0 gap="space.hair"
+                        text input.label font="type.row" overflow-wrap="anywhere"
+                        if input.detail != ""
+                          text input.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                      text knownText(input.value) font="type.strong" color=knownInk(input.value) font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+                      if input.ref.kind != ""
+                        RowChevron(dir=writing.dir)
+                if origin.inputs.items.length > take
+                  button class=WorkLink press=showMore align-self="flex-start" testId="origin-more-inputs"
+                    text t("Show more")
+                else if origin.inputs.more
+                  text t("Only the first records are listed.") font="type.meta" color="ink.muted"
+              else if origin.method.kind == "count" or origin.method.kind == "total"
+                text (origin.inputs.state == "empty" ? t("No records match.") : t("The records behind this number can’t be listed for you.")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            if place.kind == "field"
+              OriginSection(title=t("Original source"), tid="origin-sources")
+                if origin.sources.items.length == 0
+                  text (origin.sources.state == "not-recorded" and origin.inputs.items.length > 0 ? t("Worked out here from the values above.") : origin.sources.state == "not-recorded" ? t("Unknown. No outside source is shown for it.") : knownText(Known(state=origin.sources.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                for source in origin.sources.items.slice(0, take) key=source.id
+                  column gap="space.sm" min-width=0
+                    if source.field != ""
+                      text source.field font="type.strong" overflow-wrap="anywhere"
+                    OriginFact(label=t("System"), value=Known(state="shown", text=source.system))
+                    OriginFact(label=t("Source record"), value=Known(state="shown", text=source.record))
+                    OriginFact(label=t("Source version"), value=Known(state="shown", text=source.version))
+                    OriginFact(label=t("Imported"), value=source.at)
+                if origin.sources.items.length > 0 and origin.sources.more
+                  text t("Hidden from you") font="type.row" color="ink.muted"
+            OriginSection(title=t("Changes"), tid="origin-changes")
+              if origin.changes.items.length == 0
+                text (place.kind == "count" ? t("Changes to this number aren’t recorded. Open a record above to see its own changes.") : origin.changes.state == "not-recorded" ? t("No changes to show.") : knownText(Known(state=origin.changes.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              else
+                column gap="space.xl" min-width=0 role="list" aria-label=t("Changes")
+                  for change in origin.changes.items.slice(0, take) key=change.id
+                    OriginChangeRow(change=change)
+                if missing != ""
+                  text missing font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="origin-changes-gap"
+                if origin.changes.items.length > take
+                  button class=WorkLink press=showMore align-self="flex-start" testId="origin-more-changes"
+                    text t("Show more")
+                else if origin.changes.more
+                  text t("Older changes may exist.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            OriginSection(title=t("What else uses it"), tid="origin-uses")
+              if origin.uses.items.length == 0
+                text (origin.uses.state == "empty" ? t("Nothing you can see uses it.") : knownText(Known(state=origin.uses.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              for entry in origin.uses.items.slice(0, take) key=entry.id
+                row gap="space.lg" align-items="flex-start" min-width=0
+                  image glyph(useIcon(entry.kind)) class=IconSmall color="ink.muted" margin-top="space.xs" aria-hidden=true
+                  column flex=1 min-width=0 gap="space.hair"
+                    text entry.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
+                    text useText(entry) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if origin.uses.items.length > take
+                button class=WorkLink press=showMore align-self="flex-start" testId="origin-more-uses"
+                  text t("Show more")
+            if origin.technical.length > 0
+              column gap="space.lg" padding="space.xl 0" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" align-items="flex-start"
+                button class=WorkLink press=toggleTechnical aria-expanded=technical testId="origin-technical"
+                  text (technical ? t("Hide technical details") : t("Show technical details"))
+                if technical
+                  column gap="space.md" width="100%" min-width=0
+                    for entry in origin.technical key=(entry.id + entry.text)
+                      OriginFact(label=detailText(entry.id), value=Known(state="shown", text=entry.text))
+            if depth > 1 and origin.record.type != ""
+              row padding="space.xl 0" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+                button class=PillAction press=openRecord(origin.record.type, origin.record.id) testId="origin-open-record"
+                  text t("Open record")
