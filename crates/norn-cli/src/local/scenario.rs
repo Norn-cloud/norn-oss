@@ -23,8 +23,8 @@ use super::pack::{
 };
 use super::scenario_assert::{
     StepExpect, check_action_result, check_apply_result, check_defs_result,
-    check_get_object_result, check_list_objects_result, check_plan_result, render_json_summary,
-    render_text_summary, step_report_entry,
+    check_get_object_result, check_list_objects_result, check_plan_result, check_preflight_result,
+    check_replica_result, render_json_summary, render_text_summary, step_report_entry,
 };
 use super::scenario_parse::parse_scenario;
 use super::scenario_schema::scenario_json_schema;
@@ -87,6 +87,7 @@ pub(super) struct ActionStep {
     pub(super) actor: Option<LocalActor>,
     pub(super) scope: StepScope,
     pub(super) version: Option<u64>,
+    pub(super) preflight: bool,
     pub(super) input: RuntimeValue,
     pub(super) receipt_inputs: Vec<(String, String)>,
     pub(super) upload_inputs: Vec<(String, String)>,
@@ -781,6 +782,34 @@ fn run_action_step(
         Err(unbound) => return Ok(Err(unbound)),
     };
     let body = encode_action_body(&input, &step.idempotency_key)?;
+    if step.preflight {
+        let scope = format!(
+            "orgId={}&environmentId={}",
+            query.org_id.unwrap_or_default(),
+            query.environment_id.unwrap_or_default()
+        );
+        let call = |verb: &str| {
+            let request = norn_api::HttpRequest {
+                method: "POST".to_owned(),
+                path: format!("/v2/actions/{}/{verb}", step.action_id),
+                query: scope.clone(),
+                headers: BTreeMap::new(),
+                body: body.clone(),
+            };
+            cell.dispatch(&request, step.actor.as_ref())
+        };
+        let native = call("preflight");
+        let (capability, snapshot) = (call("capability"), call("snapshot"));
+        return Ok(
+            check_preflight_result(native.status, &native.body, &step.expect).and_then(|()| {
+                check_replica_result(
+                    (native.status, &native.body),
+                    (capability.status, &capability.body),
+                    snapshot.status,
+                )
+            }),
+        );
+    }
     Ok(check_action_result(
         cell.call_action(&query, step.actor.as_ref(), &step.action_id, &body),
         &step.expect,

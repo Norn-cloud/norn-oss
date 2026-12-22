@@ -270,10 +270,13 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         return Some((StatusCode::OK, rendered));
     }
     let subject = principal.subject.clone();
+    let permitted = message(action, verb, body.as_bytes())
+        .is_ok_and(|msg| hosted.permits(host, &subject, msg, now_ms));
     let readable = |cell: &Cell<E>, key: &FactKey| key_readable(host, access, &subject, cell, key);
     let caller = Caller {
         principal,
         now_ms,
+        permitted,
         readable: &readable,
     };
     let Ok(mut cell) = host.cell() else {
@@ -428,10 +431,17 @@ impl SharedV2Pack {
         let mut defs = Definitions::from_json(&parse_wire).map_err(|error| error.0)?;
         let policies = Policies::for_definitions(&defs, &access).map_err(|error| error.0)?;
         defs.authz.policies = policies.hashes();
+        defs.authz.scoped = policies.scoped(&defs);
         let policies_json =
             serde_json::to_string(&defs.authz.policies).map_err(|e| e.to_string())?;
+        let scoped_json = if defs.authz.scoped.is_empty() {
+            String::new()
+        } else {
+            let ids = serde_json::to_string(&defs.authz.scoped).map_err(|e| e.to_string())?;
+            format!("\"scoped\":{ids},")
+        };
         let prefix = format!(
-            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"checkerReceipt\":{receipt_json},\"authz\":{{\"policies\":{policies_json},\"key\":"
+            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"checkerReceipt\":{receipt_json},\"authz\":{{\"policies\":{policies_json},{scoped_json}\"key\":"
         );
         let template = DefinitionsTemplate {
             prefix: Arc::from(prefix),
@@ -494,6 +504,7 @@ pub type Cell<S> = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, S>;
 pub struct Caller<'r, S: SqlEngine> {
     pub principal: Principal,
     pub now_ms: u64,
+    pub permitted: bool,
     pub readable: &'r dyn Fn(&Cell<S>, &FactKey) -> bool,
 }
 
@@ -536,8 +547,10 @@ fn scope_wire_from_cell(scope: &CellScope) -> BTreeMap<String, String> {
 
 impl HostedCell {
     #[must_use]
-    pub fn new(defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
+    pub fn new(mut defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
         let handle = handle_key(&key);
+        let scoped = policies.scoped(&defs);
+        defs.authz.scoped.extend(scoped);
         let scope_wire = defs.scope.clone();
         let scope_key = scope_key_from_wire(&scope_wire);
         let shared = Arc::new(SharedV2Pack {
@@ -641,12 +654,12 @@ impl HostedCell {
         };
         self.shared
             .policies
-            .issue_in_scope(
+            .issue_decided(
                 &self.shared.defs,
                 &caller.principal,
                 msg,
                 &self.scope_wire,
-                &self.scope_key,
+                caller.permitted,
                 grant,
             )
             .map_err(|error| refusal("action.invalid", RefusalCategory::Invalid, &error.0))
@@ -668,6 +681,10 @@ impl HostedCell {
         caller: &Caller<'_, S>,
         msg: &ActionMsg,
     ) -> Result<(Committed, norn_cell::Receipt, super::ActionCallOutcome), Box<RefusalV2>> {
+        let declared = self.shared.defs.actions.get(&msg.action_id);
+        if let Some(refused) = declared.and_then(norn_cell_wasm::commit_refusal) {
+            return Err(Box::new(refused));
+        }
         let decided = self.decide(cell, caller, msg)?;
         if let Some(recorded) = decided.replayed {
             return self.replayed(cell, &recorded, msg);
@@ -750,6 +767,31 @@ impl HostedCell {
         ))
     }
 
+    fn permits<E: SqlEngine>(
+        &self,
+        host: &DevHost<E>,
+        subject: &str,
+        msg: ActionMsg,
+        now_ms: u64,
+    ) -> bool {
+        if self.shared.defs.server_decides(&msg.action_id) {
+            return native::preflights(host, subject, msg, now_ms);
+        }
+        self.primary(&msg)
+            .and_then(|target| native::authorizes(host, subject, &msg, &target))
+            .unwrap_or(false)
+    }
+
+    fn primary(&self, msg: &ActionMsg) -> Option<FactKey> {
+        let action = self.shared.defs.actions.get(&msg.action_id)?;
+        let name = action.trigger()?;
+        let object_type = action.binding_type(name)?;
+        Some(FactKey::new(
+            object_type.0.clone(),
+            msg.ids.get(name)?.clone(),
+        ))
+    }
+
     fn bound(&self, msg: &ActionMsg) -> Vec<FactKey> {
         self.shared
             .defs
@@ -789,15 +831,12 @@ impl HostedCell {
         {
             return None;
         }
-        let action = self.shared.defs.actions.get(&msg.action_id)?;
-        let trigger = action
-            .trigger()
-            .and_then(|name| msg.ids.get(name).map(|id| (action.binding_type(name), id)));
+        let primary = caller.permitted.then(|| self.primary(msg)).flatten();
         let readable = |key: &FactKey| (caller.readable)(cell, key);
         let mut keys: Vec<FactKey> = self
             .bound(msg)
             .into_iter()
-            .filter(|key| trigger == Some((Some(&key.object_type), &key.key)) || readable(key))
+            .filter(|key| primary.as_ref() == Some(key) || readable(key))
             .collect();
         let consumed = cell.consumed_claims(&keys).ok()?;
         let record = FactKey::new(

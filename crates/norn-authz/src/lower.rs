@@ -153,6 +153,21 @@ pub(crate) fn validate_principal_attribute_name(name: &str) -> Result<(), AuthzD
     Ok(())
 }
 
+const SUBJECT_ATTRIBUTE: &str = "verified_subject";
+
+fn principal_operand(name: &str) -> Result<&str, AuthzDiagnostic> {
+    if name == norn_ir::access_scope::SUBJECT_OPERAND {
+        return Ok(SUBJECT_ATTRIBUTE);
+    }
+    if name == SUBJECT_ATTRIBUTE {
+        return Err(AuthzDiagnostic::new(
+            AuthzCode::AccessPrincipalReserved,
+            format!("principal attribute '{name}' is reserved"),
+        ));
+    }
+    validate_principal_attribute_name(name).map(|()| name)
+}
+
 fn push_diag(diagnostics: &mut Vec<AuthzDiagnostic>, code: AuthzCode, message: impl Into<String>) {
     diagnostics.push(AuthzDiagnostic::new(code, message));
 }
@@ -250,8 +265,7 @@ fn inferred_principal_attribute(
             ));
         }
     };
-    let name = principal.principal_attribute.as_str();
-    validate_principal_attribute_name(name)?;
+    let name = principal_operand(&principal.principal_attribute)?;
     Ok((name.to_owned(), expected))
 }
 
@@ -743,11 +757,13 @@ fn lower_principal_comparison(
     principal: &PrincipalAttributeOperand,
     diagnostics: &mut Vec<AuthzDiagnostic>,
 ) -> Option<String> {
-    let name = principal.principal_attribute.as_str();
-    if let Err(diagnostic) = validate_principal_attribute_name(name) {
-        diagnostics.push(diagnostic);
-        return None;
-    }
+    let name = match principal_operand(&principal.principal_attribute) {
+        Ok(name) => name,
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            return None;
+        }
+    };
     let resource_name = string_literal(&resource.name);
     let principal_name = string_literal(name);
     let relation = match resource.op {

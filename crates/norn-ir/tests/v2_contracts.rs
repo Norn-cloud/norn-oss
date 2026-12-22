@@ -34,6 +34,9 @@ fn every_v2_contract_roundtrips_canonically_and_has_a_schema() {
         ("originMap", roundtrips::<proof::OriginMap>),
         ("viewIrV2", roundtrips::<view::ViewIrV2>),
     ];
+    let mut unreleased = corpus["actionContractV2"].clone();
+    unreleased["unreleased"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<claims::ActionContractV2>(unreleased).is_err());
     let listed = corpus["invalidIntRanges"].as_array().unwrap();
     crate::assert_hegel(64, |tc| {
         let n = tc.draw(gs::integers::<i64>());

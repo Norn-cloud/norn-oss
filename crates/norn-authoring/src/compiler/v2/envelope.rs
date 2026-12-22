@@ -709,6 +709,9 @@ impl<'a> Module<'a> {
         for action in &component_actions {
             if action.access == policy_id {
                 let roles = granted.entry(&action.contract.action_id).or_default();
+                if action.contract.global {
+                    continue;
+                }
                 roles.extend(access.roles.iter().map(String::as_str));
                 if BTreeSet::contains(&timer_targets, action.contract.action_id.as_str()) {
                     roles.insert("norn.timer");
@@ -766,6 +769,20 @@ impl<'a> Module<'a> {
             &timer_targets,
             &mut read_roles,
         );
+        for rule in self
+            .access
+            .values()
+            .copied()
+            .flat_map(|policy| &policy.abac)
+            .flat_map(|abac| &abac.rules)
+            .filter(|rule| rule.reads)
+        {
+            if let Some(readers) = read_roles.get_mut(rule.resource_type.0.as_str()) {
+                for role in &rule.roles {
+                    readers.remove(role.as_str());
+                }
+            }
+        }
         push_read_rules(
             &mut rules,
             &component_objects,

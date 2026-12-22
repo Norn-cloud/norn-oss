@@ -19,7 +19,7 @@ use super::model::{
 use super::syntax::{Namespace, Record, Scope, is_core_identifier, is_dotted_id, is_member_id};
 use crate::compiler::types::CompileError;
 
-const ACTION_MEMBERS: [&str; 16] = [
+const ACTION_MEMBERS: [&str; 18] = [
     "id",
     "review",
     "decisionBasis",
@@ -36,6 +36,8 @@ const ACTION_MEMBERS: [&str; 16] = [
     "acceptReceipt",
     "distinctFrom",
     "confidentialOutcome",
+    "global",
+    "preflightOnly",
 ];
 const MODES: [(&str, BindingMode); 3] = [
     ("consumes", BindingMode::Consume),
@@ -141,11 +143,13 @@ pub(super) fn action(
     link_writes.extend(finished.links);
     link_writes.sort_by(|a, b| (&a.alias, &a.link).cmp(&(&b.alias, &b.link)));
     let distinct_from = super::dx::distinct_from(scope, record.get("distinctFrom"), false)?;
-    let confidential_outcome = parse_confidential_outcome(scope, &record)?;
+    let confidential_outcome = parse_confidential_outcome(scope, registry, &record)?;
     let contract = ActionContractV2 {
         action_id: action_id.clone(),
         action_version: ActionVersionV2::V2,
         bindings,
+        preflight_only: flag(scope, &record, "preflightOnly")?,
+        global: flag(scope, &record, "global")?,
     };
     let (decision_basis, count_binding) = match record.get("decisionBasis") {
         Some(node) if scope.deref(node).kind() == Kind::ObjectLiteralExpression => {
@@ -211,6 +215,12 @@ fn read_aliases(lowered: &Lowered) -> BTreeSet<String> {
     read
 }
 
+fn flag(scope: &Scope, record: &Record, member: &str) -> Result<bool, CompileError> {
+    record
+        .get(member)
+        .map_or(Ok(false), |node| scope.boolean(node))
+}
+
 fn parse_action_access(
     scope: &Scope,
     record: &Record,
@@ -230,6 +240,7 @@ fn parse_action_access(
 
 fn parse_confidential_outcome(
     scope: &Scope,
+    registry: &Registry,
     record: &Record,
 ) -> Result<Vec<MarkingId>, CompileError> {
     let Some(node) = record.get("confidentialOutcome") else {
@@ -240,6 +251,29 @@ fn parse_confidential_outcome(
         return Err(CompileError::new(
             "NORN-V2-LITERAL",
             "confidentialOutcome must list at least one non-public marking; omit confidentialOutcome for a public outcome",
+            node,
+        ));
+    }
+    let carried = |id: &MarkingId| {
+        registry
+            .objects
+            .values()
+            .chain(registry.base_objects.values())
+            .any(|object| {
+                object.markings.contains(id)
+                    || object
+                        .properties
+                        .values()
+                        .any(|property| property.markings.contains(id))
+            })
+    };
+    if let Some(id) = ids.iter().find(|id| !carried(id)) {
+        return Err(CompileError::new(
+            "NORN-V2-ACCESS",
+            format!(
+                "confidentialOutcome names {}, which no object or property carries",
+                id.0
+            ),
             node,
         ));
     }

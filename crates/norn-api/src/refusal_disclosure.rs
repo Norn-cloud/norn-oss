@@ -72,6 +72,9 @@ where
     fn requires_authority_identity(&self) -> bool {
         self.inner.requires_authority_identity()
     }
+    fn authority_failure(&self) -> Option<String> {
+        self.inner.authority_failure()
+    }
     fn admits_model(&self, object_types: &[norn_ir::ObjectTypeDef]) -> Result<(), Refusal> {
         self.inner.admits_model(object_types)
     }
@@ -80,6 +83,9 @@ where
     }
     fn declassify(&self, actor: &str, marking_id: &str) -> bool {
         self.inner.declassify(actor, marking_id)
+    }
+    fn audits(&self, actor: &str) -> bool {
+        self.inner.audits(actor)
     }
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
         (self.build_request)(request)

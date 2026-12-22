@@ -204,7 +204,7 @@ pub fn decide_with_catalog<H: CellHost + ?Sized>(
                 masked_fields: masked,
                 reveal_prompt: reveal,
             },
-            commit: Some(commit),
+            commit: (!action.def.contract.preflight_only).then_some(commit),
             replayed: None,
         },
         Err(stopped) => Decided {
@@ -791,6 +791,15 @@ fn claims(
         })
         .collect();
     Ok((delta, reads))
+}
+
+#[must_use]
+pub fn commit_refusal(action: &Action) -> Option<RefusalV2> {
+    action
+        .def
+        .contract
+        .preflight_only
+        .then(|| unauthorized("this action is preflight-only and cannot commit".to_owned()))
 }
 
 fn unauthorized(code: String) -> RefusalV2 {

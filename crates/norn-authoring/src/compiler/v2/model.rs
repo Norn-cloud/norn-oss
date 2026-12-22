@@ -360,6 +360,17 @@ pub struct AbacRuleDecl {
     pub resource_type: ObjectTypeName,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resource: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub principal: BTreeMap<String, PrincipalMatch>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrincipalMatch {
+    pub attribute: String,
+    pub op: norn_ir::access::ResourceCompareOp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

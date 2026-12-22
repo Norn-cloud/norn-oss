@@ -573,12 +573,21 @@ entries = ["GET /v1/objects/{type} CellAuthz Reads", "GET /v1/objects/{type}/{id
 
 [features.lineage]
 role = "Authorized reader of object history and sources"
-when = "Every revision used in the latest window, including any comparison baseline, has a matching receipt, clear evidence and current read and source permissions"
-success = "Return changes to current fields for up to 32 latest revisions, newest first, with truncation and any same-commit source declarations"
-forbid = "Accepting historical or other unsupported selectors, disclosing historical values or hidden history, or treating a reported source as independently proven"
+when = "Every revision used in the latest window, including any comparison baseline, has a matching receipt, complete marking evidence and current read and source permissions"
+success = "Return changes to current fields for up to 32 latest revisions, newest first, with truncation and any same-commit source declarations. When a property is withheld, return only the UTC days on which visible properties changed, name the withheld properties the same way on every day, and mark the history partial"
+forbid = "Accepting historical or other unsupported selectors, disclosing historical values, disclosing that or when a withheld property changed, or treating a reported source as independently proven"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable", "derived", "external"]
 entries = ["GET /v1/objects/{type}/{id}/lineage CellAuthz Reads", "sdk get_object_lineage"]
+
+[features.activity]
+role = "Authorized reader of object changes and sources"
+when = "Every retained revision of a listed object has a matching receipt, complete marking evidence and current read and source permissions"
+success = "Return recorded changes to current fields, latest day first, with the person, action, time and values before and after when nothing in the object's history is withheld. When a property is withheld, return only the UTC days on which visible properties changed, unless the reader holds the declared audit permission, which adds person, action and time but never withheld properties"
+forbid = "Listing an object the reader cannot read with its sources, disclosing that or when a withheld property changed without the audit permission, disclosing a withheld value or name to anyone, or reporting how much hidden activity was skipped"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable", "derived"]
+entries = ["GET /v1/activity CellAuthz Reads", "sdk get_activity"]
 
 [features.view]
 role = "Authorized view consumer"

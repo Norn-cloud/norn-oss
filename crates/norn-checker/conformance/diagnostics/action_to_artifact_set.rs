@@ -79,6 +79,7 @@ decls! {
     "artifact_set.lifecycle.unresolved_lifecycles", T3, Error, "{writer} writes {objectType}, whose lifecycles cannot be resolved ({reason}); its status writes fail closed", "0.1.0";
     "artifact_set.marking.duplicate", T3, Error, "marking id {id} is already declared in the base or candidate set, or a marking reference is repeated", "0.1.0";
     "artifact_set.marking.unknown", T3, Error, "marking reference {id} has no declaration in the base or candidate set", "0.1.0";
+    "artifact_set.policy.built_in_target", T3, Error, "read rule {rule} names {resource}, a built-in record type; no rule can open built-in records", "0.2.0";
     "artifact_set.policy.principal_catalog_conflict", T3, Error, "{detail}", "0.2.0";
     "artifact_set.resolution.conflicting_version", T3, Error, "artifact {artifactId} is in the artifact set at versions {first} and {second}; a resolved set holds one version of each artifact", "0.1.0";
     "artifact_set.resolution.dependency_cycle", T3, Error, "artifacts {artifactIds} depend on each other in a cycle; the set has no installation order", "0.1.0";

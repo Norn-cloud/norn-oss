@@ -286,13 +286,11 @@ fn runtime_on_slot(
             base_artifacts,
             ..LocalCellPacks::default()
         };
-        slot.runtime = Some(CellRuntime::open_engine(
-            slot.open_engine(),
-            scope,
-            now,
-            &packs,
-            None,
-        )?);
+        let opened = CellRuntime::open_engine(slot.open_engine(), scope, now, &packs, None)?;
+        for rule in opened.ignored_read_rules() {
+            tracing::warn!(rule, "ignored an installed rule on a built-in type");
+        }
+        slot.runtime = Some(opened);
     }
     let runtime = slot
         .runtime

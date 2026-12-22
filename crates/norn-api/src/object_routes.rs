@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod activity;
 mod indexed_grid;
 pub mod lineage;
 mod snapshot;

@@ -182,6 +182,9 @@ const POLICY: &[Adapter] = &[(
             return false;
         }
         let object_type = request.access.resource().object_type.as_str();
+        if object_type.starts_with("norn.") {
+            return false;
+        }
         if snapshot.declared_reads.governs(object_type) {
             let caller = ReadCaller {
                 subject_id: &actor.user_id,
@@ -192,6 +195,7 @@ const POLICY: &[Adapter] = &[(
                     "user"
                 },
                 attributes: &actor.attributes,
+                verified: actor.verified,
             };
             return if unconditional {
                 snapshot
@@ -365,6 +369,20 @@ mod tests {
             "evaluate_read",
             "current_actor(subject)",
             "current_actor(other)",
+        ),
+        (
+            POLICY_SOURCE,
+            POLICY,
+            "evaluate_read",
+            "        if object_type.starts_with(\"norn.\") {\n            return false;\n        }\n",
+            "",
+        ),
+        (
+            POLICY_SOURCE,
+            POLICY,
+            "evaluate_read",
+            "if object_type.starts_with(\"norn.\")",
+            "if !unconditional && object_type.starts_with(\"norn.\")",
         ),
     ];
 

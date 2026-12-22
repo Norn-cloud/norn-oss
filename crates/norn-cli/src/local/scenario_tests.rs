@@ -271,6 +271,101 @@ fn live_count_pins_scopes_and_records_once() {
 }
 
 #[test]
+fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("scoped-access")?;
+    ws.write(
+        "scoped.ts",
+        include_str!("../../tests/fixtures/v2/scoped.ts"),
+    )?;
+    let mut doc: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/v2/scoped.scenario.json"))?;
+    let records = [
+        ("e-ne", "north", "east"),
+        ("e-nw", "north", "west"),
+        ("e-se", "south", "east"),
+        ("e-sw", "south", "west"),
+        ("e-c1", "north", "east"),
+        ("e-m1", "north", "east"),
+    ];
+    let steps = doc["steps"].as_array_mut().ok_or("steps")?;
+    for company in [Some("north"), Some("south"), None] {
+        for branch in [Some("east"), Some("west"), None] {
+            let attributes: serde_json::Map<String, Value> =
+                [("company", company), ("branch", branch)]
+                    .into_iter()
+                    .filter_map(|(name, value)| Some((name.to_owned(), json!(value?))))
+                    .collect();
+            let actor = json!({"userId":"probe","roles":["manager"],"attributes":attributes});
+            let in_scope =
+                |record: &(&str, &str, &str)| company == Some(record.1) && branch == Some(record.2);
+            for record in &records {
+                let expect = if in_scope(record) {
+                    json!({"fields":{"company":record.1,"branch":record.2}})
+                } else {
+                    json!({"ok":false,"refusalCode":"object.not_found"})
+                };
+                steps.push(
+                    json!({"op":"get_object","type":"floor.Expense","id":record.0,
+                    "actor":actor,"expect":expect}),
+                );
+            }
+            let admitted = records.iter().filter(|record| in_scope(record)).count();
+            steps.push(
+                json!({"op":"list_objects","type":"floor.Expense","actor":actor,
+                "expect":{"count":admitted}}),
+            );
+        }
+    }
+    let path = ws.write("scoped.scenario.json", &doc.to_string())?;
+    let mut args = args_for(vec![path]);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
+fn an_installed_policy_cannot_widen_a_scoped_role() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("scoped-overlap")?;
+    ws.write(
+        "scoped.ts",
+        include_str!("../../tests/fixtures/v2/scoped.ts"),
+    )?;
+    let owner = json!({"userId": "o1", "roles": ["owner"]});
+    let mut steps = Vec::new();
+    for (role, expect) in [
+        ("inspector", json!({"ok": true})),
+        (
+            "manager",
+            json!({"ok": false, "refusalCode": "defs.refused"}),
+        ),
+    ] {
+        let artifact = json!([{
+            "irVersion": "0.1", "artifactId": "floor.wide.policy", "kind": "policy",
+            "namespace": "floor", "name": "wide", "version": "1.0.0", "lifecycle": "active",
+            "scope": {"orgId": "org_demo", "environmentId": "dev"}, "provenance": {"source": "system"},
+            "dependencies": [{"artifactId": "floor.Expense.entity", "kind": "entity", "version": "1.0.0", "required": true}],
+            "payload": {"accessVersion": "0.1", "policyId": "floor.wide", "rules": [{
+                "ruleId": "read_all", "actions": ["norn.read"], "resourceType": "floor.Expense",
+                "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": [role]}}]
+            }]}
+        }]);
+        let name = format!("{role}.artifacts.json");
+        ws.write(&name, &artifact.to_string())?;
+        steps.push(json!({"op": "plan", "artifacts": name, "actor": owner, "expect": expect}));
+    }
+    let path = ws.write(
+        "overlap.scenario.json",
+        &json!({"name": "overlap", "org": "org_demo", "env": "dev", "pack": {"source": "scoped.ts"}, "steps": steps}).to_string(),
+    )?;
+    let mut args = args_for(vec![path]);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
 fn an_active_grant_issued_by_the_counter_does_not_authorize_a_count() -> Result<(), Box<dyn Error>>
 {
     let ws = TempWorkspace::new("count-grant")?;

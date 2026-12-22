@@ -279,7 +279,8 @@ impl Directory {
             principal_id(&self.tenant, &user),
             roles.into_iter().collect(),
         )
-        .with_auth_method("oauth");
+        .with_auth_method("oauth")
+        .attested();
         if !actor.is_valid() {
             return Err(denied());
         }

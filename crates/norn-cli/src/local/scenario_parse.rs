@@ -410,6 +410,7 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<Box<ActionStep>, 
         "org",
         "env",
         "version",
+        "preflight",
         "input",
         "receiptInputs",
         "uploadInputs",
@@ -463,6 +464,7 @@ fn parse_action_step(obj: &RuntimeObject, ctx: &str) -> Result<Box<ActionStep>, 
         actor: parse_opt_actor(obj, ctx)?,
         scope: parse_step_scope(obj, ctx)?,
         version: opt_u64(obj, "version", ctx)?,
+        preflight: opt_bool(obj, "preflight", ctx)?.unwrap_or(false),
         input,
         receipt_inputs,
         upload_inputs,
@@ -571,7 +573,7 @@ fn parse_opt_actor(obj: &RuntimeObject, ctx: &str) -> Result<Option<LocalActor>,
         .ok_or_else(|| format!("{ctx}: `actor` must be a JSON object"))?;
     reject_unknown_keys(
         actor_obj,
-        &["userId", "roles", "represents", "attributes"],
+        &["userId", "roles", "represents", "attributes", "verified"],
         &actor_ctx,
     )?;
     let user_id = req_string(actor_obj, "userId", &actor_ctx)?;
@@ -591,6 +593,11 @@ fn parse_opt_actor(obj: &RuntimeObject, ctx: &str) -> Result<Option<LocalActor>,
         roles.push(role.to_owned());
     }
     let actor = LocalActor::new(user_id, roles);
+    let actor = match actor_obj.get("verified") {
+        None | Some(RuntimeValue::Bool(true)) => actor.attested(),
+        Some(RuntimeValue::Bool(false)) => actor,
+        Some(_) => return Err(format!("{actor_ctx}: `verified` must be a boolean")),
+    };
     let actor = if let Some(represents) = actor_obj.get("represents") {
         let resource: norn_ir::entitlement::ObjectRef = norn_ir::runtime::decode(represents)
             .map_err(|error| format!("{actor_ctx}.represents: {error}"))?;

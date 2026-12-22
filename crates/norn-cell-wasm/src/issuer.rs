@@ -6,7 +6,7 @@ use norn_authz::{
     AccessRequest, ActorKind, AuthzSchema, Binding, Pdp, ResourceInput, ScopeKey, UnboundProfile,
     VerifiedPrincipal,
 };
-use norn_ir::access::AccessIr;
+use norn_ir::access::{AccessCondition, AccessIr, READ_ACTION, SLICE_READ_ACTION};
 use norn_ir::canonical::{HashProfile, canonical_json_of};
 use norn_kernel::ActionCallRecord;
 
@@ -14,11 +14,12 @@ use crate::authz::{
     Authorize, Capability, CapabilityToken, DENIED, Decision, ObjectRef, authority, hex,
 };
 use crate::decide::{ActionMsg, Principal};
-use crate::defs::{Definitions, DefsError};
+use crate::defs::{Action, Definitions, DefsError};
 
 pub struct Policies {
     compiled: BTreeMap<String, (Pdp, String)>,
     scope: ScopeKey,
+    scoped: BTreeMap<String, BTreeSet<String>>,
 }
 
 pub struct Grant<'a> {
@@ -36,13 +37,22 @@ impl Policies {
         access: &[AccessIr],
         scope: &BTreeMap<String, String>,
     ) -> Result<Self, DefsError> {
+        Self::build(cedar_schema, access, access, scope).map(|built| built.scoping(access))
+    }
+
+    fn build(
+        cedar_schema: &str,
+        access: &[AccessIr],
+        decided: &[AccessIr],
+        scope: &BTreeMap<String, String>,
+    ) -> Result<Self, DefsError> {
         let fail = |what: &str, detail: &dyn fmt::Display| DefsError(format!("{what}: {detail}"));
         let schema = AuthzSchema::from_projected_cedarschema(cedar_schema)
             .map_err(|e| fail("cedar schema", &e))?;
         let mut compiled = BTreeMap::new();
-        for policy in access {
+        for (policy, decided) in access.iter().zip(decided) {
             let set =
-                norn_authz::compile(&schema, policy).map_err(|e| fail("access policy", &e))?;
+                norn_authz::compile(&schema, decided).map_err(|e| fail("access policy", &e))?;
             let pdp = Pdp::new(set, &[]).map_err(|e| fail("access policy", &e))?;
             let bytes = canonical_json_of(policy).map_err(|e| fail("access policy", &e))?;
             let hash = format!("sha256:{}", HashProfile::Norn1.hash_canonical_bytes(&bytes));
@@ -51,7 +61,45 @@ impl Policies {
         Ok(Self {
             compiled,
             scope: scope_key(scope.clone())?,
+            scoped: BTreeMap::new(),
         })
+    }
+
+    fn scoping(mut self, access: &[AccessIr]) -> Self {
+        let rules = access.iter().flat_map(|policy| &policy.rules);
+        for rule in rules.filter(|rule| rule.scopes_rows()) {
+            for action in &rule.actions {
+                self.scoped
+                    .entry(action.clone())
+                    .or_default()
+                    .insert(rule.resource_type.0.clone());
+            }
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn scoped(&self, defs: &Definitions) -> BTreeSet<String> {
+        let reads: BTreeSet<&String> = [READ_ACTION, SLICE_READ_ACTION]
+            .into_iter()
+            .filter_map(|action| self.scoped.get(action))
+            .flatten()
+            .collect();
+        let depth = defs.object_parents.len().saturating_add(1);
+        let reads_scoped = |action: &Action| {
+            action.def.contract.bindings.iter().any(|binding| {
+                std::iter::successors(Some(&binding.object_type), |ty| {
+                    defs.object_parents.get(*ty)?.as_ref()
+                })
+                .take(depth)
+                .any(|ty| reads.contains(&ty.0))
+            })
+        };
+        defs.actions
+            .iter()
+            .filter(|(id, action)| self.scoped.contains_key(*id) || reads_scoped(action))
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     pub fn for_definitions(defs: &Definitions, access: &[AccessIr]) -> Result<Self, DefsError> {
@@ -95,7 +143,22 @@ impl Policies {
                 ..policy.clone()
             })
             .collect();
-        Self::compile(&schema, &governed, &defs.scope)
+        let row_free = |policy: &AccessIr| AccessIr {
+            rules: policy
+                .rules
+                .iter()
+                .filter(|rule| {
+                    !rule
+                        .all_of
+                        .iter()
+                        .any(|condition| matches!(condition, AccessCondition::Resource(_)))
+                })
+                .cloned()
+                .collect(),
+            ..policy.clone()
+        };
+        let decided: Vec<AccessIr> = governed.iter().map(row_free).collect();
+        Self::build(&schema, &governed, &decided, &defs.scope).map(|built| built.scoping(access))
     }
 
     #[must_use]
@@ -125,33 +188,27 @@ impl Policies {
         scope: &ScopeKey,
         grant: Grant<'_>,
     ) -> Result<CapabilityToken, IssueError> {
-        let unknown = || IssueError(format!("{} is not a declared action", msg.action_id));
-        let action = defs.actions.get(&msg.action_id).ok_or_else(unknown)?;
-        let binding = action.trigger().ok_or_else(unknown)?;
-        let object = ObjectRef {
-            object_type: action
-                .binding_type(binding)
-                .ok_or_else(unknown)?
-                .as_str()
-                .to_owned(),
-            key: msg
-                .ids
-                .get(binding)
-                .ok_or_else(|| IssueError(format!("/ids/{binding} is missing")))?
-                .clone(),
-        };
+        let (access, object) = bound(defs, msg)?;
+        let permitted =
+            self.allows_in_scope(defs, access, principal, &msg.action_id, &object, scope);
+        self.issue_decided(defs, principal, msg, scope_wire, permitted, grant)
+    }
+
+    pub fn issue_decided(
+        &self,
+        defs: &Definitions,
+        principal: &Principal,
+        msg: &ActionMsg,
+        scope_wire: &BTreeMap<String, String>,
+        permitted: bool,
+        grant: Grant<'_>,
+    ) -> Result<CapabilityToken, IssueError> {
+        let (access, object) = bound(defs, msg)?;
         let (_, policy_hash) = self
             .compiled
-            .get(&action.def.access)
-            .ok_or_else(|| IssueError(format!("no access policy {}", action.def.access)))?;
-        let decision = if self.allows_in_scope(
-            defs,
-            &action.def.access,
-            principal,
-            &msg.action_id,
-            &object,
-            scope,
-        ) {
+            .get(access)
+            .ok_or_else(|| IssueError(format!("no access policy {access}")))?;
+        let decision = if permitted {
             Decision::Allow
         } else {
             Decision::Deny
@@ -250,6 +307,25 @@ impl Authorize for Policies {
     ) -> Result<(), String> {
         self.authorize_in_scope(defs, access, principal, call, &self.scope)
     }
+}
+
+fn bound<'d>(defs: &'d Definitions, msg: &ActionMsg) -> Result<(&'d str, ObjectRef), IssueError> {
+    let unknown = || IssueError(format!("{} is not a declared action", msg.action_id));
+    let action = defs.actions.get(&msg.action_id).ok_or_else(unknown)?;
+    let binding = action.trigger().ok_or_else(unknown)?;
+    let object = ObjectRef {
+        object_type: action
+            .binding_type(binding)
+            .ok_or_else(unknown)?
+            .as_str()
+            .to_owned(),
+        key: msg
+            .ids
+            .get(binding)
+            .ok_or_else(|| IssueError(format!("/ids/{binding} is missing")))?
+            .clone(),
+    };
+    Ok((action.def.access.as_str(), object))
 }
 
 fn scope_key(mut wire: BTreeMap<String, String>) -> Result<ScopeKey, DefsError> {

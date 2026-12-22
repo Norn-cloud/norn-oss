@@ -5,8 +5,8 @@ use std::sync::{Arc, RwLock};
 use norn_cell::{HostStore, ObjectRecord, engine::SqlEngine};
 use norn_ir::ArtifactKind;
 use norn_ir::access::{
-    AccessCondition, AccessRule, DECLASSIFY_ACTION, MARKING_RESOURCE_TYPE, PolicyRoot,
-    REVEAL_ACTION, ScopeDimension,
+    AUDIT_ACTION, AUDIT_RESOURCE, AccessCondition, AccessRule, DECLASSIFY_ACTION,
+    MARKING_RESOURCE_TYPE, PolicyRoot, REVEAL_ACTION, ScopeDimension,
 };
 use norn_kernel::authz::{ActorKind, Binding, ResourceInput, UnboundProfile, VerifiedPrincipal};
 use norn_kernel::{
@@ -42,6 +42,7 @@ pub struct LocalActor {
     pub represents: Option<norn_ir::entitlement::ObjectRef>,
     pub attributes: BTreeMap<String, AttrValue>,
     pub auth_method: Option<String>,
+    pub verified: bool,
 }
 
 impl LocalActor {
@@ -54,6 +55,7 @@ impl LocalActor {
             represents: None,
             attributes: BTreeMap::new(),
             auth_method: None,
+            verified: false,
         }
     }
 
@@ -66,6 +68,7 @@ impl LocalActor {
             represents: None,
             attributes: BTreeMap::new(),
             auth_method: None,
+            verified: false,
         }
     }
 
@@ -78,6 +81,12 @@ impl LocalActor {
     #[must_use]
     pub fn with_attributes(mut self, attributes: BTreeMap<String, AttrValue>) -> Self {
         self.attributes = attributes;
+        self
+    }
+
+    #[must_use]
+    pub fn attested(mut self) -> Self {
+        self.verified = true;
         self
     }
 
@@ -101,6 +110,7 @@ impl LocalActor {
             represents: None,
             attributes: principal.attributes.clone(),
             auth_method: Some(principal.auth_method.clone()),
+            verified: true,
         }
     }
 
@@ -223,6 +233,7 @@ fn action_read_caller(caller: &ActiveCaller) -> ReadCaller<'_> {
             "user"
         },
         attributes: &caller.actor.attributes,
+        verified: caller.actor.verified,
     }
 }
 
@@ -238,7 +249,9 @@ fn action_slice_read(
     if snapshot.fail_closed {
         return Err(ActionDenial::Invisible);
     }
-    if !snapshot.declared_reads.governs(object_type) {
+    if norn_cell::is_reserved_kernel_name(object_type)
+        || !snapshot.declared_reads.governs(object_type)
+    {
         return Err(ActionDenial::Invisible);
     }
     let row_attrs = values.map(row_attributes);
@@ -256,6 +269,31 @@ fn action_slice_read(
     } else {
         Err(ActionDenial::Invisible)
     }
+}
+
+fn outside_read_scope(
+    snapshot: &PolicySnapshot,
+    read_caller: &ReadCaller<'_>,
+    scope: &norn_kernel::authz::ScopeKey,
+    request: &ActionAuthzRequest<'_>,
+) -> bool {
+    let object_type = request.target.object_type.as_str();
+    let reads = |values| {
+        action_slice_read(
+            snapshot,
+            read_caller,
+            scope,
+            object_type,
+            &request.target.key,
+            ReadCapability::Values,
+            values,
+        )
+        .is_ok()
+    };
+    request.target_values.is_some()
+        && snapshot.declared_reads.is_caller_scoped(object_type)
+        && reads(None)
+        && !reads(request.target_values)
 }
 
 fn permits_marking(rules: &[AccessRule], actor_id: &str, marking_id: &str) -> bool {
@@ -305,12 +343,47 @@ fn permits_marking(rules: &[AccessRule], actor_id: &str, marking_id: &str) -> bo
     false
 }
 
+fn permits_audit(rules: &[AccessRule], actor_id: &str) -> bool {
+    let Some(actor) = current_actor(actor_id) else {
+        return false;
+    };
+    rules.iter().any(|rule| {
+        let dimensions = &rule.scope.dimensions;
+        dimensions.contains(&ScopeDimension::Org)
+            && dimensions
+                .iter()
+                .all(|d| matches!(d, ScopeDimension::Org | ScopeDimension::Environment))
+            && !rule.all_of.is_empty()
+            && rule.all_of.iter().all(|condition| {
+                matches!(condition, AccessCondition::Role(role) if actor.roles.iter().any(|held| {
+                    role.any_of.iter().any(|named| named.as_str() == held.as_str())
+                }))
+            })
+    })
+}
+
+fn ignored_reads(artifacts: &[norn_ir::ArtifactEnvelope]) -> Vec<String> {
+    norn_checker::built_in_read_targets(artifacts)
+        .into_iter()
+        .map(|finding| {
+            format!(
+                "{}: {}",
+                finding.artifact_id.as_deref().unwrap_or_default(),
+                finding.message
+            )
+        })
+        .collect()
+}
+
 pub struct PolicySnapshot {
     pub declared_reads: DeclaredReads,
     declared_actions: actions::DeclaredActions,
     pub reveal_rules: Vec<AccessRule>,
     declassify_rules: Vec<AccessRule>,
+    audit_rules: Vec<AccessRule>,
+    ignored_reads: Vec<String>,
     pub fail_closed: bool,
+    failure: Option<String>,
 }
 
 impl Default for PolicySnapshot {
@@ -320,7 +393,10 @@ impl Default for PolicySnapshot {
             declared_actions: actions::DeclaredActions::default(),
             reveal_rules: Vec::new(),
             declassify_rules: Vec::new(),
+            audit_rules: Vec::new(),
+            ignored_reads: Vec::new(),
             fail_closed: false,
+            failure: None,
         }
     }
 }
@@ -331,12 +407,14 @@ impl PolicySnapshot {
         model: &norn_cell::Model,
         artifacts: &[norn_ir::ArtifactEnvelope],
     ) -> Self {
-        let Ok(declared_reads) = DeclaredReads::compile_model(model, artifacts) else {
-            return Self::failed();
+        let declared_reads = match DeclaredReads::compile_model(model, artifacts) {
+            Ok(reads) => reads,
+            Err(reason) => return Self::failed(reason),
         };
         let declared_actions = actions::DeclaredActions::compile_model(model, artifacts);
         let mut reveal_rules = Vec::new();
         let mut declassify_rules = Vec::new();
+        let mut audit_rules = Vec::new();
         for artifact in artifacts {
             if artifact.kind() != ArtifactKind::Policy {
                 continue;
@@ -353,6 +431,11 @@ impl PolicySnapshot {
                     {
                         declassify_rules.push(rule.clone());
                     }
+                    if rule.resource_type.as_str() == AUDIT_RESOURCE
+                        && rule.actions.iter().any(|action| action == AUDIT_ACTION)
+                    {
+                        audit_rules.push(rule.clone());
+                    }
                     if rule.actions.iter().any(|action| action == REVEAL_ACTION) {
                         reveal_rules.push(rule);
                     }
@@ -364,7 +447,10 @@ impl PolicySnapshot {
             declared_actions,
             reveal_rules,
             declassify_rules,
+            audit_rules,
+            ignored_reads: ignored_reads(artifacts),
             fail_closed: false,
+            failure: None,
         }
     }
 
@@ -374,13 +460,13 @@ impl PolicySnapshot {
 
     fn installed<E: SqlEngine>(store: &HostStore<E>) -> (Self, Option<(u64, String)>) {
         let Ok(active) = store.read().installed_definitions(None) else {
-            return (Self::failed(), None);
+            return (Self::failed("installed definitions are unreadable"), None);
         };
         let Some(set) = active else {
             return (Self::default(), None);
         };
         let Ok(artifacts) = kernel_set::retained_artifacts(&set.canonical_set) else {
-            return (Self::failed(), None);
+            return (Self::failed("installed definitions do not decode"), None);
         };
         (
             Self::from_artifacts(store.model(), &artifacts),
@@ -388,13 +474,11 @@ impl PolicySnapshot {
         )
     }
 
-    fn failed() -> Self {
+    fn failed(reason: impl Into<String>) -> Self {
         Self {
-            declared_reads: DeclaredReads::none(),
-            declared_actions: actions::DeclaredActions::default(),
-            reveal_rules: Vec::new(),
-            declassify_rules: Vec::new(),
             fail_closed: true,
+            failure: Some(reason.into()),
+            ..Self::default()
         }
     }
 }
@@ -446,7 +530,9 @@ impl PolicyEngine {
             }
             other => {
                 self.set_snapshot(ActivePolicy {
-                    rules: Arc::new(PolicySnapshot::failed()),
+                    rules: Arc::new(PolicySnapshot::failed(
+                        "compiled policy differs from active definitions",
+                    )),
                     identity: None,
                 })?;
                 return Err(match other {
@@ -471,9 +557,13 @@ impl PolicyEngine {
 
     fn snapshot(&self) -> Arc<PolicySnapshot> {
         self.slot.read().map_or_else(
-            |_| Arc::new(PolicySnapshot::failed()),
+            |_| Arc::new(PolicySnapshot::failed("the policy is unavailable")),
             |g| Arc::clone(&g.rules),
         )
+    }
+
+    pub(crate) fn ignored_reads(&self) -> Vec<String> {
+        self.snapshot().ignored_reads.clone()
     }
 
     fn evaluate_read(&self, request: &ReadRequest<'_>, unconditional: bool) -> bool {
@@ -495,6 +585,9 @@ impl PolicyEngine {
             return false;
         }
         let object_type = request.access.resource().object_type.as_str();
+        if object_type.starts_with("norn.") {
+            return false;
+        }
         if snapshot.declared_reads.governs(object_type) {
             let caller = ReadCaller {
                 subject_id: &actor.user_id,
@@ -505,6 +598,7 @@ impl PolicyEngine {
                     "user"
                 },
                 attributes: &actor.attributes,
+                verified: actor.verified,
             };
             return if unconditional {
                 snapshot
@@ -536,6 +630,10 @@ impl Authorizer for PolicyEngine {
 
     fn requires_authority_identity(&self) -> bool {
         true
+    }
+
+    fn authority_failure(&self) -> Option<String> {
+        self.snapshot().failure.clone()
     }
 
     fn verifies_mandate(&self, actor: &str, evidence: &norn_ir::RuntimeObject) -> bool {
@@ -666,6 +764,11 @@ impl Authorizer for PolicyEngine {
         !snapshot.fail_closed && permits_marking(&snapshot.reveal_rules, actor_id, marking_id)
     }
 
+    fn audits(&self, actor_id: &str) -> bool {
+        let snapshot = self.snapshot();
+        !snapshot.fail_closed && permits_audit(&snapshot.audit_rules, actor_id)
+    }
+
     fn declassify(&self, actor_id: &str, marking_id: &str) -> bool {
         let snapshot = self.snapshot();
         !snapshot.fail_closed && permits_marking(&snapshot.declassify_rules, actor_id, marking_id)
@@ -704,7 +807,9 @@ impl Authorizer for PolicyEngine {
                 request.target_values,
             )?;
         }
-        if snapshot.declared_actions.permits(&read_caller, request) {
+        let out_of_scope =
+            !caller.internal_timer && outside_read_scope(&snapshot, &read_caller, &scope, request);
+        if !out_of_scope && snapshot.declared_actions.permits(&read_caller, request) {
             Ok(())
         } else {
             Err(ActionDenial::Forbidden {
@@ -825,7 +930,10 @@ impl ObjectAccess for PolicyObjectAccess {
 
 #[cfg(test)]
 mod caller_kind_tests {
-    use super::{ActiveCaller, LocalActor, action_read_caller};
+    use super::{
+        ActiveCaller, ActivePolicy, Authorizer as _, LocalActor, PolicyEngine, PolicySnapshot,
+        action_read_caller,
+    };
     use crate::principal::AttrValue;
     use norn_kernel::authz::ActorKind;
     use std::collections::BTreeMap;
@@ -940,5 +1048,51 @@ mod caller_kind_tests {
             internal_timer: true,
         };
         assert_eq!(action_read_caller(&caller).actor_kind, "service");
+    }
+
+    #[test]
+    fn an_installed_scope_conflict_fails_closed_with_its_reason() {
+        let policy = |id: &str, wide: bool| -> norn_ir::ArtifactEnvelope {
+            let mut conditions = vec![serde_json::json!({"role": {"anyOf": ["manager"]}})];
+            if !wide {
+                conditions.push(serde_json::json!({"resource": {
+                    "name": "company", "op": "eq", "value": {"principalAttribute": "company"}
+                }}));
+            }
+            serde_json::from_value(serde_json::json!({
+                "irVersion": "0.1", "artifactId": id, "kind": "policy", "namespace": "floor",
+                "name": id, "version": "1.0.0", "lifecycle": "draft", "scope": {},
+                "dependencies": [], "provenance": {"source": "system"},
+                "payload": {"accessVersion": "0.1", "policyId": id,
+                    "extensions": {"norn.v2/1.0.0": {}}, "rules": [{
+                        "ruleId": "read", "actions": ["norn.read"],
+                        "resourceType": "floor.Expense",
+                        "scope": {"dimensions": ["org"]}, "allOf": conditions
+                    }]}
+            }))
+            .expect("policy")
+        };
+        let model = norn_cell::Model::from_definitions(&[], &[]).expect("model");
+        for (wide, failure) in [
+            (false, None),
+            (true, Some("rule read of floor.desk scopes norn.read")),
+        ] {
+            let artifacts = [policy("floor.desk", false), policy("floor.wide", wide)];
+            let engine = PolicyEngine::new();
+            engine
+                .set_snapshot(ActivePolicy {
+                    rules: super::Arc::new(PolicySnapshot::from_artifacts(&model, &artifacts)),
+                    identity: Some((1, "receipt".to_owned())),
+                })
+                .expect("snapshot");
+            let reason = engine.authority_failure();
+            assert_eq!(engine.authority_identity().is_none(), failure.is_some());
+            assert_eq!(reason.is_some(), failure.is_some(), "{reason:?}");
+            assert!(
+                reason
+                    .unwrap_or_default()
+                    .starts_with(failure.unwrap_or_default())
+            );
+        }
     }
 }

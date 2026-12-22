@@ -1,5 +1,7 @@
 use ed25519_dalek::SigningKey;
-use norn_cell_wasm::{self as wasm, ActionMsg, Ctx, Definitions, Grant, LocalCell, Principal};
+use norn_cell_wasm::{
+    self as wasm, ActionMsg, Ctx, Definitions, Grant, LocalCell, Policies, Principal,
+};
 use norn_ir::RuntimeValue;
 use norn_kernel::{CellCommit, CellHost, FactKey, FactMutation};
 use serde_json::{Value, from_str, json};
@@ -100,6 +102,113 @@ fn preflight_never_reuses_an_unreadable_or_deleted_replay_slot() -> Res {
         let answer = local.preflight(&input, Some(&token), 10);
         assert!(!answer.can_run && answer.optimistic_preview.is_none());
         assert_eq!(answer.refusal.ok_or("occupied slot")?.code, code);
+    }
+    Ok(())
+}
+
+fn reconcile(change: impl FnOnce(&mut Value)) -> Res<(LocalCell, wasm::CapabilityToken)> {
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let (definitions, policies) = fixture(&signer);
+    let mut bundle: Value = from_str(&definitions)?;
+    let contract = bundle
+        .pointer_mut("/authoring/definitions")
+        .and_then(Value::as_array_mut)
+        .ok_or("definitions")?
+        .iter_mut()
+        .find(|def| def.get("binding") == Some(&json!("reconcileCount")))
+        .and_then(|def| def.pointer_mut("/payload/contract"))
+        .ok_or("contract")?;
+    change(contract);
+    let definitions = bundle.to_string();
+    let defs = Definitions::from_json(&definitions)?;
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let raw: Vec<(&str, &str)> = from_str(KEYS)?;
+    let keys: Vec<_> = raw
+        .into_iter()
+        .map(|(ty, id)| FactKey::new(ty, id))
+        .collect();
+    let grant = Grant {
+        now_ms: 10,
+        ttl_ms: 10,
+        nonce: "once".into(),
+        key: &signer,
+    };
+    let token = policies.issue(&defs, &sup, &msg("reconcile_count", "t1"), grant)?;
+    let snapshot = wasm::Snapshot::capture(&seeded()?, sup, &keys, BTreeSet::new(), 10)?;
+    let local = LocalCell::load(&definitions, &serde_json::to_string(&snapshot)?)?;
+    Ok((local, token))
+}
+
+#[test]
+fn a_preflight_only_decision_yields_no_commit_and_keeps_the_token() -> Res {
+    let input = msg("reconcile_count", "t1");
+    for preflight_only in [true, false] {
+        let (mut local, token) = reconcile(|contract| {
+            contract["preflightOnly"] = json!(preflight_only);
+        })?;
+        for spent in [false, true] {
+            let decided = local.decide(&input, Some(&token), 10);
+            assert_eq!(decided.preflight.can_run, preflight_only || !spent);
+            assert_eq!(decided.commit.is_some(), !preflight_only && !spent);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_signed_row_is_the_consumed_row_in_any_binding_order() -> Res {
+    let (mut local, token) = reconcile(|contract| {
+        if let Some(bindings) = contract["bindings"].as_array_mut() {
+            bindings.reverse();
+        }
+    })?;
+    assert_eq!(token.claims.object.as_ref().ok_or("object")?.key, "s1");
+    let decided = local.decide(&msg("reconcile_count", "t1"), Some(&token), 10);
+    assert!(decided.commit.is_some(), "{:?}", decided.preflight.refusal);
+    Ok(())
+}
+
+#[test]
+fn a_scoped_action_is_refused_locally_by_name() -> Res {
+    let (definitions, _) = fixture(&SigningKey::from_bytes(&[7; 32]));
+    let mut defs = Definitions::from_json(&definitions)?;
+    let own = |op: &str| json!({"resource": {"name": "drawer", "op": op, "value": {"principalAttribute": "drawer"}}});
+    for (action, condition, scoped) in [
+        ("treasury.reconcile_count", Some(own("eq")), true),
+        ("treasury.reconcile_count", Some(own("ne")), false),
+        ("norn.read", Some(own("in")), true),
+        ("norn.read", None, false),
+    ] {
+        let mut all_of = vec![json!({"role": {"anyOf": ["supervisor"]}})];
+        all_of.extend(condition);
+        let access = serde_json::from_value(json!([{
+            "accessVersion": "0.1", "policyId": "treasury.cash_office", "rules": [{
+                "ruleId": "own", "actions": [action], "resourceType": "treasury.CashShift",
+                "scope": {"dimensions": ["org"]}, "allOf": all_of
+            }]
+        }]))
+        .map(|access: Vec<norn_ir::access::AccessIr>| {
+            Policies::for_definitions(&defs, &access)
+        })??;
+        defs.authz.scoped = access.scoped(&defs);
+        assert_eq!(
+            defs.authz.scoped.contains("treasury.reconcile_count"),
+            scoped,
+            "{action}"
+        );
+        let cell = seeded()?;
+        let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+        let ctx = Ctx {
+            defs: &defs,
+            host: &cell,
+            principal: &sup,
+            consumed: &BTreeSet::new(),
+            now_ms: 10,
+            authz: &access,
+        };
+        let decided = wasm::decide(&ctx, &msg("reconcile_count", "t1"));
+        let named = format!("{:?}", decided.preflight.refusal).contains("scopedAccess");
+        assert_eq!(named, scoped);
     }
     Ok(())
 }

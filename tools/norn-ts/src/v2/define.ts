@@ -358,7 +358,7 @@ export interface ReceiptSpec<B = unknown> {
   readonly resultBindings?: Readonly<Record<string, string>>
 }
 
-/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `review`. */
+/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `review`, `global`, `preflightOnly`. */
 export interface ActionDef<Id extends string = string, In = unknown, C = unknown, Pi = unknown, Pr = unknown, Rows = RowWrites<C & Pi & Pr>> {
   readonly kind: "action"
   readonly actionId: Id
@@ -376,6 +376,8 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly decisionBasis?: DecisionBasis<C, Pi, Pr>
   readonly review?: ReviewSpec<In, C & Pi & Pr>
   readonly confidentialOutcome: ReadonlyArray<string>
+  readonly global?: true
+  readonly preflightOnly?: true
 }
 
 export type RowWrites<B> = { readonly [K in BindingName<B>]?: Readonly<Record<string, string>> }
@@ -479,11 +481,18 @@ export type SeparationOfDutiesSpec =
 /** Optional fields: `makerChecker`, `rules`. */
 export interface Abac {
   readonly makerChecker?: ReadonlyArray<{ readonly action: ActionRef; readonly requesterField: string; readonly binding?: string }>
-  readonly rules?: ReadonlyArray<{
-    readonly roles: readonly [string, ...string[]]
-    readonly actions: readonly [ActionRef, ...ActionRef[]]
-    readonly resource?: Readonly<Record<string, string>>
-  }>
+  readonly rules?: ReadonlyArray<
+    { readonly roles: readonly [string, ...string[]]; readonly resource: Readonly<Record<string, string | PrincipalRef>> } & (
+      | { readonly actions: readonly [ActionRef, ...ActionRef[]]; readonly reads?: ObjectRef }
+      | { readonly actions?: never; readonly reads: ObjectRef }
+    )
+  >
+}
+
+/** Required fields: `principal`. Optional fields: `match`. */
+export interface PrincipalRef {
+  readonly principal: string
+  readonly match?: "eq" | "in"
 }
 
 /** Required fields: `kind`, `id`, `on`, `partitionBy`, `start`, `end`. */
@@ -641,6 +650,8 @@ export const Define = {
       readonly decisionBasis?: NoInfer<DecisionBasis<C, Pi, Pr>>
       readonly review?: ReviewSpec<NoInfer<In>, NoInfer<C & Pi & Pr>>
       readonly confidentialOutcome?: ReadonlyArray<string>
+      readonly global?: true
+      readonly preflightOnly?: true
     },
   ): ActionDef<`${NS}.${Id}`, In, C, Pi, Pr, Rows> => ({
     kind: "action",
@@ -659,6 +670,8 @@ export const Define = {
     ...(spec.decisionBasis === undefined ? {} : { decisionBasis: spec.decisionBasis }),
     ...(spec.review === undefined ? {} : { review: spec.review }),
     confidentialOutcome: spec.confidentialOutcome ?? [],
+    ...(spec.global === undefined ? {} : { global: spec.global }),
+    ...(spec.preflightOnly === undefined ? {} : { preflightOnly: spec.preflightOnly }),
   }),
   domainLaw: <const NS extends string, const Id extends string, const D extends ObjectDef>(
     domain: DomainDef<NS>,

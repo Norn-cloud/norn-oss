@@ -1,7 +1,9 @@
+mod activity;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
+mod startup;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
@@ -440,16 +442,6 @@ impl<E: SqlEngine> CellRuntime<E> {
                 environment_id: Some(self.scope().environment_id.clone()),
             },
         )
-    }
-
-    fn apply_startup_pack(self, artifacts: &[Box<RawValue>]) -> Result<Self, Refusal> {
-        if !artifacts.is_empty() {
-            let expected = self.active_definitions_version()?.unwrap_or(1);
-            let body = encode_apply_body(artifacts, expected);
-            let (owner, sq) = self.startup_owner();
-            let _applied = self.apply_definitions(&sq, Some(&owner), &body)?;
-        }
-        Ok(self)
     }
 
     #[must_use]
@@ -990,6 +982,9 @@ impl<E: SqlEngine> CellRuntime<E> {
             } else {
                 HttpResponse::method_not_allowed("GET")
             };
+        }
+        if path == crate::object_routes::activity::ACTIVITY_PATH {
+            return self.dispatch_activity(req, scope, params, actor);
         }
         if let Some(rest) = path.strip_prefix("/v1/objects/") {
             return self.dispatch_objects(req, rest, scope, params, actor);
