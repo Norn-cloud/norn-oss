@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { activityView, keepFeed, keptView, changeLines, currencyAt, leadingLine, foldTitle, outcomeLine, loadActivity, loadActivityChange, pastAction, readActivity, readKey, readRefused, recordedType, type ActivityEntry, type ActivityFeed, type ActivityLook, type ActivityQuery, type ActivityRow } from "../exact/activity.ts"
+import { stagesOf, type StepLine } from "../exact/activity-lanes.ts"
 import type { GeneratedObject } from "../exact/generated-model.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
 import { workSession, type Send } from "../exact/work-session.ts"
@@ -205,10 +206,10 @@ test("without the runtime read nothing is asked and no page is offered", async (
   expect(listsRefusals({ paths: { "/v1/activity": { get: { parameters } } } })).toBe(false)
 })
 
-const look: ActivityLook = { open: [], top: 0, from: 0, to: 0, sure: true, grouped: true, view: "", locale: "en" }
+const look: ActivityLook = { open: [], top: 0, from: 0, to: 0, sure: true, grouped: true, view: "", by: "", find: "", locale: "en" }
 const at = (id: string, time: number, more: Partial<ActivityRow> = {}): ActivityRow => ({ id, kind: "changed", title: id, note: "", at: time, date: "", step: id, group: "shop.Order/O-1", icon: "document", tone: "neutral",
   by: "Kim", action: "", initials: "K", doubt: "", time: "", partial: false, reason: "", needs: "", count: 1, ...more })
-const feedOf = (rows: ActivityRow[], more: Partial<ActivityFeed> = {}): ActivityFeed => ({ state: "ready", days: [{ id: "d", near: "", label: "", rows }], more: false, stopped: "", type: "", whole: true, refusals: true,
+const feedOf = (rows: ActivityRow[], more: Partial<ActivityFeed> = {}): ActivityFeed => ({ state: "ready", about: new Map(), stages: [], days: [{ id: "d", near: "", label: "", rows }], more: false, stopped: "", type: "", whole: true, refusals: true,
   from: 100 * day, to: 101 * day, objects: [], actions: [], people: [], ...more })
 
 test("later pages continue from the last one and a refresh starts over", async () => {
@@ -259,4 +260,27 @@ test("a loaded page stays with its key and an old one is reported as gone", () =
   expect(keptView(page.key, look).count).toBe(1)
   for (let more = 0; more < 8; more++) keepFeed(feed)
   expect(() => keptView(page.key, look)).toThrow("no longer loaded")
+})
+
+const step = (commit: number, time: number, before: string | undefined, after: string, final = false): StepLine => ({ id: "c" + commit, final, line: { id: "status", label: "Status", before: before ?? "", after, state: before === undefined ? "set" : "changed" },
+  entry: { type: "shop.Order", id: "O-1", day: "", partial: false, changed: ["status"], change: { commit, at: time, kind: before === undefined ? "created" : "changed", attribution: "recorded", calls: [], fields: [{ property: "status", masked: false, before, after }] } } as unknown as StepLine["entry"] })
+
+test("stages run from one status change to the next, and an unknown start or a gap is never filled in", () => {
+  const spans = (steps: StepLine[]) => stagesOf(steps).map(({ label, start, end }) => [label, start, end])
+  expect(spans([step(2, 20, "open", "counted"), step(1, 10, undefined, "open"), step(3, 30, "counted", "closed", true)])).toEqual([["open", 10, 20], ["counted", 20, 30]])
+  expect(spans([step(2, 20, "open", "counted")])).toEqual([["open", null, 20], ["counted", 20, null]])
+  expect(spans([step(1, 10, "new", "open"), step(3, 30, "counted", "closed", true)])).toEqual([["new", null, 10]])
+})
+
+test("lanes keep the twelve newest records, search by name and name a person only at a handover", () => {
+  const rows = Array.from({ length: 14 }, (_, place) => at("e" + place, 100.9 * day - place * day / 100, { group: "" }))
+  const about = new Map(rows.map((row, place) => [row.id, { key: "shop.Order/O-" + place, label: "Order O-" + place, icon: "document" }]))
+  const wide = { ...look, view: "lanes" }, all = activityView(feedOf(rows, { about }), wide)
+  expect([all.lanes.lanes.length, all.lanes.more, all.lanes.lanes[0]!.label]).toEqual([12, 2, "Order O-0"])
+  expect(activityView(feedOf(rows, { about }), { ...wide, find: "o-13" }).lanes.lanes.map(lane => lane.label)).toEqual(["Order O-13"])
+  expect(activityView(feedOf(rows, { about }), { ...wide, find: "none" }).lanes.ready).toBe(false)
+  expect(activityView(feedOf(rows, { about }), { ...wide, by: "person" }).lanes.lanes.map(lane => lane.label)).toEqual(["Kim"])
+  const shared = [at("c", 100.9 * day, { by: "Sam", initials: "S" }), at("b", 100.5 * day), at("a", 100.1 * day)], one = { key: "shop.Order/O-1", label: "Order O-1", icon: "document" }
+  const lane = activityView(feedOf(shared, { about: new Map(shared.map(row => [row.id, one])), stages: [{ key: one.key, id: "a", label: "Open", start: 100.1 * day, end: null }] }), wide).lanes.lanes[0]!
+  expect(lane.stops.map(stop => [stop.kind, stop.id, stop.initials])).toEqual([["bar", "a#stage-0", ""], ["mark", "a", "K"], ["mark", "b", ""], ["mark", "c", "S"]])
 })

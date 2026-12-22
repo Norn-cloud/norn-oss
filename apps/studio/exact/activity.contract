@@ -1,8 +1,9 @@
-use glyph, glyphDir, Writing, IconSmall, IconControl, Dot, PillAction, Rule, WorkListEntry from "./controls.contract"
+use glyph, glyphDir, Writing, IconSmall, IconControl, Dot, PillAction, TextField, Rule, WorkListEntry from "./controls.contract"
 use OptionControl, OptionPicker, Options, PickItem, StatusPill, WorkLink from "./registry.contract"
 use Skeleton, SkeletonBlock, SkeletonLine from "./shell.contract"
 use cellWord from "./record-surface.contract"
 use OriginValue from "./value-origin.contract"
+use LaneEvent, Lanes, LanesData from "./lanes.contract"
 use ActivityStrip, StripData, StripEvent, Timeline, TimelineData, TimelineEvent from "./timeline.contract"
 
 shape ActivityQuery
@@ -72,6 +73,8 @@ shape ActivityLook
   sure: bool
   grouped: bool
   view: string
+  by: string
+  find: string
   locale: string
 
 shape ActivityShown
@@ -83,6 +86,10 @@ shape ActivityShown
   count: number
   views: Options
   view: string
+  ways: Options
+  by: string
+  lanes: LanesData
+  undated: bool
 
 shape ActivityCall
   id: string
@@ -370,7 +377,7 @@ component RecordChanges
   state top = 0
   resource writing = exactPage() as shape Writing
   resource feed = workActivity(pin, ActivityQuery(type=type, id=record, person="", action="", result="", period="", pages=pages, locale=writing.lang)) as shape ActivityFeed else empty()
-  resource shown = activityView(feed.key, ActivityLook(open=[], top=top, from=0, to=0, sure=false, grouped=false, view="", locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
+  resource shown = activityView(feed.key, ActivityLook(open=[], top=top, from=0, to=0, sure=false, grouped=false, view="", by="", find="", locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
   action older
     pages = min(100, pages * 2)
   action retry
@@ -416,6 +423,8 @@ component ActivityScreen
   state pages = 1
   state last = ""
   state mode = ""
+  state by = ""
+  state find = ""
   state folds: string[] = []
   state top = 0
   state from = 0
@@ -423,9 +432,10 @@ component ActivityScreen
   resource writing = exactPage() as shape Writing
   resource feed = workActivity(pin, ActivityQuery(type=type, id="", person=person, action=act, result=result, period=period, pages=pages, locale=writing.lang)) as shape ActivityFeed else empty()
   derive plain = person == "" and act == "" and type == "" and result == ""
-  resource shown = activityView(feed.key, ActivityLook(open=folds, top=top, from=from, to=to, sure=plain, grouped=true, view=mode, locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
+  resource shown = activityView(feed.key, ActivityLook(open=folds, top=top, from=from, to=to, sure=plain, grouped=true, view=(compact ? "" : mode), by=by, find=find, locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
+  derive across = mode == "lanes" and !compact
   derive listing = mode == "list" and !compact
-  derive chosen = selected != "" ? selected : compact ? "" : shown.first
+  derive chosen = selected != "" ? selected : compact or across ? "" : shown.first
   derive filtered = type != "" or person != "" or act != "" or result != "" or period != ""
   action settle
     pages = 1
@@ -465,6 +475,23 @@ component ActivityScreen
   action show(id: string)
     mode = id
     top = 0
+  action divide(id: string)
+    by = id
+    find = ""
+  action seek(value: string)
+    find = value
+  action lane(e: LaneEvent)
+    if e.kind == "open"
+      match first(e.id.split("#stage-"))
+        case some(id)
+          open(id)
+        case none
+          find = find
+    else
+      from = e.from
+      to = max(e.to + 1, e.from + 60000)
+      if e.to - e.from < 60000
+        show("timeline")
   action range(e: StripEvent)
     from = e.from
     to = e.to
@@ -539,7 +566,7 @@ component ActivityScreen
           view class=Rule
       row flex=1 min-width=0 min-height=0
         if !compact or selected == ""
-          column width="30rem" flex-shrink=0 min-width=0 min-height=0 box-sizing="border-box"
+          column width="30rem" flex=(across ? "1 1 0px" : "0 0 auto") min-width=0 min-height=0 box-sizing="border-box"
             @media (max-width: 1189px)
               width="23rem"
             @media (max-width: 949px)
@@ -553,11 +580,24 @@ component ActivityScreen
             else if failed(feed) or failed(shown) or feed.state != "ready" or listing or (current(shown) and shown.count == 0)
               scroll flex=1 min-height=0 min-width=0
                 ActivityList(feed=(failed(feed) or failed(shown) ? brokenFeed() : feed), days=shown.days, cut=shown.cut, chosen=chosen, busy=pending(feed), open=open, older=older, retry=retry)
+            else if across
+              scroll flex=1 min-height=0 min-width=0
+                column gap="space.lg" padding="space.lg space.xl" min-width=0 testId="activity-lanes"
+                  row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0
+                    OptionControl(options=shown.ways, selected=shown.by, label=t("Lanes"), pick=divide, tid="activity-by")
+                    input class=TextField value=find input=seek flex="1 1 10rem" max-width="18rem" placeholder=(shown.by == "person" ? t("Find a person") : t("Find a record")) aria-label=(shown.by == "person" ? t("Find a person") : t("Find a record")) testId="activity-find"
+                  if shown.lanes.ready
+                    Lanes(data=shown.lanes, label=t("Activity"), selected=selected, act=lane, tid="activity-across")
+                  else
+                    text t("Nothing matches this search.") font="type.row" color="ink.muted" role="status"
+                  if shown.undated
+                    text t("Changes without a time are left out here.") font="type.meta" color="ink.muted"
+              ActivityMore(feed=feed, cut=false, busy=pending(feed), older=older)
             else
               Timeline(data=shown.line, label=t("Activity"), selected=chosen, against="", follow=false, fit=false, act=event, tid="activity-line")
               ActivityMore(feed=feed, cut=false, busy=pending(feed), older=older)
-        if !compact
+        if !compact and chosen != ""
           view width="space.hair" flex-shrink=0 align-self="stretch" background-color="line.hairline" aria-hidden=true
         if chosen != ""
-          scroll flex=1 min-height=0 min-width=0
+          scroll flex=(across ? "0 0 26rem" : "1 1 0px") min-height=0 min-width=0
             ActivityChange(pin=pin, key=chosen, openRecord=openRecord, explain=explain)

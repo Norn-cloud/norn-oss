@@ -3,6 +3,8 @@ import type { CoreType, GeneratedAction, NamedAction, GeneratedField, GeneratedO
 import { fixedOptions, uiLimits } from "./cardinality.ts"
 import { behaviorText } from "./behavior-locale.ts"
 import { humanize, localDate } from "./record-model.ts"
+import { activityLanes, stagesOf, type ActivityAbout, type ActivityStage, type StepLine } from "./activity-lanes.ts"
+import type { LanesData } from "./lanes.ts"
 import { stripData, timelineData, type StripData, type TimelineData, type TimelineInput } from "./timeline.ts"
 import { currentWork, dutyKey, hostRequest, labelledModel, missingDuties, nameBook, record, type Active, type Send } from "./work-session.ts"
 import { cellText } from "./work-generated.ts"
@@ -26,7 +28,7 @@ export type ActivityRow = {
 export type ActivityDay = { id: string; near: string; label: string; rows: ActivityRow[] }
 export type ActivityChoice = { id: string; label: string; note: string }
 export type ActivityFeed = {
-  state: string; days: ActivityDay[]; more: boolean; stopped: string; type: string; whole: boolean; refusals: boolean; from: number; to: number
+  state: string; days: ActivityDay[]; about: ReadonlyMap<string, ActivityAbout>; stages: readonly ActivityStage[]; more: boolean; stopped: string; type: string; whole: boolean; refusals: boolean; from: number; to: number
   objects: ActivityChoice[]; actions: ActivityChoice[]; people: ActivityChoice[]
 }
 export type ActivityRecord = { id: string; object: string; record: string; page: string; kind: string; partial: boolean; names: string; lines: ActivityLine[] }
@@ -305,6 +307,11 @@ const joined = (names: readonly string[]) => names.length < 3 ? names.join(" and
 const english = (known: Known) => /^en(-|$)/i.test(known.locale)
 const statusOf = (object: GeneratedObject | undefined) => object?.lifecycle?.property ?? object?.fields.find(field => field.key === "status" && field.type.kind === "enum")?.key ?? ""
 
+const finalState = (object: GeneratedObject | undefined, state: unknown) => {
+  const life = object?.lifecycle
+  return !life || typeof state !== "string" || life.terminal.includes(state) || !life.transitions.some(step => step.from.includes(state))
+}
+
 export function leadingLine(lines: readonly ActivityLine[], object: GeneratedObject | undefined, by = ""): ActivityLine | undefined {
   const shown = lines.filter(line => line.state === "changed"), status = statusOf(object)
   const field = (line: ActivityLine) => object?.fields.find(item => item.key === line.id)
@@ -379,7 +386,7 @@ async function context(send: Send, active: Active, entries: readonly ActivityEnt
   return { model, known }
 }
 
-const empty = { days: [], more: false, stopped: "", refusals: false, from: 0, to: 0, objects: [], actions: [], people: [] }
+const empty = { days: [], about: new Map<string, ActivityAbout>(), stages: [], more: false, stopped: "", refusals: false, from: 0, to: 0, objects: [], actions: [], people: [] }
 const none = { entries: [], cursors: new Set<string>(), cursor: "", duties: [], more: false, stopped: "" }
 
 export async function loadActivity(send: Send, adapters: readonly WorkAdapter[], pin: string, query: ActivityQuery): Promise<ActivityFeed> {
@@ -409,17 +416,27 @@ export async function loadActivity(send: Send, adapters: readonly WorkAdapter[],
   walks.clear()
   if (read.cursor) walks.set(place, { entries: read.entries, cursors: read.cursors, cursor: read.cursor, pages: query.pages, held: values })
   const chains = Map.groupBy(entries, entry => entry.type + "/" + entry.id)
-  const groups = new Map<string, { day: string; at: number; written: Written[] }>()
+  const groups = new Map<string, { day: string; at: number; written: Written[] }>(), about = new Map<string, ActivityAbout>(), steps: StepLine[] = []
+  const subject = (type: string, id: string): ActivityAbout => ({ key: type + "/" + id, label: objectName(known, type) + " " + id, icon: "document" })
   for (const entry of entries) {
     const id = entry.change ? changeKey(entry.change) : hiddenKey(entry), own = entry.type + "/" + entry.id
     const lines = changeLines(entry, known.objects.get(entry.type), property => complete ? currencyAt(chains.get(own)!, entry, property, values.get(own)?.[property])
       : currencyAt([], entry, property, undefined), known.names, query.locale)
     const group = groups.get(id) ?? { day: entry.change ? localDay(entry.change.at) : entry.day, at: entry.change?.at ?? -1, written: [] }
     group.written.push({ entry, lines })
+    const status = statusOf(known.objects.get(entry.type)), line = lines.find(item => item.id === status && (item.state === "set" || item.state === "changed"))
+    if (line && entry.change) steps.push({ entry, line, id, final: finalState(known.objects.get(entry.type), entry.change.fields.find(field => field.property === status)?.after) })
     groups.set(id, group)
   }
-  const rows = [...[...groups.values()].map(({ day, at, written }) => ({ day, at, row: changeRow(known, written) })),
-    ...refused.map(item => ({ day: localDay(item.last), at: item.last, row: refusedRow(known, item) }))]
+  const rows = [...[...groups.values()].map(({ day, at, written }) => {
+    const row = changeRow(known, written), lead = leading(known, written).entry
+    about.set(row.id, subject(lead.type, lead.id))
+    return { day, at, row }
+  }), ...refused.map(item => {
+    const row = refusedRow(known, item)
+    about.set(row.id, subject(item.type, item.id))
+    return { day: localDay(item.last), at: item.last, row }
+  })]
     .sort((a, b) => b.day.localeCompare(a.day) || b.at - a.at)
   const days: ActivityDay[] = []
   for (const { day, row } of rows) {
@@ -429,7 +446,7 @@ export async function loadActivity(send: Send, adapters: readonly WorkAdapter[],
   const byLabel = (a: ActivityChoice, b: ActivityChoice) => a.label.localeCompare(b.label, query.locale)
   const offered = model && whole ? model.objects.map(object => ({ id: object.type, label: object.label, note: "" })) : kept
   const scoped = (model?.named ?? []).filter(action => type ? action.objects.includes(type) : action.objects.length > 0)
-  return { state: rows.length || !stopped ? "ready" : stopped, days, more, stopped: rows.length ? stopped : "", type, whole, refusals: asked ? !tried.stopped : active.refusals && whole,
+  return { state: rows.length || !stopped ? "ready" : stopped, days, about, stages: complete ? stagesOf(steps) : [], more, stopped: rows.length ? stopped : "", type, whole, refusals: asked ? !tried.stopped : active.refusals && whole,
     from: (more || stopped ? reach : opened) ?? rows.findLast(({ at }) => at >= 0)?.at ?? 0, to: known.now + 1,
     objects: [...offered].sort(byLabel), actions: scoped.map(action => ({ id: action.id, label: action.label, note: "" })).sort(byLabel),
     people: people.map(id => ({ id, label: personName(known, id), note: "" })).sort(byLabel) }
@@ -475,12 +492,14 @@ export async function loadActivityChange(send: Send, adapters: readonly WorkAdap
     calls: change?.calls.map((call, at) => person(known, call, at)) ?? [], records }
 }
 
-export type ActivityLook = { open: string[]; top: number; from: number; to: number; sure: boolean; grouped: boolean; view: string; locale: string }
-export type ActivityPage = Omit<ActivityFeed, "days"> & { key: string; count: number }
-export type ActivityShown = { line: TimelineData; strip: StripData; days: ActivityDay[]; first: string; cut: boolean; count: number; views: ReturnType<typeof choices>; view: string }
+export type ActivityLook = { open: string[]; top: number; from: number; to: number; sure: boolean; grouped: boolean; view: string; by: string; find: string; locale: string }
+export type ActivityPage = Omit<ActivityFeed, "days" | "about" | "stages"> & { key: string; count: number }
+export type ActivityShown = { line: TimelineData; strip: StripData; days: ActivityDay[]; first: string; cut: boolean; count: number; views: ReturnType<typeof choices>; view: string; ways: ReturnType<typeof choices>; by: string; lanes: LanesData; undated: boolean }
 
 const viewChoice = (id: string, label: string) => ({ id, label, icon: "", owner: "", short: "", tone: "" })
-const choices = (locale: string) => fixedOptions(uiLimits(), viewChoice("timeline", say(locale, "Timeline")), viewChoice("list", say(locale, "List")))
+const choices = (locale: string) => fixedOptions(uiLimits(), viewChoice("timeline", say(locale, "Timeline")), viewChoice("lanes", say(locale, "Lanes")), viewChoice("list", say(locale, "List")))
+const ways = (locale: string) => fixedOptions(uiLimits(), viewChoice("record", say(locale, "By record")), viewChoice("person", say(locale, "By person")))
+const noLanes = { lanes: { ready: false, more: 0, now: -1, first: "", last: "", lanes: [] }, undated: false }
 const span = (row: ActivityRow): [number, number] => row.date ? [Date.parse(row.date), Date.parse(row.date) + dayMs] : [row.at, row.at + 1]
 
 export function foldTitle(rows: readonly ActivityRow[], locale: string): string {
@@ -521,14 +540,15 @@ export function activityView(feed: ActivityFeed, look: ActivityLook): ActivitySh
   const { rows, events, days, cut } = lay(feed, look)
   const line = timelineData(events, { now: feed.to - 1, open: look.open, locale: look.locale, grouped: look.grouped, foldTitle: list => foldTitle(list.map(item => rows.get(item.id)!), look.locale),
     quiet: look.sure && !feed.stopped && !events.some(event => typeof event.at === "string"), ...events.length > drawnRows ? { top: look.top } : {} })
-  return { line, strip: overTime(feed, look.locale), days: look.view === "list" ? days : [], first: days[0]?.rows[0]?.id ?? "", cut, count: events.length, views: choices(look.locale), view: look.view || "timeline" }
+  return { line, strip: overTime(feed, look.locale), days: look.view === "list" ? days : [], first: days[0]?.rows[0]?.id ?? "", cut, count: events.length, views: choices(look.locale), view: look.view || "timeline",
+    ways: ways(look.locale), by: look.by || "record", ...look.view === "lanes" ? activityLanes(feed, look, say(look.locale, "No person recorded")) : noLanes }
 }
 
 const feeds = new Map<string, ActivityFeed>(), keptFeeds = 8
 let feedCount = 0
 
 export function keepFeed(feed: ActivityFeed): ActivityPage {
-  const { days, ...page } = feed, key = "feed-" + ++feedCount
+  const { days, about: _about, stages: _stages, ...page } = feed, key = "feed-" + ++feedCount
   feeds.set(key, feed)
   for (const old of feeds.keys()) if (feeds.size > keptFeeds) feeds.delete(old)
   return { ...page, key, count: days.reduce((sum, day) => sum + day.rows.length, 0) }
