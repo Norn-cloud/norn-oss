@@ -136,6 +136,22 @@ fn is_unmarked<E: SqlEngine>(
             .map_err(|_error| not_found())?)
 }
 
+fn known<'r>(row: &'r ObjectRecord, property: &str) -> Option<&'r serde_json::Value> {
+    row.values.get(property).filter(|value| !value.is_null())
+}
+
+fn same_record(left: &ObjectRecord, right: &ObjectRecord) -> bool {
+    left.object_type == right.object_type
+        && left.id == right.id
+        && left.scope == right.scope
+        && left.version == right.version
+        && left
+            .values
+            .keys()
+            .chain(right.values.keys())
+            .all(|property| known(left, property) == known(right, property))
+}
+
 #[utoipa::path(get, path = "/v1/objects/{type}/{id}/lineage", operation_id = "get_object_lineage",
     params(ScopeQuery, ("type" = String, Path), ("id" = String, Path)),
     responses(
@@ -195,7 +211,7 @@ pub fn get_object_lineage<E: SqlEngine>(
             if row.object_type != object_type
                 || row.id != id
                 || row.version != version
-                || (version == current.version && row != current)
+                || (version == current.version && !same_record(&row, &current))
                 || !is_unmarked(reader, &row, Some(version))?
             {
                 return Err(not_found());
@@ -213,9 +229,7 @@ pub fn get_object_lineage<E: SqlEngine>(
             let changed_properties: Vec<String> = current
                 .values
                 .keys()
-                .filter(|key| {
-                    row.values.get(*key) != previous.as_ref().and_then(|p| p.values.get(*key))
-                })
+                .filter(|key| known(&row, key) != previous.as_ref().and_then(|p| known(p, key)))
                 .cloned()
                 .collect();
             let reported_source = source.and_then(|mut source| {
