@@ -12,6 +12,7 @@ import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { completeDesk, generatedPages } from "./work-generated.ts"
 import type { GeneratedAssign } from "./assign-model.ts"
+import type { GeneratedCounter } from "./counter-model.ts"
 import type { GeneratedBudget } from "./budget-model.ts"
 import { hasLocale, localizeModel, withDesks, type GeneratedDecision, type MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
@@ -128,7 +129,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], schedules:[] as GeneratedAssign[], say:(text: string) => text }
+    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], schedules:[] as GeneratedAssign[], counters:[] as GeneratedCounter[], spaces:"", say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -137,7 +138,7 @@ const labelTables = new Map<string, Promise<Record<string, string>>>()
 
 function memberModel(value: unknown, revision: string): MemberModel {
   if (!record(value) || value.format !== "norn-member-model/1" || value.revision !== revision || !Array.isArray(value.domains) ||
-      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || !Array.isArray(value.schedules) || value.objects.length > 400 || value.actions.length > 2000)
+      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || !Array.isArray(value.schedules) || !Array.isArray(value.counters) || typeof value.spaces !== "string" || value.objects.length > 400 || value.actions.length > 2000)
     throw Error("Invalid member model")
   return value as MemberModel
 }
@@ -198,15 +199,16 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
     approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, shown.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? shown.schedules.find(item => item.week === entry.page.source)?.id ?? ""])),
-    generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, schedules: shown.schedules, say }
+    generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, schedules: shown.schedules, counters: shown.counters, spaces: shown.spaces, say }
 }
 
-export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false) {
+export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, only?: { where: Readonly<Record<string, string>>; latest: string }) {
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
-  const where = timeline === undefined ? "" : "&sort=revision:desc&filter=" +
-    encodeURIComponent(JSON.stringify({all:[{property:"record_ref",op:"eq",value:timeline}]}))
+  const wanted = Object.entries(only?.where ?? (timeline === undefined ? {} : {record_ref:timeline})), latest = only?.latest ?? (timeline === undefined ? "" : "revision")
+  const where = (latest ? "&sort=" + encodeURIComponent(latest) + ":desc" : "") + (wanted.length ? "&filter=" +
+    encodeURIComponent(JSON.stringify({all:wanted.map(([property,value]) => ({property,op:"eq",value}))})) : "")
   let after = "", count = 0, approximate = false, incomplete = false
   for (let page = 0; page < maxPages; page++) {
     const path = "/v1/objects/" + type + "?limit=" + pageSize + where + (after ? "&after=" + encodeURIComponent(after) : "")
@@ -257,7 +259,7 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
       if (approximate ? seen.size < count : seen.size !== count) throw Error("Incomplete record page")
       return { rows, incomplete: incomplete || approximate, approximate }
     }
-    if (timeline !== undefined) return {rows,incomplete:true,approximate}
+    if (latest) return {rows,incomplete:true,approximate}
     after = text(data.next)
     if (!data.records.length || cursors.has(after)) throw Error("Invalid page cursor")
     cursors.add(after)
