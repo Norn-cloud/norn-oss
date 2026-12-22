@@ -290,11 +290,11 @@ component ValueOriginPanel
                     LimitRow(line=line, asked=origin.asked)
                   if origin.capped.applies
                     text (origin.capped.name == "" ? t("A separate limit also applies.") : t("The {name} also applies.", name=origin.capped.name)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="origin-limit-apart"
-            if origin.trueAt.state == "shown" or place.kind != "count"
+            if origin.trueAt.state == "shown" or origin.learnedAt.state != "not-recorded"
               OriginSection(title=t("When"), tid="origin-when")
                 if origin.trueAt.state == "shown"
                   OriginFact(label=t("True as of"), value=(origin.trueAt.text == "" ? Known(state="shown", text=t("Now")) : origin.trueAt))
-                if place.kind != "count"
+                if origin.learnedAt.state != "not-recorded"
                   OriginFact(label=t("Recorded here"), value=origin.learnedAt)
             OriginSection(title=t("How it was worked out"), tid="origin-method")
               text methodText(origin.method) font="type.row" color="ink.primary" overflow-wrap="anywhere"
@@ -318,7 +318,7 @@ component ValueOriginPanel
                   text t("Only the first records are listed.") font="type.meta" color="ink.muted"
               else if origin.method.kind == "count" or origin.method.kind == "total"
                 text (origin.inputs.state == "empty" ? t("No records match.") : t("The records behind this number can’t be listed for you.")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
-            if place.kind == "field" and (origin.sources.items.length > 0 or origin.sources.more)
+            if place.kind == "field" and origin.sources.items.length > 0
               OriginSection(title=t("Original source"), tid="origin-sources")
                 for source in origin.sources.items.slice(0, take) key=source.id
                   column gap="space.sm" min-width=0
@@ -328,22 +328,21 @@ component ValueOriginPanel
                     OriginFact(label=t("Source record"), value=Known(state="shown", text=source.record))
                     OriginFact(label=t("Source version"), value=Known(state="shown", text=source.version))
                     OriginFact(label=t("Imported"), value=source.at)
-                if origin.sources.more
-                  text t("Hidden from you") font="type.row" color="ink.muted"
-            OriginSection(title=t("Changes"), tid="origin-changes")
-              if origin.changes.items.length == 0
-                text (place.kind == "count" ? t("Changes to this number aren’t recorded. Open a record above to see its own changes.") : origin.changes.state == "not-recorded" ? t("No changes to show.") : knownText(Known(state=origin.changes.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
-              else
-                column gap="space.xl" min-width=0 role="list" aria-label=t("Changes")
-                  for change in origin.changes.items.slice(0, take) key=change.id
-                    OriginChangeRow(change=change)
-                if missing != ""
-                  text missing font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="origin-changes-gap"
-                if origin.changes.items.length > take
-                  button class=WorkLink press=showMore align-self="flex-start" testId="origin-more-changes"
-                    text t("Show more")
-                else if origin.changes.more
-                  text t("Older changes may exist.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            if place.kind == "count" or origin.changes.state != "not-recorded"
+              OriginSection(title=t("Changes"), tid="origin-changes")
+                if origin.changes.items.length == 0
+                  text (place.kind == "count" ? t("Changes to this number aren’t recorded. Open a record above to see its own changes.") : knownText(Known(state=origin.changes.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                else
+                  column gap="space.xl" min-width=0 role="list" aria-label=t("Changes")
+                    for change in origin.changes.items.slice(0, take) key=change.id
+                      OriginChangeRow(change=change)
+                  if missing != ""
+                    text missing font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="origin-changes-gap"
+                  if origin.changes.items.length > take
+                    button class=WorkLink press=showMore align-self="flex-start" testId="origin-more-changes"
+                      text t("Show more")
+                  else if origin.changes.more
+                    text t("Older changes may exist.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             if origin.uses.items.length > 0
               OriginSection(title=t("What else uses it"), tid="origin-uses")
                 for entry in origin.uses.items.slice(0, take) key=entry.id

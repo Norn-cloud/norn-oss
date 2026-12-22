@@ -143,11 +143,11 @@ async function viewUses(work: Work, type: string, field: string): Promise<Origin
   })
 }
 
-async function recordChanges(work: Work, type: string, item: WorkItem, guarded: boolean): Promise<{ history?: History; state: "hidden" | "unavailable" }> {
+async function recordChanges(work: Work, type: string, item: WorkItem): Promise<{ history?: History; state: "not-recorded" | "unavailable" }> {
   try {
     const response = await work.request("/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(item.id) + "/lineage", {})
     if (response.ok) return { history: readHistory(JSON.parse(await response.text()), type, item.id, item.version), state: "unavailable" }
-    return { state: response.status === 403 || (response.status === 404 && guarded) ? "hidden" : "unavailable" }
+    return { state: response.status === 403 || response.status === 404 ? "not-recorded" : "unavailable" }
   } catch { return { state: "unavailable" } }
 }
 
@@ -227,9 +227,8 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   if (!held) return unavailableOrigin()
   const { stored } = held
   const at = (ms: number) => localInstant(new Date(ms).toISOString(), locale)
-  const guarded = item.guarded ?? !!object?.fields.some(entry => entry.marking)
   const hidden = held.value.state === "hidden"
-  const { history, state } = hidden ? { history: undefined, state: "hidden" as const } : await recordChanges(work, type, item, guarded)
+  const { history, state } = hidden ? { history: undefined, state: "not-recorded" as const } : await recordChanges(work, type, item)
   const limit = ref.asOf?.commit ?? Infinity
   const watched = stored === undefined ? held.terms?.fields : [stored]
   const touches = (entry: History["versions"][number]) => !watched || watched.some(key => entry.fields.includes(key))
@@ -270,12 +269,12 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const typed: OriginStep[] = !entered || !act ? [] : [...act.who ? [{ id: "who" as const, label: "", text: act.who }] : [], { id: "step", label: "", text: act.label }]
   return {
     available: true, label: held.label, subject: item.title, value, trueAt: known(hidden ? "hidden" : "not-recorded"),
-    learnedAt: latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : known(hidden ? "hidden" : history ? "unavailable" : state),
+    learnedAt: latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : known(history ? "not-recorded" : state),
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
       : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? terms.how : running ? running.inputs ? "total" : "running" : stored === undefined ? "calculated" : entered ? "entered" : "stored", name: "", version: "", steps: entered ? typed : rule },
     limits, asked: /\.request_/.test(act?.action ?? ""), capped: cap ? { applies: true, name: /^en(-|$)/i.test(locale) ? capName.replace(/^[A-Z](?=[a-z])/, first => first.toLowerCase()) : capName } : noCap,
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs, (running?.inputs?.length ?? 0) > originLimit),
-    sources: !history ? section(state) : section(sources.length ? "shown" : concealed ? "hidden" : "not-recorded", sources, concealed),
+    sources: !history ? section(state) : section(sources.length ? "shown" : "not-recorded", sources),
     changes: !history ? section(state) : section(changes.length ? "shown" : "not-recorded", changes, history.truncated),
     uses: hidden ? section("hidden") : section(used.length ? "shown" : stored === undefined ? "not-recorded" : views ? "empty" : "unavailable", used.slice(0, originLimit), used.length > originLimit),
     record: { type: work.active.pages.some(page => page.id === ref.source) ? ref.source : "", id: item.id },
