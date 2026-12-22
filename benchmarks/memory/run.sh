@@ -18,6 +18,16 @@ arenas)
 sites)
   SHIM=$PWD/prof.so DUMP=1 bun probe.ts "$exe" sites none | tee sites.log
   python3 sym.py sites.prof "$exe" | tee sites.sym.log ;;
+allocators)
+  sudo apt-get install -y -q libjemalloc2 libmimalloc2.0 libmimalloc3 > /dev/null 2>&1 || sudo apt-get install -y -q libjemalloc2 libmimalloc2.0 > /dev/null
+  J=$(ls /usr/lib/x86_64-linux-gnu/libjemalloc.so.2); M=$(ls /usr/lib/x86_64-linux-gnu/libmimalloc.so.2* | head -1); echo "$J $M"
+  for r in 1 2; do
+    bun probe.ts "$exe" "glibc-$r" none 2>&1 | tee "glibc-$r.log"
+    for c in background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0 background_thread:true,narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0 background_thread:true; do
+      echo "=== jemalloc $c run $r"; MALLOC_CONF=$c NOSHIM=1 PRE=$J bun probe.ts "$exe" "je-$r" none 2>&1 | tee "je-$r-${c//[:,]/_}.log"
+    done
+    for c in 10 0; do echo "=== mimalloc purge $c run $r"; MIMALLOC_PURGE_DELAY=$c NOSHIM=1 PRE=$M bun probe.ts "$exe" "mi-$r" none 2>&1 | tee "mi-$r-$c.log"; done
+  done ;;
 history)
   MANY=30000 TRIM=1 PUBLISH=1 bun probe.ts "$exe" h1 none | tee h1.log
   SHIM=$PWD/prof.so DUMP=1 MANY=30000 PUBLISH=1 KEEP=$PWD/many.db bun probe.ts "$exe" h2 none | tee h2.log

@@ -5,7 +5,7 @@ const S=import.meta.dir, d=`${S}/run-${label}`; rmSync(d,{recursive:true,force:t
 const N=Number(process.env.PUBLISH??10), W=Number(process.env.WRITES??128)
 writeFileSync(`${d}/token`,"a".repeat(64),{mode:0o600})
 spawnSync("mkfifo",[`${d}/ctl.in`,`${d}/ctl.out`])
-const shim=process.env.NOSHIM?{}:{LD_PRELOAD:process.env.SHIM??`${S}/shim.so`,MEMCTL:`${d}/ctl`}
+const shim=process.env.NOSHIM?(process.env.PRE?{LD_PRELOAD:process.env.PRE}:{}):{LD_PRELOAD:process.env.SHIM??`${S}/shim.so`,MEMCTL:`${d}/ctl`}
 const t0=performance.now()
 const c=Bun.spawn([exe,"serve","--base","foundation",...(process.env.SOURCE?["--source",process.env.SOURCE]:[]),"--org","practice","--env","local","--data-dir",d,"--token-file",`${d}/token`,"--bind","127.0.0.1:0","--no-cache"],{env:{...process.env,...shim},stdout:"ignore",stderr:"pipe"})
 process.on("exit",()=>{try{c.kill(9)}catch{}})
