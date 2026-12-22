@@ -102,10 +102,15 @@ if (mode === "collect") {
   }
   line(["Metric", ...reports.map((r) => r.revision.slice(0, 10))])
   line(["---", ...reports.map(() => "---:")])
+  const sizes = ref.fanout.ownRecord[0].records
+  for (const [index, level] of (ref.fanout.largeType ?? []).entries())
+    for (const p of ["p50", "p99"])
+      metrics["Write to last update, same page × " + level.subscriptions + ", " + level.records + " records " + p + " (ms)"] =
+        "fanout.largeType." + index + ".lastUpdateMs." + p
   for (const [name, label] of [["ownRecord", "own record"], ["samePage", "same page"], ["pagePerPerson", "page, one reader per 8 screens"]])
     for (const [index, count] of [1, 50, 500].entries())
       for (const p of ["p50", "p99"])
-        metrics["Write to last update, " + label + " × " + count + " " + p + " (ms)"] =
+        metrics["Write to last update, " + label + " × " + count + ", " + sizes + " records " + p + " (ms)"] =
           "fanout." + name + "." + index + ".lastUpdateMs." + p
   for (const [name, label] of [["ownRecord", "own record"], ["samePage", "same page"], ["pagePerPerson", "page, one reader per 8 screens"]])
     for (const [field, what] of [["frameBytes", "Largest update frame (B)"], ["heldKiB.before", "Memory before subscribing (KiB)"], ["heldKiB.afterWrites", "Memory with subscribers after writes (KiB)"]])
@@ -168,7 +173,7 @@ if (mode === "collect") {
       key + " payload exceeds " + limit + " B or is missing",
     )
   }
-  for (const level of [...fanout.ownRecord, ...fanout.samePage, ...fanout.pagePerPerson])
+  for (const level of [...fanout.ownRecord, ...fanout.samePage, ...fanout.pagePerPerson, ...fanout.largeType])
     assert.ok(level.frameBytes > 0 && level.frameBytes < 1024, "one record change exceeds 1 KB for " + level.subscriptions + " subscribers")
   assert.ok(slowLink.bytesPerWrite > 0 && slowLink.bytesPerWrite < 1024, "one write exceeds 1 KB on the slow link")
 } else throw new Error("Use collect <revision> <binary> [examples], summary <reports...> or budget <report>")

@@ -9,12 +9,13 @@ const exe = resolve(process.argv[2])
 const writes = Number(process.argv[3] ?? 200)
 const traced = process.argv[4] === "--split"
 assert.ok(Number.isInteger(writes) && writes >= 100 && writes <= 2000)
-const records = 128
+const firstRecords = 160
+const largeTypes = [2000, 30000]
 const perSocket = 8
 const query = "?orgId=org_demo&environmentId=dev"
 const now = () => performance.now()
 const round = (value) => Math.round(value * 1000) / 1000
-const key = (index) => "b" + String(index).padStart(4, "0")
+const key = (index) => "b" + String(index).padStart(5, "0")
 const model = `import { Norn, T } from "@norn/authoring/v2"
 export const inventory = Norn.domain({ namespace:"inventory", version:"1.0.0", scope:["org","environment"], access:"inventory.floor" })
 export const Bin = Norn.object(inventory, { name:"Bin", implements:["inventory.Location"], properties:{ quantity:T.int({lo:0,hi:100000}) } })
@@ -109,11 +110,15 @@ async function measure({ child, base, headers, trace }) {
     const text = await response.text()
     assert.equal(response.status, 200, text.slice(0, 320))
   }
-  for (let index = 0; index < records; index++) await act("receive", key(index), 1)
+  let records = 0
+  const grow = async (count) => {
+    for (; records < count; records++) await act("receive", key(records), 1)
+  }
+  await grow(firstRecords)
   const page = "/v1/objects/inventory.Bin" + query + "&limit=50"
   const row = (index) => "/v1/objects/inventory.Bin/" + key(index % records) + query
   let quantity = 20000
-  const fanout = async (subscriptions, path, reader = () => headers) => {
+  const fanout = async (subscriptions, path, reader = () => headers, rounds = writes) => {
     const sockets = []
     const heldBefore = heldKiB(child.pid)
     let waiting = 0
@@ -163,7 +168,7 @@ async function measure({ child, base, headers, trace }) {
     const later = []
     const seen = []
     const interested = path(0) === path(1) ? subscriptions : Math.ceil(subscriptions / records)
-    for (let write = 0; write < writes; write++) {
+    for (let write = 0; write < rounds; write++) {
       await Bun.sleep(5 + (write % 7))
       quantity += 1
       const wanted = quantity
@@ -187,6 +192,7 @@ async function measure({ child, base, headers, trace }) {
     })))
     await Bun.sleep(500)
     return {
+      records,
       subscriptions,
       updated: interested,
       sockets: sockets.length,
@@ -199,7 +205,7 @@ async function measure({ child, base, headers, trace }) {
       ...(traced ? { splitMs: split(trace, seen) } : {}),
     }
   }
-  const result = { records, samePage: [], ownRecord: [], pagePerPerson: [] }
+  const result = { samePage: [], ownRecord: [], pagePerPerson: [], largeType: [] }
   const report = (name, level) => {
     result[name].push(level)
     console.error(name, JSON.stringify(level))
@@ -208,6 +214,10 @@ async function measure({ child, base, headers, trace }) {
     report("ownRecord", await fanout(subscriptions, row))
     report("samePage", await fanout(subscriptions, () => page))
     report("pagePerPerson", await fanout(subscriptions, () => page, (person) => ({ ...headers, "x-norn-actor": "clerk-" + person })))
+  }
+  for (const count of traced ? [] : largeTypes) {
+    await grow(count)
+    for (const subscriptions of [1, 50]) report("largeType", await fanout(subscriptions, () => page, () => headers, 100))
   }
   if (traced) {
     for (let index = 0; index < writes; index++) {
