@@ -440,7 +440,7 @@ export function approves(object: GeneratedObject, action: GeneratedAction) {
     (!!transitionFor(object, action)?.from.length || action.needs.some(need => need.binding === own.name && !need.other))
 }
 
-export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "clock" | "locale"> }
+export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "clock" | "locale" | "actor"> }
 
 export function currencyOptions(codes: readonly string[], rows: readonly CellRow[], locale = "en"): WorkFieldOption[] {
   const count = new Map<string, number>()
