@@ -138,6 +138,9 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
         entry.reason = "Receipt " + answer.receipt.slice(7,19)
         entry.receipt = answer.receipt
         created++
+      } else if (answer.kind === "sent") {
+        entry.status = "Unconfirmed"
+        entry.reason = "Sent. You can’t see the result of this one. Someone who can see it can confirm."
       } else {
         interrupted = true
         const uncertain = answer.kind === "unknown" && submitted

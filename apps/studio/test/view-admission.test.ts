@@ -141,24 +141,26 @@ function pageSource(views: readonly string[], blocks: readonly string[], sourceS
   ].join("\n")
 }
 
-function runCli(args: string[], cwd: string) {
-  const res = Bun.spawnSync([nativeCli(), ...args, "--org", "local", "--env", "dev"], { cwd, timeout: 20_000 })
-  if (res.exitCode !== 0) throw Error(res.stderr.toString() || res.stdout.toString())
-  return res.stdout.toString()
+async function runCli(args: string[], cwd: string) {
+  const run = Bun.spawn([nativeCli(), ...args, "--org", "local", "--env", "dev"], { cwd, timeout: 14_000, stdout: "pipe", stderr: "pipe" })
+  const [out, problem, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
+  if (run.signalCode) throw Error(`norn ${args[0]} in ${cwd} did not finish in 14 seconds`)
+  if (code !== 0) throw Error(problem || out)
+  return out
 }
 
-function compileAndCheck(root: string, name: string, source: string) {
+async function compileAndCheck(root: string, name: string, source: string) {
   const dir = join(root, name)
   const srcDir = join(dir, "src")
   mkdirSync(srcDir, { recursive: true })
   const domainFile = join(srcDir, "shifts.norn.ts")
   writeFileSync(domainFile, source, { mode: 0o600 })
-  const compiledText = runCli(["compile", "--no-cache", domainFile], dir)
+  const compiledText = await runCli(["compile", "--no-cache", domainFile], dir)
   const artifacts = JSON.parse(compiledText) as Artifacts
   const artifactsFile = join(dir, "compiled.json")
   writeFileSync(artifactsFile, compiledText, { mode: 0o600 })
   const report = JSON.parse(
-    runCli(["check", "--artifacts", artifactsFile, "--foundation", "--format", "compact"], dir),
+    await runCli(["check", "--artifacts", artifactsFile, "--foundation", "--format", "compact"], dir),
   ) as { admitted?: boolean; receiptSha256?: string }
   expect(report.admitted).toBe(true)
   expect(report.receiptSha256).toMatch(/^[a-f0-9]{64}$/)
@@ -194,11 +196,13 @@ describe("admitViewPage plain view-only admission", () => {
   let siteCompiled: { artifacts: Artifacts; definition: string }
   let noSummaryCompiled: { artifacts: Artifacts; definition: string }
 
-  beforeAll(() => {
+  beforeAll(async () => {
     scratch = mkdtempSync(join(tmpdir(), "studio-view-admission-"))
-    compiled = compileAndCheck(scratch, "base", baseDomain)
-    siteCompiled = compileAndCheck(scratch, "site-only", siteOnlyDomain)
-    noSummaryCompiled = compileAndCheck(scratch, "no-summary", noSummaryDomain)
+    ;[compiled, siteCompiled, noSummaryCompiled] = await Promise.all([
+      compileAndCheck(scratch, "base", baseDomain),
+      compileAndCheck(scratch, "site-only", siteOnlyDomain),
+      compileAndCheck(scratch, "no-summary", noSummaryDomain),
+    ])
   }, 30_000)
 
   afterAll(() => {

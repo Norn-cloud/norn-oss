@@ -16,34 +16,92 @@
     "history": [
       "HistoryTimeline",
       "RecordVersions"
+    ],
+    "card": [
+      "BoardCard",
+      "ViewGallery"
+    ],
+    "form": [
+      "WorkField",
+      "WorkDay",
+      "GridField"
     ]
   },
   "existing": {
-    "choice": [
-      "KindPicker"
-    ],
-    "table": [
-      "HairlineTable",
-      "RecordTable",
-      "RecordTableEntry",
-      "SheetGrid",
-      "SkeletonTable",
-      "ViewTable"
-    ],
-    "graph": [
-      "FlowDiagram",
-      "LiveObjectGraph",
-      "OntologyMap",
-      "ReviewWire",
-      "SampleObjectGraph",
-      "TypeMappings",
-      "TypeNeighbors"
-    ],
-    "file": [
-      "EvidenceMap"
-    ],
-    "history": [
-      "DepositHistory"
-    ]
+    "choice": {
+      "KindPicker": { "owner": "shell", "until": "2027-01-31" }
+    },
+    "table": {
+      "HairlineTable": { "owner": "charts", "until": "2027-01-31" },
+      "RecordTable": { "owner": "charts", "until": "2027-01-31" },
+      "RecordTableEntry": { "owner": "charts", "until": "2027-01-31" },
+      "SheetGrid": { "owner": "charts", "until": "2027-01-31" },
+      "SkeletonTable": { "owner": "charts", "until": "2027-01-31" },
+      "ViewTable": { "owner": "charts", "until": "2027-01-31" }
+    },
+    "graph": {
+      "FlowDiagram": { "owner": "workflows", "until": "2027-01-31" },
+      "LiveObjectGraph": { "owner": "workflows", "until": "2027-01-31" },
+      "OntologyMap": { "owner": "workflows", "until": "2027-01-31" },
+      "ReviewWire": { "owner": "workflows", "until": "2027-01-31" },
+      "SampleObjectGraph": { "owner": "workflows", "until": "2027-01-31" },
+      "TypeMappings": { "owner": "workflows", "until": "2027-01-31" },
+      "TypeNeighbors": { "owner": "workflows", "until": "2027-01-31" }
+    },
+    "file": {
+      "EvidenceMap": { "owner": "files", "until": "2027-01-31" }
+    },
+    "history": {
+      "DepositHistory": { "owner": "history", "until": "2027-01-31" }
+    },
+    "card": {
+      "Calendar": { "owner": "charts", "until": "2027-01-31" },
+      "Connectors": { "owner": "shell", "until": "2027-01-31" },
+      "DashboardContent": { "owner": "views", "until": "2027-01-31" },
+      "FieldRules": { "owner": "screens", "until": "2027-01-31" },
+      "LayoutCanvas": { "owner": "workflows", "until": "2027-01-31" },
+      "MappingPipeline": { "owner": "workflows", "until": "2027-01-31" },
+      "MobileApplets": { "owner": "shell", "until": "2027-01-31" },
+      "ObjectSpace": { "owner": "workflows", "until": "2027-01-31" },
+      "PersonAccessView": { "owner": "access", "until": "2027-01-31" },
+      "RecordAssistant": { "owner": "screens", "until": "2027-01-31" },
+      "SkeletonTiles": { "owner": "shell", "until": "2027-01-31" },
+      "WorkSummary": { "owner": "screens", "until": "2027-01-31" }
+    },
+    "form": {
+      "Automation": { "owner": "workflows", "until": "2027-01-31" },
+      "BudgetPage": { "owner": "plans", "until": "2027-01-31" },
+      "CashDesk": { "owner": "screens", "until": "2027-01-31" },
+      "ConditionValue": { "owner": "workflows", "until": "2027-01-31" },
+      "DashboardDraft": { "owner": "views", "until": "2027-01-31" },
+      "ExpressionDrawer": { "owner": "workflows", "until": "2027-01-31" },
+      "FlowField": { "owner": "workflows", "until": "2027-01-31" },
+      "ImportRecords": { "owner": "screens", "until": "2027-01-31" },
+      "IntentLine": { "owner": "workflows", "until": "2027-01-31" },
+      "LocalComposer": { "owner": "views", "until": "2027-01-31" },
+      "LocalWhatIf": { "owner": "workflows", "until": "2027-01-31" },
+      "ModelChips": { "owner": "workflows", "until": "2027-01-31" },
+      "ModelField": { "owner": "workflows", "until": "2027-01-31" },
+      "PhraseWord": { "owner": "workflows", "until": "2027-01-31" },
+      "PlanSlider": { "owner": "plans", "until": "2027-01-31" },
+      "RecordAssistant": { "owner": "screens", "until": "2027-01-31" },
+      "ReviewEditor": { "owner": "screens", "until": "2027-01-31" },
+      "RuleMessage": { "owner": "workflows", "until": "2027-01-31" },
+      "RulePhrase": { "owner": "workflows", "until": "2027-01-31" },
+      "RuleStart": { "owner": "workflows", "until": "2027-01-31" },
+      "RuleValueField": { "owner": "workflows", "until": "2027-01-31" },
+      "SheetEditor": { "owner": "charts", "until": "2027-01-31" },
+      "StudioField": { "owner": "workflows", "until": "2027-01-31" },
+      "TryPanel": { "owner": "workflows", "until": "2027-01-31" },
+      "WorkSteps": { "owner": "screens", "until": "2027-01-31" }
+    }
+  },
+  "written": {
+    "CashDesk": { "owner": "screens", "until": "2027-01-31" },
+    "Operations": { "owner": "screens", "until": "2027-01-31" },
+    "OrderDetail": { "owner": "screens", "until": "2027-01-31" },
+    "OrderInbox": { "owner": "screens", "until": "2027-01-31" },
+    "cash-count": { "owner": "screens", "until": "2027-01-31" },
+    "receivables": { "owner": "screens", "until": "2027-01-31" }
   }
 }

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { appletSpec, eligiblePeople, entryPoints, generatedCoverage, generatedPageId, localizeModel, memberLabels, memberModel, projectModel, withDesks, type AppletSpec,
+import { appletSpec, eligiblePeople, entryPoints, generatedCoverage, generatedPageId, localizeModel, memberLabels, memberModel, missingLabels, projectModel, withDesks, type AppletSpec,
   type DeskPage } from "../exact/generated-model.ts"
 import { actionShape, fieldShape, objectShape, periodOf, presentations, recordFile, relationShapes } from "../exact/cardinality.ts"
 import { completeDesk, filledSort, generatedAdapter, generatedPages, phrase } from "../exact/work-generated.ts"
@@ -304,6 +304,13 @@ describe("labels from the installed lexicon", () => {
     expect(area["action:shop.approve"]).toBeUndefined()
     expect(memberLabels(labelled, ["clerk"], "r1", "billing", "ar", spec).labels).toEqual({})
     expect(memberLabels(labelled, ["clerk"], "r1", "shop", "fr", spec).labels).toEqual({})
+  })
+
+  test("every label a page can show without the language is named, with its English", () => {
+    const missing = new Map(missingLabels(labelled, "ar", spec).map(item => [item.key, item.english]))
+    expect([missing.get("action:shop.close"), missing.get("enumValue:shop.Order.status=open")]).toEqual(["Close order", "open"])
+    expect(["objectType:shop.Order", "property:shop.Order.customer", "refusal:shop.closed", "domain:shop"].filter(key => missing.has(key))).toEqual([])
+    expect(missingLabels(labelled, "fr", spec).map(item => item.key)).toEqual(expect.arrayContaining(["objectType:shop.Order", "domain:shop"]))
   })
 })
 

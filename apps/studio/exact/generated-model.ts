@@ -499,6 +499,16 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   const measured = actions.flatMap(action => evidence.actions.has(action.id) ? [{ id: action.id, label: action.label, moves: action.moves, bindings: action.bindings, evidence: evidence.actions.get(action.id)! }] : [])
   const held = ({ type, property }: { type: string; property: string }) => !!objects.get(type)?.fields.some(field => field.key === property)
   for (const object of objects.values()) object.measures = measuresOf(object.type, canonicals.get(object.type), measured).filter(measure => spotsIn(object.type, measure).every(held))
+  for (const object of objects.values()) if (!object.lifecycle && !stateField(object)) {
+    const field = object.fields.find(item => (item.key === "status" || item.key === "stage") && item.type.kind === "text" && !item.marking)
+    const places = !field ? [] : actions.flatMap(action => {
+      const here = (binding: string) => action.bindings.some(item => item.name === binding && item.objectType === object.type)
+      return [...action.saved.flatMap(item => item.property === field.key && here(item.binding) && action.bindings.some(binding => binding.name === item.binding && binding.mode === "produce") ? [item.value] : []),
+        ...action.moves.flatMap(move => move.property === field.key && here(move.binding) ? [move.from, move.to] : [])]
+    })
+    const values = [...new Set(places.filter((value): value is string => typeof value === "string"))]
+    if (field && values.length > 1) field.type = { kind: "enum", values }
+  }
   for (const object of objects.values()) {
     const property = object.lifecycle?.property ?? stateField(object)
     object.path = pathOf(object.type, property, measured, object.lifecycle?.transitions.flatMap(({ from, to }) => from.map(state => ({ from: state, to }))) ?? [], object.lifecycle?.initial ?? [])
@@ -712,24 +722,24 @@ function inputProperty(objects: ReadonlyMap<string, GeneratedObject>, bindings: 
   return undefined
 }
 
-export function memberLabels(artifacts: readonly unknown[], roles: readonly string[], revision: string, area: string, locale: string,
-  spec?: AppletSpec[]): MemberLabels {
-  const model = memberModel(artifacts, roles, revision, spec)
-  const { words } = projectModel(artifacts, spec)
-  const labels: Record<string, string> = {}
-  const add = (key: string, source = key) => {
-    const found = pickText(words.get(source), locale)
-    if (found) labels[key] = found
+type LabelKey = { key: string; sources: string[]; english: string }
+
+function labelKeys(model: MemberModel, area: string): LabelKey[] {
+  const keys: LabelKey[] = []
+  const add = (key: string, english: string, ...sources: string[]) => { keys.push({ key, english, sources: [...sources, key] }) }
+  const name = (type: string) => {
+    const object = model.objects.find(item => item.type === type)
+    add("objectType:" + type, object?.label ?? "")
+    add("plural:" + type, object?.plural ?? "")
   }
-  const name = (type: string) => { add("objectType:" + type); add("plural:" + type) }
   if (!area) {
     for (const domain of model.domains) {
-      add("domain:" + domain.id)
-      for (const type of domain.objects) { name(type); add("group:" + type) }
+      add("domain:" + domain.id, domain.label)
+      for (const type of domain.objects) { name(type); add("group:" + type, model.objects.find(item => item.type === type)?.group ?? "") }
     }
-    for (const decision of model.decisions) add("decision:" + decision.id)
-    for (const budget of model.budgets) add("budget:" + budget.id)
-    return { format: "norn-member-labels/1", revision, area, locale, labels }
+    for (const decision of model.decisions) add("decision:" + decision.id, decision.label)
+    for (const budget of model.budgets) add("budget:" + budget.id, budget.label)
+    return keys
   }
   const objects = new Map(model.objects.map(object => [object.type, object]))
   const own = model.objects.filter(object => object.domain === area)
@@ -737,31 +747,52 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
   const mentioned = new Set([...own.flatMap(object => [object.type, ...object.links.map(link => link.target)]),
     ...actions.flatMap(action => action.bindings.map(binding => binding.objectType))])
   for (const type of mentioned) if (objects.has(type)) name(type)
+  for (const domain of model.domains) if (domain.id === area) add("domain:" + domain.id, domain.label)
+  for (const object of own) add("group:" + object.type, object.group)
   for (const object of own) {
     for (const field of object.fields) {
-      add("property:" + object.type + "." + field.key)
-      add("entry:" + object.type + "." + field.key)
-      for (const option of enumValues(field.type)) add("enumValue:" + object.type + "." + field.key + "=" + option)
+      add("property:" + object.type + "." + field.key, field.label)
+      add("entry:" + object.type + "." + field.key, field.entryLabel)
+      for (const option of enumValues(field.type)) add("enumValue:" + object.type + "." + field.key + "=" + option, field.values[option] ?? option)
     }
-    for (const trace of object.traces) add("action:" + trace.action)
-    for (const link of object.links) add("property:" + object.type + "." + link.name)
-    for (const state of object.lifecycle?.states ?? []) add("enumValue:" + object.type + "." + object.lifecycle!.property + "=" + state)
+    for (const trace of object.traces) add("action:" + trace.action, trace.label)
+    for (const link of object.links) add("property:" + object.type + "." + link.name, link.label)
+    for (const state of object.lifecycle?.states ?? []) add("enumValue:" + object.type + "." + object.lifecycle!.property + "=" + state, object.lifecycle!.labels[state] ?? state)
   }
   for (const action of actions) {
-    add("action:" + action.id)
+    add("action:" + action.id, action.label)
     for (const input of action.input) {
-      const key = "input:" + action.id + "." + input.key
-      const from = input.from
-      if (from) {
-        add(key, "property:" + from.type + "." + from.property)
-        if (input.entry && input.supply !== "entry") add(key, "entry:" + from.type + "." + from.property)
-        for (const option of enumValues(input.type)) add(key + "=" + option, "enumValue:" + from.type + "." + from.property + "=" + option)
-      }
-      add(key)
+      const key = "input:" + action.id + "." + input.key, from = input.from
+      const place = from ? from.type + "." + from.property : ""
+      add(key, input.label, ...from ? ["property:" + place, ...input.entry && input.supply !== "entry" ? ["entry:" + place] : []] : [])
+      if (from) for (const option of enumValues(input.type)) add(key + "=" + option, input.values[option] ?? option, "enumValue:" + place + "=" + option)
     }
-    for (const refusal of action.refusals) add("refusal:" + refusal.code)
+    for (const refusal of action.refusals) add("refusal:" + refusal.code, refusal.message)
   }
+  return keys
+}
+
+const worded = (words: ReadonlyMap<string, Readonly<Record<string, string>>>, sources: readonly string[], locale: string) =>
+  sources.flatMap(source => pickText(words.get(source), locale) || []).at(-1)
+
+export function memberLabels(artifacts: readonly unknown[], roles: readonly string[], revision: string, area: string, locale: string,
+  spec?: AppletSpec[]): MemberLabels {
+  const { words } = projectModel(artifacts, spec)
+  const labels = Object.fromEntries(labelKeys(memberModel(artifacts, roles, revision, spec), area).flatMap(({ key, sources }) => {
+    const found = worded(words, sources, locale)
+    return found ? [[key, found]] : []
+  }))
   return { format: "norn-member-labels/1", revision, area, locale, labels }
+}
+
+export function missingLabels(artifacts: readonly unknown[], locale: string, spec?: AppletSpec[]): { key: string; english: string }[] {
+  const shown = spec?.map(applet => ({ ...applet, ...applet.objects ? { objects: Object.fromEntries(Object.entries(applet.objects).map(([type, item]) => [type, { ...item, hidden: false }])) } : {} }))
+  const { access, words } = projectModel(artifacts, shown)
+  const roles = [...new Set([...access.grants.values(), ...access.reads.values(), ...access.reveals.values()].flatMap(set => [...set]))]
+  const model = memberModel(artifacts, roles, "", shown), missing = new Map<string, string>()
+  for (const area of ["", ...model.domains.map(domain => domain.id)]) for (const { english, sources } of labelKeys(model, area))
+    if (english && !worded(words, sources, locale)) missing.set(sources[0]!, english)
+  return [...missing].map(([key, english]) => ({ key, english })).sort((a, b) => a.key < b.key ? -1 : 1)
 }
 
 export function localizeModel(model: MemberModel, labels: Readonly<Record<string, string>>): MemberModel {

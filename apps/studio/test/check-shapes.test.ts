@@ -3,9 +3,10 @@ import { join } from "node:path"
 import { readFileSync } from "node:fs"
 import { handMadeOptions, ownShapes, readContracts, shapeErrors, type ShapeBudget, type ShapeList } from "../scripts/check-shapes.ts"
 
-const none: ShapeList = { choice: [], table: [], graph: [], file: [], history: [] }
-const parts: ShapeList = { choice: ["Switch"], table: ["Grid"], graph: ["Graph"], file: ["FileViewer"], history: ["HistoryTimeline"] }
-const budget = (existing: Partial<ShapeList> = {}): ShapeBudget => ({ parts, existing: { ...none, ...existing } })
+const none: ShapeList = { choice: [], table: [], graph: [], file: [], history: [], card: [], form: [] }
+const parts: ShapeList = { choice: ["Switch"], table: ["Grid"], graph: ["Graph"], file: ["FileViewer"], history: ["HistoryTimeline"], card: ["BoardCard"], form: ["WorkField"] }
+const budget = (existing: Partial<ShapeList> = {}, until = "2027-01-31", owner = "charts"): ShapeBudget => ({ parts, existing: Object.fromEntries(
+  Object.entries({ ...none, ...existing }).map(([family, names]) => [family, Object.fromEntries(names.map(name => [name, { owner, until }]))])) as ShapeBudget["existing"] })
 const component = (name: string, ...body: string[]) => ["component " + name, "  view", ...body.map(line => "    " + line)].join("\n")
 const drawn = (name: string, ...body: string[]) => ownShapes({ "a.contract": component(name, ...body) }, parts).map(item => item.family)
 
@@ -30,6 +31,28 @@ test("the list of old screens can only shrink and must match what is there", () 
   expect(shapeErrors(found, budget({ table: ["Orders"] }), budget())).toEqual(["table: Orders was added to the list of old screens"])
   expect(shapeErrors([], budget({ table: ["Orders"] }))).toEqual(["Orders no longer draws its own table; remove it from ui-shapes.json"])
   expect(shapeErrors([], { ...budget(), parts: { ...parts, table: ["Grid", "Sheet"] } }, budget())).toEqual(["table: a second part was added; extend the existing one"])
+})
+
+test("a loop that draws boxes and a field typed by hand are found", () => {
+  const box = "column padding=12 border-radius=\"radius.panel\" background-color=\"surface.island\""
+  expect(drawn("Orders", "for order in orders key=order.id", "  " + box, "    text order.id")).toEqual(["card"])
+  expect(drawn("Orders", "for order in orders key=order.id", "  AccountCard()")).toEqual(["card"])
+  expect(drawn("Orders", "for order in orders key=order.id", "  BoardCard(row=order)")).toEqual([])
+  expect(drawn("Orders", box, "  for order in orders key=order.id", "    text order.id")).toEqual([])
+  expect(drawn("Orders", "for order in orders key=order.id", "  row padding=8", "    text order.id")).toEqual([])
+  expect(drawn("Orders", "input value=amount input=edit aria-label=\"Amount\"")).toEqual(["form"])
+  expect(drawn("Orders", "input value=query input=search aria-label=\"Search\"")).toEqual([])
+  expect(drawn("WorkField", "input value=amount input=edit")).toEqual([])
+})
+
+test("an old screen needs an owner and a date, and the date is final", () => {
+  const found = ownShapes({ "a.contract": component("Orders", "column role=\"table\"") }, parts)
+  const table = { table: ["Orders"] }
+  expect(shapeErrors(found, budget(table), undefined, "2027-01-31")).toEqual([])
+  expect(shapeErrors(found, budget(table), undefined, "2027-02-01")).toEqual(["table: Orders was due on 2027-01-31; charts must move it to Grid"])
+  expect(shapeErrors(found, budget(table, "later"))).toEqual(["table: Orders needs an owner and a date"])
+  expect(shapeErrors(found, budget(table, "2027-01-31", ""))).toEqual(["table: Orders needs an owner and a date"])
+  expect(shapeErrors(found, budget(table, "2027-03-01"), budget(table))).toEqual(["table: Orders was given more time"])
 })
 
 test("a choice list made by hand is refused", () => {

@@ -13,24 +13,6 @@ fn fileIcon(kind: string): string = kind == "image" ? "image" : "document"
 fn fileWord(kind: string): string = kind == "image" ? t("Image") : kind == "pdf" ? "PDF" : t("File")
 fn fileAt(files: FileItem[], id: string): FileItem[] = files.filter(f => f.id == id)
 
-component RecordPicture
-  props
-    picture: string
-    initials: string
-    icon: string
-    large: bool
-  state broken = ""
-  action failed(message: string)
-    broken = picture
-  view
-    row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" overflow="hidden" border-radius=(picture != "" and broken != picture ? "radius.row" : "radius.pill") background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.hairline") border-width=1 border-style="solid" aria-hidden=true
-      if picture != "" and broken != picture
-        image picture width="100%" height="100%" object-fit="cover" error=failed alt="" testId="record-picture"
-      else if initials != ""
-        text initials color="ink.muted" font=(large ? "type.strong" : "type.meta")
-      else
-        image glyph(icon == "" ? "document" : icon) class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
-
 component FileImage
   props
     file: FileItem
