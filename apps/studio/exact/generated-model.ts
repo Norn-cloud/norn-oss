@@ -83,6 +83,7 @@ export type GeneratedAction = {
   refusals: { code: string; message: string }[]
   limits: RuleLimit[]
   saved: SavedValue[]
+  logs?: string
   moves: { binding: string; property: string; from: string; to: string; back: boolean }[]
   effects: WorkEffect[]
   effectSummary: string
@@ -471,6 +472,10 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
   markReturns(actions, evidence)
+  for (const action of actions) {
+    const key = (makes.get(action.id) ?? []).filter(item => item.property === "step_key").map(item => item.value)
+    if (key.length === 1 && typeof key[0] === "string") action.logs = key[0]
+  }
   for (const object of objects.values()) {
     const own = actions.filter(action => action.bindings.some(binding => binding.objectType === object.type)).map(action => ({ ...action, makes: makes.get(action.id) ?? [] }))
     const worked = new Set(own.flatMap(action => [...action.saved, ...action.makes].flatMap(item => item.sum && "op" in item.sum ? [item.property] : [])))

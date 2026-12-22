@@ -76,6 +76,11 @@ function designOf(work: Work) {
   return app?.kind === "records" ? app : undefined
 }
 
+function loggedBy(work: Work, key: unknown) {
+  const found = work.active.model?.actions.filter(action => action.logs === key && action.id.startsWith(work.adapter.namespace + ".")) ?? []
+  return found.length === 1 ? found[0] : undefined
+}
+
 async function recordSteps(work: Work, item: WorkItem, row: CellRow | undefined, history: History | undefined) {
   const made = designOf(work)?.history && typeof row?.values.reference === "string" && Number.isSafeInteger(row.values.revision)
   const own = item.steps ?? (made ? { reference: row!.values.reference as string, revision: Number(row!.values.revision) } : undefined)
@@ -84,8 +89,7 @@ async function recordSteps(work: Work, item: WorkItem, row: CellRow | undefined,
   const events = await work.timeline(reference).catch(() => undefined)
   return (events?.rows ?? []).flatMap(event => appSteps([event], reference, revision, item.version, names, own)
     .map((step): RecordedStep => {
-      const action = work.active.model?.actions.find(entry => entry.id === work.adapter.namespace + "." + event.values.step_key)
-      const key = work.adapter.namespace + "." + event.values.step_key
+      const key = work.adapter.namespace + "." + event.values.step_key, action = work.active.model?.actions.find(entry => entry.id === key) ?? loggedBy(work, event.values.step_key)
       return { ...step, label: action?.label ?? step.label, action: action?.id ?? (work.adapter.actions.includes(key) ? key : ""), who: nameOf(work, event.values.actor_id) || (made ? step.by : "") }
     }))
 }
