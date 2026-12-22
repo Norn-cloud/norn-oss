@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="tray" x2=".3" y2="1"><stop stop-color="#b9c4ff"/><stop offset="1" stop-color="#5550ec"/></linearGradient>
+    <linearGradient id="card" x2=".2" y2="1"><stop stop-color="#ffffff"/><stop offset="1" stop-color="#d5dcff"/></linearGradient>
+  </defs>
+  <path d="M4 10Q5 5 10 5H22Q27 5 28 10L31 18V25Q31 30 26 30H6Q1 30 1 25V18Z" fill="#3a35b4"/>
+  <rect x="6" y="2" width="20" height="21" rx="3.6" fill="url(#card)" stroke="#a5b0f5" stroke-width=".8"/>
+  <path d="M10.5 9.6 13 12 17.6 7" fill="none" stroke="#5f5cf0" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M1 18Q1 16.6 2.5 16.6H9.5Q11 16.6 11.6 18Q12.8 20.8 16 20.8Q19.2 20.8 20.4 18Q21 16.6 22.5 16.6H29.5Q31 16.6 31 18V25Q31 30 26 30H6Q1 30 1 25Z" fill="url(#tray)"/>
+  <path d="M2 17.4H9.6Q10.6 17.4 11.1 18.6Q12.6 21.7 16 21.7Q19.4 21.7 20.9 18.6Q21.4 17.4 22.4 17.4H30" fill="none" stroke="#e2e7ff" stroke-width="1.1"/>
+</svg>

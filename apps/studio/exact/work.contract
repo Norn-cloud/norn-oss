@@ -1,5 +1,5 @@
 use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted from "./controls.contract"
-use OptionControl, OptionPicker, Options, PickItem, PickerScreen, WorkspaceFrame, PublishedSpace, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
+use OptionControl, OptionPicker, Options, PickItem, PickerScreen, WorkspaceFrame, PublishedSpace, PageCount, SpaceArtifacts, SpaceChats, ChatRow, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
 use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 use Island from "./app-frame.contract"
 
@@ -615,7 +615,7 @@ component WorkSpace
     returnToList: action
     shelf: string
     shelve: action
-  derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.group, case none => "inbox" }
+  derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.space, case none => match first(groups) { case some(group) => group.id, case none => "" } }
   state opened = shelf
   resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
   state taken = false
@@ -632,7 +632,7 @@ component WorkSpace
   resource presence = exactPage() as shape Presence
   derive chatSource = chatSpaces.filter(c => c.space == spaceId).map(c => c.source).join("")
   resource chats = chatList(pin, chatSource, "latest", writing.lang) when chatSource != "" as shape ChatLines else empty()
-  derive talks = apps.filter(a => chatSpaces.some(c => c.canStart and c.space == a.group)).map(a => a.id)
+  derive talks = apps.filter(a => chatSpaces.some(c => c.canStart and c.space == a.space)).map(a => a.id)
   state lastPage = ""
   state lastRecord = ""
   state aboutPage = ""
@@ -661,20 +661,27 @@ component WorkSpace
     aboutRecord = record
     match first(apps.filter(a => a.id == place))
       case some(app)
-        send found = chatAbout(pin, chatSpaces.filter(c => c.space == app.group).map(c => c.source).join(""), place, record)
+        send found = chatAbout(pin, chatSpaces.filter(c => c.space == app.space).map(c => c.source).join(""), place, record)
       case none
         aboutPage = ""
   action goToChat
     match first(apps.filter(a => a.id == aboutPage))
       case some(app)
-        visitChat(app.group, match found { case some(f) => (f.id == "" ? "new" : f.id), case none => "new" })
+        visitChat(app.space, match found { case some(f) => (f.id == "" ? "new" : f.id), case none => "new" })
       case none
         aboutRecord = ""
   task tally when !counting key=pin
     after(600, count)
   derive resume = taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
   action pick(id: string)
-    visit(id, "")
+    if id == "@chat-new"
+      createChat()
+    else if id == "@chats"
+      openChat("all")
+    else if id.startsWith("@chat:")
+      openChat(id.slice(6))
+    else
+      visit(id, "")
   action resumed
     taken = true
     shelve("")
@@ -699,7 +706,7 @@ component WorkSpace
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
       case some(group)
-        WorkspaceFrame(title=(group.id == "inbox" ? navTerm(group.title, "") : group.title), tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=(group.id == "inbox" ? [] : group.pins.map(p => Applet(p, badge=waitingFor(tallies, p.home)))), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
+        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=(chat == "" ? page : chat == "new" ? "@chat-new" : chat == "all" ? "@chats" : "@chat:" + chat), items=group.pages, pins=group.pins, counts=group.pages.map(p => PageCount(id=p.id, count=waitingFor(tallies, p.id))), artifacts=SpaceArtifacts(items=[], total=0), chats=(current(chats) and !failed(chats) and chatSource != "" ? SpaceChats(canStart=chats.canStart, rows=chats.rows.map(c => ChatRow(id=c.id, title=c.title, lastSender=c.lastSender, when=c.when, unread=(c.id != chat and chatUnread(c, person, seenChats)))), more=chats.more) : SpaceChats(canStart=false, rows=[], more=0)), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=(chat != "" and group.pages.map(p => p.id).includes(lastPage) ? lastPage : page), readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
               if chat != "" and chatSource != ""
@@ -716,7 +723,7 @@ component WorkSpace
                 match first(apps.filter(a => a.id == page))
                   case none
                     column class=Island flex=1
-                      PageHead(title=(group.id == "inbox" ? navTerm(group.title, "") : group.title), note="", level=2, testing=testing, manageTest=manageTest)
+                      PageHead(title=(page == "@inbox" ? t("My work") : group.title), note="", level=2, testing=testing, manageTest=manageTest)
                       column class=WorkCanvas align-items="center" justify-content="center"
                         if apps.length == 0
                           image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true

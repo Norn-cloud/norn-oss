@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="lining" x2=".15" y2="1"><stop stop-color="#00b6a4"/><stop offset="1" stop-color="#006b78"/></linearGradient>
+    <linearGradient id="letter" x2=".25" y2="1"><stop stop-color="#fff"/><stop offset=".58" stop-color="#f0fffc"/><stop offset="1" stop-color="#a1efe2"/></linearGradient>
+    <linearGradient id="left" x2=".5" y2="1"><stop stop-color="#67ffda"/><stop offset="1" stop-color="#01b798"/></linearGradient>
+    <linearGradient id="right" x1="1" x2=".15" y2=".86"><stop stop-color="#16e4b7"/><stop offset="1" stop-color="#02979b"/></linearGradient>
+    <linearGradient id="fold" x2=".82" y2=".9"><stop stop-color="#6bffca"/><stop offset=".66" stop-color="#14da9f"/><stop offset="1" stop-color="#00b8a5"/></linearGradient>
+  </defs>
+  <path d="M1 13Q1 11 3 10L13 3Q16 1 19 3L29 10Q31 11 31 13V25Q31 30 26 30H6Q1 30 1 25Z" fill="url(#lining)"/>
+  <rect x="6" y="2" width="20" height="22" rx="3.6" fill="url(#letter)" stroke="#87dccc" stroke-width=".8"/>
+  <path d="M10 7.5H21M10 11.7H17" fill="none" stroke="#52afbd" stroke-width="2.1" stroke-linecap="round"/>
+  <path d="M1 11.7 18 21 5 29Q1 28 1 24Z" fill="url(#left)"/>
+  <path d="M31 11.7 14 21 27 29Q31 28 31 24Z" fill="url(#right)"/>
+  <path d="M2 27 13 19Q16 17 19 19L30 27Q29 29 26 29H6Q3 29 2 27Z" fill="url(#fold)"/>
+  <path d="M2 27 13 19Q16 17 19 19L30 27" fill="none" stroke="#94ffe0" stroke-width="1"/>
+</svg>

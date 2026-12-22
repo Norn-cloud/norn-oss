@@ -2,6 +2,7 @@ import { BudgetSpecSchema, projectBudget, readableBudgets, type GeneratedBudget 
 import * as Schema from "effect/Schema"
 import { decodeStrict } from "./studio-schema.ts"
 import type { WorkEffect } from "./work-items.ts"
+import { appMarks, type AppMark } from "./navigation.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
 import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
@@ -101,10 +102,15 @@ export type GeneratedDecision = {
   horizon: number; history: number
 }
 
+export type GeneratedApp = { id: string; domain: string; label: string; icon: AppMark | ""; space: string; objects: string[] }
+export type GeneratedSpace = { id: string; label: string; icon: string }
+
 export type MemberModel = {
   format: "norn-member-model/1"
   revision: string
   domains: GeneratedDomain[]
+  apps: GeneratedApp[]
+  spaces: GeneratedSpace[]
   objects: GeneratedObject[]
   actions: GeneratedAction[]
   currencies: string[]
@@ -123,13 +129,19 @@ const Label = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)
 const Locale = Schema.String.check(Schema.isPattern(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/))
 const iconWords: readonly string[] = ["activity", "book", "calendar", "chart", "collections", "document", "gauge", "globe", "history", "layers", "list", "lock", "mail", "mapper", "money", "package", "people", "purchasing", "receipt", "requests", "review", "spaces", "tag", "timer"]
 const fieldIconWords: readonly string[] = ["activity", "book", "calendar", "checkmark", "compose", "document", "globe", "link", "mail", "money", "package", "people", "person", "quantity", "spaces", "tag", "timer"]
+const Mark = Schema.Literals(appMarks)
 const Text = Schema.Union([Label, Schema.Record(Locale, Label)])
 const Field = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/))
+const AppName = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}(\.[a-z0-9][a-z0-9_]{0,63})?$/))
 
 export const AppletSpecSchema = Schema.Struct({
   format: Schema.Literal("norn-applet/1"),
-  domain: Schema.optionalKey(Schema.Struct({ id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/)), label: Text })),
-  groups: Schema.optionalKey(Schema.Array(Schema.Struct({ label: Text, objects: Schema.Array(Name).check(Schema.isMinLength(1)) }))
+  spaces: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Field, label: Text, icon: Schema.optionalKey(Label), apps: Schema.optionalKey(Schema.Array(AppName).check(Schema.isMaxLength(64))) }))
+    .check(Schema.isMinLength(1), Schema.isMaxLength(8))),
+  space: Schema.optionalKey(Field),
+  domain: Schema.optionalKey(Schema.Struct({ id: Field, label: Text, icon: Schema.optionalKey(Mark) })),
+  groups: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.optionalKey(Field), label: Text, icon: Schema.optionalKey(Mark), space: Schema.optionalKey(Field),
+    objects: Schema.Array(Name).check(Schema.isMinLength(1)) }))
     .check(Schema.isMaxLength(24))),
   objects: Schema.optionalKey(Schema.Record(Name, Schema.Struct({
     label: Schema.optionalKey(Text),
@@ -162,7 +174,6 @@ export const AppletSpecSchema = Schema.Struct({
     history: Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 8 })),
   })).check(Schema.isMaxLength(8))),
   budgets: Schema.optionalKey(Schema.Array(BudgetSpecSchema).check(Schema.isMaxLength(8))),
-  space: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,39}$/))),
   chats: Schema.optionalKey(Schema.Struct({ chat: Name, message: Name })),
 })
 export type AppletSpec = typeof AppletSpecSchema.Type
@@ -311,9 +322,47 @@ function timersOf(action: Record<string, unknown>): GeneratedTimer[] {
 
 const enumValues = (type: CoreType): string[] => type.kind === "option" ? enumValues(type.inner) : type.kind === "enum" ? type.values : []
 
+type Grouped = { id: string; domain: string; label?: typeof Text.Type; icon: AppMark | ""; space: string; objects: readonly string[] }
+
+function groupedApps(item: AppletSpec): Grouped[] {
+  const groups = item.groups ?? []
+  return groups.map((group, at) => {
+    const domain = item.domain?.id ?? group.objects[0]!.split(".")[0]!
+    return { id: group.id ? domain + "." + group.id : groups.length === 1 ? domain : domain + "." + (at + 1), domain, label: group.label,
+      icon: group.icon ?? "", space: group.space ?? item.space ?? "", objects: group.objects }
+  })
+}
+
+export const firstSpace = { id: "work", label: "Work", icon: "spaces" }
+
+export function appPlaces(spec: readonly AppletSpec[], domains: readonly GeneratedDomain[]) {
+  const declared = spec.flatMap(item => item.spaces ?? [])
+  const spaces = declared.filter((space, at) => declared.findIndex(item => item.id === space.id) === at)
+  const known = new Set(spaces.map(space => space.id))
+  const claimed = (name: string) => declared.find(space => space.apps?.includes(name))?.id
+  const grouped = spec.flatMap(groupedApps)
+  const own = (domain: string) => spec.find(item => item.domain?.id === domain)
+  const apps = domains.flatMap(domain => {
+    const groups = grouped.filter(group => group.domain === domain.id || group.objects.some(type => domain.objects.includes(type)))
+    const held = new Set(groups.flatMap(group => group.objects))
+    const rest = domain.objects.filter(type => !held.has(type))
+    const whole = groups.find(group => group.id === domain.id)
+    const listed = [...groups.map(group => ({ ...group, objects: [...domain.objects.filter(type => group.objects.includes(type)), ...group === whole ? rest : []] })),
+      ...rest.length && !whole ? [{ id: domain.id, domain: domain.id, icon: "" as const, space: "", objects: rest }] : []]
+    return listed.map((app): Omit<GeneratedApp, "label"> => {
+      const hint = app.space || own(domain.id)?.space || ""
+      return { id: app.id, domain: domain.id, icon: app.icon || own(domain.id)?.domain?.icon || "", objects: app.objects,
+        space: claimed(app.id) ?? claimed(domain.id) ?? (known.has(hint) ? hint : spaces[0]?.id ?? firstSpace.id) }
+    })
+  })
+  return { apps, spaces: spaces.length ? spaces.map(({ id, icon }) => ({ id, icon: icon ?? "" })) : [{ id: firstSpace.id, icon: firstSpace.icon }] }
+}
+
 function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Record<string, string>>][] {
   return spec.flatMap(item => [
     ...item.domain ? [["domain:" + item.domain.id, item.domain.label] as [string, typeof item.domain.label]] : [],
+    ...(item.spaces ?? []).map(space => ["space:" + space.id, space.label] as [string, typeof space.label]),
+    ...groupedApps(item).map(group => ["app:" + group.id, group.label!] as [string, typeof Text.Type]),
     ...(item.groups ?? []).flatMap(group => group.objects.map(type => ["group:" + type, group.label] as [string, typeof group.label])),
     ...Object.entries(item.objects ?? {}).flatMap(([type, object]) => [
       ...object.label ? [["objectType:" + type, object.label] as [string, typeof object.label]] : [],
@@ -510,7 +559,10 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   })
   const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).map(decision => projectDecision(decision, rows, objects, actions, word)))
   const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).map(budget => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id))))
-  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets, chats }
+  const places = appPlaces(spec ?? [], domains)
+  const apps = places.apps.map(app => ({ ...app, label: word("app:" + app.id) ?? word("domain:" + app.domain) ?? domainLabel(app.domain) }))
+  const spaces = places.spaces.map(space => ({ ...space, label: word("space:" + space.id) ?? (space.id === firstSpace.id ? firstSpace.label : humanLabel(space.id)) }))
+  return { format: "norn-member-model/1", revision: "", domains, apps, spaces, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets, chats }
 }
 
 type InputScope = {
@@ -689,7 +741,12 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
     .filter(domain => domain.objects.length)
   const decisions = full.decisions.filter(decision => [decision.population, decision.plan.object, decision.rates.object].every(type => reads.has(type)))
     .map(decision => ({ ...decision, canApply: actions.some(action => action.id === decision.action) }))
-  return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets: readableBudgets(full.budgets, reads, actions),
+  const budgets = readableBudgets(full.budgets, reads, actions)
+  const planned = new Set([...decisions.map(plan => plan.domain), ...budgets.map(plan => plan.domain)])
+  const shown = new Set(domains.flatMap(domain => domain.objects))
+  const apps = full.apps.map(app => ({ ...app, objects: app.objects.filter(type => shown.has(type)) })).filter(app => app.objects.length || app.id === app.domain && planned.has(app.domain))
+  const spaces = full.spaces.filter(space => apps.some(app => app.space === space.id))
+  return { format: "norn-member-model/1", revision, domains, apps, spaces, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets,
     chats: full.chats.filter(item => reads.has(item.chat) && reads.has(item.message)).map(item => ({ ...item, canStart: actions.some(action => action.id === chatAction(item, "start_chat")) })) }
 }
 
@@ -697,7 +754,7 @@ export function ownedModel(model: MemberModel, namespaces: readonly string[]): M
   const owned = (id: string) => namespaces.includes(id.split(".")[0]!)
   const actions = model.actions.filter(action => owned(action.id))
   const bound = new Set(actions.flatMap(action => action.bindings.map(binding => binding.objectType)))
-  return { ...model, actions, domains: model.domains.filter(domain => owned(domain.id)), objects: model.objects.filter(object => owned(object.type) || bound.has(object.type)),
+  return { ...model, actions, domains: model.domains.filter(domain => owned(domain.id)), apps: model.apps.filter(app => owned(app.domain)), objects: model.objects.filter(object => owned(object.type) || bound.has(object.type)),
     decisions: model.decisions.filter(decision => owned(decision.view)), budgets: model.budgets.filter(plan => owned(plan.versions.object)), chats: model.chats.filter(item => owned(item.chat)) }
 }
 
@@ -724,6 +781,8 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
       add("domain:" + domain.id)
       for (const type of domain.objects) { name(type); add("group:" + type) }
     }
+    for (const app of model.apps) add("app:" + app.id)
+    for (const space of model.spaces) add("space:" + space.id)
     for (const decision of model.decisions) add("decision:" + decision.id)
     for (const budget of model.budgets) add("budget:" + budget.id)
     return { format: "norn-member-labels/1", revision, area, locale, labels }
@@ -774,6 +833,8 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
     ({ ...own, ...Object.fromEntries(options.flatMap(option => Object.hasOwn(labels, prefix + "=" + option) ? [[option, labels[prefix + "=" + option]!]] : [])) })
   return { ...model,
     domains: model.domains.map(domain => ({ ...domain, label: word("domain:" + domain.id, domain.label) })),
+    apps: model.apps.map(app => ({ ...app, label: word("app:" + app.id, word("domain:" + app.domain, app.label)) })),
+    spaces: model.spaces.map(space => ({ ...space, label: word("space:" + space.id, space.label) })),
     decisions: model.decisions.map(decision => ({ ...decision, label: word("decision:" + decision.id, decision.label) })),
     budgets: model.budgets.map(budget => ({ ...budget, label: word("budget:" + budget.id, budget.label) })),
     objects: model.objects.map(object => ({ ...object,
@@ -808,14 +869,16 @@ export function eligiblePeople(artifacts: readonly unknown[], roles: readonly st
 }
 
 export function unknownIcons(raw: unknown) {
-  return Object.entries(decodeStrict(AppletSpecSchema, raw).objects ?? {}).flatMap(([type, { icon, detail }]) => [
+  const spec = decodeStrict(AppletSpecSchema, raw)
+  return [...(spec.spaces ?? []).flatMap(({ id, icon }) => icon && !iconWords.includes(icon) ? ["space " + id + ": " + icon] : []), ...Object.entries(spec.objects ?? {}).flatMap(([type, { icon, detail }]) => [
     ...icon && !iconWords.includes(icon) ? [type + ": " + icon] : [],
-    ...Object.entries(detail?.icons ?? {}).filter(([, word]) => !fieldIconWords.includes(word)).map(([field, word]) => type + "." + field + ": " + word)])
+    ...Object.entries(detail?.icons ?? {}).filter(([, word]) => !fieldIconWords.includes(word)).map(([field, word]) => type + "." + field + ": " + word)])]
 }
 
 function knownIcons(spec: AppletSpec): AppletSpec {
-  if (!spec.objects) return spec
-  return { ...spec, objects: Object.fromEntries(Object.entries(spec.objects).map(([type, { icon, detail, ...rest }]) => [type, { ...rest,
+  const placed = { ...spec, ...spec.spaces ? { spaces: spec.spaces.map(({ icon, ...space }) => ({ ...space, ...icon && iconWords.includes(icon) ? { icon } : {} })) } : {} }
+  if (!spec.objects) return placed
+  return { ...placed, objects: Object.fromEntries(Object.entries(spec.objects).map(([type, { icon, detail, ...rest }]) => [type, { ...rest,
     ...icon && iconWords.includes(icon) ? { icon } : {},
     ...detail ? { detail: { ...detail, ...detail.icons ? { icons: Object.fromEntries(Object.entries(detail.icons).filter(([, word]) => fieldIconWords.includes(word))) } : {} } } : {} }])) }
 }
@@ -824,6 +887,11 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
   const spec = knownIcons(decodeStrict(AppletSpecSchema, raw))
   const planned = [...spec.decisions ?? [], ...spec.budgets ?? []].map(item => item.id)
   if (new Set(planned).size !== planned.length) throw Error("The applet names a plan twice")
+  const spaces = spec.spaces ?? [], claims = spaces.flatMap(space => space.apps ?? [])
+  if (new Set(spaces.map(space => space.id)).size !== spaces.length) throw Error("The applet names a space twice")
+  if (new Set(claims).size !== claims.length) throw Error("The applet puts an app in two spaces")
+  const apps = groupedApps(spec).map(app => app.id)
+  if (new Set(apps).size !== apps.length) throw Error("The applet names an app twice")
   if (artifacts) {
     projectModel(artifacts, [spec])
     const full = projectModel(artifacts)

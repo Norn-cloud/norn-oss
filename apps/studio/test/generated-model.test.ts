@@ -297,7 +297,7 @@ describe("labels from the installed lexicon", () => {
 
   test("navigation loads names only, and an area never carries another area's or an ungranted label", () => {
     const names = memberLabels(labelled, ["clerk"], "r1", "", "ar", spec).labels
-    expect(names).toEqual({ "domain:shop": "المتجر", "group:shop.Order": "البيع", "objectType:shop.Order": "طلب", "plural:shop.Order": "الطلبات",
+    expect(names).toEqual({ "app:shop": "البيع", "domain:shop": "المتجر", "group:shop.Order": "البيع", "objectType:shop.Order": "طلب", "plural:shop.Order": "الطلبات",
       "objectType:shop.Voucher": "قسيمة" })
     const titles = generatedPages(localizeModel(model, names)).map(({ app }) => [app.space, app.title])
     expect(titles).toEqual(expect.arrayContaining([["البيع", "الطلبات"], ["المتجر", "قسيمة"]]))
