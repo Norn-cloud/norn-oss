@@ -6,7 +6,7 @@ import { detectGeometry, installGeometrySources } from "./sweep-geometry.ts"
 
 export type Journey = (page:Page,measure:(submit:()=>Promise<void>,receipt:()=>Promise<void>)=>Promise<void>)=>Promise<void>
 
-export async function record(browser:Browser,config:SweepConfig,out:string,rows:Result[]) {
+export async function record(browser:Browser,config:SweepConfig,out:string,rows:Result[],pass:number) {
   for (const [name,play] of Object.entries(config.journeys ?? {})) {
     if (!/^[\w-]+$/.test(name)) throw Error("Invalid journey name")
     const size = {width:1440,height:950}
@@ -16,7 +16,7 @@ export async function record(browser:Browser,config:SweepConfig,out:string,rows:
     page.setDefaultTimeout(15000)
     await installGeometrySources(page,config.contracts)
     const group = "journey/"+name
-    const row:Result = {key:group,group,findings:[],screenshot:"",video:name+".webm"}
+    const row:Result = {key:group,group,route:group,viewport:size,locale:"en",theme:"light",findings:[],screenshot:"",video:name+".webm"}
     rows.push(row)
     try {
       await play(page,async (submit,receipt) => {
@@ -25,15 +25,18 @@ export async function record(browser:Browser,config:SweepConfig,out:string,rows:
         await receipt()
         row.ms = {receipt:Math.round(performance.now()-begin)}
       })
-      row.findings = await page.evaluate(detectGeometry)
+      if (pass === 1) row.findings = await page.evaluate(detectGeometry)
     } catch (error) {
       row.error = String(error)
       console.error(group,row.error,await page.locator("body").innerText().then(s=>s.slice(-600)))
     } finally {
-      row.screenshot = (await page.screenshot({fullPage:true,type:"jpeg",quality:80,path:join(out,name+".jpg")})).toString("base64")
-      await context.tracing.stop(row.error || row.findings.length ? {path:join(out,name+".zip")} : {})
+      if (pass === 1) row.screenshot = (await page.screenshot({fullPage:true,type:"jpeg",quality:80,path:join(out,name+".jpg")})).toString("base64")
+      await context.tracing.stop(row.error || row.findings.length ? {path:join(out,name+"-"+pass+".zip")} : {})
+      try { await config.leave?.(page) }
+      catch (error) { row.error ??= String(error) }
       await context.close()
-      renameSync(await page.video()!.path(),join(out,row.video!))
+      if (pass === 1) renameSync(await page.video()!.path(),join(out,row.video!))
+      else await page.video()!.delete()
     }
   }
 }
