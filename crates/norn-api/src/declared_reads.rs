@@ -447,6 +447,9 @@ fn build_governance_layers(
             if BTreeSet::contains(&conditional_governors, governor.as_str()) {
                 row_conditional = true;
             }
+            if docs.iter().any(|doc| doc.scoped_rules().next().is_some()) {
+                reads.caller_scoped_types.insert(name.to_owned());
+            }
             if governor == name {
                 own_layer = Some(depth);
             }
@@ -499,6 +502,7 @@ pub struct DeclaredReads {
     governed: BTreeMap<String, TypeGovernance>,
     descendants: BTreeMap<String, Vec<String>>,
     row_conditional_types: BTreeSet<String>,
+    caller_scoped_types: BTreeSet<String>,
     compiled: Vec<Option<Compiled>>,
     slice_compiled: Vec<Option<Compiled>>,
     generic_compiled: Option<Compiled>,
@@ -520,6 +524,7 @@ impl DeclaredReads {
             governed: BTreeMap::new(),
             descendants: BTreeMap::new(),
             row_conditional_types: BTreeSet::new(),
+            caller_scoped_types: BTreeSet::new(),
             compiled: Vec::new(),
             slice_compiled: Vec::new(),
             generic_compiled: None,
@@ -599,6 +604,11 @@ impl DeclaredReads {
     #[must_use]
     pub fn is_row_independent(&self, object_type: &str) -> bool {
         !self.row_conditional_types.contains(object_type)
+    }
+
+    #[must_use]
+    pub fn is_caller_scoped(&self, object_type: &str) -> bool {
+        self.caller_scoped_types.contains(object_type)
     }
 
     #[must_use]

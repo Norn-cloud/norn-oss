@@ -269,6 +269,31 @@ fn action_slice_read(
     }
 }
 
+fn outside_read_scope(
+    snapshot: &PolicySnapshot,
+    read_caller: &ReadCaller<'_>,
+    scope: &norn_kernel::authz::ScopeKey,
+    request: &ActionAuthzRequest<'_>,
+) -> bool {
+    let object_type = request.target.object_type.as_str();
+    let reads = |values| {
+        action_slice_read(
+            snapshot,
+            read_caller,
+            scope,
+            object_type,
+            &request.target.key,
+            ReadCapability::Values,
+            values,
+        )
+        .is_ok()
+    };
+    request.target_values.is_some()
+        && snapshot.declared_reads.is_caller_scoped(object_type)
+        && reads(None)
+        && !reads(request.target_values)
+}
+
 fn permits_marking(rules: &[AccessRule], actor_id: &str, marking_id: &str) -> bool {
     let Some(actor) = current_actor(actor_id) else {
         return false;
@@ -724,7 +749,9 @@ impl Authorizer for PolicyEngine {
                 request.target_values,
             )?;
         }
-        if snapshot.declared_actions.permits(&read_caller, request) {
+        let out_of_scope =
+            !caller.internal_timer && outside_read_scope(&snapshot, &read_caller, &scope, request);
+        if !out_of_scope && snapshot.declared_actions.permits(&read_caller, request) {
             Ok(())
         } else {
             Err(ActionDenial::Forbidden {
