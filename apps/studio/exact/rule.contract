@@ -1,6 +1,6 @@
 use glyph, IconSmall, IconControl from "./controls.contract"
 use OptionPicker, PickItem from "./registry.contract"
-use StudioInput, StudioIntent, StudioPress, StudioLink, StudioText from "./intent.contract"
+use StudioInput, StudioIntent, StudioPress, StudioLink, StudioText, FieldProblem from "./intent.contract"
 use ExpressionDrawer from "./expression.contract"
 
 shape Said
@@ -219,11 +219,13 @@ component RuleMessage
       row min-width=0 max-width="100%" border-radius="rail.radius" background-color="surface.well"
         OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=(o.id == "+" ? t("Write a new message") : o.label), note="")), selected=field.value, label=t("Message"), empty=t("choose a message"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=picked, tid="rule-message")
       if creating
-        input class=StudioText value=message.value input=changeValue(message.index) aria-label=t("New message") placeholder=t("What people see when this is refused") disabled=busy testId="studio-field-message" flex=1 min-width="rule.message"
+        input class=StudioText value=message.value input=changeValue(message.index) aria-label=t("New message") placeholder=t("What people see when this is refused") disabled=busy id="studio-input-message" aria-invalid=message.hint.startsWith("!") aria-describedby=(message.hint.startsWith("!") ? "studio-problem-message" : "") testId="studio-field-message" flex=1 min-width="rule.message"
+        FieldProblem(name="message", hint=message.hint)
 
 component RulePhrase
   props
     intent: StudioIntent
+    problem: string
     changeValue: action
     busy: bool
     locale: string
@@ -242,7 +244,8 @@ component RulePhrase
       for field in intent.fields.filter(f => f.key == "label") key=field.key
         row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
           text t("and say") font="type.row" color="ink.primary"
-          input class=StudioText value=field.value input=changeValue(field.index) aria-label=t("Message") placeholder=t("What people see when this is refused") disabled=busy testId="studio-field-label" flex=1 min-width="rule.message"
+          input class=StudioText value=field.value input=changeValue(field.index) aria-label=t("Message") placeholder=t("What people see when this is refused") disabled=busy id="studio-input-label" aria-invalid=(problem != "") aria-describedby=(problem == "" ? "" : "studio-problem-label") testId="studio-field-label" flex=1 min-width="rule.message"
+          FieldProblem(name="label", hint=("! " + problem))
       if intent.warning != ""
         text intent.warning font="type.meta" color="ink.amber" role="status" overflow-wrap="anywhere"
       if intent.add.length > 0
