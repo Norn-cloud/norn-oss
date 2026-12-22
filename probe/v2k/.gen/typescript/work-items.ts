@@ -1,0 +1,255 @@
+import type { DetailLayers } from "./generated-detail.ts"
+import type { Cardinality } from "./cardinality.ts"
+import type { WorkCommand } from "./studio-boundary.ts"
+import type { WorkClock } from "./studio-schema.ts"
+import type { ChangeText, LimitText } from "./rule-limits.ts"
+import type { RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
+
+export function businessDay(timezone:string, now:Date):string {
+  const fields = new Intl.DateTimeFormat("en", {
+    timeZone:timezone, calendar:"iso8601", numberingSystem:"latn", year:"numeric", month:"2-digit", day:"2-digit",
+  }).formatToParts(now)
+  return ["year","month","day"].map(type => fields.find(item => item.type === type)!.value).join("-")
+}
+
+const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
+
+export function timestamp(iso: string) {
+  const instant = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(iso) ? Date.parse(iso) : NaN
+  if (!Number.isFinite(instant)) return iso
+  const utc = new Date(instant), pad = (part: number) => String(part).padStart(2,"0")
+  return utc.getUTCDate() + " " + months[utc.getUTCMonth()] + " " + utc.getUTCFullYear() + ", " +
+    pad(utc.getUTCHours()) + ":" + pad(utc.getUTCMinutes()) + " UTC"
+}
+
+export function dayLabel(iso: string) {
+  const day = /^(\d{4})-(\d\d)-(\d\d)$/.exec(iso)
+  if (!day || !Number.isFinite(Date.parse(iso))) return iso
+  return Number(day[3]) + " " + months[Number(day[2]) - 1] + " " + day[1]
+}
+
+export function recordInitials(title:string) {
+  const marks = title.normalize("NFC").trim().split(/\s+/).flatMap(word => {
+    const first = word.replace(/^ال(?=\p{L}{2})/u,"").match(/\p{L}\p{M}*/u)?.[0]
+    const initial = first?.toLocaleUpperCase().match(/^\p{L}\p{M}*/u)?.[0]
+    return initial ? [initial] : []
+  })
+  const arabic = /^\p{Script=Arabic}/u
+  return marks.filter(mark => arabic.test(mark) === arabic.test(marks[0] ?? "")).slice(0,2).join("")
+}
+
+export async function digest(value: unknown) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value))
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
+  return Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("")
+}
+
+const minorDigits: Readonly<Record<string, number>> = {
+  BIF:0, CLP:0, DJF:0, GNF:0, ISK:0, JPY:0, KMF:0, KRW:0, PYG:0, RWF:0, UGX:0, UYI:0, VND:0, VUV:0, XAF:0, XOF:0, XPF:0,
+  BHD:3, IQD:3, JOD:3, KWD:3, LYD:3, OMR:3, TND:3, CLF:4, UYW:4,
+}
+
+export const isCurrency = (code: unknown): code is string => typeof code === "string" && /^[A-Z]{3}$/.test(code)
+
+export function currencyDigits(currency: string) {
+  if (!isCurrency(currency)) throw Error("Invalid currency")
+  return minorDigits[currency] ?? 2
+}
+
+export function minorUnits(value: unknown, currency: string): bigint | undefined {
+  const digits = currencyDigits(currency)
+  const raw = typeof value === "number" && Number.isFinite(value) ? String(value) : value
+  if (typeof raw !== "string") return undefined
+  const parts = /^(-?)(0|[1-9]\d{0,14})(?:\.(\d{1,4}))?$/.exec(raw.trim())
+  if (!parts) return undefined
+  const [, sign, whole = "0", fraction = ""] = parts
+  if (fraction.length > digits && /[1-9]/.test(fraction.slice(digits))) return undefined
+  const minor = BigInt(whole) * 10n ** BigInt(digits) + BigInt(fraction.slice(0,digits).padEnd(digits,"0") || "0")
+  return sign ? -minor : minor
+}
+
+export function money(minor: bigint | number, currency: string, signed = false) {
+  const digits = currencyDigits(currency)
+  if (typeof minor === "number" && !Number.isSafeInteger(minor)) throw Error("Invalid amount")
+  const amount = BigInt(minor), size = amount < 0n ? -amount : amount
+  const scale = 10n ** BigInt(digits)
+  const whole = String(size / scale).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+  const fraction = digits ? "." + String(size % scale).padStart(digits,"0") : ""
+  const sign = amount < 0n ? "\u2212" : signed && amount > 0n ? "+" : ""
+  return sign + (currency === "USD" ? "$" : currency + "\u00a0") + whole + fraction
+}
+
+export function moneyTotals(totals: ReadonlyMap<string, number>) {
+  return [...totals].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0).map(([currency,minor]) => money(minor,currency)).join(" · ")
+}
+
+export type CellRow = {
+  id: string
+  version: number
+  values: Record<string, unknown>
+  state: string
+  revealable?: string[]
+}
+
+export const pendingName = "…"
+
+export type WorkContext = {
+  actor: string
+  roles: readonly string[]
+  practice: boolean
+  clock?: WorkClock
+  locale?: string
+  assignees?: readonly { id: string; name: string }[]
+  read: (objectType: string) => Promise<CellRow[]>
+  names?: ReadonlyMap<string, string>
+  people?: (action: string) => Promise<Record<string, { id: string; name: string }[]> | null>
+}
+
+export type Command = WorkCommand
+
+export type WorkFieldKind = "text" | "int" | "decimal" | "bool" | "date" | "instant" | "duration" | "enum" |
+  "currency" | "quantity" | "reference" | "json" | "money"
+export type WorkFieldOption = { id: string; label: string; unit?: string; fills?: WorkFormAnswer[] }
+
+export type WorkFormField = {
+  key: string
+  label: string
+  kind: WorkFieldKind
+  required: boolean
+  value: string
+  unit?: string
+  unitFrom?: string
+  now?: string
+  hint?: string
+  code?: string
+  detail?: string
+  options?: WorkFieldOption[]
+  guarded?: boolean
+}
+
+export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
+export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
+
+export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean }
+export type WorkFormAnswer = { key: string; value: string }
+export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
+
+export type Offer = {
+  bind?: (command: Command) => import("./work-pages.ts").WorkBinding
+  action: string
+  id: string
+  label: string
+  consequence: string
+  field?: string
+  fields?: WorkFormField[]
+  choices?: { id: string; name: string }[]
+  optional?: boolean
+  blocked?: boolean
+  primary?: boolean
+  recovery?: boolean
+  effects?: WorkEffect[]
+  effectSummary?: string
+  outcomes?: WorkOutcome[]
+  supplied?: string[]
+  guarded?: boolean
+  elsewhere?: boolean
+  lands?: { page: string; binding: string }
+  told?: (values: Record<string, string>, input: Command["input"]) => string[]
+  command: (value: string) => Command
+  commandFields?: (values: Record<string, string>) => Command | Promise<Command>
+  supply?: (values: Record<string, string>) => Promise<Record<string, string>>
+  review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
+  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => LimitText | undefined
+  changes?: (input: Command["input"]) => { changes: ChangeText[]; calculated: string[] }
+}
+
+export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"
+export type Fact = { id?: string; label: string; value: string; reading?: string; technical?: boolean }
+export type WorkHighlight = { id: string; label: string; value: string; tone?: Tone; money?: boolean }
+export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
+export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
+
+export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
+
+export type RecordSteps = { reference: string; revision: number; stages?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>> }
+
+export type WorkItem = {
+  id: string
+  version: number
+  title: string
+  amount: string
+  amountLabel?: string
+  coded?: boolean
+  amountDetailOnly?: boolean
+  status: string
+  tone: Tone
+  owner: string
+  reason: string
+  waiting?: string
+  attention: boolean
+  intake?: { action: string; label: string }
+  contributions: Record<string, string>
+  facts: Fact[]
+  highlights?: WorkHighlight[]
+  progress?: WorkProgress[]
+  reveals?: Reveal[]
+  groups?: RecordGroup[]
+  lifecycle?: RecordLifecycle
+  lane?: string
+  aside?: string
+  apart?: string
+  moves?: RecordTransition[]
+  related?: RelatedGroup[]
+  activity?: string
+  steps?: RecordSteps
+  guarded?: boolean
+  fieldNames?: Readonly<Record<string, string>>
+  layers?: () => Promise<DetailLayers>
+  history: WorkEvent[]
+  offers: Offer[]
+}
+
+const emptyWords = { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet. They appear here when someone adds them." } as const
+
+export function emptyList(held: boolean, addable: boolean) {
+  const emptyCode: keyof typeof emptyWords = held ? "attention" : addable ? "first" : "none"
+  return { emptyCode, empty: emptyWords[emptyCode] }
+}
+
+export type WorkList = {
+  records?: CellRow[]
+  rows: WorkItem[]
+  metrics: (Fact & { id: string })[]
+  empty: string
+  emptyCode?: "attention" | "first" | "none"
+  importHint?: string
+  table?: { columns: TableColumn[]; rows: TableRow[] }
+  shape?: Cardinality
+  lanes?: RecordState[]
+  offers: Offer[]
+}
+
+export type ImportRow = { recordCheck?: "denied" | "conflict" | "duplicate" | "existing" | "rule"; sourceVersion?: number; detail?: string; afterOrder?: string; line: string; label: string; status: string; reason: string; receipt?: string; command?: Command }
+export type ImportState = "ready" | "recorded" | "held" | "unconfirmed" | "unchanged"
+
+export function importState(status: string): ImportState {
+  return status === "Ready" ? "ready" : status === "Recorded" ? "recorded" : status === "Unconfirmed" ? "unconfirmed"
+    : status === "Unchanged" ? "unchanged" : "held"
+}
+
+export type RefusalStatus = "refused" | "denied" | "stale" | "invalid"
+
+export type WorkAdapter = {
+  id: string
+  namespace: string
+  roles: readonly string[]
+  actions: readonly string[]
+  stepNames?: readonly { id: string; label: string }[]
+  origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
+  planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
+  refusalMessage?: (code: string) => string | undefined
+  refusalStatus?: (code: string) => RefusalStatus | undefined
+  detailed?: boolean
+  load: (context: WorkContext) => Promise<WorkList>
+  bind?: (command: Command, scope: "record" | "setup" | "import") => import("./work-pages.ts").WorkBinding
+}

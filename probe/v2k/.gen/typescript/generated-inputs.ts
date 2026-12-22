@@ -1,0 +1,84 @@
+import { programOf, type Slot } from "./generated-people.ts"
+import { limitsOf, sameSum, savedValue, type RuleLimit, type SavedValue, type Sum } from "./rule-limits.ts"
+
+const dict = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
+const text = (value: unknown) => typeof value === "string" ? value : ""
+const list = (value: unknown) => (Array.isArray(value) ? value : []).filter(dict)
+
+export type Place = { binding: string; property: string }
+export type Written = Place & { type: string; slot: Slot }
+export type Need = Place & { other: Place | null; value: string | number | boolean | null; not: boolean }
+export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: Place[]; differences: { left: Place; right: Place }[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
+export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
+
+const literal = (op: Record<string, unknown> | undefined) => {
+  const value = op?.kind === "const" && dict(op.value) ? op.value.value : undefined
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? value : undefined
+}
+
+const flipped: Record<string, string> = { le: "ge", lt: "gt", ge: "le", gt: "lt" }
+
+export function inputEvidence(artifacts: readonly Record<string, unknown>[]): InputEvidence {
+  const actions = new Map<string, ActionEvidence>()
+  const same = new Map<string, Set<string>>()
+  const join = (a: string, b: string) => {
+    if (a.slice(0, a.lastIndexOf(".")) === b.slice(0, b.lastIndexOf("."))) return
+    for (const [from, to] of [[a, b], [b, a]] as const) same.set(from, (same.get(from) ?? new Set()).add(to))
+  }
+  for (const artifact of artifacts) {
+    if (artifact.kind !== "action") continue
+    const payload = dict(artifact.payload) ? artifact.payload : {}
+    const extensions = dict(payload.extensions) ? payload.extensions : {}
+    const ext = extensions["norn.v2/1.0.0"]
+    const action = dict(ext) && dict(ext.action) ? ext.action : undefined
+    const contract = action && dict(action.contract) ? action.contract : undefined
+    const id = text(contract?.actionId) || text(payload.actionId)
+    if (!action || !contract || !id) continue
+    const types = new Map(list(contract.bindings).map(binding => [text(binding.name), text(binding.objectType)]))
+    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], differences: [], exact: new Map(), floor: new Map() }
+    for (const condition of list(action.preconditions)) {
+      found.limits.push(...limitsOf(text(condition.refusal), condition.rule, types))
+      const program = programOf(condition.rule, types)
+      if (!program) continue
+      const pending = [program.result], seen = new Set<unknown>()
+      while (pending.length) {
+        const step = pending.pop()!
+        const op = seen.has(step) ? undefined : program.ops.get(step)
+        seen.add(step)
+        if (op?.kind !== "bin") continue
+        if (op.fun === "or") { pending.push(op.lhs as number, op.rhs as number); continue }
+        const left = program.slot(op.lhs), right = program.slot(op.rhs)
+        if (op.fun === "ne" && left?.kind === "field" && right?.kind === "field") join(left.key, right.key)
+        const place = (slot: Slot) => slot?.kind === "field" ? { binding: slot.binding, property: slot.property } : null
+        if (op.fun === "eq" && (left?.kind === "actor" || right?.kind === "actor")) found.apart.push(...[place(left), place(right)].filter(item => item !== null))
+        const at = place(left) ?? place(right), other = place(left) && place(right), value = literal(program.ops.get(op.lhs as number)) ?? literal(program.ops.get(op.rhs as number))
+        if (at && ((op.fun === "ne" && other) || (["ne", "eq"].includes(text(op.fun)) && value !== undefined)))
+          found.needs.push({ ...at, other: other || null, value: other ? null : value ?? null, not: op.fun === "eq" })
+        const input = left?.kind === "input" ? left : right?.kind === "input" ? right : undefined
+        const field = left?.kind === "field" ? left : right?.kind === "field" ? right : undefined
+        if (!input || !field) continue
+        const pinned = { binding: field.binding, property: field.property }
+        const fun = input === left ? text(op.fun) : flipped[text(op.fun)] ?? text(op.fun)
+        if (fun === "ne") found.exact.set(input.key, pinned)
+        else if (fun === "le" || fun === "lt") found.floor.set(input.key, { ...pinned, above: fun === "le" })
+      }
+    }
+    const sums: { type: string; property: string; sum: Sum | null }[] = []
+    for (const write of list(action.writes)) {
+      const program = programOf(write.rule, types)
+      const written = { binding: text(write.binding), type: text(write.objectType), property: text(write.property), slot: program?.slot(program.result) ?? null }
+      found.writes.push(written)
+      const { saved, sum } = savedValue(written.binding, written.property, write.rule, types)
+      found.saved.push(saved)
+      if (sum && "op" in sum && sum.op === "sub" && "binding" in sum.left && "binding" in sum.right) found.differences.push({ left: sum.left, right: sum.right })
+      sums.push({ type: written.type, property: written.property, sum })
+      if (written.slot?.kind === "field") join(written.type + "." + written.property, written.slot.key)
+    }
+    for (const limit of found.limits) {
+      const same = sums.find(item => sameSum(item.sum, limit.value))
+      if (same) limit.field = { type: same.type, property: same.property }
+    }
+    actions.set(id, found)
+  }
+  return { actions, same }
+}

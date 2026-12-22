@@ -1,0 +1,8 @@
+{
+  "name": "Norn Studio",
+  "short_name": "Norn Studio",
+  "id": "com.example.norn-studio-cea025",
+  "start_url": "/",
+  "display": "standalone",
+  "lang": "en"
+}

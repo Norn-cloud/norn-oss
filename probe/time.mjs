@@ -26,19 +26,31 @@ const title = w => `(document.querySelector('[data-testid="work-title"]')?.textC
 const rows = `[...document.querySelectorAll('[data-testid^="order-row-"]')].some(e => e.offsetParent)`
 servers.push(serve(here + "blank", 4874, () => null))
 sites["Blank page"] = 4874
-servers.push(serve(here + "v2b", 4875, p => p === "/signin" || p.startsWith("/operations/") || p.startsWith("/orders/") ? "index.html" : null))
+const copies = { 4875: "v2b", 4878: "v2b+", 4880: "v2k" }
+const open = port => browser.newContext({ viewport: { width: 1280, height: 800 }, ...(copies[port] ? { extraHTTPHeaders: { "x-copy": copies[port] } } : {}) })
+const at = port => `http://127.0.0.1:${copies[port] ? 4872 : port}`
 sites["Exact 2 with table in TypeScript"] = 4875
-const app2 = p => p === "/signin" || p.startsWith("/operations/") || p.startsWith("/orders/") ? "index.html" : null
 servers.push(serve(here + "v3s", 4876, pages3))
 sites["Exact 3 split into shared files"] = 4876
-servers.push(serve(here + "v3b", 4877, pages3, true), serve(here + "v2b", 4878, app2, true))
+servers.push(serve(here + "v3b", 4877, pages3, true))
 servers.push(serve(here + "v3k", 4879, pages3)); sites["Exact 3 with table in TypeScript, list kept"] = 4879
-if (existsSync(here + "v2k")) { servers.push(serve(here + "v2k", 4880, app2)); sites["Exact 2 with table in TypeScript, list kept"] = 4880 }
+if (existsSync(here + "v2k")) { sites["Exact 2 with table in TypeScript, list kept"] = 4880 }
+for (const [site, port] of [...Object.entries(sites), ["Exact 2 early", 4878], ["Exact 3 early", 4877]]) {
+  if (port === 4874) continue
+  const context = await open(port), page = await context.newPage(), said = []
+  page.on("console", m => said.push(m.text().slice(0, 300))); page.on("pageerror", e => said.push(e.message.slice(0, 300)))
+  await page.goto(`${at(port)}/`)
+  const loaded = await page.waitForFunction(want => new Function("return " + want)(), rows, { timeout: 10000 }).then(() => true, () => false)
+  console.log("CHECK", site, loaded ? "list loads" : "no list", said.join(" | "))
+  await context.close()
+  if (!loaded) process.exit(1)
+}
 const turn = run => { const all = Object.entries(sites); return all.map((_, i) => all[(i + run) % all.length]) }
 for (let run = 0; run < 26; run++) for (const [site, port] of turn(run)) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const context = await open(port)
   const page = await context.newPage()
   page.setDefaultTimeout(15000)
+  page.on("console", m => { if (m.type() === "error" && run === 0) console.log(site, "console", m.text().slice(0, 300)) })
   page.on("pageerror", e => { console.log(site, "page error", e.message.slice(0, 300)); process.exitCode = 1 })
   const cdp = await context.newCDPSession(page)
   let bytes = 0; const files = new Map()
@@ -52,10 +64,11 @@ for (let run = 0; run < 26; run++) for (const [site, port] of turn(run)) {
   await page.addInitScript(want => { const look = () => { if (new Function("return " + want)()) globalThis.rowsAt = performance.now(); else requestAnimationFrame(look) }; requestAnimationFrame(look) }, rows)
   const shot = name => run === 0 ? page.screenshot({ path: `${here}shots/${site.replaceAll(" ", "")}-${name}.png` }) : null
   try {
-    await page.goto(`http://127.0.0.1:${port}/`)
+    await page.goto(`${at(port)}/`)
     await page.waitForFunction(() => globalThis.rowsAt)
     await page.waitForTimeout(300)
     await shot("list")
+    if (run === 0) console.log(site, "tab lists mounted", await page.evaluate(() => document.querySelectorAll('[role="tablist"]').length))
     if (profile) report(site + " start", (await cdp.send("Profiler.stop")).profile)
     else if (run) split("start", { ScriptDuration: 0, RecalcStyleDuration: 0, LayoutDuration: 0, LayoutCount: 0 }, await cost())
     const base = { bytes, fcp: await page.evaluate(() => performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? 0), rows: await page.evaluate(() => rowsAt), mounted: await page.evaluate(() => document.querySelectorAll('[data-testid^="order-row-"]').length), elements: await page.evaluate(() => document.querySelectorAll("*").length) }
@@ -77,6 +90,8 @@ for (let run = 0; run < 26; run++) for (const [site, port] of turn(run)) {
       if (run) { add(site, name + ", work", work); add(site, name + ", painted", painted) }
       await page.waitForTimeout(150)
     }
+    const parts = await page.evaluate(() => { const n = performance.getEntriesByType("navigation")[0], r = performance.getEntriesByType("resource"), code = r.filter(e => /\.m?js(\?|$)/.test(e.name) && e.responseEnd < rowsAt), data = r.find(e => e.name.endsWith("/orders.json")); return { "page received": n.responseEnd, "page read": n.domInteractive, "code received": Math.max(n.responseEnd, ...code.map(e => e.responseEnd)), "list asked": data?.startTime ?? 0, "list received": data?.responseEnd ?? 0 } })
+    if (run) for (const [k, v] of Object.entries(parts)) add(site, "at " + k, v)
     if (run) { add(site, "bytes received", base.bytes); add(site, "first paint", base.fcp); add(site, "rows shown", base.rows); add(site, "rows in page", base.mounted); add(site, "elements", base.elements) }
     if (port === 4874) { await context.close(); continue }
     const nav = id => page.locator(`[data-testid="page-operations-${id}"], [data-testid="applet-${id}"], [data-testid="pin-operations-${id}"]`).first()
@@ -87,7 +102,7 @@ for (let run = 0; run < 26; run++) for (const [site, port] of turn(run)) {
     await shot("record")
     await act("back to list", page.getByTestId("back-orders"), rows)
     await act("record, later", page.getByText("PO-2397", { exact: true }).first(), `document.querySelector('[data-testid^="order-detail-"]')`)
-    if (run === 0) { await page.goto(`http://127.0.0.1:${port}/signin`); await page.waitForTimeout(800); await shot("signin") }
+    if (run === 0) { await page.goto(`${at(port)}/signin`); await page.waitForTimeout(800); await shot("signin") }
   } catch (e) {
     console.log(site, "run", run, e.message.slice(0, 500)); process.exitCode = 1
     await page.screenshot({ path: `${here}shots/${site.replaceAll(" ", "")}-failed.png` })
@@ -98,31 +113,31 @@ for (let run = 0; run < 26; run++) for (const [site, port] of turn(run)) {
 }
 for (const [site, table] of Object.entries(seen)) { console.log(`${site}, 25 fresh loads, ms`); for (const [k, v] of Object.entries(table)) console.log(`  ${k}: ${mid(v)}`) }
 const slow = { "Exact 2": 4872, "Exact 2 with table in TypeScript": 4875, "Exact 2 with table in TypeScript, list requested with the page": 4878, "Exact 3 with table in TypeScript": 4873, "Exact 3 with table in TypeScript, list requested with the page": 4877, "Exact 3 split into shared files": 4876 }
-for (const [site, port] of Object.entries(slow)) for (const again of [false, true]) {
+for (const [site, port] of Object.entries(slow)) for (const again of [false, true]) try {
   const paint = [], shown = []
   for (let run = 0; run < 10; run++) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } }), page = await context.newPage()
+    const context = await open(port), page = await context.newPage()
     const cdp = await context.newCDPSession(page)
     await cdp.send("Network.enable")
     await page.addInitScript(want => { const look = () => { if (new Function("return " + want)()) globalThis.rowsAt = performance.now(); else requestAnimationFrame(look) }; requestAnimationFrame(look) }, rows)
-    if (again) { await page.goto(`http://127.0.0.1:${port}/signin`); await page.waitForTimeout(500) }
+    if (again) { await page.goto(`${at(port)}/signin`); await page.waitForTimeout(500) }
     await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 40, downloadThroughput: 2.5e6, uploadThroughput: 1.25e6 })
-    await page.goto(`http://127.0.0.1:${port}/`)
+    await page.goto(`${at(port)}/`)
     await page.waitForFunction(() => globalThis.rowsAt)
     await page.waitForTimeout(200)
     paint.push(await page.evaluate(() => performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? 0)); shown.push(await page.evaluate(() => rowsAt))
     await context.close()
   }
   console.log(`SLOW ${site}, ${again ? "second document" : "first visit"}: first paint ${mid(paint)}, rows ${mid(shown)}`)
-}
+} catch (e) { console.log("SLOW", site, e.message.slice(0, 200)); process.exitCode = 1 }
 const kinds = { FunctionCall: "script", EvaluateScript: "script", "v8.run": "script", EventDispatch: "script", FireAnimationFrame: "script", RunMicrotasks: "script", TimerFire: "script", MinorGC: "memory", MajorGC: "memory", "V8.GCScavenger": "memory", UpdateLayoutTree: "style", ParseHTML: "script", Layout: "layout", PrePaint: "paint", Paint: "paint", Layerize: "paint", Commit: "paint", UpdateLayer: "paint", CompositeLayers: "paint", HitTest: "layout" }
 const files = { "Exact 2 with table in TypeScript": 4875, "Exact 3 with table in TypeScript": 4873, "Exact 3 split into shared files": 4876 }
-for (const [site, port] of Object.entries(files)) {
+for (const [site, port] of Object.entries(files)) try {
   const sums = {}
   for (let run = 0; run < 12; run++) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } }), page = await context.newPage()
+    const context = await open(port), page = await context.newPage()
     const cdp = await context.newCDPSession(page)
-    await page.goto(`http://127.0.0.1:${port}/`); await page.waitForFunction(want => new Function("return " + want)(), rows); await page.waitForTimeout(300)
+    await page.goto(`${at(port)}/`); await page.waitForFunction(want => new Function("return " + want)(), rows); await page.waitForTimeout(300)
     const nav = id => page.locator(`[data-testid="page-operations-${id}"], [data-testid="applet-${id}"], [data-testid="pin-operations-${id}"]`).first()
     const steps = [["page switch, first", nav("Flagged"), title("lagged")], ["page switch, later", nav("Orders"), title("Orders") + " || " + title("orders")], ["record, first", page.getByText("PO-2399", { exact: true }).first(), `document.querySelector('[data-testid^="order-detail-"]')`], ["back to list", page.getByTestId("back-orders"), rows]]
     const profiled = run % 2 === 1
@@ -154,5 +169,5 @@ for (const [site, port] of Object.entries(files)) {
     await context.close()
   }
   console.log(`TRACE ${site}`); for (const [k, v] of Object.entries(sums)) console.log(`  ${k}: ${mid(v)}`)
-}
+} catch (e) { console.log("TRACE", site, e.message.slice(0, 200)); process.exitCode = 1 }
 await browser.close(); servers.forEach(s => s.close())

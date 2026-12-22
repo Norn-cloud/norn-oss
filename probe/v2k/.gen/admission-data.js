@@ -1,0 +1,1 @@
+import {createGrantSet} from './admission.js';export const tsGrantSet=createGrantSet({"version":1,"entries":[[1,"net.fetch http://127.0.0.1:4872",["fetch","http","127.0.0.1",4872],null]],"error":null,"seal":"3a58df77696c9598"}),rustGrantSet=createGrantSet({"version":1,"entries":[],"error":null,"seal":"74683c7cc22e0beb"}),plainSecretGrants=[];

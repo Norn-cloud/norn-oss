@@ -1,0 +1,23 @@
+import './held-hooks.js';
+import './store.js';
+import app, { sources, wait, first } from './app.js';
+import { dismissalLeaves, placePopovers, stampOpenings } from './navigation.js'; import { Hooks as popoverHooks, say as popoverSay } from './rt.js'; stampOpenings(); placePopovers(popoverSay); popoverHooks.dismissalLeaves = dismissalLeaves;
+import './prompt-glue.js'; import './alert-message.js'; import './menu-rows.js'; globalThis.exact?.menuRows?.();
+import { data, journal, clock, inflight, Views, viewId, After } from './rt.js';
+data.appId = "com.example.norn-studio-cea025";
+import './ts-link.js';
+import { install as ts } from './ts-data.js';
+ts(data, null);
+import { answering } from './ts-fetch.js';
+const exact = Object.assign(globalThis.exact ??= {}, { pageModule: false });
+const finish = state => {
+  Object.assign(exact, { ready: true, journal, clock, views: Views, viewId, After });
+  const owed = first(); if (owed) { const was = exact.ready; exact.ready = owed.then(() => was === true ? (exact.ready = true) : was); } booted?.(exact.ready);
+};
+const start = defer => { const state = app(defer); if (state !== null) finish(state); };
+import { waitForFaces } from './boot-fonts.js';
+const fonts = waitForFaces();
+let booted, bootFailed; exact.ready = new Promise((r, j) => { booted = r; bootFailed = j; });
+const waits = [fonts].filter(Boolean), go = f => waits.length ? Promise.all(waits).then(f).catch(e => { bootFailed?.(e); }) : f();
+go(start);
+for (const name of __EXACT_DEFERRED_CHUNKS__) document.head.append(Object.assign(document.createElement('link'), { rel: 'modulepreload', fetchPriority: 'low', href: new URL(name, import.meta.url).href }));

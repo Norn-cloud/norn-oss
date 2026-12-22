@@ -1,0 +1,20 @@
+{
+ "$schema": ".exact/checkout/scripts/app.schema.json",
+ "name": "Norn Studio",
+ "short_name": "Norn Studio",
+ "id": "com.example.norn-studio-cea025",
+ "start_url": "/",
+ "display": "standalone",
+ "app": {
+  "id": "com.example.norn-studio-cea025",
+  "name": "Norn Studio"
+ },
+ "host": {
+  "web": {}
+ },
+ "deploy": {
+  "store": {
+   "web": "0"
+  }
+ }
+}
