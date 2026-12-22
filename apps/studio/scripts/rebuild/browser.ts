@@ -29,7 +29,7 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
   if (mobile) {
     await click("switch-spaces")
     await click("shortcut-model")
-  } else await click("pin-studio-ontology")
+  } else await click("app-studio-ontology")
   await id("studio-item-+").waitFor()
   let current="+"
   let area="model"
@@ -39,7 +39,7 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
       else if (mobile) {
         await click("switch-spaces")
         await click("shortcut-model")
-      } else await click("pin-studio-ontology")
+      } else await click("app-studio-ontology")
       area=section
       current=""
     }
