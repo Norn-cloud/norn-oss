@@ -439,6 +439,7 @@ component RecordLines
     lines: DetailLines
     openLink: action
   state all = false
+  derive whole = lines.items.length + lines.more.length == lines.count
   action expand
     all = true
   view
@@ -468,7 +469,9 @@ component RecordLines
                     text line.status font="type.meta" color="ink.muted" white-space="nowrap"
         if lines.more.length > 0 and !all
           button class=WorkLink align-self="flex-start" padding-left=0 padding-right=0 press=expand testId="record-lines-all"
-            text t("Show all")
+            text (whole ? t("Show all") : t("Show more"))
+        if all and !whole
+          text `${lines.items.length + lines.more.length} ${t("of")} ${lines.count}` font="type.meta" color="ink.muted" testId="record-lines-part"
 
 component RecordOverview
   props

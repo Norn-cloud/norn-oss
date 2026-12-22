@@ -37,7 +37,7 @@ export const messages = {
   "Optional. Starts with a letter. Use lowercase letters, digits and underscores.": "اختياري. يبدأ بحرف لاتيني صغير، ثم حروف صغيرة وأرقام وشرطات سفلية.",
   "Released records use this type, so it stays. Add another field to store something else.": "تستخدم السجلات المنشورة هذا النوع، لذلك يبقى كما هو. أضف حقلًا آخر لحفظ شيء مختلف.",
   "Amounts in different currencies are never added together.": "لا تُجمع المبالغ بعملات مختلفة معًا أبدًا.",
-  "The other record lists every record that links to it. Records are never deleted here, so a link always has a record to open.": "يعرض السجل الآخر كل السجلات المرتبطة به. لا تُحذف السجلات هنا، لذلك يفتح الرابط سجلًا دائمًا.",
+  "The other record lists the records that link to it. Records are never deleted here, so a link always has a record to open.": "يعرض السجل الآخر السجلات المرتبطة به. لا تُحذف السجلات هنا، لذلك يفتح الرابط سجلًا دائمًا.",
   "Existing records have no value yet, so start with an optional field.": "لا توجد قيمة في السجلات الحالية بعد، لذلك ابدأ بحقل اختياري.",
   "Dates are always required. Blank optional numbers become zero and switches default to no.": "التواريخ مطلوبة دائمًا. تصبح الأرقام الاختيارية الفارغة صفرًا، والخيارات «لا».",
   "Linked from": "مرتبط من",

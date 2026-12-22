@@ -53,7 +53,7 @@ export function modelFields(f: Form, {app,project}: Active, live?: Blueprint, un
   const records = project.objects.filter(object => object.kind === "records").map(object => choice(object.source,object.name))
   f.select("kind","Type",kept(kinds,settled?.kind ?? ""),target?.kind,settled ? "Released records use this type, so it stays. Add another field to store something else." : "")
   f.select("currency","Currency",kept(currencyChoices,settled?.currency ?? ""),target?.currency ?? "","Amounts in different currencies are never added together.")
-  f.select("target","Record type",kept(records,settled?.target ?? records[0]!.id),target?.target ?? records.find(item => item.id !== app.source)?.id,"The other record lists every record that links to it. Records are never deleted here, so a link always has a record to open.")
+  f.select("target","Record type",kept(records,settled?.target ?? records[0]!.id),target?.target ?? records.find(item => item.id !== app.source)?.id,"The other record lists the records that link to it. Records are never deleted here, so a link always has a record to open.")
   f.select("amount","How many",kept(amounts,settled?.many ? "many" : "one"),target?.many ? "many" : "one")
   f.select("required","Required",yesNo,bool(target?.required ?? !released),released && !target ? "Existing records have no value yet, so start with an optional field." : settled && isTyped(settled) ? "" : "Dates are always required. Blank optional numbers become zero and switches default to no.")
   const sync = () => {
