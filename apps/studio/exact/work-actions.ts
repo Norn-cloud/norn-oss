@@ -157,7 +157,8 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
 
 function summary(row: WorkItem, work: Workspace, metric?: string) {
   const shown = headline(row, work, false, metric)
-  return { ...shown, aside: shown.reference ? "" : row.aside ?? "", lane: row.lane ?? "" }
+  const figure = shown.amount ? undefined : row.figure
+  return { ...shown, amount: figure?.text ?? shown.amount, amountLabel: figure?.label ?? "", aside: shown.reference ? "" : row.aside ?? "", lane: row.lane ?? "" }
 }
 
 async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
@@ -200,7 +201,7 @@ async function objectActivity(work: Workspace, type: string, id: string, names: 
 
 async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
   if (!selected) return digest([work.active.pin, work.page, [list.rows.map(r => [r.id, r.version]), list.offers]])
-  const { highlights: _highlights, progress: _progress, amountDetailOnly: _amountDetailOnly, ...current } = selected
+  const { highlights: _highlights, progress: _progress, amountDetailOnly: _amountDetailOnly, figure: _figure, ...current } = selected
   return digest([work.active.pin, work.page, current])
 }
 

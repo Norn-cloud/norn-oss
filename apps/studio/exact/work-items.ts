@@ -179,6 +179,7 @@ export type WorkItem = {
   amountLabel?: string
   coded?: boolean
   amountDetailOnly?: boolean
+  figure?: { label: string; text: string }
   status: string
   tone: Tone
   owner: string

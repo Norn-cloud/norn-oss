@@ -432,7 +432,7 @@ type Rows = ReadonlyMap<string, readonly CellRow[]>
 export function approves(object: GeneratedObject, action: GeneratedAction) {
   const own = action.bindings.filter(binding => binding.mode !== "produce" && binding.objectType === object.type).map(binding => binding.name)
   return !!own.length && [...action.separation, ...action.apart.map(place => place.property)].some(property => object.fields.some(field => field.key === property)) &&
-    (!!transitionFor(object, action)?.from.length || action.needs.some(need => own.includes(need.binding) && !need.other))
+    (!!transitionFor(object, action)?.from.length || action.needs.some(need => own.includes(need.binding) && !need.other && !need.you))
 }
 
 export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "actor" | "clock" | "locale"> }
@@ -719,6 +719,13 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   }
 }
 
+function strange(action: GeneratedAction, held: Readonly<Record<string, CellRow["values"]>>, own: string | undefined, lookup: Lookup, actor: string) {
+  return action.needs.some(({ you, binding }) => {
+    const known = you && binding !== own ? lookup.get(action.bindings.find(item => item.name === binding)?.objectType ?? "") : undefined
+    return !!known?.length && !known.some(option => fits(action, { ...held, [binding]: option.values }, actor))
+  })
+}
+
 function fits(action: GeneratedAction, held: Readonly<Record<string, Readonly<Record<string, unknown>>>>, actor: string) {
   return action.needs.every(({ binding, property, other, value, not, you }) => {
     const left = held[binding]?.[property]
@@ -755,6 +762,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     if (transition && transition.from.length && !transition.from.includes(state)) continue
     const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
     if (own && !fits(action, { [own.name]: row.values }, context.actor)) continue
+    if (strange(action, own ? { [own.name]: row.values } : {}, own?.name, lookup, context.actor)) continue
     if (separated(action, row, context)) {
       waiting.push(action.label)
       continue
@@ -773,9 +781,10 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     const ahead = tasks.filter(offer => actions.some(action => action.id === offer.action && (transitionFor(object, action)?.to === to || action.moves.some(move => move.to === to && action.bindings.some(binding => binding.name === move.binding && binding.objectType === object.type)))))
     if (to && ahead.length === 1) ahead[0]!.primary = true
   }
-  const attention = tasks.length > 0
+  const attention = tasks.length > 0 && (!!state || tasks.some(offer => actions.some(action => action.id === offer.action && approves(object, action))))
   const amountField = money_(object)
   const amount = amountField ? cellText(amountField, row.values[amountField.key], row.values) : ""
+  const lead = state || amount ? undefined : object.fields.find(field => field.key === object.detail.lead)
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({
     id: field.key, label: field.label, ...field.technical ? { technical: true } : {},
     value: row.revealable?.includes(field.key) ? "Protected" : field.marking && !(field.key in row.values) ? "Not shared with you"
@@ -793,7 +802,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const headed = new Set([...steps.steps ? ["revision"] : [], ...state ? [statusKey(object)] : [], ...amount ? [amountField!.key] : [],
     ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical).map(field => field.key)])
   return {
-    id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
+    id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", ...lead ? { figure: { label: lead.label, text: cellText(lead, row.values[lead.key], row.values, context.locale) } } : {}, coded: unnamed(object, row.id),
     status: state ? stateWord(object, state) : "", tone: toneOf(object, state, attention), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
