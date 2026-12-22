@@ -57,6 +57,8 @@ export const offered = {
   Timeline: "Shared time line; Activity and record history take it next",
   TimelineHead: "Shared time line; Activity and record history take it next",
   TimelineItem: "Shared time line; Activity and record history take it next",
+  TimelineBody: "Shared time line; Activity and record history take it next",
+  TimelinePlain: "Shared time line; Activity and record history take it next",
   TimelineNode: "Shared time line; Activity and record history take it next",
   ActivityStrip: "Shared time line; Activity and record history take it next",
   RailSwitcher: "Shell part for another app's own root, used by the second-root fixture",

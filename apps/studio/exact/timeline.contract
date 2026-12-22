@@ -20,6 +20,7 @@ shape TimelineRow
   count: number
   unit: string
   open: bool
+  plain: bool
   up: bool
   down: bool
 
@@ -100,6 +101,18 @@ component TimelineItem
         background-color="fill.hover"
       if marked
         view position="absolute" inset=0 box-sizing="border-box" border-style="solid" border-width="focus.ring" border-color="rail.focus" border-radius="radius.card" pointer-events="none" aria-hidden=true testId=`${tid}-ring`
+      TimelineBody(row=row, grouped=grouped, fit=fit, chosen=chosen, compared=compared, dir=dir)
+
+component TimelineBody
+  props
+    row: TimelineRow
+    grouped: bool
+    fit: bool
+    chosen: bool
+    compared: bool
+    dir: string
+  view
+    row flex=1 align-self="stretch" gap="space.md" align-items="center" min-width=0
       if grouped
         text row.time width="segment.desktop" flex-shrink=0 font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" text-align=(dir == "rtl" ? "left" : "right")
       if row.level > 1
@@ -121,6 +134,17 @@ component TimelineItem
         row gap="space.xs" align-items="center" flex-shrink=0 color="ink.muted"
           text formatNumber(row.count, "decimal") font="type.label" font-variant-numeric="tabular-nums"
           image (row.open ? glyph("dropdown") : glyphDir("forward", dir)) class=IconSmall aria-hidden=true
+
+component TimelinePlain
+  props
+    row: TimelineRow
+    grouped: bool
+    fit: bool
+    dir: string
+    tid: string
+  view
+    row role="treeitem" aria-disabled=true aria-level=row.level aria-label=spoken(row) align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" testId=`${tid}-row-${row.id}`
+      TimelineBody(row=row, grouped=grouped, fit=fit, chosen=false, compared=false, dir=dir)
 
 component TimelineHead
   props
@@ -156,6 +180,7 @@ component Timeline
   slot
   resource page = exactPage() as shape Writing
   state at = -1
+  state picked = ""
   state inside = false
   state keyed = true
   state offset = 0
@@ -166,7 +191,7 @@ component Timeline
   derive lead = match first(shown) { case some(r) => r.y, case none => 0 }
   derive pinned = fit or !data.grouped or offset <= 0 ? [] : data.rows.filter(r => r.y + r.h > offset).slice(0, 1)
   derive chosenAt = match first(data.rows.filter(r => r.id == selected and r.stop >= 0)) { case some(r) => r.stop, case none => -1 }
-  derive here = at >= 0 and at < data.count ? at : chosenAt >= 0 ? chosenAt : 0
+  derive here = follow and !data.grouped and chosenAt >= 0 ? chosenAt : at >= 0 and at < data.count ? at : chosenAt >= 0 ? chosenAt : 0
   derive current = data.rows.filter(r => r.stop == here)
   derive placed = shown.filter(r => r.stop == here).length > 0
   action moved(x: number, y: number, e: ScrollEvent)
@@ -186,12 +211,29 @@ component Timeline
   action settle
     scrollIntoView(`${tid}-slot`, block="nearest")
     scrollIntoView(`${tid}-at-${here}`, block="nearest")
-  task follows when fit and at >= 0 and at == chosenAt key=selected
+  task follows when fit and picked != "" and picked == selected and chosenAt >= 0 key=selected
     change(settle)
+  action bring
+    if fit
+      let box = frame(`${tid}-port`)
+      let row = frame(`${tid}-at-${chosenAt}`)
+      let panel = frame(`${tid}-slot`)
+      let above = row.y - box.y
+      let below = panel.y + panel.height - box.y - box.height
+      scrollBy(`${tid}-port`, 0, (above < 0 ? above : min(max(0, below), above)))
+    else
+      match first(data.rows.filter(r => r.stop == chosenAt))
+        case some(row)
+          reveal(row)
+        case none
+          scrollBy(`${tid}-port`, 0, 0)
+  task brought when chosenAt >= 0 and picked != selected key=selected
+    change(bring)
   action choose(row: TimelineRow)
     if row.kind == "fold"
       act(TimelineEvent(kind="fold", id=row.id, at=row.stop))
     else
+      picked = row.id
       act(TimelineEvent(kind="open", id=row.id, at=row.stop))
   action touch(row: TimelineRow)
     keyed = false
@@ -213,6 +255,7 @@ component Timeline
       case some(row)
         reveal(row)
         if follow and row.kind == "event"
+          picked = row.id
           act(TimelineEvent(kind="open", id=row.id, at=row.stop))
       case none
         scrollBy(`${tid}-port`, 0, (to == 0 ? 0 - offset : data.height))
@@ -244,8 +287,8 @@ component Timeline
             case none
               at = here
   view
-    if data.count > 0
-      view id=`${tid}-port` role="tree" tabindex=0 aria-label=label aria-activedescendant=(placed ? `${tid}-at-${here}` : "") key=pressed scroll=moved focusin=entered focusout=exited position="relative" min-width=0 min-height=0 flex=(fit ? "0 0 auto" : "1 1 0px") overflow-y=(fit ? "visible" : "auto") overflow-x=(fit ? "visible" : "hidden") testId=tid
+    if data.rows.length > 0
+      view id=`${tid}-port` role="tree" tabindex=0 aria-label=label aria-activedescendant=(placed ? `${tid}-at-${here}` : "") key=pressed scroll=moved focusin=entered focusout=exited position="relative" min-width=0 min-height=0 flex=(fit ? "0 1 auto" : "1 1 0px") overflow-y="auto" overflow-x="hidden" testId=tid
         :focus-visible
           outline="focus.ring solid transparent" outline-offset="-2px"
         for row in pinned key="pinned"
@@ -253,7 +296,9 @@ component Timeline
             TimelineHead(row=TimelineRow(row, h=40), pinned=true, tid=tid)
         column min-width=0 box-sizing="border-box" min-height=(fit ? "0px" : `${data.height}px`) padding-top=(fit ? "0px" : `${lead}px`) testId=`${tid}-rows`
           for row in shown key=row.id
-            if row.stop < 0
+            if row.plain
+              TimelinePlain(row=row, grouped=data.grouped, fit=fit, dir=page.dir, tid=tid)
+            else if row.stop < 0
               TimelineHead(row=row, pinned=false, tid=tid)
             else
               TimelineItem(row=row, grouped=data.grouped, fit=fit, chosen=(selected == row.id), compared=(against == row.id), marked=(inside and keyed and here == row.stop), press=touch, dir=page.dir, tid=tid)
