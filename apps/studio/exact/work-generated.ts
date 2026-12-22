@@ -81,7 +81,7 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
   if (field?.person && typeof value === "string") return personName(value, values)
   if (Array.isArray(value)) return value.length === 1 ? "1 item" : value.length + " items"
   if (typeof value === "object") return Object.keys(value as object).length + " values"
-  return String(value)
+  return field?.values[String(value)] ?? String(value)
 }
 
 const isPlace = (object: GeneratedObject, actions: readonly GeneratedAction[], field: GeneratedField) =>
