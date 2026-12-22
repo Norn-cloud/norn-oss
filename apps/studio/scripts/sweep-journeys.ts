@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import type { Page } from "playwright-core"
+import type { Locator, Page } from "playwright-core"
 import type { Journey } from "./sweep-record.ts"
 
 const sample = "http://127.0.0.1:8791"
@@ -29,15 +29,14 @@ export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
   await page.getByTestId("inbox-refresh").or(page.getByTestId("work-refresh")).filter({visible:true}).first().waitFor()
 }
 
-export async function queueTarget(page:Page,id:string) {
+export async function queueTarget(page:Page,id:string):Promise<Locator> {
   const visible = (key:string) => page.getByTestId(key).filter({visible:true})
   const inbox = visible("inbox-refresh")
   if (await inbox.isVisible()) {
     if (id === "@inbox") return inbox
-    const profile = await (await page.request.get(sample+"/api/me",{headers:{"x-norn-session-projection":"1"}})).json()
-    const app = profile.operationPages.find((item:{id:string}) => item.id === id)
-    if (!app) throw Error("No assigned app "+id)
-    return page.getByRole("button",{name:"Open "+app.title+" queue",exact:true})
+    await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
+    const queue = visible("inbox-open-"+id)
+    if (await queue.isVisible()) return queue
   }
   const link = visible("app-link-"+id).or(visible("mobile-"+id))
   if (await link.isVisible()) {
@@ -49,6 +48,11 @@ export async function queueTarget(page:Page,id:string) {
     const active = (await rail.getAttribute("data-testid"))!.slice(5)
     if (id === "@inbox") return visible("space-"+active+"-inbox")
     const pin = visible("pin-"+active+"-work-"+id)
+    if (!await pin.isVisible() && active !== "inbox") {
+      await visible("space-"+active+"-inbox").click()
+      await inbox.waitFor()
+      return queueTarget(page,id)
+    }
     if (await pin.getAttribute("aria-current") === "true") return visible("work-refresh")
     return pin
   }

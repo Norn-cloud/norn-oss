@@ -146,10 +146,16 @@ export function detectGeometry() {
     if (!visibleRect(el,range.getBoundingClientRect())) return
     if (arabic && el.closest(chromeSelector) && !el.closest(data) && /^[\p{Script=Latin}]+(?:\s+[\p{Script=Latin}]+)*$/u.test(text.trim())) {
       chrome.latin++
-      const marker = el.closest("[data-sweep-text]")?.getAttribute("data-sweep-text")
+      const bound = el.closest("[data-sweep-text]")
+      const marker = bound?.getAttribute("data-sweep-text")
+      const words = " "+text.trim().replace(/\s+/g," ")+" "
+      const fragments = bound?.getAttribute("data-sweep-literals")?.split("|") ?? []
       const [kind,file,component,line] = marker?.split(":") ?? []
       if (!kind) chrome.unmarked++
-      if (kind === "data" || kind === "identifier") chrome.bound++
+      if (kind === "mixed" && fragments.some(part => words.includes(" "+part+" ")))
+        findings.push({kind:"untranslated-literal",source:file+":"+component,
+          detail:"line "+line+" · "+text.trim().slice(0,80)})
+      else if (kind === "data" || kind === "identifier" || kind === "mixed") chrome.bound++
       else if (file && component) findings.push({kind:"untranslated-chrome",source:file+":"+component,
         detail:kind+" line "+line+" · "+text.trim().slice(0,80)})
       else report(el,"untranslated-chrome",text.trim().slice(0,80))
@@ -261,6 +267,7 @@ export async function testGeometry(page:Page) {
     ["duplicate-title",'<div data-screen-title>My work</div><div role="heading">My work</div>'],
     ["unnamed-control",'<nav><button style="width:40px;height:40px"></button></nav>'],
     ["untranslated-chrome",'<div role="toolbar"><button data-sweep-text="key:fixture.contract:Menu:12">Review changes</button></div>'],
+    ["untranslated-literal",'<button data-sweep-text="mixed:fixture.contract:Menu:14" data-sweep-literals="Open|records">Open Receivables</button>'],
     ["hidden-by-scroll",'<div style="width:60px;display:flex;overflow:auto;scrollbar-width:none"><button style="min-width:60px">One</button><button style="min-width:60px">Two</button></div>'],
     ["icon-scale",'<div style="display:flex"><span>Row</span><span data-icon style="width:40px;height:40px"></span></div>'],
     ["header-squeeze",'<div style="display:flex"><div style="width:70px"><strong role="heading" aria-level="1">Orders</strong><div>Sample data</div></div><button>Review</button></div>'],
@@ -279,12 +286,12 @@ export async function testGeometry(page:Page) {
     return (await page.evaluate(detectGeometry)).findings
   }
   for (const [kind,html] of cases) {
-    const found = await render(html,kind === "untranslated-chrome")
+    const found = await render(html,kind.startsWith("untranslated-"))
     if (!found.some(item => item.kind === kind)) throw Error(kind + " missing for " + html + JSON.stringify(found))
   }
   deepStrictEqual(await render(`
     <div role="toolbar"><button aria-label="حفظ"></button><button><svg width="12" height="12"><circle r="4"/></svg></button></div>
-    <button data-identifier>Order</button><button data-user-data>Example Customer</button><button data-sweep-text="data">Sample name</button><button data-sweep-text="identifier">EN</button>
+    <button data-identifier>Order</button><button data-user-data>Example Customer</button><button data-sweep-text="data">Sample name</button><button data-sweep-text="identifier">EN</button><button data-sweep-text="mixed:fixture.contract:Menu:14" data-sweep-literals="Open|s">Openings</button>
     <div style="width:40px">Test app</div><div>Source and key</div>
     <div role="heading">العنوان</div><div role="heading" style="margin-top:110vh">العنوان</div>
   `,true), [])
