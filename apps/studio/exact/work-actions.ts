@@ -142,16 +142,15 @@ const facts = (values: Fact[]) => values.map(({ id, label, value }, i) => ({ id:
 const events = (values: WorkEvent[]) => values.map(({ label, value, amount, by, at }, i) =>
   ({ id: String(i), label, value, amount: amount ?? "", by: by ?? "", at: at ?? "" }))
 
-const step = (next = "", nextForm = "") => ({ next, nextForm: next && nextForm })
+const step = (next = "") => ({ next })
 
 function assignedStep(row: WorkItem, work: Workspace) {
   if (work.incomplete) return step()
   const actions = row.offers.filter(o => !o.recovery && !o.optional && permit(work, o.action, "record"))
-  if (actions.length > 2) return step(String(actions.length), "count")
   if (actions.length) return step(actions.map(action => action.label).join(" · "))
   if (row.intake && permit(work,row.intake.action,"import")) return step(row.intake.label)
   const hidden = work.active.versionedReveal ? row.reveals?.[0] : undefined
-  return hidden?.subject ? step(hidden.subject, "reveal") : step(hidden?.label)
+  return step(hidden?.subject || hidden?.label)
 }
 
 const needsYou = (row: WorkItem, work: Workspace) => row.attention && (work.incomplete || !!assignedStep(row,work).next)
