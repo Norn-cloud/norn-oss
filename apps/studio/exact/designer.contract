@@ -744,7 +744,7 @@ component Designer
                 if lifecycle
                   button class=StudioLink press=toggleDiagram aria-pressed=diagram testId="lifecycle-view" align-self="flex-start"
                     image glyph(diagram ? "list" : "activity") class=IconControl aria-hidden=true
-                    text (diagram ? locale == "ar" ? "جدول الانتقالات" : "Transition table" : locale == "ar" ? "مخطط الحالات" : "State diagram") font="type.strong"
+                    text (diagram ? t("Transition table") : t("State diagram")) font="type.strong"
                 if modelling and listing and compact
                   row padding="8px 14px 0" flex-shrink=0
                     ModelSwitch(listing=true, pick=pickModelView)

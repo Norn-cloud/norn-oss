@@ -292,7 +292,7 @@ component ReviewDecision
                 if option.detail != ""
                   text option.detail color="ink.muted" font="type.meta" overflow-wrap="anywhere"
               if suggested == option.id
-                text "Suggested" color="ink.indigo" font="type.meta"
+                text t("Suggested") color="ink.indigo" font="type.meta"
               else if option.chip != ""
                 text option.chip color="ink.indigo" font="type.meta" overflow-wrap="anywhere"
             if option.week.length > 0
@@ -313,7 +313,7 @@ component ReviewReadings
           if evidence.tone == "withheld"
             row gap=5 align-items="center" flex-shrink=0 testId=`source-${evidence.id}`
               image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
-              text "Withheld" font="type.meta" color="ink.muted"
+              text t("Withheld") font="type.meta" color="ink.muted"
           else
             text evidence.value font="type.strong" max-width="44%" overflow-wrap="anywhere" testId=`source-${evidence.id}`
 
@@ -346,7 +346,7 @@ component EvidenceMap
   derive links = available.filter(f => highlight != "" ? f.id == highlight : available.length <= 6)
   derive fileTone = source.kind == "pdf" ? "rose" : source.kind == "image" ? "amber" : source.kind == "email" ? "indigo" : "emerald"
   derive fileIcon = source.kind == "email" ? "mail" : source.kind == "image" ? "image" : source.kind == "summary" ? "layers" : source.kind == "text" ? "person" : "document"
-  derive format = source.kind == "pdf" ? "PDF" : source.kind == "image" ? "Image" : source.kind == "audio" ? "Audio" : source.kind == "video" ? "Video" : source.kind == "email" ? "Email" : source.kind == "summary" ? "Source summary" : "Message"
+  derive format = source.kind == "pdf" ? t("PDF") : source.kind == "image" ? t("Image") : source.kind == "audio" ? t("Audio") : source.kind == "video" ? t("Video") : source.kind == "email" ? t("Email") : source.kind == "summary" ? t("Source summary") : t("Message")
   resource viewport = exactViewport() as shape ReviewViewport
   resource panel = exactGeometry(`${region}-panel`, "node", region) as shape ReviewMeasured
   resource sheet = exactGeometry(region, "window") as shape ReviewMeasured
@@ -473,11 +473,11 @@ component EvidenceMap
                   if field.tone == "withheld"
                     row gap=5 align-items="center" testId=`withheld-${field.id}`
                       image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
-                      text "Withheld" font="type.meta" color="ink.muted"
+                      text t("Withheld") font="type.meta" color="ink.muted"
                   else
                     text field.value font="type.tag" text-align="end" overflow-wrap="anywhere" color="ink.primary"
                     if !field.linked and source.kind != "summary"
-                      text "No exact location" color="ink.muted" font="type.meta"
+                      text t("No exact location") color="ink.muted" font="type.meta"
             for field in source.missing key=field.id
               row padding="8px 7px" align-items="center" min-height=38 gap=6 flex-wrap="wrap" testId=`missing-${field.id}`
                 row background-color="surface.well" padding="3px 6px" border-radius="radius.chip" min-width=0 align-items="center" gap=5
@@ -487,7 +487,7 @@ component EvidenceMap
                   text field.dataType font="type.mono" color="ink.faint" direction="ltr"
                     @media (max-width: 1110px)
                       display="none"
-                text "Not in source" flex=1 min-width=70 text-align="end" font="type.meta" color="ink.muted"
+                text t("Not in source") flex=1 min-width=70 text-align="end" font="type.meta" color="ink.muted"
         children
       if marks and (source.preview == "" or (loaded == source.preview and broken != source.preview))
         if links.length > 0

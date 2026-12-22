@@ -13,7 +13,7 @@ shape DecisionRow
 
 fn checkStatus(outcome: string, stopped: string, passedBefore: string, code: string): string = outcome == "allowed" ? "passed" : outcome == "earlier" ? "unreached" : outcome == "blocked" ? (code == stopped ? "stopped" : passedBefore.includes("|" + code + "|") ? "passed" : "unreached") : ""
 
-fn statusLabel(status: string): string = status == "passed" ? "Passed" : status == "stopped" ? "Stopped here" : status == "unreached" ? "Not reached" : ""
+fn statusLabel(status: string): string = status == "passed" ? t("Passed") : status == "stopped" ? t("Stopped here") : status == "unreached" ? t("Not reached") : ""
 
 fn statusDot(status: string): string = status == "passed" ? "viz.emerald" : status == "stopped" ? "viz.amber" : "dot.quiet"
 
@@ -32,8 +32,8 @@ component DecisionTable
   derive stoppedReason = match stoppedCheck { case some(row) => row.reason, case none => "" }
   derive hasOutcome = outcome == "allowed" or outcome == "blocked" or outcome == "earlier"
   derive outcomeDot = outcome == "allowed" ? "viz.emerald" : "viz.amber"
-  derive outcomeTitle = outcome == "allowed" ? "Action allowed for these inputs" : outcome == "blocked" and stoppedScope != "" ? "Action stopped · " + stoppedScope : outcome == "blocked" ? "Action refused" : "The path stopped before this action"
-  derive outcomeDetail = outcome == "allowed" ? "The selected person completed this action on the sample record." : outcome == "blocked" and stoppedReason != "" ? stoppedReason : outcome == "blocked" ? "Review the draft definitions for the reason this action was refused." : "See the test run for the earlier step that was refused."
+  derive outcomeTitle = outcome == "allowed" ? t("Action allowed for these inputs") : outcome == "blocked" and stoppedScope != "" ? t("Action stopped: {name}", name=stoppedScope) : outcome == "blocked" ? t("Action refused") : t("The path stopped before this action")
+  derive outcomeDetail = outcome == "allowed" ? t("The selected person completed this action on the sample record.") : outcome == "blocked" and stoppedReason != "" ? stoppedReason : outcome == "blocked" ? t("Review the draft definitions for the reason this action was refused.") : t("See the test run for the earlier step that was refused.")
   view
     column gap=11 min-width=0
       if hasOutcome
@@ -47,21 +47,21 @@ component DecisionTable
             text stopped font="type.mono" color="ink.muted" direction="ltr" overflow-wrap="anywhere" testId="decision-stopped-code"
       else
         column gap=4
-          text "Decision checks" font="type.strong" color="ink.primary"
-          text "Choose people and sample values, then test the decision." font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          text t("Decision checks") font="type.strong" color="ink.primary"
+          text t("Choose people and sample values, then test the decision.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       if rows.length == 0
         column padding="14px 0" gap=5 border-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
-          text "No decision checks are configured for this action." font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          text t("No decision checks are configured for this action.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
       else
-        column gap=0 max-height=600 overflow="auto" background-color="surface.island" border-width=0 border-top-width=1 border-bottom-width=1 border-style="solid" border-color="line.hairline" role="table" aria-label="Decision checks" testId="decision-checks"
+        column gap=0 max-height=600 overflow="auto" background-color="surface.island" border-width=0 border-top-width=1 border-bottom-width=1 border-style="solid" border-color="line.hairline" role="table" aria-label=t("Decision checks") testId="decision-checks"
           @media (max-width: 999px)
             max-height="none" overflow="visible"
           row padding="10px 14px" gap=12 background-color="surface.well" position="sticky" top=0 z-index=1 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="row"
             @media (max-width: 999px)
               display="none"
-            text "Check" font="type.meta" color="ink.muted" width="26%" role="columnheader"
-            text "Requirement" font="type.meta" color="ink.muted" flex=1 min-width=0 role="columnheader"
-            text "If refused" font="type.meta" color="ink.muted" flex=1 min-width=0 role="columnheader"
+            text t("Check") font="type.meta" color="ink.muted" width="26%" role="columnheader"
+            text t("Requirement") font="type.meta" color="ink.muted" flex=1 min-width=0 role="columnheader"
+            text t("If refused") font="type.meta" color="ink.muted" flex=1 min-width=0 role="columnheader"
           for check in rows key=check.id
             row position="relative" min-width=0 gap=12 padding="12px 14px" border-top-width=1 border-top-style="solid" border-top-color="line.well" align-items="flex-start" role="row"
               background-color=(outcome == "blocked" and stopped == check.code ? "surface.well" : "surface.island")
@@ -72,16 +72,16 @@ component DecisionTable
               column width="26%" min-width=0 gap=6 align-items="flex-start" role="cell"
                 @media (max-width: 999px)
                   width="100%" gap=5
-                text "Check" font="type.meta" color="ink.muted" display="none"
+                text t("Check") font="type.meta" color="ink.muted" display="none"
                   @media (max-width: 999px)
                     display="block"
                 row align-items="center" gap=8 min-width=0 width="100%" flex-wrap="wrap"
                   text check.scope font="type.strong" color="ink.primary" overflow-wrap="anywhere" flex=1 min-width=0
                   if check.section != ""
-                    button class=StudioPress padding="6px 11px" min-height=36 press=edit(check.section,check.item) disabled=busy aria-label=("Edit " + check.scope + " check · " + check.requirement) testId=("edit-decision-" + check.id)
+                    button class=StudioPress padding="6px 11px" min-height=36 press=edit(check.section,check.item) disabled=busy aria-label=t("Edit the {name} check: {rule}", name=check.scope, rule=check.requirement) testId=("edit-decision-" + check.id)
                       @media (max-width: 819px)
                         min-height=44 padding="7px 12px"
-                      text "Edit" font="type.meta"
+                      text t("Edit") font="type.meta"
                 if hasOutcome
                   row gap=6 align-items="center" min-width=0
                     view width=6 height=6 border-radius="radius.pill" flex-shrink=0 background-color=statusDot(checkStatus(outcome, stopped, passedBefore, check.code)) aria-hidden=true
@@ -89,16 +89,16 @@ component DecisionTable
               column flex=1 min-width=0 gap=6 role="cell"
                 @media (max-width: 999px)
                   flex="none"
-                text "Requirement" font="type.meta" color="ink.muted" display="none"
+                text t("Requirement") font="type.meta" color="ink.muted" display="none"
                   @media (max-width: 999px)
                     display="block"
                 if check.when != ""
-                  text ("When " + check.when) font="type.meta" color="ink.muted" overflow-wrap="anywhere" white-space="pre-wrap"
+                  text t("When {rule}", rule=check.when) font="type.meta" color="ink.muted" overflow-wrap="anywhere" white-space="pre-wrap"
                 text check.requirement font="type.row" color="ink.primary" overflow-wrap="anywhere" white-space="pre-wrap"
               column flex=1 gap=4 min-width=0 role="cell"
                 @media (max-width: 999px)
                   flex="none"
-                text "If refused" font="type.meta" color="ink.muted" display="none"
+                text t("If refused") font="type.meta" color="ink.muted" display="none"
                   @media (max-width: 999px)
                     display="block"
                 text check.reason font="type.row" color="ink.muted" overflow-wrap="anywhere" white-space="pre-wrap"

@@ -151,7 +151,7 @@ component ProvenanceWeave
   state roleId = "reviewer"
   state activeField = ""
   state revealField = ""
-  resource weave = provenanceWeave(sourceId, roleId, revealField) as shape WeaveView else empty()
+  resource weave = provenanceWeave(sourceId, roleId, revealField, writing.lang) as shape WeaveView else empty()
   action pickSource(id: string)
     sourceId = id
     activeField = ""
@@ -168,9 +168,9 @@ component ProvenanceWeave
     column gap=14 min-width=0 testId="provenance-weave"
       row gap=12 align-items="flex-end" justify-content="space-between" flex-wrap="wrap"
         column gap=4 min-width=0 flex="1 1 280px"
-          text "Provenance weave" role="heading" aria-level=2 font="type.hero" color="ink.primary"
-          text `Source evidence → typed ${weave.target} · every value carries its span, transform and marking` font="type.row" color="ink.muted" overflow-wrap="anywhere"
-        row class=WeaveTrack role="radiogroup" aria-label="Source document"
+          text t("Provenance weave") role="heading" aria-level=2 font="type.hero" color="ink.primary"
+          text t("From source evidence to typed {name}. Every value carries its span, transform and marking.", name=weave.target) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        row class=WeaveTrack role="radiogroup" aria-label=t("Source document")
           for s in weave.sources key=s.id
             button class=WeaveSegment role="radio" aria-checked=s.active press=pickSource(s.id) testId=`weave-source-${s.id}` background-color=(s.active ? "segment.active" : "transparent") box-shadow=(s.active ? "shadow.control" : "none") color=(s.active ? "ink.primary" : "ink.muted")
               image glyph("document") class=IconSmall aria-hidden=true
@@ -187,8 +187,8 @@ component ProvenanceWeave
               for g in weave.gates.filter(g => g.tone == st.tone) key=g.id
                 text g.name font="type.meta" color="ink.faint" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       row gap=10 flex-wrap="wrap" align-items="center" min-width=0
-        text "Viewing as" font="type.meta" color="ink.faint"
-        row class=WeaveTrack role="radiogroup" aria-label="Role"
+        text t("Viewing as") font="type.meta" color="ink.faint"
+        row class=WeaveTrack role="radiogroup" aria-label=t("Role")
           for r in weave.roles key=r.id
             button class=WeaveSegment role="radio" aria-checked=r.active press=pickRole(r.id) testId=`weave-role-${r.id}` background-color=(r.active ? "segment.active" : "transparent") box-shadow=(r.active ? "shadow.control" : "none") color=(r.active ? "ink.primary" : "ink.muted")
               image glyph("person") class=IconSmall aria-hidden=true
@@ -208,7 +208,7 @@ component ProvenanceWeave
                   if sp.fieldId == ""
                     text sp.text font="type.row" color="ink.muted" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" flex-shrink=1 min-width=0
                   else
-                    button class=WeaveSpanButton press=isolate(sp.fieldId) aria-pressed=(activeField == sp.fieldId) aria-label=`Trace ${sp.fieldId}` testId=`weave-span-${sp.fieldId}` background-color=(sp.masked ? "bar.redacted" : softColor(sp.tone)) border-color=(activeField == sp.fieldId ? vizColor(sp.tone) : "transparent") opacity=(weaveFocus(activeField, sp.fieldId) ? 1 : 0.45)
+                    button class=WeaveSpanButton press=isolate(sp.fieldId) aria-pressed=(activeField == sp.fieldId) aria-label=t("Trace {field}", field=sp.fieldId) testId=`weave-span-${sp.fieldId}` background-color=(sp.masked ? "bar.redacted" : softColor(sp.tone)) border-color=(activeField == sp.fieldId ? vizColor(sp.tone) : "transparent") opacity=(weaveFocus(activeField, sp.fieldId) ? 1 : 0.45)
                       text sp.text font="type.mono" color=(sp.masked ? "ink.muted" : tagInk(sp.tone))
         column width=weave.width flex-shrink=0 aria-hidden=true testId="weave-wires"
           @media (max-width: 819px)
@@ -229,7 +229,7 @@ component ProvenanceWeave
           column min-width=0 padding-top=weave.fieldTop
             for f in weave.fields key=f.id
               row gap=8 align-items="center" height=weave.fieldHeight min-width=0 box-sizing="border-box" padding="3px 0" testId=`weave-field-${f.id}`
-                button class=WeaveFieldButton press=isolate(f.id) aria-pressed=(activeField == f.id) aria-label=`Trace ${f.id}` background-color=(activeField == f.id ? softColor(f.tone) : "transparent") border-color=weaveFieldEdge(activeField, f) border-style=(f.matched ? "solid" : "dashed") opacity=(weaveFocus(activeField, f.id) ? 1 : 0.5)
+                button class=WeaveFieldButton press=isolate(f.id) aria-pressed=(activeField == f.id) aria-label=t("Trace {field}", field=f.id) background-color=(activeField == f.id ? softColor(f.tone) : "transparent") border-color=weaveFieldEdge(activeField, f) border-style=(f.matched ? "solid" : "dashed") opacity=(weaveFocus(activeField, f.id) ? 1 : 0.5)
                   row gap=6 align-items="center" justify-content="space-between" min-width=0
                     row gap=6 align-items="center" flex-shrink=0 padding="1px 6px" border-radius="radius.row" background-color=(activeField == f.id ? "surface.island" : softColor(f.tone))
                       view width=6 height=6 flex-shrink=0 border-radius="radius.pill" background-color=vizColor(f.tone) aria-hidden=true
@@ -254,7 +254,7 @@ component ProvenanceWeave
             view flex=1 min-width=8
             row gap=5 align-items="center" padding="2px 9px" border-radius="radius.pill" background-color="surface.island"
               image glyph(f.marked ? "lock" : "checkmark") class=IconMicro color=(f.marked ? markingInk(f) : "ink.emerald") aria-hidden=true
-              text (f.marked ? `${markingState(f)} · taint ${f.taint}` : f.taint) font="type.meta" color=(f.marked ? markingInk(f) : "ink.emerald") overflow-wrap="anywhere"
+              text (f.marked ? t("{state} · taint {name}", state=markingState(f), name=f.taint) : f.taint) font="type.meta" color=(f.marked ? markingInk(f) : "ink.emerald") overflow-wrap="anywhere"
       if weave.notice.kind != ""
         row gap=10 align-items="flex-start" padding="12px 14px" border-radius="radius.well" background-color=softColor(weave.notice.tone) role=(weave.notice.kind == "refusal" ? "alert" : "status") testId=`weave-${weave.notice.kind}`
           row width=22 height=22 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color="surface.island" aria-hidden=true
@@ -263,7 +263,7 @@ component ProvenanceWeave
             text weave.notice.title font="type.mono" color=tagInk(weave.notice.tone) overflow-wrap="anywhere"
             text weave.notice.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       row min-width=0
-        ShellCard(title="Ingestion & quarantine gate", icon=glyph("inbox"), meta=`${weave.gates.length} ${weave.gates.length == 1 ? "gate" : "gates"}`, tid="weave-gates", grow=1)
+        ShellCard(title=t("Ingestion & quarantine gate"), icon=glyph("inbox"), meta=(weave.gates.length == 1 ? t("1 gate") : t("{count} gates", count=weave.gates.length)), tid="weave-gates", grow=1)
           column min-width=0
             for g in weave.gates key=g.id
               row gap=12 align-items="center" min-width=0 padding="11px 10px" border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId=`weave-${g.id}`

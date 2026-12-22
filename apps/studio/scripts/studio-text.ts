@@ -1,12 +1,16 @@
-import { fill, isolate } from "../exact/area-text.ts"
-import type { Entry, Outcome, StudioPanel } from "../exact/studio-view.ts"
+import { noWords as nothing, phraseBook, type Words } from "../exact/phrase.ts"
+import { isolate } from "../exact/area-text.ts"
+import type { Entry, MappingSample, Outcome, StudioPanel } from "../exact/studio-view.ts"
+import type { LayoutPreview } from "../exact/layout-preview.ts"
 import type { GraphInput } from "../exact/graph.ts"
 import type { FlowGraph } from "../exact/flow-graph.ts"
 import type { Blueprint } from "../exact/blueprint.ts"
 import { messages } from "./exact-strings.ts"
 import { names } from "./studio-form.ts"
 import { projectFile, workModule } from "./work-sources.ts"
-import { panelMessages } from "./studio-text-ar.ts"
+import { messages as pageMessages } from "../exact/page-text-ar.ts"
+import { messages as pipelineMessages } from "../exact/pipeline-ar.ts"
+import { messages as panelMessages } from "./studio-text-ar.ts"
 
 export type Place = "ours" | "named"
 type Visit = (text: string, place: Place) => string
@@ -37,6 +41,27 @@ const flows = (graph: FlowGraph, visit: Visit): FlowGraph => ({
   edges: graph.edges.map(edge => ({ ...edge, label: visit(edge.label, "named") })),
 })
 
+const operator = / (?:equals|does not equal|is above|is at least|is below|is at most) | (?:has a value|must contain text)$/
+function clauses(text: string, visit: Visit) {
+  const parts = text.split(/ (and|or) /), whole: string[] = [], joins: string[] = []
+  if (!operator.test(text)) return visit(text, "named")
+  let held = ""
+  for (let index = 0; index < parts.length; index += 2) {
+    held += parts[index]
+    const join = parts[index + 1]
+    if (join && (!operator.test(held) || !operator.test(parts.slice(index + 2).join(" ")))) held += " " + join + " "
+    else { whole.push(visit(held, "named")); if (join) joins.push(join); held = "" }
+  }
+  return whole.map((part, index) => index ? visit(joins[index - 1]!, "ours") + " " + part : part).join(" ")
+}
+
+const preview = (layout: LayoutPreview, visit: Visit): LayoutPreview => ({
+  ...layout, subtitle: visit(layout.subtitle, "ours"),
+  blocks: layout.blocks.map(block => ({ ...block, label: visit(block.label, "named"), detail: visit(block.detail, "ours"), text: visit(block.text, "named"), location: visit(block.location, "ours") })),
+  quickAdds: layout.quickAdds.map(item => ({ ...item, label: visit(item.label, "ours") })),
+})
+const mapped = (samples: MappingSample[], visit: Visit) => samples.map(sample => ({ ...sample, line: visit(sample.line, "ours"), error: visit(sample.error, "ours") }))
+
 export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
   return {
     ...panel,
@@ -49,6 +74,10 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     controls: panel.controls.map(control => ({ ...control, label: visit(control.label, "ours") })),
     notes: panel.notes.map(line => visit(line, "named")),
     graphs: panel.graphs.map(graph => flows(graph, visit)),
+    layouts: panel.layouts.map(layout => preview(layout, visit)),
+    ...(panel.samples ? { samples: mapped(panel.samples, visit) } : {}),
+    ...(panel.decisions ? { decisions: panel.decisions.map(row => ({ ...row, action: visit(row.action, "named"), scope: visit(row.scope, "ours"),
+      when: clauses(row.when, visit), requirement: clauses(row.requirement, visit), reason: visit(row.reason, "named") })) } : {}),
     ...(panel.starters ? { starters: entries(panel.starters, visit) } : {}),
     ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),
     ...(panel.path ? { path: graphs(panel.path, visit) } : {}),
@@ -58,8 +87,6 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
   }
 }
 
-export type Words = { names: ReadonlySet<string>; labels: Readonly<Record<string, string>> }
-const nothing: Words = { names: new Set(), labels: {} }
 
 export function authored(project: Blueprint) {
   const found = new Set<string>()
@@ -92,38 +119,8 @@ export const panelWords = (project: Blueprint, dir: string): Words => ({
   labels: Object.assign({}, ...new Set(project.objects.map(object => object.kind).filter(kind => kind !== "records").map(kind => packLabels(dir, kind)))),
 })
 
-const table: Readonly<Record<string, string>> = { ...messages, ...panelMessages }
-const slot = /\{([a-z]+)\}/g
-const patterns = Object.keys(table).filter(key => key.search(slot) >= 0)
-  .map(key => ({ key, weight: key.replace(slot, "").length,
-    form: RegExp("^" + key.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(slot, (_, name: string) => "(?<" + name + ">" + (name === "count" ? "\\d+" : /^(?:kinds|details)$/.test(name) ? ".+?" : /s$/.test(name) ? "[^·\\n]+?" : "[^·,\\n]+?") + ")") + "$") }))
-  .sort((a, b) => b.weight - a.weight)
-
-function word(text: string, { names, labels }: Words) {
-  return names.has(text) ? undefined : Object.hasOwn(table, text) ? table[text] : Object.hasOwn(labels, text) ? labels[text] : undefined
-}
-
-export function arabicText(text: string, words: Words = nothing): string {
-  const each = (separator: string, joiner = separator) => text.split(separator).map(part => arabicText(part, words)).join(joiner)
-  if (!text || words.names.has(text)) return text
-  for (const lead of ["! ", "Saved. "]) if (text.startsWith(lead)) return (table[lead.trim()] ?? lead.trim()) + " " + arabicText(text.slice(lead.length), words)
-  const exact = word(text, words)
-  if (exact !== undefined) return exact
-  if (text.includes("\n")) return each("\n")
-  for (const { key, form } of patterns) {
-    const slots = form.exec(text)?.groups
-    if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, value.split(" · ").map(part => list(part, words)).join(" · ")])), isolate)
-  }
-  for (const separator of [" · ", " → ", " / "]) if (text.includes(separator)) return each(separator)
-  const sentences = text.split(/(?<=\.) (?=[A-Z])/)
-  return sentences.length > 1 ? sentences.map(part => arabicText(part, words)).join(" ") : list(text, words)
-}
-
-function list(text: string, words: Words) {
-  const parts = text.split(/, | and /), said = parts.map(part => word(part, words) ?? (/^\d+ more$/.test(part) ? fill(table["{count} more"]!, { count: part.split(" ")[0]! }) : undefined))
-  return said.some(part => part !== undefined) && parts.every((part, index) => said[index] !== undefined || words.names.has(part))
-    ? parts.map((part, index) => said[index] ?? part).join("، ") : text
-}
+const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...messages, ...panelMessages }
+export const arabicText = phraseBook(table)
 
 const visitor = (words: Words): Visit => (text, place) => arabicText(text, place === "named" ? words : { ...words, names: nothing.names })
 
@@ -132,12 +129,14 @@ export const panelText = (panel: StudioPanel, words: Words) => visitPanel(panel,
 export function outcomeText(outcome: Outcome, words: Words): Outcome {
   const visit = visitor(words)
   return {
-    ...outcome, message: visit(outcome.message, "ours"), lines: outcome.lines.map(line => visit(line, "named")), checks: entries(outcome.checks, visit),
+    ...outcome, message: visit(outcome.message, "ours"), lines: outcome.lines.map(line => visit(line, "named")), checks: entries(outcome.checks, visit), samples: mapped(outcome.samples, visit),
     ...(outcome.trace ? { trace: outcome.trace.map(step => ({ ...step, rule: visit(step.rule, "named"), role: visit(step.role, "named") })) } : {}),
   }
 }
 
 export function refusalText(message: string, words: Words = nothing) {
+  const path = /^[a-z]+(?:\.[\w[\]]+)+: /.exec(message)
+  if (path) return isolate(path[0].slice(0, -2)) + ": " + arabicText(message.slice(path[0].length), words)
   const place = / \[\d+–\d+\] /.exec(message)
   return place ? arabicText(message.slice(0, place.index), words) + message.slice(place.index) : arabicText(message, words)
 }

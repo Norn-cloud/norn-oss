@@ -6,7 +6,8 @@ import { digest, importState } from "./work-items.ts"
 import { openWork, type Send } from "./work-session.ts"
 import { bindCommand } from "./work-pages.ts"
 import { identity, permit } from "./work-actions.ts"
-import { areaText, type Say } from "./area-text.ts"
+import { areaText, isArabic, type Say } from "./area-text.ts"
+import { phraseBook } from "./phrase.ts"
 import type { messages } from "./work-import-ar.ts"
 
 type Message = keyof typeof messages
@@ -90,6 +91,10 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
       input:csv,message:say("Only ready rows will be recorded. Check the values and correct held rows in the source.")} :
       await linkedRows(say,send,adapters,work,incoming)
     if (work.incomplete) throw Error("Incomplete source")
+    if (isArabic(language)) {
+      const rows = phraseBook((await import("./pipeline-ar.ts")).messages)
+      for (const row of entries) { row.label = rows(row.label); row.reason = rows(row.reason) }
+    }
     const sourceApp=csv ? "" : work.active.designs.find(design=>design.id===page)?.sourceId
     if (!csv && !sourceApp) throw Error("Missing import app")
     const newOrders = new Map<string,string>()

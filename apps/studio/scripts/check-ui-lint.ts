@@ -486,7 +486,10 @@ function typescriptText(policy: UiPolicy & { locale: LocalePolicy }, root: strin
     for (const file of readdirSync(path).filter(f => f.endsWith(".ts") && !policy.locale.skipTypescript.some(s => f.endsWith(s))).sort()) {
       const sf = ts.createSourceFile(file, readFileSync(join(path, file), "utf8"), ts.ScriptTarget.Latest, true)
       const localized = new Set<string>()
-      const table = areas[`${dir}/${file}`] ?? messages
+      const table = { ...messages, ...areas[`${dir}/${file}`] }
+      const shapes = new Set(Object.keys(table).map(key => key.replace(/\{[a-z]+\}/g, "{}")))
+      const said = (text: string) => Object.hasOwn(table, text) || shapes.has(text)
+      const known = (text: string) => said(text) || text.split(" · ").every(part => ["", "{}"].includes(part) || said(part) || part.split(/(?<=[.}]) (?=[A-Z])/).every(line => line === "{}" || said(line)))
       const scan = (node: ts.Node) => {
         if (ts.isObjectLiteralExpression(node) && node.properties.some(p => p.name && ts.isIdentifier(p.name) && p.name.text === "ar"))
           for (const p of node.properties) if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.initializer)) localized.add(p.initializer.text)
@@ -524,12 +527,21 @@ function typescriptText(policy: UiPolicy & { locale: LocalePolicy }, root: strin
         }
         return diagnostic(node)
       }
+      const joined = (node: ts.Node, known: (text: string) => boolean): boolean => {
+        let top = node
+        while (ts.isBinaryExpression(top.parent) && top.parent.operatorToken.kind === ts.SyntaxKind.PlusToken || ts.isParenthesizedExpression(top.parent)) top = top.parent
+        if (top === node) return false
+        const parts = (n: ts.Node): string => ts.isParenthesizedExpression(n) ? parts(n.expression) : ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken ? parts(n.left) + parts(n.right)
+          : ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) ? n.text : "{}"
+        return known(parts(top).replace(/(?:\{\})+/g, "{}"))
+      }
       const check = (node: ts.Node) => {
-        let text: string | undefined
+        let text: string | undefined, shape = ""
         if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) text = node.text
         else if (ts.isTemplateExpression(node)) text = [node.head.text, ...node.templateSpans.map(s => " x " + s.literal.text)].join("")
+        if (ts.isTemplateExpression(node)) shape = [node.head.text, ...node.templateSpans.map(s => "{}" + s.literal.text)].join("")
         if (text !== undefined) {
-          if (/[A-Za-z]{2,}[ \t]+[A-Za-z]{2,}/.test(text) && !text.includes("://") && !Object.hasOwn(table, text) && !skipped(node))
+          if (/[A-Za-z]{2,}[ \t]+[A-Za-z]{2,}/.test(text) && !text.includes("://") && !known(shape || text) && !joined(node, known) && !skipped(node))
             out.push({ category: "tsText", file: `${dir}/${file}`, line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1, value: text })
           if (ts.isTemplateExpression(node)) return node.templateSpans.forEach(s => check(s.expression))
           return

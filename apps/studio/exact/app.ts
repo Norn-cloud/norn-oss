@@ -1,3 +1,5 @@
+import { isArabic } from "./area-text.ts"
+import { pageLocale, spokenAnswer, takesLocale } from "./page-text.ts"
 import { connectors, requirements, manage } from "./connectors.ts"
 import { overview as defaultOverview, shell, explorer, recordSupport, shellSupport, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
 import { studioLayout } from "./layout-preview.ts"
@@ -344,8 +346,14 @@ async function importRecords(workSend: Send, storage: Storage, page: string, pin
   return importData(workSend,adapters,page,pin,contents,sample,approval,language)
 }
 
-export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
+export function answer(name: string, args: readonly unknown[], store: unknown, storage: Storage) {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
+  const locale = pageLocale(name,args)
+  const found = respond(name, takesLocale(name) ? args.slice(0,-1) : args, store, storage)
+  return isArabic(locale) ? spokenAnswer(name,locale,found) : found
+}
+
+function respond(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
   const send = tab.capture()

@@ -1,0 +1,61 @@
+import { fill, isolate } from "./area-text.ts"
+import { localDate, localInstant } from "./record-model.ts"
+
+export type Table = Readonly<Record<string, string>>
+export type Words = { names: ReadonlySet<string>; labels: Table }
+export const noWords: Words = { names: new Set(), labels: {} }
+
+const slot = /\{([a-z]+)\}/g
+const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
+const dated = RegExp("^(\\d{1,2}) (" + months.join("|") + ")(?: (\\d{4}))?(?:, (\\d{2}:\\d{2})( UTC)?)?$")
+const plain = /^[^\u0590-\u08ff]*[A-Za-z0-9][^\u0590-\u08ff]*$/
+
+export function arabicDate(text: string): string | undefined {
+  const [from, to, more] = text.split("–"), last = to && more === undefined ? arabicDate(to) : undefined
+  if (last) {
+    const first = arabicDate(/^\d+$/.test(from!) ? to!.replace(/^\d+/, from!) : from!)
+    return first && first + " – " + last
+  }
+  const [, day, month, year, time, zone] = dated.exec(text) ?? []
+  if (!day) return undefined
+  if (!year) return arabicDate(text + " 2000")?.replace(" 2000", "")
+  const date = [year, String(months.indexOf(month!) + 1).padStart(2, "0"), day.padStart(2, "0")].join("-")
+  return time ? localInstant(date + "T" + time + (zone ? "Z" : ""), "ar") : localDate(date, "ar")
+}
+
+export function phraseBook(table: Table) {
+  const patterns = Object.keys(table).filter(key => key.search(slot) >= 0)
+    .map(key => ({ key, weight: key.replace(slot, "").length,
+      form: RegExp("^" + key.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(slot, (_, name: string, at: number, form: string) => "(?<" + name + ">" + (name === "count" ? "\\d+" : form[at - 1] === "“" ? "[^”\\n]+?" : /^(?:kinds|details)$/.test(name) ? ".+?" : /s$/.test(name) ? "[^·\\n]+?" : "[^·,\\n]+?") + ")") + "$") }))
+    .sort((a, b) => b.weight - a.weight)
+
+  function word(text: string, { names, labels }: Words) {
+    return names.has(text) ? undefined : Object.hasOwn(table, text) ? table[text] : Object.hasOwn(labels, text) ? labels[text] : arabicDate(text)
+  }
+
+  function list(text: string, words: Words) {
+    const parts = text.split(/, | and /), said = parts.map(part => word(part, words) ?? (/^\d+ more$/.test(part) && Object.hasOwn(table, "{count} more") ? fill(table["{count} more"]!, { count: part.split(" ")[0]! }) : undefined))
+    return said.some(part => part !== undefined) && parts.every((part, index) => said[index] !== undefined || words.names.has(part))
+      ? parts.map((part, index) => said[index] ?? part).join("، ") : text
+  }
+
+  return function say(text: string, words: Words = noWords): string {
+    const each = (separator: string) => {
+      const parts = text.split(separator), said = parts.map(part => say(part, words))
+      return said.every((part, index) => part === parts[index]) ? text : said.map((part, index) => part === parts[index] && plain.test(part) ? isolate(part) : part).join(separator)
+    }
+    if (!text || words.names.has(text)) return text
+    for (const lead of ["! ", "Saved. "]) if (text.startsWith(lead)) return (table[lead.trim()] ?? lead.trim()) + " " + say(text.slice(lead.length), words)
+    if (/^\+ (?!\d)/.test(text)) return "+ " + say(text.slice(2), words)
+    const exact = word(text, words)
+    if (exact !== undefined) return exact
+    if (text.includes("\n")) return text.split("\n").map(part => say(part, words)).join("\n")
+    for (const { key, form } of patterns) {
+      const slots = form.exec(text)?.groups
+      if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : value.split(" · ").map(part => list(part, words)).join(" · ")])), isolate)
+    }
+    for (const separator of [" · ", " → ", " / "]) if (text.includes(separator)) return each(separator)
+    const sentences = text.split(/(?<=\.) (?=[A-Z“])/)
+    return sentences.length > 1 ? sentences.map(part => say(part, words)).join(" ") : list(text, words)
+  }
+}
