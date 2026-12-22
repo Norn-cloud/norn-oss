@@ -30,12 +30,11 @@ import { createWorkspaceTab, organizationProfile, sessionResult, type Organizati
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
 import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
-import { chartData, chartSurfaces, drawChart } from "./chart.ts"
-import type { Draw, Result, Storage } from "./app.contract.d.ts"
+import { chartData } from "./chart.ts"
+import { gridData, gridRanks, type GridSource } from "./grid.ts"
+import type { Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
-export const surfaces = chartSurfaces
-export const draw: Draw = (surface, args, ctx, frame) => drawChart(surface, args, ctx, frame)
 
 const operationsOrigin: string = ""
 const preview = grants.includes("http://127.0.0.1:8765")
@@ -92,7 +91,19 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
     due: { label: "Outstanding", value: money(total - received), tone: "amber", share: 100 - Math.round(received / Math.max(1, total) * 100) },
     unpaid: { label: "Open orders", value: String(unpaid), tone: "violet", share: Math.round(unpaid / Math.max(1, orders.length) * 100) },
   } satisfies MetricValues
+  const statusOf = (o: { received: number; amount: number }) => o.received === 0 ? { value: "Awaiting receipt", tone: "amber" }
+    : o.received === o.amount ? { value: "Paid", tone: "emerald" } : { value: "Part paid", tone: "indigo" }
+  const table: GridSource = {
+    columns: [{ id: "order", label: "Order", kind: "reference", width: 120 }, { id: "customer", label: "Customer", kind: "text", width: 180 },
+      { id: "status", label: "Status", kind: "status", width: 156 }, { id: "day", label: "Date", kind: "date" },
+      { id: "amount", label: "Order value", kind: "number", width: 124 }, { id: "due", label: "Balance", kind: "number", width: 124 }],
+    rows: orders.map(o => ({ key: o.id, values: { order: o.id, customer: o.customer, status: statusOf(o), day: o.placed,
+      amount: { value: o.amount, text: money(o.amount) }, due: { value: o.amount - o.received, text: money(o.amount - o.received) } } })),
+  }
+  const grid = gridData(table, { limit: Math.max(1, orders.length) })
+  const ranks = gridRanks(table)
   return {
+    columns: grid.columns,
     pin, details, currency, connected: !!snapshot, local: preview, range,
     overview, metrics: snapshot ? Object.entries(metrics).map(([id, metric]) => ({ id, ...metric })) : [],
     ...workspaceNavigation(spaces,"operations",preview,{
@@ -108,14 +119,14 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
     layouts: declaredOptions(limits, defaultOverview, plan => choice(plan.title, "chart", "indigo", plan.title, plan.id)),
     scopes: fixedOptions(limits, choice("All", "list", "indigo"), choice(`Open · ${unpaid}`, "timer", "amber", "Open", "Open")),
     open: String(unpaid),
-    rows: orders.map(o => ({
+    rows: orders.map((o, i) => ({
+      cells: grid.rows[i]!.cells, ranks: ranks[i]!,
       id: o.id, version: o.version, flagged: o.flagged, customer: o.customer, day: dateLabel(o.placed),
       reported: o.reported > o.received ? money(o.reported) : "", reference: o.reference, canReview: preview, amount: money(o.amount),
       initials: o.customer.split(" ").map(part => part[0]).join(""),
       receivedShare: Math.round(o.received / o.amount * 100),
       received: money(o.received), due: money(o.amount - o.received), open: o.amount > o.received,
-      status: o.received === 0 ? "Awaiting receipt" : o.received === o.amount ? "Paid" : "Part paid",
-      tone: o.received === 0 ? "amber" : o.received === o.amount ? "emerald" : "indigo",
+      status: statusOf(o).value, tone: statusOf(o).tone,
     })),
   }
 }
