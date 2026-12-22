@@ -1,5 +1,6 @@
 use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir, Dot from "./controls.contract"
-use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs from "./registry.contract"
+use PageHead from "./page-head.contract"
+use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs from "./registry.contract"
 
 use SkeletonPage from "./shell.contract"
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, FieldProblem, StudioField, IntentLine, StudioText from "./intent.contract"
@@ -37,17 +38,6 @@ fn linkWord(raw: string): string = raw.includes(" · ") ? raw.split(" · ").slic
 fn graphFact(fact: GraphFact, model: bool): GraphFact = GraphFact(fact, label=graphWord(fact.label), value=(model ? kindName(graphWord(fact.value)) : graphWord(fact.value)), note=graphWord(fact.note))
 fn graphCard(card: GraphCard, model: bool): GraphCard = GraphCard(card, title=(card.press == "outbound" or card.id == "map" ? graphWord(card.title) : card.title), tag=graphWord(card.tag), foot=graphWord(card.foot), facts=card.facts.map(f => graphFact(f, model)))
 fn graphWords(graph: GraphInput, model: bool): GraphInput = GraphInput(graph, cards=graph.cards.map(c => graphCard(c, model)), links=graph.links.map(l => GraphLink(l, label=linkWord(l.label), insertLabel=(l.insert == "" ? "" : t("Add data step")))))
-
-component StudioSections
-  props
-    rail: WorkspaceViews
-    section: string
-    busy: bool
-    pickTool: action
-  view
-    for applet in rail.pins key=applet.id
-      if applet.pageIds.includes(section)
-        PillSwitch(items=applet.pages.map(page => pillAs("studio-section-" + page.id, page.id, navTerm(page.label, page.owner))), selected=section, label=t("Studio sections"), tabs=true, panel="", fill=false, rail=false, busy=busy, hintId="", pick=pickTool, tid="studio-sections")
 
 shape DesignerLanguage
   lang: string
@@ -472,7 +462,7 @@ component Designer
     inspecting = false
   derive splitCanvas = canvas and !compact
   derive mobileCanvas = canvas and compact
-  derive tabsBelow = panel.apps.length > 0 and (narrow or floating) and screenWidth < 1160 and !compact
+  derive pageName = match first(studioPages.filter(page => page.id == activeTool)) { case some(page) => navTerm(page.label, page.owner), case none => t("Studio") }
   derive editorWidth = screenWidth - (compact ? 0 : (narrow or floating) ? 68 : 264)
   derive inspectorWidth = charted ? 336 : editorWidth < 960 ? 332 : 392
   derive ontology = panel.section == "declarations" or panel.section == "ontology" or (panel.section == "model" and panel.app == "")
@@ -490,6 +480,10 @@ component Designer
     modelPane = id
   derive directory = !canvas and !sheeted and panel.section != "access"
   derive withDirectory = directory and !compact
+  derive listTitle = ontology ? modelTerm(panel.title) : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title
+  derive listGroup = ontology ? modelTerm(panel.group) : panel.group
+  derive named = listTitle != pageName or panel.group == panel.title or panel.section == "apps"
+  derive heading = panel.section == "access" ? t("Access") : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title
   derive fullHeight = withDirectory or splitCanvas or (sheeted and !compact)
   derive modified = edited.filter(f => !f.key.startsWith("try.") and f.key != "anyway" and f.value != priorValue(panel.fields.at(f.index))).length > 0
   derive board = match panel.actionOverview { case some(info) => info.item, case none => "" }
@@ -556,7 +550,7 @@ component Designer
   derive mapped = samples.length > 0 ? samples : !modified ? panel.samples : []
   derive trial = panel.section == "data" and command == "run" and output.length > 0
   derive hasResults = piping and (mapped.length > 0 or trial)
-  derive graphHeight = screenHeight - 75 - (tabsBelow ? 56 : 0) - (hasResults ? 54 : 0) - (notice != "" or busy or panel.stale or elsewhere ? 44 : 0) - (leaving or strayed ? 55 : 0)
+  derive graphHeight = screenHeight - 69 - (hasResults ? 54 : 0) - (notice != "" or busy or panel.stale or elsewhere ? 44 : 0) - (leaving or strayed ? 55 : 0)
   derive hasIntent = !sheeted and (panel.section == "declarations" or (panel.section == "data" and values.filter(v => v.key == "operation").length > 0) or panel.section == "rules" or panel.section == "views")
   resource sentence = studioIntent(panel.section, locale, title, panel.terms, values, panel.vocabulary) when current(panel) and hasIntent as shape StudioIntent else empty()
   derive blockKind = match first(values.filter(f => f.key == "kind")) { case some(f) => f.value, case none => "" }
@@ -832,15 +826,14 @@ component Designer
       case none
         error = false
   view
-    WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=studioPages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=activeTool, readOnly=false, workspaceLabel="", sectionTabs=true, ready=true, bare=false, route=activeTool, composed=false, railParts=[], brand="", panels="")
+    WorkspaceFrame(title=t("Norn Studio"), tint=tint, space="studio", spaces=spaces, selected=activeTool, items=studioPages, pins=panel.rail.pins, pick=pickTool, switchSpace=visitSpace, account=account, sample=false, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=activeTool, readOnly=false, workspaceLabel="", ready=true, bare=false, route=activeTool, composed=false, railParts=[], brand="", panels="")
       column flex=1 min-width=0 min-height=0 testId="studio-editor"
         if !current(panel) and panel.stamp == ""
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
-            row align-items="center" padding-inline=18 gap=12 min-height=54 box-sizing="border-box" flex-shrink=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-              if compact
-                OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact")
-              else
-                text t("Studio") font="type.strong" flex=1
+            @media (max-width: 819px)
+              padding-top="env(safe-area-inset-top)"
+            PageHead(title=t("Studio"), note="", level=2, testing="", manageTest=retry)
+              view flex=1
               if !failed(panel)
                 text t("Opening Studio…") font="type.meta" color="ink.muted" role="status"
             column padding=28 gap=16 min-width=0
@@ -852,27 +845,15 @@ component Designer
                 SkeletonPage(kind="page", still=true, tid="studio-loading")
         else
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
-            row align-items="center" padding-inline="11px 18px" gap=12 min-height=54 box-sizing="border-box" flex-shrink=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-              @media (max-width: 1149px)
-                padding-inline="6px 14px" gap=9
-              @media (max-width: 819px)
-                min-height=52 padding="max(4px, env(safe-area-inset-top)) 12px 4px" gap=7
-              row flex=1 min-width=0 align-items="center" gap=4
-                if compact
-                  OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=(panel.apps.length > 0), raised=true, choose=openOrganizations, tid="org-compact")
-                if panel.apps.length > 0
-                  button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose app") + " · " + title) testId="studio-app-switch" padding="5px 7px" gap=8 min-width=0
-                    image glyph("layers") class=IconAction color="ink.primary" aria-hidden=true
-                    text title font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                    image glyph("dropdown") class=IconSmall rotate=(showApps ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
-                  if !compact and editorWidth >= 1024
-                    text "/" font="type.row" color="ink.faint"
-                    text t("Studio") font="type.row" color="ink.muted" padding="0 5px"
-                else if !compact
-                  text t("Studio") font="type.strong" padding="0 6px"
-              if panel.apps.length > 0 and !tabsBelow and !compact and (narrow or floating)
-                StudioSections(rail=panel.rail, section=activeTool, busy=busy, pickTool=pickTool)
-              row align-items="center" justify-content="flex-end" flex=(compact ? "none" : "1") gap=9
+            @media (max-width: 819px)
+              padding-top="env(safe-area-inset-top)"
+            PageHead(title=pageName, note="", level=(mobileCanvas or (heading == pageName and !fullHeight and !ontology and !sheeted) ? 1 : 2), testing="", manageTest=retry)
+              if panel.apps.length > 0
+                button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose app") + " · " + title) testId="studio-app-switch" padding="5px 9px" gap="space.sm" min-width=0 flex="0 1 auto"
+                  text title font="type.row" color="ink.muted" min-width=0 text-align="start" overflow-wrap="anywhere"
+                  image glyph("dropdown") class=IconSmall rotate=(showApps ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
+              view flex=1
+              row align-items="center" justify-content="flex-end" flex-shrink=0 gap="space.md" padding-inline-end="space.xs"
                 if testing != ""
                   button class=StudioPress background-color="space.gold" press=goTo(panel.app, "test", "") disabled=busy
                     text (t("Testing as") + " " + testing) color="ink.amber"
@@ -886,9 +867,6 @@ component Designer
                 if panel.saved and panel.section != "releases"
                   button class=StudioPress background-color=(primaryId == "" and !exporting ? "action.fill" : "surface.island") color=(primaryId == "" and !exporting ? "action.text" : "ink.primary") press=goTo(panel.app, "releases", "@") disabled=busy testId="studio-review" border-radius="radius.pill"
                     text t("Review")
-            if tabsBelow
-              row justify-content="center" padding="9px 12px" flex-shrink=0
-                StudioSections(rail=panel.rail, section=activeTool, busy=busy, pickTool=pickTool)
             if showApps
               row gap=7 flex-wrap="wrap" align-items="center" padding="0 24px 12px"
                 for appItem in panel.apps key=appItem.id
@@ -945,13 +923,13 @@ component Designer
                     PillSwitch(items=[pillAs("model-outline", "outline", t("Outline"))].concat(panel.starters.length > 0 ? [pillAs("model-members", "members", (board != "" ? t("Checks") : t("Declarations")))] : []).concat([pillAs("model-inspector", "inspector", (trying ? t("Try it") : t("Properties")))]), selected=modelPane, label=t("Model view"), tabs=true, panel="", fill=true, rail=false, busy=false, hintId="", pick=showModelPane, tid="model-pane")
                 if mobileCanvas
                   row align-items="center" gap=10 padding="8px 14px" flex-shrink=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-                    text (piping ? t("Data") : relating ? t("Model") : flowing ? t("Workflow") : panel.title) font="type.strong" role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="anywhere"
                     OptionControl(options=Options(items=[Choice(id="preview-mode", label=(panel.layouts.length > 0 ? t("Preview") : charted ? t("Diagram") : hasResults ? t("Results") : t("Steps")), owner="", short="", tone="", icon=""), Choice(id="inspect-mode", label=(panel.section == "page" ? t("Edit page") : panel.layouts.length > 0 ? t("Edit block") : flowing ? t("Edit step") : t("Details")), owner="", short="", tone="", icon="")], pills=true), selected=(inspecting ? "inspect-mode" : "preview-mode"), label=t("Editor mode"), pick=pickCanvasMode, tabs=true, tid="studio")
                 scroll flex=1 min-width=0 min-height=0 testId="studio-editor-scroll"
                   column padding=(fullHeight ? 0 : screenWidth <= 999 ? "18px 17px 32px" : "26px 30px 42px") gap=(fullHeight ? 0 : screenWidth <= 999 ? 14 : 18) min-width=0 min-height=0 box-sizing="border-box" max-width=(fullHeight ? "none" : "88rem") width="100%" height=(fullHeight ? "100%" : "auto") margin-inline="auto"
                     if !fullHeight and !mobileCanvas and !ontology and !sheeted
                       column gap=7
-                        text (panel.section == "access" ? t("Access") : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title) font="type.hero" role="heading" aria-level=1
+                        if heading != pageName
+                          text heading font="type.hero" role="heading" aria-level=1
                         text (panel.section == "access" ? t("What each role can do, who has it, and why.") : panel.section == "rules" ? ruleTerm(panel.caption) : panel.caption) font="type.row" color="ink.muted" max-width="46rem"
                     if !piping and samples.length > 0
                       MappingReview(samples=samples, fresh=true)
@@ -1027,7 +1005,10 @@ component Designer
                         column width=(compact ? "100%" : ontology ? 244 : editorWidth > 1140 ? 322 : 273) flex-shrink=0 gap=0 min-width=0 min-height=0 box-sizing="border-box" overflow=(compact ? "visible" : "auto") padding=(compact ? 0 : "0 0 18px")
                           if withDirectory
                             row align-items="center" gap=8 padding="17px 19px" min-height=24
-                              text (ontology ? modelTerm(panel.title) : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title) font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere" role="heading" aria-level=1
+                              if named
+                                text listTitle font="type.strong" flex=1 overflow-wrap="break-word" role="heading" aria-level=1
+                              else
+                                text listGroup font="type.meta" color="ink.muted" flex=1 overflow-wrap="break-word" role="heading" aria-level=1 aria-label=`${listTitle} · ${listGroup}`
                               if modelling
                                 ModelSwitch(listing=true, pick=pickModelView)
                               if panel.caption != ""
@@ -1035,8 +1016,8 @@ component Designer
                                   text "?" font="type.meta" color="ink.muted"
                             if showHelp
                               text (ontology ? modelHint(panel.caption) : panel.section == "rules" ? ruleTerm(panel.caption) : panel.caption) font="type.row" color="ink.muted" padding="0 18px 15px"
-                          if panel.group != panel.title and (panel.section != "apps" or panel.apps.length == 0)
-                            text (ontology ? modelTerm(panel.group) : panel.group) font="type.meta" padding="5px 18px 10px" color="ink.muted"
+                          if panel.group != panel.title and (named or !withDirectory) and (panel.section != "apps" or panel.apps.length == 0)
+                            text listGroup font="type.meta" padding="5px 18px 10px" color="ink.muted"
                           if panel.rows.length > 6 or rowQuery != ""
                             column padding="0 13px 10px"
                               ReviewSearch(query=rowQuery, placeholder=t("Find an item"), label=(t("Search") + " " + panel.group), update=findRow, busy=busy, tid="studio-directory-search")
