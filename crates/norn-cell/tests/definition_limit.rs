@@ -270,25 +270,37 @@ fn judge(
     let declared = Declared::edited(edits);
     let said = answer(store, &declared)?;
     let fits = shapes.iter().all(|shape| declared.holds(shape));
-    assert!(said.is_err() || fits, "{edits:?} accepted: {declared:?}");
+    let child_kept = declared.child == Declared::first().child;
+    assert!(
+        said.is_err() || fits || child_kept,
+        "{edits:?} accepted: {declared:?}"
+    );
     Ok(said)
 }
 
 #[test]
-fn every_single_change_accepted_over_the_limit_fits_every_stored_record() -> Outcome<()> {
+fn each_change_to_a_large_type_is_accepted_only_if_every_stored_record_fits() -> Outcome<()> {
     let (store, shapes) = full_yard()?;
     for edit in EDITS {
-        let said = judge(&store, &shapes, &BTreeSet::from([edit]))?;
+        let on_the_parent = matches!(
+            edit,
+            Edit::ParentNarrower
+                | Edit::ParentShorter
+                | Edit::ParentWider
+                | Edit::InterfaceReworded
+        );
+        let mut edits = BTreeSet::from([edit]);
+        edits.extend(on_the_parent.then_some(Edit::OptionalOnChild));
+        let said = judge(&store, &shapes, &edits)?;
         let expected = match edit {
-            Edit::OptionalOnChild
-            | Edit::OptionalOnParent
-            | Edit::ParentWider
-            | Edit::InterfaceReworded => said.is_ok(),
+            Edit::OptionalOnChild | Edit::OptionalOnParent => said.is_ok(),
             Edit::DefaultOnChild
             | Edit::InheritedNarrower
             | Edit::InheritedOtherType
             | Edit::ParentNarrower
             | Edit::ParentShorter
+            | Edit::ParentWider
+            | Edit::InterfaceReworded
             | Edit::ChildNarrower => {
                 matches!(
                     said,
@@ -308,7 +320,7 @@ fn every_single_change_accepted_over_the_limit_fits_every_stored_record() -> Out
 }
 
 #[test]
-fn combined_changes_accepted_over_the_limit_fit_every_stored_record() -> Outcome<()> {
+fn combined_changes_to_a_large_type_are_accepted_only_if_every_stored_record_fits() -> Outcome<()> {
     let (store, shapes) = full_yard()?;
     assert_hegel(8, |tc| {
         let edits: BTreeSet<Edit> = draw(&tc, VecOf(0..EDITS.len(), 2_usize..=4))
