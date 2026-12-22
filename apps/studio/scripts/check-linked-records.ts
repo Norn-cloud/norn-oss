@@ -34,7 +34,7 @@ function served(app: AppDesign): GeneratedObject {
 
 let pointed = 0
 for (let round = 0; round < 200; round++) {
-  const apps = names.map(id => design(id, [{ key: "name", label: "Name", kind: "text", required: true }, { key: "cost", label: "Cost", kind: "money", required: false },
+  const apps = names.map(id => design(id, [{ key: "name", label: "Name", kind: "text", required: true }, { key: "cost", label: "Cost", kind: "money", required: false }, { key: "owner", label: "Owner", kind: "person", required: false },
     ...Array.from({ length: random(3) }, (_, at): AppField => ({ key: "link_" + at, label: "Link " + at, kind: "link", required: false, target: "company_" + names[random(names.length)]!, ...random(2) ? { many: true } : {} }))], !!random(2)))
   const ids = new Map(apps.map(app => [app.source, Array.from({ length: 1 + random(5) }, (_, at) => app.id.toUpperCase() + "-" + (at + 1))]))
   const wants = new Map<string, Set<string>>(), told = (key: string) => wants.get(key) ?? wants.set(key, new Set()).get(key)!
@@ -53,11 +53,14 @@ for (let round = 0; round < 200; round++) {
     const object = model.objects.find(item => item.type === app.source + ".Record")!
     for (const field of app.model.fields) assert.equal(object.fields.find(item => item.key === (field.kind === "link" ? linkKey(field) : field.key))!.label, field.label, "a field keeps the name its app gives it")
     const desk = detailedDesk(model, recordPage(app, "0".repeat(64)), recordsAdapter(app)), allowed = new Set([app.source + ".Record", ...desk.reads ?? []])
-    const context: WorkContext = { actor: "user:ana", roles: ["company_" + app.id + "_editor"], practice: true, read: async type => {
+    const context: WorkContext = { actor: "user:ana", roles: ["company_" + app.id + "_editor"], practice: true, people: async () => ({ owner: [{ id: "user:ana", name: "Ana" }, { id: "user:ben", name: "Ben" }] }), read: async type => {
       assert.ok(allowed.has(type), "a page reads " + type + " without declaring it")
       return rows.get(type) ?? []
     } }
-    for (const item of (await desk.load(context)).rows) {
+    const list = await desk.load(context)
+    for (const offer of [...list.offers, ...list.rows.flatMap(item => item.offers)]) for (const field of offer.fields ?? []) if (field.key === "owner")
+      assert.deepEqual(field.options?.map(option => option.id), ["user:ana", "user:ben"], "a form offers the people the workspace gives it")
+    for (const item of list.rows) {
       const layers = await item.layers!()
       const found = layers.linked.flatMap(group => [...group.items, ...group.more].map(line => group.page + "/" + group.label + "/" + line.id))
       const expected = [...told(item.id)].map(key => {

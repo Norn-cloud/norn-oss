@@ -1140,7 +1140,7 @@ export function detailedDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
       reads.set(type, held)
       return held
     } }
-    const [list, extra] = await Promise.all([adapter.load(shared), generated.load(shared).catch(() => null)])
+    const [list, extra] = await Promise.all([adapter.load({ ...context, read: shared.read }), generated.load(shared).catch(() => null)])
     if (!extra) return list
     const rows = new Map(extra.rows.map(row => [row.id, row]))
     return { ...list, rows: apartIn(object, list.rows.map(row => {
