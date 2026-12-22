@@ -109,6 +109,9 @@ export function advisorySummary(line: DiagnosticLine): string {
   if (line.code !== "verification.analysis.advisory") return line.message
   const access = /^redTeam reported (\d+) readScopeBroaderThanWrite findings?$/i.exec(line.message)
   if (access) return access[1] + (access[1] === "1" ? " read permission is" : " read permissions are") + " broader than write access."
+  const unruled = /^redTeam reported (\d+) missing(Read|Write)Policies findings?$/i.exec(line.message)
+  if (unruled) return unruled[1] + (unruled[2]!.toLowerCase() === "read" ? unruled[1] === "1" ? " record type has" : " record types have"
+    : unruled[1] === "1" ? " record change has" : " record changes have") + " no access rule of " + (unruled[1] === "1" ? "its" : "their") + " own."
   const lineage = /^anchoring reported (\d+) findings?(?: findings?)?$/i.exec(line.message)
   if (lineage) return lineage[1] + (lineage[1] === "1" ? " object needs" : " objects need") + " a lineage review."
   return line.message

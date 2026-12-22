@@ -107,7 +107,30 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
     environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }
 }
 
-export async function studioIdentity(send: Send, origin = "", accountOrigin = origin, locale = "en") {
+const passing = new Set([502, 503, 504])
+
+function steady(once: Send): Send {
+  let spare = true
+  const again = async (path: string, init: RequestInit) => {
+    spare = false
+    await new Promise(done => setTimeout(done, 400))
+    init.signal?.throwIfAborted()
+    return once(path, init)
+  }
+  return async (path, init) => {
+    if ((init.method ?? "GET") !== "GET") return once(path, init)
+    let response: Response
+    try { response = await once(path, init) }
+    catch (error) {
+      if (!spare || !(error instanceof TypeError)) throw error
+      return again(path, init)
+    }
+    return spare && passing.has(response.status) ? again(path, init) : response
+  }
+}
+
+export async function studioIdentity(once: Send, origin = "", accountOrigin = origin, locale = "en") {
+  const send = steady(once)
   const sample = origin === sampleOrigin
   const {profile, data} = await readProfile(send, sample)
   const accountUrl = !sample && accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""

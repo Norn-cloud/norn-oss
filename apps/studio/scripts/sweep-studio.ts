@@ -2,6 +2,7 @@ import { modelScreens } from "./sweep-model.ts"
 import { actionScreen } from "./sweep-actions.ts"
 import { journeys, leaveSample } from "./sweep-journeys.ts"
 import { previewStates } from "./sweep-states.ts"
+import { pageTarget, shown, spaceTarget } from "./sweep-shell.ts"
 import { workRoutes } from "./sweep-work.ts"
 import { workspaceNavigation } from "../exact/navigation.ts"
 import { present } from "../exact/screens.ts"
@@ -52,29 +53,15 @@ export function studio(url:string): SweepConfig {
             await page.getByTestId("order-ORD-1045").filter({visible:true}).waitFor({timeout:30000})
           },
           async prepare(page) {
-            const mobile = page.viewportSize()!.width < 820
-            const visible = (id:string) => page.getByTestId(id).filter({visible:true})
-            if (mobile) {
-              await visible("switch-spaces").click()
-              const tab = visible("tab-" + space.id)
-              if (await tab.getAttribute("aria-selected") !== "true") {
-                await tab.click()
-                await visible("switch-spaces").click()
-              }
-              await visible("mobile-overview").waitFor()
-              const link = visible("shortcut-" + item.id)
-              return await link.isVisible() ? link : visible("applet-" + item.owner)
-            }
-            const rail = page.locator('[data-testid^="rail-"]:visible').first()
-            const active = (await rail.getAttribute("data-testid"))!.slice(5)
-            if (active !== space.id) await visible("space-" + active + "-" + space.id).click()
-            const target = visible("page-" + space.id + "-" + item.id)
-            if (!await target.isVisible()) return visible("pin-" + space.id + "-" + item.owner)
-            return target
+            const pin = menu.pins.find(pin => pin.id === item.owner)!
+            const start = shown(page,page.viewportSize()!.width < 820 ? "mobile-"+space.id : "rail-"+space.id)
+            const there = page.viewportSize()!.width < 820 ? await start.getAttribute("aria-current") === "true" : await start.isVisible()
+            if (!there) await (await spaceTarget(page,space.id)).click()
+            return pageTarget(page,space.id,item.id,pin)
           },
           async ready(page) {
-            const id = page.viewportSize()!.width < 820 ? "mobile-" + item.id : "page-" + space.id + "-" + item.id
-            await page.getByTestId(id).or(page.getByTestId("pin-" + space.id + "-" + item.owner)).and(page.locator('[aria-current="page"]:visible')).waitFor()
+            await (page.viewportSize()!.width < 820 ? shown(page,"page-title-"+item.id)
+              : shown(page,"page-"+space.id+"-"+item.id).and(page.locator('[aria-current="page"]'))).waitFor()
             await page.getByTestId("loading-rows").filter({visible:true}).first().waitFor({state:"hidden"})
           },
         }))
