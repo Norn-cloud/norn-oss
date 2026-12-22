@@ -414,7 +414,8 @@ component SchedulePage
                 text (plan.problems.length == 1 ? t("1 shift breaks a rule now") : t("{count} shifts break a rule now", count=plan.problems.length)) font="type.strong"
                 for r in plan.problems.slice(0, 4) key=r.key
                   text ruleText(r) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-            Schedule(schedule=plan.schedule, label=t("Shifts by person, {week}", week=plan.title), selected="", compact=compact, answer=ScheduleAnswer(id=(checking != "" ? checking : stopped), state=(checking != "" ? "checking" : stopped != "" ? "refused" : ""), text=said), act=act, tid="schedule-grid")
+            column min-width=0 min-height=0 flex-shrink=0 max-height=(compact ? "none" : "max(26rem, calc(100dvh - 8rem))") testId="schedule-frame"
+              Schedule(schedule=plan.schedule, label=t("Shifts by person, {week}", week=plan.title), selected="", compact=compact, answer=ScheduleAnswer(id=(checking != "" ? checking : stopped), state=(checking != "" ? "checking" : stopped != "" ? "refused" : ""), text=said), act=act, tid="schedule-grid")
             if stop != ""
               row gap="space.sm" flex-wrap="wrap" min-width=0
                 text t("The move was refused when checked against the live rules.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
