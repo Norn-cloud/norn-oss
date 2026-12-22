@@ -1,5 +1,6 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import { domainPath } from "./work-sources.ts"
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOperationsHost } from "./operations-host.ts"
@@ -61,7 +62,7 @@ async function step(send: Send, pin: string, page: string, record: string, offer
 }
 
 async function verify() {
-  const run = await mkdtemp(join(tmpdir(), "generated-"))
+  const run = ownedScratch(join(tmpdir(), "generated-"))
   const assets = join(run, "assets")
   await mkdir(assets, { mode: 0o700 })
   await writeFile(join(assets, "index.html"), "<!doctype html><title>Generated screens</title>", { mode: 0o600 })

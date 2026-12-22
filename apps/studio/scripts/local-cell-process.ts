@@ -1,3 +1,4 @@
+import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { join } from "node:path"
 import { homedir } from "node:os"
 
@@ -5,14 +6,10 @@ export async function start(dir: string, name = "cash-desk") {
   const token = crypto.randomUUID()
   const binary = Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
   const started = performance.now()
-  const child = Bun.spawn([binary, "dev", "--org", "local", "--env", "dev", "--bind", "127.0.0.1:0",
+  const child = ownedProcess([binary, "dev", "--org", "local", "--env", "dev", "--bind", "127.0.0.1:0",
     "--source", join(dir, name + ".ts"), "--db", join(dir, name === "cash-desk" ? "cell.sqlite" : name + ".sqlite")], {
     env: { HOME: homedir(), PATH: process.env.PATH, NORN_DEV_TOKEN: token },
-    stdout: "pipe", stderr: "pipe",
   })
-  const stop = () => child.kill()
-  process.once("exit", stop)
-  void child.exited.then(() => process.off("exit", stop))
   const ready = Promise.withResolvers<string>()
   const tails = { stdout: "", stderr: "" }
   const elapsed = () => Math.round(performance.now() - started)
@@ -37,7 +34,7 @@ export async function start(dir: string, name = "cash-desk") {
     console.error(name + " cell ready in " + elapsed() + "ms")
     return { base, token, child }
   } catch (error) {
-    stop()
+    child.kill()
     await child.exited
     throw error
   } finally { clearTimeout(timer) }

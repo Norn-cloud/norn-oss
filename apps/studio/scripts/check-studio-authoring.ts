@@ -1,6 +1,7 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import assert from "node:assert/strict"
 import { createPublicKey, verify } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -664,7 +665,7 @@ async function setup(host: Host) {
 }
 
 export async function studioFixture(shared:boolean,definitions=join(import.meta.dir,"../exact"),gateway?:StudioGateway,web?:string) {
-  const home = await mkdtemp(join(tmpdir(),"studio-authoring-"))
+  const home = ownedScratch(join(tmpdir(),"studio-authoring-"))
   const assets = web ?? join(home,"web")
   if (!web) await mkdir(assets)
   const account = shared ? accountService(home,gateway) : undefined
