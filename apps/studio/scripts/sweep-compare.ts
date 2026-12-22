@@ -16,7 +16,10 @@ export function comparison(groups:string[],runs:{side:string,timings:Timings}[])
     const values = (side:string) => runs.filter(run => run.side === side).flatMap(run => run.timings[group]?.[field]?.values ?? [])
     const base = values("base"), head = values("head")
     if (!base.length && !head.length) continue
-    const median = (list:number[]) => list.length ? [...list].sort((a,b) => a-b)[Math.floor(list.length/2)]! : "none"
+    const median = (list:number[]) => {
+      const sorted = [...list].sort((a,b) => a-b), middle = sorted.length >> 1
+      return !sorted.length ? "none" : sorted.length % 2 ? sorted[middle]! : (sorted[middle-1]!+sorted[middle]!)/2
+    }
     lines.push("| "+[group,field,base.join(" "),head.join(" "),median(base),median(head)].join(" | ")+" |")
   }
   return lines.join("\n")+"\n"
