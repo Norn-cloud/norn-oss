@@ -46,11 +46,11 @@ async function perform(offer: string, record: string, values: Record<string, str
 const numberOf = (name: string) => suppliers.find(supplier => supplier.display_name === name)!.reference
 const money = (minor: number) => (minor / 100).toFixed(2)
 for (const supplier of suppliers) await perform("supply-add_supplier", "", { ...supplier, currency: company.currency }, supplierPage)
-for (const order of orders) await perform("supply-bring_in", numberOf(order.supplier), { reference: order.reference, currency: company.currency,
+for (const order of orders) await perform("supply-bring_in", numberOf(order.supplier), { reference: order.reference,
   product: order.product, units: String(order.units), unit_cost_minor: money(order.cost), unit_price_minor: money(order.price), ordered_on: order.ordered,
   promised_on: order.promised, received_on: order.received, approval_asked_on: order.asked, approval_given_on: order.approved }, supplierPage)
 const { supplier: nextSupplier, ...next } = nextOrder
-await perform("supply-create", "", { ...next, x_ref_supplier: numberOf(nextSupplier), currency: company.currency })
+await perform("supply-create", "", { ...next, x_ref_supplier: numberOf(nextSupplier) })
 
 const stored = await (await buyer(`/api/host/v1/objects/supply.Record?limit=200&orgId=${company.id}&environmentId=local`, {})).json() as { records: { values: Record<string, unknown> }[] }
 const rows = stored.records.map(record => record.values)
