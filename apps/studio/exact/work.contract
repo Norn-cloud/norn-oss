@@ -3,6 +3,7 @@ use OptionPicker, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, O
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
+use DecidePage from "./decide.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordFields, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 
@@ -622,7 +623,10 @@ component WorkSpace
                             button class=WorkButton press=openOrganizations
                               text t("Switch organization")
                   case some(app)
-                    WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList)
+                    if app.view == "plan"
+                      DecidePage(page=app.id, title=app.title, pin=pin, compact=compact)
+                    else
+                      WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList)
 
 shape InboxGroup
   id: string

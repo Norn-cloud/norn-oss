@@ -76,6 +76,7 @@ shape WorkApp
   space: string
   group: string
   initialFilter: string
+  view: string
 
 shape OrganizationOption
   key: string

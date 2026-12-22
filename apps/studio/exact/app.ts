@@ -5,6 +5,7 @@ import { phraseView, studioIntent } from "./intent.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
+import { applyPlan, loadPlan, noPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
@@ -379,6 +380,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0])
   if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
+  if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,unknown])
+  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,unknown,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])

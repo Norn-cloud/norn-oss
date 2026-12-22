@@ -28,6 +28,8 @@ shape ChartValue
   cap: number
   foot: number
   edge: string
+  turn: number
+  drop: number
 
 shape ChartPoint
   id: string
@@ -40,6 +42,31 @@ shape ChartTick
   label: string
   y: number
   zero: bool
+
+shape ChartAxis
+  id: string
+  label: string
+
+shape ChartMark
+  id: string
+  label: string
+  tone: string
+  hollow: bool
+  picked: bool
+  x: number
+  y: number
+
+shape ChartColumn
+  value: number
+  label: string
+  x: number
+
+shape ChartBand
+  id: string
+  present: bool
+  y: number
+  h: number
+  shown: string
 
 shape ChartData
   kind: string
@@ -57,6 +84,10 @@ shape ChartData
   series: ChartSeries[]
   points: ChartPoint[]
   ticks: ChartTick[]
+  axes: ChartAxis[]
+  marks: ChartMark[]
+  columns: ChartColumn[]
+  bands: ChartBand[]
 
 shape ChartPage
   dir: string
@@ -80,8 +111,11 @@ component Chart
   derive rtl = page.dir == "rtl"
   derive count = chart.points.length
   derive ready = chart.state == "ready" and count > 0
-  derive described = ready ? `${title}. ${chart.lined ? t("Line chart") : t("Bar chart")}. ${chart.summary}` : title
-  derive shown = active >= 0 and active < count ? active : count - 1
+  derive scattered = chart.kind == "scatter"
+  derive ranged = chart.kind == "range"
+  derive picked = match first(chart.marks.filter(m => m.picked)) { case some(m) => chart.marks.map(k => k.id).indexOf(m.id), case none => count - 1 }
+  derive described = ready ? `${title}. ${scattered ? t("Trade-off chart") : ranged ? t("Range chart") : chart.lined ? t("Line chart") : t("Bar chart")}. ${chart.summary}` : title
+  derive shown = active >= 0 and active < count ? active : picked
   action pick(i: number)
     if ready
       active = i
@@ -93,7 +127,7 @@ component Chart
   action enter
     focused = true
     if ready and active < 0
-      active = count - 1
+      active = picked
   action leave
     focused = false
     active = -1
@@ -146,8 +180,16 @@ component Chart
               text p.label direction="ltr" font="type.meta" font-weight=500 color="ink.primary" overflow-wrap="anywhere"
               for v, i in p.values key=v.id
                 row gap="space.xs" align-items="center" min-width=0
-                  ChartSwatch(tone=v.tone, hollow=v.hollow)
-                  text v.shown font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" aria-label=`${chartCaption(captions, i, v.series)} ${v.shown}`
+                  if scattered
+                    text v.series font="type.meta" color="ink.muted" white-space="nowrap"
+                  else
+                    ChartSwatch(tone=v.tone, hollow=v.hollow)
+                  text v.shown font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" aria-label=`${scattered ? v.series : chartCaption(captions, i, v.series)} ${v.shown}`
+              if ranged
+                for b in chart.bands.filter(b => b.id == p.id and b.present) key=b.id
+                  row gap="space.xs" align-items="baseline" min-width=0
+                    text t("Expected range") font="type.meta" color="ink.muted" white-space="nowrap"
+                    text b.shown font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
               if p.total != ""
                 row gap="space.xs" align-items="baseline" min-width=0
                   text t("Total") font="type.meta" color="ink.muted" white-space="nowrap"
@@ -159,9 +201,9 @@ component Chart
               tr
                 th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="start" scope="col"
                   text t("Point") color="ink.muted"
-                for s, i in chart.series key=s.id
+                for s, i in chart.axes key=s.id
                   th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="end" scope="col"
-                    text chartCaption(captions, i, s.label) color="ink.muted"
+                    text (scattered ? s.label : chartCaption(captions, i, s.label)) color="ink.muted"
             tbody
               for p in chart.points key=p.id
                 tr
@@ -181,7 +223,7 @@ component Chart
             view height="size.line" flex-shrink=0
           column flex=1 min-width=0 gap="space.sm"
             view flex=1 min-height="size.row" position="relative"
-              if ready and active >= 0 and active < count
+              if ready and !scattered and active >= 0 and active < count
                 row position="absolute" inset=0 aria-hidden=true
                   for p, i in chart.points key=p.id
                     view flex=1 min-width=0 border-radius="radius.row" background-color=(i == active ? "viz.track" : "transparent")
@@ -189,7 +231,11 @@ component Chart
                 view flex=1 position="relative"
                   for tick in chart.ticks key=tick.value
                     view position="absolute" inset-inline-start=0 width="100%" top=`${tick.y}%` height="space.hair" background-color="line.hairline" opacity=(tick.zero ? 1 : 0.6)
-                  if ready and !chart.lined
+                  if ready and ranged
+                    ChartRange(chart=chart, active=active)
+                  if ready and scattered
+                    ChartScatter(chart=chart, active=active)
+                  if ready and !chart.lined and !scattered and !ranged
                     row position="absolute" inset=0
                       for p, i in chart.points key=p.id
                         row flex=1 min-width=0 justify-content="center" opacity=(active >= 0 and active != i ? 0.4 : 1)
@@ -215,7 +261,12 @@ component Chart
               view position="absolute" inset=0 display="flex" align-items="center" justify-content="center" tabindex=(ready ? 0 : -1) role="img" aria-label=described aria-busy=(chart.state == "loading") cursor=(ready ? "pointer" : "default") border-radius="radius.row" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
                 :focus-visible
                   outline="focus.ring solid rail.focus" outline-offset="focus.ring"
-                if ready
+                if ready and scattered
+                  column position="absolute" inset=0 box-sizing="border-box" padding-top="space.md" padding-bottom="space.hair"
+                    view flex=1 position="relative"
+                      for m, i in chart.marks key=m.id
+                        view position="absolute" inset-inline-start=`${m.x}%` top=`${m.y}%` width="size.row" height="size.row" margin-inline-start="-18px" margin-top="-18px" border-radius="radius.pill" pointermove=pick(i) pointerup=choose(m.id) testId=`${tid}-mark-${m.id}`
+                else if ready
                   row position="absolute" inset=0
                     for p, i in chart.points key=p.id
                       view flex=1 min-width=0 pointermove=pick(i) pointerup=choose(p.id)
@@ -223,7 +274,12 @@ component Chart
                   text t("Loading") font="type.meta" color="ink.muted" role="status"
                 else if !ready
                   text t("No data yet") font="type.row" color="ink.muted" role="status" text-align="center" padding="0 space.lg"
-            view display="flex" flex-direction="column" min-width=0 aria-hidden=true
+            if scattered
+              view height="size.line" position="relative" min-width=0 aria-hidden=true
+                for c, i in chart.columns key=c.value
+                  row position="absolute" inset-inline-start=`${c.x}%` top=0 width=0 height="size.line" justify-content=(i == 0 ? "flex-start" : i == chart.columns.length - 1 ? "flex-end" : "center")
+                    text c.label font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
+            view display=(scattered ? "none" : "flex") flex-direction="column" min-width=0 aria-hidden=true
               @media (max-width: 1279px)
                 display="none"
               ChartLabels(points=chart.points, every=chart.everyWide)
@@ -237,6 +293,35 @@ component Chart
               @media (max-width: 819px)
                 display="flex"
               ChartLabels(points=chart.points, every=chart.everyNarrow)
+
+component ChartScatter
+  props
+    chart: ChartData
+    active: number
+  view
+    view position="absolute" inset=0
+      for m, i in chart.marks key=m.id
+        row position="absolute" inset-inline-start=`${m.x}%` top=`${m.y}%` width=0 height=0 align-items="center" justify-content="center"
+          view flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" width=(m.picked ? 16 : 10) height=(m.picked ? 16 : 10) border-style="solid" border-width="size.stroke" border-color=(m.picked ? "surface.ground" : chartInk(m.tone)) background-color=(m.hollow ? "surface.ground" : chartInk(m.tone)) outline=(m.picked or i == active ? "2px solid ink.primary" : "none") outline-offset=1
+
+component ChartRange
+  props
+    chart: ChartData
+    active: number
+  view
+    row position="absolute" inset=0
+      for p, i in chart.points key=p.id
+        view position="relative" flex=1 min-width=0
+          for b in chart.bands.slice(i, i + 1) key=b.id
+            if b.present
+              view position="absolute" inset-inline="22%" top=`${b.y}%` height=`max(2px, ${b.h}%)` border-radius="radius.row" background-color=chartInk(match first(p.values) { case some(v) => v.tone, case none => "neutral" }) opacity=(active >= 0 and active != i ? 0.14 : 0.24)
+          for v, s in p.values key=v.id
+            if v.present and s == 0
+              view position="absolute" inset-inline="22%" top=`calc(${v.y}% - 1px)` height=2 border-radius="radius.pill" background-color=chartInk(v.tone)
+            if v.present and s > 0
+              view position="absolute" inset-inline-start=0 width="calc(100% + 2px)" top=`calc(${v.y}% - 1px)` height=2 background-color=chartInk(v.tone)
+              if v.drop > 0
+                view position="absolute" inset-inline-end="-2px" width=2 top=`${v.turn}%` height=`${v.drop}%` background-color=chartInk(v.tone)
 
 component ChartNib
   props

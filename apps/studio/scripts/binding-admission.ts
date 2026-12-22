@@ -26,6 +26,8 @@ export const hostBindings: CoveredBinding[] = [
   {id:"studioEdit",name:"studioEdit",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,u],surfaces:web,covers:[]},
   {id:"workInbox",name:"workInbox",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
   {id:"workQueue",name:"workQueue",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,u],surfaces:web,covers:render("property:receivables.BankCredit.entry_method")},
+  {id:"loadPlan",name:"loadPlan",effect:"read",arity:3,min_arity:3,arguments:[t,t,u],surfaces:web,covers:[]},
+  {id:"applyPlan",name:"applyPlan",effect:"action",arity:4,min_arity:4,arguments:[t,t,u,t],surfaces:web,covers:[]},
   {id:"checkStep",name:"checkStep",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},
   {id:"submitStep",name:"submitStep",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},
   {id:"showProtected",name:"showProtected",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web,covers:render("route:POST /v1/objects/{type}/{id}/reveal")},

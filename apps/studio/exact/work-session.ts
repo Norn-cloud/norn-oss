@@ -11,7 +11,7 @@ import { businessDay, type CellRow, type WorkAdapter, type WorkContext } from ".
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { generatedPages } from "./work-generated.ts"
-import { hasLocale, localizeModel, withDesks, type MemberModel } from "./generated-model.ts"
+import { hasLocale, localizeModel, withDesks, type GeneratedDecision, type MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>
@@ -125,7 +125,8 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][] }
+    memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][],
+    decisions:[] as GeneratedDecision[] }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -134,7 +135,7 @@ const labelTables = new Map<string, Promise<Record<string, string>>>()
 
 function memberModel(value: unknown, revision: string): MemberModel {
   if (!record(value) || value.format !== "norn-member-model/1" || value.revision !== revision || !Array.isArray(value.domains) ||
-      !Array.isArray(value.objects) || !Array.isArray(value.actions) || value.objects.length > 400 || value.actions.length > 2000)
+      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || value.objects.length > 400 || value.actions.length > 2000)
     throw Error("Invalid member model")
   return value as MemberModel
 }
@@ -176,15 +177,19 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   const taken = new Set(active.pages.map(page => page.id))
   const desks = active.pages.map(page => ({ id: page.id, source: page.source, actions: page.bindings.map(binding => binding.action) }))
   const build = (source: MemberModel) => generatedPages(withDesks(source, desks)).filter(entry => !taken.has(entry.page.id))
-  let built = build(model)
+  let built = build(model), decisions = model.decisions
   const area = view.page === undefined ? "" : built.find(entry => entry.page.id === view.page)?.page.source.split(".")[0]
   if (area !== undefined && !sameLanguage(view.locale, "en") && hasLocale(model, view.locale)) {
     const labels = await areaLabels(send, active, area, view.locale).catch(() => null)
-    if (labels) built = build(localizeModel(model, labels))
+    if (labels) {
+      const localized = localizeModel(model, labels)
+      built = build(localized)
+      decisions = localized.decisions
+    }
   }
   return { ...active, installed: [...active.installed, ...built.map(entry => entry.adapter)],
     pages: [...active.pages, ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
-    generatedApps: built.map(entry => entry.app) }
+    generatedApps: built.map(entry => entry.app), decisions }
 }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false) {
