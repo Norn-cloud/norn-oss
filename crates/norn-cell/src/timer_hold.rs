@@ -2,7 +2,7 @@ use norn_kernel::FactKey;
 use norn_kernel::timer_schedule::{hold_retry, retry_attempt};
 
 use crate::due_retry::{DUE_RETRY, backoff, timer_item};
-use crate::engine::{SqlEngine, SqlRow, params};
+use crate::engine::{MAX_SAFE_INTEGER, SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::read::{HostReader, active_definition_version, to_i64, to_u64};
 use crate::store::{Consumption, HostStore, MAIN_WORLD};
@@ -21,7 +21,7 @@ pub(crate) const DDL: [&str; 1] = [r#"CREATE TABLE IF NOT EXISTS "_norn_timer_ho
   PRIMARY KEY ("timer_id", "root_type", "object_id")
 )"#];
 
-pub(crate) const STOPPED: i64 = i64::MAX;
+pub(crate) const STOPPED: i64 = MAX_SAFE_INTEGER;
 
 pub(crate) const RELEASED: &str = r#"(h."definitions"<>COALESCE((SELECT a."version" FROM "_norn_definition_active" AS a WHERE a."id"=1),0) OR h."version"<>COALESCE((SELECT v."version" FROM "_norn_version" AS v WHERE v."world"='main' AND v."root_type"=h."root_type" AND v."id"=h."object_id"),0))"#;
 

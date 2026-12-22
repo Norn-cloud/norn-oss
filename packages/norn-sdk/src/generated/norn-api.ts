@@ -84,9 +84,12 @@ const $ObjectLineage = Schema.Struct({ days: Schema.optionalKey(Schema.NullOr(Sc
 const $ProvisionOutcome = Schema.Literals(["provisioned", "replayed"])
 const $ProvisionReceipt = Schema.Struct({ baseSha256: Schema.String, cellId: Schema.String, definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), outcome: $ProvisionOutcome, receiptSha256: Schema.String })
 const $ProvisionRequest = Schema.Struct({ artifacts: Schema.mutable(Schema.Array($NornArtifactEnvelope)), baseSha256: Schema.String })
+const $TimedAction = Schema.Struct({ action: Schema.String, note: Schema.optionalKey(Schema.NullOr(Schema.String)), oldestDueMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), overdue: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), stopped: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
+const $TimedActions = Schema.Struct({ actions: Schema.mutable(Schema.Array($TimedAction)) })
 const $get_activity$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, objectType: Schema.optionalKey(Schema.String), id: Schema.optionalKey(Schema.String), actor: Schema.optionalKey(Schema.String), actionId: Schema.optionalKey(Schema.String), from: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), to: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))), cursor: Schema.optionalKey(Schema.String) })
 const $apply_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $plan_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
+const $get_overdue_timers$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $provision_cell$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_definitions_catalog$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) })
 const $guest_access$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
@@ -200,6 +203,8 @@ export const schemas = {
   RefusalSpan: $RefusalSpan,
   ReportedRule: $ReportedRule,
   ReportedSource: $ReportedSource,
+  TimedAction: $TimedAction,
+  TimedActions: $TimedActions,
 }
 
 export interface paths {
@@ -230,6 +235,17 @@ export interface paths {
     get?: never
     put?: never
     post: operations["plan_cell_definitions"]
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/cell/timers": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get: operations["get_overdue_timers"]
+    put?: never
+    post?: never
     delete?: never
     options?: never
     head?: never
@@ -531,6 +547,8 @@ export interface components {
     RefusalSpan: typeof $RefusalSpan.Type
     ReportedRule: typeof $ReportedRule.Type
     ReportedSource: typeof $ReportedSource.Type
+    TimedAction: typeof $TimedAction.Type
+    TimedActions: typeof $TimedActions.Type
   }
   responses: never
   parameters: never
@@ -591,6 +609,19 @@ export interface operations {
       413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       422: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  get_overdue_timers: {
+    parameters: {
+      query: typeof $get_overdue_timers$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $TimedActions.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   provision_cell: {

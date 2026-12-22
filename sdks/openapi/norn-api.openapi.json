@@ -423,6 +423,62 @@
       },
       "x-norn-commits": []
     },
+    "/v1/cell/timers": {
+      "get": {
+        "tags": [
+          "crate::runtime::timers"
+        ],
+        "operationId": "get_overdue_timers",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Timed actions that are past their time and have not run, counted by action, for a caller with the audit permission. `stopped` counts those that were refused and are no longer tried.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimedActions"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or authority denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/cell:provision": {
       "post": {
         "tags": [
@@ -5143,6 +5199,56 @@
           }
         },
         "additionalProperties": false
+      },
+      "TimedAction": {
+        "type": "object",
+        "required": [
+          "action",
+          "overdue",
+          "oldestDueMs",
+          "stopped"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present when `stopped` is not zero: what happened and what makes the action run again."
+          },
+          "oldestDueMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "overdue": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stopped": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "TimedActions": {
+        "type": "object",
+        "required": [
+          "actions"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimedAction"
+            }
+          }
+        }
       }
     },
     "securitySchemes": {
