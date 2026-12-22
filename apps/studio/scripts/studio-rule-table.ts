@@ -1,30 +1,12 @@
 import type { AppDesign, ScenarioAction } from "../exact/blueprint.ts"
-import { isRecordDate, isRecordInteger, supportsComparison } from "../exact/record-model.ts"
-import { reviewRows, rowRule, ruleRow, type CellOperator, type RuleExample, type RulePerson, type RuleRow, type RuleSheet } from "../exact/rule-table.ts"
+import { fieldMeasures } from "../exact/formula.ts"
+import { checkedPart, reviewRows, rowRule, ruleBench, ruleRow, usedMeasures, type RuleExample, type RulePerson, type RuleRow, type RuleSheet } from "../exact/rule-table.ts"
 import { pathTo } from "./studio-examples.ts"
 import { choice, entry, fieldValue, stableKey, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 import { casesFor, expectation, keepCase, participants, replayCases, startingPeople, startingValues, type RecordCase } from "./studio-flow.ts"
 import { emptyMessage, FormRefusal } from "./studio-form-errors.ts"
 import { tryPastRecords, type ReadPast } from "./studio-past-records.ts"
 import { observeCases } from "./studio-trace.ts"
-
-const operators: CellOperator[] = ["eq", "ne", "gt", "ge", "lt", "le", "present", "empty"]
-
-function checkedValue(app: AppDesign, key: string, operator: CellOperator, value: string) {
-  const field = app.model.fields.find(item => item.key === key)
-  if (!field) throw Error("Choose a field for this condition.")
-  if (!supportsComparison(field.kind, operator === "empty" ? "present" : operator)) throw Error("This comparison does not fit " + field.label + ". Choose another one.")
-  if (operator === "present" || operator === "empty") return ""
-  if (field.kind === "int") {
-    const number = value.replace(/[\s,\u066c\u060c\u200e\u200f]/g, "").replace(/[\u0660-\u0669]/g, digit => String(digit.charCodeAt(0) - 0x660)).replace(/^[\u2212\u2013]/, "-").replace(/^\+/, "").replace(/^(-?)0+(?=\d)/, "$1").replace(/^-0$/, "0")
-    if (/^-?\d+$/.test(number) && !isRecordInteger(number)) throw Error("Use a number from -1,000,000,000 to 1,000,000,000 for " + field.label + ".")
-    if (!isRecordInteger(number)) throw Error("Enter a whole number for " + field.label + ", such as 500.")
-    return number
-  }
-  if (field.kind === "date" && !isRecordDate(value)) throw Error("Choose a date for " + field.label + ".")
-  if (!value) throw Error("Enter a value for " + field.label + ".")
-  return value
-}
 
 function freeKey(app: AppDesign, label: string) {
   const base = stableKey(label)
@@ -41,7 +23,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
   f.list("Rules", "", "Rules", rules.map(rule => entry(rule.key, rule.label)))
   f.panel.item = item
   f.heading("Rules")
-  for (const key of ["row", "column", "part", "operator", "value"]) f.field("edit." + key, key)
+  for (const key of ["row", "column", "part", "operator", "value", "other"]) f.field("edit." + key, key)
   f.field("edit.label", "Refusal message")
   const people = ctx.people.map(person => choice(person.id, person.name))
   const values = startingValues(app, ["create"]), who = startingPeople(ctx, undefined)
@@ -57,7 +39,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
   }
 
   const rows = rules.map(ruleRow)
-  const report = reviewRows(rows, fields, steps)
+  const measures = fieldMeasures(fields), bench = ruleBench(measures), report = reviewRows(rows, measures, actions.slice(1).map(action => action.id))
   const members = participants(ctx)
   const inputs = (changes: Record<string, string>) => f.panel.fields.map(field => changes[field.key] ?? field.value)
   const both = (action: string) => {
@@ -82,7 +64,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
     })
   }
   const sheet: RuleSheet = {
-    rows, fields: fields.map(({ key, label, kind, required }) => ({ key, label, kind, required: !!required })), actions,
+    rows, fields: measures, measures: [...new Set([...measures.map(field => field.key), ...usedMeasures(rows)])].map(bench.measure), actions, source: false, origins: [], locked: [],
     paths: actions.slice(1).map(action => ({ action: action.id, steps: pathFor(app, action.id) })),
     complete: report.complete, findings: report.findings, gaps: report.gaps, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })),
@@ -101,12 +83,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
     rules[at] = rowRule(next(structuredClone(rows[at]!)))
     return { message: "" }
   }
-  const condition = (v: Values) => {
-    const operator = operators.find(item => item === v["edit.operator"])
-    if (!operator) throw Error("Choose how to compare this field.")
-    const field = fieldValue(v, "edit.column")
-    return { field, operator, value: checkedValue(app, field, operator, fieldValue(v, "edit.value")) }
-  }
+  const condition = (v: Values) => checkedPart(measures, { field: fieldValue(v, "edit.column"), operator: fieldValue(v, "edit.operator"), value: fieldValue(v, "edit.value"), other: v["edit.other"] === "true" })
   f.action("cell", "Save condition", v => change(v, row => {
     const part = condition(v), known = row.parts.findIndex(item => item.id === v["edit.part"])
     if (known < 0) row.parts.push({ id: "new", need: row.either, ...part })

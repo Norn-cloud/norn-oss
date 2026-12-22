@@ -280,6 +280,21 @@ export function workDeclarations(code:string) {
   return {namespace,objects,actions}
 }
 
+export function exportedObjects(code:string):ReadonlyMap<string,string> {
+  const found=new Map<string,string>()
+  for (const statement of ts.createSourceFile("source.ts",code,ts.ScriptTarget.Latest,true).statements) {
+    if (!ts.isVariableStatement(statement) || !hasModifier(statement,ts.SyntaxKind.ExportKeyword)) continue
+    for (const {name,initializer} of statement.declarationList.declarations) {
+      if (!ts.isIdentifier(name) || !initializer || !ts.isCallExpression(initializer) || nornCallKind(initializer)!=="object") continue
+      const spec=initializer.arguments[1]
+      if (!spec || !ts.isObjectLiteralExpression(spec)) continue
+      const id=spec.properties.find(item=>ts.isPropertyAssignment(item) && item.name.getText()==="name")
+      if (id && ts.isPropertyAssignment(id) && ts.isStringLiteral(id.initializer)) found.set(id.initializer.text,name.text)
+    }
+  }
+  return found
+}
+
 export function viewExports(code:string, namespace:string, source:string):ReadonlyMap<string,string> {
   const {objects,views}=parseModule(code,false)
   const target=objects.get(source)

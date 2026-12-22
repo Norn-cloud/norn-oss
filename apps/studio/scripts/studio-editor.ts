@@ -22,6 +22,7 @@ import { templateWorkflow } from "./studio-template-flow.ts"
 import { declarations } from "./studio-behavior.ts"
 import type { ReadPast } from "./studio-past-records.ts"
 import { ruleTable } from "./studio-rule-table.ts"
+import { sourceObject, sourceRuleTable, type SourceTable } from "./studio-source-rules.ts"
 import { layoutPreview } from "../exact/layout-preview.ts"
 import { dataGraph } from "../exact/data-graph.ts"
 import { scenarios } from "./studio-tests.ts"
@@ -46,6 +47,7 @@ export type TestSession = {
   switch: (user:Person) => void
   stop: () => Promise<void>
   past: ReadPast
+  pastOf: SourceTable["readPast"]
 }
 
 export type StudioHost = {
@@ -199,7 +201,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const active = store.active()
   const designs=resolveApps(project)
   const selectedObject=project.objects.find(object=>"object/"+object.source===selection.app)
-  const app = selectedObject ? designFor(selectedObject,selectedObject.name,"Company",selection.app) :
+  const imported=store.sources(project), sourceId=sourceObject(selection.app)
+  const app = imported.some(module=>module.path===sourceId.split(".")[0]+".norn.ts") ? undefined : selectedObject ? designFor(selectedObject,selectedObject.name,"Company",selection.app) :
     designs.find(a => a.id === selection.app) ?? designs[0]
   const records = app?.kind === "records"
   const stale = draft.base !== active.revision
@@ -208,6 +211,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   tool("apps","Apps",project.apps.length)
   if (!selectedObject) tool("transfer","Reuse app")
   tool("model","Model",(project.domains ?? []).reduce((count,domain)=>count+domain.objects.length,project.objects.length))
+  const fromSource = !!sourceId && !app
+  if (fromSource) tool("rules","Rules")
   if (app) {
     if (!selectedObject) {
       tool("page","Page")
@@ -233,9 +238,9 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   }
   if (project.domains?.length) tool("declarations","Actions",project.domains.reduce((count,d)=>count+d.declarations.length,0))
   if (project.domains?.length || project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
-  const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
+  const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : fromSource ? "rules" : "apps"
   const panel: StudioPanel = {
-    stamp,saved,stale,tools,section,app:app?.id ?? "",item:selection.item,
+    stamp,saved,stale,tools,section,app:app?.id ?? (fromSource ? selection.app : ""),item:selection.item,
     release:active.revision ? "Release " + active.revision : "Unpublished",
     state:stale ? "Outdated draft" : saved ? "Private draft" : active.revision ? "Published" : "New workspace",
     apps:project.apps.map(a => entry(a.id,a.title,a.space,a.accent)),title:"",caption:"",group:"",rows:[],
@@ -249,6 +254,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
   else if (section === "transfer") reuse(f,ctx,app,store)
+  else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,waiting:store.waiting(),live:active.blueprint.sourceRules ?? [],readPast:test.pastOf})
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
