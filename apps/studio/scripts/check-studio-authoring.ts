@@ -485,7 +485,7 @@ async function setup(host: Host) {
   await alex.act("T-1","approve")
   assert.equal((await alex.queue()).blocks[0]?.value,"250")
   assert.equal((await alex.queue("","expenses","view:large")).count,1)
-  await alex.run("test","jo","switch")
+  await alex.run("test","jo","switch",{},"travel")
   const joTask = await task((await alex.profile()).workPin)
   assert.equal(joTask?.incoming,0)
   assert.equal(joTask?.sourceTitle,"")
