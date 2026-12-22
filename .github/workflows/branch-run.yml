@@ -110,7 +110,7 @@ jobs:
           done
           ln -s "$GITHUB_WORKSPACE/registry" "$RUNNER_TEMP/cli/registry"
           echo "$RUNNER_TEMP/cli" >> "$GITHUB_PATH"
-          echo "key=branch-cli-$(git ls-tree HEAD "${sources[@]}" | sha256sum | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "key=branch-cli-opt1-$(git ls-tree HEAD "${sources[@]}" | sha256sum | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Restore a CLI built from the same sources
         id: cli-cache
         if: ${{ steps.cli.outcome == 'success' && steps.cli.outputs.ready != 'true' }}
@@ -120,6 +120,8 @@ jobs:
           key: ${{ steps.cli.outputs.key }}
       - name: Build the CLI from this commit
         if: ${{ steps.cli-cache.outcome == 'success' && steps.cli-cache.outputs.cache-hit != 'true' }}
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
         run: |
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
