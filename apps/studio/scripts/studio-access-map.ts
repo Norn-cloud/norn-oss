@@ -1,6 +1,6 @@
 import { hiddenPerson, personMark } from "../exact/identity.ts"
 import type { AppRole, Blueprint, Comparison, CompanyObject } from "../exact/blueprint.ts"
-import type { AccessChange, AccessCondition, AccessGain, AccessGridCell, AccessGridColumn, AccessGridGroup, AccessPerson, AccessRisk, AccessSource, PersonAccess, PersonRole } from "../exact/access-matrix.ts"
+import type { AccessChange, AccessCondition, AccessEvery, AccessGain, AccessGridCell, AccessGridColumn, AccessGridGroup, AccessPerson, AccessRisk, AccessSource, PersonAccess, PersonRole } from "../exact/access-matrix.ts"
 import { recordAccess } from "../exact/records.ts"
 import type { FinancePolicyReader } from "./studio-finance.ts"
 import { keyFor } from "./studio-form.ts"
@@ -17,6 +17,7 @@ export type AccessAction = {
   read: boolean
   endpoint: string
   holders: Map<string,AccessCondition[]>
+  every?: AccessEvery[]
 }
 export type AccessObject = { source: string; label: string; fixed: boolean; actions: AccessAction[] }
 
@@ -75,7 +76,9 @@ function financeActions(object: CompanyObject,readPolicy: FinancePolicyReader): 
   }
   for (const check of policy.abac?.makerChecker ?? []) restrict(check.action,condition("requester",check.requesterField))
   for (const rule of object.model.rules) restrict(object.source+"."+rule.on,condition("when","Amount",rule.operator,rule.value))
-  return [{id:object.source+":read",key:"read",label:"View records",detail:"",read:true,endpoint:"/v1/objects/"+object.source+".Record",
+  const plain = (value: string) => value.replace(/([a-z0-9])([A-Z])/g,"$1 $2").split(/[\s._-]/).filter(part=>part && part!=="id").join(" ").toLowerCase()
+  const every = policy.wide.map(({role,type,fields,limited})=>({role,type:words(plain(type.split(".").at(-1)!)),fields:fields.map(plain),limited}))
+  return [{id:object.source+":read",key:"read",label:"View records",detail:"",read:true,every,endpoint:"/v1/objects/"+object.source+".Record",
     holders:new Map(Object.values(object.bindings).map(duty=>[duty,[]]))},...actions.values()]
 }
 
@@ -124,7 +127,7 @@ export function accessGroups(project: Blueprint,live: Blueprint,readPolicy: Fina
         return {id:cellKey(object.source,action.key,duty.id),row:object.source+"/"+action.id,column:duty.id,read:action.read,
           state:!held ? "none" : held.length ? "checked" : "allowed",
           change:!compared ? "none" : !!held!==!!old ? (held ? "added" : "removed") : held && JSON.stringify(held)!==JSON.stringify(old) ? "changed" : "none",
-          conditions:held ? shown : [],locked:object.fixed ? "fixed" : editable ? "" : "manage"}
+          conditions:held ? shown : [],every:held ? (action.every ?? []).filter(item=>item.role===duty.id) : [],locked:object.fixed ? "fixed" : editable ? "" : "manage"}
       })}
     }),
   }))
@@ -202,6 +205,8 @@ export function accessPeople(project: Blueprint,people: Person[]): AccessPerson[
   return people.map(({id,name})=>({id,name,mark:personMark({id,name}),roles:held.get(id) ?? [],groups:(project.groups ?? []).filter(group=>group.members.includes(id)).map(group=>group.label)}))
 }
 
+const named = (every: AccessEvery[],labels: Map<string,string>) => every.map(item=>({...item,role:labels.get(item.role) ?? item.role,limited:item.limited.map(role=>labels.get(role) ?? role)}))
+
 export function personAccess(project: Blueprint,live: Blueprint,person: Person,readPolicy: FinancePolicyReader): PersonAccess {
   const duties = assignedRoles(project,person.id)
   const permits = allowedEndpoints(project,duties,readPolicy)
@@ -225,7 +230,7 @@ export function personAccess(project: Blueprint,live: Blueprint,person: Person,r
       const allowed = action.endpoint ? permits(action.endpoint) : giving.length>0
       if (allowed!==(giving.length>0)) throw Error("The access page and the server disagree about "+action.id+".")
       return {id:action.id,label:action.label,read:action.read,allowed,sources:giving.flatMap(sources),
-        conditions:giving.length ? action.holders.get(giving[0]!)! : [],
+        conditions:giving.length ? action.holders.get(giving[0]!)! : [],every:named((action.every ?? []).filter(item=>giving.includes(item.role)),labels),
         givers:allowed ? [] : [...action.holders.keys()].map(duty=>labels.get(duty) ?? duty)}
     })})),
   }
@@ -233,7 +238,7 @@ export function personAccess(project: Blueprint,live: Blueprint,person: Person,r
 
 export function accessRisks(project: Blueprint,people: Person[],readPolicy: FinancePolicyReader): AccessRisk[] {
   const names = new Map(people.map(person=>[person.id,person.name]))
-  const members = new Map<string,string[]>()
+  const members = new Map<string,string[]>(), labels = roleLabels(project)
   for (const {user,duty} of companyGrants(project)) members.set(duty,[...members.get(duty) ?? [],user])
   const risks: AccessRisk[] = []
   for (const object of accessObjects(project,readPolicy)) {
@@ -244,7 +249,9 @@ export function accessRisks(project: Blueprint,people: Person[],readPolicy: Fina
     for (const action of object.actions) {
       const users = holders(action)
       const risk = (kind: AccessRisk["kind"],ids: Iterable<string> = [],conditions: AccessCondition[] = []) => risks.push({id:object.source+"/"+action.id+"/"+kind,
-        kind,group:object.source,row:object.source+"/"+action.id,roles:[...action.holders.keys()],object:object.label,action:action.label,people:[...ids].map(id=>names.get(id) ?? "Former member"),conditions})
+        kind,group:object.source,row:object.source+"/"+action.id,roles:[...action.holders.keys()],object:object.label,action:action.label,people:[...ids].map(id=>names.get(id) ?? "Former member"),conditions,every:[]})
+      for (const item of action.every ?? []) risks.push({id:object.source+"/"+action.id+"/wide/"+item.role+"/"+item.type,kind:"wide",group:object.source,
+        row:object.source+"/"+action.id,roles:[item.role],object:object.label,action:action.label,people:[],conditions:[],every:named([item],labels)})
       if (!users.size) {
         if (!action.read && (!object.fixed || action.endpoint)) risk("nobody")
         continue
@@ -261,7 +268,7 @@ export function accessRisks(project: Blueprint,people: Person[],readPolicy: Fina
       }
     }
   }
-  const order = {self:0,stuck:1,partial:2,nobody:3}
+  const order = {self:0,stuck:1,partial:2,wide:3,nobody:4}
   return risks.sort((left,right)=>order[left.kind]-order[right.kind])
 }
 

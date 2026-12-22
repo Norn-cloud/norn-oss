@@ -7,6 +7,7 @@ import { createHash } from "node:crypto"
 import { projectFile, workModule } from "./work-sources.ts"
 import { load } from "./screen-admission.ts"
 import { installedView } from "./view-access.ts"
+import { wideReads } from "./wide-reads.ts"
 
 const grantMap=Schema.Record(Schema.String,Schema.Array(Schema.String))
 const accessSchema=Schema.Struct({
@@ -65,7 +66,9 @@ function nativePolicy(object:CompanyObject,artifacts:Artifact[],installed:boolea
     policies.set(key,permits)
     return permits([...keys].filter(([,duty])=>assigned.includes(duty)).map(([role])=>role))
   }
-  return {...policy,timezone,grants,reveal:translate(policy.reveal),declassify:translate(policy.declassify),canReadView}
+  const wide=wideReads(artifacts).filter(read=>read.type.startsWith(object.source+".") && keys.has(read.role))
+    .map(read=>({...read,role:keys.get(read.role)!,limited:read.limited.flatMap(role=>keys.get(role) ?? [])}))
+  return {...policy,wide,timezone,grants,reveal:translate(policy.reveal),declassify:translate(policy.declassify),canReadView}
 }
 
 export function installedFinance(project:Blueprint,artifacts:Artifact[]):FinancePolicyReader {
