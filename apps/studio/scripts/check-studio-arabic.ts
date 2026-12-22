@@ -41,6 +41,15 @@ none("A starter offered in Studio has no Arabic name or summary.", readdirSync(p
 none("A heading of the release review has no Arabic.", readdirSync(import.meta.dir).filter(file => file.endsWith(".ts")).flatMap(file =>
   [...readFileSync(join(import.meta.dir, file), "utf8").matchAll(/\breleaseGroup\("([^"]+)"/g)].map(match => match[1]!).filter(text => /[A-Za-z]/.test(arabicText(text, noWords)))))
 
+const model = readFileSync(join(dir, "generated-model.ts"), "utf8")
+const said = (code: string) => code.split(/"([^"]*)"/).map((part, at) => at % 2 ? part : part.trim() === "" || part.trim() === "+" ? "" : "shop.order").join("")
+const needs = [...model.matchAll(/\bbroken\(("[^"]+")\)/g)].map(match => "The plan shop.order needs " + said(match[1]!))
+const reasons = [...[...model.matchAll(/refuse\(Error\((".*?)\)\)/g)].map(match => said(match[1]!)), ...needs]
+none("A reason for leaving out part of a page has no Arabic.", reasons.length < 14 ? ["Only " + reasons.length + " reasons found"] : reasons.flatMap(reason => [reason, reason.replace(/^The applet /, "The page file ")]).flatMap(reason => [
+  "Part of a page is left out because it does not fit the published rules. " + reason + ".",
+  "This change would leave part of a page without what it shows. " + reason + ". Undo your last change, or ask the person who maintains the model.",
+]).filter(text => /[A-Za-z]/.test(arabicText(text, noWords).replaceAll("shop.order", ""))))
+
 const stages = ["draft", "pending", "approved"]
 const kind = (name: string, fields: Record<string, unknown>, links = {}) => ({ kind: "entity", payload: { extensions: { "norn.v2/1.0.0": { object: { name: "shop." + name, properties: fields, links, unique: [["ref"]] } } } } })
 const staged = [kind("Order", { ref: { type: { kind: "text" } }, stage: { type: { kind: "enum", values: stages } } }),
