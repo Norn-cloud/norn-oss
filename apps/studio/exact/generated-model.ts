@@ -426,6 +426,11 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
     })
   }
+  for (const log of objects.values()) {
+    const told = local(log.type) === "StepEvent" ? objects.get(log.links.find(link => link.name === "record")?.target ?? "") : undefined
+    const stages = told?.fields.find(field => field.key === (told.lifecycle?.property ?? "stage"))?.values
+    if (stages) for (const field of log.fields) if (field.type.kind === "text" && (field.key === "from_stage" || field.key === "to_stage")) field.values = { ...stages, ...field.values }
+  }
   for (const object of objects.values()) for (const field of object.fields)
     field.money = moneyOf(objects, evidence, object, field, declaredCurrency.get(object.type + "." + field.key) ?? "")
   const actionAccess = new Map<string, string>()
@@ -707,7 +712,14 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
   const actions = model.actions.filter(action => action.domain === area || action.bindings.some(binding => objects.get(binding.objectType)?.domain === area))
   const mentioned = new Set([...own.flatMap(object => [object.type, ...object.links.map(link => link.target)]),
     ...actions.flatMap(action => action.bindings.map(binding => binding.objectType))])
-  for (const type of mentioned) if (objects.has(type)) name(type)
+  for (const type of mentioned) {
+    const object = objects.get(type)
+    if (!object) continue
+    name(type)
+    if (object.domain === area) continue
+    for (const field of object.fields) if (field.key === object.title || object.columns.includes(field.key))
+      for (const option of enumValues(field.type)) add("enumValue:" + type + "." + field.key + "=" + option)
+  }
   for (const object of own) {
     for (const field of object.fields) {
       add("property:" + object.type + "." + field.key)
