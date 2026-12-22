@@ -65,7 +65,7 @@ async function run(seed: number, steps: number) {
     if (path.endsWith("/lineage")) return Response.json({}, { status: 403 })
     const early = pick(2) === 0
     if (!early) await pause()
-    const status = mode, headers: Record<string, string> = tagged ? { [accountTag]: pin() } : {}, sent = tick
+    const status = mode, headers: Record<string, string> = tagged && path !== "/api/me" ? { [accountTag]: pin() } : {}, sent = tick
     const body = path === "/api/me" ? { pin: pin(), ...tagged ? { accountTag: pin() } : {} }
       : { pin: pin(), record: path.slice(6), version: versions[Number(path.slice(6))]! - (pick(6) === 0 ? 1 : 0), sent, usable }
     if ((init.method ?? "GET") !== "GET" && status === 200) versions[Number(path.slice(6))]!++
@@ -90,7 +90,7 @@ async function run(seed: number, steps: number) {
     if (!reading) wrote = tick
     if (!path.endsWith("/lineage") && (response.status === 401 || (response.status === 403 && last.get(path) !== 403) || (response.status === 409 && reading))) required = tick
     last.set(path, response.status)
-    learn(response.headers.get(accountTag))
+    learn(me && response.ok ? (await response.clone().json() as { accountTag?: string }).accountTag ?? null : response.headers.get(accountTag))
     if (me && response.ok) confirmed = clock
     return response
   }
