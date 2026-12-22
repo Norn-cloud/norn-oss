@@ -13,6 +13,7 @@ export const messages = {
   "Connect a source. Its fields and where each one goes will appear here.": "اربط مصدرًا. ستظهر هنا حقوله ووجهة كل حقل.",
   "When a source is connected, its fields and where each one goes will appear here.": "عند ربط مصدر، ستظهر هنا حقوله ووجهة كل حقل.",
   "Open connectors": "افتح الموصلات",
+  "Not split by currency": "غير مقسّم حسب العملة",
   "Who can do what": "من يستطيع فعل ماذا",
   "Reads every record": "يقرأ كل السجلات",
   "Reads some records only": "يقرأ بعض السجلات فقط",

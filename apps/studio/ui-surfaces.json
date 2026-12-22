@@ -1890,12 +1890,12 @@
     {
      "capability": "route:GET /v1/definitions",
      "mode": "see",
-     "site": "exact/installed-views.ts:228"
+     "site": "exact/installed-views.ts:231"
     },
     {
      "capability": "route:GET /v1/views/{viewId}",
      "mode": "see",
-     "site": "exact/installed-views.ts:334"
+     "site": "exact/installed-views.ts:337"
     },
     {
      "capability": "value:bool",
@@ -1985,17 +1985,17 @@
     {
      "capability": "route:GET /v1/definitions",
      "mode": "see",
-     "site": "exact/installed-views.ts:228"
+     "site": "exact/installed-views.ts:231"
     },
     {
      "capability": "route:GET /v1/views/{viewId}",
      "mode": "see",
-     "site": "exact/installed-views.ts:334"
+     "site": "exact/installed-views.ts:337"
     },
     {
      "capability": "route:POST /v1/views/{viewId}/lookup",
      "mode": "see",
-     "site": "exact/installed-views.ts:317"
+     "site": "exact/installed-views.ts:320"
     }
    ]
   },
@@ -2005,17 +2005,17 @@
     {
      "capability": "route:GET /v1/definitions",
      "mode": "see",
-     "site": "exact/installed-views.ts:228"
+     "site": "exact/installed-views.ts:231"
     },
     {
      "capability": "route:GET /v1/objects/{type}/{id}",
      "mode": "see",
-     "site": "exact/installed-views.ts:241"
+     "site": "exact/installed-views.ts:244"
     },
     {
      "capability": "route:GET /v1/views/{viewId}",
      "mode": "see",
-     "site": "exact/installed-views.ts:334"
+     "site": "exact/installed-views.ts:337"
     }
    ]
   },
@@ -2025,17 +2025,17 @@
     {
      "capability": "route:GET /v1/definitions",
      "mode": "see",
-     "site": "exact/installed-views.ts:228"
+     "site": "exact/installed-views.ts:231"
     },
     {
      "capability": "route:GET /v1/objects/{type}/{id}",
      "mode": "see",
-     "site": "exact/installed-views.ts:241"
+     "site": "exact/installed-views.ts:244"
     },
     {
      "capability": "route:GET /v1/views/{viewId}",
      "mode": "see",
-     "site": "exact/installed-views.ts:334"
+     "site": "exact/installed-views.ts:337"
     },
     {
      "capability": "route:POST /v2/actions/{actionId}",
@@ -2060,17 +2060,17 @@
     {
      "capability": "route:GET /v1/definitions",
      "mode": "see",
-     "site": "exact/installed-views.ts:228"
+     "site": "exact/installed-views.ts:231"
     },
     {
      "capability": "route:GET /v1/objects/{type}/{id}",
      "mode": "see",
-     "site": "exact/installed-views.ts:241"
+     "site": "exact/installed-views.ts:244"
     },
     {
      "capability": "route:GET /v1/views/{viewId}",
      "mode": "see",
-     "site": "exact/installed-views.ts:334"
+     "site": "exact/installed-views.ts:337"
     },
     {
      "capability": "route:POST /v2/actions/{actionId}",
@@ -2111,7 +2111,7 @@
     {
      "capability": "route:GET /v1/definitions",
      "mode": "see",
-     "site": "exact/installed-views.ts:228"
+     "site": "exact/installed-views.ts:231"
     },
     {
      "capability": "route:GET /v1/objects/{type}",
@@ -2847,7 +2847,7 @@
   "exact/graph.ts": "fb12dc382627721e901adc0fac671aea5fe283c5ebf493838b46b5fec3f19eb9",
   "exact/grid.contract": "a935ed19d0c999b8b77e8598de6cfe5f5672912dd411f2c76b9069c84901ba8b",
   "exact/grid.ts": "dfee0c4f3032e25e9beffb43afe1cb42470b13536eb5e77244b50fd544ba1cfe",
-  "exact/installed-views.ts": "a7c21d6a5aa5fe4beb6e45f7808958d26de1705052281fc9eaa61e7b13c7c3a3",
+  "exact/installed-views.ts": "643355a0c3c24d957da3c5f9a827857cff5cc0f5b5156fed312255c4a2c6ab84",
   "exact/installed.ts": "0290188fb73454a319b253782b129ad00b1bcf90cd7d63b271b511c55dccdc9c",
   "exact/intent.contract": "6baad484f1d2d9f9ec3a6b2e93eb14831c443b1db3d8130046b8c75bf1fca0b6",
   "exact/intent.ts": "b6f9bde8fe0127167c752abe726cce415473cdedb7db4bbc9eca6ec454b8e0b3",
@@ -2894,10 +2894,10 @@
   "exact/view-coverage.ts": "b7895fd0dca7f131efd0d80a9e4603d783013266e548a622aa0995f37a9dedb2",
   "exact/view-present.ts": "1f7820ef9e9fee1438999d2d9eb6cc425ece523c5fd087ef16a260eb1e99e33a",
   "exact/view-review.ts": "5d512b0f7462311e8455dcc56b833753038676a6ee11cf07bb712db24bc9faa3",
-  "exact/view-sources.ts": "d0d229063a16b04254c4240209ddc6c402cce0276ed13a97ba2005667468999f",
-  "exact/view-surfaces.ts": "76b5493898f53af787e19527a13ccfef91316c94fd45a1b1c1f877364ef42a9f",
+  "exact/view-sources.ts": "6c8f4e79486b78e6d8b29c25022638b4f88c215b74a735f8af6566c26bb2196c",
+  "exact/view-surfaces.ts": "c38b7f416737fab3c2b9e946328b09418235e02c9fc169228996f43ced1d987f",
   "exact/view-widgets.ts": "80a410ad0ebb70c052444a42fb75845674ef942c425407b38a1b71a0b2f1da38",
-  "exact/views.contract": "b5b648edf73693855fb98a65ea10a3a2abe1d97a1ebddb737462333598b05729",
+  "exact/views.contract": "8dc685bc9d4a52bf322535b1e105d2d3a88b82e5faa261526dc1b684a1b972c8",
   "exact/work-actions.ts": "2cf096e9b25eabd33a51404f26c055a97c304fd96321ae2c2b61e7cb9e8cacc1",
   "exact/work-form.ts": "8ef025058356e23ba261bb57ff70c72f76a63059cb9272bc2c2ed79207ce1067",
   "exact/work-generated.ts": "b06822861aec4916969b6e0971bc222378a7addd85d49b6875e9101eff909c91",
