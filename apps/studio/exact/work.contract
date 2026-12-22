@@ -577,7 +577,7 @@ component WorkSpace
   resource presence = exactPage() as shape Presence
   derive chatSource = chatSpaces.filter(c => c.space == spaceId).map(c => c.source).join("")
   resource recent = chats(chatSource, pin, "", ChatAsk(ask="latest", page="", record="", locale=writing.lang)) when chatSource != "" as shape ChatAnswer else empty()
-  derive talks = apps.filter(a => chatSpaces.some(c => c.canStart and c.space == a.space)).map(a => a.id)
+  derive talks = apps.filter(a => chatSpaces.filter(c => c.canStart).map(c => c.space).includes(a.space)).map(a => a.id)
   state lastPage = ""
   state lastRecord = ""
   state aboutPage = ""
