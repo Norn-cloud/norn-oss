@@ -72,7 +72,10 @@ pub(crate) fn verify_receipt_fork_binding(
         if body.commit_seq <= pin.main_horizon {
             return Err(corrupt("main-horizon receipt carries a fork pin"));
         }
-        if body.commit_seq > pin.base.commits && (commit_pin != pin || body.world != pin.world) {
+        if body.world != MAIN_WORLD {
+            return Err(corrupt("fork receipt names a world other than main"));
+        }
+        if body.commit_seq > pin.base.commits && commit_pin != pin {
             return Err(corrupt("fork receipt does not match store fork pin"));
         }
     } else if let Some(pin) = store_pin
