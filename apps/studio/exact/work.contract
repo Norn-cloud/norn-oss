@@ -1,6 +1,6 @@
 use IdentityMark from "./identity-mark.contract"
-use glyph, iconSource, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, Track from "./controls.contract"
-use OptionControl, OptionPicker, Options, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
+use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule from "./controls.contract"
+use OptionControl, OptionPicker, Options, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
 use PageHead, HeadButton, HeadMenu, HeadOption, HeadSection from "./page-head.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
@@ -1938,7 +1938,7 @@ component WhatIf
       if steps.length > 1
         row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
           text t("Action") font="type.row" color="ink.muted"
-          OptionPicker(items=steps.map(s => PickItem(id=s.id, label=s.label, note="")), selected=step.map(s => s.id).join(""), label=t("Action"), empty="", entry=true, optional=false, typed=false, busy=false, hintId="", pick=choose, tid="what-if-action")
+          OptionPicker(items=steps.map(s => PickItem(id=s.id, label=s.label, note="", look=[])), selected=step.map(s => s.id).join(""), label=t("Action"), empty="", entry=true, optional=false, typed=false, busy=false, hintId="", pick=choose, tid="what-if-action")
       row class=Well position="sticky" top=0 z-index=1 gap="space.lg" align-items="flex-start" min-width=0 min-height=76 padding="space.xl" role="status" aria-busy=waiting testId="what-if-result"
         view class=Dot margin-top="space.sm" background-color=(missing.length > 0 or waiting ? "ink.faint" : allowed ? "viz.emerald" : denied ? "viz.rose" : "ink.faint") aria-hidden=true
         column flex=1 min-width=0 gap="space.xs"

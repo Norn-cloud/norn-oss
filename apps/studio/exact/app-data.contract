@@ -1,5 +1,5 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle, PillSwitch, pill from "./registry.contract"
+use FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle from "./registry.contract"
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 use Line, Viewport, SampleChip from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"

@@ -3,7 +3,7 @@ use IdentityMark, typeMark from "./identity-mark.contract"
 use IdentityIcons, IdentityTones, IdentityPreview, usualLook from "./identity.contract"
 use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir, Dot from "./controls.contract"
 use PageHead from "./page-head.contract"
-use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs from "./registry.contract"
+use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs from "./registry.contract"
 
 use SkeletonPage from "./shell.contract"
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, FieldProblem, StudioField, IntentLine, StudioText from "./intent.contract"
