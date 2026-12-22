@@ -40,6 +40,8 @@ type Trial = Installation & {
   timer: ReturnType<typeof setTimeout>; close:() => Promise<void>
 }
 
+const recordsWait = 5_000
+
 export async function readCatalog(origin:string,target:Target,bearer:string):Promise<InstalledCatalog> {
   const query=new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const result=await fetch(origin + "/v1/definitions?" + query,{
@@ -172,15 +174,23 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       if (!person) throw Error("Access to these records changed. Reload Studio.")
       const roles=assignedRoles(blueprint,person.id)
       const token=signAs(session,person.id,roles)
-      const read=async (type:string)=>{
+      const read=async (type:string,until=Date.now()+recordsWait):Promise<{rows:Awaited<ReturnType<typeof readRows>>["rows"];unreadable:Record<string,unknown>[]}>=>{
+        let moved=false
         const unreadable:Record<string,unknown>[]=[]
         const page=await readRows(async path=>{
           const response=await fetch((active?.origin ?? origin)+scopedPath(path,query.toString()),{
             method:"GET",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10_000),headers:{authorization:"Bearer "+token},
           })
+          if (response.status===409) moved=(await response.json().catch(()=>({}))).code==="object.snapshot_moved"
           if (!response.ok) throw Error("The records could not be read. Try again.")
           return response.text()
-        },target.id+"/"+target.environmentId,type,undefined,false,unreadable)
+        },target.id+"/"+target.environmentId,type,undefined,false,unreadable).catch((error:unknown)=>{
+          if (!moved || Date.now()>=until) throw error
+        })
+        if (!page) {
+          await Bun.sleep(50)
+          return read(type,until)
+        }
         if (page.approximate) throw Error("The records could not be counted exactly. Try again.")
         return {rows:page.rows,unreadable}
       }
