@@ -5,7 +5,7 @@ use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.cont
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
-use RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
+use ObjectMark, RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 use Board, BoardView, BoardEvent from "./board.contract"
 
 shape Membership
@@ -393,17 +393,6 @@ style WorkListEntry
 
 style WorkMuted
   font="type.meta" color="ink.muted" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
-
-component WorkMark
-  props
-    initials: string
-    large: bool
-  view
-    row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.hairline") border-width=1 border-style="solid" aria-hidden=true
-      if initials == ""
-        image glyph("document") class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
-      else
-        text initials color="ink.muted" font=(large ? "type.strong" : "type.meta")
 
 component WorkSearchRow
   slot
@@ -1399,8 +1388,7 @@ component RecordHeading
     leadLabel: string
   view
     row gap="space.lg" align-items="center" flex=1 min-width=212
-      row width="segment.compact" height="segment.compact" flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.card" background-color="surface.well" aria-hidden=true
-        image glyph(icon) class=IconLarge color="ink.muted"
+      ObjectMark(initials="", icon=icon, size="header")
       column gap="space.xs" flex=1 min-width=0
         text title role="heading" aria-level=1 font="type.stat" overflow-wrap="anywhere"
         row align-items="center" flex-wrap="wrap" gap="space.sm"
@@ -1491,7 +1479,7 @@ component WorkListLabel
     aside: string
   view
     row flex=1 min-width=0 gap=11 align-items="center"
-      WorkMark(initials=initials, large=false)
+      ObjectMark(initials=initials, icon="document", size="row")
       column flex=1 min-width=0 gap=2
         row gap="space.md" align-items="baseline" min-width=0
           text title font="type.strong" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -1520,7 +1508,7 @@ component WorkRecordLabel
     sample: bool
   view
     row gap=13 align-items="center" flex=1 min-width=212
-      WorkMark(initials=initials, large=true)
+      ObjectMark(initials=initials, icon="document", size="header")
       column gap="space.xs" flex=1 min-width=0
         text title role="heading" aria-level=(sample ? 2 : 1) font="type.stat" overflow-wrap="anywhere"
         row align-items="center" flex-wrap="wrap" gap=7

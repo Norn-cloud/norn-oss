@@ -335,6 +335,18 @@ component RecordFigure
     if layers.dates.ready
       DateLine(data=layers.dates, label=t("Dates"), tid="record-dates")
 
+component ObjectMark
+  props
+    initials: string
+    icon: string
+    size: string
+  view
+    row width=(size == "header" ? "segment.compact" : "segment.desktop") height=(size == "header" ? "segment.compact" : "segment.desktop") flex-shrink=0 align-items="center" justify-content="center" border-radius=(initials != "" ? "radius.pill" : size == "header" ? "radius.card" : "radius.search") background-color="surface.well" aria-hidden=true
+      if initials != ""
+        text initials font=(size == "header" ? "type.strong" : "type.label") color="ink.muted"
+      else
+        image glyph(icon) class=(size == "header" ? IconLarge : IconControl) color="ink.muted"
+
 component RecordFact
   props
     fact: DetailFact
@@ -343,11 +355,7 @@ component RecordFact
     dir: string
   view
     row gap="space.lg" align-items="flex-start" min-width=0 grid-column=(fact.trend.ready ? "1 / -1" : "auto") testId=`fact-${fact.id}`
-      row width="segment.desktop" height="segment.desktop" flex-shrink=0 align-items="center" justify-content="center" border-radius=(fact.kind == "person" ? "radius.pill" : "radius.search") background-color="surface.well" aria-hidden=true
-        if fact.initials != ""
-          text fact.initials font="type.label" color="ink.muted"
-        else
-          image glyph(fact.icon) class=IconControl color="ink.muted"
+      ObjectMark(initials=fact.initials, icon=fact.icon, size="row")
       column flex=1 min-width=0
         if fact.trend.ready
           TrendLine(data=fact.trend, label=fact.label, tid=`fact-trend-${fact.id}`)
