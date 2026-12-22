@@ -600,7 +600,7 @@ component ViewRows
                     if panel == "details"
                       row gap="space.lg" align-items="center" flex-wrap="wrap"
                         text page.type font="type.section" flex=1 min-width=100 overflow-wrap="anywhere"
-                        text `Snapshot ${page.snapshot}` font="type.meta" color="ink.muted"
+                        text t("Snapshot {name}", name=page.snapshot) font="type.meta" color="ink.muted"
                     if panel == "source" or panel == "details"
                       text t("Select a field to inspect its definition and access labels.") font="type.row" color="ink.muted"
                     FieldValues(fields=item.fields.filter(f => panel != "overview" or (!f.technical and !item.metrics.map(m => m.id).includes(f.id))), viewId=page.id, version=page.version, owner=page.from, inspected=inspected, inspect=inspectField, sources=(panel == "source"), technical=(panel == "details"))
@@ -627,14 +627,14 @@ component ReportEvidence
         if stored.pairs.length > 1
           text t("All repeated lines") font="type.section"
           for pair in stored.pairs key=pair.id
-            text `Page ${pair.page}, line ${pair.line} · Page ${pair.otherPage}, line ${pair.otherLine}` font="type.row"
+            text `${t("Page {page}, line {line}", page=pair.page, line=pair.line)} · ${t("Page {page}, line {line}", page=pair.otherPage, line=pair.otherLine)}` font="type.row"
         row align-items="center" gap="space.lg"
           text (stored.hasPageTotals ? t("Page totals and fingerprints") : t("Page fingerprints")) flex=1 font="type.section"
           text `${stored.pages.length}` color="ink.muted" font="type.meta"
         column gap=0
           for item in stored.pages key=item.id
             button class=ViewField press=reveal(item.id) aria-expanded=(expanded == item.id) testId=`evidence-page-${item.id}`
-              text `Page ${item.id}` flex=1 font="type.row"
+              text t("Page {count}", count=item.id) flex=1 font="type.row"
               if stored.hasPageTotals
                 if item.differs
                   text t("Differs") font="type.meta" color="ink.rose"
@@ -678,7 +678,7 @@ component FieldValues
           column gap="space.sm" padding="10px 0"
             text viewId font="type.mono" overflow-wrap="anywhere" direction="ltr"
             text owner font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
-            text `Definitions ${version}` font="type.meta" color="ink.muted"
+            text t("Definitions {name}", name=version) font="type.meta" color="ink.muted"
       for field in matching key=field.id
         button class=ViewField press=inspect(field.id) aria-expanded=(field.id == inspected) testId=`field-${field.id}`
           column width="35%" gap="space.xs" min-width=0
@@ -713,7 +713,7 @@ component FieldValues
               if field.markings != ""
                 text field.markings font="type.mono" overflow-wrap="anywhere" direction="ltr"
               if field.purposes != ""
-                text `Purposes · ${field.purposes}` font="type.row" overflow-wrap="anywhere"
+                text t("Purposes: {names}", names=field.purposes) font="type.row" overflow-wrap="anywhere"
 
 
 component ReportReview
@@ -740,8 +740,8 @@ component ReportReview
             row gap=9 align-items="flex-start"
               image glyph("layers") color="ink.amber" class=IconControl aria-hidden=true
               column gap="space.xs" flex=1 min-width=0
-                text `Page ${report.page}, line ${report.line} · Page ${report.otherPage}, line ${report.otherLine}` font="type.strong" testId="report-duplicate"
-                text `Repeated lines · ${report.copies}` font="type.meta" color="ink.muted"
+                text `${t("Page {page}, line {line}", page=report.page, line=report.line)} · ${t("Page {page}, line {line}", page=report.otherPage, line=report.otherLine)}` font="type.strong" testId="report-duplicate"
+                text t("Repeated lines: {count}", count=report.copies) font="type.meta" color="ink.muted"
                 text t("A line appears more than once. All occurrences are included in the sum.") font="type.row" color="ink.muted"
           if report.disagreement
             row gap=9 align-items="flex-start"
@@ -752,7 +752,7 @@ component ReportReview
           if report.incomplete
             text t("The capture does not cover the whole report.") font="type.row"
           if report.signals != "0" and !report.mismatch
-            text `Open checks · ${report.signals}` font="type.meta" color="ink.muted"
+            text t("Open checks: {count}", count=report.signals) font="type.meta" color="ink.muted"
         else
           text t("The lines match the printed total.") font="type.section"
           text t("No repeated lines or open checks were reported.") font="type.row" color="ink.muted"
@@ -760,7 +760,7 @@ component ReportReview
       row gap="space.lg" align-items="center" flex-wrap="wrap"
         column gap="space.xs" flex=1 min-width=132
           text t("Source reference") font="type.meta" color="ink.muted"
-          text `${report.source} · ${report.observations} lines` font="type.row" overflow-wrap="anywhere"
+          text `${report.source} · ${t("{count} lines", count=report.observations)}` font="type.row" overflow-wrap="anywhere"
         button class=PillAction press=seePanel("source") gap="space.sm" testId="review-evidence"
           image glyph("document") class=IconControl aria-hidden=true
           text t("Inspect evidence")
@@ -816,6 +816,7 @@ component ReviewEditor
     saved: action
     value: string
     editDraft: action
+  resource writing = exactPage() as shape Writing
   state stamp = ""
   state fileName = ""
   state fileRef = ""
@@ -851,7 +852,7 @@ component ReviewEditor
   action check
     if !busy and context == stamp
       result = none
-      send prepared = checkReport(pin, identity, rowKey, mode, value)
+      send prepared = checkReport(pin, identity, rowKey, mode, value, writing.lang)
   action picked(files: Picked[])
     match first(files)
       case none
@@ -862,11 +863,11 @@ component ReviewEditor
         fileName = file.name
         editDraft(file.path)
         result = none
-        send prepared = checkReport(pin, identity, rowKey, mode, file.path)
+        send prepared = checkReport(pin, identity, rowKey, mode, file.path, writing.lang)
   action confirm
     if !busy and context == stamp and ready
       submittedProof = proof
-      send result = saveReport(pin, identity, rowKey, mode, value, proof)
+      send result = saveReport(pin, identity, rowKey, mode, value, proof, writing.lang)
       prepared = none
   action finish
     if stamp == context

@@ -75,11 +75,11 @@ component App
   derive accountOnly = painted and !failed(identity) and !identity.signedOut and identity.pin != "" and identity.org == ""
   derive watchingOrders = identityShown and !identity.signedOut and !accountOnly and !usingApps and !changing and current(c) and (c.work.local or ((nav.tab == "operations" or identity.browserTools) and identity.workspacePin != ""))
   derive orderDetails = c.work.local or (nav.tab == "operations" and !viewRoute and (top(nav).name != "work" or (top(nav).params.page != "@route.views" and top(nav).params.page != "@route.saved")))
-  resource b = orderBook(c.work.local ? identity.pin : identity.workspacePin, orderDetails) when watchingOrders as shape Book else empty()
+  resource locale = exactPage() as shape Language
+  resource b = orderBook(c.work.local ? identity.pin : identity.workspacePin, orderDetails, locale.lang) when watchingOrders as shape Book else empty()
   derive bookReady = watchingOrders and current(b) and !pending(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
   derive bookShown = watchingOrders and current(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
   derive bookKnown = !failed(b) and (b.local or (b.pin != "" and b.pin == identity.workspacePin))
-  resource locale = exactPage() as shape Language
   resource window = exactPage() as shape Attention
   derive arabic = locale.lang.startsWith("ar")
   state railCollapsed = false persist
@@ -366,7 +366,7 @@ component App
   derive accessReady = identityShown and !identity.signedOut and !changing and current(c) and !c.work.local and !identity.operations and identity.workspacePin != ""
   derive routePage = top(nav).name == "studioPage" ? top(nav).params.page : nav.tab == "studio" ? "" : "@workspace"
   derive requestedPage = routePage == "Objects" or routePage == "Knowledge graph" ? "@route.ontology" : routePage
-  resource access = studioAccess(identity.workspacePin, requestedPage) when accessReady as shape StudioAccess else empty()
+  resource access = studioAccess(identity.workspacePin, requestedPage, locale.lang) when accessReady as shape StudioAccess else empty()
   derive scoped = accessReady and current(access) and !failed(access) and access.pin == identity.workspacePin and access.requested == requestedPage
   derive accessKnown = !c.work.local and !failed(access) and access.pin != "" and access.pin == identity.workspacePin
   derive studioPins = c.work.local ? c.pins : accessKnown ? access.pins : []
@@ -452,7 +452,7 @@ component App
   derive chosenRow = top(nav).name == "viewRecord" ? top(nav).params.rowKey : ""
   derive viewScope = chosenView != "" and chosenView == pinnedView ? pinnedScope : ""
   derive showingViews = accessReady and nav.tab == "operations" and (viewsHome or viewRoute or (top(nav).name == "work" and top(nav).params.page == "@route.views")) and workBook.pages.map(p => p.id).includes("@route.views")
-  resource readings = installedViews(chosenView, viewScope, identity.workspacePin) when showingViews as shape InstalledPage[] else empty()
+  resource readings = installedViews(chosenView, viewScope, identity.workspacePin, locale.lang) when showingViews as shape InstalledPage[] else empty()
   state filteredView = ""
   state filterPin = ""
   state rowQuery = ""
@@ -561,7 +561,7 @@ component App
     refresh readings
   task refreshReadings when showingViews and !pending(readings) and !failed(readings)
     every(30000, pollViews)
-  resource pages = saved(chosenDashboard, identity.workspacePin) when showingSaved as shape SavedPage[] else empty()
+  resource pages = saved(chosenDashboard, identity.workspacePin, locale.lang) when showingSaved as shape SavedPage[] else empty()
   action openDashboard(id: string, pin: string)
     selected = id
     scope = pin
@@ -651,7 +651,7 @@ component App
   derive studioActive = !usingApps and studioPages.map(p => p.id).includes(data) and nav.tab == "studio" and identityShown and !identity.signedOut and !changing
   derive exploring = studioActive and data == "@route.ontology"
   derive inspectingData = studioActive and (data == "@route.datasets" or data == "@route.mappings" or data == "@route.lineage")
-  resource sampleTypes = ontology(identity.pin) when exploring and c.work.local as shape OntologyIndex else empty()
+  resource sampleTypes = ontology(identity.pin, locale.lang) when exploring and c.work.local as shape OntologyIndex else empty()
   derive typesReady = c.work.local ? current(sampleTypes) : scoped
   action retryTypes
     if c.work.local

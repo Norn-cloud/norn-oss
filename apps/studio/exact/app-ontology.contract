@@ -1,5 +1,5 @@
 use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, iconSource, IconMicro, Writing, glyphDir from "./controls.contract"
-use RailView, softColor, tagInk, OptionControl, vizColor, Well from "./registry.contract"
+use Options, Choice, RailView, softColor, tagInk, OptionControl, vizColor, Well from "./registry.contract"
 use InstalledFacts from "./type-facts.contract"
 use Viewport, Line, Island, Tool, SampleChip, PageStep, RecordLabel, GraphNode from "./app-frame.contract"
 use Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
@@ -41,7 +41,7 @@ component ObjectSpace
   state controls = false
   derive needle = term.trim().toLowerCase()
   derive map = mode == "Map" or (mode == "" and initialMap)
-  derive panelLabel = match first(catalog.tabs.items.filter(option => option.id == tab)) { case some(option) => option.label, case none => tab }
+  derive panelLabel = match first(catalog.tabs.items.filter(option => option.id == tab)) { case some(option) => explorerTerm(option), case none => tab }
   derive results = catalog.items.filter(t => t.search.includes(needle))
   derive active = match first(catalog.items.filter(t => t.id == selected)) { case some(t) => t.id, case none => catalog.initial }
   action find(value: string)
@@ -109,7 +109,7 @@ component ObjectSpace
     inspectType = inspect
     browseTypes = toggleDirectory
   view
-    column role="region" aria-label="Ontology" flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 0") padding-inline=(width < 820 ? "0" : "0 8px")
+    column role="region" aria-label=t("Ontology") flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 0") padding-inline=(width < 820 ? "0" : "0 8px")
       if unavailable
         column class=Island flex=1 justify-content="center" align-items="center" gap=12 padding=24
           text t("Object definitions unavailable in this workspace.") role="alert" font="type.strong" text-align="center"
@@ -175,7 +175,7 @@ component ObjectSpace
       else
         match first(catalog.items.filter(t => t.id == active))
           case none
-            text "Select an object type" font="type.row"
+            text t("Select an object type") font="type.row"
           case some(item)
             if map
               for plan in catalog.layouts.filter(p => p.id == grouping) key=plan.id
@@ -189,7 +189,7 @@ component ObjectSpace
                 view flex=1
                 if expected == ""
                   SampleChip()
-                OptionControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view", tabs=true)
+                OptionControl(options=explorerOptions(catalog.tabs), selected=tab, pick=changeTab, label=t("Object view"), tid="object-view", tabs=true)
               column flex=1 min-width=0 min-height=0 role="tabpanel" aria-label=panelLabel testId="object-panel-Records"
                 children
             else
@@ -199,24 +199,24 @@ component ObjectSpace
                     DirectoryHead()
                       row align-items="center" gap=8
                         if single
-                          button class=Tool press=toggleDirectory aria-label="Close object list" testId="close-directory" width="segment.compact" height="segment.compact"
+                          button class=Tool press=toggleDirectory aria-label=t("Close object list") testId="close-directory" width="segment.compact" height="segment.compact"
                             image glyphDir("back", writing.dir) font-size="size.iconAction" aria-hidden=true
-                        OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view", tabs=true)
+                        OptionControl(options=explorerOptions(catalog.modes), selected="Types", pick=chooseMode, label=t("Ontology view"), tid="ontology-view", tabs=true)
                       TypeSearch()
                         image glyph("search") color="ink.muted" font-size="size.iconControl" aria-hidden=true
-                        input class=TextField value=term input=find placeholder="Type or field" aria-label="Find object types" flex=1 min-width=0 background-color="transparent"
+                        input class=TextField value=term input=find placeholder=t("Type or field") aria-label=t("Find object types") flex=1 min-width=0 background-color="transparent"
                         text `${results.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" direction="ltr"
                     scroll flex=1 min-height=0
                       TypeListBody()
                         if results.length == 0
-                          text "No matching types" padding=12 font="type.row" color="ink.muted"
+                          text t("No matching types") padding=12 font="type.row" color="ink.muted"
                         for t in results key=t.id
                           button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
                             TypeTile(tint=(active == t.id ? tagInk(t.tone) : softColor(t.tone)))
                               image iconSource(t.icon) font-size="size.iconAction" color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
                             text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
                     if expected != ""
-                      text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
+                      text t("Workspace definitions") padding="14px 22px" font="type.meta" color="ink.muted"
                 if !single
                   PaneRule()
                 if !single or !directory
@@ -224,7 +224,7 @@ component ObjectSpace
                     TypeDetailColumn(width=width)
                       row gap=12 align-items="center" flex-wrap="wrap" testId=`object-subject-${item.id}`
                         if single
-                          button class=Tool press=toggleDirectory testId="open-directory" aria-label="Browse object types" width="segment.compact" height="segment.compact"
+                          button class=Tool press=toggleDirectory testId="open-directory" aria-label=t("Browse object types") width="segment.compact" height="segment.compact"
                             image glyphDir("back", writing.dir) font-size="size.iconAction" aria-hidden=true
                         row height=46 width=46 border-radius="radius.island" background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
                           image iconSource(item.icon) font-size="size.iconHero" color="surface.island" aria-hidden=true
@@ -232,9 +232,9 @@ component ObjectSpace
                           text item.label role="heading" aria-level=1 font="type.hero" testId="object-title" overflow-wrap="anywhere"
                           row gap=12 align-items="center" flex-wrap="wrap"
                             if item.owner != ""
-                              TypeFact(label="Owned by", value=item.owner)
+                              TypeFact(label=t("Owned by"), value=item.owner)
                             if item.manager != ""
-                              TypeFact(label="Managed by", value=item.manager)
+                              TypeFact(label=t("Managed by"), value=item.manager)
                             if tab == "Fields"
                               Identifier(value=item.id, tid=`type-id-${item.id}`)
                         if expected == ""
@@ -246,34 +246,34 @@ component ObjectSpace
                             image glyphDir("forward", writing.dir) font-size="size.iconSmall" aria-hidden=true
                       if item.description != "" and (tab == "Relationships" or tab == "Fields")
                         text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
-                      OptionControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view", tabs=true)
+                      OptionControl(options=explorerOptions(catalog.tabs), selected=tab, pick=changeTab, label=t("Object view"), tid="object-view", tabs=true)
                       column gap=14 min-width=0 role="tabpanel" aria-label=panelLabel testId=`object-panel-${tab}`
                         if (tab == "Relationships" or (tab == "Lineage" and traceTarget == "")) and item.datasets.length > 0
                           row gap=10 flex-wrap="wrap"
                             for src in item.datasets key=src.id
-                              button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.hairline") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.island") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
+                              button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.hairline") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.island") testId=`source-dataset-${src.system}-${src.source}` aria-label=t("Open mappings for {system} {source}", system=src.system, source=src.source)
                                 row width=38 height=38 flex-shrink=0 border-radius="radius.card" background-color=(sourceId == src.id ? "surface.island" : "surface.well") border-width=1 border-style="solid" border-color="line.well" align-items="center" justify-content="center"
                                   SystemMark(system=src.system, size=22)
                                 column flex=1 min-width=0 gap=2
                                   text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
-                                  text (src.system == "" ? "Source dataset" : src.source) font="type.meta" color="ink.muted" class=RecordLabel
-                                text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums" white-space="nowrap"
+                                  text (src.system == "" ? t("Source dataset") : src.source) font="type.meta" color="ink.muted" class=RecordLabel
+                                text (src.count == 1 ? t("1 rule") : t("{count} rules", count=src.count)) font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums" white-space="nowrap"
                                 image (sourceId == src.id ? glyph("checkmark") : glyphDir("forward", writing.dir)) font-size="size.iconControl" color=(sourceId == src.id ? tagInk(item.tone) : "ink.faint") aria-hidden=true
                         if tab == "Relationships"
                           TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
                           if item.previewFields.length > 0
                             column gap=2
                               row gap=8 align-items="center" padding-bottom=2
-                                text "Fields" font="type.section"
+                                text t("Fields") font="type.section"
                                 text `${item.fields.length}` font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums" flex=1
                                 if item.fields.length > item.previewFields.length
                                   button class=RailView press=changeTab("Fields") testId="show-all-fields" height="segment.desktop" gap=4 padding="0 8px"
-                                    text "View all" font="type.meta" color="ink.muted"
+                                    text t("View all") font="type.meta" color="ink.muted"
                                     image glyphDir("forward", writing.dir) font-size="size.iconSmall" color="ink.faint" aria-hidden=true
                               TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
                           InstalledFacts(facts=item.facts)
                         else if tab == "Fields"
-                          text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.section" testId="field-count"
+                          text (item.fields.length == 1 ? t("1 field") : t("{count} fields", count=item.fields.length)) font="type.section" testId="field-count"
                           TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
                         else
                           for scope in [item.id + ":" + traceTarget + ":" + sourceId] key=scope
@@ -399,10 +399,10 @@ component TypeFields
               text f.marking font="type.meta" color="ink.muted" white-space="nowrap"
           text (technical ? f.type : f.kind) font="type.meta" color="ink.faint" min-width=44 text-align="end" overflow-wrap="anywhere"
           if f.mapped > 0
-            button class=RailView press=trace(typeId + "." + f.id) min-height="segment.desktop" height="auto" gap=4 padding="0 8px" testId=`field-mappings-${f.id}` aria-label=`Source mappings for ${f.label}`
+            button class=RailView press=trace(typeId + "." + f.id) min-height="segment.desktop" height="auto" gap=4 padding="0 8px" testId=`field-mappings-${f.id}` aria-label=t("Source mappings for {field}", field=f.label)
               @media (max-width: 819px)
                 min-height="segment.compact"
-              text `${f.mapped} ${f.mapped == 1 ? "mapping" : "mappings"}` font="type.meta" font-variant-numeric="tabular-nums"
+              text (f.mapped == 1 ? t("1 mapping") : t("{count} mappings", count=f.mapped)) font="type.meta" font-variant-numeric="tabular-nums"
               image glyphDir("forward", writing.dir) font-size="size.iconSmall" color="ink.faint" aria-hidden=true
 
 component TypeRelationships
@@ -422,13 +422,13 @@ component TypeRelationships
     if item.incoming.length + item.outgoing.length > 0
       column gap=12
         row align-items="center" gap=10 flex-wrap="wrap"
-          text `${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" flex=1
+          text t("{incoming} incoming · {outgoing} outgoing", incoming=item.incoming.length, outgoing=item.outgoing.length) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" flex=1
           if canDraw
             button class=RailView min-height="segment.desktop" height="auto" gap=7 padding="0 8px" press=toggle aria-pressed=details testId="link-presentation"
               @media (max-width: 819px)
                 min-height="segment.compact"
               image (details ? glyph("layers") : glyph("list")) font-size="size.iconControl" aria-hidden=true
-              text (details ? "Diagram" : scene.more ? "View all links" : "Link details") font="type.meta"
+              text (details ? t("Diagram") : scene.more ? t("View all links") : t("Link details")) font="type.meta"
         if canDraw and !details
           column padding="20px 0" align-items="center" overflow="hidden" border-radius="radius.panel" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"
             view position="relative" left=(scene.incoming.length == 0 ? -126 : scene.outgoing.length == 0 ? 126 : 0) width=680 height=scene.height testId="type-diagram" direction="ltr"
@@ -447,9 +447,9 @@ component TypeRelationships
                         SystemMark(system=dataset.system, size=15)
                         text (dataset.system == "" ? dataset.source : dataset.system) class=RecordLabel font="type.row" color="ink.primary" title=dataset.source
                     if item.datasets.length > 2
-                      text `+${item.datasets.length - 2} more` font="type.meta" color="ink.muted" text-align="start" testId="type-center-more"
+                      text t("+{count} more", count=item.datasets.length - 2) font="type.meta" color="ink.muted" text-align="start" testId="type-center-more"
                 row gap=6 align-items="center" padding="4px 8px" border-radius="radius.search" background-color=softColor(item.tone)
-                  text (item.mappings.length > 0 ? mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) : `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}`) font="type.meta" color=tagInk(item.tone) flex=1 text-align="start"
+                  text (item.mappings.length > 0 ? mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) : item.fields.length == 1 ? t("1 field") : t("{count} fields", count=item.fields.length)) font="type.meta" color=tagInk(item.tone) flex=1 text-align="start"
                   image glyphDir("forward", writing.dir) font-size="size.iconSmall" color=tagInk(item.tone) aria-hidden=true
         else
           scroll max-height=360
@@ -459,7 +459,7 @@ component TypeRelationships
               for edge in item.incoming key=edge.id
                 LinkProperty(edge=edge, inspect=inspect, incoming=true)
     else
-      text "No incoming or outgoing links are declared for this type." font="type.row" color="ink.muted"
+      text t("No incoming or outgoing links are declared for this type.") font="type.row" color="ink.muted"
 
 component TypeNeighbors
   props
@@ -478,12 +478,15 @@ component TypeNeighbors
           row width=24 height=24 flex-shrink=0 border-radius="radius.search" background-color=softColor(node.tone) align-items="center" justify-content="center"
             image iconSource(node.icon) color=tagInk(node.tone) font-size="size.iconAction" aria-hidden=true
           text node.label font="type.strong" color="ink.primary" text-align="start" min-width=0 flex=1 line-clamp=2 overflow-wrap="anywhere"
-        text `${node.fieldCount} ${node.fieldCount == 1 ? "field" : "fields"}` padding-left=31 font="type.meta" color="ink.faint" text-align="start"
+        text (node.fieldCount == 1 ? t("1 field") : t("{count} fields", count=node.fieldCount)) padding-left=31 font="type.meta" color="ink.faint" text-align="start"
         column position="absolute" left=(incoming ? 153 : -99) top=(node.labelY - node.y + 35) width=92 height=56 margin-top=-28 justify-content="center" align-items="center" gap=2
           for role in node.roles key=role.id
             text role.label class=RecordLabel flex-shrink=0 padding="1px 7px" border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" font="type.meta" color=tagInk(node.tone) max-width=78 testId=`relation-${role.id}`
           if node.extra > 0
             text `+${node.extra}` font="type.meta" color="ink.faint" padding="0 6px" border-radius="radius.pill" background-color="surface.island"
+
+fn explorerTerm(option: Choice): string = option.id == "Relationships" ? t("Relationships") : option.id == "Fields" ? t("Fields") : option.id == "Records" ? t("Records") : option.id == "Lineage" ? t("Mappings") : option.id == "Links" ? t("By links") : option.id == "Source" ? t("By source") : option.id == "Map" ? t("Map") : option.id == "Types" ? t("Object types") : option.label
+fn explorerOptions(options: Options): Options = Options(options, items=options.items.map(o => Choice(o, label=explorerTerm(o))))
 
 fn wire(start: number, end: number): string = `M0 ${start * 46 + 23} C48 ${start * 46 + 23} 48 ${end * 46 + 23} 96 ${end * 46 + 23}`
 
@@ -544,13 +547,13 @@ component TypeMappings
             if item.mappings.length > 0
               text mappingSummary(scoped.length, scoped.filter(m => m.gap).length) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" testId="mapping-summary" direction="ltr"
           if item.mappings.length > 0
-            text "Choose a field to see how it gets populated." font="type.row" color="ink.muted"
+            text t("Choose a field to see how it gets populated.") font="type.row" color="ink.muted"
         if target != "" or origin != ""
           button class=PillAction press=exitFilter testId="mapping-clear" gap=5
             text t("Show all") font="type.meta"
             image glyph("close") font-size="size.iconSmall" aria-hidden=true
         if item.mappings.length > 0
-          input value=keyword input=search aria-label="Search transformations" placeholder="Find field or source" class=TextField width=162
+          input value=keyword input=search aria-label=t("Search transformations") placeholder=t("Find field or source") class=TextField width=162
         if results.length > item.mappingLimit
           text `${start + 1}–${start + visible.length} / ${results.length}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" direction="ltr"
           button class=PageStep press=move(start - item.mappingLimit) disabled=(start == 0) testId="mapping-prev" aria-label=t("Previous page")
@@ -558,9 +561,9 @@ component TypeMappings
           button class=PageStep press=move(start + item.mappingLimit) disabled=(start + visible.length >= results.length) testId="mapping-next" aria-label=t("Next page")
             image glyphDir("forward", writing.dir) font-size="size.iconControl" aria-hidden=true
       if item.mappings.length == 0
-        text "No field mappings are available for this type." font="type.row" color="ink.muted"
+        text t("No field mappings are available for this type.") font="type.row" color="ink.muted"
       else if results.length == 0
-        text "No matching transformations" font="type.row" color="ink.muted"
+        text t("No matching transformations") font="type.row" color="ink.muted"
       else
         if viewport.width < 820
           column class=Well padding=12 min-width=0 gap=8 box-sizing="border-box" testId="mapping-weave"
@@ -580,9 +583,9 @@ component TypeMappings
             column min-width=0 flex=1 padding="0 0 6px"
               row height=40 padding="0 14px" gap=8 align-items="center"
                 SystemMark(system=(shared ? brand : ""), size=21)
-                text (shared ? (brand == "" ? source : brand + " · " + source) : "Source field") class=RecordLabel font="type.strong"
+                text (shared ? (brand == "" ? source : brand + " · " + source) : t("Source field")) class=RecordLabel font="type.strong"
               for m in visible key=m.id
-                button class=MappingRow press=select(m.id) aria-label=`${m.source} · ${m.from} to ${m.to}` aria-pressed=(m.id == chosen) background-color=(m.id == chosen ? softColor(m.tone) : "transparent") testId=`mapping-path-${m.position}`
+                button class=MappingRow press=select(m.id) aria-label=t("{source}: {from} to {to}", source=m.source, from=m.from, to=m.to) aria-pressed=(m.id == chosen) background-color=(m.id == chosen ? softColor(m.tone) : "transparent") testId=`mapping-path-${m.position}`
                   if !shared
                     SystemMark(system=m.system, size=20)
                   column flex=1 min-width=0 gap=2
@@ -599,7 +602,7 @@ component TypeMappings
                 image iconSource(item.icon) font-size="size.iconLarge" color=tagInk(item.tone) aria-hidden=true
                 text item.label class=RecordLabel font="type.strong"
               for m in targets key=m.id
-                button class=MappingRow press=selectTarget(m.to) aria-label=`Inspect sources for ${m.to}` aria-pressed=(m.to == activeTarget) background-color=(m.to == activeTarget ? softColor(m.tone) : "transparent") testId=`mapping-target-${m.position}`
+                button class=MappingRow press=selectTarget(m.to) aria-label=t("Inspect sources for {field}", field=m.to) aria-pressed=(m.to == activeTarget) background-color=(m.to == activeTarget ? softColor(m.tone) : "transparent") testId=`mapping-target-${m.position}`
                   view height=8 width=8 border-radius="radius.chip" background-color=vizColor(m.tone)
                   text m.target class=RecordLabel font="type.strong" color=tagInk(m.tone) flex=1
                   if m.kind != "" and m.kind != m.target
@@ -609,7 +612,7 @@ component TypeMappings
             row width=36 height=36 align-items="center" justify-content="center" background-color="surface.island" box-shadow="shadow.control" border-radius="radius.card"
               SystemMark(system=m.system, size=21)
             column gap=4 flex=1 min-width=0
-              text (m.gap ? "No source mapped" : (m.system == "" ? m.source : m.system) + " → " + item.label + " · " + m.target) font="type.strong" overflow-wrap="anywhere"
+              text (m.gap ? t("No source mapped") : (m.system == "" ? m.source : m.system) + " → " + item.label + " · " + m.target) font="type.strong" overflow-wrap="anywhere"
               text m.rule font="type.row" overflow-wrap="anywhere"
             text t("Mapping definition") font="type.meta" color=tagInk(m.tone)
 
@@ -662,47 +665,47 @@ component OntologyMap
   view
     column class=Island flex=1 min-height=0 testId=`graph-layout-${plan.id}`
       MapBar()
-        OptionControl(options=catalog.modes, selected="Map", pick=chooseMode, label="Ontology view", tid="ontology-view", tabs=true)
+        OptionControl(options=explorerOptions(catalog.modes), selected="Map", pick=chooseMode, label=t("Ontology view"), tid="ontology-view", tabs=true)
         column gap=4 flex=1
-          text `${visible.length} of ${catalog.items.length} types · ${lines.length} ${lines.length == 1 ? "relationship" : "relationships"}` testId="graph-count" color="ink.muted" font="type.meta"
+          text `${t("{count} of {total} types", count=visible.length, total=catalog.items.length)} · ${lines.length == 1 ? t("1 relationship") : t("{count} relationships", count=lines.length)}` testId="graph-count" color="ink.muted" font="type.meta"
         if sample
           SampleChip()
         if slice.hasLinks
           button class=PillAction gap=6 press=toggleConnections aria-pressed=across testId="map-connections"
             image glyph("link") font-size="size.iconAction" aria-hidden=true
-            text (across ? "Back to map" : "Cross-page links")
+            text (across ? t("Back to map") : t("Cross-page links"))
         if slice.total > 1
-          button class=Tool press=move(index - 1) disabled=(index == 0) aria-label="Previous map page"
+          button class=Tool press=move(index - 1) disabled=(index == 0) aria-label=t("Previous map page")
             image glyphDir("back", writing.dir) font-size="size.iconAction" aria-hidden=true
           text `${index + 1} / ${slice.total}` font="type.meta" color="ink.muted" direction="ltr"
-          button class=Tool press=move(index + 1) disabled=(index + 1 >= slice.total) aria-label="Next map page"
+          button class=Tool press=move(index + 1) disabled=(index + 1 >= slice.total) aria-label=t("Next map page")
             image glyphDir("forward", writing.dir) font-size="size.iconAction" aria-hidden=true
-        OptionControl(options=catalog.groupings, selected=plan.id, pick=group, label="Group objects", tid="graph-group", tabs=false)
+        OptionControl(options=explorerOptions(catalog.groupings), selected=plan.id, pick=group, label=t("Group objects"), tid="graph-group", tabs=false)
         button class=PillAction gap=7 press=toggleControls aria-expanded=controls testId="graph-filters"
           image glyph("adjust") font-size="size.iconControl" aria-hidden=true
-          text (hidden.length > 0 ? `Filters · ${hidden.length} hidden` : "Filters")
+          text (hidden.length > 0 ? t("Filters · {count} hidden", count=hidden.length) : t("Filters"))
       if controls or term != "" or hidden.length > 0 or isolate
         row gap=12 align-items="center" padding="0 22px 10px" flex-wrap="wrap"
-          input value=term input=search aria-label="Filter map" placeholder="Find objects or fields" class=TextField flex=1
+          input value=term input=search aria-label=t("Filter map") placeholder=t("Find objects or fields") class=TextField flex=1
           button class=PillAction press=clearFilters testId="graph-reset"
-            text "Reset filters"
+            text t("Reset filters")
         if controls
           list appearance="none" virtualized=true estimated-item-height=34 initial-item-count=12 height=140 min-height=0
             for t in matches key=t.id
               button class=RailView margin="1px 16px" press=toggle(t.id) testId=`show-${t.id}` aria-pressed=(!hidden.includes(t.id)) height="segment.desktop" gap=10
                 view height=8 width=8 border-radius="radius.chip" background-color=tagInk(t.tone)
                 text t.label flex=1 text-align="start" font="type.row" color=(hidden.includes(t.id) ? "ink.muted" : "ink.primary")
-                text (hidden.includes(t.id) ? "Hidden" : "Visible") font="type.meta" color="ink.muted"
+                text (hidden.includes(t.id) ? t("Hidden") : t("Visible")) font="type.meta" color="ink.muted"
       if visible.length == 0
         column flex=1 align-items="center" justify-content="center" gap=12
-          text "No object types match these filters." font="type.row"
+          text t("No object types match these filters.") font="type.row"
           button class=PillAction press=clearFilters
-            text "Show all types"
+            text t("Show all types")
       else if listed
         scroll flex=1 min-height=0 min-width=0 testId=`graph-subject-${item.id}`
           match first(slice.page)
             case none
-              text "No objects on this page" font="type.row" padding=16
+              text t("No objects on this page") font="type.row" padding=16
             case some(window)
               column padding="4px 12px 14px" gap=14 testId="graph-list"
                 for zone in window.islands.filter(z => z.ids.filter(id => visible.includes(id)).length > 0) key=zone.id
@@ -729,7 +732,7 @@ component OntologyMap
         scroll flex=1 min-height=0 min-width=0 testId=`graph-subject-${item.id}`
           match first(slice.page)
             case none
-              text "No objects on this page" font="type.row"
+              text t("No objects on this page") font="type.row"
             case some(window)
               column align-items="center" justify-content="center" min-width=window.width min-height="100%"
                 view position="relative" width=window.width height=window.height flex-shrink=0
@@ -770,11 +773,11 @@ component OntologyMap
             row gap=9 align-items="center" flex-wrap="wrap"
               view height=9 width=9 border-radius="radius.chip" background-color=vizColor(item.tone)
               text item.label font="type.strong" testId="map-selection"
-              text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"} · ${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted"
+              text `${item.fields.length == 1 ? t("1 field") : t("{count} fields", count=item.fields.length)} · ${t("{incoming} incoming · {outgoing} outgoing", incoming=item.incoming.length, outgoing=item.outgoing.length)}` font="type.meta" color="ink.muted"
             if item.summary != ""
               text item.summary font="type.row" color="ink.muted" overflow-wrap="anywhere"
             if item.sourceDomain != ""
-              text `Source · ${item.sourceDomain}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              text t("Source: {source}", source=item.sourceDomain) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             if item.incoming.length + item.outgoing.length > 0
               row gap=6 align-items="center" flex-wrap="wrap" testId="map-neighbors"
                 for edge in item.incoming key=edge.id
@@ -789,13 +792,13 @@ component OntologyMap
                     text `${edge.label} · ${edge.name}` font="type.meta" overflow-wrap="anywhere"
             if lines.filter(e => e.x < 0).length > 0
               row gap=6 align-items="center" flex-wrap="wrap" testId="map-overflow-labels"
-                text "Additional links" font="type.meta" color="ink.muted"
+                text t("Additional links") font="type.meta" color="ink.muted"
                 for edge in lines.filter(e => e.x < 0) key=edge.id
                   button class=PillAction press=focus(edge.start) gap=5 min-height=26 padding="0 9px" align-self="auto"
                     text `${edge.label} (${edge.start} → ${edge.end})` font="type.meta" overflow-wrap="anywhere"
           button class=PillAction press=toggleFocus aria-pressed=isolate testId="graph-isolate"
-            text (isolate ? "Show network" : "Only neighbors")
+            text (isolate ? t("Show network") : t("Only neighbors"))
           button class=PrimaryAction align-self="center" press=inspect(item.id) testId="graph-inspect"
-            text "Open type"
+            text t("Open type")
         else
-          text "Select a visible node to inspect its relationships." font="type.row" color="ink.muted"
+          text t("Select a visible node to inspect its relationships.") font="type.row" color="ink.muted"

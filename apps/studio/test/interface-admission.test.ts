@@ -72,7 +72,7 @@ test("the complete pack admits together and the renderer covers every mounted pa
   expect(ui.contract).toMatch(/derive studioActive = .*nav.tab == "studio"/)
   expect(ui.contract).toContain('derive inspectingData = studioActive and')
   expect(ui.contract).toContain('else if inspectingData and (e.name == "studio" or e.params.page == data)')
-  expect(ui.contract).toContain('orderBook(c.work.local ? identity.pin : identity.workspacePin, orderDetails) when watchingOrders as shape Book')
+  expect(ui.contract).toContain('orderBook(c.work.local ? identity.pin : identity.workspacePin, orderDetails, locale.lang) when watchingOrders as shape Book')
   expect(ui.contract).toContain("access.pin == identity.workspacePin and access.requested == requestedPage")
   expect(ui.contract).toContain('c.work.local or (identity.browserTools and identity.workspacePin != "")')
   expect(ui.contract).toContain('if expected == "" and section == "Forks"')
