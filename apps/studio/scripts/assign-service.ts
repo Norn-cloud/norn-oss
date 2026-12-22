@@ -13,7 +13,7 @@ export const AssignProblemSchema = Schema.Struct({
   away: few(Schema.Struct({ person: Person, day: within(0, 7) }), 320),
   offs: few(Schema.Struct({ person: Person, weekday: Weekday, shift: Shift }), 320),
   wishes: few(Schema.Struct({ person: Person, want: Schema.Boolean, weekday: Schema.NullOr(Weekday), shift: Schema.NullOr(Shift), strength: Weight }), 200),
-  base: few(Cell, 96), locked: few(Cell, 96),
+  base: few(Cell, 96),
   rest: within(0, 2880), nightShift: Shift, nightBonus: within(0, 10000), overtime: within(0, 20000), maxChanges: Schema.NullOr(within(0, 96)),
 })
 
@@ -24,7 +24,7 @@ export function readProblem(bytes: Uint8Array): AssignProblem {
   const problem = decodeStrict(AssignProblemSchema, JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))) as AssignProblem
   const people = new Set(problem.people.map(person => person.number))
   if (!problem.places.length || people.size !== problem.people.length || problem.places.some(place => place.starts >= place.ends) ||
-    [...problem.base, ...problem.locked].some(cell => !people.has(cell.person) || !problem.places[cell.place])) throw Error("Invalid schedule problem")
+    problem.base.some(cell => !people.has(cell.person) || !problem.places[cell.place])) throw Error("Invalid schedule problem")
   return problem
 }
 
