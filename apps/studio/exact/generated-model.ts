@@ -829,7 +829,7 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
       const { lead, visual, facts = [], icons = {}, trend } = item.detail ?? {}
       if ([...lead ? [lead] : [], ...facts, ...Object.keys(icons), ...trend ? [trend.field, trend.by] : []].some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
       if (visual && visual !== "none" && !object.measures.some(measure => measure.kind === visual)) throw Error("Nothing in " + type + " can be drawn as " + visual)
-      if ([lead, trend?.field, trend?.by].some(key => object.fields.find(field => field.key === key)?.marking)) throw Error("A protected value cannot lead " + type)
+      if ([item.title, lead, trend?.field, trend?.by].some(key => object.fields.find(field => field.key === key)?.marking)) throw Error("A protected value cannot lead " + type)
       if ([...item.title ? [item.title] : [], ...item.columns ?? [], ...item.sort ? [item.sort.field] : []].some(field => !fields.has(field)))
         throw Error("The applet names a field that " + type + " does not have")
       if (item.primary && !full.actions.some(action => action.id === item.primary && action.bindings.some(b => b.objectType === type)))

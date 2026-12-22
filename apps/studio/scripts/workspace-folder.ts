@@ -49,6 +49,7 @@ export function readWorkspace(path: string): WorkspaceFolder {
   const root = realpathSync(path), { id, name, people, packs = [] } = read(Workspace, join(root, "workspace.json"), "error")
   const folders = [root, ...packs.map(pack => realpathSync(resolve(root, pack)))]
   const sourcePaths: Record<string, string> = {}
+  if (!existsSync(join(root, "norn.json")) && existsSync(join(root, "src"))) throw Error(root + " has a src folder but no norn.json, so its source would be left out")
   const projects = existsSync(join(root, "norn.json")) ? folders : folders.slice(1)
   if (!projects.length) throw Error(root + " has no source of its own and names no packs")
   for (const file of projects.flatMap(projectFiles)) {
