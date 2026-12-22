@@ -30,7 +30,7 @@ function ruleDescription(app:AppDesign, rule:AppRule) {
   return {when:clause(app,rule.when),requirement:clause(app,checks,rule.combine)}
 }
 
-function decisionRows(app:AppDesign, action:string):DecisionRow[] {
+export function decisionRows(app:AppDesign, action:string):DecisionRow[] {
   const rows:DecisionRow[]=[]
   const step=app.model.steps.find(item=>item.key===action)
   const roles=action==="create"?app.model.roles.filter(role=>role.create):action==="edit"?app.model.roles.filter(role=>role.edit):app.model.roles.filter(role=>role.key===step?.role)

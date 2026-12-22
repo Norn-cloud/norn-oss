@@ -1,4 +1,5 @@
 import type { DraftDomain, DraftObject, DraftInterface, Blueprint } from "../exact/studio-schema.ts"
+import { domainTitle, modelGraph, objectTitle, plainName } from "../exact/model-graph.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { choice, entry, fieldValue, quantity, type Context, type Form } from "./studio-form.ts"
 import { memberEditor } from "./studio-member-editor.ts"
@@ -10,6 +11,7 @@ const go=(item:string)=>({item,readOnly:true,message:""})
 const scopes=["org","tenant","environment","workspace","business_unit"] as const
 
 const zoneNames = [...new Set(["UTC",...Intl.supportedValuesOf("timeZone")])]
+const relations = {one:"One",optional:"Optional",many:"Many",oneOrMore:"One or more"}
 const nsFor=(name:string)=>name.toLowerCase().trim().replace(/\s+/g,"_")
 const scopeLabels = {org:"Organization",tenant:"Tenant",environment:"Environment",workspace:"Workspace",business_unit:"Business unit"}
 
@@ -19,8 +21,12 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   const packs=studioPacks(ctx.dir).map(pack=>choice(pack.id,pack.first.title))
   for (const id of [domain?.pack?.id,...domain?.pack?.requires ?? []])
     if (id && !packs.some(item=>item.id===id)) packs.push(choice(id))
+  const dutyName=(id:string)=>{
+    const owner=project.objects.find(object=>Object.values(object.bindings).includes(id)), duty=project.duties.find(item=>item.id===id)
+    return owner && duty ? owner.name+" · "+duty.label : duty?.label ?? plainName(id)
+  }
   const roles=[...new Set([...project.duties.map(d=>d.id),...domains.flatMap(d=>d.readerRoles ?? [])])]
-  f.heading(domain?.name || domain?.namespace || "New domain","Group related objects and choose who can read them.")
+  f.heading(domain ? domainTitle(domain) : "New domain","Group related objects and choose who can read them.")
   f.field("name","Name",domain?.name ?? domain?.namespace ?? "",[],"Choose a name your team will recognize.")
   if (!domain) f.field("namespace","Permanent ID","",[],"Other domains use this namespace to refer to your objects. You can change it until you create the domain.")
   else f.note(domain.namespace)
@@ -30,7 +36,7 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   const zones=domain?.timezone && !zoneNames.includes(domain.timezone) ? [domain.timezone,...zoneNames] : zoneNames
   f.select("timezone","Time zone",[choice("","Not set"),...zones.map(id=>choice(id,id.replaceAll("_"," ")))],domain?.timezone ?? "",
     "Sets the local time used for dates and schedules.")
-  f.chips("readerRoles","Who can read",roles.map(id=>choice(id)),domain?.readerRoles ?? [],
+  f.chips("readerRoles","Who can read",roles.map(id=>choice(id,dutyName(id))),domain?.readerRoles ?? [],
     "Leave this empty to create a dedicated reader role for this domain.",true)
   f.select("pack","Include in",[choice("","No pack"),...packs],domain?.pack?.id ?? "","Choose which installed pack this domain belongs to.")
   f.field("revision","Pack version",domain?.pack?.revision,[],"Pins this domain to a specific pack release.")
@@ -71,7 +77,7 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
 function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,owner?:DraftObject|DraftInterface) {
   const isObject=kind==="object"
   const object=owner && "unique" in owner ? owner : undefined
-  f.heading(owner?.name ?? (isObject?"New object":"New interface"),isObject ? domain.namespace : "An interface name is published through the objects that implement it.")
+  f.heading(!owner ? (isObject?"New object":"New interface") : isObject ? objectTitle(owner as DraftObject) : plainName(owner.name),isObject ? domainTitle(domain) : "An interface name is published through the objects that implement it.")
   if (!owner || !isObject) f.field("name",isObject?"Object name":"Interface name",owner?.name,[],"Start with a capital letter, for example Parcel.")
   if (isObject) {
     f.field("title","Display name",object?.title)
@@ -131,25 +137,25 @@ function members(domain:DraftDomain,owner?:DraftObject|DraftInterface) {
   const ns=domain.namespace
   if (!owner) return [
     entry(ns+"/object/+","Add object"),entry(ns+"/interface/+","Add interface"),entry(ns+"/setting/+","Add setting"),
-    ...domain.objects.map(item=>entry(ns+"/object/"+item.name,item.title || item.name,quantity(item.fields.length,"field"),"Object")),
-    ...domain.interfaces.map(item=>entry(ns+"/interface/"+item.name,item.name,"","Interface")),
-    ...domain.settings.map((item,i)=>entry(ns+"/setting/"+i,item.key,item.effectiveFrom,"Setting")),
-    ...domain.declarations.map((item,i)=>entry(ns+"/declaration/"+i,item.id,item.owner,item.kind)),
+    ...domain.objects.map(item=>entry(ns+"/object/"+item.name,objectTitle(item),quantity(item.fields.length,"field"),"Object")),
+    ...domain.interfaces.map(item=>entry(ns+"/interface/"+item.name,plainName(item.name),"","Interface")),
+    ...domain.settings.map((item,i)=>entry(ns+"/setting/"+i,plainName(item.key),item.effectiveFrom,"Setting")),
+    ...domain.declarations.map((item,i)=>entry(ns+"/declaration/"+i,typeof item.spec.label==="string" && item.spec.label ? item.spec.label : plainName(item.id),item.owner && plainName(item.owner),item.kind)),
   ]
   const base=ns+("/"+("unique" in owner?"object":"interface")+"/"+owner.name)
-  const rows=[entry(base,owner.name,ns,"Properties")]
+  const rows=[entry(base,plainName(owner.name),ns,"Properties")]
   if ("unique" in owner) {
     rows.push(entry(base+"/field/+","Add field"),
-      ...owner.fields.map((field,i)=>entry(base+"/field/"+i,field.name,field.type.kind,"Field")),
+      ...owner.fields.map((field,i)=>entry(base+"/field/"+i,plainName(field.name),field.type.kind,"Field")),
       entry(base+"/key/+","Add unique key"),
-      ...owner.unique.map((key,i)=>entry(base+"/key/"+i,key.join(" + "),"","Unique")),
-      entry(base+"/series/0",owner.namingSeries?.property ?? "Add numbering series",owner.namingSeries?.prefix,owner.namingSeries?"Series":""),
+      ...owner.unique.map((key,i)=>entry(base+"/key/"+i,key.map(plainName).join(" + "),"","Unique")),
+      entry(base+"/series/0",owner.namingSeries ? plainName(owner.namingSeries.property ?? "Number") : "Add numbering series",owner.namingSeries?.prefix,owner.namingSeries?"Series":""),
       entry(base+"/link/+","Add relationship"),
-      ...owner.links.map((link,i)=>entry(base+"/link/"+i,link.name,link.target,link.cardinality)),
+      ...owner.links.map((link,i)=>entry(base+"/link/"+i,plainName(link.name),plainName(link.target),relations[link.cardinality])),
       entry(base+"/owned/+","Add owned collection"),
-      ...owner.ownedRows.map((row,i)=>entry(base+"/owned/"+i,row.name,row.of,"Owned")),
+      ...owner.ownedRows.map((row,i)=>entry(base+"/owned/"+i,plainName(row.name),plainName(row.of),"Owned")),
       entry(base+"/implements/+","Implement interface"),
-      ...owner.implements.map((item,i)=>entry(base+"/implements/"+i,item,"","Implements")))
+      ...owner.implements.map((item,i)=>entry(base+"/implements/"+i,plainName(item),"","Implements")))
   }
   return rows
 }
@@ -162,12 +168,14 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
   const domain=domains.find(d=>d.namespace===ns)
   const owner=kind==="object"?domain?.objects.find(o=>o.name===name):kind==="interface"?domain?.interfaces.find(o=>o.name===name):undefined
   const outline=[entry("+","New domain"),entry("+packs","Install a pack"),
-    ...domains.flatMap(d=>[entry(d.namespace,d.name || d.namespace,d.pack?.id || quantity(d.objects.length,"object"),"Domain"),
-      ...d.objects.map(o=>entry(d.namespace+"/object/"+o.name,o.name,d.namespace,"Object")),
-      ...d.interfaces.map(o=>entry(d.namespace+"/interface/"+o.name,o.name,d.namespace,"Interface"))]),
-    ...project.objects.map(o=>entry("+app/"+o.source,o.name,o.source,"App object"))]
+    ...domains.flatMap(d=>[entry(d.namespace,domainTitle(d),d.pack?.id || quantity(d.objects.length,"object"),"Domain"),
+      ...d.objects.map(o=>entry(d.namespace+"/object/"+o.name,objectTitle(o),domainTitle(d),"Object")),
+      ...d.interfaces.map(o=>entry(d.namespace+"/interface/"+o.name,plainName(o.name),domainTitle(d),"Interface"))]),
+    ...project.objects.map(o=>entry("+app/"+o.source,o.name,"","App object"))]
   f.list("Model","Select a domain, object or interface to inspect its declarations.","Outline",outline)
   f.panel.item=selected
+  const drawn=modelGraph(project)
+  if (drawn.cards.length) f.panel.path=drawn
   if (ns==="+packs") {
     const packs=studioPacks(ctx.dir).filter(pack=>!project.objects.some(o=>o.source===pack.object.source))
     f.panel.starters=packs.map(pack=>entry("+packs/"+pack.id,pack.first.title,pack.summary,"Pack"))
@@ -179,7 +187,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
   if (ns==="+app") {
     const object=project.objects.find(item=>item.source===kind)
     if (!object) throw Error("Choose an existing app object.")
-    f.heading(object.name,object.source)
+    f.heading(object.name,"")
     if (object.kind==="records") f.action("fields","Edit record fields",()=>({...go(""),app:"object/"+object.source,section:"model"}),"quiet")
     f.action("edit","Open app object",()=>({...go("object/"+object.source),section:"apps"}))
     return
@@ -195,7 +203,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
   if (kind==="setting" && name) typeEditor(f,domain,undefined,domain.namespace,[kind,name,...parts],project)
   else if (kind==="declaration") {
     const declaration=domain.declarations[Number(name)]
-    if (declaration) f.heading(declaration.id,declaration.kind+" · View only")
+    if (declaration) f.heading(plainName(declaration.id),"View only")
   } else if (owner && parts.length) {
     if (!("unique" in owner)) throw Error("Choose an object to edit its members.")
     const [member,index,sub]=parts
@@ -207,7 +215,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
     ownerForm(f,project,domain,kind,owner)
     if (owner && kind==="interface") {
       const id=domain.namespace+"."+owner.name
-      f.panel.starters=domains.flatMap(d=>d.objects.filter(o=>o.implements.includes(id)).map(o=>entry(d.namespace+"/object/"+o.name,o.name,d.namespace,"Implements")))
+      f.panel.starters=domains.flatMap(d=>d.objects.filter(o=>o.implements.includes(id)).map(o=>entry(d.namespace+"/object/"+o.name,objectTitle(o),domainTitle(d),"Implements")))
     }
   } else if (!kind) domainForm(f,ctx,domain)
   else throw Error("This declaration changed. Reload the model.")

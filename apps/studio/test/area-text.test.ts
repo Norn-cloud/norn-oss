@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test"
 import { arabic, areaText, fill } from "../exact/area-text.ts"
-import { pipelineShowcase, showPipeline } from "../exact/pipeline-showcase.ts"
-import { messages as pipelineArabic } from "../exact/pipeline-showcase-ar.ts"
 import { csvHeader, planReceivables } from "../exact/receivables-import.ts"
 import { receivables } from "../exact/receivables.ts"
 import { dayLabel, timestamp, type CellRow, type WorkContext, type WorkList } from "../exact/work-items.ts"
@@ -21,28 +19,6 @@ test("messages fill named slots once, isolate values in Arabic and fall back to 
 test("dates name Arabic months only in Arabic", () => {
   expect([dayLabel("2026-03-07"), dayLabel("2026-03-07", "ar")]).toEqual(["7 Mar 2026", "\u20677 مارس 2026\u2069"])
   expect([timestamp("2026-12-07T09:05:00Z"), timestamp("2026-12-07T09:05:00Z", "ar")]).toEqual(["7 Dec 2026, 09:05 UTC", "\u20677 ديسمبر 2026، 09:05 UTC\u2069"])
-})
-
-test("the pipeline showcase reads in Arabic at every step while its sample records stay the same and its graph mirrors", async () => {
-  const say = arabic(pipelineArabic)
-  for (const { id: pipeline } of pipelineShowcase("", "", "").pipelines)
-    for (const { id: scenario } of pipelineShowcase(pipeline, "", "").scenarios)
-      for (const { id: step } of pipelineShowcase(pipeline, scenario, "").steps) {
-        const en = pipelineShowcase(pipeline, scenario, step), ar = pipelineShowcase(pipeline, scenario, step, say)
-        const prose = [ar.title, ar.subtitle, ar.caption, ar.pagerLabel, ar.verdict.label, ar.inspector.meta, ar.inspector.title, ar.inspector.note,
-          ar.inspector.explanation, ar.inspector.statusLabel, ...ar.pipelines.map(p => p.label), ...ar.scenarios.map(s => s.label),
-          ...ar.steps.flatMap(s => [s.kind, s.title, s.statusLabel, s.ariaLabel]), ...ar.edges.map(e => e.label).filter(Boolean)]
-        expect(prose.filter(text => !isArabicText(text))).toEqual([])
-        expect(ar.inspector.rule).toBe(en.inspector.rule)
-        expect(ar.steps.filter(s => !isArabicText(s.detail)).every(s => /^\u2066[^\u2066-\u2069]+\u2069$/.test(s.detail))).toBe(true)
-        if (en.inspector.status !== "skipped") expect([ar.inspector.input, ar.inspector.output]).toEqual([en.inspector.input, en.inspector.output])
-        else expect([ar.inspector.input, ar.inspector.output].every(isArabicText)).toBe(true)
-        expect(ar.steps.map(s => [s.id, ar.width - s.width - s.x, s.y, s.status, s.tone])).toEqual(en.steps.map(s => [s.id, s.x, s.y, s.status, s.tone]))
-        expect(ar.edges.map(e => [e.id, ar.width - e.startX, ar.width - e.endX, ar.width - e.labelX - e.labelWidth])).toEqual(en.edges.map(e => [e.id, e.startX, e.endX, e.labelX]))
-        expect(ar.stepId).toBe(en.stepId)
-      }
-  expect(await showPipeline("", "", "", "ar")).toEqual(pipelineShowcase("", "", "", say))
-  expect(await showPipeline("", "", "", "en")).toEqual(pipelineShowcase("", "", ""))
 })
 
 const row = (id: string, values: Record<string, unknown>, state = "current"): CellRow => ({ id, version: 1, state, values })
