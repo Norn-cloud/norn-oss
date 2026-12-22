@@ -55,7 +55,7 @@ export function studioModule(expected: string, access: StudioAccess | null, ...a
 }
 
 export function sessionSources(active: {
-  catalog:boolean; purchases?:boolean; saved?:boolean; automation?:boolean; connectors?:boolean
+  catalog:boolean; purchases?:boolean; automation?:boolean; connectors?:boolean
 }) {
   const sources = new Set<string>()
   if (active.catalog) {
@@ -65,7 +65,6 @@ export function sessionSources(active: {
     if (active.purchases) sources.add("orderBook")
     if (active.automation) sources.add("automationCatalog")
   }
-  if (active.saved) sources.add("saved")
   if (active.connectors) sources.add("connectorCatalog")
   return sources
 }

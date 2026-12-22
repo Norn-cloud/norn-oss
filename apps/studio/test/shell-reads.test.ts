@@ -9,7 +9,6 @@ const op = (method: "get" | "post", schema: unknown, status = "200", media = "ap
 })
 const listSchema = { properties: { items: {}, cursor: {} } }
 const detailSchema = { properties: { id: {}, kind: {}, lifecycle: {}, version: {}, payload: {} } }
-const answerSchema = { properties: { rows: {}, lineageRef: {}, freshness: {} } }
 
 const runSchema = { properties: {
   id: {}, flow: {}, version: {}, generation: {}, state: {}, createdCommitSeq: {}, updatedCommitSeq: {}, terminal: {}, steps: {},
@@ -47,7 +46,7 @@ const catalog = {
 test("shellReads requires valid OpenAPI paths and defaults unsupported for signed runtimes", () => {
   for (const invalid of [null, undefined, {}, { paths: [] }, { paths: null }])
     expect(() => shellReads(invalid)).toThrow("Missing runtime paths")
-  expect(shellReads({ paths: {} })).toEqual({ saved: false, flows: false })
+  expect(shellReads({ paths: {} })).toEqual({ flows: false })
   expect(shellReads({
     paths: {
       "/v1/definitions": op("get", { properties: { admitted: {}, artifacts: {} } }),
@@ -55,7 +54,7 @@ test("shellReads requires valid OpenAPI paths and defaults unsupported for signe
       "/v1/objects/{type}/{id}": op("get", { properties: { objectType: {}, id: {}, values: {} } }),
       "/v1/views/{viewId}": op("get", { properties: { rows: {} } }),
     },
-  })).toEqual({ saved: false, flows: false })
+  })).toEqual({ flows: false })
 })
 
 test("shellReads matches exact paths, methods, inline schemas and component refs", () => {
@@ -63,145 +62,111 @@ test("shellReads matches exact paths, methods, inline schemas and component refs
     paths: {
       "/v1/definitions:list": op("get", listSchema),
       "/v1/definitions/{id}": op("get", detailSchema),
-      "/v1/questions:evaluate": op("post", answerSchema),
       ...runs,
     },
-  })).toEqual({ saved: true, flows: true })
+  })).toEqual({ flows: true })
 
   expect(shellReads({
     paths: {
       "/v1/definitions:list": op("get", { $ref: "#/components/schemas/DefinitionPage" }),
       "/v1/definitions/{id}": op("get", { $ref: "#/components/schemas/DefinitionDocument" }),
-      "/v1/questions:evaluate": op("post", { $ref: "#/components/schemas/QuestionAnswer" }),
       ...runs,
     },
     components: {
       schemas: {
         DefinitionPage: listSchema,
         DefinitionDocument: detailSchema,
-        QuestionAnswer: answerSchema,
       },
     },
-  })).toEqual({ saved: true, flows: true })
+  })).toEqual({ flows: true })
 })
 
 test("shellReads distinguishes partial, wrong-method and incomplete contracts", () => {
   for (const partial of [{"/v1/runs":op("post",runSchema)}, {"/v1/runs/{id}":op("get",runSchema)}])
     expect(shellReads({paths:{...partial, "/v1/definitions:list":op("get",listSchema),
-      "/v1/definitions/{id}":op("get",detailSchema), "/v1/questions:evaluate":op("post",answerSchema)}}))
-      .toEqual({saved:true,flows:false})
+      "/v1/definitions/{id}":op("get",detailSchema)}}))
+      .toEqual({ flows: false })
   expect(shellReads({
     paths: {
       "/v1/definitions:list": op("get", listSchema),
       "/v1/definitions/{id}": op("get", detailSchema),
     },
-  })).toEqual({ saved: false, flows: false })
+  })).toEqual({ flows: false })
 
   expect(shellReads({
     paths: {
       "/v1/definitions:list": op("get", listSchema),
     },
-  })).toEqual({ saved: false, flows: false })
+  })).toEqual({ flows: false })
 
   expect(shellReads({
     paths: {
       "/v1/definitions:list": op("get", listSchema),
-      "/v1/questions:evaluate": op("post", answerSchema),
     },
-  })).toEqual({ saved: false, flows: false })
+  })).toEqual({ flows: false })
 
   expect(shellReads({
     paths: {
       "/v1/definitions/{id}": op("get", detailSchema),
-      "/v1/questions:evaluate": op("post", answerSchema),
     },
-  })).toEqual({ saved: false, flows: false })
+  })).toEqual({ flows: false })
 
   expect(shellReads({
     paths: {
       "/v1/definitions:list": op("post", listSchema),
       "/v1/definitions/{id}": op("get", detailSchema),
-      "/v1/questions:evaluate": op("post", answerSchema),
     },
-  })).toEqual({ saved: false, flows: false })
+  })).toEqual({ flows: false })
 
   expect(shellReads({
     paths: {
       "/v1/definitions:list": op("get", listSchema),
       "/v1/definitions/{id}": op("post", detailSchema),
-      "/v1/questions:evaluate": op("post", answerSchema),
     },
-  })).toEqual({ saved: false, flows: false })
-
-  expect(shellReads({
-    paths: {
-      "/v1/definitions:list": op("get", listSchema),
-      "/v1/definitions/{id}": op("get", detailSchema),
-      "/v1/questions:evaluate": op("get", answerSchema),
-      ...runs,
-    },
-  })).toEqual({ saved: false, flows: true })
+  })).toEqual({ flows: false })
 
   expect(shellReads({
     paths: {
       "/v1/definitions:list": op("get", { properties: { items: {} } }),
       "/v1/definitions/{id}": op("get", detailSchema),
-      "/v1/questions:evaluate": op("post", answerSchema),
     },
-  })).toEqual({ saved: false, flows: false })
+  })).toEqual({ flows: false })
 
   expect(shellReads({
     paths: {
       "/v1/definitions:list": op("get", listSchema),
       "/v1/definitions/{id}": op("get", { properties: { id: {}, kind: {}, lifecycle: {}, version: {} } }),
-      "/v1/questions:evaluate": op("post", answerSchema),
     },
-  })).toEqual({ saved: false, flows: false })
-
-  expect(shellReads({
-    paths: {
-      "/v1/definitions:list": op("get", listSchema),
-      "/v1/definitions/{id}": op("get", detailSchema),
-      "/v1/questions:evaluate": op("post", { properties: { rows: {}, lineageRef: {} } }),
-      ...runs,
-    },
-  })).toEqual({ saved: false, flows: true })
+  })).toEqual({ flows: false })
 
   expect(shellReads({
     paths: {
       "/v1/definitions:list": op("get", listSchema, "201"),
       "/v1/definitions/{id}": op("get", detailSchema),
-      "/v1/questions:evaluate": op("post", answerSchema),
     },
-  })).toEqual({ saved: false, flows: false })
+  })).toEqual({ flows: false })
 
   expect(shellReads({
     paths: {
       "/v1/definitions:list": op("get", listSchema, "200", "text/plain"),
       "/v1/definitions/{id}": op("get", detailSchema),
-      "/v1/questions:evaluate": op("post", answerSchema),
     },
-  })).toEqual({ saved: false, flows: false })
+  })).toEqual({ flows: false })
 
   expect(shellReads({
     paths: {
       "/v1/definitions:list": op("get", { $ref: "#/components/schemas/Missing" }),
       "/v1/definitions/{id}": op("get", { $ref: "https://example.invalid/def.json" }),
-      "/v1/questions:evaluate": op("post", { $ref: "#/components/schemas/toString" }),
     },
-  })).toEqual({ saved: false, flows: false })
+  })).toEqual({ flows: false })
 })
 
-test("requireShellRead guards saved and automationCatalog reads", () => {
-  expect(() => requireShellRead({ saved: false, flows: false }, "saved")).toThrow("Shell read unavailable")
-  expect(() => requireShellRead({ saved: false, flows: false }, "automationCatalog")).toThrow("Shell read unavailable")
-  expect(() => requireShellRead({ saved: true, flows: false }, "saved")).not.toThrow()
-  expect(() => requireShellRead({ saved: true, flows: false }, "automationCatalog")).toThrow("Shell read unavailable")
-  expect(() => requireShellRead({ saved: false, flows: true }, "automationCatalog")).not.toThrow()
-  expect(() => requireShellRead({ saved: false, flows: true }, "saved")).toThrow("Shell read unavailable")
-  expect(() => requireShellRead({ saved: false, flows: false }, "objects")).not.toThrow()
+test("requireShellRead guards the automation reads", () => {
+  expect(() => requireShellRead({ flows: false }, "automationCatalog")).toThrow("Shell read unavailable")
+  expect(() => requireShellRead({ flows: true }, "automationCatalog")).not.toThrow()
+  expect(() => requireShellRead({ flows: false }, "objects")).not.toThrow()
   for (const op of ["startAutomationRun","readAutomationRun"])
-    expect(() => requireShellRead({saved:true,flows:false},op)).toThrow("Shell read unavailable")
+    expect(() => requireShellRead({ flows: false },op)).toThrow("Shell read unavailable")
 })
 
 test("connector pages, direct reads and changes require the same configured gateway",async () => {

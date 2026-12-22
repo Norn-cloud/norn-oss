@@ -53,8 +53,8 @@ sources. A signed-in workspace needs an admitted catalog for Ontology,
 Mappings and Views. Search in Views and the space rail uses that catalog
 locally. Opening a result checks the workspace and catalog revision again.
 Orders needs both purchasing summaries and a complete set of at most 200
-matching orders for detail. Saved dashboards and Automations need their
-respective host contracts and catalogs. Connectors needs an HTTPS gateway.
+matching orders for detail. Automations needs a host that lists and
+runs workflows, which the current one does not. Connectors needs an HTTPS gateway.
 Managing accounts also requires a current connection.
 
 The account service may opt a signed-in workspace into more controls through

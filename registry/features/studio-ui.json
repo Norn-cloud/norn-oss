@@ -35,10 +35,10 @@
         "checker:crates/norn-checker/src/v2_ext/view.rs"
       ],
       "probe": {
-        "drive": "Run `cd apps/studio && bun test ./test/installed-views.test.ts ./test/binding-admission.test.ts` for the reader contract. In a signed-in test workspace, open `/operations/Views`, select an installed view and refresh after changing workspace, role or definitions. Check dashboard editing and durable saves separately against an isolated hosted cell.",
-        "observableEndState": "The menu lists installed views in the current workspace. Selecting one shows its authorized rows, exact values and snapshot. A denied read or changed selection clears the result. Editing and reloading saved dashboards require separate evidence.",
+        "drive": "Run `cd apps/studio && bun test ./test/installed-views.test.ts ./test/binding-admission.test.ts` for the reader contract. In a signed-in test workspace, open `/operations/Views`, select an installed view and refresh after changing workspace, role or definitions.",
+        "observableEndState": "The menu lists installed views in the current workspace. Selecting one shows its authorized rows, exact values and snapshot. A denied read or changed selection clears the result.",
         "gotchas": [
-          "The current saved reader calls /v1/definitions:list and /v1/questions:evaluate. Neither operation is served by this native host."
+          "Saved dashboards were removed because the native host serves neither their definitions nor their questions. Show several figures together with an installed report page."
         ]
       }
     },

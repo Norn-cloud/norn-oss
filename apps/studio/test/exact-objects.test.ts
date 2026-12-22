@@ -7,7 +7,7 @@ import { collectionOptions, fixedOptions, requirePresentation, uiLimits } from "
 import { choice, navigation } from "../exact/navigation.ts"
 import { exploreOntology, objectTone } from "../exact/ontology.ts"
 import { installedAction, openDrawer, purchaseSnapshot, purchasingRead, scopedPath } from "../exact/installed.ts"
-import { evidence, fieldLineage, installedMaps, installedObjects, installedOntology, objectLinks, objectTimeline, projectOntology, proposeDashboard, recordReply, reply } from "../exact/objects.ts"
+import { installedMaps, installedObjects, installedOntology, objectLinks, projectOntology, proposeDashboard, recordReply, reply } from "../exact/objects.ts"
 import { proposalCards, recordCards } from "../worker/record-cards.ts"
 
 test("each applet owns its destinations with the same IDs as the flat index", () => {
@@ -510,11 +510,9 @@ test("installed ontology requires admitted scoped definitions and rechecks membe
     .rejects.toThrow("Dashboard unavailable")
 })
 
-test("recorded object and source references use admitted definitions and keep slash IDs intact", async () => {
+test("recorded objects use admitted definitions and mask withheld fields", async () => {
   const page = await installedObjects(recorded, "canon.Item", scopePin)
   expect(page.rows[0]?.name).toBe("Gold scrap")
-  const refs = await evidence(recorded, page.id, page.rows[0]!.id, page.pin, "Lineage")
-  expect(refs[2]?.value).toBe("erpnext.three.mapping · 0.2.0")
   const masked = await installedObjects(async path => {
     const response = await recorded(path)
     if (!path.includes("/objects/")) return response
@@ -759,56 +757,4 @@ test("object links preserve the workspace pin and reject denial, cross-object re
   await expect(objectLinks(scopedRead(path, { ...response, items: [{ ...response.items[0], version: "3" }] }).send,
     "canon.Order", "ORD-1", scopePin)).rejects.toThrow("Invalid link")
   await expect(objectLinks(scopedRead(path, response, 403).send, "canon.Order", "ORD-1", scopePin)).rejects.toThrow("Dashboard unavailable")
-})
-
-test("object timeline accepts the exact object history shape and refuses cross-object or malformed versions", async () => {
-  const path = "/api/host/v1/objects/canon.Order/ORD-1/history?orgId=org_demo&environmentId=dev"
-  const response = {
-    objectType: "canon.Order", id: "ORD-1", truncated: false,
-    versions: [{ version: 2, commit: 11, logicalTime: Date.parse("2026-11-02T12:00:00Z"),
-      writer: { kind: "mapping", lineage: {
-        sourceRecordRef: { system: "erpnext", record: "Order/1" },
-        documentRef: { system: "erpnext", record: "doc/1" },
-        mappingPin: { artifactId: "orders.mapping", version: "0.3.0" },
-      } } }],
-  }
-  const live = scopedRead(path, response)
-  await expect(objectTimeline(live.send, "canon.Order", "ORD-1", scopePin)).resolves.toEqual({
-    events: [{ id: "2", version: 2, commit: 11, recordedAt: "2026-11-02T12:00:00.000Z",
-      writer: "Mapped from source", source: "erpnext · Order/1", document: "erpnext · doc/1", mapping: "orders.mapping · 0.3.0" }],
-    truncated: false,
-  })
-  expect(live.paths).toEqual([path])
-  expect(live.scopeReads()).toBe(2)
-  await expect(objectTimeline(scopedRead(path, { ...response, id: "ORD-2" }).send, "canon.Order", "ORD-1", scopePin)).rejects.toThrow("Invalid history")
-  await expect(objectTimeline(scopedRead(path, { ...response, versions: [{ ...response.versions[0], logicalTime: "later" }] }).send,
-    "canon.Order", "ORD-1", scopePin)).rejects.toThrow("Invalid history")
-  await expect(objectTimeline(scopedRead(path, response, 403).send, "canon.Order", "ORD-1", scopePin)).rejects.toThrow("Dashboard unavailable")
-})
-
-test("field lineage returns only the selected property's authorized provenance and rejects malformed attribution", async () => {
-  const path = "/api/host/v1/objects/canon.Order/ORD-1/lineage?orgId=org_demo&environmentId=dev"
-  const recordedAt = "2026-11-02T12:00:00Z"
-  const response = { fieldProvenance: {
-    amount: { source: { system: "erpnext", record: "Order/1" }, mappingVersion: "orders.mapping@0.3.0",
-      transform: "parse_amount", observedAt: "2026-11-02T11:59:00Z", recordedAt,
-      sourceFields: ["total"], upstream: [{ objectType: "canon.Invoice", id: "INV-1", version: 4 }] },
-    private_note: { source: { system: "secret", record: "not-requested" }, mappingVersion: "secret@1", recordedAt },
-  } }
-  const live = scopedRead(path, response)
-  await expect(fieldLineage(live.send, "canon.Order", "ORD-1", scopePin, "amount")).resolves.toEqual({
-    field: "amount", source: "erpnext · Order/1", mapping: "orders.mapping@0.3.0", transform: "parse_amount",
-    observedAt: "2026-11-02T11:59:00Z", recordedAt,
-    sourceFields: ["total"], upstream: ["canon.Invoice · INV-1 · v4"],
-  })
-  expect(JSON.stringify(await fieldLineage(live.send, "canon.Order", "ORD-1", scopePin, "amount"))).not.toContain("not-requested")
-  expect(live.paths).toEqual([path, path])
-  expect(live.scopeReads()).toBe(4)
-  await expect(fieldLineage(scopedRead(path, { fieldProvenance: { amount: { source: { system: "erpnext", record: "Order/1" },
-    mappingVersion: "m@1", recordedAt, upstream: [{ objectType: "canon.Invoice", id: "INV-1", version: "4" }] } } }).send,
-    "canon.Order", "ORD-1", scopePin, "amount")).rejects.toThrow("Invalid field lineage")
-  await expect(fieldLineage(scopedRead(path, { fieldProvenance: [] }).send, "canon.Order", "ORD-1", scopePin, "amount")).rejects.toThrow("Invalid lineage")
-  await expect(fieldLineage(scopedRead(path, response, 403).send, "canon.Order", "ORD-1", scopePin, "amount")).rejects.toThrow("Dashboard unavailable")
-  const missing = scopedRead(path, response)
-  await expect(fieldLineage(missing.send, "canon.Order", "ORD-1", scopePin, "not_present")).resolves.toBeNull()
 })

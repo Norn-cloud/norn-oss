@@ -76,18 +76,17 @@ test("the complete pack admits together and the renderer covers every mounted pa
   expect(ui.contract).not.toContain('identity.designer and previousStudio.params.page == "Apps"')
   expect(ui.contract).toContain('task reconnectOrders when watchingOrders and failed(b)')
   expect(ui.contract.split('workspaceLabel=(c.work.local ? "" : identity.org)').length - 1).toBe(1)
-  expect(Object.keys(ui.shell.routes)).toHaveLength(14)
+  expect(Object.keys(ui.shell.routes)).toHaveLength(13)
   const source = readFileSync(join(dir,"app.ts"),"utf8")
   const handlers = new Set([...source.matchAll(/(?:name === |case )"([^"]+)"/g)].map(m => m[1]!))
   expect(new Set(ui.bindings.map(op => op.name))).toEqual(handlers)
   for (const preview of [true,false]) {
     const pages = ui.shell.spaces.flatMap(s => workspaceNavigation(ui.shell.spaces,s.id,preview,{}).pages)
-    expect(pages).toHaveLength(preview ? 12 : 13)
+    expect(pages).toHaveLength(12)
     expect(pages.filter(p => p.owner === "dashboards").map(p => p.id)).toEqual(preview
-      ? [ui.shell.routes.drafts] : [ui.shell.routes.views, ui.shell.routes.saved])
+      ? [ui.shell.routes.drafts] : [ui.shell.routes.views])
     expect(pages.some(p => p.id === ui.shell.routes.views)).toBe(!preview)
     expect(pages.filter(p => p.owner === "ontology").map(p => p.id)).toEqual(["Ontology"])
-    expect(pages.some(p => p.id === ui.shell.routes.saved)).toBe(!preview)
     expect(pages.some(p => p.id === ui.shell.routes.drafts)).toBe(preview)
   }
 },15000)
@@ -212,7 +211,7 @@ test("wrong audience, audience data, collection renderer, app summary and scope 
   const mutations: ((input:ReturnType<typeof shellDefinition>) => void)[] = [
     s => { s.spaces[0]!.apps[2]!.pages[0]!.audience = "both" },
     s => { installed(s).audience = "preview" },
-    s => { installed(s).source = "saved" },
+    s => { installed(s).source = "ontology" },
     s => { installed(s).presentation = "dashboard" },
     s => { s.spaces[0]!.apps[0]!.pages[1]!.source = "ontology" },
     s => { s.spaces[0]!.apps[0]!.pages[1]!.presentation = "dashboard" },

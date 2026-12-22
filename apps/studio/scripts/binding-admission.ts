@@ -67,7 +67,6 @@ export const hostOperations: HostBinding[] = [
   {id:"reportEvidence",name:"reportEvidence",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web},
   {id:"checkReport",name:"checkReport",effect:"read",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web},
   {id:"saveReport",name:"saveReport",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web},
-  {id:"saved",name:"saved",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:["preview","web"]},
   {id:"compareInputs",name:"compareInputs",effect:"local",arity:2,min_arity:2,arguments:[u,u],surfaces:all},
   {id:"checkSheet",name:"checkSheet",effect:"local",arity:3,min_arity:3,arguments:[u,u,u],surfaces:all},
   {id:"provenanceWeave",name:"provenanceWeave",effect:"local",arity:3,min_arity:3,arguments:[t,t,t],surfaces:all},

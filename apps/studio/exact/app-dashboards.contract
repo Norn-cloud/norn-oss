@@ -1,8 +1,7 @@
 use IconSmall, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
 use Workspace, RailView, PreviewScreen, MetricBinding, Applet, Choice, HairlineTable, Metric, Options, OptionControl, StatusPill, pageTitle from "./registry.contract"
-use ReviewAlert from "./review.contract"
-use Line, Title, Tool from "./app-frame.contract"
-use PageNotice, PageHeader, Skeleton, SkeletonLine from "./shell.contract"
+use Line from "./app-frame.contract"
+use PageNotice, PageHeader from "./shell.contract"
 use ActionReceipt, ActionRefusal, ActionStatus from "./action.contract"
 use Chart, ChartData from "./chart.contract"
 
@@ -23,25 +22,6 @@ shape Order
   open: bool
   status: string
   tone: string
-
-shape SavedChoice
-  id: string
-  label: string
-
-shape SavedTile
-  id: string
-  label: string
-  value: string
-  status: string
-
-shape SavedPage
-  id: string
-  pin: string
-  title: string
-  version: string
-  more: bool
-  choices: SavedChoice[]
-  tiles: SavedTile[]
 
 shape Book
   currency: string
@@ -64,69 +44,6 @@ shape Book
   layouts: Options
   open: string
   rows: Order[]
-
-component SavedDashboards
-  props
-    still: bool
-    selected: string
-    pages: SavedPage[]
-    unavailable: bool
-    loading: bool
-    openDashboard: action
-    reloadPage: action
-  resource writing = exactPage() as shape Writing
-  view
-    column gap=16 testId="saved-dashboards"
-      PageHeader(title=t("Saved dashboards"), subtitle="", ltr=false, level=1, tid="saved-title")
-        if selected != ""
-          button class=PillAction press=openDashboard("", "") testId="saved-back"
-            text "All dashboards"
-        button class=PillAction press=reloadPage testId="saved-refresh"
-          text "Refresh"
-      if unavailable
-        ReviewAlert(title=t("Dashboard unavailable"), message=t("Check your Studio session and workspace."), code="", actionLabel=t("Try again"), act=reloadPage, tid="saved-error", actionTid="saved-retry")
-      else if loading
-        Skeleton(still=still, tid="saved-loading")
-          if selected == ""
-            column gap=4
-              for line in [1, 2, 3, 4, 5, 6] key=line
-                row class=RailView pointer-events="none"
-                  SkeletonLine(size="row", width=(line % 3 == 0 ? "34%" : line % 3 == 1 ? "48%" : "41%"))
-          else
-            column gap=16
-              SkeletonLine(size="stat", width="34%")
-              SkeletonLine(size="meta", width="24%")
-              row gap=24 flex-wrap="wrap"
-                for tile in [1, 2, 3] key=tile
-                  column flex=1 min-width=180 gap=6
-                    SkeletonLine(size="strong", width="52%")
-                    SkeletonLine(size="stat", width="64%")
-                    SkeletonLine(size="meta", width="40%")
-      else
-        for p in pages key=p.id
-          if selected == ""
-            if p.choices.length == 0
-              text "No saved dashboards"
-            scroll max-height=500
-              column gap=4
-                for c in p.choices key=c.id
-                  button class=RailView press=openDashboard(c.id, p.pin) testId=`saved-open-${c.id}`
-                    text c.label font="type.row" text-align="start" flex=1
-                    image glyphDir("forward", writing.dir) font-size=14 aria-hidden=true
-            if p.more
-              text "Showing the first 50 dashboards" font="type.meta" color="ink.muted"
-          else
-            Title(label=p.title, level=2, grow=false, tid="saved-page-title")
-            text `Workspace dashboard · Version ${p.version}` font="type.meta" color="ink.muted" testId="saved-version"
-            if p.tiles.length == 0
-              text "No tiles"
-            row gap=24 flex-wrap="wrap"
-              for m in p.tiles key=m.id
-                column flex=1 min-width=180 gap=6
-                  text m.label font="type.strong"
-                  if m.value != ""
-                    text m.value font="type.stat" testId=`saved-value-${m.id}` direction="ltr"
-                  text m.status font="type.meta" color="ink.muted" testId=`saved-status-${m.id}`
 
 component Operations
   props

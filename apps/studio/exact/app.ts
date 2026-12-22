@@ -20,7 +20,7 @@ import { reviewChange, reportEvidence } from "./view-review.ts"
 import { openDrawer, type purchasingRead } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
 import { exploreOntology, objectTone, explorerColors } from "./ontology.ts"
-import { type OntologyType, installedOntology, collection, evidence, fieldLineage, requireRecordRead, installedMaps, objectLinks, objectTimeline, proposeDashboard, recordReply, reply } from "./objects.ts"
+import { type OntologyType, installedOntology, collection, requireRecordRead, installedMaps, objectLinks, proposeDashboard, recordReply, reply } from "./objects.ts"
 import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
@@ -30,7 +30,7 @@ import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
-import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
+import { workspace, requireShellRead } from "./dashboard.ts"
 import { chartData, chartSurfaces, drawChart } from "./chart.ts"
 import type { Draw, Result, Storage } from "./app.contract.d.ts"
 
@@ -70,7 +70,7 @@ const dateLabel = (iso: string) => {
   return Number(day) + " " + "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[Number(month) - 1] + " " + year
 }
 
-function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;purchases?:boolean} = {catalog:false,saved:false},
+function operations(snapshot?: Snapshot, active:{catalog:boolean;purchases?:boolean} = {catalog:false},
   pin = "", details = false):Result<"orderBook"> {
   const overview = present(defaultOverview, limits)
   const sources = sessionSources({...active,purchases:!!snapshot || (!details && active.purchases === true)})
@@ -430,17 +430,13 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       typeof args[2] === "string") {
     const type = args[0], id = args[1], pin = args[2]
     if (name === "objectTimeline" && typeof args[3] === "number")
-      return recordSupport.changes ? recordHistory(send,type,id,pin,args[3]).then(doc=>[changeTimeline(doc)]) :
-        objectTimeline(send,type,id,pin).then(result=>[result])
+      return recordHistory(send,type,id,pin,args[3]).then(doc=>[changeTimeline(doc)])
     if (typeof args[3] === "string" && typeof args[4] === "number") {
       const field = args[3]
       if (name === "evidence")
-        return recordSupport.changes
-          ? recordHistory(send,type,id,pin,args[4]).then(field === "Lineage" ? sourceSummary : changeSummary)
-          : evidence(send,type,id,pin,field)
+        return recordHistory(send,type,id,pin,args[4]).then(field === "Lineage" ? sourceSummary : changeSummary)
       if (name === "fieldLineage")
-        return recordSupport.changes ? recordHistory(send,type,id,pin,args[4]).then(doc=>[reportedField(doc,field)]) :
-          fieldLineage(send,type,id,pin,field).then(result=>result ? [{...result,status:"recorded"}] : [])
+        return recordHistory(send,type,id,pin,args[4]).then(doc=>[reportedField(doc,field)])
     }
   }
   if (name === "automationCatalog" && preview) return []
@@ -496,10 +492,6 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       ? pickedText(storage,value,65536,"report summary") : Promise.resolve(value)
     return contents.then(text => reviewChange(send,pin,identity,key,op,text,proof))
   }
-  if (!preview && name === "saved" && args.length === 2 && args[1] !== "" && typeof args[0] === "string" && typeof args[1] === "string") {
-    if (exactHost() !== "web") throw Error("A Studio web session is required")
-    return savedDashboard(send, args[0], args[1])
-  }
   if (name === "compareInputs" && args.length === 2) {
     const cents = (value: unknown) => {
       if (typeof value !== "string" || !/^\d{1,10}(?:\.\d{1,2})?$/.test(value)) return null
@@ -534,7 +526,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   }
   if (name === "orderBook" && typeof args[0] === "string" && typeof args[1] === "boolean") {
     const [pin,details] = args
-    if (!preview) return exactHost() === "web" ? installedWork(send,pin,shellSupport.saved,details)
+    if (!preview) return exactHost() === "web" ? installedWork(send,pin,details)
       .then(({snapshot,...active}) => operations(snapshot,active,pin,details)) : operations(undefined,undefined,pin,details)
     return fetch("http://127.0.0.1:8765/__norn/purchasing", {
       credentials: "omit", redirect: "error", cache: "no-store",

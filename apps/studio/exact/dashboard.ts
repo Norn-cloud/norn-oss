@@ -1,18 +1,14 @@
-import { readDocument, member } from "../src/lib/exact.ts"
 import { memberDuties, sessionBinding } from "./studio-schema.ts"
-import { timestamp } from "./work-items.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>
 type Scope = { org: string; env: string; user: string; role: string; accessMode?: string; revision?: string; browserTools?:true; assistant?: "cards" | "drafts" }
-type Tile = { id: string; label: string; x: number; y: number; kind: string; question: unknown }
-type Reading = { value: string; status: string }
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
 function text(v: unknown): string {
   if (typeof v !== "string" || !v.trim() || /[\x00-\x1f\x7f]/.test(v)) throw Error("Invalid text")
   return v
 }
 
-export type ShellReads = { saved: boolean; flows: boolean }
+export type ShellReads = { flows: boolean }
 export type SessionFailureReason = "signed-out" | "denied" | "limited" | "unavailable"
 
 export class SessionFailure extends Error {
@@ -61,16 +57,14 @@ export function shellReads(api: unknown): ShellReads {
   const supports = responseSupport(api)
   const list = supports("/v1/definitions:list", "get", ["items", "cursor"])
   const detail = supports("/v1/definitions/{id}", "get", ["id", "kind", "lifecycle", "version", "payload"])
-  const evaluate = supports("/v1/questions:evaluate", "post", ["rows", "lineageRef", "freshness"])
   const run = ["id","flow","version","generation","state","createdCommitSeq","updatedCommitSeq","terminal","steps"]
   const launch = supports("/v1/runs","post",run) || supports("/v1/runs","post",run,"201")
   const inspect = supports("/v1/runs/{id}","get",run)
-  return { saved: list && detail && evaluate, flows: list && detail && launch && inspect }
+  return { flows: list && detail && launch && inspect }
 }
 
 export function requireShellRead(reads: Readonly<ShellReads>, name: string) {
-  if ((name === "saved" && !reads.saved) ||
-      (["automationCatalog","startAutomationRun","readAutomationRun"].includes(name) && !reads.flows))
+  if (["automationCatalog","startAutomationRun","readAutomationRun"].includes(name) && !reads.flows)
     throw Error("Shell read unavailable")
 }
 
@@ -154,54 +148,6 @@ export async function changeSession(send: Transport, pin: string, destination: s
   return { confirmed: true }
 }
 
-function coordinate(v: unknown, min = 0): number {
-  if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > 1000) throw Error("Invalid layout")
-  return v
-}
-function tile(v: unknown): Tile {
-  if (!record(v) || !record(v.view) || !record(v.layout) || !record(v.question)) throw Error("Invalid tile")
-  coordinate(v.layout.w, 1)
-  coordinate(v.layout.h, 1)
-  return { id: text(v.id), label: text(v.title), x: coordinate(v.layout.x), y: coordinate(v.layout.y),
-    kind: text(v.view.kind), question: v.question }
-}
-
-function figure(raw: string) {
-  const parts = /^(-?)(\d+)(\.\d+)?$/.exec(raw)
-  if (!parts) return raw
-  const [, sign, whole = "", fraction = ""] = parts
-  return (sign ? "\u2212" : "") + whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + fraction
-}
-
-const unavailable: Reading = { value: "", status: "Unavailable" }
-
-function reading(raw: string): Reading {
-  let answer: ReturnType<typeof readDocument<unknown>>
-  try { answer = readDocument<unknown>(raw, "live") } catch { return unavailable }
-  const { document: doc, numbers } = answer
-  if (!record(doc) || !record(doc.rows) || typeof doc.lineageRef !== "string" ||
-      !["exact", "fresh", "stale", "incomplete"].includes(String(doc.freshness))) return unavailable
-  const read = numbers.get("/nowMs") ?? ""
-  const asOf = /^[1-9]\d{11,13}$/.test(read) ? " · as of " + timestamp(new Date(Number(read)).toISOString()) : ""
-  const freshness = doc.freshness === "stale" ? "Out of date" + asOf : doc.freshness === "incomplete" ? "Incomplete" : ""
-  const qualified = (status: string) => freshness ? freshness + " · " + status : status
-  const rows = Object.entries(doc.rows)
-  if (rows.length === 0) return { value: "", status: freshness ? qualified("no rows returned") : "No data" }
-  if (rows.length > 1) return { value: "", status: qualified(rows.length + " groups · Number tiles show a single total") }
-  const [key, row] = rows[0]!
-  if (!record(row)) return unavailable
-  if (row.suppressed === true) return { value: "", status: "Withheld" }
-  if (row.suppressed !== undefined && row.suppressed !== false) return unavailable
-  const value = numbers.get("/rows/" + member(key) + "/value")
-  if (typeof row.value !== "number" || !value) return { value: "", status: qualified("Not a number · Number tiles show a single total") }
-  return { value: figure(value), status: freshness }
-}
-
-function viewKind(kind: string) {
-  const words = kind.replace(/[_-]+/g," ").trim()
-  return /^[\p{L}\p{N} ]{1,40}$/u.test(words) ? words.charAt(0).toLocaleUpperCase() + words.slice(1) : ""
-}
-
 export function workspaceScope(me: unknown): Scope {
   if (!record(me) || !record(me.organization) || !record(me.user)) throw new SessionFailure("Missing workspace", "unavailable")
   const binding = sessionBinding(me)
@@ -242,49 +188,4 @@ export async function workspace(send: Transport, expected: string, requested: re
       throw Error("Workspace changed")
   }
   return { request, active, pin, query, confirm, duties }
-}
-
-export async function dashboardIndex(request: (path:string) => Promise<string>, query:string) {
-  const list: unknown = JSON.parse(await request("/api/host/v1/definitions:list?kind=dashboard&limit=50&" + query))
-  if (!record(list) || !Array.isArray(list.items) || list.items.length > 50) throw Error("Invalid catalog")
-  const choices = list.items.flatMap(item => record(item) && item.kind === "dashboard" && item.lifecycle === "active"
-    ? [{ id: text(item.id), label: text(item.title) }] : [])
-  if (new Set(choices.map(c => c.id)).size !== choices.length) throw Error("Duplicate dashboard")
-  return {choices,more:!!list.cursor}
-}
-
-export async function savedDashboard(send: Transport, id: string, expected: string) {
-  if (id && !expected) throw Error("Workspace changed")
-  const { request, active, pin, query, confirm } = await workspace(send, expected)
-  const host = "/api/host/v1/"
-  const page = { id: id || "index", pin, title: "Saved dashboards", version: "", more: false,
-    choices: [] as { id: string; label: string }[], tiles: [] as ({ id: string; label: string } & Reading)[] }
-  if (!id) {
-    Object.assign(page,await dashboardIndex(request,query))
-  } else {
-    if (id === "." || id === ".." || /[\\/]/.test(id)) throw Error("Invalid dashboard")
-    const doc: unknown = JSON.parse(await request(host + "definitions/" + encodeURIComponent(id) + "?" + query))
-    if (!record(doc) || doc.id !== id || doc.kind !== "dashboard" || doc.lifecycle !== "active" ||
-        typeof doc.version !== "number" || !Number.isSafeInteger(doc.version) || doc.version < 1 ||
-        !record(doc.payload) || !Array.isArray(doc.payload.tiles) || doc.payload.tiles.length > 64) throw Error("Invalid dashboard")
-    page.title = text(doc.payload.title)
-    page.version = String(doc.version)
-    const tiles = doc.payload.tiles.map(tile).sort((a, b) => a.y - b.y || a.x - b.x)
-    if (new Set(tiles.map(t => t.id)).size !== tiles.length) throw Error("Duplicate tile")
-    page.tiles = await Promise.all(tiles.map(async t => {
-      if (t.kind !== "number") return { id: t.id, label: t.label, value: "",
-        status: viewKind(t.kind) ? viewKind(t.kind) + " view · Not supported here yet" : "Unsupported view" }
-      const response = await send(host + "questions:evaluate?" + query, {
-        method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
-        headers: { "content-type": "application/json", "x-norn-expected-org": active.org, "x-norn-expected-env": active.env },
-        body: JSON.stringify({ question: t.question }),
-      })
-      if (response.status === 401 || response.status === 409) throw Error("Session changed")
-      const result = response.status === 200 ? reading(await response.text())
-        : { value: "", status: response.status === 403 ? "Withheld" : "Unavailable" }
-      return { id: t.id, label: t.label, ...result }
-    }))
-  }
-  await confirm()
-  return [page]
 }

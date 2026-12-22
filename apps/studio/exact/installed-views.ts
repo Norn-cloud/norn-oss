@@ -1,6 +1,6 @@
 import { member, readDocument } from "../src/lib/exact.ts"
 import { requirePresentation } from "./cardinality.ts"
-import { dashboardIndex, workspace } from "./dashboard.ts"
+import { workspace } from "./dashboard.ts"
 import { IncompletePurchase, purchasingRead, purchasingSummary, scopedPath } from "./installed.ts"
 import { admittedCatalog, objectPageLimit } from "./objects.ts"
 import { purchasingIssue, purchasingViewIds, viewSource } from "./view-sources.ts"
@@ -237,7 +237,7 @@ export async function purchasingAvailable(get:(path:string)=>Promise<string>, de
   return !!purchasingViews(defs) && await purchasingSummary(get).then(()=>true,()=>false)
 }
 
-export async function installedWork(send:Transport, expected:string, dashboardSupport:boolean, details = true) {
+export async function installedWork(send:Transport, expected:string, details = true) {
   if (!expected) throw Error("Missing workspace scope")
   const { active, query, request, confirm, read, denied, recheck } = await catalogSession(send,expected,[],true)
   const unavailable = (error:unknown) => {
@@ -245,21 +245,20 @@ export async function installedWork(send:Transport, expected:string, dashboardSu
     return undefined
   }
   const defs = await read().catch(unavailable)
-  const saved = dashboardSupport && await dashboardIndex(request,query).then(index=>index.choices.length > 0,()=>false)
   const required = defs && purchasingViews(defs)
   if (!defs || !required) {
     await confirm()
-    return {catalog:!!defs,saved,snapshot:undefined}
+    return {catalog:!!defs,snapshot:undefined}
   }
   const get = (path:string) => request("/api/host" + scopedPath(path, query))
   if (!details) {
     const purchases = await purchasingAvailable(get,defs)
     await recheck(defs,required)
-    return {catalog:true,saved,snapshot:undefined,purchases}
+    return {catalog:true,snapshot:undefined,purchases}
   }
   const snapshot = await purchasingRead(get,active.org + "/" + active.env).catch(unavailable)
   await recheck(defs,required)
-  return {catalog:true,saved,snapshot}
+  return {catalog:true,snapshot}
 }
 
 export async function installedViews(send: Transport, id: string, expected: string, identity: string, workspacePin = "") {

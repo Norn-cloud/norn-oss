@@ -38,7 +38,7 @@ function session(...replies: unknown[]) {
     if (reply === undefined) throw Error("Unexpected request")
     return reply instanceof Response ? reply : Response.json(reply)
   }
-  const work = (expected = scopePin(), saved = false, details = true) => installedWork(send,expected,saved,details)
+  const work = (expected = scopePin(), details = true) => installedWork(send,expected,details)
   return { paths, work, purchases: async (expected = scopePin()) => (await work(expected)).snapshot,
     read: (id = "", pin = "", user = identity) => installedViews(send, id, pin, user),
     page: (id = "", pin = "", scope = scopePin()) => viewPage(send, id, pin, scope) }
@@ -50,14 +50,10 @@ function purchasingCatalog(from = "purchasing.Order", kind = "int") {
 
 test("Work chooses available session pages after matching the full scope and installed catalog", async () => {
   const unavailable = () => new Response(null,{status:403})
-  const saved = {id:"team",title:"Team",kind:"dashboard",lifecycle:"active"}
-  const probe = (list:unknown) => session(me,catalog(),list,me).work(scopePin(),true)
-  const hidden = {catalog:false,saved:false,snapshot:undefined}
+  const hidden = {catalog:false,snapshot:undefined}
   expect(await session(me,unavailable(),me).work()).toEqual(hidden)
   expect(await session(me,new Response(null,{status:404}),me).work()).toEqual(hidden)
-  expect(await probe({items:[saved]})).toEqual({...hidden,catalog:true,saved:true})
-  for (const list of [unavailable(),{items:[]},{items:[{...saved,lifecycle:"draft"}]},{items:[saved,saved]}])
-    expect(await probe(list)).toEqual({...hidden,catalog:true})
+  expect(await session(me,catalog(),me).work()).toEqual({...hidden,catalog:true})
   const other = session(me)
   await expect(other.work(scopePin({...me,environmentId:"prod"}))).rejects.toThrow("Workspace changed")
   expect(other.paths).toEqual(["/api/me"])
@@ -107,7 +103,7 @@ test("purchasing needs a consistent admitted catalog, permitted rows and a curre
   const summary = ["/api/me",defs,"/api/host/v1/views/purchasing.balances"+scoped,"/api/host/v1/views/purchasing.outstanding"+scoped]
   expect(data.paths).toEqual([...summary,"/api/host/v1/objects/purchasing.Order?limit=200&"+query.slice(1),defs,"/api/me"])
   const directory = session(me,definitions,balances,open,definitions,me)
-  expect(await directory.work(scopePin(),false,false)).toEqual({catalog:true,saved:false,purchases:true,snapshot:undefined})
+  expect(await directory.work(scopePin(),false)).toEqual({catalog:true,purchases:true,snapshot:undefined})
   expect(directory.paths).toEqual([...summary,defs,"/api/me"])
   for (const changed of [catalog(),{...definitions,receiptSha256:"b".repeat(64)}])
     await expect(session(me,definitions,balances,open,orders,changed).purchases()).rejects.toThrow("View definitions changed")
@@ -115,18 +111,18 @@ test("purchasing needs a consistent admitted catalog, permitted rows and a curre
   await expect(session(me,definitions,balances,open,orders,definitions,foreign).purchases()).rejects.toThrow("Workspace changed")
   for (const status of [403,409,413,422]) {
     const hidden = session(me,definitions,new Response(null,{status}),open,definitions,me)
-    expect(await hidden.work()).toEqual({catalog:true,saved:false,snapshot:undefined})
+    expect(await hidden.work()).toEqual({catalog:true,snapshot:undefined})
     expect(hidden.paths).toEqual([...summary,defs,"/api/me"])
   }
   const over = {...balances,rows:[{orders:201,total:201,received:201}]}
   const hidden = session(me,definitions,over,open,definitions,me)
-  expect(await hidden.work()).toEqual({catalog:true,saved:false,snapshot:undefined})
+  expect(await hidden.work()).toEqual({catalog:true,snapshot:undefined})
   expect(hidden.paths).toEqual([...summary,defs,"/api/me"])
   await expect(session(me,definitions,over,open,definitions,foreign).work()).rejects.toThrow("Workspace changed")
   for (const incomplete of [{...orders,next:"cursor"},new Response(null,{status:403})])
     expect(await session(me,definitions,balances,open,incomplete,definitions,me).purchases()).toBeUndefined()
   expect(await session(me,definitions,balances,{...open,snapshotVersion:2},definitions,me).work())
-    .toEqual({catalog:true,saved:false,snapshot:undefined})
+    .toEqual({catalog:true,snapshot:undefined})
   await expect(session(me,definitions,balances,new Response(null,{status:503})).purchases()).rejects.toThrow()
 })
 
@@ -140,16 +136,16 @@ test("protected or invalid purchasing data leaves unrelated views available only
   const read = (fields:object, end:object = definitions, current:object = me) =>
     session(me,definitions,balances,open,records(fields),end,current).work()
   for (const hidden of [{withheld:true,version:null,values:null},{withheldProperties:["amount"]},{masked:{amount:{mode:"refuse"}}},{suppressed:true}])
-    expect(await read(hidden)).toEqual({catalog:true,saved:false,snapshot:undefined})
+    expect(await read(hidden)).toEqual({catalog:true,snapshot:undefined})
   await expect(read({withheld:true},catalog())).rejects.toThrow("View definitions changed")
   await expect(read({withheld:true},definitions,{...me,environmentId:"prod"})).rejects.toThrow("Workspace changed")
   await expect(read({withheld:true,scope:"elsewhere/dev"})).rejects.toThrow("Invalid order")
   for (const invalid of [{},{masked:[]},{values:{}},{values:{amount:1.5}}])
-    expect(await read(invalid)).toEqual({catalog:true,saved:false,snapshot:undefined})
+    expect(await read(invalid)).toEqual({catalog:true,snapshot:undefined})
   const mixed = {...records({}),records:[{...order,withheld:true},{...order,scope:"elsewhere/dev"}],total:{count:2,approximate:false}}
   await expect(session(me,definitions,balances,open,mixed).work()).rejects.toThrow("Invalid order")
   expect(await session(me,definitions,new Response("{"),open,definitions,me).work())
-    .toEqual({catalog:true,saved:false,snapshot:undefined})
+    .toEqual({catalog:true,snapshot:undefined})
   await expect(session(me,definitions,new Response("{"),open,definitions,{...me,user:{id:"other"}}).work())
     .rejects.toThrow("Workspace changed")
 })

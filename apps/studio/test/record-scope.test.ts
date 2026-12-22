@@ -112,14 +112,19 @@ test("a conflicting catalog scope refuses before listing records", async () => {
 test("the paired API must advertise a compatible record read before dispatch", () => {
   const prefix="/v1/objects/{type}/{id}/"
   const get=(schema:unknown)=>({get:{responses:{"200":{content:{"application/json":{schema}}}}}})
-  const supports = recordReads({paths:{[prefix+"links"]:{post:{}},[prefix+"history"]:get({properties:{versions:{}}}),
-    [prefix+"lineage"]:get({properties:{fieldProvenance:{}}})}})
-  expect(supports).toEqual({changes:false,links:false,history:false,lineage:false,fieldSources:true})
+  const field=(names:readonly string[])=>({properties:Object.fromEntries(names.map(name=>[name,{}]))})
+  const changes={properties:{...field(["objectType","id","truncated"]).properties,versions:{type:"array",
+    items:field(["version","commit","logicalTime","definitionsVersion","changedProperties","reportedSource"])}}}
+  const supports = recordReads({paths:{[prefix+"links"]:{post:{}},[prefix+"lineage"]:get(changes)}})
+  expect(supports).toEqual({changes:true,links:false,history:true,lineage:true,fieldSources:true})
+  expect(recordReads({paths:{[prefix+"history"]:get(changes),[prefix+"lineage"]:get({properties:{fieldProvenance:{}}})}}))
+    .toEqual({changes:false,links:false,history:false,lineage:false,fieldSources:false})
   const unavailable = recordReads({paths:{}})
   for (const [name,section] of [["objectLinks",""],["evidence","History"],["objectTimeline",""],["fieldLineage","amount"],["evidence","Lineage"]] as const)
     expect(()=>requireRecordRead(unavailable,name,section)).toThrow("Record read unavailable")
   expect(()=>requireRecordRead(supports,"fieldLineage","amount")).not.toThrow()
-  expect(()=>requireRecordRead(supports,"evidence","Lineage")).toThrow()
+  expect(()=>requireRecordRead(supports,"evidence","History")).not.toThrow()
+  expect(()=>requireRecordRead(supports,"objectLinks","")).toThrow()
   expect(()=>requireRecordRead(supports,"objects","")).not.toThrow()
   const ref = get({$ref:"#/components/schemas/Links"})
   const links=recordReads({paths:{[prefix+"links"]:ref},components:{schemas:{Links:{properties:{objectType:{},id:{},items:{}}}}}})

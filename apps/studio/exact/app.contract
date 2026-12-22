@@ -8,7 +8,7 @@ use Viewport, Language, ShellLinks, Title from "./app-frame.contract"
 use ShellState, PageNotice, ShellBoot, SkeletonPage, PageCanvas from "./shell.contract"
 use ActionRefusal from "./action.contract"
 use Profile, SessionResult, Preferences, OrganizationSwitcher, AccountEntry from "./app-account.contract"
-use SavedPage, Book, SavedDashboards, Operations, DashboardContent, LocalScreen from "./app-dashboards.contract"
+use Book, Operations, DashboardContent, LocalScreen from "./app-dashboards.contract"
 use ActionResult, CashDesk, OrderInbox, OrderDetail from "./app-orders.contract"
 use Connectors from "./app-connectors.contract"
 use Dataset, Studio from "./app-data.contract"
@@ -71,7 +71,7 @@ component App
   derive identityShown = current(identity) and !failed(identity) and mountedPin == identity.workspacePin
   derive accountOnly = painted and !failed(identity) and !identity.signedOut and identity.pin != "" and identity.org == ""
   derive watchingOrders = identityShown and !identity.signedOut and !accountOnly and !usingApps and !changing and current(c) and (c.work.local or ((nav.tab == "operations" or identity.browserTools) and identity.workspacePin != ""))
-  derive orderDetails = c.work.local or (nav.tab == "operations" and !viewRoute and (top(nav).name != "work" or (top(nav).params.page != "@route.views" and top(nav).params.page != "@route.saved")))
+  derive orderDetails = c.work.local or (nav.tab == "operations" and !viewRoute and (top(nav).name != "work" or top(nav).params.page != "@route.views"))
   resource b = orderBook(c.work.local ? identity.pin : identity.workspacePin, orderDetails) when watchingOrders as shape Book else empty()
   derive bookReady = watchingOrders and current(b) and !pending(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
   derive bookShown = watchingOrders and current(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
@@ -213,8 +213,6 @@ component App
   action clearWorkspaceView
     close("org-switcher")
     peeking = false
-    selected = ""
-    scope = ""
     reviewing = ""
     lastTicket = ""
     agentReply = ""
@@ -223,7 +221,7 @@ component App
   action clearLostWorkspace
     clearWorkspaceView()
     nav = open(nav, "/")
-  task closeLostWorkspace when workspaceSeen and (accountOnly or identity.signedOut) and (organizationsOpen or top(nav).name != "operations" or selected != "" or scope != "" or reviewing != "" or editorDirty)
+  task closeLostWorkspace when workspaceSeen and (accountOnly or identity.signedOut) and (organizationsOpen or top(nav).name != "operations" or reviewing != "" or editorDirty)
     after(1, clearLostWorkspace)
   action appliedSwitch
     match switched
@@ -325,8 +323,6 @@ component App
     after(3000, retryOrders)
   action changeLayout(id: string)
     layout = id
-  state selected = ""
-  state scope = ""
   derive workBook = bookKnown ? b : c.work
   derive watchingDashboards = !changing and identityShown and !identity.signedOut and !usingApps and current(c) and c.work.local
   resource previews = localScreens() when watchingDashboards as shape PreviewScreen[] else empty()
@@ -344,8 +340,6 @@ component App
     refresh previews
   task reconnect when watchingDashboards and failed(previews)
     after(1500, syncScreens)
-  derive showingSaved = accessReady and nav.tab == "operations" and top(nav).name == "work" and top(nav).params.page == "@route.saved" and workBook.pages.map(p => p.id).includes("@route.saved")
-  derive chosenDashboard = scope == identity.workspacePin ? selected : ""
   state pinnedView = ""
   state pinnedScope = ""
   derive chosenView = viewRoute ? top(nav).params.viewName : ""
@@ -461,14 +455,6 @@ component App
     refresh readings
   task refreshReadings when showingViews and !pending(readings) and !failed(readings)
     every(30000, pollViews)
-  resource pages = saved(chosenDashboard, identity.workspacePin) when showingSaved as shape SavedPage[] else empty()
-  action openDashboard(id: string, pin: string)
-    selected = id
-    scope = pin
-  action reloadPage
-    refresh pages
-  task updates when showingSaved and !pending(pages) and !failed(pages)
-    every(30000, reloadPage)
   derive compact = viewport.width < 820
   derive coreShell = painted and !failed(identity) and !identity.signedOut and !changing and !accountOnly and !usingApps and (nav.tab != "studio" or studioActive or studioSettling)
   derive retainedPageLimit = 24
@@ -778,8 +764,6 @@ component App
                                               if draft.drawer
                                                 CashDesk()
                                               DashboardContent(plan=draft, book=workBook, overview=false, layout=layout, changeLayout=changeLayout, pick=chooseWork, inspect=inspect)
-                                    else if e.name == "work" and e.params.page == "@route.saved"
-                                      SavedDashboards(still=viewport.prefersReducedMotion, selected=chosenDashboard, pages=pages, unavailable=failed(pages), loading=!current(pages), openDashboard=openDashboard, reloadPage=reloadPage)
                                     else if viewsHome or viewRoute or (e.name == "work" and e.params.page == "@route.views")
                                       InstalledViews(identity=identity.pin, narrow=(viewport.width < 950 or (viewport.width < 1050 and !floating and !slim)), selected=chosenView, expected=viewScope, linkedRow=chosenRow, visit=visitRow, pages=readings, unavailable=(failed(readings) or !accessReady), loading=(!showingViews or !current(readings) or awaitingSavedRow), choose=chooseView, reloadPage=refreshViews, filter=(restoringList ? rowQuery : ""), segment=(restoringList ? rowGroup : "all"), remember=rememberList, initialPanel=(panelContext == viewContext ? lastPanel : "overview"), keepPanel=keepPanel, draftMode=(restoringDraft ? draftAction : ""), draftKey=(restoringDraft ? draftKey : ""), draftText=(restoringDraft ? draftText : ""), startDraft=startDraft, editDraft=editDraft, discardDraft=discardReview, message=(showingReceipt ? savedMessage : ""), receipt=(showingReceipt ? savedReceipt : ""), hide=hideReceipt, saved=onReview)
                                         SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" or (e.name == "work" and e.params.page == "@route.drafts") ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")

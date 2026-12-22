@@ -101,7 +101,7 @@ test("headless tools use the session catalog, keep native calls and bind cursors
   expect(pages.filter((p:{owner:string}) => p.owner === "ontology")).toEqual([{id:"Ontology",owner:"ontology"}])
   expect(pages).not.toContainEqual({id:"Dashboards",owner:"dashboards"})
   expect(pages).toContainEqual({id:"Views",owner:"dashboards"})
-  for (const id of ["Saved","Automations","Connectors","Orders","Overview"])
+  for (const id of ["Automations","Connectors","Orders","Overview"])
     expect(pages.some((page:{id:string})=>page.id===id)).toBe(false)
   expect(paths).toContain("/v1/views/purchasing.balances")
   change("second")

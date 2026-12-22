@@ -19,9 +19,7 @@ export function recordReads(api: unknown) {
   return {
     changes,
     links: supported(prefix + "links", "get", ["objectType", "id", "items"]),
-    history: changes || supported(prefix + "history", "get", ["objectType", "id", "versions", "truncated"]),
-    lineage: changes || supported(prefix + "lineage", "get", ["sourceRecordRef", "documentRef", "mappingPin"]),
-    fieldSources: changes || supported(prefix + "lineage", "get", ["fieldProvenance"]),
+    history: changes, lineage: changes, fieldSources: changes,
   }
 }
 
@@ -503,36 +501,6 @@ export async function objectLinks(send: (path: string, init: RequestInit) => Pro
   return { items: links, more: doc.next !== undefined && doc.next !== null && doc.next !== "" }
 }
 
-export async function evidence(send: (path: string, init: RequestInit) => Promise<Response>, type: string, id: string, pin: string, section: string) {
-  const validSegment = (s: string) => valid(s) && s !== "." && s !== ".." && !/[\\/]/.test(s)
-  if (!pin || !validSegment(type) || !valid(id) || id === "." || id === ".." || !["Lineage", "History"].includes(section))
-    throw Error("Invalid record")
-  const { request, query, confirm } = await workspace(send, pin)
-  const path = "/api/host/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/"
-  const doc: unknown = JSON.parse(await request(path + (section === "Lineage" ? "lineage" : "history") + "?" + query))
-  await confirm()
-  if (!dict(doc)) throw Error("Invalid evidence")
-  if (section === "Lineage") {
-    const source = doc.sourceRecordRef
-    const document = doc.documentRef
-    const mapping = doc.mappingPin
-    if (!dict(source) || !dict(document) || !dict(mapping) ||
-        !valid(source.system) || !valid(source.record) || !valid(document.system) || !valid(document.record) ||
-        !valid(mapping.artifactId) || !valid(mapping.version)) throw Error("Incomplete lineage")
-    return [pair("Source", source.system + " · " + source.record), pair("Document", document.system + " · " + document.record),
-      pair("Mapping", mapping.artifactId + " · " + mapping.version)]
-  }
-  if (doc.id !== id || doc.objectType !== type || !Array.isArray(doc.versions)) throw Error("Invalid history")
-  const entries = doc.versions.map(v => {
-    if (!dict(v) || !Number.isSafeInteger(v.version) || !Number.isSafeInteger(v.commit) || !dict(v.writer))
-      throw Error("Invalid version")
-    const writer = v.writer.kind === "mapping" ? "Mapping" : v.writer.kind === "action" && valid(v.writer.actionId) ? v.writer.actionId : "Update"
-    return pair("Version " + v.version, writer + " · Commit " + v.commit)
-  })
-  if (doc.truncated === true) entries.push(pair("History", "Earlier versions omitted"))
-  return entries
-}
-
 export type TimelineEvent = {
   id: string
   version: number
@@ -544,68 +512,7 @@ export type TimelineEvent = {
   mapping: string
 }
 
-export async function objectTimeline(send: (path: string, init: RequestInit) => Promise<Response>, type: string, id: string, pin: string) {
-  const validSegment = (s: string) => valid(s) && s !== "." && s !== ".." && !/[\\/]/.test(s)
-  if (!pin || !validSegment(type) || !valid(id) || id === "." || id === "..") throw Error("Invalid record")
-  const { request, query, confirm } = await workspace(send, pin)
-  const path = "/api/host/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/history?" + query
-  const doc: unknown = JSON.parse(await request(path))
-  if (!dict(doc) || doc.id !== id || doc.objectType !== type || !Array.isArray(doc.versions) ||
-      doc.versions.length > 64 || typeof doc.truncated !== "boolean") throw Error("Invalid history")
-  const events = doc.versions.map((version): TimelineEvent => {
-    if (!dict(version) || typeof version.version !== "number" || typeof version.commit !== "number" ||
-        typeof version.logicalTime !== "number" || !Number.isSafeInteger(version.version) || version.version < 1 ||
-        !Number.isSafeInteger(version.commit) || version.commit < 0 || !Number.isSafeInteger(version.logicalTime) ||
-        version.logicalTime < 0 || version.logicalTime > 8640000000000000 || !dict(version.writer)) throw Error("Invalid history")
-    const writer = version.writer
-    let kind = "Other update"
-    let source = "Source details unavailable"
-    let document = "Document details unavailable"
-    let mapping = "Mapping details unavailable"
-    if (writer.kind === "mapping" && dict(writer.lineage)) {
-      kind = "Mapped from source"
-      const lineage = writer.lineage
-      const sourceRef = lineage.sourceRecordRef
-      const documentRef = lineage.documentRef
-      const mappingPin = lineage.mappingPin
-      if (dict(sourceRef) && valid(sourceRef.system) && valid(sourceRef.record)) source = sourceRef.system + " · " + sourceRef.record
-      if (dict(documentRef) && valid(documentRef.system) && valid(documentRef.record)) document = documentRef.system + " · " + documentRef.record
-      if (dict(mappingPin) && valid(mappingPin.artifactId) && valid(mappingPin.version)) mapping = mappingPin.artifactId + " · " + mappingPin.version
-    } else if (writer.kind === "action" && valid(writer.actionId)) {
-      kind = "Action · " + writer.actionId
-    }
-    return { id: String(version.version), version: version.version, commit: version.commit,
-      recordedAt: new Date(version.logicalTime).toISOString(), writer: kind, source, document, mapping }
-  }).reverse()
-  await confirm()
-  return { events, truncated: doc.truncated }
-}
-
 export type FieldLineage = { field: string; source: string; mapping: string; transform: string; observedAt: string; recordedAt: string; sourceFields: string[]; upstream: string[] }
-
-export async function fieldLineage(send: (path: string, init: RequestInit) => Promise<Response>, type: string, id: string, pin: string, field: string): Promise<FieldLineage | null> {
-  const validSegment = (s: string) => valid(s) && s !== "." && s !== ".." && !/[\\/]/.test(s)
-  if (!valid(field)) return null
-  if (!pin || !validSegment(type) || !valid(id) || id === "." || id === ".." || !validSegment(field)) throw Error("Invalid field")
-  const { request, query, confirm } = await workspace(send, pin)
-  const path = "/api/host/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/lineage?" + query
-  const doc: unknown = JSON.parse(await request(path))
-  if (!dict(doc) || !dict(doc.fieldProvenance)) throw Error("Invalid lineage")
-  const raw: unknown = doc.fieldProvenance[field]
-  await confirm()
-  if (raw === undefined) return null
-  if (!dict(raw) || !dict(raw.source) || !valid(raw.source.system) || !valid(raw.source.record) ||
-      !valid(raw.mappingVersion) || !valid(raw.recordedAt) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(raw.recordedAt) ||
-      (raw.observedAt !== undefined && (!valid(raw.observedAt) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(raw.observedAt))) ||
-      (raw.transform !== undefined && !valid(raw.transform)) ||
-      (raw.sourceFields !== undefined && (!Array.isArray(raw.sourceFields) || raw.sourceFields.length > 128 || !raw.sourceFields.every(valid))) ||
-      (raw.upstream !== undefined && (!Array.isArray(raw.upstream) || raw.upstream.length > 128 || !raw.upstream.every(value => dict(value) && valid(value.objectType) && valid(value.id) && Number.isSafeInteger(value.version)))))
-    throw Error("Invalid field lineage")
-  return { field, source: raw.source.system + " · " + raw.source.record, mapping: raw.mappingVersion,
-    transform: valid(raw.transform) ? raw.transform : "", observedAt: valid(raw.observedAt) ? raw.observedAt : "",
-    recordedAt: raw.recordedAt, sourceFields: Array.isArray(raw.sourceFields) ? raw.sourceFields : [],
-    upstream: Array.isArray(raw.upstream) ? raw.upstream.map(value => String(value.objectType) + " · " + String(value.id) + " · v" + String(value.version)) : [] }
-}
 
 export async function reply(send: (path: string, init: RequestInit) => Promise<Response>, question: string) {
   const q = question.trim().toLowerCase()
