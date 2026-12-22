@@ -11,7 +11,7 @@ use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
 use RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 use Board, BoardView, BoardEvent from "./board.contract"
-use Artifact, ArtifactNews, ArtifactShelf, ArtifactSource, ArtifactNotice, ArtifactPage, ArtifactSave, ArtifactsPage, artifactLinks, blankArtifact, noNews from "./artifacts.contract"
+use Artifact, ArtifactNews, ArtifactShelf, ArtifactAsk, ArtifactResult, ArtifactNotice, artifactProblem, spaceName, ArtifactPage, ArtifactSave, ArtifactsPage, artifactLinks, blankArtifact, noNews from "./artifacts.contract"
 
 shape Membership
   id: string
@@ -616,7 +616,7 @@ component WorkSpace
   derive place = !aside ? page : apps.map(a => a.id).includes(lastPage) ? lastPage : firstPage
   derive spaceId = match first(apps.filter(a => a.id == place)) { case some(app) => app.space, case none => match first(groups) { case some(group) => group.id, case none => "" } }
   derive homes = spaces.filter(s => s.id != "studio")
-  resource stored = artifacts(pin, ArtifactSource(page="", filter="", term=""), writing.lang) when apps.length > 0 as shape ArtifactShelf else empty()
+  resource stored = artifacts(pin, [], writing.lang) when apps.length > 0 as shape ArtifactShelf else empty()
   action keepPage
     lastPage = page
   task holdPage when !aside and apps.map(a => a.id).includes(page) key=page
@@ -731,13 +731,31 @@ component WorkArtifacts
     testing: string
     manageTest: action
     recount: action
+  mutation changed as shape ArtifactResult then settle
+  state asked = noNews()
   state said = noNews()
+  state problem = ""
+  state settled = ""
   derive open = page == "@artifacts" ? "" : page.slice(10)
-  action finish(news: ArtifactNews)
-    said = news
+  action submit(ask: ArtifactAsk)
+    if !pending(changed)
+      problem = ""
+      asked = ArtifactNews(op=(ask.op == "pin" and !ask.pinned ? "unpin" : ask.op == "dashboard" ? "save" : ask.op), title=ask.title, place=spaceName(spaces, ask.space), id=ask.id, version=ask.version)
+      send changed = changeArtifact(pin, ask)
+  action settle
+    match changed
+      case some(result)
+        problem = artifactProblem(result.outcome)
+        if result.outcome == "done"
+          said = ArtifactNews(asked, id=result.id, version=result.version)
+          settled = result.id + ":" + `${result.version}`
+          if asked.op == "delete" and open != ""
+            visit("@artifacts", "")
+      case none
+        problem = artifactProblem("offline")
     again()
-    if news.op == "delete" and open != ""
-      visit("@artifacts", "")
+  action undo
+    submit(ArtifactAsk(op="restore", id=said.id, version=said.version, title=said.title, space="", pinned=false, page="", filter="", term="", layout="", sort="", down=false, tiles=[]))
   action dismiss
     said = noNews()
   action openArtifact(id: string)
@@ -749,7 +767,7 @@ component WorkArtifacts
   view
     if open == ""
       column class=Island flex=1
-        ArtifactsPage(pin=pin, items=list.filter(i => i.space == space), loading=loading, unavailable=unavailable, space=space, spaces=spaces, compact=compact, open=openArtifact, done=finish, again=again, testing=testing, manageTest=manageTest)
+        ArtifactsPage(items=list.filter(i => i.space == space), busy=pending(changed), problem=problem, settled=settled, loading=loading, unavailable=unavailable, space=space, spaces=spaces, compact=compact, open=openArtifact, submit=submit, again=again, testing=testing, manageTest=manageTest)
     else
       match first(list.filter(i => i.id == open))
         case some(item)
@@ -758,7 +776,7 @@ component WorkArtifacts
               WorkBoard(saved=item, space=item.space, spaces=spaces, keptArtifact=again, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected="", compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
             case none
               column class=Island flex=1
-                ArtifactPage(pin=pin, item=item, spaces=spaces, open=openList, done=finish, again=again, testing=testing, manageTest=manageTest)
+                ArtifactPage(pin=pin, item=item, spaces=spaces, busy=pending(changed), problem=problem, settled=settled, open=openList, submit=submit, testing=testing, manageTest=manageTest)
         case none
           column class=Island flex=1
             if loading
@@ -770,7 +788,7 @@ component WorkArtifacts
                 button class=WorkButton press=(unavailable ? again : showAll) testId="artifact-all"
                   text (unavailable ? t("Try again") : t("Show all"))
     if said.op != ""
-      ArtifactNotice(pin=pin, news=said, done=finish, open=openArtifact, dismiss=dismiss)
+      ArtifactNotice(news=said, busy=pending(changed), problem="", undo=undo, open=openArtifact, dismiss=dismiss)
 
 shape InboxGroup
   id: string
@@ -1387,7 +1405,7 @@ component WorkBoard
       if saving
         ArtifactSave(pin=pin, kinds=(board.all > 0 and !board.incomplete ? ["view", "chart"] : ["view"]), draft=draftArtifact, spaces=spaces, done=savedArtifact, cancel=stopSave)
     if said.op != ""
-      ArtifactNotice(pin=pin, news=said, done=savedArtifact, open=openSaved, dismiss=clearNews)
+      ArtifactNotice(news=said, busy=false, problem="", undo=clearNews, open=openSaved, dismiss=clearNews)
     row flex=1 min-width=0 min-height=0 gap="space.md"
       column class=Island flex=(split ? "none" : 1) width=(split ? listWidth(viewport.width) : "auto") display=(paned and !split ? "none" : "flex")
         if !compact or !showPane

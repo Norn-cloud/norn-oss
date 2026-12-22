@@ -2224,7 +2224,6 @@ export const messages = {
   "Choose what to show": "اختر ما تريد عرضه",
   "Count": "العدد",
   "Choose up to 8.": "اختر 8 كحد أقصى.",
-  "Artifacts": "المحفوظات",
   "Saved items are unavailable": "المحفوظات غير متاحة",
   "Nothing saved here yet": "لا توجد محفوظات هنا بعد",
   "Open a list, choose More, then Save to space.": "افتح قائمة واختر المزيد ثم حفظ في المساحة.",

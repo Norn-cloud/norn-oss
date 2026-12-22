@@ -66,24 +66,24 @@ export async function changeArtifact(send: Send, adapters: readonly WorkAdapter[
 const number = (value: number) => new Intl.NumberFormat("en").format(value)
 const emptyChart = () => chartData({ kind: "bar", format: { style: "number", digits: 0 }, series: [{ id: "records", label: "" }], points: [] })
 
-async function loadFigure(send: Send, adapters: readonly WorkAdapter[], pin: string, { page, filter, term }: Source, locale: string) {
+async function loadFigure(send: Send, adapters: readonly WorkAdapter[], pin: string, { id, page, filter, term }: Source & { id: string }, locale: string) {
   const work = await openWork(send, adapters, page, pin, { locale })
   const list = await work.adapter.load(work.context), query = term.trim().toLowerCase()
   const metric = list.metrics.find(item => item.id === filter), known = !!metric || filter === "attention" || filter === "all"
   await work.check()
-  if (work.incomplete || !known) return { state: known ? "partial" : "gone", count: "", chart: emptyChart() }
+  if (work.incomplete || !known) return { id, state: known ? "partial" : "gone", count: "", chart: emptyChart() }
   const rows = list.rows.filter(row => (metric ? Object.hasOwn(row.contributions, filter) : filter === "all" || row.attention) &&
     (!query || [row.title, row.id, row.status, row.owner].some(item => item.toLowerCase().includes(query))))
   const counts = new Map<string, number>()
   for (const lane of list.lanes ?? []) counts.set(lane.label, 0)
   for (const row of rows) if (row.status) counts.set(row.status, (counts.get(row.status) ?? 0) + 1)
   const points = [...counts].filter(([, value]) => value > 0).map(([label, value]) => ({ id: label, label, values: [value] }))
-  return { state: "ready", count: number(rows.length), chart: points.length ? chartData({ kind: "bar", format: { style: "number", digits: 0 }, series: [{ id: "records", label: "" }], points }) : emptyChart() }
+  return { id, state: "ready", count: number(rows.length), chart: points.length ? chartData({ kind: "bar", format: { style: "number", digits: 0 }, series: [{ id: "records", label: "" }], points }) : emptyChart() }
 }
 
 export async function loadShelf(send: Send, adapters: readonly WorkAdapter[], pin: string, raw: unknown, locale: string) {
-  const source = raw as Source
-  return source.page
-    ? { items: [], figure: await loadFigure(send, adapters, pin, source, locale) }
-    : { items: await loadArtifacts(send, adapters, pin, locale), figure: { state: "", count: "", chart: emptyChart() } }
+  const sources = raw as readonly (Source & { id: string })[]
+  if (!sources.length) return { items: await loadArtifacts(send, adapters, pin, locale), figures: [] }
+  return { items: [], figures: await Promise.all(sources.map(source => loadFigure(send, adapters, pin, source, locale)
+    .catch(() => ({ id: source.id, state: "failed", count: "", chart: emptyChart() })))) }
 }
