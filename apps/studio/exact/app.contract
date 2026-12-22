@@ -740,7 +740,8 @@ component App
                                       case some(draft)
                                         column gap=16
                                           row align-items="center" gap=12 flex-wrap="wrap"
-                                            Title(label=draft.title, level=2, grow=true, tid="draft-title")
+                                            column flex=1 min-width=200
+                                              Title(label=draft.title, level=2, grow=false, tid="draft-title")
                                             if draft.ticket != ""
                                               text (draft.revision == 1 ? t("New draft") : t("Proposed update")) font="type.meta" color="ink.amber"
                                             text (draft.drawer ? t("Practice mode") : t("Sample data")) font="type.meta" color="ink.muted" testId=`screen-revision-${draft.revision}`

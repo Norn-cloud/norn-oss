@@ -99,7 +99,7 @@ test("stacked charts lay values on their bases and scale to the tallest stack", 
   expect(c.high).toBeGreaterThanOrEqual(150)
   expect(c.low).toBe(0)
   expect(c.ticks.every(t => t.label !== "")).toBe(true)
-  expect(c.summary).toContain("3 points from 1 Dec to 3 Dec")
+  expect(c.summary).toContain("1 Dec – 3 Dec")
   expect(c.gutter).toBeGreaterThanOrEqual(28)
 })
 
@@ -249,7 +249,7 @@ test("a formatter owns every value text, so charts read like the table beside th
   expect(c.points[0]!.values.map(v => v.shown)).toEqual(["$12,900", "$34,800"])
   expect(c.points[0]!.total).toBe("$47,700")
   expect(c.ticks.map(t => t.label)).toEqual(c.ticks.map(t => money(t.value)))
-  expect(c.summary).toContain("scale $0 to $")
+  expect(c.summary).toContain("$0 – $")
 })
 
 test("hollow series stay distinct without colour: outlined bars and dashed lines", () => {

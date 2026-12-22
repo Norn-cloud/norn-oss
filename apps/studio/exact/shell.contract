@@ -141,7 +141,7 @@ component PageHeader
       column flex=1 min-width=0 gap=6
         text title role="heading" aria-level=level font="type.stat" letter-spacing=(locale.lang.startsWith("ar") ? "0" : "-0.025em") overflow-wrap="anywhere" testId=tid
         if subtitle != ""
-          text subtitle font="type.meta" color="ink.muted" direction=(ltr ? "ltr" : "inherit") white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=subtitle testId=`${tid}-subtitle`
+          text subtitle font="type.meta" color="ink.muted" direction=(ltr ? "ltr" : "inherit") align-self="flex-start" max-width="100%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=subtitle testId=`${tid}-subtitle`
       row align-items="center" gap=8 flex-shrink=0 flex-wrap="wrap"
         children
 

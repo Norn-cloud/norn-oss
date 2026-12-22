@@ -172,10 +172,7 @@ export function chartData(input: ChartInput): ChartData {
     return { id: p.id, label: p.label, total: series.length > 1 && values.some(v => v.present) ? show(sum) : "", values }
   })
   const first = points[0], last = points[points.length - 1]
-  const summary = state === "loading" ? "Loading chart" : state === "empty" ? "No data" :
-    `${input.kind === "line" || input.kind === "area" ? "Line" : "Bar"} chart of ${series.map(s => s.label).join(", ")}` +
-    `, ${points.length} ${points.length === 1 ? "point" : "points"} from ${first!.label} to ${last!.label}` +
-    `, scale ${show(scale.low)} to ${show(scale.high)}`
+  const summary = state === "ready" ? `${first!.label} – ${last!.label}, ${show(scale.low)} – ${show(scale.high)}` : ""
   return {
     kind: input.kind, state, unit, summary, low: scale.low, high: scale.high, lined, group: (groups === 1 ? 44 : groups * 22) + "px",
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10),

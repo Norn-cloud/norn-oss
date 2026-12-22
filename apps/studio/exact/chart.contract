@@ -80,6 +80,7 @@ component Chart
   derive rtl = page.dir == "rtl"
   derive count = chart.points.length
   derive ready = chart.state == "ready" and count > 0
+  derive described = ready ? `${title}. ${chart.lined ? t("Line chart") : t("Bar chart")}. ${chart.summary}` : title
   derive shown = active >= 0 and active < count ? active : count - 1
   action pick(i: number)
     if ready
@@ -138,23 +139,22 @@ component Chart
             text chartCaption(captions, i, s.label) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
         if chart.unit != ""
           text chart.unit font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" testId=`${tid}-unit`
-      row gap="space.md" align-items="center" flex-wrap="wrap" min-height="size.line" min-width=0 aria-live="polite" testId=`${tid}-readout`
-        if ready and !table
-          for p in chart.points.slice(shown, shown + 1) key=p.id
-            text p.label direction="ltr" font="type.meta" font-weight=600 color="ink.primary" overflow-wrap="anywhere"
-            for v, i in p.values key=v.id
-              row gap="space.xs" align-items="center" min-width=0
-                ChartSwatch(tone=v.tone, hollow=v.hollow)
-                text v.shown font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" aria-label=`${chartCaption(captions, i, v.series)} ${v.shown}`
-            if p.total != ""
-              row gap="space.xs" align-items="baseline" min-width=0
-                text t("Total") font="type.meta" color="ink.muted" white-space="nowrap"
-                text p.total font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
+      if !table or !ready
+        row gap="space.md" align-items="center" flex-wrap="wrap" min-height="size.line" min-width=0 aria-live="polite" testId=`${tid}-readout`
+          if ready
+            for p in chart.points.slice(shown, shown + 1) key=p.id
+              text p.label direction="ltr" font="type.meta" font-weight=500 color="ink.primary" overflow-wrap="anywhere"
+              for v, i in p.values key=v.id
+                row gap="space.xs" align-items="center" min-width=0
+                  ChartSwatch(tone=v.tone, hollow=v.hollow)
+                  text v.shown font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" aria-label=`${chartCaption(captions, i, v.series)} ${v.shown}`
+              if p.total != ""
+                row gap="space.xs" align-items="baseline" min-width=0
+                  text t("Total") font="type.meta" color="ink.muted" white-space="nowrap"
+                  text p.total font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
       if table and ready
         scroll flex=1 min-height=0 min-width=0 overflow-x="auto" testId=`${tid}-table`
-          table width="100%" border-spacing=0
-            caption text-align="start" padding="0 space.md space.sm"
-              text chart.summary font="type.meta" color="ink.muted"
+          table width="100%" border-spacing=0 aria-label=described
             thead
               tr
                 th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="start" scope="col"
@@ -166,10 +166,10 @@ component Chart
               for p in chart.points key=p.id
                 tr
                   th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="start" scope="row"
-                    text p.label direction="ltr" color="ink.primary" font-weight=500
+                    text p.label direction="ltr" text-align=(rtl ? "right" : "left") color="ink.primary" font-weight=500
                   for v, i in p.values key=v.id
                     td font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="end"
-                      text v.shown color=(v.present ? "ink.primary" : "ink.muted") direction="ltr"
+                      text v.shown color=(v.present ? "ink.primary" : "ink.muted") font-variant-numeric="tabular-nums" direction="ltr" text-align=(rtl ? "left" : "right")
       else
         row flex=1 min-height=0 min-width=0 gap="space.md"
           column width=chart.gutter flex-shrink=0 gap="space.sm" aria-hidden=true
@@ -212,7 +212,7 @@ component Chart
                             if v.present and (v.lone or i == active)
                               row position="absolute" inset-inline-start="50%" top=`${v.y + (v.value >= 0 ? 0 : v.h)}%` width=0 height=0 align-items="center" justify-content="center"
                                 view width="space.md" height="space.md" flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" border-style="solid" border-width="size.stroke" border-color=chartInk(v.tone) background-color=(v.hollow ? "surface.ground" : chartInk(v.tone))
-              view position="absolute" inset=0 display="flex" align-items="center" justify-content="center" tabindex=(ready ? 0 : -1) role="img" aria-label=chart.summary aria-busy=(chart.state == "loading") cursor=(ready ? "pointer" : "default") border-radius="radius.row" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
+              view position="absolute" inset=0 display="flex" align-items="center" justify-content="center" tabindex=(ready ? 0 : -1) role="img" aria-label=described aria-busy=(chart.state == "loading") cursor=(ready ? "pointer" : "default") border-radius="radius.row" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
                 :focus-visible
                   outline="focus.ring solid rail.focus" outline-offset="focus.ring"
                 if ready

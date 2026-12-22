@@ -144,10 +144,10 @@ component Operations
   derive rows = book.rows.filter(o => page == "@route.orders" or (page == "@route.outstanding" and o.open) or (page == "@route.paid" and !o.open) or (page == "@route.flagged" and o.flagged))
   view
     column gap=16 testId="operations"
-      PageHeader(title=page, subtitle=(book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + (book.local ? t("Sample data") : t("Read only"))), ltr=true, level=1, tid="work-title")
+      PageHeader(title=(page == "@route.summary" ? t("Overview") : page), subtitle=(book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + (book.local ? t("Sample data") : t("Read only"))), ltr=true, level=1, tid="work-title")
         if page == "@route.summary"
           button class=PrimaryAction press=pick("@route.outstanding") testId="review"
-            text `Review outstanding (${book.open})`
+            text `${t("Review outstanding")} (${book.open})`
       if page == "@route.summary"
         match first(book.overview.filter(plan => plan.id == layout))
           case none
@@ -185,23 +185,23 @@ component DashboardContent
                 text "Purchasing data unavailable" font="type.row" color="ink.muted"
               else if block.kind == "row"
                 if !overview
-                  text (t("All purchase orders") + " · " + book.range + (book.currency == "" ? "" : " · " + book.currency)) font="type.meta" color="ink.muted" direction="ltr"
+                  text (book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + t("All purchase orders")) font="type.meta" color="ink.muted" direction="ltr" align-self="flex-start"
                 row gap=16 flex-wrap="wrap"
                   for tile in block.tiles key=tile.id
                     match first(book.metrics.filter(m => m.id == tile.id))
                       case some(metric)
-                        button press=explain(metric.id) aria-label=`Trace ${metric.label} · ${metric.value}` aria-pressed=(traceKey == metric.id) title="Show contributing orders" flex=1 min-width=96 display="flex" text-align="start" background-color="transparent" border-width=0 color="ink.primary" padding=0 cursor="pointer"
+                        button press=explain(metric.id) aria-label=`${t("Trace")} ${metricLabel(metric.id, metric.label)} · ${metric.value}` aria-pressed=(traceKey == metric.id) title=t("Show contributing orders") flex=1 min-width=96 display="flex" text-align="start" background-color="transparent" border-width=0 color="ink.primary" padding=0 cursor="pointer"
                           :focus-visible
                             outline="2px solid rail.focus" outline-offset=-2
-                          Metric(label=metric.label, value=metric.value, tone=(tile.tone == "norn" ? metric.tone : tile.tone), share=metric.share, tid=(overview ? metric.id : `${block.id}-${metric.id}`))
+                          Metric(label=metricLabel(metric.id, metric.label), value=metric.value, tone=(tile.tone == "norn" ? metric.tone : tile.tone), share=metric.share, tid=(overview ? metric.id : `${block.id}-${metric.id}`))
                       case none
-                        text "Metric unavailable" font="type.row" color="ink.muted"
+                        text t("Metric unavailable") font="type.row" color="ink.muted"
                 for trace in block.tiles.filter(tile => tile.id == traceKey) key=trace.id
                   column padding=16 gap=10 background-color="surface.well" border-radius=16 testId="metric-trace"
                     row align-items="center" gap=12
-                      text (trace.id == "total" ? "Total order value" : trace.id == "received" ? "Receipts in the ledger" : trace.id == "due" ? "Order value less recorded receipts" : "Orders with an outstanding balance") flex=1 font="type.strong"
-                      button class=PillAction press=explain("") aria-label="Close breakdown"
-                        text "Done"
+                      text (trace.id == "total" ? t("Total order value") : trace.id == "received" ? t("Receipts in the ledger") : trace.id == "due" ? t("Order value less recorded receipts") : t("Orders with an outstanding balance")) flex=1 font="type.strong"
+                      button class=PillAction press=explain("") aria-label=t("Close breakdown")
+                        text t("Done")
                     scroll max-height=260
                       column gap=4
                         for o in book.rows.filter(order => (trace.id == "due" or trace.id == "unpaid") ? order.open : true) key=o.id
@@ -214,16 +214,17 @@ component DashboardContent
                 text block.text color="ink.muted" font="type.row"
               else if block.kind == "review"
                 button class=PillAction press=pick("@route.outstanding")
-                  text "Review outstanding orders"
+                  text t("Review outstanding orders")
               else if block.kind == "chart"
                 Chart(chart=book.chart, title=t("Orders by date"), captions=[t("Received"), t("Outstanding")], height=320, inspect=inspect, tid="orders-chart")
                 if overview
                   row align-items="center" gap=12 flex-wrap="wrap"
-                    text `${book.share}% received · ${book.range}` font="type.meta" color="ink.muted" testId="collection-share" flex=1 direction="ltr"
-                    OptionControl(options=book.layouts, selected=layout, label="Dashboard view", pick=changeLayout, tid="layout")
+                    text `${book.share}% ${t("received")}` font="type.meta" color="ink.muted" testId="collection-share" flex=1
+                    OptionControl(options=book.layouts, selected=layout, label=t("Dashboard view"), pick=changeLayout, tid="layout")
               else if block.kind == "orders"
                 OrderRows(limit=book.previewRows, columns=book.columns, rows=(block.text == "all" ? book.rows : block.text == "flagged" ? book.rows.filter(o => o.flagged) : openOrders), inspect=inspect, pick=pick, destination=(block.text == "all" ? "@route.orders" : block.text == "flagged" ? "@route.flagged" : "@route.outstanding"))
 
+fn metricLabel(id: string, fallback: string): string = id == "total" ? t("Order value") : id == "received" ? t("Received") : id == "due" ? t("Outstanding") : id == "unpaid" ? t("Open orders") : fallback
 fn orderColumn(id: string): string = id == "order" ? t("Order") : id == "customer" ? t("Customer") : id == "day" ? t("Date") : id == "status" ? t("Status") : id == "amount" ? t("Order value") : t("Balance")
 fn orderStatus(status: string): string = status == "Paid" ? t("Paid") : status == "Part paid" ? t("Part paid") : t("Awaiting receipt")
 fn orderRank(o: Order, column: number): number = match first(o.ranks.slice(column, column + 1)) { case some(rank) => rank, case none => 0 }
@@ -262,7 +263,7 @@ component OrderRows
       row align-items="center" gap="space.md" flex-wrap="wrap"
         text title role="heading" aria-level=2 font="type.strong" flex="1 1 auto"
         input class=TextField value=term input=search placeholder=t("Order or customer") aria-label=t("Order or customer") width=210 max-width="100%"
-      Grid(grid=grid, label=title, height=(72 + 41 * max(3, min(12, listed.length))), selectable=false, emptyLabel=t("No matching orders"), sort=sort, more=extend, open=inspect, tid="order")
+      Grid(grid=grid, label=title, height=(71 + 41 * max(3, min(12, listed.length))), selectable=false, emptyLabel=t("No matching orders"), sort=sort, more=extend, open=inspect, tid="order")
       if destination != "" and found.length > limit
         button class=PillAction press=all
           text (destination == "@route.orders" ? t("View all orders") : destination == "@route.flagged" ? t("View flagged orders") : t("View outstanding orders"))
