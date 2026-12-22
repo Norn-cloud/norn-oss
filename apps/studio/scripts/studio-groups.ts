@@ -1,12 +1,12 @@
 import type { Group } from "../exact/blueprint.ts"
 import { safeName, checkBlueprint } from "./studio-project.ts"
-import { choice, entry, fieldValue, keyFor, type Active, type Form } from "./studio-form.ts"
+import { choice, entry, fieldValue, stableKey, type Active, type Form } from "./studio-form.ts"
 
 const assertCanAssign = ({editor}: Active) => {
   if (!editor.assign) throw Error("Access management permission required.")
 }
 const groupList = (ctx: Active) => ctx.project.groups ?? []
-const groupKey = (label: string, key: string) => key || keyFor(label)
+const groupKey = (label: string, key: string) => key || stableKey(label)
 
 function identity(ctx: Active, id: string) {
   return ctx.people.find(person => person.id === id)?.name ?? "Former member"

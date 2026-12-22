@@ -5,6 +5,10 @@ import { record, type Send } from "./work-session.ts"
 
 type Route = [pin: string, app: string, section: string, item: string, locale?: string]
 
+class Refused extends Error {
+  constructor(message: string, readonly field: string) { super(message) }
+}
+
 async function request(send: Send,[pin,app,section,item,locale=""]: Route, change?: {stamp:string;input:unknown}) {
   const confirm = async () => {
     if (!pin || (await accountProfile(send)).pin !== pin) throw Error("Account changed. Reload to continue.")
@@ -23,7 +27,7 @@ async function request(send: Send,[pin,app,section,item,locale=""]: Route, chang
   const data: unknown = await response.json()
   await confirm()
   if (!record(data)) throw Error("Could not read the Studio response.")
-  if (!response.ok) throw Error(typeof data.message === "string" ? data.message : "The change could not be completed.")
+  if (!response.ok) throw new Refused(typeof data.message === "string" ? data.message : "The change could not be completed.",typeof data.field === "string" ? data.field : "")
   return data
 }
 
@@ -41,9 +45,9 @@ export async function studioEdit(send: Send,...args: [pin: string, app: string, 
   try {
     const data = await request(send,[pin,app,section,item,typeof locale === "string" ? locale : ""],{stamp,input})
     if (data.ok !== true || !Array.isArray(data.lines)) throw Error("Refresh to confirm whether the command completed.")
-    return {...data as Outcome,trace:(data as Outcome).trace ?? []}
+    return {...data as Outcome,field:"",trace:(data as Outcome).trace ?? []}
   } catch (error) {
-    return {ok:false,outcome:"",stopped:"",observed:"",checks:[],app,section,item,message:error instanceof Error ? error.message : "Check the connection and reload.",
+    return {ok:false,outcome:"",stopped:"",observed:"",checks:[],app,section,item,field:error instanceof Refused ? error.field : "",message:error instanceof Error ? error.message : "Check the connection and reload.",
       restart:false,lines:[],samples:[],trace:[]}
   }
 }

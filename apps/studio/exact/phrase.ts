@@ -67,7 +67,7 @@ export function phraseBook(table: Table) {
     if (text.includes("\n")) return text.split("\n").map(part => say(part, words)).join("\n")
     for (const { key, form } of patterns) {
       const slots = text.endsWith(".") && key.endsWith("}") ? undefined : form.exec(text)?.groups
-      if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : name === "details" ? detail(value, words) : value.split(" · ").map(part => list(part, words)).join(" · ")])), isolate)
+      if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : name === "details" ? detail(value, words) : name === "input" ? say(value[0]!.toUpperCase() + value.slice(1), noWords) : value.split(" · ").map(part => list(part, words)).join(" · ")])), isolate)
     }
     if (/^\+ (?!\d)/.test(text)) return "+ " + say(text.slice(2), words)
     for (const separator of [" · ", " → ", " / "]) if (text.includes(separator)) return split(text, separator, part => say(part, words))

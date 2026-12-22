@@ -1,10 +1,10 @@
 import type { AppField } from "../exact/blueprint.ts"
 import { defaultPipeline } from "../exact/pipeline.ts"
-import { bool, choice, entry, fieldValue, keyFor, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
+import { bool, choice, entry, fieldValue, stableKey, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 
 const kinds = [choice("text","Text"),choice("int","Whole number"),choice("bool","Yes or no"),choice("date","Date")]
 const describe = (options: {id:string;label:string}[], key: string) => options.find(o => o.id === key)?.label ?? key
-const id = (v: Values, existing?: {key:string}) => existing?.key ?? (fieldValue(v,"key") || keyFor(fieldValue(v,"label")))
+const id = (v: Values, existing?: {key:string}) => existing?.key ?? (fieldValue(v,"key") || stableKey(fieldValue(v,"label")))
 const identify = (f: Form, label: string, existing?: {label:string;key:string}) => {
   f.field("label",label,existing?.label)
   if (!existing) f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
