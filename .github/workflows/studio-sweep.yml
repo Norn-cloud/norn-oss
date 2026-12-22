@@ -40,10 +40,14 @@ on:
         description: Pushed commit to build the sample's pages from, this branch when empty
         type: string
         default: ""
+      app:
+        description: App ID of the sample's pages, so two samples at one address keep separate browser storage
+        type: string
+        default: cloud.norn.demo
 permissions:
   contents: read
 concurrency:
-  group: sweep-${{ github.ref_name }}-${{ contains(fromJSON('["main","ui/product-train","product/integration"]'), github.ref_name) && github.run_id || format('{0}|{1}|{2}|{3}|{4}|{5}|{6}', inputs.only, inputs.tests, inputs.rebuild, inputs.cli, inputs.pages, inputs.base, inputs.commit) }}
+  group: sweep-${{ github.ref_name }}-${{ contains(fromJSON('["main","ui/product-train","product/integration"]'), github.ref_name) && github.run_id || format('{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}', inputs.only, inputs.tests, inputs.rebuild, inputs.cli, inputs.pages, inputs.base, inputs.commit, inputs.app) }}
   cancel-in-progress: true
 jobs:
   pages:
@@ -98,7 +102,7 @@ jobs:
         working-directory: apps/studio
         env:
           EXACT_STUDIO_SAMPLE: "1"
-          EXACT_STUDIO_ID: cloud.norn.demo
+          EXACT_STUDIO_ID: ${{ inputs.app }}
           EXACT_STUDIO_ORIGIN: ${{ inputs.pages }}
           EXACT_STUDIO_BASE: ${{ inputs.base }}
         run: |
