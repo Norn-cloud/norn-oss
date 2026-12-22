@@ -450,10 +450,11 @@ const days = (object: GeneratedObject | undefined, row: CellRow, id: string, loc
 const awaited = (object: GeneratedObject | undefined, row: CellRow, id: string, locale: string) => days(object, row, id, locale).filter(day => !object?.detail.stamped.includes(day.id.slice(id.length + 1)))
 
 function deadlines(typed: Typed, object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[], locale: string) {
-  return joinedRows(object, row, held).flatMap(({ type, item }) => {
+  const own = awaited(object, row, "own", locale), known = new Set(own.map(day => day.at))
+  return own.concat(joinedRows(object, row, held).flatMap(({ type, item }) => {
     const target = typed(type)
     return !target?.path || target.path.starts.includes(stageOf(target, item)) || movesOn(target, item) ? awaited(target, item, type + ":" + item.id, locale).map(day => ({ ...day, label: target!.label + " · " + day.label })) : []
-  }).concat(awaited(object, row, "own", locale))
+  }).filter(day => !known.has(day.at)))
 }
 
 type Rows = ReadonlyMap<string, readonly CellRow[]>
