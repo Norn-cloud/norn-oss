@@ -791,7 +791,7 @@ component WorkArtifacts
                 button class=WorkButton press=onward testId="artifact-all"
                   text (unavailable ? t("Try again") : t("Show all"))
     if said.op != ""
-      ArtifactNotice(news=said, busy=pending(changed), problem="", undo=undo, open=openArtifact, dismiss=dismiss)
+      ArtifactNotice(news=said, compact=compact, busy=pending(changed), problem="", undo=undo, open=openArtifact, dismiss=dismiss)
 
 shape InboxGroup
   id: string
@@ -1404,11 +1404,11 @@ component WorkBoard
   derive filterChoices = Options(board.filters, items=board.filters.items.map(o => Choice(o, label=filterTerm(o.id, board.incomplete, board.waiting, board.all))), pills=true)
   derive note = !ready or !board.available or (board.all == 0 and !board.incomplete) ? "" : term != "" ? countText(board.count, writing.lang) : activeMetric != "" ? activeMetric + " · " + countText(board.count, writing.lang) : asked ? "" : sorted ? filterTerm(filter, board.incomplete, board.waiting, board.all) : countText(board.all, writing.lang)
   view
-    dialog id="save-artifact" close=closedSave closedby="any" aria-label=t("Save to space") width=420 max-width="92vw" box-sizing="border-box" padding=0 max-height="88vh" overflow-y="auto" border-radius="radius.island" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel" testId="save-artifact"
+    dialog id="save-artifact" close=closedSave closedby="any" aria-label=t("Save to space") width="26rem" max-width="92vw" box-sizing="border-box" padding=0 max-height="88vh" overflow-y="auto" border-radius="radius.island" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel" testId="save-artifact"
       if saving
         ArtifactSave(pin=pin, kinds=(board.all > 0 and !board.incomplete ? ["view", "chart"] : ["view"]), draft=draftArtifact, spaces=spaces, done=savedArtifact, cancel=stopSave)
     if said.op != ""
-      ArtifactNotice(news=said, busy=false, problem="", undo=clearNews, open=openSaved, dismiss=clearNews)
+      ArtifactNotice(news=said, compact=compact, busy=false, problem="", undo=clearNews, open=openSaved, dismiss=clearNews)
     row flex=1 min-width=0 min-height=0 gap="space.md"
       column class=Island flex=(split ? "none" : 1) width=(split ? listWidth(viewport.width) : "auto") display=(paned and !split ? "none" : "flex")
         if !compact or !showPane

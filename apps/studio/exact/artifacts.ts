@@ -16,7 +16,7 @@ const none: Source & { layout: string; sort: string; down: boolean } = { page: "
 function shown(item: Artifact, titles: ReadonlyMap<string, string>, locale: string) {
   const { content, id, version, space, title, partial, pinned, maker, mine, at } = item
   const single = content.kind === "dashboard" ? none : { ...none, ...content }
-  return { id, version, space, title, partial, pinned, maker, mine, kind: content.kind, icon: icons[content.kind], day: localDate(localDayOf(at), locale),
+  return { id, version, space, title, partial, pinned, maker, mine, kind: content.kind, icon: icons[content.kind], source: "symbol:" + icons[content.kind], day: localDate(localDayOf(at), locale),
     page: single.page, filter: single.filter, term: single.term, layout: single.layout, sort: single.sort, down: single.down, from: titles.get(single.page) ?? "",
     tiles: content.kind === "dashboard" ? content.tiles.map((tile, at) => ({ id: String(at), title: tile.title, figure: tile.figure, page: tile.page, filter: tile.filter, term: tile.term, from: titles.get(tile.page) ?? "" })) : [] }
 }

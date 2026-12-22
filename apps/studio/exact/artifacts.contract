@@ -24,6 +24,7 @@ shape Artifact
   mine: bool
   kind: string
   icon: string
+  source: string
   day: string
   page: string
   filter: string
@@ -81,8 +82,8 @@ fn artifactKind(kind: string): string = kind == "dashboard" ? t("Dashboard") : k
 fn artifactAsk(op: string, item: Artifact): ArtifactAsk = ArtifactAsk(op=op, id=item.id, version=item.version, title=item.title, space=item.space, pinned=item.pinned, page=item.page, filter=item.filter, term=item.term, layout=item.layout, sort=item.sort, down=item.down, tiles=item.tiles)
 fn artifactProblem(outcome: string): string = outcome == "changed" ? t("This changed in the meantime. Check it and try again.") : outcome == "missing" ? t("This is no longer available.") : outcome == "full" ? t("This workspace can’t hold more saved items. Delete some first.") : outcome == "page" ? t("You can’t save something you can’t open.") : outcome == "offline" ? t("Couldn’t save this. Check your connection, then try again.") : ""
 fn artifactSaid(news: ArtifactNews): string = news.op == "delete" ? t("“{name}” deleted", name=news.title) : news.op == "restore" ? t("“{name}” restored", name=news.title) : news.op == "move" ? t("“{name}” moved to {place}", name=news.title, place=news.place) : news.op == "pin" ? t("“{name}” pinned", name=news.title) : news.op == "unpin" ? t("“{name}” unpinned", name=news.title) : news.op == "rename" ? t("Renamed to “{name}”", name=news.title) : news.place == "" ? t("“{name}” saved", name=news.title) : t("“{name}” saved to {place}", name=news.title, place=news.place)
-fn blankArtifact(): Artifact = Artifact(id="", version=0, space="", title="", partial=false, pinned=false, maker="", mine=false, kind="view", icon="", day="", page="", filter="", term="", layout="", sort="", down=false, from="", tiles=[])
-fn artifactLinks(items: Artifact[]): SpaceArtifacts = SpaceArtifacts(items=items.slice(0, 5).map(i => ArtifactLink(id=i.id, kind=i.kind, icon=("symbol:" + i.icon), title=i.title, note=i.maker, pinned=i.pinned)), total=items.length)
+fn blankArtifact(): Artifact = Artifact(id="", version=0, space="", title="", partial=false, pinned=false, maker="", mine=false, kind="", icon="", source="", day="", page="", filter="", term="", layout="", sort="", down=false, from="", tiles=[])
+fn artifactLinks(items: Artifact[]): SpaceArtifacts = SpaceArtifacts(items=items.slice(0, 5).map(i => ArtifactLink(id=i.id, kind=i.kind, icon=i.source, title=i.title, note=i.maker, pinned=i.pinned)), total=items.length)
 fn noSources(): ArtifactSource[] = []
 fn noNews(): ArtifactNews = ArtifactNews(op="", title="", place="", id="", version=0)
 fn spaceName(spaces: Choice[], id: string): string = match first(spaces.filter(s => s.id == id)) { case some(s) => s.label, case none => "" }
@@ -90,6 +91,7 @@ fn spaceName(spaces: Choice[], id: string): string = match first(spaces.filter(s
 component ArtifactNotice
   props
     news: ArtifactNews
+    compact: bool
     busy: bool
     problem: string
     undo: action
@@ -97,12 +99,12 @@ component ArtifactNotice
     dismiss: action
   action show
     open(news.id)
+  action leave
+    dismiss()
   task clear when problem == "" and !busy key=`${news.id}:${news.op}:${news.version}`
-    after(10000, dismiss)
+    after(10000, leave)
   view
-    row role="status" align-items="center" gap="space.md" position="fixed" bottom="space.xl" inset-inline-end="space.xl" z-index=8 max-width="calc(100vw - 40px)" box-sizing="border-box" padding="space.md space.lg" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" box-shadow="shadow.panel" testId="artifact-notice"
-      @media (max-width: 819px)
-        bottom=100
+    row role="status" align-items="center" gap="space.md" position="fixed" bottom=(compact ? "6.5rem" : "space.xl") inset-inline-end="space.xl" z-index=8 max-width="90vw" box-sizing="border-box" padding="space.md space.lg" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" box-shadow="shadow.panel" testId="artifact-notice"
       image glyph(problem == "" ? "checkmark" : "alert") class=IconControl color=(problem == "" ? "ink.emerald" : "ink.rose") aria-hidden=true
       text (problem == "" ? artifactSaid(news) : problem) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
       if news.op == "delete"
