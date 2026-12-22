@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use norn_cell::engine::SqlEngine;
 use serde::Deserialize;
@@ -356,6 +356,7 @@ pub struct LiveReads {
     bytes: AtomicUsize,
     trimmed: AtomicUsize,
     recent: Mutex<Recent>,
+    turn: Mutex<()>,
 }
 
 impl LiveReads {
@@ -529,6 +530,7 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
 struct Subscription {
     line: Arc<Line>,
     sent: Option<Arc<Answer>>,
+    seen: u64,
 }
 
 pub struct LiveSession {
@@ -782,12 +784,13 @@ impl LiveSession {
             actor: self.actor.clone(),
             scope: Arc::clone(&self.scope),
         };
+        let seen = reads.epoch();
         let line = reads.line(question, cell.now_ms());
         let sent = request.since.filter(|_| self.changes).and_then(|digest| {
             line.since(&digest)
                 .or_else(|| Some(reads.answer(&line, cell)).filter(|now| now.digest == digest))
         });
-        let mut subscription = Subscription { line, sent };
+        let mut subscription = Subscription { line, sent, seen };
         let resumed = subscription.sent.is_some();
         let mut out = self.update(reads, cell, &id, &mut subscription);
         if resumed
@@ -846,6 +849,7 @@ impl LiveSession {
         cell: &dyn LiveCell,
         wanted: impl Fn(&Question) -> bool,
     ) -> Vec<Outgoing> {
+        let epoch = reads.epoch();
         let rules = cell.rules();
         let moved = self.rules.as_ref() != Some(&rules);
         let mut out = if moved {
@@ -859,12 +863,47 @@ impl LiveSession {
             if !moved && !wanted(&subscription.line.question) {
                 continue;
             }
+            subscription.seen = epoch;
             out.extend(self.update(reads, cell, id, subscription));
             if out.last() == Some(&EXPIRED) {
                 break;
             }
         }
         self.subscriptions = subscriptions;
+        out
+    }
+
+    #[must_use]
+    pub fn overdue(&self, reads: &LiveReads) -> bool {
+        let epoch = reads.epoch();
+        self.subscriptions.values().any(|held| held.seen < epoch)
+    }
+
+    pub fn refresh_oldest(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
+        if self.rules.as_ref() != Some(&cell.rules()) {
+            return self.refresh(reads, cell);
+        }
+        let turn = match reads.turn.try_lock() {
+            Ok(turn) => turn,
+            Err(TryLockError::Poisoned(turn)) => turn.into_inner(),
+            Err(TryLockError::WouldBlock) => return Vec::new(),
+        };
+        let epoch = reads.epoch();
+        let oldest = self
+            .subscriptions
+            .iter()
+            .filter(|(_, held)| held.seen < epoch)
+            .min_by_key(|(_, held)| held.seen)
+            .map(|(id, _)| id.clone());
+        let Some((id, mut subscription)) =
+            oldest.and_then(|id| self.subscriptions.remove_entry(&id))
+        else {
+            return Vec::new();
+        };
+        subscription.seen = epoch;
+        let out = self.update(reads, cell, &id, &mut subscription);
+        drop(turn);
+        self.subscriptions.insert(id, subscription);
         out
     }
 
