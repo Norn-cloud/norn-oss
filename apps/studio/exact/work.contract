@@ -61,7 +61,6 @@ shape WorkDetail
   waiting: string
   attention: bool
   next: string
-  nextForm: string
   facts: WorkDatum[]
   intake: string
   evidence: ReviewSource[]
@@ -300,7 +299,6 @@ fn effectText(effect: string, summary: string): string = effect == "irreversible
 fn listed(value: string): string = value.split(", ").join(t(", "))
 fn outcomeText(item: WorkOutcome): string = item.kind == "moves" ? t("Moves this record to") + " " + item.value + "." : item.kind == "records" ? t("Adds") + " " + item.value + "." : item.kind == "uses" ? t("Uses up") + " " + item.value + "." : item.kind == "starts" ? t("Starts") + " " + item.value + " " + (item.detail == "day-start" ? t("at the next local day start") : t("after") + " " + item.detail) + "." : item.kind == "updates" ? t("Updates this record.") : item.kind == "change" ? t("Records the change.") : item.value
 fn stepConsequence(step: WorkStep): string = step.reveal ? t("This opens the protected value for this review. Access is recorded.") : step.outcomes.length > 0 ? step.outcomes.map(item => outcomeText(item)).join(" ") : step.consequence
-fn nextText(row: WorkRow): string = row.nextForm == "reveal" ? t("Reveal") + " " + row.next : row.nextForm == "count" ? row.next + " " + t("actions available") : row.next
 
 fn viewFor(remembered: string, key: string, options: Choice[]): string = match first(options.filter(o => remembered.split("|").includes(key + "=" + o.id))) { case some(o) => o.id, case none => match first(options) { case some(o) => o.id, case none => match first(remembered.split("|").filter(entry => entry.startsWith(key + "="))) { case some(entry) => entry.slice(key.length + 1), case none => "list-detail" } } }
 fn countText(count: number, lang: string): string = counted(count, lang, t("1 record"), t("2 records"), t("records (few)"), t("records (many)"), t("records"))
@@ -890,7 +888,7 @@ component AppInbox
       button class=WorkLink press=openQueue aria-label=(t("Open queue") + " · " + inbox.title) testId=`inbox-open-${inbox.id}` padding="5px 9px"
         @media (min-width: 820px)
           min-height=34
-        text inbox.title color="ink.primary" font="type.strong" flex="0 1 auto" min-width="min-content" overflow-wrap="break-word"
+        text inbox.title color="ink.primary" font="type.strong" flex="0 0 auto" max-width="65%" overflow-wrap="break-word"
         if inbox.available and !inbox.incomplete and inbox.waiting > 0
           text `${inbox.waiting}` color="ink.muted" font="type.meta"
         view flex=1
@@ -915,7 +913,7 @@ component AppInbox
       else
         for record in inbox.rows key=record.id
           button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
-            WorkListLabel(initials=record.initials, icon=record.icon, title=record.title, amount=record.amount, amountLabel="", status=(record.next == "" ? record.status : nextText(record)), tone=record.tone, reference=record.reference, aside=record.aside)
+            WorkListLabel(initials=record.initials, icon=record.icon, title=record.title, amount=record.amount, amountLabel="", status=record.status, tone=record.tone, reference=record.reference, aside=record.aside)
         if inbox.waiting > inbox.rows.length
           button class=WorkLink press=openQueue align-self="flex-start" margin="6px 6px 0"
             text (t("Open queue") + ` · ${inbox.waiting} ` + t("waiting for you")) font="type.meta"

@@ -1879,7 +1879,6 @@ export const messages = {
   "Refine the search to see them.": "ضيّق البحث لعرضها.",
   "A record with this number already exists. Use a different number.": "يوجد سجل بهذا الرقم. استخدم رقمًا آخر.",
   "One of the records you chose can’t be used here. Choose another one.": "أحد السجلات التي اخترتها لا يصلح هنا. اختر سجلًا آخر.",
-  "actions available": "إجراءات متاحة",
   "Choose a workspace": "اختر مساحة عمل",
   "Couldn’t load your workspaces. Check your connection and try again, or sign in again.": "تعذّر تحميل مساحات العمل. تحقّق من الاتصال وحاول مرة أخرى، أو سجّل الدخول من جديد.",
   "Change account": "تغيير الحساب",
