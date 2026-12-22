@@ -28,6 +28,7 @@ function copy(from: string, to: string) {
   const target = join(stage,to)
   mkdirSync(dirname(target),{recursive:true})
   copyFileSync(from,target)
+  chmodSync(target,0o644)
   files.push(to)
 }
 function assets(base: string, prefix: string) {
