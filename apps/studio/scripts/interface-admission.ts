@@ -5,18 +5,9 @@ import type { Limits } from "../exact/cardinality.ts"
 import { admitSegments } from "./control-admission.ts"
 import { admitShell, renderRoutes, shellDefinition } from "./shell-admission.ts"
 import { admitExplorer } from "./explorer-admission.ts"
-import { admitBindings, coverageSurfaces } from "./binding-admission.ts"
-import { checkCoverage, readConfig } from "./coverage-admission.ts"
+import { admitBindings } from "./binding-admission.ts"
 import { admitPanels, renderPanels } from "./panel-admission.ts"
 import { workspaceNavigation } from "../exact/navigation.ts"
-
-let admittedCoverage: ReturnType<typeof checkCoverage> | undefined
-
-function admitCoverage(projection:Parameters<typeof coverageSurfaces>[0]) {
-  admittedCoverage ??= checkCoverage(readConfig(join(import.meta.dir,"../ui-coverage.json")),coverageSurfaces(projection))
-  if (admittedCoverage.failures.length) throw Error("UI coverage refused: " + admittedCoverage.failures.map(d => d.rule + " " + d.subject).slice(0,5).join(", "))
-  return admittedCoverage.summary
-}
 
 const seam = "\n\0\n"
 
@@ -41,7 +32,6 @@ export function admitInterface(dir:string, limits?:Limits, preview = false) {
   const explorer = admitExplorer(dir)
   const bindings = admitBindings(dir)
   const panels = admitPanels(dir)
-  const coverage = admitCoverage(bindings.projection)
   for (const space of shell.projection.spaces) {
     for (const preview of [true,false]) workspaceNavigation(shell.projection.spaces,space.id,preview,{})
     for (const app of space.apps) for (const page of app.pages) {
@@ -61,5 +51,5 @@ export function admitInterface(dir:string, limits?:Limits, preview = false) {
     .filter(page => page.audience !== "preview")
     .map(({id,source}) => ({id,owner:app.id,source}))))
   const contracts = splitAppTemplate(dir,contract)
-  return {contract:Object.values(contracts).join("\n"),contracts,faces,remote:{pages,tools:remote},evidence,shell:shell.projection,explorer:explorer.projection,bindings:bindings.projection,coverage}
+  return {contract:Object.values(contracts).join("\n"),contracts,faces,remote:{pages,tools:remote},evidence,shell:shell.projection,explorer:explorer.projection,bindings:bindings.projection}
 }

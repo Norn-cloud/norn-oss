@@ -38,6 +38,26 @@ For projects using `relationshipReachability` in `norn.json`, pin release checks
 
 Creating a link can disclose the identity or existence of a record. The cell checks the lineage of the decision and both endpoints at commit, including marked identity fields. This also applies when the compiler infers a link from a pin. Permission to reveal a value does not authorize declassification of a relationship. Keep the markings intact. When a workflow only needs to compare private evidence, pin the authorized records and check the subject and scope without adding a public association. Test the actual commit and a denied read.
 
+## Screen coverage
+
+Set `uiCoverage` in `norn.json` to make a missing screen fail `norn check`:
+
+```json
+"uiCoverage": { "surfaces": "ui-surfaces.json", "exceptions": "ui-exceptions.json", "engine": false }
+```
+
+Each capability needs an admitted binding, a control on a page people can open, and the result of using it. Seeing, doing and authoring are separate needs. A form that changes a record must show both the committed and the refused result. The rule also fails when a screen calls something that is not declared, such as a removed route.
+
+The capabilities come from the compiled project: objects, states, actions, views and refusals. With `engine` set to true they also include every route, command, tool, definition kind, value type and public engine module. A new one needs a screen unless the engine classifies it next to its declaration.
+
+`ui-surfaces.json` is generated and records a digest of each source it was read from. Changing a source without generating the file again fails the check.
+
+An exception names one subject, a mode, an owner, a reason and an expiry date at most 92 days away. It fails after that date, and as soon as the gap is closed. There are no wildcards.
+
+The check runs on the whole project. A single `--source` file and `--artifacts` input skip it. Older CLI builds ignore this key.
+
+The evidence is structural: it shows that a control exists and that its page reads the result. It does not show that the feature works for a real person. Test that in the running app.
+
 ## Separate recording from approval
 
 For an authorized same-person blind count, use the [paired count example](../../crates/norn-cli/tests/fixtures/v2/count_recording.ts) with its [scenario](../../crates/norn-cli/tests/fixtures/v2/count_recording.scenario.json). The same person may open and finish a count. Bind `issuerField` to the immutable authenticated issuer of the standing grant. The engine checks that the issuer differs from the counter, rechecks live authority on retries, matches the source key, consumes the subject and records an immutable observation. Keep balance changes and independent decisions outside those steps. Exercise a different actor, a revoked authorization, a mismatched source, a major difference and a retry. Confirm a denied attempt leaves the subject and any existing evidence intact.

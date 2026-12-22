@@ -1,0 +1,607 @@
+{
+  "format": "norn-ui-exceptions/1",
+  "exceptions": [
+    {
+      "subject": "command:add",
+      "mode": "author",
+      "owner": "studio",
+      "reason": "Studio lists packs. Copying and updating a pack is available on the command line only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:cell backup",
+      "mode": "author",
+      "owner": "operations",
+      "reason": "Available on the command line only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:cell restore",
+      "mode": "author",
+      "owner": "operations",
+      "reason": "Available on the command line only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:cell verify-proof consistency",
+      "mode": "author",
+      "owner": "records",
+      "reason": "Available on the command line only. A receipt should show this proof.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:cell verify-proof inclusion",
+      "mode": "author",
+      "owner": "records",
+      "reason": "Available on the command line only. A receipt should show this proof.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:dashboard",
+      "mode": "author",
+      "owner": "reports",
+      "reason": "Authored as source files only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:explain",
+      "mode": "author",
+      "owner": "studio",
+      "reason": "Studio shows the refusal text. The full explanation is available on the command line only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:introspect",
+      "mode": "author",
+      "owner": "data",
+      "reason": "Drafting a model from a file is available on the command line only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:osi export",
+      "mode": "author",
+      "owner": "reports",
+      "reason": "Metric import and export are available on the command line only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:osi import",
+      "mode": "author",
+      "owner": "reports",
+      "reason": "Metric import and export are available on the command line only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:osi scaffold",
+      "mode": "author",
+      "owner": "reports",
+      "reason": "Metric import and export are available on the command line only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:pack diff",
+      "mode": "author",
+      "owner": "studio",
+      "reason": "Studio lists packs. Copying and updating a pack is available on the command line only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:pack update",
+      "mode": "author",
+      "owner": "studio",
+      "reason": "Studio lists packs. Copying and updating a pack is available on the command line only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:question",
+      "mode": "author",
+      "owner": "reports",
+      "reason": "Authored as source files only.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "command:serve drive",
+      "mode": "author",
+      "owner": "data",
+      "reason": "File approval runs in a separate host and has no screen in Studio.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "kind:affine",
+      "mode": "author",
+      "owner": "studio",
+      "reason": "Written in source files only. Studio has no editor for it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "kind:lexicon",
+      "mode": "author",
+      "owner": "studio",
+      "reason": "Written in source files only. Studio has no editor for it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "kind:rule",
+      "mode": "author",
+      "owner": "studio",
+      "reason": "Written in source files only. Studio has no editor for it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "kind:view",
+      "mode": "author",
+      "owner": "studio",
+      "reason": "Written in source files only. Studio has no editor for it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-api/explore",
+      "mode": "see",
+      "owner": "engine",
+      "reason": "No host reaches this module. Connect it or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-api/intelligence_routes",
+      "mode": "see",
+      "owner": "engine",
+      "reason": "No host reaches this module. Connect it or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-api/net",
+      "mode": "see",
+      "owner": "engine",
+      "reason": "No host reaches this module. Connect it or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-api/principal_member",
+      "mode": "see",
+      "owner": "engine",
+      "reason": "No host reaches this module. Connect it or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-api/refusal_disclosure",
+      "mode": "see",
+      "owner": "engine",
+      "reason": "No host reaches this module. Connect it or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-api/science_routes",
+      "mode": "see",
+      "owner": "engine",
+      "reason": "No host reaches this module. Connect it or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-cell/compose",
+      "mode": "see",
+      "owner": "data",
+      "reason": "No host uses it. Connect it or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-checker/agent",
+      "mode": "see",
+      "owner": "checker",
+      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-checker/connector_path",
+      "mode": "see",
+      "owner": "checker",
+      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-checker/consumption",
+      "mode": "see",
+      "owner": "checker",
+      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-checker/join_graph",
+      "mode": "see",
+      "owner": "checker",
+      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-checker/lifecycle_soundness",
+      "mode": "see",
+      "owner": "checker",
+      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-checker/lifecycle_writes",
+      "mode": "see",
+      "owner": "checker",
+      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-checker/parameter",
+      "mode": "see",
+      "owner": "checker",
+      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-checker/posting",
+      "mode": "see",
+      "owner": "checker",
+      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-checker/soundness",
+      "mode": "see",
+      "owner": "checker",
+      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-checker/table_analysis",
+      "mode": "see",
+      "owner": "checker",
+      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-olap-datafusion/compose",
+      "mode": "see",
+      "owner": "reports",
+      "reason": "No host uses it. Combining reports is planned.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-olap-datafusion/datafusion",
+      "mode": "see",
+      "owner": "reports",
+      "reason": "No host uses it. Combining reports is planned.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-olap-datafusion/datalog_bridge",
+      "mode": "see",
+      "owner": "reports",
+      "reason": "No host uses it. Combining reports is planned.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-olap-datafusion/live_introspect",
+      "mode": "see",
+      "owner": "data",
+      "reason": "No host uses it. Waiting for a decision to connect or remove it.",
+      "expires": "2027-01-31"
+    },
+    {
+      "subject": "module:norn-olap-datafusion/remote",
+      "mode": "see",
+      "owner": "analytics",
+      "reason": "Off by default. Waiting for a decision to connect or remove it.",
+      "expires": "2027-01-31"
+    },
+    {
+      "subject": "module:norn-olap-datafusion/sql_guard",
+      "mode": "see",
+      "owner": "data",
+      "reason": "No host uses it. Waiting for a decision to connect or remove it.",
+      "expires": "2027-01-31"
+    },
+    {
+      "subject": "module:norn-olap-datafusion/telemetry",
+      "mode": "see",
+      "owner": "analytics",
+      "reason": "No host uses it. Usage reports are planned.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "module:norn-projections/tool_manifest",
+      "mode": "see",
+      "owner": "engine",
+      "reason": "No host reaches this module. Connect it or remove it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "refusal:company_leave.route_condition",
+      "mode": "see",
+      "owner": "studio",
+      "reason": "The leave app declares this refusal but no action returns it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:GET /v1/definitions/{}",
+      "mode": "see",
+      "owner": "reports",
+      "reason": "Automations and saved dashboards still call this removed route. Move them to a declared route or remove the calls.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:GET /v1/definitions:list",
+      "mode": "see",
+      "owner": "reports",
+      "reason": "Automations and saved dashboards still call this removed route. Move them to a declared route or remove the calls.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:GET /v1/drive/item",
+      "mode": "see",
+      "owner": "data",
+      "reason": "File approval runs in a separate host and has no screen in Studio.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:GET /v1/guest/access",
+      "mode": "see",
+      "owner": "access",
+      "reason": "Guest access runs in the local server only and has no screen yet.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:GET /v1/guest/audit",
+      "mode": "see",
+      "owner": "access",
+      "reason": "Guest access runs in the local server only and has no screen yet.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:GET /v1/issues",
+      "mode": "see",
+      "owner": "support",
+      "reason": "The report-a-problem form and list are planned as generated screens.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:GET /v1/issues/{id}",
+      "mode": "see",
+      "owner": "support",
+      "reason": "The report-a-problem form and list are planned as generated screens.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:GET /v1/labels",
+      "mode": "see",
+      "owner": "language",
+      "reason": "Screens read labels from the installed model. This route has no screen.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:GET /v1/objects/{}/{}/history",
+      "mode": "see",
+      "owner": "records",
+      "reason": "The record page still calls this removed route. Record links are being rebuilt.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:GET /v1/objects/{}/{}/links",
+      "mode": "see",
+      "owner": "records",
+      "reason": "The record page still calls this removed route. Record links are being rebuilt.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:GET /v1/runs/{}",
+      "mode": "see",
+      "owner": "automation",
+      "reason": "Workflow runs still call this removed route. The workflow page is being replaced.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:GET /v1/subscribe",
+      "mode": "see",
+      "owner": "records",
+      "reason": "Screens refresh on request. Live updates are not connected yet.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:GET /v2/analytics/manifest",
+      "mode": "see",
+      "owner": "analytics",
+      "reason": "Off by default. Waiting for a decision to connect or remove it.",
+      "expires": "2027-01-31"
+    },
+    {
+      "subject": "route:GET /v2/search/manifest",
+      "mode": "see",
+      "owner": "search",
+      "reason": "Off by default. Search is planned for the command menu.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /git/{org}/{env}/{repo}/compact",
+      "mode": "do",
+      "owner": "analytics",
+      "reason": "Repository hosting is off. Waiting for a decision to keep or remove it.",
+      "expires": "2027-01-31"
+    },
+    {
+      "subject": "route:POST /v1/cell:provision",
+      "mode": "do",
+      "owner": "studio",
+      "reason": "Studio releases use plan and apply. First provisioning has no screen.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v1/guest/evidence",
+      "mode": "do",
+      "owner": "access",
+      "reason": "Guest access runs in the local server only and has no screen yet.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v1/guest/grants",
+      "mode": "do",
+      "owner": "access",
+      "reason": "Guest access runs in the local server only and has no screen yet.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v1/guest/proposals",
+      "mode": "do",
+      "owner": "access",
+      "reason": "Guest access runs in the local server only and has no screen yet.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v1/guest/proposals:preflight",
+      "mode": "see",
+      "owner": "access",
+      "reason": "Guest access runs in the local server only and has no screen yet.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v1/guest/proposals:publish",
+      "mode": "do",
+      "owner": "access",
+      "reason": "Guest access runs in the local server only and has no screen yet.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v1/guest/proposals:review",
+      "mode": "see",
+      "owner": "access",
+      "reason": "Guest access runs in the local server only and has no screen yet.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v1/issues/report",
+      "mode": "do",
+      "owner": "support",
+      "reason": "The report-a-problem form and list are planned as generated screens.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:POST /v1/questions:evaluate",
+      "mode": "do",
+      "owner": "reports",
+      "reason": "Automations and saved dashboards still call this removed route. Move them to a declared route or remove the calls.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:POST /v1/runs",
+      "mode": "do",
+      "owner": "automation",
+      "reason": "Workflow runs still call this removed route. The workflow page is being replaced.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:POST /v1/views/{viewId}/decision",
+      "mode": "see",
+      "owner": "planning",
+      "reason": "The capacity planning screen is being built.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:POST /v1/views/{viewId}/lookup",
+      "mode": "see",
+      "owner": "reports",
+      "reason": "The lookup picker is planned as a generated screen.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:POST /v2/actions/{actionId}/accept-review",
+      "mode": "do",
+      "owner": "actions",
+      "reason": "Reviews use the action form today. The prepared review step has no screen.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v2/actions/{actionId}/apply-capacity",
+      "mode": "do",
+      "owner": "planning",
+      "reason": "The capacity planning screen is being built.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "route:POST /v2/actions/{actionId}/capability",
+      "mode": "see",
+      "owner": "actions",
+      "reason": "The instant action preview uses this route and is not connected to a screen yet.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v2/actions/{actionId}/definitions",
+      "mode": "see",
+      "owner": "actions",
+      "reason": "The instant action preview uses this route and is not connected to a screen yet.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v2/actions/{actionId}/review",
+      "mode": "see",
+      "owner": "actions",
+      "reason": "Reviews use the action form today. The prepared review step has no screen.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v2/analytics/gc",
+      "mode": "do",
+      "owner": "analytics",
+      "reason": "Off by default. Waiting for a decision to connect or remove it.",
+      "expires": "2027-01-31"
+    },
+    {
+      "subject": "route:POST /v2/analytics/range",
+      "mode": "see",
+      "owner": "analytics",
+      "reason": "Off by default. Waiting for a decision to connect or remove it.",
+      "expires": "2027-01-31"
+    },
+    {
+      "subject": "route:POST /v2/analytics/segments",
+      "mode": "do",
+      "owner": "analytics",
+      "reason": "Off by default. Waiting for a decision to connect or remove it.",
+      "expires": "2027-01-31"
+    },
+    {
+      "subject": "route:POST /v2/search/compact",
+      "mode": "do",
+      "owner": "search",
+      "reason": "Off by default. Search is planned for the command menu.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v2/search/index",
+      "mode": "do",
+      "owner": "search",
+      "reason": "Off by default. Search is planned for the command menu.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "route:POST /v2/search/query",
+      "mode": "see",
+      "owner": "search",
+      "reason": "Off by default. Search is planned for the command menu.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "tool:norn_check_answerable",
+      "mode": "author",
+      "owner": "reports",
+      "reason": "The answer check is planned for the report builder. Agents can use it today.",
+      "expires": "2027-01-15"
+    },
+    {
+      "subject": "type:json-ext",
+      "mode": "author",
+      "owner": "studio",
+      "reason": "Written in source files only. Studio has no editor for it.",
+      "expires": "2027-02-28"
+    },
+    {
+      "subject": "type:quantity",
+      "mode": "author",
+      "owner": "studio",
+      "reason": "Written in source files only. Studio has no editor for it.",
+      "expires": "2027-02-28"
+    }
+  ]
+}

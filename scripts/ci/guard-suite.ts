@@ -563,6 +563,11 @@ export function runGuardSuite(argv: readonly string[]): Effect.Effect<number, Ap
                 { cwd, env },
               )
               if (moonCode !== 0) return moonCode
+              const modulesCode = yield* runInherit(
+                ["bun", "scripts/ci/engine-modules.ts", "--check"],
+                { cwd, env },
+              )
+              if (modulesCode !== 0) return modulesCode
               for (const args of [
                 ["zen-dependency-tree", "--root", cwd],
                 ["size-budget", "--root", cwd],

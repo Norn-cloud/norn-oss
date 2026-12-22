@@ -131,7 +131,7 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
   return dir
 }
 
-function allowedNativeRoute(method: string, path: string) {
+export function allowedNativeRoute(method: string, path: string) {
   if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
   if (method !== "POST") return false
   return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||

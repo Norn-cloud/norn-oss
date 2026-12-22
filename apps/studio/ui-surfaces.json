@@ -1,0 +1,2695 @@
+{
+ "format": "norn-ui-surfaces/1",
+ "roots": [
+  "exact/app.contract#App"
+ ],
+ "links": {
+  "exact/action.contract#ActionConfirm": [
+   "exact/action.contract#ActionStatus"
+  ],
+  "exact/action.contract#ActionRefusal": [
+   "exact/action.contract#ActionStatus"
+  ],
+  "exact/app-account.contract#Preferences": [
+   "exact/registry.contract#OrgMark"
+  ],
+  "exact/app-account.contract#OrganizationSwitcher": [
+   "exact/registry.contract#OrganizationPicker"
+  ],
+  "exact/app-account.contract#AccountEntry": [
+   "exact/registry.contract#EntryOption"
+  ],
+  "exact/app-automation.contract#MappingPipeline": [
+   "exact/app-data.contract#SheetEditor",
+   "exact/registry.contract#HairlineTable"
+  ],
+  "exact/app-automation.contract#Automation": [
+   "exact/action.contract#ActionReceipt",
+   "exact/action.contract#ActionRefusal",
+   "exact/app-automation.contract#FlowList",
+   "exact/app-automation.contract#FlowPanel",
+   "exact/app-automation.contract#LocalWhatIf",
+   "exact/app-automation.contract#MappingPipeline",
+   "exact/app-frame.contract#SampleChip",
+   "exact/app-frame.contract#SectionTab",
+   "exact/pipeline-showcase.contract#PipelineShowcase",
+   "exact/review.contract#ReviewAlert",
+   "exact/shell.contract#PageHeader",
+   "exact/shell.contract#PageNotice",
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonBlock",
+   "exact/shell.contract#SkeletonHeader",
+   "exact/shell.contract#SkeletonLine",
+   "exact/shell.contract#SkeletonRows"
+  ],
+  "exact/app-automation.contract#LocalWhatIf": [
+   "exact/registry.contract#HairlineTable"
+  ],
+  "exact/app-connectors.contract#Connectors": [
+   "exact/action.contract#ActionConfirm",
+   "exact/action.contract#ActionReceipt",
+   "exact/action.contract#ActionRefusal",
+   "exact/app-connectors.contract#AccountCard",
+   "exact/app-connectors.contract#ConnectorLine",
+   "exact/review.contract#ReviewAlert",
+   "exact/shell.contract#PageHeader",
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonBlock",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/app-dashboards.contract#SavedDashboards": [
+   "exact/app-frame.contract#Title",
+   "exact/review.contract#ReviewAlert",
+   "exact/shell.contract#PageHeader",
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/app-dashboards.contract#Operations": [
+   "exact/app-dashboards.contract#DashboardContent",
+   "exact/app-dashboards.contract#OrderRows",
+   "exact/shell.contract#PageHeader",
+   "exact/shell.contract#PageNotice"
+  ],
+  "exact/app-dashboards.contract#DashboardContent": [
+   "exact/app-dashboards.contract#OrderRows",
+   "exact/chart.contract#Chart",
+   "exact/registry.contract#Metric",
+   "exact/registry.contract#OptionControl"
+  ],
+  "exact/app-dashboards.contract#OrderRows": [
+   "exact/registry.contract#HairlineTable",
+   "exact/registry.contract#StatusPill"
+  ],
+  "exact/app-dashboards.contract#LocalComposer": [
+   "exact/action.contract#ActionReceipt",
+   "exact/action.contract#ActionRefusal"
+  ],
+  "exact/app-dashboards.contract#DashboardDraft": [
+   "exact/action.contract#ActionStatus"
+  ],
+  "exact/app-data.contract#Studio": [
+   "exact/app-data.contract#FieldExplorer",
+   "exact/app-data.contract#SheetEditor",
+   "exact/app-frame.contract#SampleChip",
+   "exact/app-frame.contract#SectionTab",
+   "exact/provenance-weave.contract#ProvenanceWeave",
+   "exact/registry.contract#HairlineTable",
+   "exact/review.contract#ReviewRow",
+   "exact/review.contract#ReviewSearch",
+   "exact/shell.contract#PageHeader",
+   "exact/shell.contract#PageNotice"
+  ],
+  "exact/app-data.contract#FieldExplorer": [
+   "exact/review.contract#ReviewReadings",
+   "exact/review.contract#ReviewRow",
+   "exact/review.contract#ReviewSearch"
+  ],
+  "exact/app-data.contract#SheetEditor": [
+   "exact/action.contract#ActionRefusal",
+   "exact/app-data.contract#SheetGrid",
+   "exact/registry.contract#HairlineTable",
+   "exact/registry.contract#OptionControl",
+   "exact/registry.contract#StatusPill",
+   "exact/shell.contract#Identifier",
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonBlock",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/app-ontology.contract#ObjectSpace": [
+   "exact/app-frame.contract#SampleChip",
+   "exact/app-ontology-model.contract#SystemMark",
+   "exact/app-ontology.contract#DirectoryHead",
+   "exact/app-ontology.contract#DirectoryPane",
+   "exact/app-ontology.contract#MapBar",
+   "exact/app-ontology.contract#OntologyMap",
+   "exact/app-ontology.contract#PaneRule",
+   "exact/app-ontology.contract#SegmentSkeleton",
+   "exact/app-ontology.contract#SubjectBar",
+   "exact/app-ontology.contract#TypeDetailColumn",
+   "exact/app-ontology.contract#TypeFact",
+   "exact/app-ontology.contract#TypeFields",
+   "exact/app-ontology.contract#TypeListBody",
+   "exact/app-ontology.contract#TypeMappings",
+   "exact/app-ontology.contract#TypeRelationships",
+   "exact/app-ontology.contract#TypeSearch",
+   "exact/app-ontology.contract#TypeSubjectText",
+   "exact/app-ontology.contract#TypeTile",
+   "exact/app-records.contract#BrowserFrame",
+   "exact/app-records.contract#RecordsSkeleton",
+   "exact/object-governance.contract#ObjectGovernance",
+   "exact/registry.contract#OptionControl",
+   "exact/registry.contract#PanelControl",
+   "exact/shell.contract#Identifier",
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonBlock",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/app-ontology.contract#ObjectRecords": [
+   "exact/app-records.contract#ObjectBrowser"
+  ],
+  "exact/app-ontology.contract#SegmentSkeleton": [
+   "exact/shell.contract#SkeletonBlock"
+  ],
+  "exact/app-ontology.contract#TypeRelationships": [
+   "exact/app-ontology-model.contract#LinkProperty",
+   "exact/app-ontology-model.contract#SystemMark",
+   "exact/app-ontology.contract#TypeNeighbors"
+  ],
+  "exact/app-ontology.contract#TypeMappings": [
+   "exact/app-ontology-model.contract#SystemMark"
+  ],
+  "exact/app-ontology.contract#OntologyMap": [
+   "exact/app-frame.contract#SampleChip",
+   "exact/app-ontology.contract#MapBar",
+   "exact/registry.contract#OptionControl"
+  ],
+  "exact/app-orders.contract#CashDesk": [
+   "exact/action.contract#ActionReceipt",
+   "exact/action.contract#ActionRefusal"
+  ],
+  "exact/app-orders.contract#OrderInbox": [
+   "exact/app-orders.contract#OrderSummary",
+   "exact/registry.contract#OptionControl"
+  ],
+  "exact/app-orders.contract#OrderSummary": [
+   "exact/action.contract#ActionRefusal",
+   "exact/app-frame.contract#Title",
+   "exact/app-orders.contract#DepositHistory",
+   "exact/app-orders.contract#TraceAmount",
+   "exact/registry.contract#StatusPill"
+  ],
+  "exact/app-orders.contract#OrderDetail": [
+   "exact/app-orders.contract#OrderSummary",
+   "exact/shell.contract#PageNotice"
+  ],
+  "exact/app-records.contract#ObjectBrowser": [
+   "exact/app-records.contract#BrowserFrame",
+   "exact/app-records.contract#RecordExplorer",
+   "exact/app-records.contract#RecordsSkeleton",
+   "exact/shell.contract#PageNotice"
+  ],
+  "exact/app-records.contract#RecordsSkeleton": [
+   "exact/app-records.contract#AvatarDisc",
+   "exact/app-records.contract#DetailBody",
+   "exact/app-records.contract#DetailHead",
+   "exact/app-records.contract#DetailTabs",
+   "exact/app-records.contract#RecordListHead",
+   "exact/app-records.contract#RecordListPane",
+   "exact/app-records.contract#RecordPanes",
+   "exact/app-records.contract#RecordSearch",
+   "exact/app-records.contract#RowText",
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonBlock",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/app-records.contract#Avatar": [
+   "exact/app-records.contract#AvatarDisc"
+  ],
+  "exact/app-records.contract#RecordRow": [
+   "exact/app-records.contract#Avatar",
+   "exact/app-records.contract#RowText"
+  ],
+  "exact/app-records.contract#RecordExplorer": [
+   "exact/app-records.contract#Avatar",
+   "exact/app-records.contract#AvatarDisc",
+   "exact/app-records.contract#DetailBody",
+   "exact/app-records.contract#DetailHead",
+   "exact/app-records.contract#DetailTabs",
+   "exact/app-records.contract#Evidence",
+   "exact/app-records.contract#FieldTrace",
+   "exact/app-records.contract#HistoryTimeline",
+   "exact/app-records.contract#LiveObjectGraph",
+   "exact/app-records.contract#ModelRelationships",
+   "exact/app-records.contract#RecordAssistant",
+   "exact/app-records.contract#RecordLinks",
+   "exact/app-records.contract#RecordListHead",
+   "exact/app-records.contract#RecordListPane",
+   "exact/app-records.contract#RecordPanes",
+   "exact/app-records.contract#RecordRow",
+   "exact/app-records.contract#RecordSearch",
+   "exact/app-records.contract#SampleObjectGraph"
+  ],
+  "exact/app-records.contract#SampleObjectGraph": [
+   "exact/app-records.contract#Avatar"
+  ],
+  "exact/app-records.contract#ModelRelationships": [
+   "exact/app-ontology-model.contract#LinkProperty"
+  ],
+  "exact/app-records.contract#LiveObjectGraph": [
+   "exact/app-records.contract#GraphCard",
+   "exact/app-records.contract#GraphLane",
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/app-records.contract#RecordLinks": [
+   "exact/app-records.contract#LinkLine",
+   "exact/app-records.contract#RowText",
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonBlock",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/app-records.contract#Evidence": [
+   "exact/app-records.contract#LineSkeleton"
+  ],
+  "exact/app-records.contract#LineSkeleton": [
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/app-records.contract#FieldTrace": [
+   "exact/app-records.contract#Evidence",
+   "exact/app-records.contract#FieldRules",
+   "exact/registry.contract#StatusPill"
+  ],
+  "exact/app-records.contract#FieldRules": [
+   "exact/app-ontology-model.contract#SystemMark"
+  ],
+  "exact/app-records.contract#HistoryTimeline": [
+   "exact/app-records.contract#TimelineStep",
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/app-records.contract#RecordAssistant": [
+   "exact/app-dashboards.contract#DashboardDraft",
+   "exact/app-dashboards.contract#LocalComposer",
+   "exact/app-records.contract#Evidence",
+   "exact/app-records.contract#HistoryTimeline",
+   "exact/review.contract#ReviewAlert",
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/app.contract#App": [
+   "exact/action.contract#ActionRefusal",
+   "exact/app-account.contract#AccountEntry",
+   "exact/app-account.contract#OrganizationSwitcher",
+   "exact/app-account.contract#Preferences",
+   "exact/app-automation.contract#Automation",
+   "exact/app-connectors.contract#Connectors",
+   "exact/app-dashboards.contract#DashboardContent",
+   "exact/app-dashboards.contract#Operations",
+   "exact/app-dashboards.contract#SavedDashboards",
+   "exact/app-data.contract#Studio",
+   "exact/app-frame.contract#ShellLinks",
+   "exact/app-frame.contract#Title",
+   "exact/app-ontology.contract#ObjectRecords",
+   "exact/app-ontology.contract#ObjectSpace",
+   "exact/app-orders.contract#CashDesk",
+   "exact/app-orders.contract#OrderDetail",
+   "exact/app-orders.contract#OrderInbox",
+   "exact/designer.contract#Designer",
+   "exact/directory.contract#ReviewQuickFind",
+   "exact/registry.contract#FrameMain",
+   "exact/registry.contract#FrameOverview",
+   "exact/registry.contract#FrameRail",
+   "exact/registry.contract#FrameSpaces",
+   "exact/registry.contract#OrgTrigger",
+   "exact/registry.contract#RailFind",
+   "exact/registry.contract#WorkspaceFrame",
+   "exact/shell.contract#PageNotice",
+   "exact/shell.contract#ShellBoot",
+   "exact/shell.contract#ShellState",
+   "exact/shell.contract#SkeletonPage",
+   "exact/views.contract#InstalledViews",
+   "exact/work.contract#WorkSpace",
+   "exact/work.contract#WorkspacePicker"
+  ],
+  "exact/chart.contract#Chart": [
+   "exact/chart.contract#ChartLabels",
+   "exact/chart.contract#ChartSwatch"
+  ],
+  "exact/designer.contract#Designer": [
+   "exact/decision.contract#DecisionTable",
+   "exact/designer.contract#DecisionTrace",
+   "exact/designer.contract#ExportApp",
+   "exact/designer.contract#ImportApp",
+   "exact/designer.contract#ImportResults",
+   "exact/designer.contract#MappingReview",
+   "exact/designer.contract#ModelDeclarations",
+   "exact/designer.contract#ModelField",
+   "exact/designer.contract#ReleaseSummary",
+   "exact/designer.contract#StarterPreview",
+   "exact/designer.contract#StudioDivider",
+   "exact/designer.contract#StudioSections",
+   "exact/expression.contract#ExpressionDrawer",
+   "exact/flow.contract#FlowCanvas",
+   "exact/flow.contract#FlowFacts",
+   "exact/intent.contract#IntentLine",
+   "exact/intent.contract#StudioField",
+   "exact/layout.contract#LayoutCanvas",
+   "exact/permissions.contract#AccessMatrixView",
+   "exact/permissions.contract#DirectDuties",
+   "exact/registry.contract#OrgTrigger",
+   "exact/registry.contract#WorkspaceFrame",
+   "exact/review.contract#ReviewAlert",
+   "exact/review.contract#ReviewSearch",
+   "exact/shell.contract#SkeletonPage"
+  ],
+  "exact/designer.contract#ImportApp": [
+   "exact/intent.contract#StudioField"
+  ],
+  "exact/designer.contract#MappingReview": [
+   "exact/review.contract#EvidenceMap",
+   "exact/review.contract#ReviewReadings"
+  ],
+  "exact/designer.contract#ModelField": [
+   "exact/designer.contract#KindPicker",
+   "exact/designer.contract#ModelChips",
+   "exact/intent.contract#StudioField",
+   "exact/intent.contract#StudioOptions"
+  ],
+  "exact/directory.contract#ReviewDirectory": [
+   "exact/directory.contract#ReviewPagedList"
+  ],
+  "exact/directory.contract#ReviewPagedList": [
+   "exact/directory.contract#ReviewPager",
+   "exact/review.contract#ReviewRow",
+   "exact/review.contract#ReviewSearch"
+  ],
+  "exact/directory.contract#ReviewQuickFind": [
+   "exact/directory.contract#ReviewPager",
+   "exact/review.contract#ReviewRow"
+  ],
+  "exact/directory.contract#ReviewDetailHead": [
+   "exact/registry.contract#StatusPill"
+  ],
+  "exact/flow.contract#FlowCanvas": [
+   "exact/flow.contract#FlowDiagram"
+  ],
+  "exact/intent.contract#StudioField": [
+   "exact/intent.contract#StudioOptions"
+  ],
+  "exact/intent.contract#IntentLine": [
+   "exact/intent.contract#StudioOptions"
+  ],
+  "exact/layout.contract#LayoutCanvas": [
+   "exact/work.contract#WorkFacts",
+   "exact/work.contract#WorkListLabel",
+   "exact/work.contract#WorkProgress",
+   "exact/work.contract#WorkRecordLabel"
+  ],
+  "exact/object-governance.contract#ObjectGovernance": [
+   "exact/registry.contract#ShellCard",
+   "exact/registry.contract#StatusPill"
+  ],
+  "exact/permissions.contract#AccessMatrixView": [
+   "exact/permissions.contract#AccessGrant"
+  ],
+  "exact/permissions.contract#DirectDuties": [
+   "exact/review.contract#ReviewSearch"
+  ],
+  "exact/pipeline-showcase.contract#PipelineShowcase": [
+   "exact/pipeline-showcase.contract#ShowcaseFact",
+   "exact/pipeline-showcase.contract#ShowcaseStatus"
+  ],
+  "exact/provenance-weave.contract#ProvenanceWeave": [
+   "exact/registry.contract#ShellCard",
+   "exact/registry.contract#StatWell",
+   "exact/registry.contract#StatusPill"
+  ],
+  "exact/record-surface.contract#RecordFields": [
+   "exact/record-surface.contract#RecordFieldValue"
+  ],
+  "exact/record-surface.contract#RecordLifecycle": [
+   "exact/record-surface.contract#RecordStatus"
+  ],
+  "exact/record-surface.contract#RecordTable": [
+   "exact/record-surface.contract#RecordTableEntry"
+  ],
+  "exact/registry.contract#PanelControl": [
+   "exact/registry.contract#OptionControl"
+  ],
+  "exact/registry.contract#OptionControl": [
+   "exact/registry.contract#OptionPicker"
+  ],
+  "exact/registry.contract#MapperRow": [
+   "exact/registry.contract#StatusPill"
+  ],
+  "exact/registry.contract#WithheldCard": [
+   "exact/registry.contract#ShellCard"
+  ],
+  "exact/registry.contract#WorkspaceFrame": [
+   "exact/registry.contract#FrameOverview",
+   "exact/registry.contract#FrameRail",
+   "exact/registry.contract#MobileBar"
+  ],
+  "exact/registry.contract#FrameOverview": [
+   "exact/registry.contract#MobileApplets",
+   "exact/registry.contract#OrgMark"
+  ],
+  "exact/registry.contract#FrameRail": [
+   "exact/registry.contract#RailDock",
+   "exact/registry.contract#SpaceRail"
+  ],
+  "exact/registry.contract#MobileBar": [
+   "exact/registry.contract#MobilePages"
+  ],
+  "exact/registry.contract#MobileApplets": [
+   "exact/registry.contract#PinMark"
+  ],
+  "exact/registry.contract#SpaceRail": [
+   "exact/registry.contract#OrgMark",
+   "exact/registry.contract#OrgTrigger",
+   "exact/registry.contract#PinMark"
+  ],
+  "exact/registry.contract#OrgIdentity": [
+   "exact/registry.contract#OrgMark"
+  ],
+  "exact/registry.contract#OrgTrigger": [
+   "exact/registry.contract#OrgIdentity",
+   "exact/registry.contract#OrgMark"
+  ],
+  "exact/registry.contract#OrgOption": [
+   "exact/registry.contract#OrgMark"
+  ],
+  "exact/registry.contract#OrganizationPicker": [
+   "exact/registry.contract#OrgOption"
+  ],
+  "exact/registry.contract#EntryOption": [
+   "exact/controls.contract#RowChevron"
+  ],
+  "exact/review.contract#ReviewReceipt": [
+   "exact/action.contract#ActionReceipt"
+  ],
+  "exact/review.contract#IntentOptions": [
+   "exact/review.contract#ReviewDecision",
+   "exact/review.contract#ReviewWeek"
+  ],
+  "exact/review.contract#ReviewDecision": [
+   "exact/review.contract#ReviewSearch",
+   "exact/review.contract#ReviewWeek"
+  ],
+  "exact/review.contract#ReviewProposal": [
+   "exact/review.contract#ReviewDecision",
+   "exact/review.contract#ReviewSubmit"
+  ],
+  "exact/review.contract#EvidenceMap": [
+   "exact/registry.contract#StatusPill",
+   "exact/review.contract#ReviewReadings",
+   "exact/review.contract#ReviewWire"
+  ],
+  "exact/shell.contract#SkeletonHeader": [
+   "exact/shell.contract#SkeletonBlock",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/shell.contract#SkeletonRows": [
+   "exact/shell.contract#SkeletonBlock",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/shell.contract#SkeletonTiles": [
+   "exact/shell.contract#SkeletonBlock",
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/shell.contract#SkeletonTable": [
+   "exact/shell.contract#SkeletonLine"
+  ],
+  "exact/shell.contract#SkeletonPage": [
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonChart",
+   "exact/shell.contract#SkeletonHeader",
+   "exact/shell.contract#SkeletonRows",
+   "exact/shell.contract#SkeletonTable",
+   "exact/shell.contract#SkeletonTiles"
+  ],
+  "exact/shell.contract#ShellBoot": [
+   "exact/shell.contract#SkeletonPage"
+  ],
+  "exact/views.contract#InstalledViews": [
+   "exact/review.contract#ReviewAlert",
+   "exact/review.contract#ReviewReceipt",
+   "exact/views.contract#ViewDirectory",
+   "exact/views.contract#ViewEmpty",
+   "exact/views.contract#ViewRows",
+   "exact/views.contract#ViewSurfaces"
+  ],
+  "exact/views.contract#ViewDirectory": [
+   "exact/directory.contract#ReviewPagedList",
+   "exact/review.contract#ReviewRow",
+   "exact/review.contract#ReviewSearch",
+   "exact/views.contract#ViewEmpty"
+  ],
+  "exact/views.contract#ViewRows": [
+   "exact/controls.contract#RowChevron",
+   "exact/registry.contract#StatusPill",
+   "exact/review.contract#ReviewAlert",
+   "exact/review.contract#ReviewReadings",
+   "exact/review.contract#ReviewRow",
+   "exact/review.contract#ReviewSearch",
+   "exact/views.contract#FieldValues",
+   "exact/views.contract#ReportEvidence",
+   "exact/views.contract#ReportReview",
+   "exact/views.contract#ReviewEditor",
+   "exact/views.contract#ViewEmpty",
+   "exact/views.contract#ViewMetricStrip"
+  ],
+  "exact/views.contract#ReportEvidence": [
+   "exact/review.contract#ReviewAlert"
+  ],
+  "exact/views.contract#FieldValues": [
+   "exact/review.contract#ReviewSearch",
+   "exact/views.contract#ViewEmpty"
+  ],
+  "exact/views.contract#ReviewEditor": [
+   "exact/review.contract#ReviewAlert"
+  ],
+  "exact/views.contract#ViewTable": [
+   "exact/views.contract#ViewEmpty"
+  ],
+  "exact/views.contract#ViewSchedule": [
+   "exact/views.contract#ViewEmpty"
+  ],
+  "exact/views.contract#ViewGallery": [
+   "exact/views.contract#ViewEmpty"
+  ],
+  "exact/views.contract#ViewSurfaces": [
+   "exact/registry.contract#StatusPill",
+   "exact/view-chart.contract#ViewChart",
+   "exact/views.contract#ViewChartLoading",
+   "exact/views.contract#ViewGallery",
+   "exact/views.contract#ViewMetricStrip",
+   "exact/views.contract#ViewSchedule",
+   "exact/views.contract#ViewTable"
+  ],
+  "exact/work.contract#WorkLoadingRows": [
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonBlock",
+   "exact/shell.contract#SkeletonLine",
+   "exact/work.contract#WorkFilterRow",
+   "exact/work.contract#WorkGroupBox",
+   "exact/work.contract#WorkSearchRow"
+  ],
+  "exact/work.contract#WorkProblem": [
+   "exact/action.contract#ActionRefusal",
+   "exact/action.contract#ActionStatus"
+  ],
+  "exact/work.contract#WorkNotice": [
+   "exact/action.contract#ActionReceipt",
+   "exact/work.contract#WorkProblem"
+  ],
+  "exact/work.contract#WorkspacePicker": [
+   "exact/registry.contract#EntryOption",
+   "exact/work.contract#WorkLoadingRows"
+  ],
+  "exact/work.contract#WorkSpace": [
+   "exact/registry.contract#OrgTrigger",
+   "exact/registry.contract#WorkspaceFrame",
+   "exact/work.contract#WorkBoard",
+   "exact/work.contract#WorkInbox"
+  ],
+  "exact/work.contract#WorkInbox": [
+   "exact/work.contract#AppInbox",
+   "exact/work.contract#SourceReview",
+   "exact/work.contract#WorkLoadingRows",
+   "exact/work.contract#WorkNotice",
+   "exact/work.contract#WorkOffline",
+   "exact/work.contract#WorkRecord"
+  ],
+  "exact/work.contract#AppInbox": [
+   "exact/controls.contract#RowChevron",
+   "exact/work.contract#InboxNotice",
+   "exact/work.contract#WorkGroupBox",
+   "exact/work.contract#WorkListLabel"
+  ],
+  "exact/work.contract#SourceReview": [
+   "exact/work.contract#ImportResults"
+  ],
+  "exact/work.contract#WorkBoard": [
+   "exact/controls.contract#RowChevron",
+   "exact/record-surface.contract#RecordTable",
+   "exact/work.contract#ImportRecords",
+   "exact/work.contract#WorkBlocks",
+   "exact/work.contract#WorkFilterRow",
+   "exact/work.contract#WorkListLabel",
+   "exact/work.contract#WorkLoadingRows",
+   "exact/work.contract#WorkNotice",
+   "exact/work.contract#WorkOffers",
+   "exact/work.contract#WorkOffline",
+   "exact/work.contract#WorkRecord",
+   "exact/work.contract#WorkSearchRow",
+   "exact/work.contract#WorkSteps"
+  ],
+  "exact/work.contract#WorkListLabel": [
+   "exact/work.contract#WorkMark"
+  ],
+  "exact/work.contract#WorkRecordLabel": [
+   "exact/work.contract#WorkMark"
+  ],
+  "exact/work.contract#WorkProgress": [
+   "exact/work.contract#WorkStageSummary"
+  ],
+  "exact/work.contract#WorkSummary": [
+   "exact/record-surface.contract#RecordActivity",
+   "exact/record-surface.contract#RecordFields",
+   "exact/record-surface.contract#RecordLifecycle",
+   "exact/record-surface.contract#RelatedRecords",
+   "exact/work.contract#WorkBlocks",
+   "exact/work.contract#WorkFacts",
+   "exact/work.contract#WorkProgress"
+  ],
+  "exact/work.contract#WorkRecord": [
+   "exact/record-surface.contract#RecordActivity",
+   "exact/review.contract#EvidenceMap",
+   "exact/work.contract#ImportRecords",
+   "exact/work.contract#WorkLoadingRows",
+   "exact/work.contract#WorkOffers",
+   "exact/work.contract#WorkOffline",
+   "exact/work.contract#WorkRecordLabel",
+   "exact/work.contract#WorkSteps",
+   "exact/work.contract#WorkSummary"
+  ],
+  "exact/work.contract#WorkSteps": [
+   "exact/action.contract#ActionConfirm",
+   "exact/review.contract#ReviewDecision",
+   "exact/work.contract#WorkField",
+   "exact/work.contract#WorkProblem"
+  ],
+  "exact/work.contract#ImportRecords": [
+   "exact/work.contract#ImportResults"
+  ],
+  "exact/work.contract#WorkLookup": [
+   "exact/registry.contract#OptionPicker"
+  ],
+  "exact/work.contract#WorkField": [
+   "exact/work.contract#WorkDay",
+   "exact/work.contract#WorkLookup"
+  ]
+ },
+ "bindings": [
+  {
+   "id": "studioLayout",
+   "admits": []
+  },
+  {
+   "id": "studioIntent",
+   "admits": []
+  },
+  {
+   "id": "studioAppFile",
+   "admits": []
+  },
+  {
+   "id": "studioView",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:41"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:162"
+    },
+    {
+     "capability": "route:GET /v1/views/{viewId}",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:268"
+    },
+    {
+     "capability": "route:POST /v1/cell/definitions:apply",
+     "mode": "do",
+     "site": "scripts/studio-runtime.ts:64"
+    },
+    {
+     "capability": "route:POST /v1/cell/definitions:plan",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:64"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}",
+     "mode": "do",
+     "site": "exact/installed.ts:181"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/preflight",
+     "mode": "see",
+     "site": "exact/installed.ts:163"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/snapshot",
+     "mode": "see",
+     "site": "exact/installed.ts:191"
+    }
+   ]
+  },
+  {
+   "id": "studioEdit",
+   "admits": [
+    {
+     "capability": "command:check",
+     "mode": "author",
+     "site": "scripts/studio-compile.ts#compileProject"
+    },
+    {
+     "capability": "command:test",
+     "mode": "author",
+     "site": "scripts/studio-template-examples.ts#native"
+    },
+    {
+     "capability": "kind:access",
+     "mode": "author",
+     "site": "scripts/domain-source.ts#domainProgram"
+    },
+    {
+     "capability": "kind:action",
+     "mode": "author",
+     "site": "scripts/studio-actions.ts#actionKinds"
+    },
+    {
+     "capability": "kind:domain",
+     "mode": "author",
+     "site": "scripts/domain-source.ts#domainProgram"
+    },
+    {
+     "capability": "kind:law",
+     "mode": "author",
+     "site": "scripts/studio-laws.ts#lawKinds"
+    },
+    {
+     "capability": "kind:ledger",
+     "mode": "author",
+     "site": "scripts/studio-actions.ts#actionKinds"
+    },
+    {
+     "capability": "kind:no-overlap",
+     "mode": "author",
+     "site": "scripts/studio-laws.ts#lawKinds"
+    },
+    {
+     "capability": "kind:object",
+     "mode": "author",
+     "site": "scripts/domain-source.ts#domainProgram"
+    },
+    {
+     "capability": "kind:refusal",
+     "mode": "author",
+     "site": "scripts/studio-actions.ts#actionKinds"
+    },
+    {
+     "capability": "kind:setting",
+     "mode": "author",
+     "site": "scripts/domain-source.ts#domainProgram"
+    },
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:41"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:162"
+    },
+    {
+     "capability": "route:GET /v1/views/{viewId}",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:268"
+    },
+    {
+     "capability": "route:POST /v1/cell/definitions:apply",
+     "mode": "do",
+     "site": "scripts/studio-runtime.ts:64"
+    },
+    {
+     "capability": "route:POST /v1/cell/definitions:plan",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:64"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}",
+     "mode": "do",
+     "site": "exact/installed.ts:181"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/preflight",
+     "mode": "see",
+     "site": "exact/installed.ts:163"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/snapshot",
+     "mode": "see",
+     "site": "exact/installed.ts:191"
+    },
+    {
+     "capability": "type:bool",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    },
+    {
+     "capability": "type:currency",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    },
+    {
+     "capability": "type:date",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    },
+    {
+     "capability": "type:decimal",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    },
+    {
+     "capability": "type:duration",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    },
+    {
+     "capability": "type:enum",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    },
+    {
+     "capability": "type:instant",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    },
+    {
+     "capability": "type:int",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    },
+    {
+     "capability": "type:list",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    },
+    {
+     "capability": "type:option",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    },
+    {
+     "capability": "type:record",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    },
+    {
+     "capability": "type:text",
+     "mode": "author",
+     "site": "scripts/studio-type-editor.ts#kindLabels"
+    }
+   ]
+  },
+  {
+   "id": "workInbox",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:41"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "exact/work-session.ts:198"
+    }
+   ]
+  },
+  {
+   "id": "workQueue",
+   "admits": [
+    {
+     "capability": "object:company_leave.Record",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:company_leave.StepEvent",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:receivables.AllocationProposal",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:receivables.BankCredit",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:receivables.BuyerReport",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:receivables.CreditSource",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:receivables.EvidenceRequest",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:receivables.Receivable",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:report_reconciliation.ReconciliationCase",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:report_reconciliation.RevisionLink",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:treasury.CashAccount",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:treasury.CashCount",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:treasury.CountReview",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "object:treasury.CountVariance",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:41"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "exact/work-session.ts:198"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}/{id}/lineage",
+     "mode": "see",
+     "site": "exact/work-actions.ts:170"
+    },
+    {
+     "capability": "state:treasury.CashAccount.closed",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "state:treasury.CashAccount.counted",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "state:treasury.CashAccount.open",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "state:treasury.CashAccount.reconciled",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "state:treasury.CashAccount.retired",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    }
+   ]
+  },
+  {
+   "id": "checkStep",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:41"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "exact/work-session.ts:198"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/preflight",
+     "mode": "see",
+     "site": "exact/installed.ts:163"
+    }
+   ]
+  },
+  {
+   "id": "submitStep",
+   "admits": [
+    {
+     "capability": "action:company_leave.approve",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:company_leave.create",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:company_leave.decline",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:company_leave.edit",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:company_leave.submit",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:company_leave.withdraw",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:receivables.apply_allocation",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:receivables.choose_credit",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:receivables.correct_credit",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:receivables.decide_allocation",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:receivables.open_receivable",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:receivables.propose_allocation",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:receivables.record_credit",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:receivables.record_report",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:receivables.request_evidence",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:receivables.resolve_evidence_request",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:report_reconciliation.decide_case",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:report_reconciliation.open_case",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:report_reconciliation.submit_correction",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:treasury.close_shift",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:treasury.open_shift",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:treasury.reconcile_count",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:treasury.register_account",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "action:treasury.submit_count",
+     "mode": "do",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:company_leave.edit_locked",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:company_leave.independent_step",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:company_leave.missing_field",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:company_leave.positive",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:company_leave.revision_exhausted",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:company_leave.stale_revision",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:company_leave.within_year",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:company_leave.wrong_stage",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:receivables.already_decided",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:receivables.credit_not_current",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:receivables.credit_used",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:receivables.missing_reference",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:receivables.not_approved",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:receivables.not_eligible",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:receivables.proposal_expired",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:receivables.self_review",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:report_reconciliation.missing_evidence",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:report_reconciliation.missing_reason",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:report_reconciliation.not_independent",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:report_reconciliation.reconciliation_blocked",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:report_reconciliation.reused_evidence",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:report_reconciliation.revision_mismatch",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:report_reconciliation.stale_case",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:report_reconciliation.wrong_state",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:treasury.cashier_cannot_reconcile",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:treasury.missing_reference",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:treasury.not_assigned_cashier",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:treasury.shift_not_closed",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:treasury.shift_not_counted",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:treasury.shift_not_open",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:treasury.shift_not_reconciled",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "refusal:treasury.stale_count",
+     "mode": "see",
+     "site": "exact/generated-model.ts#generatedCoverage"
+    },
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:41"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "exact/work-session.ts:198"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}",
+     "mode": "do",
+     "site": "exact/installed.ts:181"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/preflight",
+     "mode": "see",
+     "site": "exact/installed.ts:163"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/snapshot",
+     "mode": "see",
+     "site": "exact/installed.ts:191"
+    }
+   ]
+  },
+  {
+   "id": "showProtected",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:41"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "exact/work-session.ts:198"
+    },
+    {
+     "capability": "route:POST /v1/objects/{type}/{id}/reveal",
+     "mode": "do",
+     "site": "exact/work-session.ts:275"
+    }
+   ]
+  },
+  {
+   "id": "inspectImport",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:41"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "exact/work-session.ts:198"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}",
+     "mode": "do",
+     "site": "exact/installed.ts:181"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/preflight",
+     "mode": "see",
+     "site": "exact/installed.ts:163"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/snapshot",
+     "mode": "see",
+     "site": "exact/installed.ts:191"
+    }
+   ]
+  },
+  {
+   "id": "recordImport",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:41"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "exact/work-session.ts:198"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}",
+     "mode": "do",
+     "site": "exact/installed.ts:181"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/preflight",
+     "mode": "see",
+     "site": "exact/installed.ts:163"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/snapshot",
+     "mode": "see",
+     "site": "exact/installed.ts:191"
+    }
+   ]
+  },
+  {
+   "id": "ontology",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "exact/objects.ts:112"
+    }
+   ]
+  },
+  {
+   "id": "studioAccess",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "exact/studio-access.ts:73"
+    },
+    {
+     "capability": "route:GET /v1/definitions:list",
+     "mode": "see",
+     "site": "exact/studio-access.ts:79",
+     "blocked": true
+    }
+   ]
+  },
+  {
+   "id": "workspaceMaps",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "exact/objects.ts:112"
+    }
+   ]
+  },
+  {
+   "id": "connectorCatalog",
+   "admits": []
+  },
+  {
+   "id": "connectorRequirements",
+   "admits": []
+  },
+  {
+   "id": "connectorChange",
+   "admits": []
+  },
+  {
+   "id": "trySample",
+   "admits": []
+  },
+  {
+   "id": "profile",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:41"
+    }
+   ]
+  },
+  {
+   "id": "profile.2",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "scripts/studio-runtime.ts:41"
+    }
+   ]
+  },
+  {
+   "id": "accounts",
+   "admits": []
+  },
+  {
+   "id": "organizationDirectory",
+   "admits": []
+  },
+  {
+   "id": "sessionChange",
+   "admits": []
+  },
+  {
+   "id": "selectOrganization",
+   "admits": []
+  },
+  {
+   "id": "keepPage",
+   "admits": []
+  },
+  {
+   "id": "previewPage",
+   "admits": []
+  },
+  {
+   "id": "compose",
+   "admits": []
+  },
+  {
+   "id": "openDrawer",
+   "admits": [
+    {
+     "capability": "route:POST /v2/actions/{actionId}",
+     "mode": "do",
+     "site": "exact/installed.ts:181"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/preflight",
+     "mode": "see",
+     "site": "exact/installed.ts:163"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/snapshot",
+     "mode": "see",
+     "site": "exact/installed.ts:191"
+    }
+   ]
+  },
+  {
+   "id": "objectLinks",
+   "admits": [
+    {
+     "capability": "route:GET /v1/objects/{}/{}/links",
+     "mode": "see",
+     "site": "exact/objects.ts:489",
+     "blocked": true
+    }
+   ]
+  },
+  {
+   "id": "evidence",
+   "admits": [
+    {
+     "capability": "route:GET /v1/objects/{type}/{id}/lineage",
+     "mode": "see",
+     "site": "exact/objects.ts:512"
+    },
+    {
+     "capability": "route:GET /v1/objects/{}/{}/history",
+     "mode": "see",
+     "site": "exact/objects.ts:512",
+     "blocked": true
+    }
+   ]
+  },
+  {
+   "id": "objectTimeline",
+   "admits": [
+    {
+     "capability": "route:GET /v1/objects/{type}/{id}/lineage",
+     "mode": "see",
+     "site": "exact/record-history.ts:46"
+    },
+    {
+     "capability": "route:GET /v1/objects/{}/{}/history",
+     "mode": "see",
+     "site": "exact/objects.ts:551",
+     "blocked": true
+    }
+   ]
+  },
+  {
+   "id": "fieldLineage",
+   "admits": [
+    {
+     "capability": "route:GET /v1/objects/{type}/{id}/lineage",
+     "mode": "see",
+     "site": "exact/objects.ts:591"
+    }
+   ]
+  },
+  {
+   "id": "automationCatalog",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions/{}",
+     "mode": "see",
+     "site": "exact/automation.ts:89",
+     "blocked": true
+    },
+    {
+     "capability": "route:GET /v1/definitions:list",
+     "mode": "see",
+     "site": "exact/automation.ts:74",
+     "blocked": true
+    }
+   ]
+  },
+  {
+   "id": "startAutomationRun",
+   "admits": [
+    {
+     "capability": "route:POST /v1/runs",
+     "mode": "do",
+     "site": "exact/automation.ts:131",
+     "blocked": true
+    }
+   ]
+  },
+  {
+   "id": "readAutomationRun",
+   "admits": [
+    {
+     "capability": "route:GET /v1/runs/{}",
+     "mode": "see",
+     "site": "exact/automation.ts:161",
+     "blocked": true
+    }
+   ]
+  },
+  {
+   "id": "proposeDashboard",
+   "admits": []
+  },
+  {
+   "id": "objects.2",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "exact/objects.ts:112"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "exact/objects.ts:428"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}/{id}",
+     "mode": "see",
+     "site": "exact/objects.ts:429"
+    }
+   ]
+  },
+  {
+   "id": "objects.3",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "exact/objects.ts:112"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "exact/objects.ts:428"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}/{id}",
+     "mode": "see",
+     "site": "exact/objects.ts:429"
+    }
+   ]
+  },
+  {
+   "id": "objects.4",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "exact/objects.ts:112"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "exact/objects.ts:428"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}/{id}",
+     "mode": "see",
+     "site": "exact/objects.ts:429"
+    }
+   ]
+  },
+  {
+   "id": "cards",
+   "admits": []
+  },
+  {
+   "id": "reviewLookup",
+   "admits": []
+  },
+  {
+   "id": "installedViews",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "exact/installed-views.ts:208"
+    },
+    {
+     "capability": "route:GET /v1/views/{viewId}",
+     "mode": "see",
+     "site": "exact/installed-views.ts:271"
+    },
+    {
+     "capability": "value:bool",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:currency",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:date",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:decimal",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:duration",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:enum",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:instant",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:int",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:json-ext",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:list",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:option",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:quantity",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:record",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "value:text",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "view:report_reconciliation.case_status",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    },
+    {
+     "capability": "view:report_reconciliation.revisions_by_status",
+     "mode": "see",
+     "site": "exact/installed-views.ts#renderedKinds"
+    }
+   ]
+  },
+  {
+   "id": "reportEvidence",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "exact/installed-views.ts:208"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}/{id}",
+     "mode": "see",
+     "site": "exact/installed-views.ts:221"
+    },
+    {
+     "capability": "route:GET /v1/views/{viewId}",
+     "mode": "see",
+     "site": "exact/installed-views.ts:271"
+    }
+   ]
+  },
+  {
+   "id": "checkReport",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "exact/installed-views.ts:208"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}/{id}",
+     "mode": "see",
+     "site": "exact/installed-views.ts:221"
+    },
+    {
+     "capability": "route:GET /v1/views/{viewId}",
+     "mode": "see",
+     "site": "exact/installed-views.ts:271"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}",
+     "mode": "do",
+     "site": "exact/installed.ts:181"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/preflight",
+     "mode": "see",
+     "site": "exact/installed.ts:163"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/snapshot",
+     "mode": "see",
+     "site": "exact/installed.ts:191"
+    }
+   ]
+  },
+  {
+   "id": "saveReport",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "exact/installed-views.ts:208"
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}/{id}",
+     "mode": "see",
+     "site": "exact/installed-views.ts:221"
+    },
+    {
+     "capability": "route:GET /v1/views/{viewId}",
+     "mode": "see",
+     "site": "exact/installed-views.ts:271"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}",
+     "mode": "do",
+     "site": "exact/installed.ts:181"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/preflight",
+     "mode": "see",
+     "site": "exact/installed.ts:163"
+    },
+    {
+     "capability": "route:POST /v2/actions/{actionId}/snapshot",
+     "mode": "see",
+     "site": "exact/installed.ts:191"
+    }
+   ]
+  },
+  {
+   "id": "saved",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions/{}",
+     "mode": "see",
+     "site": "exact/dashboard.ts:266",
+     "blocked": true
+    },
+    {
+     "capability": "route:GET /v1/definitions:list",
+     "mode": "see",
+     "site": "exact/dashboard.ts:248",
+     "blocked": true
+    },
+    {
+     "capability": "route:POST /v1/questions:evaluate",
+     "mode": "do",
+     "site": "exact/dashboard.ts:277",
+     "blocked": true
+    }
+   ]
+  },
+  {
+   "id": "compareInputs",
+   "admits": []
+  },
+  {
+   "id": "checkSheet",
+   "admits": []
+  },
+  {
+   "id": "provenanceWeave",
+   "admits": []
+  },
+  {
+   "id": "pipelineShowcase",
+   "admits": []
+  },
+  {
+   "id": "setOrderFlag",
+   "admits": []
+  },
+  {
+   "id": "localScreens",
+   "admits": []
+  },
+  {
+   "id": "orderBook",
+   "admits": [
+    {
+     "capability": "route:GET /v1/definitions",
+     "mode": "see",
+     "site": "exact/installed-views.ts:208"
+    },
+    {
+     "capability": "route:GET /v1/definitions:list",
+     "mode": "see",
+     "site": "exact/dashboard.ts:248",
+     "blocked": true
+    },
+    {
+     "capability": "route:GET /v1/objects/{type}",
+     "mode": "see",
+     "site": "exact/installed.ts:109"
+    },
+    {
+     "capability": "route:GET /v1/views/{viewId}",
+     "mode": "see",
+     "site": "exact/installed.ts:100"
+    }
+   ]
+  },
+  {
+   "id": "catalog",
+   "admits": []
+  }
+ ],
+ "controls": [
+  {
+   "page": "exact/app-account.contract#OrganizationSwitcher",
+   "binding": "organizationDirectory",
+   "site": "exact/app-account.contract:166",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-account.contract#AccountEntry",
+   "binding": "trySample",
+   "site": "exact/app-account.contract:195",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/app-automation.contract#Automation",
+   "binding": "automationCatalog",
+   "site": "exact/app-automation.contract:152",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-automation.contract#Automation",
+   "binding": "readAutomationRun",
+   "site": "exact/app-automation.contract:166",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/app-automation.contract#Automation",
+   "binding": "startAutomationRun",
+   "site": "exact/app-automation.contract:194",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/app-automation.contract#Automation",
+   "binding": "readAutomationRun",
+   "site": "exact/app-automation.contract:206",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/app-automation.contract#LocalWhatIf",
+   "binding": "compareInputs",
+   "site": "exact/app-automation.contract:375",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-connectors.contract#Connectors",
+   "binding": "connectorCatalog",
+   "site": "exact/app-connectors.contract:55",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-connectors.contract#Connectors",
+   "binding": "connectorRequirements",
+   "site": "exact/app-connectors.contract:58",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-connectors.contract#Connectors",
+   "binding": "connectorChange",
+   "site": "exact/app-connectors.contract:91",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/app-dashboards.contract#LocalComposer",
+   "binding": "compose",
+   "site": "exact/app-dashboards.contract:313",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/app-dashboards.contract#DashboardDraft",
+   "binding": "proposeDashboard",
+   "site": "exact/app-dashboards.contract:351",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/app-data.contract#SheetEditor",
+   "binding": "checkSheet",
+   "site": "exact/app-data.contract:291",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-orders.contract#CashDesk",
+   "binding": "openDrawer",
+   "site": "exact/app-orders.contract:29",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/app-records.contract#ObjectBrowser",
+   "binding": "objects.4",
+   "site": "exact/app-records.contract:137",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-records.contract#LiveObjectGraph",
+   "binding": "objectLinks",
+   "site": "exact/app-records.contract:748",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-records.contract#RecordLinks",
+   "binding": "objectLinks",
+   "site": "exact/app-records.contract:828",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-records.contract#Evidence",
+   "binding": "evidence",
+   "site": "exact/app-records.contract:888",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-records.contract#Evidence",
+   "binding": "fieldLineage",
+   "site": "exact/app-records.contract:889",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-records.contract#HistoryTimeline",
+   "binding": "objectTimeline",
+   "site": "exact/app-records.contract:1045",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app-records.contract#RecordAssistant",
+   "binding": "cards",
+   "site": "exact/app-records.contract:1125",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "catalog",
+   "site": "exact/app.contract:68",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "orderBook",
+   "site": "exact/app.contract:75",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "profile.2",
+   "site": "exact/app.contract:98",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "sessionChange",
+   "site": "exact/app.contract:145",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "selectOrganization",
+   "site": "exact/app.contract:192",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "studioAccess",
+   "site": "exact/app.contract:266",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "setOrderFlag",
+   "site": "exact/app.contract:317",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "localScreens",
+   "site": "exact/app.contract:329",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "keepPage",
+   "site": "exact/app.contract:339",
+   "outcomes": []
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "installedViews",
+   "site": "exact/app.contract:352",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "saved",
+   "site": "exact/app.contract:461",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "ontology",
+   "site": "exact/app.contract:544",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/app.contract#App",
+   "binding": "previewPage",
+   "site": "exact/app.contract:592",
+   "outcomes": []
+  },
+  {
+   "page": "exact/designer.contract#Designer",
+   "binding": "studioView",
+   "site": "exact/designer.contract:234",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/designer.contract#Designer",
+   "binding": "studioIntent",
+   "site": "exact/designer.contract:278",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/designer.contract#Designer",
+   "binding": "studioEdit",
+   "site": "exact/designer.contract:432",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/designer.contract#ImportApp",
+   "binding": "studioAppFile",
+   "site": "exact/designer.contract:909",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/directory.contract#ReviewQuickFind",
+   "binding": "reviewLookup",
+   "site": "exact/directory.contract:93",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/layout.contract#LayoutCanvas",
+   "binding": "studioLayout",
+   "site": "exact/layout.contract:107",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/pipeline-showcase.contract#PipelineShowcase",
+   "binding": "pipelineShowcase",
+   "site": "exact/pipeline-showcase.contract:130",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/provenance-weave.contract#ProvenanceWeave",
+   "binding": "provenanceWeave",
+   "site": "exact/provenance-weave.contract:154",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/views.contract#ViewDirectory",
+   "binding": "reviewLookup",
+   "site": "exact/views.contract:423",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/views.contract#ReportEvidence",
+   "binding": "reportEvidence",
+   "site": "exact/views.contract:626",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/views.contract#ReviewEditor",
+   "binding": "checkReport",
+   "site": "exact/views.contract:866",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/views.contract#ReviewEditor",
+   "binding": "checkReport",
+   "site": "exact/views.contract:877",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/views.contract#ReviewEditor",
+   "binding": "saveReport",
+   "site": "exact/views.contract:881",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/work.contract#WorkspacePicker",
+   "binding": "accounts",
+   "site": "exact/work.contract:486",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/work.contract#WorkInbox",
+   "binding": "workInbox",
+   "site": "exact/work.contract:646",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/work.contract#SourceReview",
+   "binding": "inspectImport",
+   "site": "exact/work.contract:827",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/work.contract#SourceReview",
+   "binding": "recordImport",
+   "site": "exact/work.contract:830",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/work.contract#WorkBoard",
+   "binding": "workQueue",
+   "site": "exact/work.contract:899",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/work.contract#WorkRecord",
+   "binding": "workQueue",
+   "site": "exact/work.contract:1456",
+   "outcomes": [
+    "shown"
+   ]
+  },
+  {
+   "page": "exact/work.contract#WorkSteps",
+   "binding": "checkStep",
+   "site": "exact/work.contract:1690",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/work.contract#WorkSteps",
+   "binding": "submitStep",
+   "site": "exact/work.contract:1693",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/work.contract#WorkSteps",
+   "binding": "showProtected",
+   "site": "exact/work.contract:1696",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/work.contract#ImportRecords",
+   "binding": "inspectImport",
+   "site": "exact/work.contract:1825",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/work.contract#ImportRecords",
+   "binding": "inspectImport",
+   "site": "exact/work.contract:1839",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/work.contract#ImportRecords",
+   "binding": "inspectImport",
+   "site": "exact/work.contract:1848",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/work.contract#ImportRecords",
+   "binding": "inspectImport",
+   "site": "exact/work.contract:1867",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/work.contract#ImportRecords",
+   "binding": "recordImport",
+   "site": "exact/work.contract:1870",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  },
+  {
+   "page": "exact/work.contract#ImportRecords",
+   "binding": "inspectImport",
+   "site": "exact/work.contract:1884",
+   "outcomes": [
+    "shown",
+    "committed",
+    "refused"
+   ]
+  }
+ ],
+ "sources": {
+  "exact/access-matrix.ts": "495ba45a4338eb3c9963d43939a0a844de601a80d60beea8d1bfdc0e2eb50ca5",
+  "exact/action.contract": "d6093cae0d5328701a0bc27fa84d85664e620451b8967ba4d0567a7090fa9f31",
+  "exact/app-account.contract": "39a87d3b7a5b25f7fb35218b0ddb69d4a4ff7cd04f33d69080301234fb8e362b",
+  "exact/app-automation.contract": "d1415edb5b5d32cb58a1bfa981c3f5b39814883c3ca9bac38b23c7cde4a06094",
+  "exact/app-connectors.contract": "7aa6a0acab8c693f4baecf9dc89d2a78b5e7740b9a898c38b97621531fad37db",
+  "exact/app-dashboards.contract": "de084d2d525be018088817a479d3e4ea994d95538131c826e70a65d814f0b03b",
+  "exact/app-data.contract": "02d1e5511b51b9a1162f742a004d298f229610d674d43fefac316e231314873d",
+  "exact/app-frame.contract": "7b1e1cf47de8ea29415ce526b438f6d71cf9bacc9bba245f2a5a48c3f6870df4",
+  "exact/app-ontology-model.contract": "490469d940066b53d6a945091549c970c92bb8f6198bcbc867a5babdd14a90a2",
+  "exact/app-ontology.contract": "ba55904938b6edba1f88fed712681a65bb8fbc63b4d053063f3197aab8089564",
+  "exact/app-orders.contract": "163b15cee1369aef2bedb457f0fe5bb3adc466e3da2f2ff40243c9909e4b0d8d",
+  "exact/app-records.contract": "dc112643b4b96e96fcc59b415e71da3009789e93f719f107fba49f88f4de82e5",
+  "exact/app.contract": "b09f115ab753c939f4283cad5f80c4760503a624523ef2acb0073e7f64b36a31",
+  "exact/app.ts": "3719addcc7b4626df35e1fba7784c5bf4f50d8a78f099539266ed3c822fc8d5b",
+  "exact/automation.ts": "3cba2a41c474ac437c6a5a6bdf8690a3419f09fe61b1fa99af80317fdf5de0a0",
+  "exact/bindings.ts": "0e25a517ba73ed460149364f15f8b27b53f9ba802df43ac0971f52577cb36fa5",
+  "exact/blueprint.ts": "ae7c18004954af3ecb7ce5bcf519f0d20af96f4eda84655bcb49eebd8f71260d",
+  "exact/cardinality.ts": "cd2bfef28eccac49ba4fa081a4519076134a1cd656ad5490a0174297bcbe9035",
+  "exact/cash-count.ts": "d67444e3c9554fc180a260813eab05786687044a8f774fc72abd787a711a32d0",
+  "exact/cash-desk.screen.ts": "c95b89bc6b046588231a52a9cb8a3ab188fed2c4555efb9170e81d4e4ddf60d7",
+  "exact/chart.contract": "fe6db8aa746b7b61fc390e947e0ab9e734b4ab0cfdc6d7c343b7ad79656bbfc1",
+  "exact/chart.ts": "9d8f2488d253eda2d41e82420999aa6155f3a8b69cbb74ff0e1dca2591736e4a",
+  "exact/collections.screen.ts": "8f94e7ddd627ecc0071a1aa76a42dd9fe090de52e587d5ea3ed2357f483ca1a0",
+  "exact/connectors.ts": "fdefd4a76fd5487e09aa65e24146d4e1e13183c48778d6a976c740ef3412f58a",
+  "exact/controls.contract": "bbc9f3364ed394543df827bac07cf72e2817794ffe02d428cd63d83f610f9d9f",
+  "exact/dashboard.ts": "fba70ce7a7de3546fd2b001cc2753696b338463730e685d71f4623c610e4323b",
+  "exact/decision.contract": "2ba14d843a48bcc0de0374b328190eb60bce8041aba54627d9bd67f8a4a624ae",
+  "exact/designer.contract": "dcea08139036608a93ef7d26ffc96d5162b5072b692375b181aa6b5121acddc6",
+  "exact/directory.contract": "1b447d8e2e319053964d178a22370981bc36831cb8b386ca959b7ce9d7c99237",
+  "exact/drawer.norn.ts": "bdbd331d5049db504027d7bb75e56a06362cd43d28eeb10388c1dd2f1f133cff",
+  "exact/expression.contract": "be2bd15da6d898b88d253d4aebf615781618589fd9f47e15b99e684a66023235",
+  "exact/expression.ts": "21472cc6147a966cffa5790dd94a30315171d1345447e993232fabb1fa5981ec",
+  "exact/finance-adapter.ts": "5fd5a80c01fdd217e3290c07b48efffaf508b4bdb913deb38390b8e46c847dd2",
+  "exact/flow-graph.ts": "a0d9181fc50b000bc869e78a239d766124eda77eed457f23c34b786276be46f0",
+  "exact/flow.contract": "3cf571dc15b52d7bc5d37da22b5fe6eae1b8339eeb9507dfe6f161ca5e6dc526",
+  "exact/generated-inputs.ts": "cb18a5ef34372c6005decfc6a9e92239cb8a7e53d822b0273bbacbd6053cd71d",
+  "exact/generated-labels.ts": "8978be1148d60fb26c78735b1197af36a14bc8c3b51f4bedf9490eb3b4477ad5",
+  "exact/generated-model.ts": "c8a3d23c160e706a90dac27d23f91f85b0c22d3b20cccd2f37d96bbc685b87b1",
+  "exact/generated-people.ts": "d438d2fcb244fdcf4b6fb6f34def424c55f5cce1ae5a7bcd6ab78f7a02eef183",
+  "exact/grid.contract": "8e5865155e883a712daf60bf9d68fd2345fb828227c5dd179042ce39d493580c",
+  "exact/grid.ts": "3f398935a16f7b99185b937e8e5ec457d256a634509f67d3bcbb6d7480867e9d",
+  "exact/installed-views.ts": "0c6a5d9fa9818241ddd0a4252044ff489138cb622de9f0378f41c9a70233bcf8",
+  "exact/installed.ts": "0290188fb73454a319b253782b129ad00b1bcf90cd7d63b271b511c55dccdc9c",
+  "exact/intent.contract": "59a7f4699688b8d9c19ca9a4ba212266eb2c3af1745036321ebd7fd3f8c97205",
+  "exact/intent.ts": "c3f39fd3d8340eea22de6e2194135c3cc4149ffc1497d34c764d0bef07a98e35",
+  "exact/layout-preview.ts": "b5c30b62ae18c8fcc50f97609153efebfcaf3a129b2d9ec898ff4db9ee694990",
+  "exact/layout.contract": "7512e85eb17e581c694bbc52a60975563dbca1a941a65cf239d6708739e9d1d4",
+  "exact/lookup.ts": "878f1c82a9b94a10ae0b009a2340c74003567c4775f32b2bcf93652258557944",
+  "exact/navigation.ts": "8235c47813266aa0e46333305c745255ed37edb89bf3597436551c29caab716a",
+  "exact/object-governance.contract": "91a92adab7094182f1e4e329fafc491d51376845f6264a774a5b98ceff0f4ce7",
+  "exact/object-governance.ts": "04ebff8fcda81810c8ada13a4f2fdbb330f6478c775e23a0cf86680c7adb44e3",
+  "exact/objects.ts": "dfc690eb9496ae03677ef9d7a7ff19aad610a3fef8e12cbdbc6243c83fe48d3e",
+  "exact/ontology.ts": "e37abac550c1f3f1eb610bcd1c8b634268ed7c5a57bb850ab593191429a31e64",
+  "exact/operations.ts": "b5b67b885a83c4a5f2c9401e216c9ced4508c9ab523569553dd416b3addccba2",
+  "exact/orders.screen.ts": "45138af06c24358f3f1f531d8e6b0036a99b37c6e3b0a02acae18527877677f7",
+  "exact/permissions.contract": "3ece293ee2b64ac2aea7af2027f09d131927cbaaff1e6009a54df52c707ed5e9",
+  "exact/pipeline-showcase.contract": "dac4e2164f2155ee40106c8e16ae681c89bca026074add3049ca5902d3013463",
+  "exact/pipeline-showcase.ts": "dea983ad4668083c40e2718b7e127d1c927f82b111d52598f54e787de788f045",
+  "exact/pipeline.ts": "f37b8eeeda5207f0465cd8b3faab1731b0467eb026618d4e37654461c5300375",
+  "exact/provenance-weave.contract": "a8ccbdc636477dfe1070676e44892ea61cd6f92bbd882903b269791bebaf6a8f",
+  "exact/provenance-weave.ts": "bf952666c66bccca432735c2cce3de9d8de46cc10d82bfac3c74e1244663b09f",
+  "exact/purchasing.norn.ts": "6d2d9ae8c5719279007bd91a88b854bc7c05a379e6733a87739b6a16105a86c9",
+  "exact/receivables-import.ts": "c59cdd52b98f559fe13bf0a569972cdc336e0e056992047e343738ffcd330a32",
+  "exact/receivables.ts": "f2f80ab0941dbe7f2ac813a2b7455bfd13fe61df863b02e83a5eca612b3c931f",
+  "exact/record-blocks.ts": "68e901638cab82d52c0de4734fc2b1705f7bd0c6b8a53a413617254b0414c27b",
+  "exact/record-history.ts": "6cde92bc95cf6363ac06524cb040a6e800c9bdc8078aa49cc0b7ad9603395253",
+  "exact/record-model.ts": "9ab86afe3357ca41d3e1cfcfbf6b4d1fa222e89f46f784fa3ad66760fe1fbe13",
+  "exact/record-surface.contract": "001981cd65c1caafd775019d3db197e2aaa388e18990b1c93ea6e24013c6d174",
+  "exact/record-surface.ts": "c61ff69b02b77c6ef78ef7de04efc3c9250df4d7bff3f368c0ea41c405d2d0bf",
+  "exact/record-views.ts": "94a4e9ae2756c8c21a0e5fd75f894a1ec2b89da5644eda152a3b3970e2d7c6b5",
+  "exact/records.ts": "09ea9bd6568b0b21035ba30fedb20eaf28af8fd3a7cbf8e9b4bfee9799e48b1d",
+  "exact/registry.contract": "8b3532db38ef2d82e4321867ce7f38566fe7d336f89692fcfb0adb72f9cb13d2",
+  "exact/review-binding.ts": "d54b563dca458e53efe8bd42bf2ca97ec598149baac4f92a70ab8d9a39140d9b",
+  "exact/review-input.ts": "11433aea7d496c6490eda890a26087c38191a6b3733322ff756e371b11eb94e6",
+  "exact/review.contract": "d7d1f72b3286621f62e642a913f56f8bdaef2b8ccd16622e4f58a17c884b3f4c",
+  "exact/review.ts": "29ead25ddcf477f917e8830813b1859983ea0452c885e974ee34667752ffb7d2",
+  "exact/samples.ts": "cac7416fd9de0abb179c19b32d5c1851e36dbbffd99c23529ad1bfd78e78a306",
+  "exact/screens.ts": "c41934b298d6194abf76e52417d6dae3b195569c4f7a10992da58c0be96da744",
+  "exact/shell.contract": "e90f6c047370ca624482a544f9a5d80d083eac90f5d1f579170d6182d7f4d6a5",
+  "exact/studio-access.ts": "6e0142fde7288d9fffa99b02b9420d2d7302001a519f96ddcceeff39fc4e21bb",
+  "exact/studio-boundary.ts": "86ed48d96b4500f5f7384957b423843bf1775004b473086dd3c0a0b475d3acb3",
+  "exact/studio-client.ts": "549315bf92df4dd162f5cb5816fe0e81589b25c46f1146243a0abaae337cf88f",
+  "exact/studio-navigation.ts": "6c0f208838905f3eb393d792f13d9c9b82b310bd6c3d4b50c0e8b5c2ced1bfc7",
+  "exact/studio-schema.ts": "9ea031bb5dec5270f00d3fbd470a83483aa7690892f8e84646c6bb471794a2b7",
+  "exact/studio-view.ts": "7360d47784a145d0f8896a000337095b22441f604307da1ba3f6dce2e63e6783",
+  "exact/view-chart.contract": "f6efd6039201acee6d6b36c9d58f0300fe3548f850e6d712a11d80c1c42bc44d",
+  "exact/view-coverage.ts": "b7895fd0dca7f131efd0d80a9e4603d783013266e548a622aa0995f37a9dedb2",
+  "exact/view-present.ts": "9afa287ad918a2bbd9bb74e720448312e43ce40f62eaa66b1bbf19663117d054",
+  "exact/view-review.ts": "5d512b0f7462311e8455dcc56b833753038676a6ee11cf07bb712db24bc9faa3",
+  "exact/view-sources.ts": "d0d229063a16b04254c4240209ddc6c402cce0276ed13a97ba2005667468999f",
+  "exact/view-surfaces.ts": "76b5493898f53af787e19527a13ccfef91316c94fd45a1b1c1f877364ef42a9f",
+  "exact/view-widgets.ts": "80a410ad0ebb70c052444a42fb75845674ef942c425407b38a1b71a0b2f1da38",
+  "exact/views.contract": "b3eb0ddc40c2f61e078c4c4371f7fe9d0d52c1b89d1f550811c43f14d2598f55",
+  "exact/work-actions.ts": "b01edcce7c96e04ba8940af0a002057a204d2c2d319a5e99ee4989dba39f14f1",
+  "exact/work-form.ts": "39cebf9212f79b0bfb0f984bf4444aa452d50dba87515744c6416dfa87d84eb5",
+  "exact/work-generated.ts": "b70b6851779da95117223a408d2776450578d9d7e4b2e1b7d0465df6bd2ca061",
+  "exact/work-import.ts": "d8c35c10c83bcd564206c21c9595926ead754930d1311d6f56c6f3bf080b3e4b",
+  "exact/work-items.ts": "bb6ba25931ca0fadc59412070c37379f657532138d5efe2b6c760fe708318214",
+  "exact/work-pages.ts": "ddf7e4fa9549791fbdcc8d181f8e5b64db677d5c639d6a93fb349f1ddf558787",
+  "exact/work-session.ts": "f3b0c4a0066541726f69355b2ebe34d1d5c33aa8bbeb1a8c8c17d59c06764592",
+  "exact/work.contract": "f9d90fa9ea930c20c3588e5af9affea7c087bdf8a1204920fe6e77562cc594cd",
+  "exact/workspace-context.ts": "8ca19d801b4e1d0ed649707679b9cd049afb3ccf5053e77e0a534882c54cabed",
+  "exact/workspace-navigation.ts": "832bb0265d0dba1fdc49e511d60653c78c5e2d47ade4af5946cfda75e2676c51",
+  "scripts/domain-source.ts": "b1d3059c0607a42f80a1e44a0232a456b3e0954fe1aa8d3676ceff7c50ebd858",
+  "scripts/model-source.ts": "eb47d3b40e799bb6a3407411ac09efa945a76f857a6f59106523391cb803a278",
+  "scripts/native-cli.ts": "873284da296fd3649291c540a132c78cf8d7aa461ea43bc507bcef54288ddb5d",
+  "scripts/operations-host.ts": "3457b4fe614e6ac75e4817e94337c48f8b359d516618034d12263d5b55f107e4",
+  "scripts/studio-access.ts": "2b1da7a3c117bb475d596b6baf14ed5c0feb5901c354e5f0a67266e8fa1d222d",
+  "scripts/studio-actions.ts": "b8aafb60608b698997f788d998d407cf21c5b9013890ae9615c84ed2fb75fb1c",
+  "scripts/studio-behavior.ts": "8f144df37870c512e9a4d687c46cb2323ba88b6074a21fbeb1f37e59a3d681d0",
+  "scripts/studio-blocks.ts": "6d27fc2413f83f72ea421e420130fa73b2c62608eba05000f4c48dad9abba0db",
+  "scripts/studio-compile.ts": "3f201a2cd8c3b39d74b188ae8ba5813c21c4f155f4ee50722491f4068faa1453",
+  "scripts/studio-counterexample.ts": "3c50247beb263672d4785226b30c43ae273bbfe6d545dc038079e3ad4cedd0f0",
+  "scripts/studio-data.ts": "3461847ee3fb98f52ae6b3149a5c88694658dbc7abb99a033a2479d6d2f00f76",
+  "scripts/studio-decision-run.ts": "93432306f214914c21e7c61f704243521b35982ec8bca0281f071770c8fc3797",
+  "scripts/studio-decisions.ts": "09ece6b5dfc2e589f6837bf289d60ab9a4d6316c1e745fca504fee9480bd6df0",
+  "scripts/studio-declarations.ts": "5e9a52d252f26c3fd7327ec0ed2a3a3b52395cad7a0edfc90bf1ac046b4cf030",
+  "scripts/studio-domain-editor.ts": "b0464a7cdd6d782969e73de33639c1afd40df60654e23ce8f59a15ad1c527ef5",
+  "scripts/studio-domain-impact.ts": "8254d0c3ff607f18e82e12f4269cbaacb28d09cabbc06e965a18a7e8df91ff4c",
+  "scripts/studio-draft-scenario.ts": "bc1ddce81bb8f5f356b5fd9411b3fe97757cddcd414b46efe41b1c18536a8001",
+  "scripts/studio-duty-grid.ts": "c712f30ad5a3684b7d809e3cbacb435ab66c9ceb52d2a5073825f66af8641f38",
+  "scripts/studio-editor.ts": "0c9ee146aaffbe5085f692409cc2dbd0f2c507b18544b9abe76d06bb470be8ed",
+  "scripts/studio-examples.ts": "dfcd209a56c406f55988163f26ca456ca9a1512d48b92c7843146587b0cddd03",
+  "scripts/studio-feeds.ts": "c7584fdf5613ed416ebdf253bc5a98eeb403c1f502a4609d59cb622413c6a754",
+  "scripts/studio-finance.ts": "25051f4faf94b1332876145fa29e30f8e4b738c75648323a8a4fb01cdf74526d",
+  "scripts/studio-findings.ts": "d1d024beb467c955e43b300bed9b683771f9dde5ef763d6edb25f76d4990de66",
+  "scripts/studio-form.ts": "3156ff4602ca7e422bbabcd8edc92f9f4af60dafa13f63e2246952a6ef22f387",
+  "scripts/studio-groups.ts": "9623090e421f5f41df20e8968f49e8cb6066d287c5fecf91dc04d84f50420167",
+  "scripts/studio-impact-view.ts": "860c8af3d64069c04865339da8542aa708faf41697151fb94e85cbd74a9f68b0",
+  "scripts/studio-impact.ts": "f9892da38d1020258057baaa58c5745d92595815b6f8a8fb71b5b8e748f1717c",
+  "scripts/studio-import.ts": "c593fc3c6546cc9210c14536a427f967d31d2f2addc71671d2b9a9f05d530dba",
+  "scripts/studio-laws.ts": "f65cb52b4c6f6ef8a54b085a88d769bb106d119afa749dba0ad2e55f96f1a9f2",
+  "scripts/studio-mapping.ts": "299d11df3c54e6196ded1253d9c1ccfefc9eec17ca43a2468e9206d147b355c9",
+  "scripts/studio-member-editor.ts": "73855bc17400176cdd36a8bc0f6d6bbcb247bf8bcb886ab82249fe21215d4dda",
+  "scripts/studio-model.ts": "88efe77e870a4c56028e5c34c2453a7288f571c3e54ad11ad9c681b9fa6f8875",
+  "scripts/studio-ontology.ts": "88ff9c3b423a85f1a04a7a81219a79bb0b6c1ad104d0bf949b1c1d7f23f6d612",
+  "scripts/studio-packs.ts": "6ed2548cf426a66deb65b473fe4271e24ebea5f6e77b5d2b8efe7379cfd0d1c4",
+  "scripts/studio-pages.ts": "2754db4694d80834a084661075896c83a7804dc51d883eb199c3b3f99f1f2fbc",
+  "scripts/studio-permissions.ts": "5811b4764af3172fca6923bac57fb2fac65c5b933f6cb62d28f22388fcc2a928",
+  "scripts/studio-project.ts": "447c50c5094662d3b5d7399231eb76a7ca18fcafa7acbb12b5ab80011b6f180f",
+  "scripts/studio-rebase.ts": "086192d94e5465dfa1a1c9775ac6f1509194943d2285a82dc8a8f2248260b751",
+  "scripts/studio-reuse.ts": "3f0fe7f5df635642919130701b022f3f390ef02b204621e21367833a765b9c2c",
+  "scripts/studio-rules.ts": "8c1d7e4c1b8c1ecd2487d3eb82c914200ec46148b3e336226033dd68083a8a7c",
+  "scripts/studio-runtime.ts": "ae9cc97805ad498c0cab8d4f128904cf2ee15c7f2da70748e88f3ebfcceac0ad",
+  "scripts/studio-scenario.ts": "62dddf0d6fa26be9feba0a468e44e37a6336fe80c5091a36be00b282eb217f04",
+  "scripts/studio-session.ts": "06a453f3ca0359ebfe25e67ebb14984056de775465ef4ea10786f434297ff4bd",
+  "scripts/studio-store.ts": "b7d0b34d26431fd962d3dfc71c834bc87929a99b488dfb38d1a5635bc4789fcb",
+  "scripts/studio-surfaces.ts": "ab8973f146bf8ab5e7c2d47af7e9a9b94b819408e728ff077743a172e026af8d",
+  "scripts/studio-template-examples.ts": "a13340ce8fec4e779da74f03aea92ee688ea025b02543d6f89cd6876c7a4dae5",
+  "scripts/studio-template-flow.ts": "175ff7c50495ea4819ccf6caa39ab77852e7b5ce7cd55cf1392365525eb3174b",
+  "scripts/studio-template-limits.ts": "bb3469619642543ba8d6103197819993fa29666473f3cbe3171e89891b1e2ed6",
+  "scripts/studio-template-rules.ts": "994546c12cb82370cb211ed63a368561a503b6d5009b902df2a014c26ebba9ad",
+  "scripts/studio-tests.ts": "4e8e09e7f810eee980554ff804cab5889c473124df7e2bd9d208c2db58bc4298",
+  "scripts/studio-tools.ts": "e2f6762adaf37b1f5917cd92d33a6c11e4cdc26da2bf5ae79e9d2b11ead60271",
+  "scripts/studio-transfer.ts": "0b71dbee8725b5a3cb4ab083a125320a31b747cfdebec5d02caa15f0d7c796d4",
+  "scripts/studio-type-editor.ts": "e6a3dfc8cb163750f34b8760989728dc3c7d64924ceb473c08ee1dd654158dce",
+  "scripts/studio-views.ts": "1c8f2ce7487939785006fda16bc357ca34c23183b6e51e13b0f1e89655a81405",
+  "scripts/studio-vocabulary.ts": "23a38f40d9c93fb4b0195e6c4269b561c81eb091cc560e50c2791d52007e368e",
+  "scripts/view-access.ts": "9ea09ae6a929f5463e5f0ddc792e796163e273cfb4a3f531ea5d0ed688f0f6e7",
+  "scripts/view-admission.ts": "94316fd7eb16ef0d09df9ac233e347c7f70e42f52933260221c0ddba43bb5ca1",
+  "scripts/view-page-source.ts": "009a827510d6b43fc92e732c103573f540cd564019117fd9dcbfc16178f2adac",
+  "scripts/work-admission.ts": "f2ce41b9f6b2bb6baf73fab1a5ec68e5612173886deffd9a5b18422a7e474cfd",
+  "scripts/work-identity.ts": "97bd81969e240d8410386d874d6dc7ed8bf98a18f061963a9b7b7f3c3db70e70",
+  "scripts/work-reveals.ts": "68c64c3f7f89f5c72c32efc21db3906f53130e9193392d13f06f8115e73f0c41",
+  "scripts/work-sources.ts": "dbb49de228a8d909c0cd252ebf7571099820e928932c283901ca02986200f80b"
+ }
+}

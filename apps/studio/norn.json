@@ -3,6 +3,11 @@
   "name": "work",
   "foundation": true,
   "strictAnchoring": true,
+  "uiCoverage": {
+    "surfaces": "ui-surfaces.json",
+    "exceptions": "ui-exceptions.json",
+    "engine": true
+  },
   "sources": [
     "packs/app-receivables/src",
     "packs/app-cash-count/src",

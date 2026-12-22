@@ -142,11 +142,9 @@ function unknownCode(code: string) {
     code === "host.timeout" || code === "host.unreachable"
 }
 
-function actionSnapshotRequest(action: string, body: ReturnType<typeof actionBody>) {
-  const path = "/v2/actions/" + encodeURIComponent(action)
-  const init: RequestInit = { method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
+function actionSnapshotRequest(body: ReturnType<typeof actionBody>): RequestInit {
+  return { method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
-  return { path, init }
 }
 
 function said(value: unknown, code: string) {
@@ -188,9 +186,9 @@ export async function installedAction(send: Send, action: string, ids: Record<st
   }
   if (!object(submitted.output) || !/^sha256:[a-f0-9]{64}$/.test(submitted.receiptHash))
     return { kind: "unknown" as const, code: "norn.submit.unknown" }
-  const { path, init } = actionSnapshotRequest(action, body)
+  const init = actionSnapshotRequest(body)
   return { kind: "committed" as const, replayed: check.replay, receipt: submitted.receiptHash, output: submitted.output,
-    snapshot: () => send(path + "/snapshot", init) }
+    snapshot: () => send("/v2/actions/" + encodeURIComponent(action) + "/snapshot", init) }
 }
 
 export async function openDrawer(send: Send, drawer: string, currency: string) {

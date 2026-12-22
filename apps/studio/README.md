@@ -38,6 +38,8 @@ The [operator guide](WORK-HOST.md#hosted-workspace-setup) describes the source p
 
 Use `bun run verify:work` for a signed journey against a fresh local cell, including a simulated account service, refused changes and restart recovery. Use `bun run check:authoring` for editor and draft checks and `bun run verify:authoring` for native scenarios, publication, access changes and recovery. These checks use the native `norn` on PATH.
 
+Every engine capability needs a screen, or an entry in `ui-exceptions.json` with an owner and an expiry date. After changing a screen, a binding or a route call, run `bun scripts/ui-surfaces.ts` and commit `ui-surfaces.json`. `norn check` then reports what is missing.
+
 ## Work with installed views
 
 Open **Work → Views** to see views admitted in the current workspace. Select a row to inspect its fields or reopen it from a direct link. A link identifies a selection and confers no permission. The shell checks the account and installed definitions again before returning the row. When its contents change, reopen the updated record.

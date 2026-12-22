@@ -509,7 +509,7 @@ export async function evidence(send: (path: string, init: RequestInit) => Promis
     throw Error("Invalid record")
   const { request, query, confirm } = await workspace(send, pin)
   const path = "/api/host/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/"
-  const doc: unknown = JSON.parse(await request(path + section.toLowerCase() + "?" + query))
+  const doc: unknown = JSON.parse(await request(path + (section === "Lineage" ? "lineage" : "history") + "?" + query))
   await confirm()
   if (!dict(doc)) throw Error("Invalid evidence")
   if (section === "Lineage") {

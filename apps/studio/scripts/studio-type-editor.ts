@@ -14,7 +14,7 @@ const optionLabels:Record<string,string> = {
   "floor": "Round down"
 }
 const unset = { id: "", label: "Not set" }
-const kindLabels:Record<string,string> = {
+export const kindLabels:Record<string,string> = {
   "text": "Text",
   "int": "Whole number",
   "bool": "Yes or no",
