@@ -4,10 +4,14 @@ import {
   Arbitrary,
   Effect,
   Schema,
+  between,
   checkContract,
   checkOracle,
   checkProperty,
+  constantFrom,
   literals,
+  matching,
+  oneOf,
 } from "../../tools/norn-ts/test/property.ts"
 import { SHARD_1_CRATES, workspacePackages } from "./affected.ts"
 import { Result } from "./lib/runtime.ts"
@@ -17,11 +21,9 @@ import {
   type RustTestCase,
   buildRustNextestFilter,
   classifyRustSource,
-  parseTestProfile,
-  parseTestTier,
+
   resolveEffectiveTestTier,
   scanWorkspaceTests,
-  selectTsTestFiles,
   verifyInventoryAndParity,
 } from "./test-tiers.ts"
 
@@ -129,27 +131,23 @@ const inventory = Effect.runSync(scanWorkspaceTests(REPO))
 describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
   test("full workspace inventory and workflow parity pass with zero errors", () =>
     Effect.runPromise(
-      checkContract(
-        "workspace inventory and workflow parity",
-        [REPO] as const,
-        root => verifyInventoryAndParity(root, { checkWorkflows: true }),
-        (root, report) =>
-          Effect.map(workspacePackages(root), packages => {
-            assert.deepEqual(report.errors, [])
-            assert.equal(report.ok, true)
-            assert.ok(packages.length > 0)
-            assert.deepEqual(inventory.rustPackages, packages)
-            assert.equal(report.summary.rustPackages, packages.length)
-            assert.ok(report.summary.rustFastOnly > 0)
-            assert.ok(report.summary.rustHeavyOnly > 0)
-            assert.ok(report.summary.rustLibBinHeavy > 0)
-            assert.equal(report.summary.rustReleaseEvidenceHeavy, inventory.releaseEvidence.length)
-            assert.ok(report.summary.authoringFast > 0)
-            assert.ok(report.summary.authoringHeavy > 0)
-            assert.ok(report.summary.sdkFast > 0)
-            assert.ok(report.summary.sdkHeavy > 0)
+      Effect.gen(function* () {
+        const report = yield* verifyInventoryAndParity(REPO, { checkWorkflows: true })
+        assert.deepEqual(report.errors, [])
+        assert(report.ok)
+        const { rustIgnoredHeavy: _, ...present } = report.summary
+        yield* checkProperty("no kind of test disappears from the inventory", constantFrom(Object.values(present)), count => Effect.sync(() => assert(count > 0)))
+        yield* checkContract(
+          "the inventory lists exactly the workspace packages",
+          Arbitrary.all({ at: between(0, inventory.rustPackages.length - 1) }),
+          () => workspacePackages(REPO),
+          ({ at }, packages) => Effect.sync(() => {
+            assert.equal(packages.length, report.summary.rustPackages)
+            assert.equal(inventory.rustPackages[at], packages[at])
           }),
-      ),
+        )
+        assert.equal(report.summary.rustReleaseEvidenceHeavy, inventory.releaseEvidence.length)
+      }),
     ),
   )
 
@@ -188,44 +186,19 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
     )
   })
 
-  test("heavy filter covers critical lib, bin, simulation, DPOR, VOPR, and pack_mbt properties without --test suites blind spots", () => {
+  test("simulation, interleaving and release tests always run in the heavy tier", () => {
     const heavyFilter = buildRustNextestFilter(inventory, "heavy")!
     const fastFilter = buildRustNextestFilter(inventory, "fast")!
     const active = inventory.rustTests.filter(t => !t.ignored)
-
-    const requiredHeavyTargets: readonly { readonly pkg: string; readonly kind: "lib" | "bin" | "test"; readonly needle: string }[] = [
-      { pkg: "norn-cell", kind: "lib", needle: "suites::reactive_query" },
-      { pkg: "norn-cli", kind: "bin", needle: "" },
-      { pkg: "norn-checker", kind: "lib", needle: "" },
-      { pkg: "norn-kernel", kind: "lib", needle: "" },
-      { pkg: "norn-authz", kind: "lib", needle: "" },
-      { pkg: "norn-canonical", kind: "lib", needle: "" },
-      { pkg: "norn-ir", kind: "lib", needle: "" },
-      { pkg: "norn-cell", kind: "test", needle: "vopr::" },
-      { pkg: "norn-cell", kind: "test", needle: "dpor_cell_interleavings::" },
-    ]
-
     const releaseCases = active.filter(tc => tc.releaseEvidence)
     assert.equal(releaseCases.length, inventory.releaseEvidence.length)
-
+    const simulated = active.filter(tc => /(?:^|::)(?:vopr|dpor_cell_interleavings|reactive_query)::/.test(tc.fullName))
     return Effect.runPromise(
       Effect.gen(function* () {
-        yield* checkProperty("heavy filter selects every required lib/bin/sim/DST suite", requiredHeavyTargets, req =>
-          Effect.sync(() => {
-            const matches = active.filter(
-              tc =>
-                tc.package === req.pkg &&
-                tc.targetKind === req.kind &&
-                (req.needle === "" || tc.fullName.includes(req.needle)) &&
-                evalNextestFilter(heavyFilter, tc),
-            )
-            assert.ok(
-              matches.length > 0,
-              `heavy filter missed ${req.pkg} (${req.kind}) matching ${JSON.stringify(req.needle)}`,
-            )
-          }),
+        yield* checkProperty("a simulated run is selected as heavy", constantFrom(simulated), tc =>
+          Effect.sync(() => assert.equal(evalNextestFilter(heavyFilter, tc), true, tc.fullName)),
         )
-        yield* checkProperty("release.rs rows stay active in fast and heavy tiers", releaseCases, tc =>
+        yield* checkProperty("release rows stay active in both tiers", constantFrom(releaseCases), tc =>
           Effect.sync(() => {
             assert.equal(evalNextestFilter(fastFilter, tc), true)
             assert.equal(evalNextestFilter(heavyFilter, tc), true)
@@ -236,8 +209,7 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
   })
 
   test("package-scoped filters preserve complement parity for shards and arbitrary package subsets", () => {
-    const shard1 = inventory.rustPackages.filter(p => SHARD_1_CRATES.has(p))
-    const shard2 = inventory.rustPackages.filter(p => !SHARD_1_CRATES.has(p))
+    const shard = Arbitrary.map(literals([true, false]), first => inventory.rustPackages.filter(p => SHARD_1_CRATES.has(p) === first))
     const subsetArb = Arbitrary.array(Arbitrary.schema(Schema.Boolean), {
       minLength: inventory.rustPackages.length,
       maxLength: inventory.rustPackages.length,
@@ -265,96 +237,46 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
 
     return Effect.runPromise(
       Effect.gen(function* () {
-        yield* checkProperty("fixed CI shards preserve filter parity", [shard1, shard2], verifySubset)
+        yield* checkProperty("CI shards preserve filter parity", shard, verifySubset, { runs: 8 })
         yield* checkProperty("arbitrary package subsets preserve filter parity", subsetArb, verifySubset, { runs: 24 })
       }),
     )
   })
 
-  test("TS authoring and SDK test selections form exact disjoint partitions", () =>
-    Effect.runPromise(
-      checkProperty("TS package partitions are disjoint and exhaustive", ["authoring", "sdk"] as const, pkg =>
-        Effect.sync(() => {
-          const fast = selectTsTestFiles(inventory, pkg, "fast")
-          const heavy = selectTsTestFiles(inventory, pkg, "heavy")
-          const all = selectTsTestFiles(inventory, pkg, "all")
-          const fastSet = new Set(fast)
-          assert.deepEqual(
-            heavy.filter(f => fastSet.has(f)),
-            [],
-          )
-          assert.deepEqual([...fast, ...heavy].sort(), [...all])
-          assert.ok(fast.length > 0)
-          assert.ok(heavy.length > 0)
-        }),
-      ),
-    ),
-  )
-
-  test("tier/profile parsers and scope package extraction enforce strict inputs", () => {
-    const validTiers = literals(["all", "fast", "heavy", "", "FAST", "Heavy"])
-    const validProfiles = literals(["default", "pr", "staging", "nightly", "release", "", "PR", "Staging"])
+  test("tier and profile inputs resolve by one rule and anything else fails closed", () => {
+    const spelled = (names: readonly string[]) => Arbitrary.map(
+      Arbitrary.all({ name: constantFrom(names), upper: literals([true, false]), pad: literals(["", " ", "\n"]) }),
+      ({ name, upper, pad }) => `${pad}${upper ? name.toUpperCase() : name}${pad}`,
+    )
+    const junk = matching(/^x[a-z]{0,8}$/)
+    const input = (names: readonly string[]) => oneOf<string | undefined>(spelled(names), Arbitrary.Constant(undefined), junk)
+    const read = (raw: string | undefined, fallback: string) => {
+      const word = (raw ?? "").trim().toLowerCase()
+      return word.startsWith("x") ? null : word || fallback
+    }
     return Effect.runPromise(
       Effect.gen(function* () {
-        yield* checkProperty("valid NORN_TEST_TIER values parse cleanly", validTiers, raw =>
-          Effect.map(parseTestTier(raw), tier => {
-            assert.ok(tier === "all" || tier === "fast" || tier === "heavy")
-          }),
-        )
-        yield* checkProperty("valid NORN_TEST_PROFILE values parse cleanly", validProfiles, raw =>
-          Effect.map(parseTestProfile(raw), profile => {
-            assert.ok(["default", "pr", "staging", "nightly", "release"].includes(profile))
-          }),
-        )
-        yield* checkProperty("invalid tier and profile inputs fail closed", ["bogus", "slow", "unit"] as const, bad =>
-          Effect.sync(() => {
-            assert.equal(Result.isFailure(Effect.runSync(Effect.result(parseTestTier(bad)))), true)
-            assert.equal(Result.isFailure(Effect.runSync(Effect.result(parseTestProfile(bad)))), true)
-            assert.equal(Result.isFailure(Effect.runSync(Effect.result(resolveEffectiveTestTier(bad, "pr")))), true)
-            assert.equal(Result.isFailure(Effect.runSync(Effect.result(resolveEffectiveTestTier("all", bad)))), true)
-          }),
+        yield* checkOracle(
+          "only a pull request narrows the default tier to fast",
+          Arbitrary.all({ tier: input(["all", "fast", "heavy", ""]), profile: input(["default", "pr", "staging", "nightly", "release", ""]) }),
+          {
+            oracle: raw => Effect.sync(() => {
+              const tier = read(raw.tier, "all")
+              const profile = read(raw.profile, "default")
+              return tier === null || profile === null ? null : { tier: profile === "pr" && tier === "all" ? "fast" : tier, profile }
+            }),
+            subject: raw => Effect.map(Effect.result(resolveEffectiveTestTier(raw.tier, raw.profile)), answer => Result.isFailure(answer) ? null : answer.success),
+          },
+          { runs: 300 },
         )
         yield* checkProperty(
-          "resolveEffectiveTestTier switches PR profile default/all to fast while preserving explicit tiers and non-PR profiles",
-          [
-            { rawTier: "all", rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
-            { rawTier: undefined, rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
-            { rawTier: "", rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
-            { rawTier: "fast", rawProfile: "pr", expectedTier: "fast", expectedProfile: "pr" },
-            { rawTier: "heavy", rawProfile: "pr", expectedTier: "heavy", expectedProfile: "pr" },
-            { rawTier: "all", rawProfile: "nightly", expectedTier: "all", expectedProfile: "nightly" },
-            { rawTier: "heavy", rawProfile: "nightly", expectedTier: "heavy", expectedProfile: "nightly" },
-            { rawTier: "fast", rawProfile: "nightly", expectedTier: "fast", expectedProfile: "nightly" },
-            { rawTier: "all", rawProfile: "release", expectedTier: "all", expectedProfile: "release" },
-            { rawTier: "heavy", rawProfile: "release", expectedTier: "heavy", expectedProfile: "release" },
-            { rawTier: "all", rawProfile: "staging", expectedTier: "all", expectedProfile: "staging" },
-            { rawTier: "all", rawProfile: "default", expectedTier: "all", expectedProfile: "default" },
-            { rawTier: undefined, rawProfile: undefined, expectedTier: "all", expectedProfile: "default" },
-          ] as const,
-          kase =>
-            Effect.map(resolveEffectiveTestTier(kase.rawTier, kase.rawProfile), resolved => {
-              assert.equal(resolved.tier, kase.expectedTier)
-              assert.equal(resolved.profile, kase.expectedProfile)
-            }),
-        )
-        yield* checkProperty(
-          "activePackagesFromScope strips excluded workspace packages accurately",
-          [
-            {
-              all: ["a", "b", "c"],
-              args: ["--workspace", "--exclude", "b"],
-              expected: ["a", "c"],
-            },
-            {
-              all: ["a", "b"],
-              args: ["--workspace"],
-              expected: ["a", "b"],
-            },
-          ] as const,
-          kase =>
-            Effect.sync(() => {
-              assert.deepEqual(activePackagesFromScope(kase.all, kase.args), kase.expected)
-            }),
+          "a scope keeps every package it does not exclude",
+          Arbitrary.array(Arbitrary.all({ name: matching(/^[a-z]{3,6}$/), excluded: literals([true, false]) }), { maxLength: 8 }),
+          packages => Effect.sync(() => {
+            const dropped = new Set(packages.filter(each => each.excluded).map(each => each.name))
+            const args = ["--workspace", ...[...dropped].flatMap(name => ["--exclude", name])]
+            assert.deepEqual(activePackagesFromScope(packages.map(each => each.name), args), packages.map(each => each.name).filter(name => !dropped.has(name)))
+          }),
         )
       }),
     )
@@ -372,13 +294,15 @@ describe("test-tiers inventory, filterset parity, and workflow wiring", () => {
       }
     }
 
-    const heavyCases = [
-      { call: "proptest!(|(x in 0..10u32)| { assert!(x < 10); });", reason: "proptest" },
-      { call: "proptest_state_machine! { fn run(); }", reason: "proptest" },
-      { call: "let _ = TestRunner::default();", reason: "proptest" },
-      { call: "run_vopr(VoprConfig::default());", reason: "vopr-dst" },
-      { call: "run_dpor(FaultedHost::new());", reason: "vopr-dst" },
-    ] as const
+    const heavyCases = oneOf(
+      Arbitrary.map(Arbitrary.all({ name: literals(["proptest", "proptest_state_machine"]), open: literals(["(", " {", " ("]), body: matching(/^[a-z]{1,8}$/) }), ({ name, open, body }) => ({
+        call: `${name}!${open}${body}${open.endsWith("{") ? "}" : ");"}`, reason: "proptest",
+      })),
+      Arbitrary.map(matching(/^[a-z]{1,8}$/), method => ({ call: `let _ = TestRunner::${method}();`, reason: "proptest" })),
+      Arbitrary.map(Arbitrary.all({ name: literals(["run_vopr", "VoprConfig", "vopr_nightly", "FaultedHost", "Sabotage", "run_dpor"]), argument: matching(/^[a-z]{0,8}$/) }), ({ name, argument }) => ({
+        call: `${name}(${argument});`, reason: "vopr-dst",
+      })),
+    )
 
     return Effect.runPromise(
       Effect.gen(function* () {

@@ -214,35 +214,55 @@ const malformedDocArb = oneOf<unknown>(
 )
 
 describe("name-gate", () => {
-  test("only the exact trailing review summary framing is metadata", async () => {
-    const terms = await Effect.runPromise(Terms.parse({ format: "norn-name-gate/1", salt: "test" }))
+  test("only the exact trailing review summary framing is metadata", () => {
     const brand = "Code" + "Rabbit"
     const service = brand.toLowerCase()
     const start = `<!-- This is an auto-generated comment: release notes by ${service}.ai -->`
     const stamp = `<!-- ${service}-ai-generated:v1 -->`
     const heading = `## Summary by ${brand}`
-    const entry = "* Added scoped retrieval."
     const end = `<!-- end of auto-generated comment: release notes by ${service}.ai -->`
-    for (const newline of ["\n", "\r\n"]) {
-      for (let mask = 0; mask < 16; mask++) {
-        const block = [start, stamp, heading, entry, end]
-          .map((line, i) => mask & (1 << i) ? line + newline : line).join(newline)
-        const body = "Description" + newline + block
-        const row = body.split(newline).indexOf(entry) + 2
-        assert.equal(terms.scan(body).length, 4)
-        assert.deepEqual(scanPullRequest(terms, "Title", body), [])
-        assert.deepEqual(scanPullRequest(terms, brand, body), [[1, "residue-reviewer"]])
-        assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Description", brand)), [[2, "residue-reviewer"]])
-        assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Added", brand)), [[row, "residue-reviewer"]])
-        assert.deepEqual(scanPullRequest(terms, "Title", body.replace("Added", "D" + "123")), [[row, "residue-decision-id"]])
-        for (const broken of [
-          body + " extra", body.replace(":v1", ":v2"), body + newline + block, body.slice(0, -4),
-          body.replace(entry, ""), body.replace(stamp, "extra" + newline + stamp), body.replace(heading, heading + " extra"),
-        ]) {
-          assert.deepEqual(scanPullRequest(terms, "Title", broken), terms.scan(`Title\n${broken}\n`))
-        }
-      }
-    }
+    return Effect.runPromise(checkProperty(
+      "exact framing hides only itself, and any change to it hides nothing",
+      Arbitrary.all({
+        newline: literals(["\n", "\r\n"]),
+        gaps: Arbitrary.all([BOOL, BOOL, BOOL, BOOL]),
+        about: cleanFiller,
+        entry: cleanFiller,
+        named: literals(["nothing", "title", "description", "entry", "decision"]),
+        broken: literals(["no", "no", "trailing text", "other version", "twice", "cut short", "no entry", "extra line", "other heading"]),
+        cut: between(1, 40),
+      }),
+      ({ newline, gaps, about, entry, named, broken, cut }) =>
+        Effect.gen(function* () {
+          const terms = yield* Terms.parse({ format: "norn-name-gate/1", salt: "test" })
+          const title = named === "title" ? brand : "Title"
+          const added = `* ${entry}${named === "entry" ? ` ${brand}` : named === "decision" ? ` ${"D"}123` : ""}`
+          const described = named === "description" ? `${about} ${brand}` : about
+          const lines = [start, stamp, heading, ...(broken === "no entry" ? [] : [added]), end]
+          if (broken === "extra line") lines.splice(1, 0, "extra")
+          if (broken === "other version") lines[1] = stamp.replace(":v1", ":v2")
+          if (broken === "other heading") lines[2] = `${heading} extra`
+          const block = lines.map((line, i) => (gaps[i] ? line + newline : line)).join(newline)
+          const whole = `${described}${newline}${block}`
+          const body = broken === "trailing text" ? `${whole} extra` : broken === "twice" ? `${whole}${newline}${block}` : broken === "cut short" ? whole.slice(0, -cut) : whole
+          const hits = scanPullRequest(terms, title, body)
+          if (broken !== "no") {
+            assert.deepEqual(hits, terms.scan(`${title}\n${body}\n`))
+            assert(hits.length > 0)
+            return
+          }
+          const row = body.split(newline).indexOf(added) + 2
+          const expected: Readonly<Record<typeof named, readonly (readonly [number, string])[]>> = {
+            nothing: [],
+            title: [[1, "residue-reviewer"]],
+            description: [[2, "residue-reviewer"]],
+            entry: [[row, "residue-reviewer"]],
+            decision: [[row, "residue-decision-id"]],
+          }
+          assert.deepEqual(hits, expected[named])
+        }),
+      { runs: 400 },
+    ))
   })
 
   test("word phrases and raw anchors follow the reference matcher without leaking text", () =>

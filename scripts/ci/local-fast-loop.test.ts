@@ -12,6 +12,7 @@ import {
   Arbitrary,
   Effect,
   Schema,
+  between,
   checkProperty,
   constantFrom,
   matching,
@@ -47,23 +48,29 @@ describe("local-fast-loop", () => {
   test("pins match norn-skeleton-guard proofs/units.rs and ci.yml", () => {
     const unitsRs = readFileSync(join(REPO_ROOT, "crates/norn-skeleton-guard/src/proofs/units.rs"), "utf8")
     const ciYml = readFileSync(join(REPO_ROOT, ".github/workflows/ci.yml"), "utf8")
-    const checks: readonly (readonly [string, string, string])[] = [
-      ["units.rs verus version", unitsRs, `VERUS_VERSION: &str = "${VERUS_VERSION}"`],
-      ["units.rs verus digest", unitsRs, `"${VERUS_SHA256}"`],
-      ["units.rs spock release", unitsRs, `SPOCK_RELEASE: &str = "${SPOCK_VERSION}"`],
-      ["units.rs spock digest", unitsRs, `"${SPOCK_SHA256}"`],
-      ["ci.yml verus version", ciYml, `version=${VERUS_VERSION}`],
-      ["ci.yml verus digest", ciYml, `digest=${VERUS_SHA256}`],
-      ["ci.yml spock release", ciYml, `download/${SPOCK_VERSION}/`],
-      ["ci.yml spock digest", ciYml, SPOCK_SHA256],
-      ["ci.yml z3 version", ciYml, `z3_solver-${Z3_PIP_VERSION}`],
-      ["ci.yml z3 digest", ciYml, Z3_WHEEL_SHA256],
-    ]
+    const pins = {
+      "verus version": { pin: VERUS_VERSION, rust: (pin: string) => `VERUS_VERSION: &str = "${pin}"`, workflow: (pin: string) => `version=${pin}\n` },
+      "verus digest": { pin: VERUS_SHA256, rust: (pin: string) => `"${pin}"`, workflow: (pin: string) => `digest=${pin}\n` },
+      "spock release": { pin: SPOCK_VERSION, rust: (pin: string) => `SPOCK_RELEASE: &str = "${pin}"`, workflow: (pin: string) => `download/${pin}/` },
+      "spock digest": { pin: SPOCK_SHA256, rust: (pin: string) => `"${pin}"`, workflow: (pin: string) => pin },
+      "z3 version": { pin: Z3_PIP_VERSION, rust: null, workflow: (pin: string) => `z3_solver-${pin}-` },
+      "z3 digest": { pin: Z3_WHEEL_SHA256, rust: null, workflow: (pin: string) => pin },
+    }
     return Effect.runPromise(
-      checkProperty("proof tool pins match single sources of truth", checks, ([label, text, needle]) =>
-        Effect.sync(() => {
-          assert.ok(text.includes(needle), `missing ${label}: ${needle}`)
-        }),
+      checkProperty(
+        "both sources hold each proof tool pin and no other value for it",
+        Arbitrary.all({ name: constantFrom(Object.keys(pins) as (keyof typeof pins)[]), at: between(0, 63), other: matching(/^[a-z0-9]$/) }),
+        ({ name, at, other }) =>
+          Effect.sync(() => {
+            const { pin, rust, workflow } = pins[name]
+            const index = at % pin.length
+            const changed = pin.slice(0, index) + other + pin.slice(index + 1)
+            for (const [source, text] of [[unitsRs, rust], [ciYml, workflow]] as const) {
+              if (text === null) continue
+              assert(source.includes(text(pin)), `missing ${name}`)
+              assert.equal(source.includes(text(changed)), changed === pin)
+            }
+          }),
       ),
     )
   })
@@ -156,9 +163,14 @@ describe("local-fast-loop", () => {
         )
         yield* checkProperty(
           "invalid cli arguments fail closed",
-          [["--unknown"], ["--crate"], ["--base", "--json"]] as const,
-          bad =>
-            Effect.result(parseCliArgs(bad)).pipe(
+          Arbitrary.all({
+            before: Arbitrary.array(constantFrom(["--clippy", "--cold", "--json"]), { maxLength: 3 }),
+            fault: constantFrom(["unknown", "no value", "flag as value"]),
+            option: constantFrom(["--crate", "--base", "--root", "--tools-dir", "--norn-gate"]),
+            name: CRATE_NAME,
+          }),
+          ({ before, fault, option, name }) =>
+            Effect.result(parseCliArgs([...before, ...(fault === "unknown" ? [`--no-such-${name}`] : fault === "no value" ? [option] : [option, "--json"])])).pipe(
               Effect.map(res => {
                 assert.equal(res._tag, "Failure")
               }),

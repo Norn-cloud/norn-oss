@@ -124,17 +124,9 @@ export function runAuthoringTests(argv: readonly string[]): Effect.Effect<number
       Effect.gen(function* () {
         const toolDir = join(cwd, "tools/norn-ts")
         const inventory = yield* scanWorkspaceTests(cwd)
-        const tests = [...selectTsTestFiles(inventory, "authoring", tier)]
+        const tests = [...selectTsTestFiles(inventory, "authoring")]
         if (tests.length === 0) {
-          if (tier === "fast") {
-            yield* writeLine(
-              `::notice::authoring suite tier=${tier} profile=${profile} selects no test files; skipping`,
-            )
-          } else {
-            return yield* Effect.fail(
-              new ScriptError({ message: `no authoring tests discovered for tier=${tier}`, exitCode: 1 }),
-            )
-          }
+          return yield* Effect.fail(new ScriptError({ message: "no authoring tests discovered", exitCode: 1 }))
         } else {
           yield* writeLine(`::notice::authoring suite tier=${tier} profile=${profile} files=${tests.length}`)
           const cpus = Math.max(1, availableParallelism())
