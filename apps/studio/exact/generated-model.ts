@@ -144,6 +144,7 @@ export const AppletSpecSchema = Schema.Struct({
       icons: Schema.optionalKey(Schema.Record(Field, FieldIcon)),
       trend: Schema.optionalKey(Schema.Struct({ field: Field, by: Field })),
       compare: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(2), Schema.isMaxLength(4))),
+      quiet: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimits.facts))),
       running: Schema.optionalKey(Schema.Struct({ field: Field, states: Schema.Record(Schema.String, Schema.Struct({ since: Field, seconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })), late: Schema.String })) })),
     })),
     hidden: Schema.optionalKey(Schema.Boolean),
@@ -427,7 +428,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
       entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [],
-      detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, compare: [...override?.detail?.compare ?? []], made: [], stamped: [] },
+      detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, compare: [...override?.detail?.compare ?? []], quiet: [...override?.detail?.quiet ?? []], made: [], stamped: [] },
       running: override?.detail?.running ?? null,
     })
   }
@@ -806,8 +807,8 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
         if (!enumValues(object.fields.find(entry => entry.key === field)?.type ?? { kind: "text" }).includes(value)) throw Error("The applet cannot mark how " + type + " was entered with " + field)
         if (Object.keys(labels ?? {}).some(key => !fields.has(key))) throw Error("The applet names a field that " + type + " does not have")
       }
-      const { lead, visual, facts = [], icons = {}, trend, compare = [], running } = item.detail ?? {}
-      if ([...lead ? [lead] : [], ...facts, ...compare, ...Object.keys(icons), ...trend ? [trend.field, trend.by] : []].some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
+      const { lead, visual, facts = [], icons = {}, trend, compare = [], quiet = [], running } = item.detail ?? {}
+      if ([...lead ? [lead] : [], ...facts, ...compare, ...quiet, ...Object.keys(icons), ...trend ? [trend.field, trend.by] : []].some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
       if (visual && visual !== "none" && !object.measures.some(measure => measure.kind === visual)) throw Error("Nothing in " + type + " can be drawn as " + visual)
       const told = running ? enumValues(object.fields.find(field => field.key === running.field)?.type ?? { kind: "text" }) : []
       if (running && Object.entries(running.states).some(([state, { since, late }]) => !told.includes(state) || !told.includes(late) || Object.hasOwn(running.states, late) || plain(object.fields.find(field => field.key === since)?.type ?? { kind: "text" }).kind !== "instant")) throw Error("The applet cannot tell when " + type + " is running from " + running.field)
