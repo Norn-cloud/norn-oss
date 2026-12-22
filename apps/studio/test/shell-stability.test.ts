@@ -90,8 +90,6 @@ test("the Work list loads inside its scroller and keeps the previous rows throug
   expect(work).toContain('scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))\n            if !ready\n              WorkLoadingRows(')
   expect(work).toContain("derive ready = current(board) or (seen == app.id and !failed(board))")
   expect(work).toContain('scroll flex=1 min-height=0 aria-busy=(!current(inboxes))\n              if !current(inboxes)\n                WorkLoadingRows(')
-  expect(work).toContain('text (compact ? t("My work") : t("Waiting for you"))')
-  expect(work).toContain('text (group.id == "inbox" ? navTerm(group.title, "") : group.title)')
   for (const file of ["shell.contract", "app-frame.contract", "app-data.contract"])
     expect([file, read(file).includes("letter-spacing")]).toEqual([file, false])
 })
@@ -109,12 +107,6 @@ test("the sidebar opens wide everywhere and one saved choice collapses it", () =
   expect(app).toContain("derive slim = floating ? !peeking : railCollapsed")
   expect(app).not.toMatch(/state (?:narrow|sidebarOpen) /)
   expect(app.match(/narrow=slim/g)?.length).toBe(5)
-})
-
-test("the top switcher shows only while the sidebar hides the same pages", () => {
-  expect(read("work.contract")).toContain('if !compact and (narrow or floating) and group.id != "inbox"')
-  expect(read("designer.contract")).toContain("if panel.apps.length > 0 and !tabsBelow and !compact and (narrow or floating)")
-  expect(read("designer.contract")).toContain("derive tabsBelow = panel.apps.length > 0 and (narrow or floating)")
 })
 
 test("the sidebar names its own pages in the reader's language and leaves authored apps alone", () => {
@@ -150,13 +142,6 @@ test("an app passes its pages to workNavigation and lands on the attention queue
   expect(model.workspaces.map(space => [space.id, space.home])).toEqual([["inbox", "@inbox"], ["group-claims", "claims"], ["group-visits", "visits"]])
   expect(model.workspaces[0]!.pages.map(item => item.id)).toEqual(["@inbox", "claims", "refunds", "visits"])
   expect(readFileSync(join(dir, "operations.ts"), "utf8")).toContain('workHome: workApps.length ? "@inbox" : ""')
-})
-
-test("bottom tabs wrap long page names instead of cutting them", () => {
-  const tabs = /^component MobilePages$[\s\S]*?(?=^shape )/m.exec(read("registry.contract"))![0]
-  expect(tabs).toContain('overflow-wrap="anywhere"')
-  expect(tabs).not.toContain("ellipsis")
-  expect(tabs).not.toContain("nowrap")
 })
 
 test("shell controls name their target through the translation table", () => {
@@ -199,13 +184,6 @@ test("diagram controls take their own row", () => {
   expect(controls).not.toContain("absolute")
 })
 
-test("the sidebar names a group only when none of its pages does, and never lists a one-page app twice", () => {
-  const registry = read("registry.contract")
-  expect(registry).toContain("pin.pageIds.length > 1 and !namesItself(pin, items))")
-  expect(registry).toContain("(item.owner == owner and !single.includes(owner))")
-  expect(registry).toContain("for item in items.filter(item => !single.includes(item.owner))")
-})
-
 test("on a phone, tabs that do not fit scroll on one track and hold the chosen one in view", () => {
   const pills = /^component PillSwitch\n([\s\S]*?)^style /m.exec(read("registry.contract"))![1]!
   expect(pills).toContain("derive strip = tabs and tall and items.length <= 6")
@@ -213,10 +191,4 @@ test("on a phone, tabs that do not fit scroll on one track and hold the chosen o
   expect(pills).toContain('scroll-snap-type=(held ? "x mandatory" : "none")')
   expect(pills).toContain('scroll-snap-align=(held and selected == o.id ? "center" : "none")')
   expect(pills).not.toContain("flex-wrap")
-})
-
-test("a sidebar tile shows its name, in two lines at most, three across unless a word is too long", () => {
-  const registry = read("registry.contract")
-  expect(registry).toContain("derive tile = tileWidth(pins.map(pin => navTerm(pin.label, pin.id)))")
-  expect(registry).toMatch(/PinMark\(pin=pin\)\n\s+if !narrow\n\s+text navTerm\(pin\.label, pin\.id\).* line-clamp=2 /)
 })

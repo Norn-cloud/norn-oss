@@ -1,7 +1,6 @@
 import type { Page } from "playwright-core"
 import { studioNavigation } from "../exact/studio-navigation.ts"
-
-const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true}).first()
+import { pageTarget, shown } from "./sweep-shell.ts"
 
 export async function builderMenu(page:Page) {
   const origin = new URL(page.url()).origin
@@ -14,24 +13,13 @@ export async function builderMenu(page:Page) {
 }
 
 export function currentSection(page:Page,id:string) {
-  const active = page.locator('[aria-current="page"]:visible,[aria-selected="true"]:visible')
-  return page.getByTestId("studio-section-"+id).or(page.getByTestId("mobile-"+id))
-    .or(page.getByTestId("page-studio-"+id)).and(active).first()
+  return shown(page,"page-title-"+id)
 }
 
 export async function sectionTarget(page:Page,id:string,menu:ReturnType<typeof studioNavigation>) {
   const pin = menu.pins.find(item => item.pageIds.includes(id))
   if (!pin) throw Error("No available Studio section "+id)
-  if (page.viewportSize()!.width < 820) {
-    if (!await visible(page,"mobile-overview").isVisible()) await visible(page,"switch-spaces").click()
-    return visible(page,"shortcut-"+id)
-  }
-  const section = page.getByTestId("studio-section-"+id).or(page.getByTestId("page-studio-"+id)).filter({visible:true}).first()
-  if (await section.isVisible()) return section
-  const home = visible(page,"pin-studio-"+pin.id)
-  if (pin.home === id) return home
-  if (await home.getAttribute("aria-current") === "false") await home.click()
-  return section
+  return pageTarget(page,"studio",id,pin)
 }
 
 export async function openStudioSection(page:Page,id:string) {

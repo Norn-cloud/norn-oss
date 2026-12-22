@@ -75,6 +75,19 @@ style PillAction
   @media (max-width: 819px)
     min-width=44 min-height=44
 
+style HeadAction
+  display="flex" flex-direction="row" align-items="center" justify-content="center" box-sizing="border-box" flex-shrink=0
+  min-width="segment.desktop" min-height="segment.desktop" padding=0 border-width=0 border-radius="radius.pill" cursor="pointer"
+  background-color="transparent" color="ink.muted"
+  :hover
+    background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+  :disabled
+    opacity=0.4
+  @media (max-width: 819px)
+    min-width="segment.compact" min-height="segment.compact"
+
 style TextField
   font="type.row" color="ink.primary" background-color="surface.well"
   min-width=32 height=32 box-sizing="border-box" padding="0 10px" border-radius="radius.search"
