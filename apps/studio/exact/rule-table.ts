@@ -125,7 +125,7 @@ export function decideRow(rows: readonly RuleRow[], bench: RuleBench, action: st
   return rows.find(row => !row.off && rowApplies(row, action) && rowRefuses(row, bench, record, people))?.key ?? ""
 }
 
-const ordered: readonly CellOperator[] = ["gt", "ge", "lt", "le"]
+export const ordered: readonly CellOperator[] = ["gt", "ge", "lt", "le"]
 export const operatorsFor = (kind: string): CellOperator[] => kind === "text" ? ["eq", "ne", "empty", "present"] : kind === "bool" ? ["eq", "ne"] : [...ordered, "eq", "ne"]
 
 export function checkedPart(fields: readonly Measure[], typed: { field: string; operator: string; value: string; other: boolean }): Omit<RulePart, "id" | "need"> {
@@ -282,7 +282,7 @@ function measureAxes(rows: readonly RuleRow[], bench: RuleBench): Axis[] {
 
 const sampleOf = (field: Measure) => numeric(field.kind) ? "100" : field.kind === "date" ? "2026-01-15" : field.kind === "bool" ? "true" : "Sample"
 
-function fieldAxes(rows: readonly RuleRow[], bench: RuleBench): Axis[] {
+export function turningPoints(parts: readonly Pick<RulePart, "field" | "operator" | "value" | "other">[], bench: RuleBench) {
   const points = new Map<string, string[]>()
   const reach = (tree: Formula, target: string | undefined) => {
     if (typeof tree === "string") {
@@ -295,13 +295,15 @@ function fieldAxes(rows: readonly RuleRow[], bench: RuleBench): Axis[] {
     reach(tree.left, target === undefined ? undefined : tree.op === "sub" ? target : still)
     reach(tree.right, target === undefined ? undefined : tree.op === "sub" ? still : target)
   }
-  for (const part of rows.flatMap(row => row.parts)) {
+  for (const part of parts) {
     const wordless = part.operator === "present" || part.operator === "empty"
     reach(parseFormula(part.field), wordless ? undefined : part.other ? sampleOf(bench.measure(part.field)) : part.value)
     if (part.other) reach(parseFormula(part.value), sampleOf(bench.measure(part.value)))
   }
-  return [...points].map(([key, values]) => ({ key, values: boundaryValues(bench.measure(key), values) }))
+  return points
 }
+
+const fieldAxes = (rows: readonly RuleRow[], bench: RuleBench): Axis[] => [...turningPoints(rows.flatMap(row => row.parts), bench)].map(([key, values]) => ({ key, values: boundaryValues(bench.measure(key), values) }))
 
 function related(rows: readonly RuleRow[], bench: RuleBench): RuleRow[][] {
   const groups: { rows: RuleRow[]; keys: Set<string> }[] = []

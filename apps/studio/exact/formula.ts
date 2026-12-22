@@ -71,12 +71,24 @@ export function sameFormula(tree: Formula): string {
 export const fieldMeasures = (fields: readonly AppField[]): Measure[] => fields.map(({ key, label, kind, required }) => ({
   key, label, kind, required, scale: 0, currency: "", formula: "", lo: kind === "int" ? "-1000000000" : "", hi: kind === "int" ? "1000000000" : "" }))
 
+export const compared = ({ field, other, value }: { field: string; other?: boolean | undefined; value: string }) => [...new Set([field, ...(other ? [value] : [])].flatMap(text => formulaKeys(parseFormula(text))))]
+
 const unit = (currency: string) => currency === recordCurrency ? "the record’s own currency" : currency
 
 function together(left: Measure, right: Measure, verb: string) {
   const pair = "“" + left.label + "” and “" + right.label + "”"
   if (left.kind === "money" !== (right.kind === "money")) throw Error("One of " + pair + " is an amount of money and the other is a plain number, so they cannot be " + verb + ".")
   if (left.currency !== right.currency) throw Error("“" + left.label + "” is in " + unit(left.currency) + " and “" + right.label + "” is in " + unit(right.currency) + ". Amounts in different currencies cannot be " + verb + ".")
+}
+
+const widest = 9n * 10n ** 18n
+function span(op: FormulaOp, left: Measure, right: Measure) {
+  const [a, b, c, d] = [left.lo, left.hi, right.lo, right.hi].map(exactValue)
+  if (!a || !b || !c || !d) return { lo: "", hi: "" }
+  const ends = op === "add" ? [a.units + c.units, b.units + d.units] : op === "sub" ? [a.units - d.units, b.units - c.units] : [a, b].flatMap(one => [c, d].map(two => one.units * two.units))
+  const lo = ends.reduce((least, end) => end < least ? end : least), hi = ends.reduce((most, end) => end > most ? end : most)
+  if (lo < -widest || hi > widest) throw Error("This calculation can grow too large to be exact. Use fewer fields.")
+  return { lo: String(lo), hi: String(hi) }
 }
 
 export function measureOf(tree: Formula, fields: ReadonlyMap<string, Measure>): Measure {
@@ -87,14 +99,16 @@ export function measureOf(tree: Formula, fields: ReadonlyMap<string, Measure>): 
   }
   const left = measureOf(tree.left, fields), right = measureOf(tree.right, fields)
   for (const part of [left, right]) if (!numeric(part.kind)) throw Error("“" + part.label + "” is not a number or an amount, so it cannot be used in a calculation.")
-  const known = { key: formulaText(tree), label: formulaWords(tree, key => fields.get(key)?.label ?? key), required: true, formula: formulaText(tree), lo: "", hi: "" }
+  const shown = tree.op === "mul" && left.kind === "money" && right.kind !== "money" ? { ...tree, left: tree.right, right: tree.left } : tree
+  const known = { key: formulaText(tree), label: formulaWords(shown, key => fields.get(key)?.label ?? key), required: true, formula: formulaText(tree), lo: "", hi: "" }
+  if (left.kind === "int" && right.kind === "int") return { ...known, ...span(tree.op, left, right), kind: "int", scale: 0, currency: "" }
   if (tree.op === "mul") {
     if (left.kind === "money" && right.kind === "money") throw Error("“" + left.label + "” and “" + right.label + "” are both amounts of money. Multiply an amount by a plain number.")
     const paid = left.kind === "money" ? left : right
-    return { ...known, kind: paid.kind === "money" ? "money" : left.kind === "int" && right.kind === "int" ? "int" : "decimal", scale: left.scale + right.scale, currency: paid.currency }
+    return { ...known, kind: paid.kind === "money" ? "money" : "decimal", scale: left.scale + right.scale, currency: paid.currency }
   }
   together(left, right, tree.op === "add" ? "added" : "subtracted")
-  return { ...known, kind: left.kind === "money" ? "money" : left.kind === "int" && right.kind === "int" ? "int" : "decimal", scale: Math.max(left.scale, right.scale), currency: left.currency }
+  return { ...known, kind: left.kind === "money" ? "money" : "decimal", scale: Math.max(left.scale, right.scale), currency: left.currency }
 }
 
 export function comparableMeasures(left: Measure, right: Measure) {

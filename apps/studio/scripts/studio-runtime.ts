@@ -3,6 +3,7 @@ import { recordAccess } from "../exact/records.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
 import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
 import { projectWidgets } from "./view-access.ts"
+import type { Outcome } from "../exact/studio-view.ts"
 import { StudioRequestSchema } from "../exact/studio-boundary.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
 import { resolveApps, dutyOf } from "./studio-ontology.ts"
@@ -66,6 +67,8 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   const catalog=()=>readCatalog(origin,target,sign(null))
   const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources)
   const trials = new Map<string,Trial>()
+  const answering = new Map<string,Promise<Outcome>>()
+  const published = new Map<string,{request:string;outcome:Outcome}>()
   const starting = new Set<string>()
   let closing = false
 
@@ -328,6 +331,13 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
     const editor = asEditor(authority,session)
     if (!editor) throw Error("You do not have permission to edit this workspace.")
+    const request = body && hash([session.pin,url.search,new TextDecoder().decode(body)])
+    if (request) {
+      const last = published.get(editor.id)
+      if (last?.request === request) return last.outcome
+      const running = answering.get(request)
+      if (running) return running
+    }
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
@@ -345,8 +355,17 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     let command
     try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
     catch { throw Error("Invalid Studio action.") }
-    const outcome = await attempt(() => view.submit(command.stamp,command.input))
-    return speak ? outcomeText(outcome,words()) : outcome
+    if (!request) throw Error("Invalid Studio action.")
+    const answer = attempt(async () => {
+      const outcome = await view.submit(command.stamp,command.input)
+      return speak ? outcomeText(outcome,words()) : outcome
+    })
+    answering.set(request,answer)
+    try {
+      const outcome = await answer
+      if (isRecord(command.input) && command.input.command === "publish") published.set(editor.id,{request,outcome})
+      return outcome
+    } finally { answering.delete(request) }
   }
   async function close() {
     closing = true
