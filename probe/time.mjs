@@ -1,5 +1,5 @@
 import { chromium } from "playwright-core"
-import { mkdirSync } from "node:fs"
+import { existsSync, mkdirSync } from "node:fs"
 import { serve } from "./serve.mjs"
 const here = new URL(".", import.meta.url).pathname
 mkdirSync(here + "shots", { recursive: true })
@@ -23,11 +23,19 @@ const browser = await chromium.launch({ channel: "chrome", headless: true })
 const seen = {}
 const add = (site, k, v) => ((seen[site] ??= {})[k] ??= []).push(v)
 const title = w => `(document.querySelector('[data-testid="work-title"]')?.textContent ?? "").includes(${JSON.stringify(w)})`
-const rows = `document.querySelector('[data-testid^="order-row-"]')`
+const rows = `[...document.querySelectorAll('[data-testid^="order-row-"]')].some(e => e.offsetParent)`
 servers.push(serve(here + "blank", 4874, () => null))
 sites["Blank page"] = 4874
+servers.push(serve(here + "v2b", 4875, p => p === "/signin" || p.startsWith("/operations/") || p.startsWith("/orders/") ? "index.html" : null))
+sites["Exact 2 with table in TypeScript"] = 4875
+const app2 = p => p === "/signin" || p.startsWith("/operations/") || p.startsWith("/orders/") ? "index.html" : null
+servers.push(serve(here + "v3s", 4876, pages3))
+sites["Exact 3 split into shared files"] = 4876
+servers.push(serve(here + "v3b", 4877, pages3, true), serve(here + "v2b", 4878, app2, true))
+servers.push(serve(here + "v3k", 4879, pages3)); sites["Exact 3 with table in TypeScript, list kept"] = 4879
+if (existsSync(here + "v2k")) { servers.push(serve(here + "v2k", 4880, app2)); sites["Exact 2 with table in TypeScript, list kept"] = 4880 }
 const turn = run => { const all = Object.entries(sites); return all.map((_, i) => all[(i + run) % all.length]) }
-for (let run = 0; run < 21; run++) for (const [site, port] of turn(run)) {
+for (let run = 0; run < 26; run++) for (const [site, port] of turn(run)) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
   page.setDefaultTimeout(15000)
@@ -88,5 +96,62 @@ for (let run = 0; run < 21; run++) for (const [site, port] of turn(run)) {
   }
   await context.close()
 }
-for (const [site, table] of Object.entries(seen)) { console.log(`${site}, 20 fresh loads, ms`); for (const [k, v] of Object.entries(table)) console.log(`  ${k}: ${mid(v)}`) }
+for (const [site, table] of Object.entries(seen)) { console.log(`${site}, 25 fresh loads, ms`); for (const [k, v] of Object.entries(table)) console.log(`  ${k}: ${mid(v)}`) }
+const slow = { "Exact 2": 4872, "Exact 2 with table in TypeScript": 4875, "Exact 2 with table in TypeScript, list requested with the page": 4878, "Exact 3 with table in TypeScript": 4873, "Exact 3 with table in TypeScript, list requested with the page": 4877, "Exact 3 split into shared files": 4876 }
+for (const [site, port] of Object.entries(slow)) for (const again of [false, true]) {
+  const paint = [], shown = []
+  for (let run = 0; run < 10; run++) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } }), page = await context.newPage()
+    const cdp = await context.newCDPSession(page)
+    await cdp.send("Network.enable")
+    await page.addInitScript(want => { const look = () => { if (new Function("return " + want)()) globalThis.rowsAt = performance.now(); else requestAnimationFrame(look) }; requestAnimationFrame(look) }, rows)
+    if (again) { await page.goto(`http://127.0.0.1:${port}/signin`); await page.waitForTimeout(500) }
+    await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 40, downloadThroughput: 2.5e6, uploadThroughput: 1.25e6 })
+    await page.goto(`http://127.0.0.1:${port}/`)
+    await page.waitForFunction(() => globalThis.rowsAt)
+    paint.push(await page.evaluate(() => performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? 0)); shown.push(await page.evaluate(() => rowsAt))
+    await context.close()
+  }
+  console.log(`SLOW ${site}, ${again ? "second document" : "first visit"}: first paint ${mid(paint)}, rows ${mid(shown)}`)
+}
+const kinds = { FunctionCall: "script", EvaluateScript: "script", "v8.run": "script", EventDispatch: "script", FireAnimationFrame: "script", RunMicrotasks: "script", TimerFire: "script", MinorGC: "memory", MajorGC: "memory", "V8.GCScavenger": "memory", UpdateLayoutTree: "style", ParseHTML: "script", Layout: "layout", PrePaint: "paint", Paint: "paint", Layerize: "paint", Commit: "paint", UpdateLayer: "paint", CompositeLayers: "paint", HitTest: "layout" }
+const files = { "Exact 2 with table in TypeScript": 4875, "Exact 3 with table in TypeScript": 4873, "Exact 3 split into shared files": 4876 }
+for (const [site, port] of Object.entries(files)) {
+  const sums = {}
+  for (let run = 0; run < 12; run++) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } }), page = await context.newPage()
+    const cdp = await context.newCDPSession(page)
+    await page.goto(`http://127.0.0.1:${port}/`); await page.waitForFunction(want => new Function("return " + want)(), rows); await page.waitForTimeout(300)
+    const nav = id => page.locator(`[data-testid="page-operations-${id}"], [data-testid="applet-${id}"], [data-testid="pin-operations-${id}"]`).first()
+    const steps = [["page switch, first", nav("Flagged"), title("lagged")], ["page switch, later", nav("Orders"), title("Orders") + " || " + title("orders")], ["record, first", page.getByText("PO-2399", { exact: true }).first(), `document.querySelector('[data-testid^="order-detail-"]')`], ["back to list", page.getByTestId("back-orders"), rows]]
+    const profiled = run % 2 === 1
+    if (profiled) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 100 }) }
+    for (const [name, target, want] of steps) {
+      await page.evaluate(want => { const ok = new Function("return " + want); globalThis.done = 0; addEventListener("pointerdown", () => performance.mark("t0"), { capture: true, once: true }); addEventListener("click", () => { performance.mark("c0"); const f = () => { if (ok()) { const n = new MessageChannel(); n.port1.onmessage = () => { performance.mark("c1"); globalThis.done = 1 }; n.port2.postMessage(0) } else requestAnimationFrame(f) }; requestAnimationFrame(f) }, { capture: true, once: true }) }, want)
+      const put = (k, v) => ((sums[`${name}: ${k}`] ??= [])).push(v)
+      if (profiled) {
+        await cdp.send("Profiler.start"); await target.click(); await page.waitForFunction(() => globalThis.done)
+        const p = (await cdp.send("Profiler.stop")).profile, by = new Map(p.nodes.map(n => [n.id, n])), own = {}
+        p.samples.forEach((id, i) => { const { url, functionName: f } = by.get(id).callFrame; const at = f === "(garbage collector)" ? "memory" : url.includes("app-modules/") || url.includes("assets/app.") || url.includes("ts-body") ? "ours" : url.startsWith("http") || url.startsWith("wasm") ? "Exact" : f.startsWith("(") ? "" : "browser calls"; if (at) own[at] = (own[at] ?? 0) + p.timeDeltas[i] / 1000 })
+        for (const k of ["ours", "Exact", "browser calls", "memory"]) put(`profile ${k}`, own[k] ?? 0)
+      } else {
+        const events = []; const take = e => events.push(...e.value); cdp.on("Tracing.dataCollected", take)
+        await cdp.send("Tracing.start", { transferMode: "ReportEvents", traceConfig: { includedCategories: ["devtools.timeline", "blink.user_timing", "v8", "disabled-by-default-devtools.timeline"] } })
+        await target.click(); await page.waitForFunction(() => globalThis.done); await page.waitForTimeout(60)
+        const ended = new Promise(r => cdp.once("Tracing.tracingComplete", r)); await cdp.send("Tracing.end"); await ended; cdp.off("Tracing.dataCollected", take)
+        const c0 = events.find(e => e.name === "c0"), c1 = events.find(e => e.name === "c1"); if (!c0 || !c1) { console.log("no marks", site, name); continue }
+        const main = events.filter(e => e.ph === "X" && e.tid === c0.tid && e.pid === c0.pid && kinds[e.name] && e.ts + e.dur > c0.ts && e.ts < c1.ts).sort((a, b) => a.ts - b.ts || b.dur - a.dur)
+        const total = {}, open = []
+        const spend = (kind, us) => { total[kind] = (total[kind] ?? 0) + us / 1000 }
+        for (const e of main) { const a = Math.max(e.ts, c0.ts), b = Math.min(e.ts + e.dur, c1.ts); while (open.length && open.at(-1).b <= a) open.pop(); if (open.length) spend(open.at(-1).kind, -(Math.min(b, open.at(-1).b) - a)); spend(kinds[e.name], b - a); open.push({ kind: kinds[e.name], b }) }
+        const all = (c1.ts - c0.ts) / 1000; let busy = 0
+        for (const k of ["script", "style", "layout", "paint", "memory"]) { put(`trace ${k}`, total[k] ?? 0); busy += total[k] ?? 0 }
+        put("trace waiting", all - busy); put("trace all", all)
+      }
+      await page.waitForTimeout(150)
+    }
+    await context.close()
+  }
+  console.log(`TRACE ${site}`); for (const [k, v] of Object.entries(sums)) console.log(`  ${k}: ${mid(v)}`)
+}
 await browser.close(); servers.forEach(s => s.close())
