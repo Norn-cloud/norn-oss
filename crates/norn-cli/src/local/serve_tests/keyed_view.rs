@@ -13,10 +13,14 @@ type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn signed(issuer: &TestHostIssuer, role: &str) -> Test<String> {
     let mut claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
-    *claims.pointer_mut("/norn/role").ok_or("no role")? = json!("member");
+    let (host_role, domain_roles) = match role {
+        "viewer" | "admin" | "owner" => (role, json!([])),
+        _ => ("member", json!([role])),
+    };
+    *claims.pointer_mut("/norn/role").ok_or("no role")? = json!(host_role);
     *claims
         .pointer_mut("/norn/domainRoles")
-        .ok_or("no domain roles")? = json!([role]);
+        .ok_or("no domain roles")? = domain_roles;
     *claims.get_mut("sub").ok_or("no subject")? = json!(role);
     Ok(format!("Bearer {}", issuer.sign_jwt(&claims)))
 }
@@ -272,6 +276,50 @@ fn signed_snapshots_consider_the_object_marking_even_without_property_marks() ->
         assert_eq!(withheld.get("rows"), Some(&json!([])));
         assert_eq!(withheld.pointer("/principal/clearance"), Some(&json!([])));
         call("guest", path, input, 403)?;
+        Ok(())
+    })
+}
+
+#[test]
+fn built_in_records_without_a_declared_rule_are_refused_on_every_public_read() -> Test {
+    run(|call| {
+        let recorded = "archive.insert%2Finsert-1";
+        for role in ["viewer", "member", "clerk", "auditor", "admin", "owner"] {
+            for kind in [
+                "ActionCall",
+                "OwnedRows",
+                "FunctionCommand",
+                "ObservedTombstone",
+                "ObservedSource",
+                "NamingSeriesCounter",
+                "PendingLinks",
+                "NeverDeclared",
+            ] {
+                let list = format!("/v1/objects/norn.{kind}");
+                let mut answers = Vec::new();
+                for path in [
+                    list.clone(),
+                    format!("{list}/{recorded}"),
+                    format!("{list}/absent"),
+                    format!("{list}/{recorded}/lineage"),
+                    format!("{list}/absent/lineage"),
+                ] {
+                    let denied = call(role, &path, "", 403)?;
+                    assert_eq!(denied.get("code"), Some(&json!("authz.denied")));
+                    answers.push(denied);
+                }
+                assert!(answers.windows(2).all(|pair| pair.first() == pair.last()));
+            }
+            let definitions = call(role, "/v1/definitions", "", 200)?;
+            let counts = definitions
+                .get("objectCounts")
+                .and_then(Value::as_object)
+                .ok_or("no counts")?;
+            assert!(counts.keys().all(|name| !name.starts_with("norn.")));
+        }
+        call("clerk", "/v2/actions/archive.insert", &insert(1), 200)?;
+        let found = call("clerk", LOOKUP, KEY, 200)?;
+        assert_eq!(found.pointer("/rows/0/reference"), Some(&json!("R2")));
         Ok(())
     })
 }

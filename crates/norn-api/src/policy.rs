@@ -516,6 +516,9 @@ impl PolicyEngine {
                     .permits_request(&caller, request.access)
             };
         }
+        if object_type.starts_with("norn.") {
+            return false;
+        }
         match request.capability {
             ReadCapability::Population | ReadCapability::Values => {
                 actor.has_any(&["viewer", "member", "admin", "owner"])

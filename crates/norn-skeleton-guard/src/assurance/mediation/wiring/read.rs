@@ -203,6 +203,9 @@ const POLICY: &[Adapter] = &[(
                     .permits_request(&caller, request.access)
             };
         }
+        if object_type.starts_with("norn.") {
+            return false;
+        }
     }"#,
 )];
 
@@ -365,6 +368,20 @@ mod tests {
             "evaluate_read",
             "current_actor(subject)",
             "current_actor(other)",
+        ),
+        (
+            POLICY_SOURCE,
+            POLICY,
+            "evaluate_read",
+            "        if object_type.starts_with(\"norn.\") {\n            return false;\n        }\n",
+            "",
+        ),
+        (
+            POLICY_SOURCE,
+            POLICY,
+            "evaluate_read",
+            "if object_type.starts_with(\"norn.\")",
+            "if !unconditional && object_type.starts_with(\"norn.\")",
         ),
     ];
 
