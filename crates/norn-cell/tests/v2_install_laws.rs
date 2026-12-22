@@ -230,6 +230,15 @@ fn a_narrower_field_installs_exactly_when_the_stored_value_fits(tc: TestCase) {
     result.unwrap_or_else(|error| panic!("{error}"));
 }
 
+fn part(doc: &Value, at: &str) -> Result<Value, String> {
+    doc.pointer(at).cloned().ok_or_else(|| at.to_owned())
+}
+
+fn replace(doc: &mut Value, at: &str, value: Value) -> Result<(), String> {
+    *doc.pointer_mut(at).ok_or_else(|| at.to_owned())? = value;
+    Ok(())
+}
+
 fn check_narrower(
     id: &str,
     held: u64,
@@ -238,18 +247,18 @@ fn check_narrower(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
     let mut entities: Vec<Value> = serde_json::from_str(text)?;
-    entities.retain(|doc| doc["kind"] == "entity");
+    entities.retain(|doc| doc.get("kind").and_then(Value::as_str) == Some("entity"));
     for doc in &mut entities {
-        doc["scope"] = json!({});
+        replace(doc, "/scope", json!({}))?;
     }
     let [bin, location] = entities.as_mut_slice() else {
         return Err("expected stock.Bin and inventory.Location".into());
     };
-    bin["payload"]["objectType"]["invariants"] = json!([]);
-    let interface: norn_ir::InterfaceDef = from_value(location["payload"]["interface"].clone())?;
+    replace(bin, "/payload/objectType/invariants", json!([]))?;
+    let interface: norn_ir::InterfaceDef = from_value(part(location, "/payload/interface")?)?;
     let bundle = |bin: &Value, at: u64| {
         let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
-        defs.push(from_value(bin["payload"]["objectType"].clone())?);
+        defs.push(from_value(part(bin, "/payload/objectType")?)?);
         let model =
             Model::from_definitions_with_interfaces(&defs, &[], std::slice::from_ref(&interface))?;
         let canonical =
@@ -265,11 +274,17 @@ fn check_narrower(
     store.install_definitions(model, first, Some(0), scope)?;
     let row = from_value(json!({"on_hand": 1, "reserved": held, "blocked": false}))?;
     store.commit(&writes_batch(scope, 2, vec![put_row("stock.Bin", id, row)]))?;
-    let payload = &mut bin["payload"];
-    payload["extensions"]["norn.v2/1.0.0"]["object"]["properties"]["reserved"]["type"]["hi"] =
-        json!(limit);
+    replace(
+        bin,
+        "/payload/extensions/norn.v2~11.0.0/object/properties/reserved/type/hi",
+        json!(limit),
+    )?;
     if !refined_only {
-        payload["objectType"]["properties"][2]["constraints"]["max"] = json!(limit.to_string());
+        replace(
+            bin,
+            "/payload/objectType/properties/2/constraints/max",
+            json!(limit.to_string()),
+        )?;
     }
     let (candidate, change) = bundle(bin, 3)?;
     let before = store.verified_head()?;
