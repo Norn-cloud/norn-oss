@@ -675,7 +675,6 @@ export const messages = {
   "When": "متى",
   "Where did this come from?": "من أين جاءت هذه القيمة؟",
   "Who made each change, why, and the value before it aren’t available here yet.": "صاحب كل تغيير وسببه والقيمة السابقة غير متاحة هنا بعد.",
-  "to": "إلى",
   "Actions": "الإجراءات",
   "Actions and rules": "الإجراءات والقواعد",
   "Binding": "الربط",
