@@ -1,0 +1,326 @@
+name: Branch run
+run-name: ${{ inputs.task || 'warm' }} ${{ inputs.branch || github.ref_name }} ${{ inputs.ticket }}
+on:
+  push:
+    branches: [ci/branch-run]
+  workflow_dispatch:
+    inputs:
+      task:
+        description: What to run
+        type: choice
+        required: true
+        options: [studio-build, studio-checks, bun-test, rust-check, norn-check, binaries]
+      branch:
+        description: Pushed branch the commit belongs to
+        type: string
+        required: true
+      sha:
+        description: Full commit to run
+        type: string
+        required: true
+      args:
+        description: Test files for bun-test, build mode for studio-build
+        type: string
+        default: ""
+      port:
+        description: Loopback port the Studio build answers on
+        type: string
+        default: ""
+      ticket:
+        description: Caller mark used to find this run
+        type: string
+        default: ""
+permissions: {}
+concurrency:
+  group: branch-run-${{ inputs.task || 'warm' }}-${{ inputs.branch || github.ref_name }}-${{ inputs.args }}
+  cancel-in-progress: true
+jobs:
+  run:
+    name: ${{ inputs.task || 'warm' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # Check out the commit and read published CLI releases.
+      actions: read # Read the pinned web tool artifact.
+    env:
+      TASK: ${{ inputs.task || 'warm' }}
+      BRANCH: ${{ inputs.branch || github.ref_name }}
+      SHA: ${{ inputs.sha || github.sha }}
+      ARGS: ${{ inputs.args }}
+      PORT: ${{ inputs.port }}
+      OUT: ${{ github.workspace }}/../out
+      GH_TOKEN: ${{ github.token }}
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+      NO_COLOR: "1"
+    steps:
+      - name: Check the request
+        run: |
+          set -euo pipefail
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ $BRANCH =~ ^[A-Za-z0-9._/-]+$ ]]
+          [[ $ARGS =~ ^[A-Za-z0-9._/\ -]*$ && $ARGS != *..* ]]
+          [[ -z $PORT || $PORT =~ ^[1-9][0-9]{3,4}$ ]]
+          mkdir -p "$OUT/files"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Name gate
+        run: |
+          set -euo pipefail
+          gate="$RUNNER_TEMP/gate"
+          mkdir -p "$gate"
+          git archive origin/main .github/name-gate.json scripts/ci/name-gate.ts scripts/ci/lib/runtime.ts \
+            tools/norn-ts/package.json tools/norn-ts/bun.lock tools/norn-ts/src | tar -x -C "$gate"
+          (cd "$gate/tools/norn-ts" && bun install --frozen-lockfile --ignore-scripts --backend copyfile) > /dev/null
+          base=$(git merge-base origin/main HEAD)
+          echo "BASE=$base" >> "$GITHUB_ENV"
+          terms="$gate/.github/name-gate.json"
+          bun "$gate/scripts/ci/name-gate.ts" --terms "$terms" changed --base "$base" --rev HEAD
+          git log --format=%B "$base..HEAD" | bun "$gate/scripts/ci/name-gate.ts" --terms "$terms" text
+
+      - name: Find the CLI for this commit
+        id: cli
+        if: ${{ contains(fromJSON('["studio-build","studio-checks","bun-test","norn-check"]'), inputs.task) }}
+        run: |
+          set -euo pipefail
+          sources=(crates Cargo.toml Cargo.lock .cargo)
+          mkdir -p "$RUNNER_TEMP/cli"
+          for commit in $(git rev-list --first-parent -n 10 "$BASE"); do
+            git diff --quiet "$commit" HEAD -- "${sources[@]}" || continue
+            if gh release download "cli-$commit" -R "$GITHUB_REPOSITORY" -p norn-linux-x86_64.tar.gz -p SHA256SUMS -D "$RUNNER_TEMP/release" 2> /dev/null; then
+              (cd "$RUNNER_TEMP/release" && sha256sum --check --ignore-missing --status SHA256SUMS)
+              tar -xzf "$RUNNER_TEMP/release/norn-linux-x86_64.tar.gz" -C "$RUNNER_TEMP/cli" norn
+              echo "Using the published CLI from $commit"
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
+          ln -s "$GITHUB_WORKSPACE/registry" "$RUNNER_TEMP/cli/registry"
+          echo "$RUNNER_TEMP/cli" >> "$GITHUB_PATH"
+          echo "key=branch-cli-$(git ls-tree HEAD "${sources[@]}" | sha256sum | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Restore a CLI built from the same sources
+        id: cli-cache
+        if: ${{ steps.cli.outcome == 'success' && steps.cli.outputs.ready != 'true' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cli/norn
+          key: ${{ steps.cli.outputs.key }}
+      - name: Build the CLI from this commit
+        if: ${{ steps.cli-cache.outcome == 'success' && steps.cli-cache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo build --locked -p norn-cli --bin norn
+          strip -S target/debug/norn
+          cp target/debug/norn "$RUNNER_TEMP/cli/norn"
+
+      - name: Fetch pinned Exact web tools
+        if: ${{ startsWith(inputs.task, 'studio-') || inputs.task == 'bun-test' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50627707275
+          name: exact-tools-linux-x86_64-bd65cc14
+          path: ${{ runner.temp }}/exact-tools
+      - name: Install packages and web tools
+        if: ${{ startsWith(inputs.task, 'studio-') || inputs.task == 'bun-test' }}
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/sdk"
+          {
+            echo "EXACT_CHECKOUT=$sdk"
+            echo "EXACT_STUDIO_PREBUILT_ONLY=1"
+            echo "EXACT_PREVIEW_HOME=$RUNNER_TEMP/preview"
+          } >> "$GITHUB_ENV"
+          (
+            git init -q "$sdk"
+            git -C "$sdk" fetch -q --no-tags --depth=1 https://github.com/expo/exact.git bd65cc14719c60eec5823098dd8f2d532248ff55
+            git -C "$sdk" checkout -q --detach FETCH_HEAD
+            cd "$sdk" && bun install --frozen-lockfile
+          ) &
+          web=$!
+          (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
+          (cd apps/studio && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
+          wait "$web"
+          python3 scripts/tools/install-exact.py --archive "$RUNNER_TEMP/exact-tools/exact-tools.tar.gz" \
+            --sha256 ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76846527 --checkout "$sdk"
+
+      - name: Build Studio
+        if: ${{ inputs.task == 'studio-build' }}
+        working-directory: apps/studio
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$OUT/log.txt") 2>&1
+          mode=${ARGS:-sweep-work}
+          case "$mode" in operations|sweep-work|pack) ;; *) echo "error: studio-build takes operations, sweep-work or pack"; exit 2 ;; esac
+          script=scripts/exact-studio.sh
+          if [[ -n $PORT ]]; then
+            [[ $mode != pack ]] || { echo "error: pack has no port"; exit 2; }
+            grep -q 8791 "$script"
+            sed -i "s/8791/$PORT/g" "$script"
+            sed -i "s#^bun exact.mjs forma check \\.\$#sed -i s/8791/$PORT/ operations.ts; bun exact.mjs forma check .#" "$script"
+          fi
+          bash "$script" "$mode"
+          if [[ $mode == operations ]]; then cp -R ../../dist/work "$OUT/files/work" 2> /dev/null || cp -R dist/work "$OUT/files/work"
+          else cp -R "$EXACT_PREVIEW_HOME/." "$OUT/files/"; fi
+
+      - name: Check Studio
+        if: ${{ inputs.task == 'studio-checks' }}
+        working-directory: apps/studio
+        run: |
+          exec > >(tee -a "$OUT/log.txt") 2>&1
+          failed=()
+          step() {
+            local name=$1 began=$SECONDS; shift
+            echo "== $name"
+            if "$@"; then echo "ok $name $((SECONDS - began))s"; else failed+=("$name"); echo "error: $name failed after $((SECONDS - began))s"; fi
+          }
+          contract() {
+            local dir
+            dir=$(bash scripts/exact-studio.sh stage | tail -1) && cd "$dir" &&
+              bun exact.mjs forma check . && bun exact.mjs contract types app.contract -o app.contract.d.ts
+          }
+          has() { bun -e 'process.exit((await Bun.file("package.json").json()).scripts[process.argv[1]] ? 0 : 1)' "$1"; }
+          step types bun run check:types
+          for name in check:screens check:laws; do if has "$name"; then step "$name" bun run "$name"; fi; done
+          has check:laws || step check:authoring bun run check:authoring
+          step contract contract
+          if (( ${#failed[@]} )); then echo "Failed: ${failed[*]}"; exit 1; fi
+
+      - name: Run bun tests
+        if: ${{ inputs.task == 'bun-test' }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$OUT/log.txt") 2>&1
+          read -ra files <<< "${ARGS:-apps/studio}"
+          package=${files[0]}
+          while [[ ! -f $package/package.json ]]; do
+            package=$(dirname "$package")
+            [[ $package != . ]] || { echo "error: ${files[0]} is in no package"; exit 2; }
+          done
+          names=()
+          for file in "${files[@]}"; do
+            [[ -e $file && ( $file == "$package" || $file == "$package"/* ) ]] || { echo "error: $file is missing or outside $package"; exit 2; }
+            [[ $file == "$package" ]] || names+=("./${file#"$package"/}")
+          done
+          [[ -d $package/node_modules ]] || (cd "$package" && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
+          cd "$package"
+          bun test "${names[@]}"
+
+      - name: Reclaim runner disk and install Rust
+        if: ${{ contains(fromJSON('["warm","rust-check","binaries"]'), inputs.task || 'warm') }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL &
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
+          wait
+      - name: Restore checked Rust dependencies
+        id: rust
+        if: ${{ contains(fromJSON('["warm","rust-check"]'), inputs.task || 'warm') }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: branch-rust-1.100.0-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/**') }}
+          restore-keys: branch-rust-1.100.0-
+      - name: Check changed crates
+        if: ${{ inputs.task == 'rust-check' }}
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$OUT/log.txt") 2>&1
+          (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile) > /dev/null
+          bun scripts/ci/install-moon.ts "$RUNNER_TEMP/moon-bin"
+          export PATH="$RUNNER_TEMP/moon-bin:$PATH" NORN_CI_SCOPE=affected NORN_CI_BASE="$BASE"
+          if git diff --quiet "$BASE" HEAD -- crates Cargo.toml Cargo.lock .cargo clippy.toml; then
+            echo "No Rust source differs from main"
+            exit 0
+          fi
+          listed=$(bun scripts/ci/affected.ts cargo-args)
+          mapfile -t scope <<< "$listed"
+          echo "Checking ${scope[*]}"
+          cargo clippy --locked --keep-going "${scope[@]}" --all-targets -- -D warnings
+      - name: Check every crate for the shared cache
+        if: ${{ !inputs.task && steps.rust.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --workspace --all-targets
+          cargo metadata --no-deps --format-version 1 --locked |
+            jq -r '.packages[].targets[].name' | tr - _ | sort -u |
+            while read -r name; do find target/debug/deps target/debug/.fingerprint -maxdepth 1 \( -name "$name-*" -o -name "lib$name-*" -o -name "${name//_/-}-*" \) -exec rm -rf {} +; done
+          rm -rf target/debug/incremental target/debug/examples
+          du -sh target
+      - name: Save checked Rust dependencies
+        if: ${{ !inputs.task && steps.rust.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+          key: ${{ steps.rust.outputs.cache-primary-key }}
+
+      - name: Build the CLI and cell host
+        if: ${{ inputs.task == 'binaries' }}
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$OUT/log.txt") 2>&1
+          cargo build --locked --release -p norn-cli --bin norn
+          (cd crates/norn-cell-rivet && cargo build --locked --release --bin norn-cell-rivet)
+          cp target/release/norn crates/norn-cell-rivet/target/release/norn-cell-rivet LICENSE NOTICE "$OUT/files/"
+          cp -R registry "$OUT/files/registry"
+          printf '%s\n' "$SHA" > "$OUT/files/commit.txt"
+
+      - name: Check example projects
+        if: ${{ inputs.task == 'norn-check' }}
+        run: |
+          exec > >(tee -a "$OUT/log.txt") 2>&1
+          (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile) > /dev/null
+          (cd apps/studio && bun install --frozen-lockfile --ignore-scripts --backend copyfile) > /dev/null
+          failed=()
+          mapfile -t projects < <(git ls-files 'apps/*norn.json' 'fixtures/examples/*norn.json' 'packs/*norn.json')
+          (( ${#projects[@]} )) || { echo "error: no projects"; exit 1; }
+          for file in "${projects[@]}"; do
+            dir=$(dirname "$file")
+            echo "== $dir"
+            if (cd "$dir" && norn check); then echo "ok $dir"; else failed+=("$dir"); echo "error: norn check failed in $dir"; fi
+          done
+          if (( ${#failed[@]} )); then echo "Failed: ${failed[*]}"; exit 1; fi
+
+      - name: Summarize
+        if: ${{ !cancelled() }}
+        env:
+          STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          touch "$OUT/log.txt"
+          printf '%s\n' "$STATUS" > "$OUT/status"
+          {
+            echo "## $TASK $STATUS"
+            echo "\`$BRANCH\` at \`$SHA\`"
+            echo '```'
+            tail -n 25 "$OUT/log.txt" | cut -c1-300
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          tar -czf "$RUNNER_TEMP/result.tar.gz" -C "$OUT" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && inputs.task }}
+        with:
+          name: result
+          path: ${{ runner.temp }}/result.tar.gz
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
