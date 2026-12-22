@@ -167,11 +167,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         id: &str,
         version: Option<u64>,
     ) -> Result<Option<EffectiveMarkings>, CellError> {
-        if !SavedRecord::from_name(object_type)
-            .is_some_and(SavedRecord::passes_on_stored_marks_only)
-        {
-            return self.effective_markings(world, object_type, id, version);
-        }
         Ok(self
             .effective_and_occurrence_markings(world, object_type, id, version)?
             .map(|(stored, _)| stored.0))

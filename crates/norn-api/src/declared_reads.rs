@@ -575,10 +575,7 @@ impl DeclaredReads {
     }
 
     pub fn compile_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
-        if let Some(reason) = crate::kernel_set::scope_conflict(artifacts) {
-            return Err(reason);
-        }
-        if let Some(reason) = crate::policy::unapplied_read(model, artifacts) {
+        if let Some(reason) = crate::kernel_set::access_conflict(model, artifacts) {
             return Err(reason);
         }
         let types: Vec<_> = model.object_types().cloned().collect();

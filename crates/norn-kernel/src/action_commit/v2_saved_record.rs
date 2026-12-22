@@ -41,14 +41,6 @@ impl SavedRecord {
     }
 
     #[must_use]
-    pub const fn passes_on_stored_marks_only(self) -> bool {
-        match self {
-            Self::FunctionCommand | Self::NamingSeriesCounter => true,
-            Self::ActionCall | Self::OwnedRows | Self::RuleRun | Self::ObservedTombstone => false,
-        }
-    }
-
-    #[must_use]
     pub fn protections(
         self,
         values: &JsonObject,
