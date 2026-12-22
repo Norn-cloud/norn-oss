@@ -9,7 +9,7 @@ use DecidePage from "./decide.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
-use Framed, FrameCard, FrameFoot, turnSays, ObjectMark, RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
+use Framed, FrameCard, FrameFoot, RecordWork, turnSays, ObjectMark, RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 use Board, BoardView, BoardEvent from "./board.contract"
 
 shape Membership
@@ -1776,6 +1776,8 @@ component WorkRecord
   derive offline = failed(info) or (current(info) and !info.available)
   derive quiet = tab == "overview" and current(info) and info.detail.map(d => d.layers.length > 0).includes(true)
   derive acting = offer != "" and chosenAt == info.stamp and !importing
+  derive ladder = current(info) and !failed(info) ? info.detail.map(d => d.layers).flat().filter(l => l.steps.length > 1 and l.steps.map(s => s.state).includes("current")).slice(0, 1) : []
+  derive working = ladder.length > 0 and !importing and (acting or info.offers.filter(o => o.primary and !o.blocked and !o.reveal and !o.recovery).length > 0)
   derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "") : []
   action resumeForm
     chosenAt = info.stamp
@@ -1911,7 +1913,7 @@ component WorkRecord
                         text record.intake
                     match first(record.layers)
                       case some(l)
-                        RecordActions(steps=info.offers.filter(o => !o.reveal), onward=l.onward, tryable=(tryable.length > 0), choose=choose, visit=visit, explore=nextTab("whatif"))
+                        RecordActions(steps=(working ? [] : info.offers.filter(o => !o.reveal)), onward=(working ? [] : l.onward), tryable=(tryable.length > 0), choose=choose, visit=visit, explore=nextTab("whatif"))
                       case none
                         WorkOffers(steps=info.offers, choose=choose)
                   if !compact
@@ -1937,6 +1939,19 @@ component WorkRecord
                   button class=WorkLink press=finishIntake
                     text t("Close import")
                 ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel=t("Return to record"))
+              else if working
+                RecordWork(steps=ladder.map(l => l.steps).flat())
+                  if acting
+                    match first(info.offers.filter(o => o.id == offer))
+                      case some(step)
+                        WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve)
+                      case none
+                        row gap=10 align-items="center" flex-wrap="wrap"
+                          text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
+                          button class=WorkButton press=cancel
+                            text t("Close")
+                  else
+                    RecordActions(steps=info.offers.filter(o => !o.reveal), onward=[], tryable=false, choose=choose, visit=visit, explore=nextTab("whatif"))
               else if acting
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
@@ -1972,7 +1987,7 @@ component WorkRecord
                 else
                   match first(record.layers)
                     case some(l)
-                      RecordOverview(layers=l, groups=record.groups, entries=(record.activityState == "ready" ? record.activity : []), openLink=visit, reveal=reveal, canReveal=record.reveals.map(r => r.id), seeAll=nextTab("activity"), dir=writing.dir)
+                      RecordOverview(layers=l, worked=working, groups=record.groups, entries=(record.activityState == "ready" ? record.activity : []), openLink=visit, reveal=reveal, canReveal=record.reveals.map(r => r.id), seeAll=nextTab("activity"), dir=writing.dir)
                         RecordLifecycle(transitions=record.transitions, timers=record.timers, claims=record.claims)
                         RelatedRecords(groups=record.related, openLink=visit)
                     case none
