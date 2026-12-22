@@ -259,6 +259,7 @@ export type WorkAdapter = {
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   refusalMessage?: (code: string) => string | undefined
+  refusalWritten?: (code: string) => boolean
   refusalStatus?: (code: string) => RefusalStatus | undefined
   detailed?: boolean
   load: (context: WorkContext) => Promise<WorkList>

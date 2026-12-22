@@ -15,7 +15,7 @@ export type DetailLine = { id: string; title: string; code: string; status: stri
 export type DetailLines = { label: string; page: string; count: number; open: number; next: string; late: number; ended: number; items: DetailLine[]; more: DetailLine[] }
 export type DetailBar = { id: string; label: string; shown: string; share: number; tone: string }
 export type DetailSecret = { id: string; label: string; held: boolean }
-export type DetailVisual = "" | "limit" | "part" | "pair" | "locked" | "dates" | "steps"
+export type DetailVisual = "" | "limit" | "part" | "pair" | "compare" | "locked" | "dates" | "steps"
 export type DetailTurn = "" | "decide" | "mine" | "other" | "done" | "told"
 export type DetailLayers = {
   icon: string; kind: string; turn: DetailTurn; step: string; lead: string; leadLabel: string; visual: DetailVisual; label: string; other: string
@@ -27,6 +27,7 @@ export type DetailList = { object: string; by: string; from: string; field: stri
 export type Figure = { value: Reading; show: Show }
 
 const inner = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? inner(type.inner) : type
+const zero = (value: unknown) => value !== null && value !== undefined && value !== "" && Number(value) === 0
 const plainNumber: Show = value => formatNumber(value)
 
 export function figure(value: unknown, kind: string, currency: string, locale: string): Figure {
@@ -81,7 +82,7 @@ const quota = { amount: 2, date: 2, person: 2, other: 2 } as const
 export function chosenFacts(object: GeneratedObject, row: CellRow, reads: readonly string[], skip: ReadonlySet<string>, title: string, source: (field: GeneratedField) => FactSource | null): FactSource[] {
   const family = (field: GeneratedField): keyof typeof quota => field.person ? "person" : ["date", "instant"].includes(inner(field.type).kind) ? "date" : ["int", "decimal", "quantity"].includes(inner(field.type).kind) ? "amount" : "other"
   const { facts: declared, made, stamped } = object.detail
-  const usable = object.fields.filter(field => !field.technical && !(object.detail.quiet.includes(field.key) && Number(row.values[field.key] ?? 0) === 0) && !skip.has(field.key) && field.key !== object.title && !single(field) && inner(field.type).kind !== "currency" && !object.fields.some(other => other.money?.currency === field.key && !other.money.via) && (declared.includes(field.key) || !routine.test(field.key) || field.person))
+  const usable = object.fields.filter(field => !field.technical && !(object.detail.quiet.includes(field.key) && zero(row.values[field.key])) && !skip.has(field.key) && field.key !== object.title && !single(field) && inner(field.type).kind !== "currency" && !object.fields.some(other => other.money?.currency === field.key && !other.money.via) && (declared.includes(field.key) || !routine.test(field.key) || field.person))
   const order = ["amount", "date", "person", "other"]
   const wanted = [...new Set([...reads, ...made])], started = (field: GeneratedField) => field.person && field.key === "created_by"
   const place = (field: GeneratedField) => started(field) && wanted.some(key => object.fields.find(item => item.key === key)?.person) ? 0.5 : wanted.includes(field.key) ? wanted.indexOf(field.key) : stamped.includes(field.key) ? 900 : 100 + order.indexOf(family(field)) * 100 + object.fields.indexOf(field)
@@ -169,10 +170,8 @@ export function detailDates(started: readonly DateInput[], dates: readonly DateI
   return ahead ? dateLine({ dates: [...[...past(dates), ...past(started)].slice(0, 1), ahead], now, locale, focus: ahead.id }) : emptyFigures.dates
 }
 
-const barTones = ["neutral", "indigo", "emerald", "amber"]
-
 export function detailBars(given: readonly { id: string; label: string; figure: Figure | null }[]): DetailBar[] {
-  const read = given.flatMap(({ id, label, figure }, at) => typeof figure?.value === "number" && figure.value >= 0 ? [{ id, label, value: figure.value, shown: figure.show(figure.value), tone: barTones[at]! }] : [])
+  const read = given.flatMap(({ id, label, figure }, at) => typeof figure?.value === "number" && figure.value >= 0 ? [{ id, label, value: figure.value, shown: figure.show(figure.value), tone: at ? "indigo" : "neutral" }] : [])
   const most = Math.max(...read.map(bar => bar.value), 0)
   return read.length < 2 || !most ? [] : read.map(({ value, ...bar }) => ({ ...bar, share: Math.round(value / most * 1000) / 10 }))
 }

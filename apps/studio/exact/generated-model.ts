@@ -81,7 +81,6 @@ export type GeneratedAction = {
   writes: string[]
   refusals: { code: string; message: string }[]
   limits: RuleLimit[]
-  standing: RuleLimit[]
   saved: SavedValue[]
   moves: { binding: string; property: string; from: string; to: string; back: boolean }[]
   effects: WorkEffect[]
@@ -516,13 +515,13 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const needs = (known?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other)))
     const readable = (limit: RuleLimit) => [...leaves(limit.value), ...leaves(limit.bound)].every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) &&
       (!limit.field || objects.get(limit.field.type)?.fields.some(field => field.key === limit.field!.property && !field.marking))
-    const limits = (known?.limits ?? []).filter(readable), standing = (known?.standing ?? []).filter(limit => limit.field && readable(limit))
+    const limits = (known?.limits ?? []).filter(readable)
     const moves = saved.flatMap(({ binding, property, value }) => {
       const from = needs.find(need => need.binding === binding && need.property === property && !need.other && !need.not)?.value
       return typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : []
     })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
-      needs, limits, standing, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
+      needs, limits, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
@@ -950,12 +949,12 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
       if ([...lead ? [lead] : [], ...facts, ...compare, ...quiet, ...Object.keys(icons), ...trend ? [trend.field, trend.by] : []].some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
       if (list) {
         const from = full.objects.find(entry => entry.type === list.object), keys = new Set(from?.fields.map(field => field.key)), state = from?.fields.find(field => field.key === list.field)
-        if (!from || !fields.has(list.from) || [list.by, list.field, list.note].some(key => !keys.has(key)) || !state || !enumValues(state.type).includes(list.value)) throw Error("The applet cannot list " + list.object + " on " + type)
+        if (!from || !fields.has(list.from) || object.fields.find(field => field.key === list.from)?.marking || [list.by, list.field, list.note].some(key => !keys.has(key)) || !state || !enumValues(state.type).includes(list.value)) throw Error("The applet cannot list " + list.object + " on " + type)
         if (from.fields.some(field => [list.by, list.field, list.note].includes(field.key) && field.marking)) throw Error("A protected value cannot be listed on " + type)
       }
       const told = running ? enumValues(object.fields.find(field => field.key === running.field)?.type ?? { kind: "text" }) : []
       if (running && Object.entries(running.states).some(([state, { since, late }]) => !told.includes(state) || !told.includes(late) || Object.hasOwn(running.states, late) || plain(object.fields.find(field => field.key === since)?.type ?? { kind: "text" }).kind !== "instant")) throw Error("The applet cannot tell when " + type + " is running from " + running.field)
-      if ([lead, trend?.field, trend?.by, ...compare].some(key => object.fields.find(field => field.key === key)?.marking)) throw Error("A protected value cannot lead " + type)
+      if ([lead, trend?.field, trend?.by, ...compare, ...quiet].some(key => object.fields.find(field => field.key === key)?.marking)) throw Error("A protected value cannot lead " + type)
       if ([...item.columns ?? [], ...item.sort ? [item.sort.field] : []].some(field => !fields.has(field)))
         throw Error("The applet names a field that " + type + " does not have")
       if (item.primary && !full.actions.some(action => action.id === item.primary && action.bindings.some(b => b.objectType === type)))

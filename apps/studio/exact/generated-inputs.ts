@@ -9,7 +9,7 @@ export type Place = { binding: string; property: string }
 export type Written = Place & { type: string; slot: Slot }
 export type Need = Place & { other: Place | null; value: string | number | boolean | null; not: boolean }
 export type Late = { type: string; flag: string; done: string; due: string }
-export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; standing: RuleLimit[]; saved: SavedValue[]; apart: Place[]; mine: Place[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
+export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: Place[]; mine: Place[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
 export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
 
 const literal = (op: Record<string, unknown> | undefined) => {
@@ -47,9 +47,9 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
     const id = text(contract?.actionId) || text(payload.actionId)
     if (!action || !contract || !id) continue
     const types = new Map(list(contract.bindings).map(binding => [text(binding.name), text(binding.objectType)]))
-    const found: ActionEvidence = { needs: [], writes: [], limits: [], standing: [], saved: [], apart: [], mine: [], differences: [], lates: [], exact: new Map(), floor: new Map() }
+    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], differences: [], lates: [], exact: new Map(), floor: new Map() }
     for (const condition of list(action.preconditions)) {
-      found.limits.push(...limitsOf(text(condition.refusal), condition.rule, types, found.standing))
+      found.limits.push(...limitsOf(text(condition.refusal), condition.rule, types))
       const program = programOf(condition.rule, types)
       if (!program) continue
       const pending = [program.result], seen = new Set<unknown>()
@@ -93,8 +93,8 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
         : slot?.kind === "input" ? found.writes.find(item => item.binding === text(write.binding) && item.slot?.kind === "input" && item.slot.key === slot.key)?.property : undefined)
       if (late) found.lates.push({ type: text(write.objectType), flag: text(write.property), ...late })
     }
-    for (const limit of [...found.limits, ...found.standing]) {
-      if (limit.held) continue
+    for (const limit of found.limits) {
+      if (limit.held && !("op" in limit.value)) continue
       const { value, bound } = limit
       const same = sums.find(item => sameSum(item.sum, value)) ?? ("input" in value && "value" in bound && typeof bound.value === "string"
         ? found.writes.find(item => item.slot?.kind === "input" && item.slot.key === value.input) : undefined)

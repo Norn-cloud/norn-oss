@@ -412,8 +412,6 @@ component RecordFigure
     canReveal: string[]
     reveal: action
   view
-    if layers.bars.length > 0
-      CompareBars(bars=layers.bars)
     if layers.visual == "limit"
       LimitBar(data=layers.limit, label=layers.label, limitLabel=t("Limit"), tid="record-figure")
     else if layers.visual == "part"
@@ -431,6 +429,8 @@ component RecordFigure
                 text t("Reveal")
             else
               text (secret.held ? t("Protected") : t("Shown to you")) font="type.meta" color="ink.muted"
+    else if layers.visual == "compare"
+      CompareBars(bars=layers.bars)
     else if layers.visual == "dates"
       DateLine(data=layers.dates, label=t("Dates"), tid="record-dates")
     else if layers.visual == "steps"
@@ -625,9 +625,9 @@ component RecordOverview
     seeAll()
   view
     view display="grid" grid-template-columns="minmax(0, 1fr)" gap=22 min-width=0 testId="record-overview"
-      if layers.lines.count > 0 or layers.listed.count > 0 or layers.bars.length > 0 or (layers.visual != "" and !(worked and layers.visual == "steps"))
+      if layers.lines.count > 0 or layers.listed.count > 0 or (layers.visual != "" and !(worked and layers.visual == "steps"))
         column gap=22 min-width=0
-          if !worked or layers.visual != "steps" or layers.bars.length > 0
+          if !worked or layers.visual != "steps"
             RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
           RecordLines(lines=layers.listed, openLink=openLink, tid="record-listed")
           RecordLines(lines=layers.lines, openLink=openLink, tid="record-lines")
