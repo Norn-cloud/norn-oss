@@ -25,6 +25,7 @@ const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 100;
 const MAX_WORK: u32 = 20_000;
 const MAX_VERSIONS: u64 = 100_000;
+const DEPTH: u64 = 4_096;
 const BATCH: usize = 64;
 
 #[derive(Debug, Default, Clone, utoipa::IntoParams)]
@@ -62,7 +63,7 @@ pub struct ActivityPage {
     entries: Vec<ActivityEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_cursor: Option<String>,
-    #[doc = " A record the caller can read has older versions than were looked at."]
+    #[doc = " The object named by `id` has older versions than were looked at."]
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     truncated: bool,
 }
@@ -213,6 +214,11 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         Ok(())
     }
 
+    fn look(&mut self, versions: u64) -> Result<(), Refusal> {
+        self.versions = self.versions.checked_sub(versions).ok_or_else(too_wide)?;
+        Ok(())
+    }
+
     fn read<T>(
         &mut self,
         read: impl FnOnce(&HostReader<'_, E>) -> Result<T, Refusal>,
@@ -259,12 +265,13 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         object_type: &str,
         id: &str,
         newest: Option<u64>,
+        depth: u64,
     ) -> Result<Option<Known>, Refusal> {
         let key = (object_type.to_owned(), id.to_owned());
         if let Some(known) = self.records.remove(&key) {
             return Ok(known);
         }
-        absent(self.examine(object_type, id, newest))
+        absent(self.examine(object_type, id, newest, depth))
     }
 
     fn keep(&mut self, object_type: &str, id: &str, known: Option<Known>) {
@@ -277,6 +284,7 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
         object_type: &str,
         id: &str,
         newest: Option<u64>,
+        depth: u64,
     ) -> Result<Option<Known>, Refusal> {
         if !self.admits(object_type) {
             return Ok(None);
@@ -308,11 +316,8 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
             return Ok(None);
         }
         let newest = newest.unwrap_or(current.version).min(current.version);
-        let trail = Trail::new(&history, &protected, newest);
-        self.versions = self
-            .versions
-            .checked_sub(current.version.min(WINDOW))
-            .ok_or_else(too_wide)?;
+        let trail = Trail::new(&history, &protected, newest, depth);
+        self.look(current.version.min(WINDOW))?;
         self.truncated |= trail.truncated();
         Ok(Some(Known {
             current,
@@ -325,11 +330,14 @@ impl<'a, E: SqlEngine> ChangeReader<'a, E> {
     fn next(
         &mut self,
         known: &mut Known,
+        until: u64,
         wanted: impl FnOnce(&FieldChanges) -> bool,
     ) -> Result<Option<FieldChanges>, Refusal> {
         if known.ahead.is_none() {
             let mut start = self.start;
-            let next = known.trail.next(&self.history(&known.current), &mut start);
+            let next = known
+                .trail
+                .next(&self.history(&known.current), &mut start, until);
             self.start = start;
             known.ahead = next?;
         }
@@ -613,10 +621,11 @@ impl Feed<'_> {
         reader: &mut ChangeReader<'_, E>,
         known: &mut Known,
         day: u64,
+        until: u64,
     ) -> Result<(), Refusal> {
         let opens = day.saturating_mul(DAY_MS);
         let mut names = BTreeSet::new();
-        while let Some(seen) = reader.next(known, |seen| seen.logical_time >= opens)? {
+        while let Some(seen) = reader.next(known, until, |seen| seen.logical_time >= opens)? {
             if seen.logical_time.div_euclid(DAY_MS) == day {
                 names.extend(seen.changed_properties);
             }
@@ -632,20 +641,20 @@ impl Feed<'_> {
         let (from, _to) = self.filters.scanned();
         while !self.full() {
             if reader.itemised(known) {
-                let Some(seen) = reader.next(known, |seen| seen.logical_time >= from)? else {
+                let Some(seen) = reader.next(known, 0, |seen| seen.logical_time >= from)? else {
                     break;
                 };
                 self.itemise(reader, known, &seen)?;
             } else {
                 let mut day = None;
-                reader.next(known, |seen| {
+                reader.next(known, 0, |seen| {
                     day = Some(seen.logical_time.div_euclid(DAY_MS));
                     false
                 })?;
                 let Some(day) = day.filter(|day| day.saturating_mul(DAY_MS) >= from) else {
                     break;
                 };
-                self.day(reader, known, day)?;
+                self.day(reader, known, day, 0)?;
             }
         }
         Ok(())
@@ -655,11 +664,11 @@ impl Feed<'_> {
         &mut self,
         reader: &mut ChangeReader<'_, E>,
         day: u64,
-        reduced: &mut BTreeSet<(String, String)>,
+        reduced: &mut BTreeMap<(String, String), u64>,
     ) -> Result<(), Refusal> {
-        for (object_type, id) in std::mem::take(reduced) {
-            if let Some(mut known) = reader.known(&object_type, &id, None)? {
-                let closed = self.day(reader, &mut known, day).map(Some);
+        for ((object_type, id), oldest) in std::mem::take(reduced) {
+            if let Some(mut known) = reader.known(&object_type, &id, None, u64::MAX)? {
+                let closed = self.day(reader, &mut known, day, oldest).map(Some);
                 let kept = absent(closed)?.map(|()| known);
                 reader.keep(&object_type, &id, kept);
             }
@@ -673,7 +682,7 @@ impl Feed<'_> {
         known: &mut Known,
         (version, commit): (u64, u64),
     ) -> Result<(), Refusal> {
-        while let Some(seen) = reader.next(known, |seen| seen.version >= version)? {
+        while let Some(seen) = reader.next(known, version, |seen| seen.version >= version)? {
             if seen.version == version && seen.commit == commit {
                 self.itemise(reader, known, &seen)?;
             }
@@ -685,7 +694,7 @@ impl Feed<'_> {
         &mut self,
         reader: &mut ChangeReader<'_, E>,
         body: &ReceiptBody,
-        reduced: &mut BTreeSet<(String, String)>,
+        reduced: &mut BTreeMap<(String, String), u64>,
     ) -> Result<(), Refusal> {
         if body.world != MAIN_WORLD {
             return Ok(());
@@ -710,15 +719,16 @@ impl Feed<'_> {
             })
             .collect();
         for (object_type, id, Reverse(version)) in written {
-            let mut known = reader.known(object_type, id, Some(version))?;
+            let mut known = reader.known(object_type, id, Some(version), u64::MAX)?;
             if let Some(found) = &mut known {
+                reader.look(1)?;
                 if reader.itemised(found) {
                     let at = (version, body.commit_seq);
                     if absent(self.written(reader, found, at).map(Some))?.is_none() {
                         known = None;
                     }
                 } else {
-                    reduced.insert((object_type.to_owned(), id.to_owned()));
+                    reduced.insert((object_type.to_owned(), id.to_owned()), version);
                 }
             }
             reader.keep(object_type, id, known);
@@ -737,7 +747,7 @@ impl Feed<'_> {
             Some(end) => reader.first_commit_from(end)?,
             None => reader.head()?.saturating_add(1),
         };
-        let mut reduced = BTreeSet::new();
+        let mut reduced = BTreeMap::new();
         let mut open = None;
         while !self.full() {
             let page =
@@ -789,7 +799,7 @@ fn number<T: std::str::FromStr>(name: &str, text: Option<&str>) -> Result<Option
 #[utoipa::path(get, path = "/v1/activity", operation_id = "get_activity",
     params(ScopeQuery, ActivityParams),
     responses(
-        (status = 200, description = "Recorded changes to objects the caller can read, with their sources, latest day first. An entry for a fully readable object carries `change`: who made it, the action, the time, and each current property before and after. A property that is marked now, or was at either of the two versions compared, is named with `masked` true and without values, even when the caller may reveal it; its value is read through the reveal endpoint, which records the disclosure. A value is compared with the last earlier value the caller may see. A version that the caller may not see, or that changed only withheld values, is left out without notice, so version numbers can have gaps. `actor` and `actionId` are present when `attribution` is `recorded`; `none` means no action was recorded with the change, and `unclear` means more than one was, or that its record could not be proven. They are never left out for access reasons. `kind` is `created` for the first version. When a current property is protected from the caller, the object is reduced: `partial` is true, `change` is absent, and there is one entry per UTC day on which a visible property changed. Reduced entries follow the others of their day, are left out when `actor` or `actionId` is given, and appear only for whole days inside `from` and `to`. A caller with the audit permission also gets `change` on reduced objects and on versions they could not otherwise see, without the protected values; `fields` may then be empty. Deleted objects are not listed. Only the latest 256 versions of each object are looked at, whatever they hold; `truncated` is true when an object the caller can read has older ones, and a change without an earlier visible value among them is listed without that property. A list without `id` checks whole UTC days, so whether it is refused as too wide depends on the days asked for and not on the times within them; the count is of commits in the workspace, whose numbers each change already shows, and of the versions of the objects the caller can read, at most 256 each.", body = ActivityPage),
+        (status = 200, description = "Recorded changes to objects the caller can read, with their sources, latest day first. An entry for a fully readable object carries `change`: who made it, the action, the time, and each current property before and after. A property that is marked now, or was at either of the two versions compared, is named with `masked` true and without values, even when the caller may reveal it; its value is read through the reveal endpoint, which records the disclosure. A value is compared with the last earlier value the caller may see. A version that the caller may not see, or that changed only withheld values, is left out without notice, so version numbers can have gaps. `actor` and `actionId` are present when `attribution` is `recorded`; `none` means no action was recorded with the change, and `unclear` means more than one was, or that its record could not be proven. They are never left out for access reasons. `kind` is `created` for the first version. When a current property is protected from the caller, the object is reduced: `partial` is true, `change` is absent, and there is one entry per UTC day on which a visible property changed. Reduced entries follow the others of their day, are left out when `actor` or `actionId` is given, and appear only for whole days inside `from` and `to`. A caller with the audit permission also gets `change` on reduced objects and on versions they could not otherwise see, without the protected values; `fields` may then be empty. Deleted objects are not listed. A value is compared only with the 256 versions before it, whatever they hold; when the caller may see no earlier value there, the change is listed without that property, or left out like one that changed only withheld values. With `id`, only the latest 4,096 versions are looked at, and `truncated` is true when the object has older ones. A list without `id` checks whole UTC days, so whether it is refused as too wide depends on the days asked for and not on the times within them; the count is of commits in the workspace, including those the caller may not see, so a refusal shows that these days were busy but nothing about an object; and of the versions of the objects the caller can read: those written on these days and at most 256 more each.", body = ActivityPage),
         (status = 400, description = "Invalid filter or cursor", body = Refusal),
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "The requested object is unavailable", body = Refusal),
@@ -845,7 +855,10 @@ pub fn get_activity<E: SqlEngine>(
     }
     match (filters.object_type, filters.id) {
         (Some(object_type), Some(id)) => {
-            let mut known = reader.known(object_type, id, None)?.ok_or_else(not_found)?;
+            let newest = feed.after.as_ref().and_then(|after| after.version);
+            let mut known = reader
+                .known(object_type, id, newest, DEPTH)?
+                .ok_or_else(not_found)?;
             feed.one(&mut reader, &mut known)?;
         }
         _ => feed.all(&mut reader)?,
