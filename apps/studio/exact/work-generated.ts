@@ -1,3 +1,4 @@
+import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
 import { formatNumber, humanize, localDate, localInstant, stageLabel } from "./record-model.ts"
@@ -123,14 +124,18 @@ function stateOf(object: GeneratedObject, row: CellRow) {
   return typeof value === "string" ? value : ""
 }
 
-function toneOf(object: GeneratedObject, state: string, attention: boolean): Tone {
-  if (attention) return "amber"
+function toneOf(object: GeneratedObject, state: string): Tone {
   const hint = object.fields.find(field => field.key === statusKey(object))?.tones[state]
   if (hint === "positive") return "emerald"
   if (hint === "critical") return "rose"
   if (hint === "warning") return "amber"
   if (object.lifecycle?.terminal.includes(state)) return "emerald"
-  return state ? "indigo" : "neutral"
+  if (!state) return "neutral"
+  const onward = object.path?.moves.filter(move => move.from === state && !move.back) ?? []
+  if (object.path?.starts.includes(state)) return onward.length ? "neutral" : "indigo"
+  if (object.lifecycle || !object.path || onward.length === 1) return "indigo"
+  if (onward.length) return "amber"
+  return object.path.starts.some(start => walked(object.path, start).includes(state)) ? "emerald" : "rose"
 }
 
 const toneNames: Record<string, string> = { positive: "emerald", critical: "rose", warning: "amber", info: "indigo" }
@@ -405,7 +410,7 @@ function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held
     const state = stateOf(from, item), dates = days(from, item, item.id, locale).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
     const ahead = dates.filter(date => date.at > today)
     const told = ahead.length ? ahead.slice(0, 1) : dates.slice(-2)
-    return { id: item.id, title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(from, state, false),
+    return { id: item.id, title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(from, state),
       note: told.map(date => date.label + " " + date.shown).join(" · "), amount: money ? cellText(money, item.values[money.key], item.values, locale) : "" }
   })
   const by = from.detail.trend?.by, newest = [...found.rows].sort((a, b) => day(a) < day(b) ? 1 : -1)[0]!
@@ -435,7 +440,7 @@ export function approves(object: GeneratedObject, action: GeneratedAction) {
     (!!transitionFor(object, action)?.from.length || action.needs.some(need => need.binding === own.name && !need.other))
 }
 
-export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "clock" | "locale"> }
+export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "clock" | "locale" | "actor"> }
 
 export function currencyOptions(codes: readonly string[], rows: readonly CellRow[], locale = "en"): WorkFieldOption[] {
   const count = new Map<string, number>()
@@ -510,7 +515,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const fields: WorkFormField[] = []
   const bound = action.bindings.filter(binding => binding !== own && binding.mode !== "produce")
   const settled: Record<string, Readonly<Record<string, unknown>>> = own ? { [own.name]: row!.values } : {}
-  const usableFor = (binding: GeneratedBinding) => (lookup.get(binding.objectType) ?? []).filter(option => fits(action, { ...settled, [binding.name]: option.values }))
+  const usableFor = (binding: GeneratedBinding) => (lookup.get(binding.objectType) ?? []).filter(option => fits(action, { ...settled, [binding.name]: option.values }) && owned(action, binding.name, option.values, scope.context.actor))
   if (row) for (let round = 0; round < bound.length; round++) for (const binding of bound) {
     const left = settled[binding.name] ? [] : usableFor(binding)
     if (left.length === 1) settled[binding.name] = left[0]!.values
@@ -680,7 +685,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const written = made ? action.input.flatMap(item => item.from?.type === target.type && input[item.key] !== undefined ? [[item.from.property, input[item.key]]] : []) : []
     const values: Record<string, unknown> = { ...row?.values, ...Object.fromEntries(written) }
     const paid = action.input.find(item => item.money && !action.saved.some(entry => entry.input === item.key && markedIn(model, action, entry))), own = money_(target)
-    const worked = !!own && action.saved.some(entry => entry.binding === writes && entry.property === own.key && entry.calculated)
+    const worked = !!own && (paid?.from?.type === target.type && paid.from.property !== own.key || action.saved.some(entry => entry.binding === writes && entry.property === own.key && entry.calculated))
     const amount = worked ? "" : paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
     const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row)
     const chosen = action.input.find(item => item.choice?.unique && item.from?.type === target.type)?.from?.property
@@ -730,6 +735,9 @@ function fits(action: GeneratedAction, held: Readonly<Record<string, Readonly<Re
 
 const samePerson = (value: unknown, actor: string) => value === actor || value === actor.replace(/^user:/, "")
 
+const owned = (action: GeneratedAction, binding: string, values: Readonly<Record<string, unknown>>, actor: string) =>
+  action.mine.every(place => place.binding !== binding || values[place.property] === undefined || samePerson(values[place.property], actor))
+
 function separated(action: GeneratedAction, row: CellRow, context: WorkContext) {
   return action.separation.some(property => samePerson(row.values[property], context.actor))
 }
@@ -744,6 +752,13 @@ function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefin
   return ""
 }
 
+const goodsKeys = new Set(["product", "product_name", "item", "item_name"])
+
+function goodsOf(object: GeneratedObject, row: CellRow) {
+  const field = object.fields.find(entry => goodsKeys.has(entry.key) && !entry.marking), value = field ? row.values[field.key] : ""
+  return typeof value === "string" && value && field && !linkOf(object, field.key) ? goodsIcon(value) : ""
+}
+
 function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
   context: WorkContext, people: People, shared: Pick<OfferScope, "rows" | "currencies"> & { own: readonly CellRow[] }): WorkItem {
   const object = worded(given, row)
@@ -754,7 +769,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     const transition = transitionFor(object, action)
     if (transition && transition.from.length && !transition.from.includes(state)) continue
     const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
-    if (own && !fits(action, { [own.name]: row.values })) continue
+    if (own && !(fits(action, { [own.name]: row.values }) && owned(action, own.name, row.values, context.actor))) continue
     if (separated(action, row, context)) {
       waiting.push(action.label)
       continue
@@ -794,11 +809,11 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical).map(field => field.key)])
   return {
     id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
-    status: state ? stateWord(object, state) : "", tone: toneOf(object, state, attention), owner: "",
+    status: state ? stateWord(object, state) : "", tone: toneOf(object, state), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
-    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale),
+    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale), icon: goodsOf(object, row),
     layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks[0] ?? offers[0])?.action), state, context, rowsOf),
     activity: object.type, ...steps, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
@@ -821,7 +836,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
   }
   return {
     id: generatedPageId(object.type), namespace: object.domain, roles: [...new Set(used.flatMap(action => action.roles))],
-    actions: used.map(action => action.id), stepNames: used.map(action => ({ id: offerId(action), label: action.label })),
+    reads: referenced, actions: used.map(action => action.id), stepNames: used.map(action => ({ id: offerId(action), label: action.label })),
     refusalMessage: code => {
       const refusal = used.flatMap(action => action.refusals).find(item => item.code === code)
       if (!refusal || refusal.message) return refusal?.message
@@ -938,7 +953,7 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
   const bindings = bindingsFor(model, generated, object.type)
   return {
     page: { ...page, bindings: [...page.bindings, ...bindings] },
-    adapter: { ...adapter, actions: [...new Set([...adapter.actions, ...generated.actions])],
+    adapter: { ...adapter, reads: [...adapter.reads ?? [], ...generated.reads ?? []], actions: [...new Set([...adapter.actions, ...generated.actions])],
       stepNames: [...adapter.stepNames ?? [], ...generated.stepNames ?? []],
       refusalMessage: code => adapter.refusalMessage?.(code) ?? generated.refusalMessage?.(code),
       async load(context) {

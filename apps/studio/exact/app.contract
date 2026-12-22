@@ -108,6 +108,7 @@ component App
   state sessionNotice = 0 persist
   state noticed = -1
   state tabSession = "" persist window
+  state choosing = false persist window
   state rechecking = false
   state watching = false
   state judged = ""
@@ -155,6 +156,8 @@ component App
     if tabSession != "" and (sessionNotice % 2 == 1) != (standing == "out")
       announce(standing == "out")
     tabSession = standing
+    if standing == "in"
+      choosing = false
   task followSession when settled and standing != "" and standing != tabSession
     after(1, tellSession)
   action loseAccess
@@ -246,6 +249,7 @@ component App
     announce(leaving)
     if leaving
       tabSession = "out"
+      choosing = true
     restarting = true
   task reset when changing and !restarting and confirmed and !pending(changed) and !failed(changed)
     after(1, leaveSession)
@@ -721,7 +725,7 @@ component App
           button class=PillAction press=openPreferences
             text t("Settings")
       else if identity.signedOut
-        AccountEntry(sample=identity.sample, people=identity.people, url=identity.accountUrl)
+        AccountEntry(sample=identity.sample, people=identity.people, url=identity.accountUrl, direct=!choosing)
       else if changing
         if failed(changed)
           ShellState(title=t("Couldn’t confirm the account change."), detail=t("Reload to see which account is signed in."), urgent=true, tid="account-change-unavailable")
