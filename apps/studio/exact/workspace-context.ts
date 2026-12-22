@@ -1,4 +1,4 @@
-import { ownPicture } from "./identity.ts"
+import { ownPicture, seededTone } from "./identity.ts"
 import { accountProfile, changeSession, legacyMemberships, signOut } from "./dashboard.ts"
 import { recordInitials } from "./work-items.ts"
 import type { Send } from "./work-session.ts"
@@ -77,14 +77,6 @@ function parseTabMarker(raw: string, origin: string) {
 
 const logo = (value: unknown) => typeof value === "string" ? ownPicture(value) : ""
 
-function tone(id: string) {
-  if (!id) return ""
-  const tones = ["indigo", "emerald", "amber", "violet", "sky", "gold"]
-  let hash = 2166136261
-  for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619)
-  return tones[(hash >>> 0) % tones.length]!
-}
-
 function subtitle(environment: string, role: string, access: string) {
   const label = access === "practice" ? "Practice" : access === "guest" ? "Guest" : access === "sample" ? "Sample" : ""
   return [label, environment, role].filter(Boolean).join(" · ")
@@ -95,7 +87,7 @@ export function organizationProfile(data: unknown, sample = false) {
   const org = record(me.organization) ? me.organization : {}
   const orgMode = sample ? "sample" : me.practice === true ? "practice" : mode(me.accessMode)
   return {
-    orgInitials: recordInitials(text(org.name)), orgLogo: logo(org.logo), orgTone: tone(text(org.id)),
+    orgInitials: recordInitials(text(org.name)), orgLogo: logo(org.logo), orgTone: seededTone(text(org.id)),
     orgContext: subtitle(text(me.environmentId), text(org.role), orgMode), orgMode, orgDirect: !!token(me.workspaceContext),
   }
 }
@@ -114,7 +106,7 @@ function directEntry(value: unknown, origin: string) {
     accessMode === "guest" && declared === "available" ? "Guest · Unavailable" :
     status === "unavailable" && !hasCell ? "Cell unavailable" : status.charAt(0).toUpperCase() + status.slice(1)
   const option = { key: keyFor(id, environment, accessMode, origin), id, name, initials: recordInitials(name),
-    logo: logo(value.logo), tone: tone(id), environment, accessMode, role, status, hasCell, active: false, direct: true, contextNote }
+    logo: logo(value.logo), tone: seededTone(id), environment, accessMode, role, status, hasCell, active: false, direct: true, contextNote }
   return { option, context }
 }
 
@@ -216,7 +208,7 @@ export function createWorkspaceTab(transport: Send, origin: string, route: (path
       const legacy = await legacyMemberships(capture(), pin, body.workspaces)
       return { direct: false as const, actor, legacy, items: legacy.map(item => ({
         id: item.id, name: item.name, key: item.id, active: item.active, direct: false,
-        initials: recordInitials(item.name), logo: "", tone: tone(item.id), role: "", environment: "",
+        initials: recordInitials(item.name), logo: "", tone: seededTone(item.id), role: "", environment: "",
         accessMode: item.practice ? "practice" : "", status: "available", hasCell: false,
         contextNote: item.practice ? "Practice" : "",
       })) }

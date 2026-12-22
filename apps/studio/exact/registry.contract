@@ -691,7 +691,7 @@ component FrameOverview
       if open
         row align-items="center" gap=10
           if brand != ""
-            OrgMark(initials="", logo=brand, tone="", size=26)
+            OrgMark(initials="", logo=brand, tone="")
           else
             image "assets/norn.png" width=26 height=26 aria-hidden=true
           text title font="type.stat" role="heading" aria-level=1 flex=1 overflow-wrap="anywhere"
@@ -1037,7 +1037,7 @@ component SpaceRail
     column role="navigation" aria-label=title width=(narrow ? "rail.slim" : "rail.wide") flex-shrink=0 box-sizing="border-box" padding=(narrow ? "10px 6px 8px" : "10px 10px 8px") gap=9 background-color=tint testId=`rail-${space}`
       row flex-direction=(narrow ? "column" : "row") align-items="center" gap=4
         if brand != ""
-          OrgMark(initials="", logo=brand, tone="", size=28)
+          OrgMark(initials="", logo=brand, tone="")
         if parts.includes("switcher")
           row id=`rail-head-${space}` flex=1 min-width=0 align-self="stretch" align-items="center"
         else
@@ -1121,7 +1121,7 @@ component SpaceRail
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" padding=(narrow ? "0" : "4px 5px") border-radius="rail.radius" background-color=(narrow ? "transparent" : "rail.current") box-shadow=(narrow ? "none" : "shadow.control")
           if !narrow
             button class=RailAction press=settings aria-label=t("Account") title=accountName flex=1 height=40 gap=8 padding="0 5px" min-width=0
-              Identity(mark=(avatar.icon == "" ? IdentityMark(shape="circle", picture="", initials="", icon="person", tone="neutral") : avatar), size="row")
+              PersonMark(avatar=avatar, size="row")
               column flex=1 gap=2 min-width=0
                 text accountName font="type.strong" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                 if (workspaceLabel != "" and workspaceLabel != orgName) or (workspaceLabel == "" and (sample or readOnly))
@@ -1161,21 +1161,24 @@ style OrgChoice
   :focus-visible
     outline="2px solid rail.focus" outline-offset=-2
 
+component PersonMark
+  props
+    avatar: IdentityMark
+    size: string
+  view
+    Identity(mark=(avatar.icon == "" ? IdentityMark(shape="circle", picture="", initials="", icon="person", tone="neutral") : avatar), size=size)
+
 component OrgMark
   props
     initials: string
     logo: string
     tone: string
-    size: number
   view
-    if logo != ""
-      image logo width=size height=size flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" object-fit="cover" background-color="surface.well" border-width=1 border-style="solid" border-color="line.border" aria-hidden=true
-    else if initials != ""
-      row width=size height=size flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" background-color=softColor(tone) border-width=1 border-style="solid" border-color="line.border" aria-hidden=true
-        text initials font="type.strong" letter-spacing="0" color=tagInk(tone)
+    if logo != "" or initials != ""
+      Identity(mark=IdentityMark(shape="square", picture=logo, initials=initials, icon="company", tone=tone), size="row")
     else
-      row width=size height=size flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" aria-hidden=true
-        image "assets/norn.png" width=16 height=16 object-fit="contain"
+      row width="identity.row" height="identity.row" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.row" background-color="surface.island" border-width="space.hair" border-style="solid" border-color="line.border" aria-hidden=true
+        image "assets/norn.png" width="identity.icon.row" height="identity.icon.row" object-fit="contain"
 
 component OrgIdentity
   props
@@ -1187,7 +1190,7 @@ component OrgIdentity
     chevron: bool
   resource locale = exactPage() as shape PageLocale
   view
-    OrgMark(initials=initials, logo=logo, tone=tone, size=26)
+    OrgMark(initials=initials, logo=logo, tone=tone)
     column flex=1 min-width=0 gap=1
       text name font="type.strong" direction=labelDirection(name) text-align=(locale.dir == "rtl" ? "right" : "left") min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       if context != ""
@@ -1214,7 +1217,7 @@ component OrgTrigger
   view
     if canSwitch and dense
       button class=OrgSwitch press=choose aria-label=`${name} · ${t("Switch organization")}` title=fullTitle aria-haspopup="dialog" aria-expanded=open testId=tid width=32 min-height=32 flex-shrink=0 padding=0 justify-content="center" border-radius="radius.pill" background-color="transparent"
-        OrgMark(initials=initials, logo=logo, tone=tone, size=28)
+        OrgMark(initials=initials, logo=logo, tone=tone)
     else if canSwitch and raised
       button class=OrgSwitch press=choose aria-label=`${name} · ${t("Switch organization")}` title=fullTitle aria-haspopup="dialog" aria-expanded=open testId=tid flex="0 1 auto" max-width="100%" gap=6 padding="4px 0" padding-inline="6px 10px" border-radius="radius.pill" background-color="surface.island" box-shadow="shadow.control"
         OrgIdentity(name=name, initials=initials, logo=logo, tone=tone, context=context, chevron=true)
@@ -1223,7 +1226,7 @@ component OrgTrigger
         OrgIdentity(name=name, initials=initials, logo=logo, tone=tone, context=context, chevron=true)
     else if dense
       row width=32 height=32 flex-shrink=0 align-items="center" justify-content="center" role="img" aria-label=name title=fullTitle testId=tid
-        OrgMark(initials=initials, logo=logo, tone=tone, size=28)
+        OrgMark(initials=initials, logo=logo, tone=tone)
     else
       row align-items="center" gap=6 min-width=0 min-height=40 flex=(raised ? "0 1 auto" : "1") max-width="100%" padding="4px 4px" title=fullTitle testId=tid
         OrgIdentity(name=name, initials=initials, logo=logo, tone=tone, context=context, chevron=false)
@@ -1235,7 +1238,7 @@ component OrgOption
     switching: bool
   resource locale = exactPage() as shape PageLocale
   view
-    OrgMark(initials=item.initials, logo=item.logo, tone=item.tone, size=28)
+    OrgMark(initials=item.initials, logo=item.logo, tone=item.tone)
     column flex=1 min-width=0 gap=1
       text item.name font=(item.active ? "type.strong" : "type.row") color=(state == "" ? "ink.primary" : "ink.muted") direction=labelDirection(item.name) text-align=(locale.dir == "rtl" ? "right" : "left") min-width=0 line-clamp=2 overflow-wrap="anywhere"
       if state != ""
@@ -1256,6 +1259,7 @@ component OrganizationPicker
     directory: OrganizationDirectory
     loading: bool
     unavailable: bool
+    avatar: IdentityMark
     accountName: string
     accountEmail: string
     signedIn: bool
@@ -1310,8 +1314,7 @@ component OrganizationPicker
             text t("Choose an organization") role="heading" aria-level=1 font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             text (accountEmail != "" ? accountEmail : accountName != "" ? accountName : t("Choose an organization for this tab.")) font="type.meta" color="ink.muted" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
         else
-          row width=32 height=32 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color="surface.well" aria-hidden=true
-            image glyph("person") class=IconAction color="ink.muted"
+          PersonMark(avatar=avatar, size="row")
           column flex=1 min-width=0 gap=1
             text (accountName != "" ? accountName : t("Account")) font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             if accountEmail != ""

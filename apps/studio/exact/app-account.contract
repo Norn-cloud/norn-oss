@@ -1,6 +1,6 @@
 use IdentityMark from "./identity-mark.contract"
 use glyph, IconControl, PillAction, PrimaryAction, Writing, glyphDir from "./controls.contract"
-use EntryList, EntryItem, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection, PillSwitch, pill from "./registry.contract"
+use EntryList, EntryItem, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, PersonMark, labelDirection, PillSwitch, pill from "./registry.contract"
 use Language, Tool from "./app-frame.contract"
 use NoticeCard from "./shell.contract"
 
@@ -87,14 +87,13 @@ component Preferences
           button class=Tool commandfor="preferences" command="close" aria-label=t("Close settings")
             image glyph("close") font-size="size.iconAction" color="ink.primary" aria-hidden=true
         row gap=12 align-items="center"
-          row width=42 height=42 border-radius="radius.pill" background-color="viz.violet.soft" align-items="center" justify-content="center"
-            image glyph("person") font-size="size.iconLarge" color="ink.violet" aria-hidden=true
+          PersonMark(avatar=profile.avatar, size="card")
           column flex=1 gap=4 min-width=0
             text (unavailable ? t("Account unavailable") : profile.name != "" ? profile.name : profile.orgDirect and !profile.signedOut ? t("Account") : t("Local preview")) font="type.strong" overflow-wrap="anywhere"
             text (unavailable ? t("Check your connection or sign in again.") : profile.sample ? t("Local sample · No signed-in account") : profile.email != "" ? profile.email : profile.orgDirect and !profile.signedOut ? t("Choose an organization") : t("Local sample · No signed-in account")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if canSwitch
           button class=SettingChoice press=switchOrganization aria-label=`${orgName} · ${t("Switch organization")}` title=orgName testId="settings-switch-organization" flex="none" height=44 gap=10 padding="0 10px" justify-content="flex-start" background-color="surface.well"
-            OrgMark(initials=profile.orgInitials, logo=profile.orgLogo, tone=profile.orgTone, size=28)
+            OrgMark(initials=profile.orgInitials, logo=profile.orgLogo, tone=profile.orgTone)
             text orgName font="type.strong" flex=1 min-width=0 direction=labelDirection(orgName) text-align=(language.dir == "rtl" ? "right" : "left") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             text t("Switch organization") font="type.meta" color="ink.muted" flex-shrink=0
             image glyphDir("forward", writing.dir) font-size="size.iconControl" color="ink.muted" aria-hidden=true
@@ -142,6 +141,7 @@ component Preferences
 component OrganizationSwitcher
   props
     pin: string
+    avatar: IdentityMark
     accountName: string
     accountEmail: string
     sample: bool
@@ -179,7 +179,7 @@ component OrganizationSwitcher
   task evictRevoked when !standalone and current(directory) and !pending(directory) and !failed(directory) and directory.notice != ""
     after(1, runEvict)
   view
-    OrganizationPicker(directory=directory, loading=(settling or (pin != "" and (pending(directory) or (!current(directory) and !failed(directory))))), unavailable=(offline or failed(directory)), accountName=accountName, accountEmail=accountEmail, signedIn=signedIn, sample=sample, standalone=standalone, problem=problem, busy=busy, target=target, hasUnsaved=hasUnsaved, select=select, retry=again, dismiss=handleDismiss, settings=handleSettings, signOut=signOut)
+    OrganizationPicker(directory=directory, loading=(settling or (pin != "" and (pending(directory) or (!current(directory) and !failed(directory))))), unavailable=(offline or failed(directory)), avatar=avatar, accountName=accountName, accountEmail=accountEmail, signedIn=signedIn, sample=sample, standalone=standalone, problem=problem, busy=busy, target=target, hasUnsaved=hasUnsaved, select=select, retry=again, dismiss=handleDismiss, settings=handleSettings, signOut=signOut)
 
 component AccountEntry
   props
