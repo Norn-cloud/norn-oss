@@ -130,6 +130,7 @@ shape WorkStep
   effectSummary: string
   outcomes: WorkOutcome[]
   subject: string
+  blocked: bool
   supplied: string
 
 shape FilledValue
@@ -1369,7 +1370,7 @@ component WorkOffers
           text (more ? t("Fewer actions") : primary.length == 0 ? t("Choose action") : t("More actions"))
       if more or alternatives.length <= 2
         for step in alternatives key=step.id
-          button class=WorkButton press=pick(step.id) testId=`offer-${step.id}`
+          button class=WorkButton press=pick(step.id) disabled=step.blocked title=(step.blocked ? t("Needs a different person.") : "") aria-label=(step.blocked ? stepLabel(step) + ". " + t("Needs a different person.") : stepLabel(step)) testId=`offer-${step.id}`
             if step.reveal
               image glyph("lock") class=IconControl aria-hidden=true
             text stepLabel(step) overflow-wrap="anywhere"

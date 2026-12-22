@@ -74,8 +74,8 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
     return [label,duty,objects.map(object=>object.name).join(", ") || "No linked objects"].join(" · ")
   }))
   if (app && !able.has(id)) {
-    f.note(person.name + " has no duty in " + app.title + " yet, so they can’t open it. " + (editor.assign ? "Assign a duty, then come back to test." : "Ask someone who manages access to assign one."))
-    if (editor.assign) f.action("assign","Assign a duty",() => ({readOnly:true,section:"people",item:"test:" + id}))
+    f.note(person.name + " has no role in " + app.title + " yet, so they can’t open it. " + (editor.assign ? "Assign a role, then come back to test." : "Ask someone who manages access to assign one."))
+    if (editor.assign) f.action("assign","Assign a role",() => ({readOnly:true,section:"people",item:"test:" + id}))
   } else if (test.person && test.stamp === stamp) f.action("switch","Continue as " + person.name,() => {
     test.switch(person)
     return {readOnly:true,restart:true}
