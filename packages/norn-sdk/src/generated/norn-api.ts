@@ -10,12 +10,15 @@ const $RecordChange = Schema.Struct({ actions: Schema.mutable(Schema.Array($Chan
 const $ActivityEntry = Schema.Struct({ change: Schema.optionalKey(Schema.NullOr($RecordChange)), changedProperties: Schema.mutable(Schema.Array(Schema.String)), day: Schema.String, id: Schema.String, objectType: Schema.String, partial: Schema.Boolean })
 const $ActivityPage = Schema.Struct({ entries: Schema.mutable(Schema.Array($ActivityEntry)), nextCursor: Schema.optionalKey(Schema.NullOr(Schema.String)), truncated: Schema.optionalKey(Schema.Boolean) })
 const $ApplyOutcome = Schema.Literals(["installed", "unchanged"])
+const $ChangedDefinition = Schema.Struct({ artifactId: Schema.String, fromVersion: Schema.optionalKey(Schema.NullOr(Schema.String)), kind: Schema.String, toVersion: Schema.String })
 const $DayChanges = Schema.Struct({ changedProperties: Schema.mutable(Schema.Array(Schema.String)), day: Schema.String, withheldProperties: Schema.mutable(Schema.Array(Schema.String)) })
 const $PlannedArtifact = Schema.Struct({ artifactId: Schema.String, fromVersion: Schema.optionalKey(Schema.NullOr(Schema.String)), kind: Schema.String, toVersion: Schema.String })
 const $RefusalSpan = Schema.Struct({ pointer: Schema.String })
 const $RefusalDiagnostic = Schema.Struct({ code: Schema.String, law: Schema.optionalKey(Schema.NullOr(Schema.String)), message: Schema.String, severity: Schema.String, span: Schema.NullOr($RefusalSpan), witness: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)) })
 const $DefinitionsPlan = Schema.Struct({ added: Schema.mutable(Schema.Array($PlannedArtifact)), baseVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), changed: Schema.mutable(Schema.Array($PlannedArtifact)), checkedObjects: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))), diagnostics: Schema.mutable(Schema.Array($RefusalDiagnostic)), impactSnapshot: Schema.optionalKey(Schema.NullOr(Schema.String)), newObjectTypes: Schema.mutable(Schema.Array(Schema.String)), nextVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), receiptSha256: Schema.String, same: Schema.mutable(Schema.Array(Schema.String)), unchanged: Schema.Boolean })
 const $DefinitionsApplied = Schema.Struct({ commitSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), outcome: $ApplyOutcome, plan: $DefinitionsPlan, previousVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), receiptSha256: Schema.String })
+const $RecordedChange = Schema.Struct({ actor: Schema.String, artifacts: Schema.mutable(Schema.Array($ChangedDefinition)), reason: Schema.optionalKey(Schema.NullOr(Schema.String)) })
+const $DefinitionsChange = Schema.Struct({ at: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), change: Schema.optionalKey(Schema.NullOr($RecordedChange)), commit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 const $NornIrArtifactKind = Schema.Literals(["entity", "relation", "action", "rule", "connector", "widget", "customization", "setting", "business_pack", "policy", "derived", "source_schema", "mapping", "law", "defined_concept", "labels", "model"])
 const $NornIrArtifactDependency = Schema.Struct({ artifactId: Schema.String, kind: $NornIrArtifactKind, required: Schema.Boolean, version: Schema.optionalKey(Schema.NullOr(Schema.String)) })
 const $NornIrArtifactLifecycle = Schema.Literals(["draft", "proposed", "approved", "active", "deprecated", "superseded", "rejected"])
@@ -26,7 +29,8 @@ const $NornIrProvenanceSource = Schema.Literals(["authoring_sdk", "agent", "migr
 const $NornIrArtifactProvenance = Schema.Struct({ actorId: Schema.optionalKey(Schema.NullOr(Schema.String)), createdAt: Schema.optionalKey(Schema.NullOr(Schema.String)), source: $NornIrProvenanceSource, sourcePath: Schema.optionalKey(Schema.NullOr(Schema.String)) })
 const $NornIrScopeRef = Schema.Struct({ businessUnitId: Schema.optionalKey(Schema.NullOr(Schema.String)), environmentId: Schema.optionalKey(Schema.NullOr(Schema.String)), orgId: Schema.optionalKey(Schema.NullOr(Schema.String)), tenantId: Schema.optionalKey(Schema.NullOr(Schema.String)), workspaceId: Schema.optionalKey(Schema.NullOr(Schema.String)) })
 const $NornArtifactEnvelope = Schema.Struct({ artifactId: Schema.String, dependencies: Schema.mutable(Schema.Array($NornIrArtifactDependency)), irVersion: Schema.String, kind: $NornIrArtifactKind, lifecycle: $NornIrArtifactLifecycle, name: Schema.String, namespace: Schema.String, payload: $NornArtifactEnvelopePropertyPayload, provenance: $NornIrArtifactProvenance, scope: $NornIrScopeRef, version: Schema.String })
-const $DefinitionsChangeRequest = Schema.Struct({ artifacts: Schema.mutable(Schema.Array($NornArtifactEnvelope)), expectedSnapshot: Schema.optionalKey(Schema.NullOr(Schema.String)), expectedVersion: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))), impactContext: Schema.optionalKey(Schema.NullOr(Schema.String)) })
+const $DefinitionsChangeRequest = Schema.Struct({ artifacts: Schema.mutable(Schema.Array($NornArtifactEnvelope)), expectedSnapshot: Schema.optionalKey(Schema.NullOr(Schema.String)), expectedVersion: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))), impactContext: Schema.optionalKey(Schema.NullOr(Schema.String)), reason: Schema.optionalKey(Schema.NullOr(Schema.String)) })
+const $DefinitionsChanges = Schema.Struct({ changes: Schema.mutable(Schema.Array($DefinitionsChange)), nextBefore: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))) })
 const $ReportedRule = Schema.Struct({ sourceFields: Schema.mutable(Schema.Array(Schema.String)), transform: Schema.String })
 const $NornIrSourceRecordRef = Schema.Struct({ record: Schema.String, system: Schema.String })
 const $ReportedSource = Schema.Struct({ fields: Schema.Record(Schema.String, $ReportedRule), mappingVersion: Schema.String, sourceRecordRef: $NornIrSourceRecordRef, sourceVersion: Schema.String })
@@ -89,6 +93,7 @@ const $apply_cell_definitions$query = Schema.Struct({ orgId: Schema.String, envi
 const $plan_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $provision_cell$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $get_definitions_catalog$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))) })
+const $get_definitions_changes$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, before: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(50))) })
 const $guest_access$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $guest_audit$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, grantId: Schema.String })
 const $read_guest_evidence$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
@@ -124,9 +129,12 @@ export const schemas = {
   Attribution: $Attribution,
   ChangeAction: $ChangeAction,
   ChangeKind: $ChangeKind,
+  ChangedDefinition: $ChangedDefinition,
   DayChanges: $DayChanges,
   DefinitionsApplied: $DefinitionsApplied,
+  DefinitionsChange: $DefinitionsChange,
   DefinitionsChangeRequest: $DefinitionsChangeRequest,
+  DefinitionsChanges: $DefinitionsChanges,
   DefinitionsPlan: $DefinitionsPlan,
   FieldChange: $FieldChange,
   FieldChanges: $FieldChanges,
@@ -193,6 +201,7 @@ export const schemas = {
   ProvisionReceipt: $ProvisionReceipt,
   ProvisionRequest: $ProvisionRequest,
   RecordChange: $RecordChange,
+  RecordedChange: $RecordedChange,
   Refusal: $Refusal,
   RefusalCategory: $RefusalCategory,
   RefusalDiagnostic: $RefusalDiagnostic,
@@ -250,6 +259,17 @@ export interface paths {
   "/v1/definitions": {
     parameters: { query?: never; header?: never; path?: never; cookie?: never }
     get: operations["get_definitions_catalog"]
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/definitions/changes": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get: operations["get_definitions_changes"]
     put?: never
     post?: never
     delete?: never
@@ -455,9 +475,12 @@ export interface components {
     Attribution: typeof $Attribution.Type
     ChangeAction: typeof $ChangeAction.Type
     ChangeKind: typeof $ChangeKind.Type
+    ChangedDefinition: typeof $ChangedDefinition.Type
     DayChanges: typeof $DayChanges.Type
     DefinitionsApplied: typeof $DefinitionsApplied.Type
+    DefinitionsChange: typeof $DefinitionsChange.Type
     DefinitionsChangeRequest: typeof $DefinitionsChangeRequest.Type
+    DefinitionsChanges: typeof $DefinitionsChanges.Type
     DefinitionsPlan: typeof $DefinitionsPlan.Type
     FieldChange: typeof $FieldChange.Type
     FieldChanges: typeof $FieldChanges.Type
@@ -524,6 +547,7 @@ export interface components {
     ProvisionReceipt: typeof $ProvisionReceipt.Type
     ProvisionRequest: typeof $ProvisionRequest.Type
     RecordChange: typeof $RecordChange.Type
+    RecordedChange: typeof $RecordedChange.Type
     Refusal: typeof $Refusal.Type
     RefusalCategory: typeof $RefusalCategory.Type
     RefusalDiagnostic: typeof $RefusalDiagnostic.Type
@@ -627,6 +651,21 @@ export interface operations {
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  get_definitions_changes: {
+    parameters: {
+      query: typeof $get_definitions_changes$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $DefinitionsChanges.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
