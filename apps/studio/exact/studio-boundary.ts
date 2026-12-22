@@ -56,7 +56,7 @@ export const WorkCatalogSchema = Schema.Struct({
 })
 export type WorkCatalog = Mutable<typeof WorkCatalogSchema.Type>
 const release = {
-  revision:Version,author:Text,at:Text,nativeVersion:Version,receipt:Digest,digest:Digest,
+  revision:Version,author:Text,at:Text,reason:Schema.optionalKey(Text),nativeVersion:Version,receipt:Digest,digest:Digest,
   pages:Schema.Array(WorkPageSchema),
 }
 export const StoredReleaseSchema = Schema.Struct({...release,blueprint:Schema.Unknown})

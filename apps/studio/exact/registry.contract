@@ -280,7 +280,7 @@ component PillSwitch
                 background-color=(selected == o.id ? raised : "transparent") box-shadow=(selected == o.id ? "shadow.control" : "none") color=(selected == o.id ? "ink.primary" : "ink.muted")
                 PillFace(item=o)
       if listed
-        OptionPicker(items=items.map(o => PickItem(id=o.id, label=o.label, note="")), selected=selected, label=label, empty=label, entry=false, optional=false, typed=false, busy=busy, hintId=hintId, pick=pick, tid=`${tid}-picker`)
+        OptionPicker(items=items.map(o => PickItem(id=o.id, label=o.label, note="")), selected=selected, label=label, empty=label, entry=false, optional=false, find=false, typed=false, busy=busy, hintId=hintId, pick=pick, tid=`${tid}-picker`)
 
 style Swatch
   display="flex" flex-direction="row" align-items="center" justify-content="center" gap="space.md" cursor="pointer" min-height="segment.desktop" min-width="segment.desktop" max-width="100%"
@@ -324,7 +324,7 @@ component OptionControl
     if options.pills
       PillSwitch(items=options.items.map(o => pill(o.id, o.label)), selected=selected, label=label, tabs=tabs, panel="", fill=false, rail=false, busy=false, hintId="", pick=pick, tid=tid)
     else
-      OptionPicker(items=options.items.map(o => PickItem(id=o.id, label=o.label, note="")), selected=selected, label=label, empty=label, entry=false, optional=false, typed=false, busy=false, hintId="", pick=pick, tid=tid)
+      OptionPicker(items=options.items.map(o => PickItem(id=o.id, label=o.label, note="")), selected=selected, label=label, empty=label, entry=false, optional=false, find=false, typed=false, busy=false, hintId="", pick=pick, tid=tid)
 
 shape PickerScreen
   width: number
@@ -345,6 +345,7 @@ component OptionPicker
     empty: string
     entry: bool
     optional: bool
+    find: bool
     typed: bool
     busy: bool
     hintId: string
@@ -361,7 +362,7 @@ component OptionPicker
   resource viewport = exactViewport() as shape PickerScreen
   resource writing = exactPage() as shape Writing
   derive needle = foldAccents(term.trim().toLowerCase())
-  derive searchable = typed or items.length > 6
+  derive searchable = typed or find or items.length > 6
   derive found = needle == "" ? items : items.filter(o => foldAccents(o.label.toLowerCase()).includes(needle) or o.id.toLowerCase().includes(needle))
   derive extra = typed and needle != "" and items.filter(o => o.id.toLowerCase() == term.trim().toLowerCase()).length == 0 ? [PickItem(id=term.trim(), label=t("Use") + " “" + term.trim() + "”", note="")] : optional and needle == "" and selected != "" ? [PickItem(id="", label=t("Clear the choice"), note="")] : []
   derive shown = found.slice(0, 50).concat(extra)
@@ -424,7 +425,7 @@ component OptionPicker
           preventDefault()
           stopPropagation()
   view
-    column min-width=(entry ? 0 : 164) max-width="100%" resize=fit testId=tid
+    column min-width=(entry ? "0px" : "min(164px, 100%)") max-width="100%" resize=fit testId=tid
       button id=`${tid}-trigger` class=RailView popovertarget=`${tid}-list` key=openKey disabled=busy aria-label=(title == label ? label : label + ": " + title) aria-haspopup="listbox" aria-expanded=expanded aria-controls=`${tid}-list` aria-describedby=hintId testId=`${tid}-trigger` width="100%" box-sizing="border-box" height="auto" min-height="size.row" background-color=(entry ? "surface.island" : "surface.well") border-width=(entry ? "space.hair" : "0px") border-style="solid" border-color="line.input" border-radius=(entry ? "radius.card" : "rail.radius")
         text title flex=1 min-width=0 font="type.row" color=(entry and selected == "" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere" testId=`${tid}-chosen`
         image glyph("dropdown") class=IconMicro color="ink.muted" aria-hidden=true
@@ -903,7 +904,7 @@ component MobileApplets
           button class=RailAction press=search("") aria-label=t("Clear search") height=44 padding=0
             text t("Clear") font="type.row" color="ink.indigo"
 
-fn navTerm(raw: string, owner: string): string = owner.startsWith("work-") ? raw : raw == "Access" ? t("Access") : raw == "Roles" ? t("Roles") : raw == "Apps" ? t("Apps") : raw == "Page" ? t("Page") : raw == "Page blocks" ? t("Page blocks") : raw == "Saved views" ? t("Saved views") : raw == "Shared pages" ? t("Shared pages") : raw == "Reuse app" ? t("Reuse app") : raw == "Model and rules" ? t("Model and rules") : raw == "Model" ? t("Model") : raw == "Rules" ? t("Rules") : raw == "Decision table" ? t("Decision table") : raw == "Vocabulary" ? t("Vocabulary") : raw == "Definitions" ? t("Definitions") : raw == "Data" ? t("Data") : raw == "Record source" ? t("Record source") : raw == "Workflow" ? t("Workflow") : raw == "Actions" ? t("Actions") : raw == "Scenarios" ? t("Scenarios") : raw == "Groups" ? t("Groups") : raw == "Test and publish" ? t("Test and publish") : raw == "Test as" ? t("Test as") : raw == "Releases" ? t("Releases") : raw == "Purchasing" ? t("Purchasing") : raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Collections" ? t("Collections") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Dashboards" ? t("Dashboards") : raw == "Views" ? t("Views") : raw == "Data lake" ? t("Data lake") : raw == "Datasets" ? t("Datasets") : raw == "Ontology" ? t("Ontology") : raw == "Mapper" ? t("Mapper") : raw == "Mappings" ? t("Mappings") : raw == "Lineage" ? t("Lineage") : raw == "Automations" ? t("Automations") : raw == "Connectors" ? t("Connectors") : raw == "My work" ? t("My work") : raw == "Home" ? t("Home") : raw == "Review" ? t("Review") : raw == "Due" ? t("Due") : raw == "Lake" ? t("Lake") : raw == "Map" ? t("Map") : raw
+fn navTerm(raw: string, owner: string): string = owner.startsWith("work-") ? raw : raw == "Access" ? t("Access") : raw == "Roles" ? t("Roles") : raw == "Apps" ? t("Apps") : raw == "Page" ? t("Page") : raw == "Page blocks" ? t("Page blocks") : raw == "Saved views" ? t("Saved views") : raw == "Shared pages" ? t("Shared pages") : raw == "Reuse app" ? t("Reuse app") : raw == "Model and rules" ? t("Model and rules") : raw == "Model" ? t("Model") : raw == "Rules" ? t("Rules") : raw == "Decision table" ? t("Decision table") : raw == "Vocabulary" ? t("Vocabulary") : raw == "Definitions" ? t("Definitions") : raw == "Data" ? t("Data") : raw == "Record source" ? t("Record source") : raw == "Workflow" ? t("Workflow") : raw == "Actions" ? t("Actions") : raw == "Scenarios" ? t("Scenarios") : raw == "Groups" ? t("Groups") : raw == "Test and publish" ? t("Test and publish") : raw == "Test as" ? t("Test as") : raw == "Releases" ? t("Releases") : raw == "Purchasing" ? t("Purchasing") : raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Collections" ? t("Collections") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Dashboards" ? t("Dashboards") : raw == "Views" ? t("Views") : raw == "Data lake" ? t("Data lake") : raw == "Datasets" ? t("Datasets") : raw == "Ontology" ? t("Ontology") : raw == "Mapper" ? t("Mapper") : raw == "Mappings" ? t("Mappings") : raw == "Lineage" ? t("Lineage") : raw == "Automations" ? t("Automations") : raw == "Connectors" ? t("Connectors") : raw == "My work" ? t("My work") : raw == "Activity" ? t("Activity") : raw == "Home" ? t("Home") : raw == "Review" ? t("Review") : raw == "Due" ? t("Due") : raw == "Lake" ? t("Lake") : raw == "Map" ? t("Map") : raw
 
 fn appMark(id: string, icon: string): string = ["requests", "history", "lake", "ontology", "mapper", "connections", "flows", "purchasing", "collections", "dashboards"].includes(id) ? glyph(id) : icon
 

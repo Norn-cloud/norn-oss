@@ -100,7 +100,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
     const design = active.designs.find(d => d.id === id)
     return {id,title,accent,view:"",initialFilter:design?.initialFilter ?? "attention",space:active.say(design?.space ?? "Finance"),icon:deskIcon(active.designs,id)}
   })]
-  const navigation = workNavigation(listed,designer)
+  const navigation = workNavigation(listed,designer,undefined,!!active.activity && listed.length > 0)
   const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
     g.pages.some(p => p.id === app.id))!.id}))
   return { ...entry, ...navigation, designer, testing, operations: true, workPin: active.pin, practice: active.practice,

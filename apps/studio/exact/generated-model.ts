@@ -92,6 +92,7 @@ export type GeneratedAction = {
 
 export type GeneratedDomain = { id: string; label: string; objects: string[] }
 
+export type NamedAction = { id: string; label: string; objects: string[] }
 export type GeneratedDecision = {
   id: string; label: string; domain: string; view: string; count: string; period: string; population: string
   plan: { object: string; period: string; date: string; units: string; most: string }
@@ -106,6 +107,7 @@ export type MemberModel = {
   domains: GeneratedDomain[]
   objects: GeneratedObject[]
   actions: GeneratedAction[]
+  named: NamedAction[]
   currencies: string[]
   locales: string[]
   decisions: GeneratedDecision[]
@@ -496,7 +498,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   })
   const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).map(decision => projectDecision(decision, rows, objects, actions, word)))
   const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).map(budget => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id))))
-  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets }
+  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, named: [], currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets }
 }
 
 type InputScope = {
@@ -663,7 +665,7 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
     .filter(domain => domain.objects.length)
   const decisions = full.decisions.filter(decision => [decision.population, decision.plan.object, decision.rates.object].every(type => reads.has(type)))
     .map(decision => ({ ...decision, canApply: actions.some(action => action.id === decision.action) }))
-  return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets: readableBudgets(full.budgets, reads, actions) }
+  return { format: "norn-member-model/1", revision, domains, objects, actions, named: namedActions(full.actions, reads), currencies: full.currencies, locales: full.locales, decisions, budgets: readableBudgets(full.budgets, reads, actions) }
 }
 
 export function ownedModel(model: MemberModel, namespaces: readonly string[]): MemberModel {
@@ -672,6 +674,16 @@ export function ownedModel(model: MemberModel, namespaces: readonly string[]): M
   const bound = new Set(actions.flatMap(action => action.bindings.map(binding => binding.objectType)))
   return { ...model, actions, domains: model.domains.filter(domain => owned(domain.id)), objects: model.objects.filter(object => owned(object.type) || bound.has(object.type)),
     decisions: model.decisions.filter(decision => owned(decision.view)), budgets: model.budgets.filter(plan => owned(plan.versions.object)) }
+}
+
+function namedActions(actions: readonly GeneratedAction[], reads: ReadonlySet<string>): NamedAction[] {
+  return actions.map(({ id, label, bindings }) => ({ id, label, objects: [...new Set(bindings.map(binding => binding.objectType).filter(type => reads.has(type)))] }))
+    .filter(action => action.objects.length)
+}
+
+export function missingDuties(artifacts: readonly unknown[], action: string, roles: readonly string[]): string[] {
+  const needed = projectModel(artifacts).actions.find(item => item.id === action)?.roles ?? []
+  return needed.some(role => roles.includes(role)) ? [] : needed
 }
 
 function inputProperty(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], key: string) {
@@ -717,6 +729,7 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
     for (const link of object.links) add("property:" + object.type + "." + link.name)
     for (const state of object.lifecycle?.states ?? []) add("enumValue:" + object.type + "." + object.lifecycle!.property + "=" + state)
   }
+  for (const action of model.named) if (action.id.startsWith(area + ".") || action.objects.some(type => type.startsWith(area + "."))) add("action:" + action.id)
   for (const action of actions) {
     add("action:" + action.id)
     for (const input of action.input) {
@@ -752,6 +765,7 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
       links: object.links.map(link => ({ ...link, label: word("property:" + object.type + "." + link.name, link.label) })),
       lifecycle: object.lifecycle && { ...object.lifecycle,
         labels: values("enumValue:" + object.type + "." + object.lifecycle.property, object.lifecycle.states, object.lifecycle.labels) } })),
+    named: model.named.map(action => ({ ...action, label: word("action:" + action.id, action.label) })),
     actions: model.actions.map(action => ({ ...action, label: word("action:" + action.id, action.label),
       input: action.input.map(input => ({ ...input, label: word("input:" + action.id + "." + input.key, input.label),
         values: values("input:" + action.id + "." + input.key, enumValues(input.type), input.values) })),

@@ -131,7 +131,8 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   const previous = history.find(h => String(h.revision) === id)
   if (previous) {
     f.heading("Release " + id,previous.titles.join(" · "))
-    f.panel.releaseGroups = [releaseGroup("Published",[previous.at]),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
+    f.panel.releaseGroups = [releaseGroup("Published",[previous.at.slice(0,16).replace("T"," ") + " UTC · " + (people.find(p => p.id === previous.author)?.name ?? "Former member")]),
+      releaseGroup("Reason",[previous.reason || "No reason given"]),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
     if (previous.revision < live.revision) {
       f.note("Restoring copies the earlier apps to your draft. Current assignments are retained where compatible. Stored records stay in place.")
       f.action("restore","Restore to draft",() => {
@@ -176,8 +177,10 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
-  if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
-    const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
+  const publishes = !!review && editor.publish && !test.person
+  if (publishes) f.field("reason","Why are you making this change?","",[],"Kept permanently. Don’t include personal details.")
+  if (publishes) f.action("publish","Publish release",async values => {
+    const result = await store.publish(editor,stamp,review.digest,native,current,test.impact,fieldValue(values,"reason"))
     const waited = !!store.refusedInstall()
     if (waited) await install()
     const installed = waited && !store.refusedInstall()

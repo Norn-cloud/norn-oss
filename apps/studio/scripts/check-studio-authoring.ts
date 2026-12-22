@@ -110,12 +110,15 @@ export async function login(host: Host, id: string) {
   }
   const run = async (section: string,item: string,command: string,fields: Record<string,string> = {},app = "expenses") =>
     submit(await get(section,item,app),command,fields)
-  const release = async () => {
+  const release = async (reason = "") => {
     await run("releases","@","review")
     const review = await get("releases","@")
     assert.match(review.review,/^[a-f0-9]{64}$/)
     await assert.rejects(submit(review,"publish",{},"wrong"),/review/i)
-    return submit(review,"publish")
+    const result = await submit(review,"publish",{reason})
+    const kept = await get("releases",result.item ?? "")
+    assert.deepEqual(kept.releaseGroups?.find(group=>group.label==="Reason")?.rows.map(row=>row.label),[reason || "No reason given"])
+    return result
   }
   const queue = async (id="",app="expenses",filter="all") => loadQueue(send,adapters,app,(await profile()).workPin,id,"",0,filter)
   async function act(id: string,key: string,values: Record<string,string> = {},refusal = "",app = "expenses") {

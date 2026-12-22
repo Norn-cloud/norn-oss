@@ -108,7 +108,7 @@ component RuleWordPick
   view
     row align-items="center" gap="space.sm" min-width=0 max-width="100%"
       row min-width=0 max-width="100%" border-radius="rail.radius" background-color="surface.well"
-        OptionPicker(items=word.choices.map(c => PickItem(id=c.id, label=c.label, note=c.detail)), selected=word.value, label=word.label, empty=word.text, entry=true, optional=false, typed=(word.literal != ""), busy=busy, hintId="", pick=picked, tid=("rule-word-" + anchor + "-" + word.id))
+        OptionPicker(items=word.choices.map(c => PickItem(id=c.id, label=c.label, note=c.detail)), selected=word.value, label=word.label, empty=word.text, entry=true, optional=false, find=false, typed=(word.literal != ""), busy=busy, hintId="", pick=picked, tid=("rule-word-" + anchor + "-" + word.id))
       if word.unit != ""
         text word.unit font="type.row" color="ink.primary" overflow-wrap="anywhere"
 
@@ -127,7 +127,7 @@ component RuleAddPick
       case none
         focus(tid + "-trigger")
   view
-    OptionPicker(items=choices.map(c => PickItem(id=c.id, label=c.label, note=c.detail)), selected="", label=label, empty=empty, entry=true, optional=false, typed=false, busy=busy, hintId="", pick=picked, tid=tid)
+    OptionPicker(items=choices.map(c => PickItem(id=c.id, label=c.label, note=c.detail)), selected="", label=label, empty=empty, entry=true, optional=false, find=false, typed=false, busy=busy, hintId="", pick=picked, tid=tid)
 
 component RuleField
   props
@@ -217,7 +217,7 @@ component RuleMessage
     row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0 direction=(locale == "ar" ? "rtl" : "ltr")
       text t("and say") font="type.row" color="ink.primary"
       row min-width=0 max-width="100%" border-radius="rail.radius" background-color="surface.well"
-        OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=(o.id == "+" ? t("Write a new message") : o.label), note="")), selected=field.value, label=t("Message"), empty=t("choose a message"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=picked, tid="rule-message")
+        OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=(o.id == "+" ? t("Write a new message") : o.label), note="")), selected=field.value, label=t("Message"), empty=t("choose a message"), entry=true, optional=false, find=false, typed=false, busy=busy, hintId="", pick=picked, tid="rule-message")
       if creating
         input class=StudioText value=message.value input=changeValue(message.index) aria-label=t("New message") placeholder=t("What people see when this is refused") disabled=busy id="studio-input-message" aria-invalid=message.hint.startsWith("!") aria-describedby=(message.hint.startsWith("!") ? "studio-problem-message" : "") testId="studio-field-message" flex=1 min-width="rule.message"
         FieldProblem(name="message", hint=message.hint)
@@ -267,7 +267,7 @@ component PhraseWord
   view
     row min-width=0 max-width="100%" border-radius="rail.radius" background-color="surface.well"
       if field.options.length > 0
-        OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=(o.id == field.value ? text : o.label), note="")), selected=field.value, label=field.label, empty=text, entry=true, optional=false, typed=false, busy=busy, hintId="", pick=picked, tid=tid)
+        OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=(o.id == field.value ? text : o.label), note="")), selected=field.value, label=field.label, empty=text, entry=true, optional=false, find=false, typed=false, busy=busy, hintId="", pick=picked, tid=tid)
       else
         input class=StudioText value=field.value input=changeValue(field.index) aria-label=field.label placeholder=text disabled=busy testId=("studio-field-" + field.key) width="rule.literal"
 
@@ -305,7 +305,7 @@ component RuleBoard
       row padding-top="space.lg" padding-bottom="space.lg" padding-inline="space.xl" gap="space.md" align-items="center" flex-shrink=0 min-width=0
         text overview.label font="type.stat" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
         row min-width=0 flex-shrink=0 border-radius="rail.radius" background-color="surface.well"
-          OptionPicker(items=ordered.map(id => PickItem(id=id, label=partGroup(id), note="")), selected="", label=t("Add"), empty=t("Add"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=add, tid="action-add")
+          OptionPicker(items=ordered.map(id => PickItem(id=id, label=partGroup(id), note="")), selected="", label=t("Add"), empty=t("Add"), entry=true, optional=false, find=false, typed=false, busy=busy, hintId="", pick=add, tid="action-add")
       column min-width=0 role="group" aria-label=t("Checks")
         row padding-top="space.md" padding-bottom="space.md" padding-inline="space.xl" gap="space.xl" background-color="surface.well"
           @media (max-width: 819px)
@@ -421,7 +421,7 @@ component TryPick
   action picked(id: string)
     changeValue(field.index, id)
   view
-    OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=trialChoice(people, o.id, o.label, locale), note="")), selected=field.value, label=trialLabel(field), empty=t("Empty"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=picked, tid=field.key)
+    OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=trialChoice(people, o.id, o.label, locale), note="")), selected=field.value, label=trialLabel(field), empty=t("Empty"), entry=true, optional=false, find=false, typed=false, busy=busy, hintId="", pick=picked, tid=field.key)
 
 component TryPanel
   props

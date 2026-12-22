@@ -10,10 +10,10 @@ const renderers = {
   drafts:["dashboards","localScreens","dashboard"],
   saved:["dashboards","saved","dashboard"],
   views:["dashboards","installedViews","list-detail"],
-  datasets:["lake","workspaceMaps","gallery"],
+  datasets:["lake","studioAccess","gallery"],
   ontology:["ontology","ontology","list-detail"],
-  mappings:["mapper","workspaceMaps","list-detail"],
-  lineage:["mapper","workspaceMaps","timeline"],
+  mappings:["mapper","studioAccess","list-detail"],
+  lineage:["mapper","studioAccess","timeline"],
   flows:["flows","automationCatalog","list-detail"],
   connectors:["connections","connectorCatalog","list-detail"],
 } as const

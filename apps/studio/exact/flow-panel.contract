@@ -60,7 +60,7 @@ component FlowField
         if field.options.length == 2 and field.options.filter(o => o.id == "yes").length == 1
           input type="checkbox" checked=(field.value == "yes") change=flipped disabled=busy aria-label=label width=18 height=18 testId=("studio-field-" + field.key)
         else if choices.length > 0
-          OptionPicker(items=choices.map(c => PickItem(id=c.id, label=c.label, note="")), selected=field.value, label=label, empty=empty, entry=true, optional=false, typed=typed, busy=busy, hintId="", pick=picked, tid=("step-" + field.key))
+          OptionPicker(items=choices.map(c => PickItem(id=c.id, label=c.label, note="")), selected=field.value, label=label, empty=empty, entry=true, optional=false, find=false, typed=typed, busy=busy, hintId="", pick=picked, tid=("step-" + field.key))
         else
           input class=StudioText value=field.value input=changeValue(field.index) aria-label=label placeholder=empty disabled=busy id=("studio-input-" + field.key) aria-invalid=field.hint.startsWith("!") aria-describedby=(field.hint.startsWith("!") ? "studio-problem-" + field.key : "") testId=("studio-field-" + field.key)
         FieldProblem(name=field.key, hint=field.hint)
@@ -169,10 +169,10 @@ component StepCondition
   view
     row gap="space.xs" align-items="center" min-width=0
       column flex=1.2 min-width=0
-        OptionPicker(items=guard.options.filter(o => o.id != "").map(o => PickItem(id=o.id, label=o.label, note="")), selected=guard.value, label=t("Field"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseField, tid=("step-" + base + "field"))
+        OptionPicker(items=guard.options.filter(o => o.id != "").map(o => PickItem(id=o.id, label=o.label, note="")), selected=guard.value, label=t("Field"), empty="", entry=true, optional=false, find=false, typed=false, busy=busy, hintId="", pick=chooseField, tid=("step-" + base + "field"))
       for field in fields.filter(f => f.key == base + "operator") key=field.key
         column flex=1 min-width=0
-          OptionPicker(items=field.options.filter(o => signFits(kind, o.id)).map(o => PickItem(id=o.id, label=signWord(o.id), note="")), selected=field.value, label=t("Comparison"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("step-" + base + "operator"))
+          OptionPicker(items=field.options.filter(o => signFits(kind, o.id)).map(o => PickItem(id=o.id, label=signWord(o.id), note="")), selected=field.value, label=t("Comparison"), empty="", entry=true, optional=false, find=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("step-" + base + "operator"))
       if sign != "present"
         for field in fields.filter(f => f.key == base + "value") key=field.key
           ConditionValue(field=field, kind=kind, changeValue=changeValue, busy=busy)
@@ -190,7 +190,7 @@ component ConditionValue
   view
     column flex=1 min-width=0
       if kind == "bool"
-        OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=field.value, label=t("Value"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=choose, tid=("step-" + field.key))
+        OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=field.value, label=t("Value"), empty="", entry=true, optional=false, find=false, typed=false, busy=busy, hintId="", pick=choose, tid=("step-" + field.key))
       else if kind == "date"
         input class=StudioText appearance="none" type="date" value=field.value input=changeValue(field.index) aria-label=t("Value") disabled=busy testId=("studio-field-" + field.key)
       else
@@ -290,7 +290,7 @@ component PersonPick
   action picked(id: string)
     changeValue(field.index, id)
   view
-    OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note="")), selected=field.value, label=(t("Who") + " · " + field.label), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=picked, tid=("run-" + field.key))
+    OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note="")), selected=field.value, label=(t("Who") + " · " + field.label), empty="", entry=true, optional=false, find=false, typed=false, busy=busy, hintId="", pick=picked, tid=("run-" + field.key))
 
 component RunLine
   props

@@ -1,7 +1,7 @@
 import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
-import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
+import { nativeReads, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { FormRefusal } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
@@ -9,6 +9,7 @@ import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
 import { appletSpec, eligiblePeople, memberLabels, memberModel, ownedModel, type AppletSpec } from "../exact/generated-model.ts"
+import { dutiesOnPage } from "./work-duties.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { readSources, type FirstRoles } from "./source-modules.ts"
@@ -139,7 +140,7 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
 }
 
 function allowedNativeRoute(method: string, path: string) {
-  if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
+  if (method === "GET") return /^\/v1\/(?:activity(?:\/refused)?|definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
   if (method !== "POST") return false
   return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot|apply-capacity))?$/.test(path) ||
     /^\/v1\/views\/[A-Za-z0-9._~-]+\/decision$/.test(path) ||
@@ -266,7 +267,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   let issuer = ""
   const tokenLifetime = Math.min(300, Math.max(30, options.tokenLifetimeSeconds ?? 240))
   const binary = options.binary ?? Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
-  const versionedReveal = canRevealVersion(binary)
+  const {versionedReveal,activity,refusals} = nativeReads(binary)
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
   const installedModels=new Map<string,Promise<{artifacts:unknown[];applets:AppletSpec[]}>>()
@@ -332,7 +333,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"
-      const modelRead = ["/api/work/model","/api/work/labels","/api/work/people"].includes(path) && request.method === "GET"
+      const modelRead = ["/api/work/model","/api/work/labels","/api/work/people","/api/work/duties"].includes(path) && request.method === "GET"
       if (path.startsWith("/api/") && !profile && !gateway && !authoring && !modelRead) return denied(404)
       const bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
       if (bodyBytes === null) return denied(413)
@@ -428,6 +429,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           practice: managed?.testing || (workspace?.practice ?? false),
           operations: true,
           versionedReveal,
+          ...(activity ? {activity:runtime ? "object" : "all"} : {}),
+          ...(activity && refusals && !runtime ? {refusals:true} : {}),
           revision: currentRevision,
           sessionPin: session.pin,
           ...(activeUser && workspace && userRoles.length ? {
@@ -456,6 +459,17 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           const area=url.searchParams.get("area") ?? "", locale=url.searchParams.get("locale") ?? ""
           if (!/^(?:[a-z][a-z0-9_]{0,63})?$/.test(area) || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
           return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets))
+        }
+        if (path === "/api/work/duties") {
+          if (managed || !refusals) return denied(404)
+          const bearer=signJwt(privateKey,issuer,workspace,session,userRoles,30)
+          const scope={orgId:workspace.id,environmentId:workspace.environmentId}
+          const held=new Map(options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id)).map(user => [userSubject(user.id).principal as string,user.workspaceRoles[workspace.id]!]))
+          const found=await dutiesOnPage(url.searchParams,query => fetch(origin+"/v1/activity/refused?"+new URLSearchParams([...query,...Object.entries(scope)]),
+            {headers:{authorization:"Bearer "+bearer},redirect:"error",signal:AbortSignal.timeout(5000)}),installed.artifacts,held).catch(() => ({status:503}))
+          if ("status" in found) return denied(found.status)
+          if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
+          return json({format:"norn-missing-duties/1",revision:currentRevision,missing:found.missing})
         }
         if (path === "/api/work/people") {
           if (managed && !managed.modules.length) return denied(404)
@@ -515,6 +529,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             if (!pages) return denied(503)
             if (!pages.some(page=>page.widgets.some(links))) return denied(403)
           }
+        } else if (endpoint === "/v1/activity") {
+          if (!activity) return denied(404)
+          const types=url.searchParams.getAll("objectType")
+          if (runtime && (types.length !== 1 || !managed?.allowed("/v1/objects/" + types[0]))) return denied(403)
+        } else if (endpoint === "/v1/activity/refused") {
+          if (runtime || !refusals) return denied(404)
         } else if (runtime && !plannedView && !managed?.allowed(endpoint)) return denied(403)
         const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
         const headers = forwardHeaders(request)
@@ -603,7 +623,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (!assets) return denied(404)
       const found = await fileBody(path, assets)
       const extension = /(?:^|\/)[^/]+\.[A-Za-z0-9]{2,8}$/.test(path)
-      const fallback = path === "/" || path === "/my-work" || (found === null && (studioAddress.test(path) || (!extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))))
+      const fallback = path === "/" || path === "/my-work" || (found === null && (studioAddress.test(path) || (!extension && /^\/apps(?:\/(?:(?:@|%40)activity|[a-z][a-z0-9-]*)(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))))
       const body = found ?? (fallback ? await fileBody("/", assets) : null)
       if (!body) return denied(404)
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()

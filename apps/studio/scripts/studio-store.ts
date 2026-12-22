@@ -138,8 +138,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       if (row) rows.push(row)
     }
     return rows.map(row => {
-      const {revision,author,at,blueprint,receipt} = decode(row)
-      return {revision,author,at,receipt,titles:[...(blueprint.modules ?? []).map(m=>m.namespace),...(blueprint.domains ?? []).map(d=>d.namespace),...blueprint.apps.map(a => a.title)]}
+      const {revision,author,at,reason,blueprint,receipt} = decode(row)
+      return {revision,author,at,reason:reason ?? "",receipt,titles:[...(blueprint.modules ?? []).map(m=>m.namespace),...(blueprint.domains ?? []).map(d=>d.namespace),...blueprint.apps.map(a => a.title)]}
     })
   }
   function previous(revision: number) {
@@ -369,7 +369,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     previews.set(editor.id,reviewed)
     return reviewed
   }
-  async function publish(editor: Editor, stamp: string, digest: string, native: NativeRequest, current: () => Promise<boolean>, session:ImpactSession) {
+  async function publish(editor: Editor, stamp: string, digest: string, native: NativeRequest, current: () => Promise<boolean>, session:ImpactSession, reason = "") {
     if (!editor.publish || !digest || activeReview(editor.id,session.binding)?.digest !== digest)
       throw Error("Review this exact change before publishing it.")
     const { reviewed, compiled, project, nextReports } = await inspect(editor,stamp,native,session)
@@ -377,15 +377,15 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     assertCurrent(editor,stamp)
     if (previews.get(editor.id)?.digest !== digest) throw Error("Test results changed. Review the release again.")
     if (writes) throw Error("A record is being updated. Review the change again after it completes.")
-    const published=await release(project,compiled,reviewed.plan,reviewed.impactContext,editor.id,native,nextReports)
+    const published=await release(project,compiled,reviewed.plan,reviewed.impactContext,editor.id,native,nextReports,reason)
     if (refused) refused="Your release is published. Try the update again."
     return published
   }
-  async function release(project:Blueprint,compiled:Compilation,plan:DefinitionsPlan,impactContext:string,author:string,native:NativeRequest,nextReports?:ReportIndex) {
+  async function release(project:Blueprint,compiled:Compilation,plan:DefinitionsPlan,impactContext:string,author:string,native:NativeRequest,nextReports?:ReportIndex,reason = "") {
     busy = true
     try {
       const value: LiveVersion = { blueprint:project, pages:compiled.pages, revision:live.revision+1,
-        author, at:new Date().toISOString(), nativeVersion:plan.nextVersion, receipt:plan.receiptSha256,
+        author, at:new Date().toISOString(), ...(reason ? {reason} : {}), nativeVersion:plan.nextVersion, receipt:plan.receiptSha256,
         digest:hash([project,compiled.pages]) }
       const policies=installedFinance(project,JSON.parse(compiled.artifacts))
       if (!plan.impactSnapshot) throw Error("Review this release with a snapshot before publishing.")

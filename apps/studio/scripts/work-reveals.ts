@@ -41,11 +41,28 @@ export function versionedReveal(api:unknown) {
     field(field(properties,"idempotencyKey"),"type") === "string"
 }
 
-export function canRevealVersion(binary:string) {
+function runtimeApi(binary:string):unknown {
   try {
     const api = Bun.spawnSync([binary,"openapi"], {timeout:10_000})
-    return api.exitCode === 0 && versionedReveal(JSON.parse(api.stdout.toString()))
-  } catch { return false }
+    return api.exitCode === 0 ? JSON.parse(api.stdout.toString()) : null
+  } catch { return null }
+}
+
+export const canRevealVersion = (binary:string) => versionedReveal(runtimeApi(binary))
+
+function reads(api:unknown, path:string, wanted:string[]) {
+  const read = field(field(field(api,"paths"),path),"get")
+  const parameters = field(read,"parameters")
+  const names = new Set(Array.isArray(parameters) ? parameters.map(item => field(item,"name")) : [])
+  return wanted.every(name => names.has(name))
+}
+
+export const listsActivity = (api:unknown) => reads(api,"/v1/activity",["objectType","id","actor","actionId","from","to","limit","cursor"])
+export const listsRefusals = (api:unknown) => reads(api,"/v1/activity/refused",["actor","from","to","limit","cursor"])
+
+export function nativeReads(binary:string) {
+  const api = runtimeApi(binary)
+  return {versionedReveal:versionedReveal(api),activity:listsActivity(api),refusals:listsRefusals(api)}
 }
 
 export function selectedVersion(headers:Headers, bytes:Uint8Array | undefined) {

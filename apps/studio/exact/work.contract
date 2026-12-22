@@ -1,4 +1,4 @@
-use glyph, iconSource, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, Track from "./controls.contract"
+use glyph, iconSource, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, Track, WorkListEntry from "./controls.contract"
 use OptionControl, OptionPicker, Options, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs from "./registry.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
@@ -9,6 +9,7 @@ use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
 use RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 use Board, BoardView, BoardEvent from "./board.contract"
+use ActivityScreen, RecordChanges from "./activity.contract"
 
 shape Membership
   id: string
@@ -75,6 +76,7 @@ shape WorkDetail
   activity: ActivityEntry[]
   activityState: string
   activityMore: bool
+  activityType: string
   versions: VersionSet[]
 
 shape WorkFieldOption
@@ -377,17 +379,6 @@ style WorkDivider
   @media (max-width: 819px)
     display="none"
 
-style WorkListEntry
-  display="flex" flex-direction="row" gap=11 align-items="center" position="relative" cursor="pointer" text-align="start"
-  min-width=0 min-height=64 flex-shrink=0 box-sizing="border-box" padding="11px 17px" color="ink.primary"
-  border-width=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-  :hover
-    background-color="fill.hover"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=-2
-  @media (max-width: 819px)
-    min-height=70 padding="13px 17px"
-
 style WorkMuted
   font="type.meta" color="ink.muted" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
 
@@ -670,6 +661,8 @@ component WorkSpace
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
                 WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve)
+              else if page == "@activity" and group.pages.filter(p => p.id == page).length > 0
+                ActivityScreen(pin=pin, selected=selected, compact=compact, visit=visit, list=returnToList)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -1841,7 +1834,7 @@ component WorkRecord
                       text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
                       button class=WorkButton press=cancel
                         text t("Close")
-              PillSwitch(items=[pillAs("work-overview", "overview", t("Overview"))].concat(record.evidence.length > 0 ? [pillAs("work-evidence", "evidence", t("Evidence"))] : []).concat(record.activityState == "" ? [pillAs("work-history", "history", t("History"))] : [pillAs("work-activity", "activity", t("Activity"))]).concat(tryable.length > 0 ? [pillAs("work-whatif", "whatif", t("Try a change"))] : []), selected=tab, label=t("Record sections"), tabs=true, panel="work-panel", fill=false, rail=false, busy=false, hintId="", pick=nextTab, tid="work-sections")
+              PillSwitch(items=[pillAs("work-overview", "overview", t("Overview"))].concat(record.evidence.length > 0 ? [pillAs("work-evidence", "evidence", t("Evidence"))] : []).concat(record.activityState == "" or record.history.length > 0 ? [pillAs("work-history", "history", t("History"))] : []).concat(record.activityState != "" ? [pillAs("work-activity", "activity", t("Activity"))] : []).concat(tryable.length > 0 ? [pillAs("work-whatif", "whatif", t("Try a change"))] : []), selected=tab, label=t("Record sections"), tabs=true, panel="work-panel", fill=false, rail=false, busy=false, hintId="", pick=nextTab, tid="work-sections")
               column role="tabpanel" id="work-panel" aria-label=(tab == "evidence" and record.evidence.length > 0 ? t("Evidence") : tab == "history" ? t("History") : tab == "activity" ? t("Activity") : tab == "whatif" and tryable.length > 0 ? t("Try a change") : t("Overview")) gap=22 min-width=0
                 @media (max-width: 819px)
                   gap=18
@@ -1857,6 +1850,9 @@ component WorkRecord
                 else if tab == "history"
                   RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
                     RecordActivity(entries=eventEntries(record.history), more=false)
+                else if tab == "activity" and record.activityType != ""
+                  RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
+                    RecordChanges(pin=pin, type=record.activityType, record=record.id, visit=visit)
                 else if tab == "activity" and record.activityState == "ready"
                   RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
                     RecordActivity(entries=record.activity, more=record.activityMore)
@@ -1933,7 +1929,7 @@ component WhatIf
       if steps.length > 1
         row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
           text t("Action") font="type.row" color="ink.muted"
-          OptionPicker(items=steps.map(s => PickItem(id=s.id, label=s.label, note="")), selected=step.map(s => s.id).join(""), label=t("Action"), empty="", entry=true, optional=false, typed=false, busy=false, hintId="", pick=choose, tid="what-if-action")
+          OptionPicker(items=steps.map(s => PickItem(id=s.id, label=s.label, note="")), selected=step.map(s => s.id).join(""), label=t("Action"), empty="", entry=true, optional=false, find=false, typed=false, busy=false, hintId="", pick=choose, tid="what-if-action")
       row class=Well position="sticky" top=0 z-index=1 gap="space.lg" align-items="flex-start" min-width=0 min-height=76 padding="space.xl" role="status" aria-busy=waiting testId="what-if-result"
         view class=Dot margin-top="space.sm" background-color=(missing.length > 0 or waiting ? "ink.faint" : allowed ? "viz.emerald" : denied ? "viz.rose" : "ink.faint") aria-hidden=true
         column flex=1 min-width=0 gap="space.xs"
@@ -2427,7 +2423,7 @@ component WorkLookup
     if onlyOption(field, value)
       text optionLabel(field.options, value) font="type.strong" color="ink.primary" padding-top="space.md" padding-bottom="space.md" overflow-wrap="anywhere" aria-describedby=hintId testId=`step-${field.key}-chosen`
     else
-      OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note=(plain or o.label.includes(o.id) ? "" : o.id))), selected=value, label=(field.required ? field.label : field.label + " " + t("(optional)")), empty=(field.options.length == 0 and field.code != "known" ? t("Nothing to choose from") : t("Choose")), entry=true, optional=!field.required, typed=(field.code == "known"), busy=busy, hintId=hintId, pick=pick, tid=`step-${field.key}`)
+      OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note=(plain or o.label.includes(o.id) ? "" : o.id))), selected=value, label=(field.required ? field.label : field.label + " " + t("(optional)")), empty=(field.options.length == 0 and field.code != "known" ? t("Nothing to choose from") : t("Choose")), entry=true, optional=!field.required, find=false, typed=(field.code == "known"), busy=busy, hintId=hintId, pick=pick, tid=`step-${field.key}`)
 
 component WorkDay
   props

@@ -129,18 +129,20 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     ids.add(page.id)
     viewPages.push(page)
   }
-  return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
+  const activity: "" | "all" | "object" = me.activity === "all" || me.activity === "object" ? me.activity : ""
+  const refusals = activity === "all" && me.refusals === true
+  return { pin, org, env, actor, roles, revision, session, versionedReveal, activity, refusals, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
     memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], say:(text: string) => text }
 }
 
-type Active = ReturnType<typeof workSession>
+export type Active = ReturnType<typeof workSession>
 const models = new Map<string, Promise<MemberModel | null>>()
 const labelTables = new Map<string, Promise<Record<string, string>>>()
 
 function memberModel(value: unknown, revision: string): MemberModel {
   if (!record(value) || value.format !== "norn-member-model/1" || value.revision !== revision || !Array.isArray(value.domains) ||
-      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || value.objects.length > 400 || value.actions.length > 2000)
+      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.named) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || value.objects.length > 400 || value.actions.length > 2000)
     throw Error("Invalid member model")
   return value as MemberModel
 }
@@ -202,6 +204,52 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
     approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, shown.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? ""])),
     generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, say }
+}
+
+export async function labelledModel(send: Send, active: Active, areas: readonly string[], locale: string): Promise<MemberModel | null> {
+  const model = await models.get(active.pin) ?? null
+  if (!model || sameLanguage(locale, "en") || !hasLocale(model, locale)) return model
+  const tables = await Promise.all(["", ...new Set(areas)].map(area => areaLabels(send, active, area, locale).catch(() => ({}))))
+  return tables.reduce<MemberModel>((shown, labels) => localizeModel(shown, labels), model)
+}
+
+export function hostRequest(send: Send, active: Active): Send {
+  const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
+  return (path, init) => send("/api/host" + scopedPath(path, query), {
+    ...init, ...readOptions, headers: { ...init.headers, "x-norn-session": active.session, "x-norn-revision": active.revision },
+  })
+}
+
+export async function missingDuties(send: Send, active: Active, page: URLSearchParams): Promise<[string, string[]][]> {
+  const response = await send("/api/work/duties?" + page, { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } }).catch(() => null)
+  const value: unknown = response?.ok ? await response.json().catch(() => null) : null
+  if (!record(value) || value.format !== "norn-missing-duties/1" || value.revision !== active.revision || !Array.isArray(value.missing)) return []
+  return value.missing.flatMap((item: unknown): [string, string[]][] => record(item) && typeof item.action === "string" && typeof item.actor === "string" && Array.isArray(item.roles) &&
+    item.roles.every(role => typeof role === "string") ? [[dutyKey(item.action, item.actor), item.roles as string[]]] : [])
+}
+
+export const dutyKey = (action: string, actor: string) => action + " " + actor
+
+export function nameBook(send: Send, active: Active) {
+  const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
+  const names = new Map<string, string>(), asked = new Map<string, Promise<void>>()
+  async function resolve(values: readonly unknown[]) {
+    const ids = [...new Set(values.filter((value): value is string => typeof value === "string" && /^user:[^\s]{1,250}$/.test(value)))]
+    const fresh = ids.filter(id => !asked.has(id))
+    for (let start = 0; start < fresh.length; start += 40) {
+      const part = fresh.slice(start, start + 40)
+      const answer = (async () => {
+        const response = await send("/api/work/people?" + part.map(id => "id=" + encodeURIComponent(id)).join("&"), { ...readOptions, headers })
+        if (!response.ok) return
+        const value: unknown = await response.json()
+        if (!record(value) || value.format !== "norn-member-names/1" || value.revision !== active.revision || !record(value.names)) return
+        for (const id of part) if (Object.hasOwn(value.names, id) && typeof value.names[id] === "string" && value.names[id]) names.set(id, value.names[id])
+      })().catch(() => {})
+      for (const id of part) asked.set(id, answer)
+    }
+    await Promise.all(ids.map(id => asked.get(id)))
+  }
+  return { names, resolve }
 }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
@@ -401,11 +449,11 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   const adapter = active.installed.find(a => a.id === id)
   const page = active.pages.find(p => p.id === id)
   if (!adapter || !page) throw Error("Application unavailable")
-  const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
   const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
+  const host = hostRequest(send, active)
   const request: Send = (path, init) => {
     confirmed = undefined
-    return send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
+    return host(path, init)
   }
   async function read(path: string) {
     const response = await request(path, {})

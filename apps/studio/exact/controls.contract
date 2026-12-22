@@ -104,6 +104,17 @@ style Rule
 style Track
   height=12 border-radius=4 flex-shrink=0 background-color="viz.track"
 
+style WorkListEntry
+  display="flex" flex-direction="row" gap=11 align-items="center" position="relative" cursor="pointer" text-align="start"
+  min-width=0 min-height=64 flex-shrink=0 box-sizing="border-box" padding="11px 17px" color="ink.primary"
+  border-width=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+  :hover
+    background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+  @media (max-width: 819px)
+    min-height=70 padding="13px 17px"
+
 style RangeControl
   height="size.head" margin=0 min-width=0 cursor="pointer" accent-color="rail.focus" border-radius="radius.pill"
   @media (max-width: 819px)
