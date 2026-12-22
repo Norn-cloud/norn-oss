@@ -42,6 +42,7 @@ pub(crate) struct RecordGroup {
 type Groups = BTreeMap<RecordGroup, u64>;
 type RecordGroups = Vec<(String, Option<RecordGroup>)>;
 type Seals = BTreeMap<String, String>;
+type SavedCounts = (BTreeMap<String, Root>, Seals);
 type SavedRoot = (String, Option<u64>, Vec<(RecordGroup, u64)>);
 
 #[derive(Debug, Clone, Default)]
@@ -394,10 +395,7 @@ impl<E: SqlEngine> HostStore<E> {
         Ok(now)
     }
 
-    fn saved_counts(
-        &self,
-        now: CountedAt,
-    ) -> Result<Option<(BTreeMap<String, Root>, Seals)>, CellError> {
+    fn saved_counts(&self, now: CountedAt) -> Result<Option<SavedCounts>, CellError> {
         let Some(key) = self.conn.checkpoint_key() else {
             return Ok(None);
         };

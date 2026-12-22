@@ -176,6 +176,10 @@ pub(crate) fn counted_now(kept: CountedAt, now: CountedAt) -> bool {
     r matches Some(next) ==> next == (CountedAt { commit: next.commit, ..kept }) && next.commit == kept.commit + 1,
     (r is None) == (kept.commit == u64::MAX),
 ))]
+#[allow(
+    clippy::manual_map,
+    reason = "Verus checks this match; `Option::map` would hide the commit behind a closure"
+)]
 pub(crate) fn counted_after_commit(kept: CountedAt) -> Option<CountedAt> {
     match kept.commit.checked_add(1) {
         Some(commit) => Some(CountedAt {
@@ -218,11 +222,11 @@ pub(crate) fn permitted_total(groups: &[Counted]) -> Option<u64> {
             assert(groups@.take(at as int + 1).drop_last() =~= groups@.take(at as int));
             assert(groups@.take(at as int + 1).last() == groups@[at as int]);
         }
-        let group = groups[at];
+        let group = groups.get(at)?;
         if group.permitted {
             total = total.checked_add(group.records)?;
         }
-        at += 1;
+        at = at.checked_add(1)?;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
