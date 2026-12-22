@@ -275,6 +275,9 @@ fn pickedOption(inputs: WorkFormField[], key: string, id: string): WorkFieldOpti
 fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] = match first(pickedOption(inputs, key, id)) { case some(o) => o.fills, case none => [] }
 fn answered(answers: WorkFormAnswer[], inputs: WorkFormField[], key: string, value: string): WorkFormAnswer[] = answers.map(item => WorkFormAnswer(item, value=(item.key == key ? value : answerOf(fillsFor(inputs, key, value), item.key, item.value))))
 fn unitOf(field: WorkFormField, inputs: WorkFormField[], answers: WorkFormAnswer[]): string = field.unit != "" or field.unitFrom == "" ? field.unit : match first(pickedOption(inputs, field.unitFrom, answerOf(answers, field.unitFrom, ""))) { case some(o) => o.unit, case none => "" }
+fn touched(inputs: WorkFormField[], answers: WorkFormAnswer[]): WorkFormAnswer[] = answers.filter(item => inputs.filter(f => f.key == item.key and f.value == item.value).length == 0)
+fn implied(field: WorkFormField, value: string): bool = field.code == "own" and onlyOption(field, value)
+fn noteText(draft: WorkFormAnswer[], recordId: string): string = answerOf(draft, "@unsure", "") != "" ? t("We couldn’t confirm whether this was recorded. Check again: if it was, it won’t be recorded twice.") : answerOf(draft, "@rules", "") != "" ? t("The rules changed. Check again.") : answerOf(draft, "@record", "") == "" ? "" : recordId == "" ? t("The records changed. Check again.") : t("This record changed. Check again.")
 fn onlyOption(field: WorkFormField, value: string): bool = field.required and field.options.length == 1 and field.code != "known" and field.options.map(o => o.id).includes(value)
 fn filledFrom(inputs: WorkFormField[], answers: WorkFormAnswer[], key: string, value: string): string = value == "" ? "" : inputs.filter(f => f.key != key and answerOf(fillsFor(inputs, f.key, answerOf(answers, f.key, "")), key, "") == value).map(f => f.label).slice(0, 1).join("")
 fn missingFields(step: WorkStep, answers: WorkFormAnswer[]): WorkFormField[] = step.inputs.filter(f => f.required and f.code != "source" and answerOf(answers, f.key, f.value).trim() == "")
@@ -303,7 +306,6 @@ fn importText(m: string): string = m == "Import recorded. Check the updated reco
 fn stepNow(names: StepName[], id: string, was: string): string = match first(names.filter(n => n.id == id)) { case some(n) => n.label, case none => was }
 fn noticeText(m: string, now: string, was: string): string = was != "" and m == was ? now : was != "" and m == was + " · Confirmed" ? now + " · " + t("Confirmed") : importText(m)
 fn aboutText(about: string, text: string): string = about == "" ? text : text.endsWith(".") ? about + " · " + text : text + " · " + about
-fn activityGap(state: string): string = state == "protected" ? t("History can’t be shown for this record. It has protected fields, and history isn’t available for records that have them. The current values are on the Overview tab.") : state == "denied" ? t("Your access doesn’t include this record’s history. Ask a workspace admin if you need it.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")
 fn boundText(l: LimitText): string = l.kind.startsWith("most") ? t("The limit is {bound}.", bound=l.bound) : l.kind.startsWith("least") ? t("The least allowed is {bound}.", bound=l.bound) : l.kind == "latest" ? t("The latest allowed is {bound}.", bound=l.bound) : t("The earliest allowed is {bound}.", bound=l.bound)
 fn passText(l: LimitText): string = l.pass == "" ? "" : l.kind.endsWith("-most") ? " " + t("To pass, {field} can be at most {pass}.", field=l.field, pass=l.pass) : " " + t("To pass, {field} must be at least {pass}.", field=l.field, pass=l.pass)
 fn limitText(l: LimitText): string = t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
@@ -528,13 +530,18 @@ component WorkOffline
     kept: bool
     reloadApp: action
   resource back = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
+  derive renewing = kept and current(back) and back.gate == "updated"
+  action restart
+    reload()
+  task renewal when renewing
+    after(50, restart)
   view
-    if !current(back) and !failed(back)
+    if renewing or (!current(back) and !failed(back))
       WorkLoadingRows(label=t("Loading records"), lead="")
     else
       column class=WorkCanvas align-items="flex-start"
         if back.gate != ""
-          WorkSessionEnded(gate=back.gate, kept=kept)
+          WorkSessionEnded(gate=back.gate, kept=(kept and back.gate != "changed"))
         else
           text t("Records unavailable") role="alert" font="type.stat"
           text t("These records couldn’t be read, so none are shown. Reload to try again. If this keeps happening, ask a workspace administrator to check the app.") font="type.row" color="ink.muted"
@@ -1725,12 +1732,16 @@ component WorkRecord
       scrollIntoView("work-top", block="start", behavior="instant")
   task followRecord when current(info) and info.available key=(page + ":" + recordId)
     change(reset)
-  action followLanguage
-    if offer != "" and chosenLang != writing.lang and chosenBasis == info.basis
+  action followStamp
+    if offer != "" and chosenAt != info.stamp and followed == page + ":" + recordId
+      let own = draftOf == chosenBasis + ":" + offer ? draft.filter(a => a.key != "@record" and a.key != "@ready") : []
+      draft = own.concat(chosenLang == writing.lang and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key="@record", value="changed")] : [])
+      draftOf = info.basis + ":" + offer
       chosenAt = info.stamp
       chosenLang = writing.lang
-  task keepOffer when current(info) and info.available key=writing.lang
-    change(followLanguage)
+      chosenBasis = info.basis
+  task keepOffer when current(info) and info.available key=(info.stamp + writing.lang)
+    change(followStamp)
   action refreshWork
     offer = ""
     refresh info
@@ -1867,7 +1878,7 @@ component WorkRecord
                       text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
                       button class=WorkButton press=cancel
                         text t("Close")
-              PillSwitch(items=[pillAs("work-overview", "overview", t("Overview"))].concat(record.evidence.length > 0 ? [pillAs("work-evidence", "evidence", t("Evidence"))] : []).concat(record.activityState == "" ? [pillAs("work-history", "history", t("History"))] : [pillAs("work-activity", "activity", t("Activity"))]).concat(tryable.length > 0 ? [pillAs("work-whatif", "whatif", t("Try a change"))] : []), selected=tab, label=t("Record sections"), tabs=true, panel="work-panel", fill=false, rail=false, busy=false, hintId="", pick=nextTab, tid="work-sections")
+              PillSwitch(items=[pillAs("work-overview", "overview", t("Overview"))].concat(record.evidence.length > 0 ? [pillAs("work-evidence", "evidence", t("Evidence"))] : []).concat(record.activityState == "" ? [pillAs("work-history", "history", t("History"))] : ["protected", "denied"].includes(record.activityState) ? [] : [pillAs("work-activity", "activity", t("Activity"))]).concat(tryable.length > 0 ? [pillAs("work-whatif", "whatif", t("Try a change"))] : []), selected=tab, label=t("Record sections"), tabs=true, panel="work-panel", fill=false, rail=false, busy=false, hintId="", pick=nextTab, tid="work-sections")
               column role="tabpanel" id="work-panel" aria-label=(tab == "evidence" and record.evidence.length > 0 ? t("Evidence") : tab == "history" ? t("History") : tab == "activity" ? t("Activity") : tab == "whatif" and tryable.length > 0 ? t("Try a change") : t("Overview")) gap=22 min-width=0
                 @media (max-width: 819px)
                   gap=18
@@ -1888,7 +1899,7 @@ component WorkRecord
                     RecordActivity(entries=record.activity, more=record.activityMore)
                 else if tab == "activity"
                   RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
-                    text activityGap(record.activityState) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
+                    text t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.") font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
                 else
                   match first(record.layers)
                     case some(l)
@@ -2016,17 +2027,19 @@ component WorkSteps
   state entry = ""
   state answers: WorkFormAnswer[] = []
   state showFilled = false
-  state ended = false
+  state gate = ""
+  state seenLang = ""
   state renewing = false
   mutation asked as shape HeldDraft then renew
   mutation kept as shape HeldDraft then store
   mutation prepared as shape WorkResult then land
   mutation applied as shape WorkResult then settle
   derive checking = pending(prepared) or pending(asked) or renewing
-  derive renewed = answerOf(draft, "@rules", "") != ""
+  derive note = noteText(draft, recordId)
+  derive ended = gate != ""
   derive submitting = pending(applied)
   derive busy = checking or submitting
-  derive unsent = match applied { case some(r) => r.status == "unchecked" or r.status == "offline", case none => false }
+  derive unsent = match applied { case some(r) => !step.reveal and !["confirmed", "replayed", "updating", "partial", "accepted", "stale", "unknown", "expired"].includes(r.status), case none => false }
   derive proof = match prepared { case some(r) => r.proof, case none => "" }
   derive ready = proof != "" and !failed(prepared)
   derive checked = match prepared { case some(r) => r.checked, case none => [] }
@@ -2041,13 +2054,18 @@ component WorkSteps
   derive needs = step.inputs.length > 0 ? missing.map(f => f.label) : step.field != "" and entry.trim() == "" ? [step.field] : []
   derive chosen = match first(step.choices.items.filter(o => o.id == entry)) { case some(o) => o.title, case none => entry }
   action resetStep
+    if chosenAt != "" and chosenAt != stamp and seenLang == writing.lang and draftOf == basis + ":" + step.id and answerOf(draft, "@ready", "") != ""
+      keep(draftOf, draft.filter(a => a.key != "@ready").concat([WorkFormAnswer(key="@record", value="changed")]))
+    seenLang = writing.lang
     chosenAt = stamp
     entry = (draftOf == basis + ":" + step.id ? answerOf(draft, "", "") : "")
     answers = step.inputs.map(field => WorkFormAnswer(key=field.key, value=(draftOf == basis + ":" + step.id ? answerOf(draft, field.key, field.value) : field.value)))
     prepared = none
     applied = none
-    ended = false
+    gate = ""
     renewing = false
+  action remember(notes: WorkFormAnswer[])
+    keep(basis + ":" + step.id, (step.inputs.length > 0 ? touched(step.inputs, answers) : [WorkFormAnswer(key="", value=entry)]).concat(notes))
   task currentRecord when true key=(stamp + ":" + step.id)
     change(resetStep)
   action edit(value: string)
@@ -2062,7 +2080,7 @@ component WorkSteps
     answers = next
     prepared = none
     applied = none
-    keep(basis + ":" + step.id, next)
+    keep(basis + ":" + step.id, touched(step.inputs, next))
     if ended
       send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=next, locale=writing.lang))
   action toggleFilled
@@ -2070,23 +2088,41 @@ component WorkSteps
   action store
     match kept
       case some(r)
-        renewing = renewing and r.saved != ""
+        if renewing and r.saved == ""
+          renewing = false
+          gate = "updated"
         shelve(r.saved)
       case none
-        renewing = false
+        if renewing
+          renewing = false
+          gate = "updated"
         shelve("")
   action renew
-    if match asked { case some(r) => r.gate == "updated", case none => false }
+    let found = match asked { case some(r) => r.gate, case none => "" }
+    prepared = none
+    applied = none
+    if found == "updated"
       renewing = true
-      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat([WorkFormAnswer(key="@rules", value="changed")]), locale=writing.lang))
+      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=(step.inputs.length > 0 ? touched(step.inputs, answers) : []), locale=writing.lang))
+    else if found == "expired"
+      pauseForSignIn()
+    else if found == "changed"
+      gate = "changed"
+      entry = ""
+      answers = []
+      keep("", [])
+      shelve("")
+      focus("work-sign-in")
     else
+      remember([WorkFormAnswer(key="@record", value="changed")])
+      again()
       focus("work-check")
   action restart
     reload()
   task renewal when renewing and shelf != "" key=shelf
     after(50, restart)
   action pauseForSignIn
-    ended = true
+    gate = "expired"
     prepared = none
     send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=answers, locale=writing.lang))
     focus("work-sign-in")
@@ -2099,6 +2135,7 @@ component WorkSteps
     else if match prepared { case some(r) => r.status == "stale", case none => false }
       send asked = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale=writing.lang))
     else if match prepared { case some(r) => r.proof != "", case none => false }
+      remember([WorkFormAnswer(key="@ready", value="checked")])
       focus("work-form")
       scrollIntoView("work-form", block="nearest")
     else
@@ -2106,13 +2143,15 @@ component WorkSteps
   action revise
     if !busy
       prepared = none
+      remember([])
       focus("work-check")
   action check
     if needs.length > 0
       focus(match first(missing) { case some(f) => `step-${f.key}-trigger`, case none => "work-entry" })
     else if !busy and chosenAt == stamp
-      ended = false
+      gate = ""
       applied = none
+      remember([])
       send prepared = checkStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers, locale=writing.lang), stamp)
   action confirm
     if !busy and ready and chosenAt == stamp
@@ -2120,20 +2159,34 @@ component WorkSteps
   action disclose
     if !busy and chosenAt == stamp
       send applied = showProtected(page, pin, recordId, step.id, stamp, writing.lang)
+  action unsure
+    prepared = none
+    applied = none
+    remember([WorkFormAnswer(key="@unsure", value="sent")])
+    again()
+    focus("work-check")
   action settle
     if chosenAt == stamp
       match applied
         case some(result)
           if result.status == "expired"
             pauseForSignIn()
-          else if !step.reveal and (result.status == "unchecked" or result.status == "offline")
+          else if !step.reveal and result.status == "stale"
+            send asked = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale=writing.lang))
+          else if !step.reveal and result.status == "unknown"
+            unsure()
+          else if unsent
             prepared = none
+            remember([])
             focus("work-check")
           else
             shelve("")
             done(result.message, result.receipt, result.after, result.status, step.id, step.label, result.about, result.record, result.page)
         case none
-          done("Couldn’t confirm the outcome. Refresh and check the record before retrying.", "", step.reveal ? "queue" : "", "unknown", step.id, step.label, "", "", "")
+          if !step.reveal
+            unsure()
+          else
+            done("Couldn’t confirm the outcome. Refresh and check the record before retrying.", "", step.reveal ? "queue" : "", "unknown", step.id, step.label, "", "", "")
   view
     column gap="space.xl" min-width=0 testId="work-steps" border-width=0 padding=(recordId == "" ? "0 0 16px" : "17px 0") border-top-width=(recordId == "" ? 0 : 1) border-bottom-width=(recordId == "" ? 0 : 1) border-style="solid" border-color="line.hairline"
       row align-items="flex-start" gap="space.lg" min-width=0
@@ -2149,7 +2202,7 @@ component WorkSteps
           if summarized
             column min-width=0 role="group" aria-label=t("Checked values") testId="work-checked-values"
               if step.inputs.length > 0
-                for arg in step.inputs key=arg.key
+                for arg in step.inputs.filter(f => !implied(f, answerOf(answers, f.key, f.value))) key=arg.key
                   row gap="space.lg" min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
                     text arg.label font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
                     text answerOf(checked, arg.key, checkedText(arg, answerOf(answers, arg.key, arg.value))) font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId=`step-${arg.key}-checked`
@@ -2179,7 +2232,7 @@ component WorkSteps
                   view class=Dot background-color=vizColor(effectTone(effect)) aria-hidden=true
                   text effectText(effect, step.effectSummary) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
       else if step.inputs.length > 0
-        for arg in step.inputs key=arg.key
+        for arg in step.inputs.filter(f => !implied(f, answerOf(answers, f.key, f.value))) key=arg.key
           row min-width=0 align-items="flex-start" gap="space.lg" max-width=737
             @media (max-width: 1039px)
               flex-direction="column" gap=7 align-items="stretch"
@@ -2208,24 +2261,24 @@ component WorkSteps
           view class=Dot background-color="viz.neutral" aria-hidden=true
           text (step.reveal ? t("Opening the protected value…") : step.recovery or replay ? t("Retrieving the original receipt…") : t("Recording…")) font="type.row" color="ink.muted"
       else if ended
-        WorkSessionEnded(gate="expired", kept=(shelf != ""))
+        WorkSessionEnded(gate=gate, kept=(shelf != "" and gate == "expired"))
       else if failed(prepared)
-        WorkProblem(status="unchecked", message=t("Couldn’t check this change, so nothing was submitted. Try again."), busy=busy, again=again)
+        WorkProblem(status="unchecked", message=t("Couldn’t check this change, so nothing was submitted. Try again."), busy=busy, again=check)
       else if !ready
         match prepared
           case some(r)
-            WorkProblem(status=r.status, message=resultText(r), busy=busy, again=again)
+            WorkProblem(status=r.status, message=resultText(r), busy=busy, again=check)
           case none
             if unsent
               match applied
                 case some(r)
-                  WorkProblem(status=r.status, message=resultText(r), busy=busy, again=again)
+                  WorkProblem(status=r.status, message=resultText(r), busy=busy, again=check)
                 case none
                   view height=0
-            else if renewed
-              row gap="space.md" align-items="center" role="status" testId="work-rules-changed"
+            else if note != ""
+              row gap="space.md" align-items="center" role="status" testId="work-check-again"
                 view class=Dot background-color="viz.amber" aria-hidden=true
-                text t("The rules changed. Check again.") font="type.row" color="ink.primary" overflow-wrap="anywhere"
+                text note font="type.row" color="ink.primary" overflow-wrap="anywhere"
             else
               view height=0
       if !confirming

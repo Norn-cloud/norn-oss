@@ -496,7 +496,7 @@ const slug = (binding: string) => binding.toLowerCase().replace(/[^a-z0-9]+/g, "
 export function actionOffer(model: MemberModel, object: GeneratedObject, declared: GeneratedAction, row: CellRow | undefined, scope: OfferScope): Offer {
   const { lookup, people } = scope
   const own = row ? declared.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type) : undefined
-  const labelOf = (binding: GeneratedBinding) => model.objects.find(item => item.type === binding.objectType)?.label ?? humanize(binding.name)
+  const labelOf = (binding: GeneratedBinding) => binding.label ?? model.objects.find(item => item.type === binding.objectType)?.label ?? humanize(binding.name)
   const automatic = (input: GeneratedInput) => !!input.supply && input.supply !== "source" &&
     !(input.follow && input.follow.binding === own?.name && blank(row!.values[input.follow.property]))
   const action: GeneratedAction = { ...declared, input: declared.input.map(input => {
@@ -527,7 +527,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const usable = usableFor(binding)
     fields.push({ ...referenceField(refKey(binding.name), labelOf(binding), usable.map(({ id, label, values }) =>
       ({ id, label, ...priced && isCurrency(values[priced]) ? { unit: values[priced] } : {} })), usable.length === 1 ? usable[0]!.id : ""),
-      ...usable.every(({ id }) => coded(id)) || opaque(model.objects.find(item => item.type === binding.objectType)) ? { code: "opaque" } : {} })
+      ...usable.length === 1 && action.mine.some(place => place.binding === binding.name) ? { code: "own" } : usable.every(({ id }) => coded(id)) || opaque(model.objects.find(item => item.type === binding.objectType)) ? { code: "opaque" } : {} })
   }
   for (const input of orderedInputs(action)) {
     if (auto.includes(input)) continue
