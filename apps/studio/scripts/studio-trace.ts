@@ -6,6 +6,7 @@ import { modelNamespace, modelRole } from "../exact/blueprint.ts"
 import { modelFieldType, modelSource, checkModel } from "./model-source.ts"
 import { nativeCli } from "./native-cli.ts"
 import { nativeInput, type ScenarioPerson } from "./studio-scenario.ts"
+import type { Measure } from "../exact/formula.ts"
 
 export type PastTrial = { action: string; actor: string; creator: string; updater: string; values: Record<string, string> }
 export type Observed = { outcome: "allowed" | "refused" | "waiting"; code: string }
@@ -78,8 +79,7 @@ export async function observePast(design: AppDesign, trials: PastTrial[]): Promi
   const app = design.id.includes("/") ? { ...design, id: "draft" } : design
   checkModel(app)
   const namespace = modelNamespace(app), roles = app.model.roles.map(role => modelRole(app, role.key))
-  const codes: (string | undefined)[] = trials.map(() => undefined)
-  const shards = Array.from({ length: Math.min(places, trials.length) }, () => ({ steps: [] as object[], owners: [] as [number, boolean][] }))
+  const shards = shardsFor(trials.length)
   for (const [number, trial] of trials.entries()) {
     const { steps, owners } = shards[number % shards.length]!, record = "past-" + number, creating = trial.action === "create"
     const run = (action: string, userId: string, held: string[], input: object) => {
@@ -95,9 +95,17 @@ export async function observePast(design: AppDesign, trials: PastTrial[]): Promi
     }
     run(trial.action, trial.actor, roles, own)
   }
+  return askEngine(placeSource(app), shards, trials.length)
+}
+
+type Shard = { steps: object[]; owners: [number, boolean][] }
+const shardsFor = (count: number) => Array.from({ length: Math.min(places, count) }, (): Shard => ({ steps: [], owners: [] }))
+
+async function askEngine(source: string, shards: readonly Shard[], count: number): Promise<(string | undefined)[]> {
+  const codes: (string | undefined)[] = Array.from({ length: count }, () => undefined)
   const staging = mkdtempSync(join(tmpdir(), "norn-past-"))
   try {
-    writeFileSync(join(staging, "model.ts"), placeSource(app), { mode: 0o600, flag: "wx" })
+    writeFileSync(join(staging, "model.ts"), source, { mode: 0o600, flag: "wx" })
     const files = shards.map(({ steps }, index) => {
       const file = join(staging, "past-" + index + ".json")
       writeFileSync(file, JSON.stringify({ name: "past-" + index, org: "org_demo", env: "dev", pack: { source: "./model.ts" }, steps }), { mode: 0o600, flag: "wx" })
@@ -130,4 +138,38 @@ export async function observePast(design: AppDesign, trials: PastTrial[]): Promi
   } finally {
     rmSync(staging, { recursive: true, force: true })
   }
+}
+
+export type RuleProbe = { fields: readonly Measure[]; actions: { id: string; rules: { code: string; condition: string }[] }[] }
+export type ProbeTrial = { action: string; values: Record<string, string> }
+
+function probeSource({ fields, actions }: RuleProbe) {
+  const codes = [...new Set(actions.flatMap(action => action.rules.map(rule => rule.code)))], refusal = (code: string) => "Refusal" + codes.indexOf(code)
+  const typeOf = (field: Measure) => field.kind === "money" || field.kind === "decimal" ? "T.decimal(" + JSON.stringify({ scale: field.scale, lo: field.lo, hi: field.hi }) + ")"
+    : field.kind === "int" ? "T.int({ lo: " + field.lo + ", hi: " + field.hi + " })" : field.kind === "bool" ? "T.bool()" : field.kind === "date" ? "T.date()" : "T.text({ maxBytes: 256 })"
+  return `import { E, Norn, T } from "@norn/authoring/v2"
+export const probe = Norn.domain({ namespace: "probe", version: "1.0.0", scope: ["org", "environment"], access: "probe.reader" })
+export const reader = Norn.access(probe, { id: "reader", roles: ["prober"] })
+${codes.map(code => `export const ${refusal(code)} = Norn.refusal(probe, { code: ${JSON.stringify(code)}, status: "precondition" })`).join("\n")}
+export const Checked = Norn.object(probe, { name: "Checked", implements: ["core.Process"], properties: { id: T.text({ maxBytes: 120 }), code: T.text({ maxBytes: 120 }), label: T.text({ maxBytes: 120 }) } })
+${actions.map(({ id, rules }) => `export const ${id} = Norn.action(probe, {
+  id: ${JSON.stringify(id)}, access: "probe.permissions", produces: { record: Checked },
+  input: { probe_id: T.text({ maxBytes: 120 }), ${fields.map(field => `${field.key}: ${typeOf(field)}`).join(", ")} },
+  refusal: [${[...new Set(rules.map(rule => refusal(rule.code)))].join(", ")}],
+  decide: ctx => ({ refuse: [${rules.map(rule => `Norn.refuseIf(${rule.condition}, ${refusal(rule.code)})`).join(", ")}], write: { record: { id: ctx.input.probe_id, code: ctx.input.probe_id, label: ctx.input.probe_id } } }),
+})`).join("\n")}
+export const permissions = Norn.access(probe, { id: "permissions", grants: { prober: [${actions.map(action => action.id).join(", ")}] } })
+`
+}
+
+export async function observeRules(probe: RuleProbe, trials: readonly ProbeTrial[]): Promise<(string | undefined)[]> {
+  if (!trials.length) return []
+  const shards = shardsFor(trials.length)
+  for (const [number, { action, values }] of trials.entries()) {
+    const { steps, owners } = shards[number % shards.length]!, record = "past-" + number
+    owners.push([number, false])
+    steps.push({ op: "action", actionId: "probe." + action, idempotencyKey: record, actor: { userId: "prober", roles: ["prober"] }, expect: { ok: true, assertReceipt: true },
+      input: { ids: { record }, input: { probe_id: record, ...Object.fromEntries(probe.fields.map(field => [field.key, field.kind === "int" ? Number(values[field.key]) : field.kind === "bool" ? values[field.key] === "true" : values[field.key]!])) } } })
+  }
+  return askEngine(probeSource(probe), shards, trials.length)
 }

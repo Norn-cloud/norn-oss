@@ -171,7 +171,7 @@ export type WorkProgress = { id: string; label: string; state: "done" | "current
 
 export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
 
-export type RecordSteps = { reference: string; revision: number; stages?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>> }
+export type RecordSteps = { reference: string; revision: number; stages?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>>; recorded?: (event: Readonly<Record<string, unknown>>) => Readonly<Record<string, string>> }
 
 export type WorkItem = {
   id: string

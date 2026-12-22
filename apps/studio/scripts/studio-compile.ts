@@ -4,6 +4,7 @@ import { projectFile, workModule } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
 import { nativeCli } from "./native-cli.ts"
+import { applySourceRules, sourceRuleChanges } from "./source-rules.ts"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,7 +19,7 @@ import { domainProgram, modelProgram, modelSource } from "./model-source.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage } from "./work-admission.ts"
-import { checkSources, type SourceModule } from "./source-modules.ts"
+import { checkSources, namespaceOf, stagedSource, type SourceModule } from "./source-modules.ts"
 
 export type DefinitionsPlan = {
   baseVersion: number; nextVersion: number; unchanged: boolean
@@ -176,10 +177,10 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
       write(file,source)
       imports.push(`import { ${name} } from "./${file}.norn.ts"`)
     }
-    if (project.domains?.length) module("domains","domain0",domainProgram(project.domains))
+    if (project.domains?.length) module("domains","domain0",domainProgram(project.domains,project.modules))
     if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records))
     for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))
-    for (const {path,source} of sources) writeFileSync(join(staging,"source_"+path),source,{flag:"wx",mode:0o600})
+    for (const module of applySourceRules(sources,project.sourceRules ?? [])) writeFileSync(join(staging,stagedSource(namespaceOf(module))),module.source,{flag:"wx",mode:0o600})
     if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))
     function run(...args: string[]) {
       const result = Bun.spawnSync([binary,...args,"--org",target.id,"--env",target.environmentId],
@@ -256,6 +257,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       after.filter(item => ids.has(item.key)).map(item => item.key).join("/")
   }
   const add = (value: string) => { if (changes.length < 100) changes.push(value); else if (changes.length === 100) changes[99] = "Additional release changes omitted." }
+  for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [])) add(line)
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
   for (const object of draft.objects) {
     const before=live.objects.find(o=>o.source===object.source)

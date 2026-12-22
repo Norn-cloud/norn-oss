@@ -158,6 +158,28 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         if (trials.get(pin)?.close !== close) await close()
       }
     }
+    const reader=async()=>{
+      const editor=asEditor(authority,session)
+      if (!editor || !await current()) throw Error("Access to these records changed. Reload Studio.")
+      const {blueprint}=active ?? store.active()
+      const person=active?.person ?? people.find(item=>item.id===session.user.id)
+      if (!person) throw Error("Access to these records changed. Reload Studio.")
+      const roles=assignedRoles(blueprint,person.id)
+      const token=signAs(session,person.id,roles)
+      const read=async (type:string)=>{
+        const unreadable:Record<string,unknown>[]=[]
+        const page=await readRows(async path=>{
+          const response=await fetch((active?.origin ?? origin)+scopedPath(path,query.toString()),{
+            method:"GET",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10_000),headers:{authorization:"Bearer "+token},
+          })
+          if (!response.ok) throw Error("The records could not be read. Try again.")
+          return response.text()
+        },target.id+"/"+target.environmentId,type,undefined,false,unreadable)
+        if (page.approximate) throw Error("The records could not be counted exactly. Try again.")
+        return {rows:page.rows,unreadable}
+      }
+      return {blueprint,person,roles,read}
+    }
     return {
       impact:{
         binding:hash([session.pin,session.accountRevision,session.amr,session.organization?.role,asEditor(authority,session)]),
@@ -206,29 +228,18 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
           })
         },
       },
+      pastOf:async type=>{
+        const {person,read}=await reader()
+        const {rows,unreadable}=await read(type)
+        if (!await current()) throw Error("Access to these records changed. Reload Studio.")
+        return {place:active ? "test" : "published",person:person.name,rows,broken:unreadable.length}
+      },
       past:async source=>{
-        const editor=asEditor(authority,session)
-        if (!editor || !await current()) throw Error("Access to these records changed. Reload Studio.")
-        const live=store.active(), {blueprint}=active ?? live
+        const {blueprint,person,roles,read}=await reader()
         const object=blueprint.objects.find(item=>item.source===source && item.kind==="records")
         if (!object) throw Error("There are no past records yet. Publish this app, or open Test app and add some records.")
-        const person=active?.person ?? people.find(item=>item.id===session.user.id)
-        const roles=person ? assignedRoles(blueprint,person.id) : []
-        if (!person || !recordAccess(object).read.roles.some(role=>roles.includes(role)))
+        if (!recordAccess(object).read.roles.some(role=>roles.includes(role)))
           throw Error("You have no role that can read these records. Give yourself one under Access, then publish.")
-        const token=signAs(session,person.id,roles)
-        const read=async (type:string)=>{
-          const unreadable:Record<string,unknown>[]=[]
-          const page=await readRows(async path=>{
-            const response=await fetch((active?.origin ?? origin)+scopedPath(path,query.toString()),{
-              method:"GET",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10_000),headers:{authorization:"Bearer "+token},
-            })
-            if (!response.ok) throw Error("The records could not be read. Try again.")
-            return response.text()
-          },target.id+"/"+target.environmentId,type,undefined,false,unreadable)
-          if (page.approximate) throw Error("The records could not be counted exactly. Try again.")
-          return {rows:page.rows,unreadable}
-        }
         const [records,events]=await Promise.all([read(source+".Record"),object.history ? read(source+".StepEvent") : undefined])
         if (!await current()) throw Error("Access to these records changed. Reload Studio.")
         return {place:active ? "test" : "published",person:person.name,rows:records.rows,broken:records.unreadable.length,events:events?.rows ?? [],

@@ -1,16 +1,26 @@
 import { behaviorText } from "./behavior-locale.ts"
 import { gridData, type GridColumnInput, type GridData, type GridInputValue, type GridOption, type GridSourceRow, type GridValueInput } from "./grid.ts"
-import { trialRow, type CellOperator, type RuleField, type PastRecord, type RuleFinding, type RuleInput, type RulePart, type RuleProof, type RuleRow, type RuleSheet } from "./rule-table.ts"
+import { amountText, recordCurrency } from "./formula.ts"
+import { ruleBench, trialRow, typedRecord, usedMeasures, type CellOperator, type RuleField, type PastRecord, type RuleFinding, type RuleInput, type RulePart, type RuleProof, type RuleRow, type RuleSheet } from "./rule-table.ts"
 
 export type RulePlace = { row: string; column: string }
 export type RuleNotice = { row: string; text: string; wrong: boolean }
 export type RuleVerdict = { outcome: string; row: string; title: string; detail: string }
 export type RulePastItem = { id: string; title: string; detail: string; values: string[] }
 export type RulePast = { title: string; change: string; left: string[]; shown: RulePastItem[]; more: string; source: string }
-export type RuleGrid = { grid: GridData; verdict: RuleVerdict; notices: RuleNotice[]; past: RulePast; own: RulePast }
+export type RuleWords = { row: string; needs: string; state: string; story: string; money: string }
+export type RuleGrid = { words: RuleWords[]; locked: string; grid: GridData; verdict: RuleVerdict; notices: RuleNotice[]; past: RulePast; own: RulePast }
 
 const signs: Record<CellOperator, string> = {
   eq: "Is {value}", ne: "Is not {value}", gt: "Above {value}", ge: "At least {value}", lt: "Below {value}", le: "At most {value}", present: "Has a value", empty: "Is empty",
+}
+const dates: Partial<Record<CellOperator, string>> = { gt: "After {value}", ge: "On or after {value}", lt: "Before {value}", le: "On or before {value}" }
+const dateAllows: Partial<Record<CellOperator, string>> = {
+  gt: "{name} must be on or before {value}.", ge: "{name} must be before {value}.", lt: "{name} must be on or after {value}.", le: "{name} must be after {value}.",
+}
+const allows: Record<CellOperator, string> = {
+  gt: "{name} must be at most {value}.", ge: "{name} must be below {value}.", lt: "{name} must be at least {value}.", le: "{name} must be above {value}.",
+  eq: "{name} must not be {value}.", ne: "{name} must be {value}.", empty: "{name} must be filled in.", present: "{name} must be empty.",
 }
 const reasons: Record<string, string> = {
   permission_denied: "This person does not have the role this action needs.",
@@ -27,11 +37,11 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const amount = (value: number) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
   const place = new Map(sheet.rows.map((row, i) => [row.key, i + 1]))
   const actionName = (id: string) => behaviorText(sheet.actions.find(item => item.id === id)?.label ?? id, locale)
-  const written = (field: RuleField, part: RulePart) => {
-    const value = field.kind === "bool" ? behaviorText(part.value === "true" ? "Yes" : "No", locale)
-      : field.kind === "int" ? part.value.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : part.value
-    return say(signs[part.operator], { value })
-  }
+  const bench = ruleBench(sheet.measures), measured = (key: string) => bench.measure(key)
+  const shownValue = (field: RuleField, value: string) => field.kind === "bool" ? behaviorText(value === "true" ? "Yes" : "No", locale) : amountText(field, value)
+  const against = (field: RuleField, part: RulePart) => part.other ? measured(part.value).label : shownValue(field, part.value)
+  const written = (field: RuleField, part: RulePart) => say((field.kind === "date" && dates[part.operator]) || signs[part.operator], { value: against(field, part) })
+  const spoken = (parts: RulePart[], either: boolean) => parts.map(part => measured(part.field).label + " · " + written(measured(part.field), part)).join(either ? " " + say("or") + " " : ", ")
   const listed = (rows: string[]) => rows.map(key => place.get(key)).filter(Boolean).join(", ")
   const finding = (item: RuleFinding) => {
     const row = sheet.rows.find(entry => entry.key === item.key)!
@@ -44,8 +54,8 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     ...sheet.blocked.map(action => ({ row: "", wrong: true, text: say("Nothing can pass {action}. Together these rules refuse every record.", { action: actionName(action) }) })),
     ...[...sheet.findings].sort((left, right) => Number(left.kind === "partial") - Number(right.kind === "partial")).map(item => ({ row: item.key, wrong: item.kind !== "partial", text: say("Row {row}", { row: place.get(item.key)! }) + " · " + finding(item) })),
     ...sheet.gaps.map(gap => ({ row: gap.above, wrong: false, text: say("Between rows {above} and {below}, {field} {range} is in neither.", {
-      above: place.get(gap.above)!, below: place.get(gap.below)!, field: sheet.fields.find(field => field.key === gap.field)?.label ?? gap.field,
-      range: gap.from === gap.to ? amount(Number(gap.from)) : say("{from} to {to}", { from: amount(Number(gap.from)), to: amount(Number(gap.to)) }),
+      above: place.get(gap.above)!, below: place.get(gap.below)!, field: measured(gap.field).label,
+      range: gap.from === gap.to ? amountText(measured(gap.field), gap.from) : say("{from} to {to}", { from: amountText(measured(gap.field), gap.from), to: amountText(measured(gap.field), gap.to) }),
     }) + (gap.action === "create" ? "" : " · " + actionName(gap.action)) })),
     ...(sheet.complete ? [] : [{ row: "", wrong: false, text: say("There are too many combinations to look for overlaps here. Test the records you care about.") }]),
   ]
@@ -55,15 +65,16 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   } : trialRow(sheet, inputs)
   const wanted = inputs.find(item => item.key === "try.action")?.value ?? "create"
   const early = answer.outcome !== "allowed" && answer.at !== wanted ? say("Stopped earlier, at {action}.", { action: actionName(answer.at) }) + " " : ""
+  const entered = typedRecord(sheet.fields, Object.fromEntries(inputs.filter(item => item.key.startsWith("try.value.")).map(item => [item.key.slice(10), item.value])))
+  const worked = (row: RuleRow) => usedMeasures([row]).map(measured).filter(field => field.formula).map(field => " " + say("{name} is {value}.", { name: field.label, value: amountText(field, String(bench.read(entered, field.key) ?? "")) })).join("")
   const verdict: RuleVerdict = answer.outcome === "allowed" ? { outcome: "allowed", row: "@otherwise", title: say("Allowed"), detail: say("No row refuses this record.") }
-    : answer.row ? { outcome: "refused", row: answer.row, title: say("Refused by row {row}", { row: place.get(answer.row)! }), detail: early + sheet.rows.find(row => row.key === answer.row)!.label }
+    : answer.row ? { outcome: "refused", row: answer.row, title: say("Refused by row {row}", { row: place.get(answer.row)! }), detail: early + sheet.rows.find(row => row.key === answer.row)!.label.replace(/[^.!?؟]$/, "$&.") + worked(sheet.rows.find(row => row.key === answer.row)!) }
     : { outcome: "refused", row: "", title: say("Refused before the rules"), detail: early + say(reasons[answer.reason] ?? "The engine refused this action.") }
 
   const { past, looking } = proof, tried = past.stamp !== ""
   const factOf = (item: PastRecord) => {
     const facts = item.facts.map(fact => {
-      const field = sheet.fields.find(entry => entry.key === fact.field)!
-      const value = field.kind === "bool" ? behaviorText(fact.value === "true" ? "Yes" : "No", locale) : field.kind === "int" ? fact.value.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : fact.value || behaviorText("Empty", locale)
+      const field = measured(fact.field), value = fact.value ? shownValue(field, fact.value) : behaviorText("Empty", locale)
       return field.label + " \u2068" + value + "\u2069"
     })
     const mark = item.change === "added" ? [say("Newly refused")] : item.change === "freed" ? [say("No longer refused")] : []
@@ -92,9 +103,21 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     [mine.elsewhere, "{count} left out: they stop before this rule is reached."],
   ]) : [])
 
-  const used = sheet.fields.filter(field => sheet.rows.some(row => row.parts.some(part => part.field === field.key)))
+  const columned = new Set(sheet.rows.flatMap(row => row.parts.map(part => part.field))), used = sheet.measures.filter(field => columned.has(field.key))
   const choices: GridOption[] = sheet.actions.map(item => ({ value: item.id, label: behaviorText(item.label, locale) }))
   const people: GridOption[] = [["", "Anyone"], ["creator", "Who created it"], ["updater", "Who last changed it"], ["both", "Who created or changed it"]].map(([value, label]) => ({ value: value!, label: say(label!) }))
+  const origins = new Map(sheet.origins.map(item => [item.row, item]))
+  const words = sheet.rows.map((row): RuleWords => {
+    const origin = origins.get(row.key), [only] = row.parts, sole = row.parts.length === 1 && !row.person && only
+    const who = origin && { name: origin.person, date: origin.at }
+    const source = origin?.source.length ? spoken(origin.source, row.either) : "", before = origin?.before.length ? spoken(origin.before, row.either) : ""
+    return {
+      row: row.key, state: origin?.state ?? "", needs: sole ? say((measured(only.field).kind === "date" && dateAllows[only.operator]) || allows[only.operator], { name: measured(only.field).label, value: against(measured(only.field), only) }) : "",
+      story: !origin || origin.state === "source" ? "" : origin.state === "clash" ? source ? say("The source changed this rule too. It now says: {rule}. Publishing waits until you choose.", { rule: source }) : say("The source no longer has this rule. Publishing waits until you choose.")
+        : say(origin.state === "added" ? "Added by {name} on {date}." : "Changed by {name} on {date}.", who!) + (source ? " " + say("The source says: {rule}.", { rule: source }) : "") + (before && before !== source ? " " + say("Before this change: {rule}.", { rule: before }) : ""),
+      money: row.parts.some(part => !part.other && measured(part.field).currency === recordCurrency) ? say("Each record keeps its own currency, so this amount is in whichever currency the record uses. Add a rule that refuses other currencies to fix it to one.") : "",
+    }
+  })
   const flagged = new Map(sheet.findings.map(item => [item.key, item.kind]))
   const personal = sheet.rows.some(row => row.person)
   const outcome: GridColumnInput = { id: "label", label: say("Refuse and say"), kind: "text", width: narrow ? 210 : 158, editor: "text" }
@@ -103,7 +126,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     ...((tried || looking) && !narrow ? [{ id: "past", label: say("Would refuse"), kind: "text" as const, width: 104, editor: "custom" as const }] : []),
     ...(narrow ? [outcome] : []),
     { id: "on", label: say("Action"), kind: "text", width: choices.some(choice => choice.label.length > 12) ? 140 : 108, editor: "choice", options: choices },
-    ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: 112, editor: "custom" })),
+    ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: field.formula || field.kind === "money" ? 152 : 112, editor: "custom" })),
     ...(personal ? [{ id: "person", label: say("And the person is"), kind: "text" as const, width: 196, editor: "choice" as const, options: people }] : []),
     { id: "add", label: say("More"), kind: "text", width: 92, editor: "custom" },
     ...(narrow ? [] : [outcome]),
@@ -128,7 +151,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const line = (row: RuleRow): GridSourceRow => ({
     key: row.key, lit: verdict.row === row.key,
     values: {
-      order: { value: String(place.get(row.key)), ...(flagged.has(row.key) ? { note: say(flagged.get(row.key) === "partial" ? "Overlaps" : "Not used") } : {}) }, on: row.on, person: { value: row.person || "", text: people.find(item => item.value === row.person)!.label },
+      order: { value: String(place.get(row.key)), ...(origins.get(row.key)?.state === "clash" ? { note: say("Choose") } : flagged.has(row.key) ? { note: say(flagged.get(row.key) === "partial" ? "Overlaps" : "Not used") } : origins.has(row.key) && origins.get(row.key)!.state !== "source" ? { note: say(origins.get(row.key)!.state === "added" ? "Added" : "Changed") } : {}) }, on: row.on, person: { value: row.person || "", text: people.find(item => item.value === row.person)!.label },
       ...Object.fromEntries(used.map(field => ["field/" + field.key, cell(row, field)])),
       add: { value: "+", text: "+ " + say("Condition") }, label: row.label, past: seen(row),
     },
@@ -142,5 +165,5 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     key: "@otherwise", fixed: true, lit: verdict.row === "@otherwise",
     values: { order: fixed(say("Otherwise")), on: fixed(say("Anything else")), person: fixed(say("Anyone")), ...Object.fromEntries(used.map(field => ["field/" + field.key, fixed(say("Any"))])), past: fixed(" "), add: fixed(" "), label: { ...fixed(say("Allow")), tone: "emerald" } },
   }
-  return { grid: gridData({ columns, rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: true, ...at }), verdict, notices, past: summary, own }
+  return { grid: gridData({ columns: columns.filter(column => !(sheet.source && column.id === "person")), rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: !sheet.source, ...at }), words, locked: sheet.locked.length ? say("Also checked, but not editable here: {rules}.", { rules: sheet.locked.map(item => item.label).join(", ") }) : "", verdict, notices, past: summary, own }
 }

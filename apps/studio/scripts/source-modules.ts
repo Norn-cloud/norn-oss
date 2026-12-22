@@ -3,8 +3,10 @@ import { readFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { isDeepStrictEqual } from "node:util"
-import type { Blueprint, InstalledModule } from "../exact/studio-schema.ts"
+import { Option, Schema } from "effect"
+import { DraftTypeSchema, type Blueprint, type DraftLink, type DraftType, type InstalledModule, type InstalledObject } from "../exact/studio-schema.ts"
 import { plainName } from "../exact/model-graph.ts"
+import { exportedObjects } from "./view-page-source.ts"
 import { nativeCli } from "./native-cli.ts"
 import { hash } from "./screen-admission.ts"
 
@@ -16,6 +18,7 @@ const suffix = ".norn.ts"
 const owned = /^[a-z][a-z0-9_]{0,63}$/
 export const installer = "@source"
 export const namespaceOf = (module:SourceModule) => module.path.slice(0,-suffix.length)
+export const stagedSource = (namespace:string) => "source_"+namespace+suffix
 export const rootOf = (id:string) => id.split(".")[0]!
 
 const record = (value:unknown):value is Record<string,unknown> => !!value && typeof value==="object" && !Array.isArray(value)
@@ -34,15 +37,40 @@ export function checkSources(project:Blueprint,sources:readonly SourceModule[]) 
     throw Error("The installed source differs from this release. Restart the workspace to install it.")
 }
 
+const decodeType=Schema.decodeUnknownOption(DraftTypeSchema,{onExcessProperty:"error"})
+function describeObjects(module:SourceModule,entities:Map<string,Record<string,unknown>>):InstalledObject[] {
+  const namespace=namespaceOf(module), bindings=exportedObjects(module.source)
+  return [...entities].filter(([id])=>rootOf(id)===namespace).sort(([a],[b])=>a<b ? -1 : 1).map(([id,object]) => {
+    const name=id.slice(namespace.length+1), binding=bindings.get(name)
+    const fields=Object.entries(record(object.properties) ? object.properties : {}).flatMap(([name,value])=>{
+      const type=decodeType(record(value) ? value.type : undefined)
+      return Option.isSome(type) ? [{name,type:type.value as DraftType}] : []
+    })
+    const links=Object.entries(record(object.links) ? object.links : {}).flatMap(([name,value]):DraftLink[]=>{
+      if (!record(value) || typeof value.target!=="string" || !record(value.cardinality)) return []
+      const {to,required}=value.cardinality
+      return [{name,target:value.target,cardinality:to==="one" ? required ? "one" : "optional" : required ? "oneOrMore" : "many"}]
+    })
+    return {name,...(binding ? {binding} : {}),fields,links}
+  })
+}
+
+const Failures=Schema.fromJsonString(Schema.Struct({failures:Schema.Array(Schema.Struct({file:Schema.String,
+  diagnostics:Schema.Array(Schema.Struct({message:Schema.String,start:Schema.optional(Schema.Struct({line:Schema.Number}))}))}))}))
+function compileFailure(output:string) {
+  const failures=Option.match(Schema.decodeUnknownOption(Failures)(output.trim()),{onNone:()=>[],onSome:value=>value.failures})
+  const [first]=failures.flatMap(({file,diagnostics})=>diagnostics.map(({message,start})=>file+(start ? " line "+start.line : "")+": "+message+"."))
+  return first ?? output.trim().slice(0,600)
+}
+
 export function describeSources(target:Target,sources:readonly SourceModule[]):InstalledModule[] {
-  const types=new Set<string>()
+  const entities=new Map<string,Record<string,unknown>>()
   if (!sources.length) return []
   const staging=mkdtempSync(join(tmpdir(),"norn-source-"))
   try {
     for (const {path,source} of sources) writeFileSync(join(staging,path),source,{flag:"wx",mode:0o600})
     const result=Bun.spawnSync([nativeCli(),"compile",staging,"--org",target.id,"--env",target.environmentId],{timeout:20_000,cwd:staging})
-    if (result.exitCode!==0) throw Error("The installed source does not compile. "+
-      (result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"source").trim().slice(0,600))
+    if (result.exitCode!==0) throw Error("The source does not compile. "+compileFailure((result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"source")))
     const artifacts:unknown=JSON.parse(result.stdout.toString())
     if (!Array.isArray(artifacts)) throw Error("The installed source has no compiled definitions.")
     const roles=new Map(sources.map(module=>[namespaceOf(module),new Set<string>()]))
@@ -54,14 +82,14 @@ export function describeSources(target:Target,sources:readonly SourceModule[]):I
       const namespace=rootOf(artifact.artifactId), held=roles.get(namespace)
       if (!held) throw Error("The installed source declares "+artifact.artifactId+", but no installed module owns the name "+namespace+".")
       found.add(namespace)
-      if (artifact.artifactId.endsWith(".entity")) types.add(artifact.artifactId.slice(0,-7))
+      if (artifact.artifactId.endsWith(".entity") && record(extensions) && record(extensions.object)) entities.set(artifact.artifactId.slice(0,-7),extensions.object)
       const access=record(extensions) && record(extensions.access) ? extensions.access : {}
       for (const role of [...names(access.roles),...record(access.grants) ? Object.keys(access.grants) : [],...record(access.reveal) ? Object.keys(access.reveal) : []]) held.add(role)
     }
     return sources.map(module=>{
       const namespace=namespaceOf(module)
       if (!found.has(namespace)) throw Error("The installed module "+namespace+" does not declare its own name.")
-      return {namespace,digest:hash(module.source),roles:[...roles.get(namespace)!].sort(),types:[...types].filter(type=>rootOf(type)===namespace).sort()}
+      return {namespace,digest:hash(module.source),roles:[...roles.get(namespace)!].sort(),objects:describeObjects(module,entities)}
     })
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }
@@ -97,7 +125,7 @@ export function installModules(live:Blueprint,modules:InstalledModule[],firstRol
   const project=structuredClone(live)
   const was=new Set(before.flatMap(module=>module.roles)), now=new Set(modules.flatMap(module=>module.roles))
   const gone=new Set([...was].filter(role=>!now.has(role)))
-  const namespaces=new Set(modules.map(module=>module.namespace)), types=new Set(modules.flatMap(module=>module.types))
+  const namespaces=new Set(modules.map(module=>module.namespace)), types=new Set(modules.flatMap(module=>module.objects.map(object=>module.namespace+"."+object.name)))
   const broken=moduleUses(live).filter(use=>gone.has(use.id) || (namespaces.has(rootOf(use.id)) && use.id.includes(".") && !types.has(use.id)))
   if (broken.length) throw Error("The updated source no longer has "+listed(broken.map(use=>use.id))+". These Studio parts use it: "+listed(broken.map(use=>use.part))+".")
   project.modules=modules
