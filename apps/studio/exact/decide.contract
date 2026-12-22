@@ -76,7 +76,7 @@ shape PlanView
   currency: string
   weeks: number
   checked: number
-  proved: bool
+  sets: number
   until: string
   options: PlanOption[]
   days: PlanDay[]
@@ -89,6 +89,7 @@ shape PlanView
   inside: string
   insideOf: number
   narrow: bool
+  wide: bool
   budgetBad: bool
   budgetLow: number
   budgetHigh: number
@@ -227,7 +228,7 @@ component DecidePage
   mutation applied as shape PlanResult then settle
   derive busy = pending(applied)
   derive ready = plan.state == "ready"
-  derive fresh = !sliding and current(base) and current(plan) and current(check) and check.status == "checked" and check.key == plan.key
+  derive fresh = !sliding and !plan.budgetBad and current(base) and current(plan) and current(check) and check.status == "checked" and check.key == plan.key
   derive moved = current(check) and check.status == "moved"
   derive best = match first(plan.options.filter(o => o.chosen)) { case some(o) => o, case none => PlanOption(id="", named=[], cost="", covered=0, worst=0, changes=0, changeCost="", current=true, chosen=false, fits=false, costMore="", costLess="", weeksMore=0, weeksLess=0, missMore=0, missLess=0, overBudget="", underWeeks=0) }
   derive now = match first(plan.options.filter(o => o.current)) { case some(o) => o, case none => best }
@@ -331,7 +332,7 @@ component DecidePage
             padding="space.xl space.xl page.foot"
           row align-items="center" gap="space.md" min-width=0 flex-wrap="wrap"
             text title font="type.stat" role="heading" aria-level=1 flex="1 1 auto" min-width=0 overflow-wrap="anywhere"
-            if base.state == "ready" and !fresh and !moved and ready
+            if base.state == "ready" and !fresh and !moved and ready and !plan.budgetBad
               text (failed(check) ? t("This plan couldn’t be checked") : t("Checking…")) font="type.meta" color="ink.muted" role="status" testId="decide-updating"
             if base.state == "ready" and plan.until != ""
               text t("Visits counted to {day}", day=plan.until) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -377,7 +378,7 @@ component DecidePage
                   column gap="space.xs" min-width=0
                     text t("How good is the forecast?") font="type.section" role="heading" aria-level=2
                     text t("Off by {error} visits a day on past weeks. Repeating last week was off by {simple}.", error=plan.error, simple=plan.simple) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-error"
-                    text t("The expected range aims to hold 80% of days. It held {share} of {count} past days.", share=plan.inside, count=plan.insideOf) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-range"
+                    text (plan.wide ? t("The expected range aimed for 80% and held {share} of {count} past days: wider than needed.", share=plan.inside, count=plan.insideOf) : t("The expected range aimed for 80% and held {share} of {count} past days.", share=plan.inside, count=plan.insideOf)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-range"
                     if plan.narrow
                       text t("The range is too narrow: very busy and very quiet days come more often than it shows.") font="type.meta" color="ink.primary" overflow-wrap="anywhere" testId="decide-narrow"
               column min-width=0 gap="space.lg" grid-row="1" grid-column="2"
@@ -391,7 +392,8 @@ component DecidePage
                   column class=Panel gap="space.lg" testId=(ready ? "decide-answer" : "decide-nofit")
                     if ready
                       column gap="space.xs" min-width=0
-                        Figure(value=`${optionName(best)} · ${plan.proved ? t("proved best within your limits") : t("best found of {count} plans", count=plan.checked)}`, label=t("How this plan was found"), strong="type.meta", hint="", tone="", tid="decide-name", about="cost", words=true, open=ask_how)
+                        Figure(value=`${optionName(best)} · ${plan.sets > 0 ? t("best of all {count} combinations checked, for the past {weeks} weeks", count=plan.sets, weeks=plan.weeks) : t("best found of {count} plans", count=plan.checked)}`, label=t("How this plan was found"), strong="type.meta", hint="", tone="", tid="decide-name", about="cost", words=true, open=ask_how)
+                        text t("For past weeks, not the coming week.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-past"
                         text headline(best, now, plan.weeks) font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere" testId="decide-headline"
                         for b in plan.better key=b.id
                           row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0 padding-top="space.xs" testId="decide-better"

@@ -50,9 +50,9 @@ export type PlanDay = { id: string; day: string; date: string; current: number; 
 export type PlanFixView = { kind: string; shown: string; value: string; count: number }
 export type PlanBase = { state: "ready" | "unsure" | "missing"; reason: string; facts: string }
 export type PlanView = {
-  state: "ready" | "nofit" | "unsure" | "missing"; key: string; canApply: boolean; currency: string; weeks: number; checked: number; proved: boolean; until: string
+  state: "ready" | "nofit" | "unsure" | "missing"; key: string; canApply: boolean; currency: string; weeks: number; checked: number; sets: number; until: string
   options: PlanOption[]; days: PlanDay[]; fixes: PlanFixView[]; tradeoff: ChartData; schedule: ChartData
-  better: { id: string; cost: string; covered: number }[]; error: string; simple: string; inside: string; insideOf: number; narrow: boolean; budgetBad: boolean
+  better: { id: string; cost: string; covered: number }[]; error: string; simple: string; inside: string; insideOf: number; narrow: boolean; wide: boolean; budgetBad: boolean
   budgetLow: number; budgetHigh: number; budgetStep: number; budgetAt: number; reach: number; counts: number[]; why: Explanation
 }
 export type PlanCheck = { status: string; key: string; proof: string }
@@ -64,7 +64,7 @@ const blank = (): Pick<PlanView, "tradeoff" | "schedule"> => ({
   schedule: chartData({ kind: "range", format: { style: "number" }, series: [], points: [] }),
 })
 const without = (state: PlanView["state"], more: Partial<PlanView> = {}): PlanView => ({
-  state, key: "", canApply: false, currency: "", weeks: 0, checked: 0, proved: false, until: "", options: [], days: [], fixes: [], better: [], error: "", simple: "", inside: "", insideOf: 0, narrow: false,
+  state, key: "", canApply: false, currency: "", weeks: 0, checked: 0, sets: 0, until: "", options: [], days: [], fixes: [], better: [], error: "", simple: "", inside: "", insideOf: 0, narrow: false, wide: false,
   budgetBad: false, budgetLow: 0, budgetHigh: 1, budgetStep: 1, budgetAt: 1, reach: 0, counts: [], why: unexplained(), ...blank(), ...more,
 })
 
@@ -174,8 +174,8 @@ const shapeOf = ({ paths, p10, p50, p90, validation, byStep }: Forecast) => ({ p
 function prepare({ facts, forecast }: Basis, ask: Ask) {
   const current = facts.schedule.map(day => day.units), locked = facts.schedule.map(day => ask.locked.includes(day.id))
   const entered = ask.budget.trim() ? minorUnits(ask.budget.trim().replaceAll(",", ""), facts.currency) : BigInt(unlimited)
-  const budgetBad = entered === undefined || entered < 0n || entered > BigInt(unlimited)
-  const limits: PlanLimits = { maxCost: budgetBad ? unlimited : Number(entered), minCovered: Math.min(ask.weeks, forecast.paths.length) }
+  const budgetBad = entered === undefined || entered < 0n
+  const limits: PlanLimits = { maxCost: budgetBad || entered > BigInt(unlimited) ? unlimited : Number(entered), minCovered: Math.min(ask.weeks, forecast.paths.length) }
   const problem: PlanProblem = { paths: forecast.paths, current, most: facts.schedule.map(day => day.most), locked, perUnit: facts.perUnit,
     unitCost: facts.unitCost, changeCost: facts.changeCost, maxChange: ask.change }
   const plans = planChoices(problem), allowed = bestPlans(plans, limits)
@@ -266,10 +266,10 @@ export function previewPlan(text: string, raw: unknown): PlanView {
   const reach = facts.schedule.reduce((top, day) => Math.max(top, day.units, day.most - day.units), 1)
   const plain = (value: number) => shortMoney(value, facts.currency).replace(/^[^\d]+/, "").replaceAll(",", "")
   return {
-    state: made.chosen ? "ready" : "nofit", key: made.key, canApply: basis.canApply, currency: facts.currency, weeks, checked: made.plans.length, proved: proof?.gap === 0,
+    state: made.chosen ? "ready" : "nofit", key: made.key, canApply: basis.canApply, currency: facts.currency, weeks, checked: made.plans.length, sets: proof?.gap === 0 ? proof.sets : 0,
     until: localDate(dated(facts.through), ask.locale), budgetBad: made.budgetBad, ...budgetScale(basis, made), reach, counts: Array.from({ length: Math.max(weeks, reach) + 1 }, (_, i) => i),
     error: perStep(validation.absoluteError, validation.predictions), simple: perStep(validation.seasonalNaiveError, validation.predictions),
-    inside: range.tested ? Math.round(range.inside * 100 / range.tested) + "%" : "", insideOf: range.tested, narrow: range.inside * 10 < range.tested * 8,
+    inside: range.tested ? Math.round(range.inside * 100 / range.tested) + "%" : "", insideOf: range.tested, narrow: range.inside * 10 < range.tested * 8, wide: range.tested >= 20 && range.inside * 10 >= range.tested * 9,
     better: more && more.covered > chosen.covered && (more.cost - chosen.cost) * 10 <= chosen.cost ? [{ id: planKey(more.units), cost: cash(more.cost - chosen.cost), covered: more.covered }] : [],
     options: [option(current), ...listed.map(option)], days,
     fixes: made.chosen ? [] : planFixes(made.problem, made.limits, reach).map(fix => ({ kind: fix.kind, count: fix.value,

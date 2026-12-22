@@ -161,7 +161,7 @@ component ExplainPanel
               text t("Expected range") font="type.strong" role="heading" aria-level=3
               text t("Between {low} and {high} visits", low=about.low, high=about.high) font="type.row" overflow-wrap="anywhere"
               if about.percent != ""
-                text t("The expected range aims to hold 80% of days. It held {share} of {count} past days.", share=about.percent, count=about.held) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                text t("The expected range aimed for 80% and held {share} of {count} past days.", share=about.percent, count=about.held) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if about.error != ""
                 text t("For this day of the plan, off by {error} visits on past weeks. Repeating last week was off by {simple}.", error=about.error, simple=about.simple) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           else if about.kind == "result" or about.kind == "line" or about.basis == "estimate"
@@ -180,7 +180,7 @@ component ExplainPanel
               HowLine(name=t("Data used"), said=howData(about), tid=`${tid}-data`)
               if about.how.kind == "plan"
                 HowLine(name=t("Gap to the best possible"), said=howGap(about.how), tid=`${tid}-gap`)
-                text t("This holds for the past weeks above. The coming week can differ.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                text t("For past weeks, not the coming week.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           if about.parts.length > 0
             column class=Panel gap=0 testId=`${tid}-parts`
               text (about.kind == "cost" ? t("What the cost is made of") : t("Where the difference comes from")) font="type.strong" role="heading" aria-level=3
