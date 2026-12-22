@@ -35,6 +35,7 @@ pub struct DevHost<E: SqlEngine> {
     views: Mutex<Option<CachedViews>>,
     view_results: Mutex<CachedViewResults>,
     compiled_pack: RwLock<Option<Arc<crate::pack_registry::CompiledPack>>>,
+    pub(crate) planned: crate::cell_definitions::PlannedChange,
     scenario: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) hosted_v2: std::sync::Mutex<crate::actions::v2::Mount>,
@@ -80,10 +81,17 @@ pub fn serves_actions(model: &Model) -> Serving {
 
 pub fn reopen_model(canonical_set: &str, serving: Serving) -> Result<Model, Refusal> {
     let artifacts = crate::kernel_set::retained_artifacts(canonical_set).map_err(Refusal::host)?;
+    reopen_artifacts(&artifacts, serving)
+}
+
+pub(crate) fn reopen_artifacts(
+    artifacts: &[norn_ir::ArtifactEnvelope],
+    serving: Serving,
+) -> Result<Model, Refusal> {
     if serving.serves_actions() {
-        crate::kernel_set::serving_model_keeping(&artifacts, serving).map_err(Refusal::host)
+        crate::kernel_set::serving_model_keeping(artifacts, serving).map_err(Refusal::host)
     } else {
-        crate::kernel_set::kernel_model(&artifacts)
+        crate::kernel_set::kernel_model(artifacts)
             .map_err(|refusal| Refusal::host(format!("{refusal:?}")))
     }
 }
@@ -170,6 +178,7 @@ impl<E: SqlEngine> DevHost<E> {
             views: Mutex::new(None),
             view_results: Mutex::new(CachedViewResults::default()),
             compiled_pack: RwLock::new(None),
+            planned: crate::cell_definitions::PlannedChange::default(),
             scenario,
             #[cfg(not(target_arch = "wasm32"))]
             hosted_v2: std::sync::Mutex::default(),
@@ -218,6 +227,7 @@ impl<E: SqlEngine> DevHost<E> {
     }
 
     pub(crate) fn shrink_memory(&self) {
+        self.planned.clear();
         match self.markings.lock() {
             Ok(mut cached) => *cached = None,
             Err(poisoned) => *poisoned.into_inner() = None,
@@ -800,6 +810,7 @@ impl<E: SqlEngine> DevHost<E> {
     }
 
     pub(crate) fn model_changed(&self, cell: &ActionCell<E>) {
+        self.planned.clear();
         match self.markings.lock() {
             Ok(mut cached) => *cached = None,
             Err(poisoned) => *poisoned.into_inner() = None,

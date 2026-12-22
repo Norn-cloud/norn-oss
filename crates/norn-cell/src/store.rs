@@ -386,35 +386,39 @@ fn preflight_marking_definition_changes(
     Ok(())
 }
 
-fn reveal_roles(canonical_set: &str) -> Result<BTreeMap<String, BTreeSet<String>>, CellError> {
-    let artifacts: Vec<serde_json::Value> = serde_json::from_str(canonical_set)?;
+fn reveal_roles(artifacts: &[norn_ir::ArtifactEnvelope]) -> BTreeMap<String, BTreeSet<String>> {
     let mut roles = BTreeMap::<String, BTreeSet<String>>::new();
     for entry in artifacts
         .iter()
-        .filter_map(|a| a.pointer("/payload/markingReveals")?.as_array())
+        .filter_map(|a| a.payload.as_object_map().get("markingReveals")?.as_array())
         .flatten()
+        .filter_map(norn_ir::JsonValue::as_object)
     {
         if let (Some(m), Some(list)) = (
-            entry.get("marking").and_then(serde_json::Value::as_str),
-            entry.get("roles").and_then(serde_json::Value::as_array),
+            entry.get("marking").and_then(norn_ir::JsonValue::as_str),
+            entry.get("roles").and_then(norn_ir::JsonValue::as_array),
         ) {
             roles.entry(m.to_owned()).or_default().extend(
                 list.iter()
-                    .filter_map(serde_json::Value::as_str)
+                    .filter_map(norn_ir::JsonValue::as_str)
                     .map(str::to_owned),
             );
         }
     }
-    Ok(roles)
+    roles
 }
 
-fn preflight_reveal_policy_changes<E: SqlEngine>(
-    engine: &E,
+struct EvidenceChange {
+    prior: crate::observation_quality::EvidenceFields,
+    next: crate::observation_quality::EvidenceFields,
+}
+
+fn check_reveal_policy_changes(
     previous_model: &Model,
     candidate_model: &Model,
-    previous: Option<&str>,
-    candidate: &str,
-) -> Result<(), CellError> {
+    previous: Option<&[norn_ir::ArtifactEnvelope]>,
+    candidate: &[norn_ir::ArtifactEnvelope],
+) -> Result<EvidenceChange, CellError> {
     let prior = previous
         .map(crate::observation_quality::fields)
         .transpose()?
@@ -437,12 +441,18 @@ fn preflight_reveal_policy_changes<E: SqlEngine>(
     if let Some(prev) = previous {
         check_reveal_roles(prev, candidate)?;
     }
-    preflight_new_evidence_values(engine, previous_model, &prior_effective, next_effective)
+    Ok(EvidenceChange {
+        prior: prior_effective,
+        next: next_effective,
+    })
 }
 
-fn check_reveal_roles(previous: &str, candidate: &str) -> Result<(), CellError> {
-    let old = reveal_roles(previous)?;
-    for (marking, new_roles) in reveal_roles(candidate)? {
+fn check_reveal_roles(
+    previous: &[norn_ir::ArtifactEnvelope],
+    candidate: &[norn_ir::ArtifactEnvelope],
+) -> Result<(), CellError> {
+    let old = reveal_roles(previous);
+    for (marking, new_roles) in reveal_roles(candidate) {
         if new_roles
             .iter()
             .any(|r| !old.get(&marking).is_some_and(|rs| rs.contains(r)))
@@ -458,20 +468,20 @@ fn check_reveal_roles(previous: &str, candidate: &str) -> Result<(), CellError> 
 fn preflight_new_evidence_values<E: SqlEngine>(
     engine: &E,
     previous_model: &Model,
-    prior: &crate::observation_quality::EvidenceFields,
-    candidate: crate::observation_quality::EvidenceFields,
+    evidence: &EvidenceChange,
 ) -> Result<(), CellError> {
     let reader = crate::HostReader::new(engine, previous_model);
-    for (object_type, properties) in candidate {
+    for (object_type, properties) in &evidence.next {
         if !previous_model.has_type(object_type.as_str()) {
             continue;
         }
         let newly_quarantined: Vec<_> = properties
-            .into_iter()
+            .iter()
             .filter(|property| {
-                !prior
-                    .get(&object_type)
-                    .is_some_and(|existing| existing.contains(property))
+                !evidence
+                    .prior
+                    .get(object_type)
+                    .is_some_and(|existing| existing.contains(*property))
             })
             .collect();
         if newly_quarantined.is_empty() {

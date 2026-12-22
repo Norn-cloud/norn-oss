@@ -1,4 +1,5 @@
 pub(crate) mod v2_laws;
+pub(crate) use v2_laws::LawChange;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -531,10 +532,9 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
-    (previous_canonical_set, candidate_canonical_set): (Option<&str>, &str),
+    candidate_catalog: &Arc<EffectiveCatalog>,
+    laws: Option<(&LawChange, u64)>,
     retained: Option<&crate::export::ExportRecord>,
-    (cell_scope, known_identical_catalog): (&norn_ir::ScopeRef, Option<&Arc<EffectiveCatalog>>),
-    law_check_at: Option<u64>,
 ) -> Result<MigrationPlan, CellError> {
     if retained.is_none() {
         check_storage_lineage_migration(engine, previous, candidate)?;
@@ -579,14 +579,6 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
             )));
         }
     }
-    let candidate_catalog = match known_identical_catalog {
-        Some(cat) => Arc::clone(cat),
-        None => Arc::new(crate::definition_scope::validated_effective_catalog(
-            candidate_canonical_set,
-            "candidate",
-            cell_scope,
-        )?),
-    };
     for next in &candidate.schema().object_tables {
         if let Some(prev) = previous.schema().object_table(next.object_type.as_str()) {
             let props = candidate_catalog
@@ -606,19 +598,19 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     if retained.is_none() {
         crate::identity::preflight(engine, previous, candidate)?;
     }
-    let law_checked = match law_check_at {
-        Some(at) => v2_laws::validate_candidate_v2_laws(
+    let law_checked = match laws {
+        Some((laws, at)) => v2_laws::validate_candidate_v2_laws(
             engine,
             previous,
             candidate,
-            (previous_canonical_set, candidate_canonical_set),
-            &candidate_catalog,
+            laws,
+            candidate_catalog,
             (at, false),
         )?,
         None => 0,
     };
     Ok(MigrationPlan {
-        candidate_catalog,
+        candidate_catalog: Arc::clone(candidate_catalog),
         law_checked,
     })
 }

@@ -706,10 +706,18 @@ pub fn admit_over(
     receipt: Option<&str>,
     added: &[ArtifactEnvelope],
 ) -> Result<AdmittedSet, KernelRefusal> {
-    let mut artifacts = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
+    let active = retained_artifacts(canonical_set).map_err(KernelRefusal::Invalid)?;
+    admit_over_artifacts(&active, receipt, added)
+}
+
+pub(crate) fn admit_over_artifacts(
+    active: &[ArtifactEnvelope],
+    receipt: Option<&str>,
+    added: &[ArtifactEnvelope],
+) -> Result<AdmittedSet, KernelRefusal> {
     let base = match receipt {
-        Some(stored) => resolved_base_ids(stored, &artifacts).map_err(KernelRefusal::Invalid)?,
-        None if artifacts.is_empty() => BTreeSet::new(),
+        Some(stored) => resolved_base_ids(stored, active).map_err(KernelRefusal::Invalid)?,
+        None if active.is_empty() => BTreeSet::new(),
         None => {
             return Err(KernelRefusal::Invalid(
                 "retained definitions require their admission receipt before extension".to_owned(),
@@ -721,7 +729,11 @@ pub fn admit_over(
         .map(|artifact| artifact.artifact_id.as_str())
         .filter(|id| !base.contains(*id))
         .collect();
-    artifacts.retain(|artifact| !replaced.contains(artifact.artifact_id.as_str()));
+    let mut artifacts: Vec<_> = active
+        .iter()
+        .filter(|artifact| !replaced.contains(artifact.artifact_id.as_str()))
+        .cloned()
+        .collect();
     let retained = artifacts.len();
     artifacts.extend(added.iter().cloned());
     admit_with(&artifacts, |index, artifact| {

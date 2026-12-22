@@ -96,7 +96,7 @@ impl<'a> ScenarioBatch<'a> {
                 return Err(refusal);
             }
         };
-        let checked = prepare_change(host, active, admitted, &tenant, true, None)?;
+        let checked = prepare_change(host, active, admitted, &tenant, true, None, None)?;
         let _installed = checked.change().install_if_changed(
             host,
             &checked.active,
