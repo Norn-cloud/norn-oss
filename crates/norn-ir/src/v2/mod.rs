@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod claims;
 pub mod closure;
 pub mod connector_function;

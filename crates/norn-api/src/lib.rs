@@ -18,7 +18,6 @@ pub mod guest;
 pub mod host;
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub mod http_server;
-pub mod intelligence_routes;
 pub mod issue_routes;
 pub mod kernel_set;
 pub mod label_routes;
@@ -42,7 +41,6 @@ pub mod refusal_disclosure;
 pub mod route_table;
 pub mod routes;
 pub mod runtime;
-pub mod science_routes;
 pub mod scope;
 pub mod uploads;
 pub mod view_routes;

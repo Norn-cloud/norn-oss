@@ -19,7 +19,8 @@ const fn b(
 
 #[rustfmt::skip]
 pub(super) const CRATES: &[Boundary] = &[
-    b("norn-api", One, &["norn-ir", "norn-cell", "norn-cell-wasm", "norn-olap-datafusion", "norn-checker", "norn-ui-checker", "norn-kernel"], &[], &[]),
+    b("norn-analysis", Zero, &["norn-cert", "norn-ir"], &[], &["microlp", "serde_json"]),
+    b("norn-api", One, &["norn-analysis", "norn-ir", "norn-cell", "norn-cell-wasm", "norn-olap-datafusion", "norn-checker", "norn-ui-checker", "norn-kernel"], &[], &[]),
     b("norn-authoring", One, &["norn-canonical", "norn-ir"], &[], &[]),
     b("norn-authz", Zero, &["norn-ir", "norn-projections"], &[], &["cedar-policy"]),
     b("norn-builtins", Zero, &["norn-ir", "norn-kernel"], &[], &["serde", "serde_json", "geo", "h3o"]),

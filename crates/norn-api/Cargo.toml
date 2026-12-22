@@ -33,6 +33,7 @@ percent-encoding = { version = "2.3.2", default-features = false, features = ["a
 # Compact JWT parsing and pinned EdDSA verification envelope (clock disabled).
 jwt-compact = { version = "0.8.0", default-features = false, features = ["std"] }
 schemars = { version = "1.2.1", features = ["derive"] }
+norn-analysis = { path = "../norn-analysis" }
 norn-cell = { path = "../norn-cell", default-features = false }
 norn-olap-datafusion = { path = "../norn-olap-datafusion", default-features = false, optional = true }
 norn-checker = { path = "../norn-checker" }

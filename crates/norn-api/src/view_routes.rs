@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use http::StatusCode;
+mod analysis;
 mod authority;
 #[cfg(all(feature = "datafusion", not(target_arch = "wasm32")))]
 mod pages;
@@ -390,6 +391,9 @@ pub fn query_decision<E: SqlEngine>(
 ) -> Result<Value, Refusal> {
     if body.len() > crate::actions::MAX_ACTION_BODY_BYTES {
         return Err(Refusal::invalid("capacity goal too large"));
+    }
+    if analysis::requested(body) {
+        return analysis::query(host, caller, view_id, body, access);
     }
     let goal: norn_ir::v2::decision::CapacityGoal =
         serde_json::from_str(body).map_err(|_error| Refusal::invalid("invalid capacity goal"))?;

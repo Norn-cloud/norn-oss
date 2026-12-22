@@ -17,6 +17,7 @@ import {
   revealed,
 } from "../v2/hooks.ts"
 import { NornRequestError, type CapacitySelection, type NornTransport, type ObjectQueryWire, transportFor } from "./http.ts"
+import { analyse, type AnalysisAnswer, type AnalysisGoal } from "./analysis.ts"
 import { planCapacity, watchCapacity, type CapacityGoal, type DecisionCertificate, type DecisionResult } from "./decision.ts"
 import { acceptReview, reviewEvidence, type ReviewAnswer, type ReviewCommit } from "./review.ts"
 import type { CapabilityToken, LocalActionMsg, LocalCell, LocalPreflight } from "./local-cell.ts"
@@ -454,8 +455,9 @@ export interface PreparedIntent<Id extends string> {
   readonly body: string
 }
 
-/** Required fields: `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `lookupView`, `view`, `invalidate`, `subscribe`. */
+/** Required fields: `analyse`, `planCapacity`, `watchCapacity`, `checkCapacity`, `review`, `accept`, `watchObject`, `prepare`, `submit`, `useNornAction`, `check`, `retry`, `useNornObject`, `list`, `lookupView`, `view`, `invalidate`, `subscribe`. */
 export interface NornClient {
+  readonly analyse: <Row, Goal extends AnalysisGoal<NoInfer<Row>>>(view: ViewRead<string, Row>, goal: Goal) => Promise<AnalysisAnswer<Goal["kind"]>>
   readonly planCapacity: <Row>(view: ViewRead<string, Row>, goal: CapacityGoal<NoInfer<Row>>) => Promise<DecisionResult>
   readonly watchCapacity: <Row>(view: ViewRead<string, Row>, goal: CapacityGoal<NoInfer<Row>>, receive: (result: DecisionResult) => void) => () => void
   readonly checkCapacity: <Row, Id extends string, In, Out>(
@@ -905,6 +907,7 @@ export function createNornClient(transport: NornTransport, options: NornClientOp
       return { ok: true as const, rows }
   }))
   return {
+    analyse: (view, goal) => analyse(transport, view, goal),
     planCapacity: (view, goal) => planCapacity(transport, view, goal),
     watchCapacity: (view, goal, receive) => watchCapacity(transport, view, goal, receive, () => {
       clearChecks()
@@ -968,6 +971,8 @@ export { isMasked, maskedValue, revealed } from "../v2/hooks.ts"
 export type { Consumption }
 export type { CalendarDate, Decimal, ObjectId }
 export { capacitySchedules } from "./decision.ts"
+export type * from "./analysis.ts"
+export { analysisPartRows } from "./analysis.ts"
 export { mountCapacityDecisionPanel, type CapacityDecisionPanelOptions } from "./decision-panel.ts"
 export { recordCapacity, trackCapacity } from "./live-forecast.ts"
 export {

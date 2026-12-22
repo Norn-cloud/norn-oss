@@ -633,7 +633,7 @@ impl<E: SqlEngine> CellRuntime<E> {
     ) -> Result<serde_json::Value, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
-        with_actor(actor, || {
+        let mut answer = with_actor(actor, || {
             crate::view_routes::query_decision(
                 &self.host,
                 (scope, actor_id),
@@ -641,7 +641,14 @@ impl<E: SqlEngine> CellRuntime<E> {
                 body,
                 &PolicyObjectAccess,
             )
-        })
+        })?;
+        if let Some(certificate) = answer
+            .as_object_mut()
+            .filter(|answer| answer.contains_key("lineage"))
+        {
+            certificate.insert("computedAt".to_owned(), self.clock_ms().into());
+        }
+        Ok(answer)
     }
 
     pub fn lookup_view(

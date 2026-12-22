@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "crates/norn-analysis",
   "crates/norn-api",
   "crates/norn-authoring",
   "crates/norn-authz",
@@ -26,6 +27,7 @@ members = [
   "crates/norn-ui-checker"
 ]
 default-members = [
+  "crates/norn-analysis",
   "crates/norn-api",
   "crates/norn-authoring",
   "crates/norn-authz",
