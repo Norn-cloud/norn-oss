@@ -1,7 +1,5 @@
 {
-  "journey/work": {
-    "receipt": 373
-  },
+  "journey/work": {},
   "journey/builder": {
     "receipt": 16921
   },
@@ -398,6 +396,57 @@
   "reviewer · work/g-treasury-cash-count · default": {
     "content": 14,
     "stable": 514,
+    "cls": 0
+  },
+  "collector · work/receivables · cold": {
+    "cls": 0
+  },
+  "collector · work/cash-count · cold": {
+    "cls": 0
+  },
+  "reviewer · work/receivables · cold": {
+    "cls": 0
+  },
+  "reviewer · work/cash-count · cold": {
+    "cls": 0
+  },
+  "collector · work/g-receivables-bank-credit · cold": {
+    "cls": 0
+  },
+  "collector · work/g-receivables-buyer-report · cold": {
+    "cls": 0
+  },
+  "collector · work/g-receivables-credit-source · cold": {
+    "cls": 0
+  },
+  "collector · work/g-receivables-evidence-request · cold": {
+    "cls": 0
+  },
+  "collector · work/g-treasury-count-review · cold": {
+    "cls": 0
+  },
+  "reviewer · work/g-receivables-bank-credit · cold": {
+    "cls": 0
+  },
+  "reviewer · work/g-receivables-credit-source · cold": {
+    "cls": 0
+  },
+  "reviewer · work/g-receivables-evidence-request · cold": {
+    "cls": 0
+  },
+  "reviewer · work/g-treasury-count-review · cold": {
+    "cls": 0
+  },
+  "collector · work/g-receivables-allocation-proposal · cold": {
+    "cls": 0
+  },
+  "collector · work/g-treasury-cash-count · cold": {
+    "cls": 0
+  },
+  "reviewer · work/g-receivables-allocation-proposal · cold": {
+    "cls": 0
+  },
+  "reviewer · work/g-treasury-cash-count · cold": {
     "cls": 0
   }
 }
