@@ -1,5 +1,3 @@
-import type { CoreType, GeneratedAction, GeneratedObject } from "./generated-model.ts"
-
 export type Trait = "status" | "dates" | "files"
 export type Cardinality =
   | { kind: "scalar" }
@@ -119,20 +117,22 @@ export function chosenPresentation(source: Cardinality, chosen: string | undefin
   return allowed.find(view => view === chosen) ?? allowed[0]
 }
 
-type ShapedObject = Pick<GeneratedObject, "type" | "fields" | "links" | "lifecycle">
+type ShapedType = { kind: string; inner?: ShapedType; values?: readonly string[] }
+type ShapedFields = { fields: readonly { key: string; type: ShapedType; marking: string }[] }
+type ShapedObject = ShapedFields & { type: string; links: readonly { target: string; many: boolean }[]; lifecycle: object | null }
 export type RelationShape = { through: string; target: string; shape: Extract<Cardinality, { kind: "tree" | "graph" }> }
 
-const inner = (type: CoreType): CoreType => type.kind === "option" ? inner(type.inner) : type
+const inner = (type: ShapedType): ShapedType => type.kind === "option" && type.inner ? inner(type.inner) : type
 
-export function fieldShape(type: CoreType): Cardinality | null {
+export function fieldShape(type: ShapedType): Cardinality | null {
   const plain = inner(type)
   if (plain.kind === "bool") return { kind: "fixed", size: 2 }
-  if (plain.kind === "enum") return { kind: "fixed", size: plain.values.length }
+  if (plain.kind === "enum") return { kind: "fixed", size: plain.values?.length ?? 0 }
   if (plain.kind === "list") return { kind: "collection" }
   return plain.kind === "int" || plain.kind === "decimal" || plain.kind === "quantity" ? { kind: "scalar" } : null
 }
 
-export function isFile(object: Pick<GeneratedObject, "fields">) {
+export function isFile(object: ShapedFields) {
   const text = (name: RegExp) => object.fields.some(field => inner(field.type).kind === "text" && name.test(field.key))
   return text(/^(media|content|mime)_type$/) && text(/(^|_)(uri|url|digest)$/)
 }
@@ -159,11 +159,11 @@ export function relationShapes(objects: readonly ShapedObject[]): RelationShape[
   })
 }
 
-export function actionShape(action: Pick<GeneratedAction, "needs">): Extract<Cardinality, { kind: "form" }> {
+export function actionShape(action: { needs: readonly { binding: string; other: { binding: string } | null }[] }): Extract<Cardinality, { kind: "form" }> {
   return { kind: "form", staged: action.needs.some(need => !!need.other && need.other.binding !== need.binding) }
 }
 
-export function recordFile(object: Pick<GeneratedObject, "fields">): Extract<Cardinality, { kind: "file" }> | null {
+export function recordFile(object: ShapedFields): Extract<Cardinality, { kind: "file" }> | null {
   return isFile(object) ? { kind: "file", many: false } : null
 }
 

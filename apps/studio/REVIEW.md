@@ -54,7 +54,8 @@ When originals are unavailable, call `reviewSummary({ title, notice, readings, f
 ## Compose a review
 
 ```text
-use ReviewRow, ReviewSource, ReviewChoices, EvidenceMap, ReviewDecision, ReviewSubmit from "./review.contract"
+use ReviewRow, ReviewSource, ReviewChoices, EvidenceMap, ReviewDecision from "./review.contract"
+use PrimaryAction from "./controls.contract"
 
 shape ReviewPage
   id: string
@@ -84,11 +85,13 @@ row gap=16 align-items="stretch"
               text "Check the quantity before selecting a shipment." font="type.meta" color="ink.muted" padding=12
           if page.canPropose
             ReviewDecision(contextId=page.contextId, choices=page.choices, selected=choice, suggested="", choose=pick, busy=busy)
-            ReviewSubmit(choices=page.choices, selected=choice, busy=busy, reason="Sends a proposal for review.", caption="Propose match", confirm=confirm)
+            text "Sends a proposal for review." font="type.meta" color="ink.muted"
+            button class=PrimaryAction press=confirm disabled=(busy or choice == "")
+              text "Propose match"
 ```
 
 Set `selectedId` in `showItem(id)`. Give each mounted map a unique region. Toggle the selected field ID in `point`. Clear field and choice state when the source, revision or actor changes. Give `contextId` a distinct value for each actor, record and revision so searches and pagination reset together. `pick("")` clears the choice on search or page changes. Only small declared sets may use cards. Collections and larger sets use a searchable picker with a bounded page. Fetch authorized pages upstream for large datasets.
 
 Derive `canPropose` from the authenticated actor's current grant. For read-only records, omit candidates and pass `reviewChoices({ kind: "collection" }, [])`. Keep suggestions separate from selections. Recheck the actor, grant, record, revision and choice on the server before submitting a typed action. A proposal still requires any separate approval.
 
-Keep the queue separate from the space rail. Use `ReviewSearch` and `ReviewRow` for directories, `IntentComposer` for drafts, `ReviewReadings` for source comparisons and `ReviewReferences` for detailed locations. The [mapping explorer](exact/app-data.contract) shows the directory and comparison controls.
+Keep the queue separate from the space rail. Use `ReviewSearch` and `ReviewRow` for directories and `ReviewReadings` for source comparisons. The [mapping explorer](exact/app-data.contract) shows the directory and comparison controls.

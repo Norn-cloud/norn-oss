@@ -392,6 +392,7 @@ if [[ "$mode" == pack ]]; then
 fi
 bun exact.mjs forma check .
 bun exact.mjs contract types app.contract -o app.contract.d.ts
+if [[ "$mode" == check || "$mode" == proof ]]; then bun "$source_dir/../scripts/departures.ts" --check --staged "$PWD"; fi
 if [[ "$mode" == operations ]]; then
   bun "$checkout/host/web-js/build.mjs" "$PWD" --production --render none --out "$work/dist"
   test -s "$work/dist/index.html"
