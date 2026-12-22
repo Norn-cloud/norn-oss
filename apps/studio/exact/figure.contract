@@ -1,4 +1,4 @@
-use Dot, Writing from "./controls.contract"
+use Dot, Writing, counted from "./controls.contract"
 use ChartLine, ChartSeries, ChartSwatch, chartInk from "./chart.contract"
 
 shape LimitData
@@ -35,6 +35,9 @@ shape TrendStop
 shape TrendData
   ready: bool
   current: number
+  turn: string
+  change: string
+  since: string
   low: string
   high: string
   line: ChartSeries
@@ -71,25 +74,40 @@ shape DatesData
   now: string
   nowAt: number
   next: number
+  days: number
   stops: DateStop[]
 
-fn limitWord(data: LimitData): string = data.state == "over" ? t("Over by") : data.state == "at" ? t("At the limit") : t("Remaining")
-fn marksWord(data: MarksData): string = data.state == "more" ? t("More than expected by") : data.state == "less" ? t("Less than expected by") : t("Matches what was expected")
-fn allowedWord(data: MarksData): string = data.allowed == "" ? "" : ". " + t("Allowed difference") + " " + data.allowed + (data.broken ? ". " + t("Outside what is allowed") : "")
+fn within(label: string): string = label.slice(1, 2) == label.slice(1, 2).toLowerCase() ? label.slice(0, 1).toLowerCase() + label.slice(1) : label
+fn limitSays(data: LimitData, limit: string): string = data.state == "over" ? `${data.gap} ${t("over the")} ${within(limit)}` : data.state == "at" ? `${t("Exactly at the")} ${within(limit)}` : `${data.gap} ${t("left before the")} ${within(limit)}`
+fn partsSay(data: PartsData, label: string, rest: string): string = data.rest != "" and data.rest == data.total ? t("Nothing received yet") : data.over != "" ? `${data.over} ${t("over the")} ${within(label)}` : data.rest != "" ? `${data.rest} ${within(rest)} ${t("of")} ${data.total}` : `${t("Nothing left of")} ${data.total}`
+fn trendSays(data: TrendData, label: string): string = data.turn == "" ? "" : data.turn == "same" ? `${label}: ${t("no change since")} ${data.since}` : `${label}: ${data.turn == "up" ? t("up") : t("down")} ${data.change} ${t("since")} ${data.since}`
+fn marksSay(data: MarksData, expected: string, actual: string): string = `${actual}: ` + (data.state == "same" ? `${t("The same as")} ${within(expected)}` : `${data.gap} ${data.state == "more" ? t("more than") : t("less than")} ${within(expected)}`) + (data.allowed == "" or data.state == "same" ? "" : `${t(", ")}${data.broken ? t("outside the allowed") : t("within the allowed")} ${data.allowed}`)
+fn daysSay(n: number, lang: string): string = counted(n, lang, t("1 day"), t("2 days"), t("days (few)"), t("days (many)"), t("days"))
+fn datesSay(label: string, days: number, lang: string): string = days == 0 ? `${label}: ${t("Today")}` : days > 0 ? `${label}: ${t("in")} ${daysSay(days, lang)}` : lang.startsWith("ar") ? `${label}: ${t("ago")} ${daysSay(0 - days, lang)}` : `${label}: ${daysSay(0 - days, lang)} ${t("ago")}`
 fn dateWord(place: string): string = place == "past" ? t("Past") : place == "today" ? t("Today") : t("Upcoming")
 fn stepTo(k: string, rtl: bool, at: number, last: number): number = k == "Home" ? 0 : k == "End" ? last : k == (rtl ? "ArrowLeft" : "ArrowRight") ? min(last, at + 1) : k == (rtl ? "ArrowRight" : "ArrowLeft") ? max(0, at - 1) : -1
+
+component FigureSays
+  props
+    says: string
+    alarm: bool
+    tid: string
+  view
+    row gap="space.sm" align-items="baseline" min-width=0
+      if alarm
+        view class=Dot background-color="viz.rose" aria-hidden=true
+      text says font="type.stat" color="ink.primary" min-width=0 overflow-wrap="anywhere" testId=`${tid}-says`
 
 component FigureValue
   props
     label: string
     shown: string
-    strong: bool
   view
     row gap="space.sm" align-items="baseline" min-width=0 flex-wrap="wrap"
       if label != ""
         text label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       if shown != ""
-        text shown font=(strong ? "type.stat" : "type.label") color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
+        text shown font="type.label" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
 
 component LimitBar
   props
@@ -99,17 +117,17 @@ component LimitBar
     tid: string
   view
     if data.ready
-      column gap="space.sm" min-width=0 role="group" aria-label=`${label} ${data.value}. ${limitLabel} ${data.limit}. ${limitWord(data)} ${data.gap}` testId=tid
+      column gap="space.sm" min-width=0 role="group" aria-label=`${limitSays(data, limitLabel)}. ${label} ${data.value}. ${limitLabel} ${data.limit}` testId=tid
+        FigureSays(says=limitSays(data, limitLabel), alarm=(data.state == "over"), tid=tid)
         row gap="space.lg" justify-content="space-between" align-items="baseline" flex-wrap="wrap" min-width=0
-          FigureValue(label=label, shown=data.value, strong=true)
-          FigureValue(label=limitLabel, shown=data.limit, strong=false)
+          FigureValue(label=label, shown=data.value)
+          FigureValue(label=limitLabel, shown=data.limit)
         view position="relative" height="space.xl" aria-hidden=true testId=`${tid}-bar`
           row position="absolute" inset-inline-start=0 top="space.xs" width="100%" height="space.md" border-radius="radius.pill" overflow="hidden" background-color="viz.track"
             view width=`${min(data.fill, data.mark)}%` background-color="viz.indigo"
             if data.state == "over"
               view flex=1 background-color="viz.rose"
           view position="absolute" top=0 bottom=0 inset-inline-start=`${data.mark}%` width="focus.ring" margin-inline-start=(data.mark == 100 ? -2 : -1) border-radius="radius.mark" background-color="ink.primary"
-        FigureValue(label=limitWord(data), shown=data.gap, strong=false)
 
 component PartsBar
   props
@@ -119,8 +137,9 @@ component PartsBar
     tid: string
   view
     if data.ready
-      column gap="space.sm" min-width=0 role="group" aria-label=`${label} ${data.total}` testId=tid
-        FigureValue(label=label, shown=data.total, strong=true)
+      column gap="space.sm" min-width=0 role="group" aria-label=`${partsSay(data, label, restLabel)}. ${label} ${data.total}` testId=tid
+        FigureSays(says=partsSay(data, label, restLabel), alarm=false, tid=tid)
+        FigureValue(label=label, shown=data.total)
         view position="relative" height="space.xl" aria-hidden=true testId=`${tid}-bar`
           row position="absolute" inset-inline-start=0 top="space.xs" width="100%" height="space.md" gap="focus.ring" border-radius="radius.pill" overflow="hidden"
             for part in data.parts.filter(p => p.share > 0) key=part.id
@@ -133,14 +152,11 @@ component PartsBar
           for part in data.parts key=part.id
             row gap="space.sm" align-items="center" min-width=0 role="listitem" testId=`${tid}-part-${part.id}`
               ChartSwatch(tone=part.tone, hollow=false, shape="dot")
-              FigureValue(label=part.label, shown=part.shown, strong=false)
+              FigureValue(label=part.label, shown=part.shown)
           if data.rest != ""
             row gap="space.sm" align-items="center" min-width=0 role="listitem" testId=`${tid}-rest`
               ChartSwatch(tone="neutral", hollow=true, shape="dot")
-              FigureValue(label=restLabel, shown=data.rest, strong=false)
-          if data.over != ""
-            view role="listitem" testId=`${tid}-over`
-              FigureValue(label=t("Over by"), shown=data.over, strong=false)
+              FigureValue(label=restLabel, shown=data.rest)
 
 component TrendLine
   props
@@ -171,13 +187,15 @@ component TrendLine
   view
     if data.ready
       column gap="space.sm" min-width=0 testId=tid
+        if data.turn != ""
+          FigureSays(says=trendSays(data, label), alarm=false, tid=tid)
         row gap="space.lg" justify-content="space-between" align-items="baseline" min-width=0 aria-live="polite" testId=`${tid}-readout`
           text label font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"
           for p in data.stops.slice(shown, shown + 1) key=p.id
             row gap="space.sm" align-items="baseline" flex-shrink=0
               text p.label font="type.meta" color="ink.muted" white-space="nowrap"
-              text p.shown font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
-        view position="relative" height="segment.compact" role="img" tabindex=0 aria-label=`${label}. ${data.stops.map(p => p.label + " " + p.shown).join(", ")}` cursor="pointer" border-radius="radius.row" touch-action="pan-y" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
+              text p.shown font="type.label" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
+        view position="relative" height="segment.compact" role="img" tabindex=0 aria-label=`${data.turn == "" ? label : trendSays(data, label)}. ${data.stops.map(p => p.label + " " + p.shown).join(", ")}` cursor="pointer" border-radius="radius.row" touch-action="pan-y" hover=hovered focus=enter blur=leave key=press testId=`${tid}-plot`
           :focus-visible
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           view position="absolute" inset="space.sm 0px" scale=(page.dir == "rtl" ? "-1 1" : "1 1") aria-hidden=true
@@ -208,14 +226,15 @@ component TwoMarks
     tid: string
   view
     if data.ready
-      column gap="space.sm" min-width=0 role="group" aria-label=`${label}. ${expectedLabel} ${data.expected}. ${actualLabel} ${data.actual}. ${marksWord(data)} ${data.gap}${allowedWord(data)}` testId=tid
+      column gap="space.sm" min-width=0 role="group" aria-label=`${label}. ${marksSay(data, expectedLabel, actualLabel)}. ${expectedLabel} ${data.expected}. ${actualLabel} ${data.actual}` testId=tid
+        FigureSays(says=marksSay(data, expectedLabel, actualLabel), alarm=data.broken, tid=tid)
         row gap="space.lg" justify-content="space-between" align-items="flex-end" flex-wrap="wrap" min-width=0
           row gap="space.sm" align-items="center" min-width=0
             view width="size.iconMicro" height="size.iconMicro" flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" border-style="solid" border-width="focus.ring" border-color="ink.muted" aria-hidden=true
-            FigureValue(label=expectedLabel, shown=data.expected, strong=false)
+            FigureValue(label=expectedLabel, shown=data.expected)
           row gap="space.sm" align-items="center" min-width=0
             ChartSwatch(tone="indigo", hollow=false, shape="dot")
-            FigureValue(label=actualLabel, shown=data.actual, strong=true)
+            FigureValue(label=actualLabel, shown=data.actual)
         view position="relative" height="size.line" margin-inline="space.md" aria-hidden=true testId=`${tid}-scale`
           view position="absolute" top="50%" inset-inline-start=0 width="100%" height="space.xs" translate="0px -50%" border-radius="radius.pill" background-color="viz.track"
           if data.room > 0
@@ -227,14 +246,6 @@ component TwoMarks
         row gap="space.lg" justify-content="space-between" min-width=0 aria-hidden=true
           text data.low font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
           text data.high font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
-        row row-gap="space.sm" column-gap="space.lg" justify-content="space-between" align-items="baseline" flex-wrap="wrap" min-width=0
-          FigureValue(label=marksWord(data), shown=data.gap, strong=false)
-          if data.allowed != ""
-            FigureValue(label=t("Allowed difference"), shown=data.allowed, strong=false)
-        if data.broken
-          row gap="space.sm" align-items="center" min-width=0
-            view class=Dot background-color="viz.rose" aria-hidden=true
-            text t("Outside what is allowed") font="type.meta" color="ink.primary"
 
 component DateLine
   props
@@ -265,9 +276,11 @@ component DateLine
   view
     if data.ready
       column gap="space.xs" min-width=0 testId=tid
+        for s in data.stops.slice(data.next, data.next + 1) key=s.id
+          FigureSays(says=datesSay(s.label, data.days, page.lang), alarm=false, tid=tid)
         row gap="space.lg" justify-content="space-between" align-items="baseline" min-width=0 aria-live="polite" testId=`${tid}-readout`
           for s in data.stops.slice(shown, shown + 1) key=s.id
-            text s.label font="type.strong" color="ink.primary" min-width=0 overflow-wrap="anywhere"
+            text s.label font="type.meta" color="ink.primary" min-width=0 overflow-wrap="anywhere"
             row gap="space.sm" align-items="baseline" flex-shrink=0
               text dateWord(s.place) font="type.meta" color="ink.muted" white-space="nowrap"
               text s.shown font="type.label" color="ink.primary" white-space="nowrap"
@@ -283,6 +296,7 @@ component DateLine
                 view width=(i == shown ? "size.iconAction" : "size.iconMicro") height=(i == shown ? "size.iconAction" : "size.iconMicro") flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" border-style="solid" border-width="focus.ring" border-color=chartInk(s.tone) background-color=(s.place == "ahead" ? "surface.island" : chartInk(s.tone))
           for s, i in data.stops key=s.id
             view position="absolute" top=0 bottom=0 inset-inline-start=`${s.from}%` width=`${s.width}%` pointermove=pick(i) pointerdown=pick(i)
-        row gap="space.sm" align-items="baseline" justify-content="center" min-width=0
-          view width="focus.ring" height="size.iconMicro" flex-shrink=0 border-radius="radius.mark" background-color="ink.primary" aria-hidden=true
-          FigureValue(label=t("Today"), shown=data.now, strong=false)
+        row align-items="baseline" min-width=0 padding-inline="space.md" testId=`${tid}-today`
+          view flex-grow=data.nowAt flex-shrink=1 flex-basis=0 aria-hidden=true
+          FigureValue(label=t("Today"), shown=data.now)
+          view flex-grow=(100 - data.nowAt) flex-shrink=1 flex-basis=0 aria-hidden=true

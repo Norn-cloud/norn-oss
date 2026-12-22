@@ -4,11 +4,11 @@ import { localDate } from "./record-model.ts"
 export type TimelineInput = { id: string; at: number | string; title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; fold: string; plain?: boolean }
 export type TimelineOptions = {
   now: number; open: readonly string[]; locale: string; foldTitle: (events: readonly TimelineInput[]) => string
-  grouped?: boolean; quiet?: boolean; seconds?: boolean; top?: number
+  grouped?: boolean; quiet?: boolean; top?: number
 }
 export type TimelineKind = "day" | "hour" | "quiet" | "event" | "fold"
 export type TimelineRow = {
-  id: string; kind: TimelineKind; level: number; y: number; h: number; stop: number; near: "" | "today" | "yesterday"; day: string; time: string
+  id: string; kind: TimelineKind; level: number; y: number; h: number; stop: number; near: "" | "today" | "yesterday"; day: string; time: string; moment: string
   title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; count: number; unit: "" | "hours" | "days"; open: boolean; plain: boolean; up: boolean; down: boolean
 }
 export type TimelineData = { grouped: boolean; height: number; from: number; to: number; count: number; rows: TimelineRow[] }
@@ -67,15 +67,13 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
   for (const item of items) if (days.at(-1)?.[0]!.day === item.day) days.at(-1)!.push(item); else days.push([item])
   days.forEach((list, d) => {
     const day = list[0]!.day, away = dayNumber(today) - dayNumber(day), near: Line["near"] = away === 0 ? "today" : away === 1 ? "yesterday" : ""
-    const label = name(day), blank = { level: 1, near, day: label, time: "", title: "", detail: "", initials: "", icon: "", tone: "", refused: false, count: 0, unit: "" as const, open: false, plain: false }
+    const label = name(day), blank = { level: 1, near, day: label, time: "", moment: "", title: "", detail: "", initials: "", icon: "", tone: "", refused: false, count: 0, unit: "" as const, open: false, plain: false }
     const newer = days[d - 1]?.[0]!.day, empty = newer ? dayNumber(newer) - dayNumber(day) - 1 : 0
     if (grouped && options.quiet !== false && empty > 0) lines.push({ ...blank, id: "quiet:" + day, kind: "quiet", count: empty, unit: "days" })
     if (grouped) lines.push({ ...blank, id: "day:" + day, kind: "day", count: list.length })
     const entries = grouped ? runs(list) : list.map(item => [item]), hours = new Map<number, number>()
     for (const [first, ...rest] of entries) if (first!.at !== null) hours.set(first!.hour, (hours.get(first!.hour) ?? 0) + 1 + rest.length)
     const busy = grouped && list.length >= busyDay && hours.size > 1
-    const minutes = new Map<string, number>()
-    if (!grouped && options.seconds !== false) for (const { at } of list) if (at !== null) minutes.set(clock(at), (minutes.get(clock(at)) ?? 0) + 1)
     let hour = -1, oldest: number | null = null
     for (const run of entries) {
       const first = run[0]!, last = run.at(-1)!
@@ -85,7 +83,7 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
       const line = ({ event, at }: Placed, level: number): Line => {
         const { id, title, detail, initials, icon, tone, refused } = event
         return { ...blank, id, kind: "event", level, title, detail, initials, icon, tone, refused, plain: event.plain === true,
-          time: at === null ? "" : clock(at) + ((minutes.get(clock(at)) ?? 0) > 1 ? ":" + two(new Date(at).getSeconds()) : "") }
+          time: at === null ? "" : clock(at), moment: at === null ? "" : clock(at) + ":" + two(new Date(at).getSeconds()) }
       }
       if (run.length === 1) lines.push(line(first, 1))
       else {

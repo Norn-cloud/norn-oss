@@ -34,7 +34,7 @@ export async function openPerson(url: string, id: string, workspace: string) {
   return {
     async act(action: string, ids: Record<string, string>, input: Values, key: string) {
       const result = await installedAction(engine, action, ids, input, key)
-      if (result.kind !== "committed") throw Error(`${action}: ${result.code}`)
+      if (result.kind !== "committed") throw Error(`${action}: ${result.kind === "sent" ? "its result is withheld" : result.code}`)
     },
     async submit(action: string, ids: Record<string, string>, input: Record<string, unknown>, key: string) {
       const response = await engine("/v2/actions/" + action, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids, idempotencyKey: key, input }) })

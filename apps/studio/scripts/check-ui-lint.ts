@@ -198,6 +198,7 @@ export function lintContracts(policy: UiPolicy, root: string): string[] {
       }
       for (const m of text.matchAll(/\bglyph\(\s*"([^"]*)"/g))
         if (logical.has(m[1]!)) errors.push(`${at}: directional "${m[1]}" must use ${policy.directional.helper}(name, dir)`)
+        else if (!tokens.has(m[1]!)) errors.push(`${at}: no icon is named "${m[1]}"`)
       for (const m of text.matchAll(new RegExp(`\\b${policy.directional.helper}\\(\\s*"([^"]*)"`, "g")))
         if (!logical.has(m[1]!)) errors.push(`${at}: "${m[1]}" is not a directional name (${policy.directional.logical.join(", ")})`)
       if (image !== undefined && !policy.content.includes(component))
