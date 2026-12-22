@@ -19,12 +19,16 @@ use crate::declared_reads::{ReadCaller, has_read_or_slice_action, row_attributes
 
 pub(super) type ScopedReads = BTreeMap<String, Vec<AccessRule>>;
 
-struct CompiledActionPolicy {
-    base: Pdp,
-    standing: Pdp,
-    confined: Option<Pdp>,
-    row_scoped: BTreeSet<String>,
+struct ActionPdp {
+    pdp: Pdp,
     principal_attributes: BTreeMap<String, CedarPrincipalAttribute>,
+}
+
+struct CompiledActionPolicy {
+    base: ActionPdp,
+    standing: ActionPdp,
+    confined: Option<ActionPdp>,
+    row_scoped: BTreeSet<String>,
     attributes: BTreeMap<String, BTreeMap<String, CedarAttribute>>,
     action_ids: BTreeSet<String>,
 }
@@ -224,7 +228,7 @@ impl DeclaredActions {
         &self,
         caller: &ReadCaller<'_>,
         request: &ActionAuthzRequest<'_>,
-        policy: impl FnOnce(&CompiledActionPolicy) -> Option<&Pdp>,
+        policy: impl FnOnce(&CompiledActionPolicy) -> Option<&ActionPdp>,
     ) -> bool {
         let Some(access_ref) = &request.action.access else {
             return false;
@@ -243,7 +247,7 @@ impl DeclaredActions {
             "service" => ActorKind::Service,
             _ => return false,
         };
-        let principal_attrs = caller.projected_attributes(&compiled.principal_attributes);
+        let principal_attrs = caller.projected_attributes(&policy.principal_attributes);
         let principal = VerifiedPrincipal::new(
             caller.subject_id,
             actor_kind,
@@ -272,6 +276,7 @@ impl DeclaredActions {
             Binding::Unbound(UnboundProfile::HostedAction),
         );
         policy
+            .pdp
             .decide_with_direct_grant(
                 &access_request,
                 caller.subject_id,
@@ -361,23 +366,24 @@ fn compile_policy_artifact(
     if access.rules.is_empty() && access.generic_rules.is_empty() {
         return None;
     }
-    let principal =
-        authz::infer_principal_attributes(std::slice::from_ref(&access), &plain).ok()?;
-    let projection = project_cedar_schema_with_catalog_and_principal_attributes(
-        types,
-        interfaces,
-        property_types,
-        actions,
-        &principal,
-    );
     let host = project_host_access_schema(types);
-    let schema =
-        AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host]).ok()?;
     let compile = |access: &AccessIr| {
-        let compiled =
-            authz::compile_all_projected(&schema, std::slice::from_ref(access), &projection)
-                .ok()?;
-        Pdp::new(compiled, &[]).ok()
+        let documents = std::slice::from_ref(access);
+        let principal_attributes = authz::infer_principal_attributes(documents, &plain).ok()?;
+        let projection = project_cedar_schema_with_catalog_and_principal_attributes(
+            types,
+            interfaces,
+            property_types,
+            actions,
+            &principal_attributes,
+        );
+        let schema =
+            AuthzSchema::from_projected_cedarschema_fragments(&[&projection.schema, &host]).ok()?;
+        let compiled = authz::compile_all_projected(&schema, documents, &projection).ok()?;
+        Some(ActionPdp {
+            pdp: Pdp::new(compiled, &[]).ok()?,
+            principal_attributes,
+        })
     };
     let base = compile(&access)?;
     let confined = match confined_rules(model, reads, &access) {
@@ -392,7 +398,7 @@ fn compile_policy_artifact(
         rule.all_of.retain(|condition| !condition.reads_row());
     }
     let standing = compile(&access)?;
-    let attributes = projection
+    let attributes = plain
         .attributes
         .into_iter()
         .map(|(object_type, attrs)| {
@@ -413,7 +419,6 @@ fn compile_policy_artifact(
         standing,
         confined,
         row_scoped,
-        principal_attributes: principal,
         attributes,
         action_ids,
     })
@@ -443,7 +448,10 @@ fn project_scalar_attributes(
 
 #[cfg(test)]
 mod tests {
-    use super::{Model, ScopedReads, stays_in_scope};
+    use super::{
+        AccessIr, ActionRoot, BTreeSet, Model, ObjectTypeDef, ScopedReads, compile_policy_artifact,
+        stays_in_scope,
+    };
     use norn_ir::access::AccessRule;
     use serde_json::{from_value, json};
 
@@ -490,6 +498,69 @@ mod tests {
                     own && related,
                     "{governor} {target} {own}"
                 );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn every_mix_of_row_conditions_compiles_with_and_without_them()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let types = [from_value::<ObjectTypeDef>(
+            json!({"name": "floor.Expense", "properties": [
+                {"id": "company", "type": {"kind": "text"}},
+                {"id": "asked_by", "type": {"kind": "text"}}
+            ]}),
+        )?];
+        let model = Model::from_definitions(&types, &[])?;
+        let actions = [from_value::<ActionRoot>(json!({
+            "actionId": "floor.approve", "scopeRequired": ["orgId", "environmentId"],
+            "idempotent": true, "ledgered": true, "inputSchema": {}, "outputSchema": {}
+        }))?];
+        let named = BTreeSet::from(["floor.approve".to_owned()]);
+        let conditions = [
+            json!({"resource": {"name": "company", "op": "eq",
+                "value": {"principalAttribute": "company"}}}),
+            json!({"resource": {"name": "asked_by", "op": "ne",
+                "value": {"principalAttribute": "subject_id"}}}),
+        ];
+        let rule = |id: usize, action: &str, chosen: usize| {
+            let mut all_of = vec![json!({"role": {"anyOf": ["manager"]}})];
+            all_of.extend(
+                conditions
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, _)| chosen & (1 << at) != 0)
+                    .map(|(_, condition)| condition.clone()),
+            );
+            json!({"ruleId": format!("rule{id}"), "actions": [action],
+                "resourceType": "floor.Expense", "scope": {"dimensions": ["org"]},
+                "allOf": all_of})
+        };
+        let mixes = 1_usize << conditions.len();
+        for read in 0..mixes {
+            let reads = ScopedReads::from([(
+                "floor.Expense".to_owned(),
+                vec![from_value(rule(0, "norn.read", read))?],
+            )]);
+            for first in 0..mixes {
+                for second in 0..mixes {
+                    let access = from_value::<AccessIr>(json!({
+                        "accessVersion": "0.1", "policyId": "floor.desk",
+                        "rules": [rule(1, "floor.approve", first), rule(2, "floor.approve", second)]
+                    }))?;
+                    assert!(
+                        compile_policy_artifact(
+                            &model,
+                            (&types, &[], &[], &actions),
+                            (&BTreeSet::new(), &named),
+                            &reads,
+                            access,
+                        )
+                        .is_some(),
+                        "{read} {first} {second}"
+                    );
+                }
             }
         }
         Ok(())
