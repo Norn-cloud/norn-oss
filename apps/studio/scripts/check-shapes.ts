@@ -6,7 +6,7 @@ export const families = ["choice", "table", "graph", "file", "history", "card", 
 export type Family = typeof families[number]
 export type ShapeList = Record<Family, string[]>
 export type OldScreen = { owner: string; until: string }
-export type ShapeBudget = { parts: ShapeList; existing: Record<Family, Record<string, OldScreen>> }
+export type ShapeBudget = { parts: ShapeList; existing: Record<Family, Record<string, OldScreen>>; written?: Record<string, OldScreen> }
 export type OwnShape = { family: Family; component: string; file: string; line: number }
 
 const drawn: Record<Family, { markup?: RegExp; name?: RegExp }> = {

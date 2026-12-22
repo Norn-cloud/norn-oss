@@ -103,5 +103,13 @@
       "TryPanel": { "owner": "workflows", "until": "2027-01-31" },
       "WorkSteps": { "owner": "screens", "until": "2027-01-31" }
     }
+  },
+  "written": {
+    "CashDesk": { "owner": "screens", "until": "2027-01-31" },
+    "Operations": { "owner": "screens", "until": "2027-01-31" },
+    "OrderDetail": { "owner": "screens", "until": "2027-01-31" },
+    "OrderInbox": { "owner": "screens", "until": "2027-01-31" },
+    "cash-count": { "owner": "screens", "until": "2027-01-31" },
+    "receivables": { "owner": "screens", "until": "2027-01-31" }
   }
 }
