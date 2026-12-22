@@ -100,7 +100,7 @@ export function readRefused(source: string, person = "") {
     if (!record(entry)) throw Error("Invalid attempts")
     if (entry.kind !== "refused") return []
     if (!words(entry.actor) || (person && entry.actor !== person) || !count(entry.first) || !count(entry.last) || entry.last < entry.first || entry.last > 8640000000000000 ||
-        !count(entry.count) || entry.count < 1 || !(words(entry.code) || (entry.code === undefined && entry.partial === true))) throw Error("Invalid attempts")
+        !count(entry.count) || entry.count < 1 || !(words(entry.code) || entry.code === undefined)) throw Error("Invalid attempts")
     return words(entry.actionId) && words(entry.objectType) && words(entry.id)
       ? [{ type: entry.objectType, id: entry.id, action: entry.actionId, actor: entry.actor, code: entry.code ?? "", first: entry.first, last: entry.last, count: entry.count }] : []
   })
