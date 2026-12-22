@@ -586,7 +586,7 @@ export const operations = Norn.access(receivables, {
   abac: { makerChecker: [{ action: decideAllocation, requesterField: "requested_by" }] },
 })
 
-export const arabicLabels = Norn.lexicon(receivables, {
+export const receivablesLabels = Norn.lexicon(receivables, {
   id: "arabic",
   title: "Arabic labels",
   requiredLocales: ["ar"],
