@@ -101,8 +101,8 @@ theme
   radius.island: length = 16px
   radius.panel: length = 18px
   radius.well: length = 13px
-  radius.segmentTrack: length = 25px
-  radius.segment: length = 22px
+  radius.segmentTrack: length = 999px
+  radius.segment: length = 996px
   segment.inset: length = 3px
   segment.desktop: length = 32px
   segment.compact: length = 44px
@@ -113,6 +113,8 @@ theme
   rail.row: length = 36px
   rail.icon: length = 18px
   rail.radius: length = 13px
+  rail.inset: length = 11px
+  rail.nest: length = 24px
   segment.active = light-dark(#ffffff, #2d2f35)
   radius.row: length = 7px
   radius.search: length = 8px
@@ -138,6 +140,7 @@ theme
   space.xl: length = 16px
   size.line: length = 20px
   size.head: length = 36px
+  size.bar: length = 48px
   size.row: length = 40px
   focus.ring: length = 2px
   size.stroke: length = 1.5px

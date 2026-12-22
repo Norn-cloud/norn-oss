@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import type { BrowserContext, Locator, Page } from "playwright-core"
 import type { Journey } from "./sweep-record.ts"
+import { currentSpace, pageTarget, spaceTarget } from "./sweep-shell.ts"
 
 const sample = "http://127.0.0.1:8791"
 
@@ -71,7 +72,7 @@ export async function checkPersonSwitch(page:Page) {
   for (const route of ["/studio","/studio/Apps","/studio/company/apps/%2Bobject"]) {
     await move(route,editor,"sam","practice")
     await landed("/",inbox,editor)
-    await move("/apps/receivables",page.getByTestId("work-refresh").filter({visible:true}),"alex","team")
+    await move("/apps/receivables",page.getByTestId("work-more").filter({visible:true}),"alex","team")
     await landed("/",editor,inbox)
   }
 }
@@ -80,7 +81,7 @@ export async function checkOpenTabs(context:BrowserContext) {
   const [first,second] = [await context.newPage(),await context.newPage()]
   for (const page of [first,second]) page.setDefaultTimeout(12000)
   const entry = (page:Page) => page.getByTestId("sample-sam").filter({visible:true})
-  const queue = (page:Page) => page.getByTestId("work-refresh").filter({visible:true})
+  const queue = (page:Page) => page.getByTestId("work-more").filter({visible:true})
   const open = async () => {
     await enterWork(first)
     for (const page of [first,second]) {
@@ -104,7 +105,7 @@ export async function checkOpenTabs(context:BrowserContext) {
 
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
   await signIn(page,actor,"practice")
-  await page.getByTestId("inbox-refresh").or(page.getByTestId("work-refresh")).filter({visible:true}).first().waitFor()
+  await page.getByTestId("inbox-refresh").or(page.getByTestId("work-more")).filter({visible:true}).first().waitFor()
 }
 
 export async function queueTarget(page:Page,id:string):Promise<Locator> {
@@ -113,7 +114,7 @@ export async function queueTarget(page:Page,id:string):Promise<Locator> {
   if (await inbox.isVisible()) {
     if (id === "@inbox") {
       await (await queueTarget(page,"receivables")).click()
-      await visible("work-refresh").waitFor()
+      await visible("work-more").waitFor()
       await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
       return queueTarget(page,id)
     }
@@ -121,35 +122,13 @@ export async function queueTarget(page:Page,id:string):Promise<Locator> {
     const queue = visible("inbox-open-"+id)
     if (await queue.isVisible()) return queue
   }
-  const link = visible("app-link-"+id).or(visible("mobile-"+id))
-  if (await link.isVisible()) {
-    if (await link.and(page.locator('[aria-current="page"],[aria-selected="true"]')).isVisible()) return visible("work-refresh")
-    return link
-  }
-  const rail = page.locator('[data-testid^="rail-"]:visible').first()
-  if (await rail.isVisible()) {
-    const active = (await rail.getAttribute("data-testid"))!.slice(5)
-    if (id === "@inbox") return visible("space-"+active+"-inbox")
-    const pin = visible("pin-"+active+"-work-"+id)
-    if (!await pin.isVisible() && active !== "inbox") {
-      await visible("space-"+active+"-inbox").click()
-      await inbox.waitFor()
-      return queueTarget(page,id)
-    }
-    if (await pin.getAttribute("aria-current") !== "false") return visible("work-refresh")
-    return pin
-  }
-  if (!await visible("mobile-overview").isVisible()) await visible("switch-spaces").click()
-  await visible("mobile-overview").waitFor()
-  const work = visible("mobile-overview").getByRole("group").first().getByRole("button").first()
-  if (id === "@inbox") return work
-  const target = visible("shortcut-"+id).or(visible("applet-work-"+id)).first()
-  if (!await target.isVisible() && !await visible("applet-inbox").isVisible()) {
-    await work.click()
-    await inbox.waitFor()
-    return queueTarget(page,id)
-  }
-  return target
+  if (id === "@inbox") return spaceTarget(page,"inbox")
+  const phone = page.viewportSize()!.width < 820, space = phone ? "" : await currentSpace(page)
+  const target = await pageTarget(page,space,id,{id:"work-"+id,home:id})
+  if (await target.isVisible() || space === "inbox") return target
+  await (await spaceTarget(page,"inbox")).click()
+  await inbox.waitFor()
+  return queueTarget(page,id)
 }
 
 export async function enterBuilder(page: Page) {

@@ -102,12 +102,13 @@ function titleOf(object: GeneratedObject, row: CellRow, locale?: string) {
 
 const opaque = (object: GeneratedObject | undefined) => !!object && object.key.some(key => object.fields.find(field => field.key === key)?.technical)
 const coded = (text: string) => /(^|[-:_])[0-9a-f]{24,}$/i.test(text)
-const unnamed = (object: GeneratedObject, id: string) => opaque(object) || coded(id)
+const unnamed = (object: GeneratedObject, id: string) => opaque(object) || coded(id) || /^[a-z]+[-_]/.test(id)
 
-function pickLabel(object: GeneratedObject, row: CellRow, locale: string) {
+function pickLabel(object: GeneratedObject, row: CellRow, titles: ReadonlyMap<string, number>, locale: string) {
   const title = titleOf(object, row, locale)
   if (title === row.id) return title
   if (!unnamed(object, row.id)) return title + " · " + row.id
+  if (titles.get(title) === 1) return title
   let priced = false
   const told = object.columns.filter(key => key !== object.title && key !== statusKey(object)).flatMap(key => {
     const field = object.fields.find(item => item.key === key), text = cellText(field, row.values[key], row.values, locale)
@@ -865,7 +866,9 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         ...Object.fromEntries(priced.map(via => [via.type + "." + via.currency, via.codes.get(row.values[via.field])])) } }))
       const lookup: Lookup = new Map(referenced.map(type => {
         const target = model.objects.find(item => item.type === type)!
-        return [type, known.get(type)!.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: pickLabel(target, row, context.locale ?? "en") }))]
+        const offered = known.get(type)!.slice(0, optionLimit), titles = new Map<string, number>()
+        for (const row of offered) titles.set(titleOf(target, row, context.locale), (titles.get(titleOf(target, row, context.locale)) ?? 0) + 1)
+        return [type, offered.map(row => ({ id: row.id, values: row.values, label: pickLabel(target, row, titles, context.locale ?? "en") }))]
       }))
       lookup.set(object.type, rows.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: titleOf(object, row) })))
       const shared = { rows: known, currencies: currencyOptions(model.currencies, [...known.values()].flat(), context.locale) }
@@ -1016,8 +1019,15 @@ function distinctIcons(model: MemberModel, types: readonly string[], reserved: r
   return chosen
 }
 
+function logged(model: MemberModel, type: string) {
+  const object = model.objects.find(item => item.type === type)!
+  if (object.group) return false
+  const steps = model.actions.filter(action => action.bindings.some(binding => binding.objectType === type))
+  return object.sign === "history" || steps.length > 0 && steps.every(action => action.bindings.every(binding => binding.objectType !== type || binding.mode === "produce") && action.bindings.some(binding => binding.objectType !== type))
+}
+
 export function generatedPages(model: MemberModel, used: readonly string[] = []) {
-  const shown = model.domains.flatMap((domain, index) => domain.objects.map(type => ({ domain, type, accent: accents[index % accents.length]! })))
+  const shown = model.domains.flatMap((domain, index) => [...domain.objects.filter(type => !logged(model, type)), ...domain.objects.filter(type => logged(model, type))].map(type => ({ domain, type, accent: accents[index % accents.length]! })))
   markedIcons.set(model, distinctIcons(model, shownTypes(model), used))
   return shown.flatMap(({ domain, type, accent }) => {
     const object = model.objects.find(item => item.type === type)!

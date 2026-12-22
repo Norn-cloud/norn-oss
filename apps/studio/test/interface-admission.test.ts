@@ -26,7 +26,7 @@ test("the native pack rejects clipped and mismatched segments before a theme is 
     const invalid = theme.replace(line,line.replace(/\d+px$/,value + "px"))
     expect(() => admitSegments(dir,invalid)).toThrow("Native admission refused")
   }
-  const squared = theme.replace("radius.segment: length = 22px","radius.segment: length = 11px").replace("radius.segmentTrack: length = 25px","radius.segmentTrack: length = 14px")
+  const squared = theme.replace("radius.segment: length = 996px","radius.segment: length = 11px").replace("radius.segmentTrack: length = 999px","radius.segmentTrack: length = 14px")
   expect(squared).not.toBe(theme)
   expect(() => admitSegments(dir,squared)).toThrow("Native admission refused")
 },15000)
