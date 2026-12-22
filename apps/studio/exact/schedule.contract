@@ -2,7 +2,7 @@ use IconControl, IconSmall, PillAction, PrimaryAction, Writing, glyph, glyphDir 
 use Choice, Options, OptionControl from "./registry.contract"
 use Identity, IdentityMark, hasMark, identityFill, identityInk, identitySoft from "./identity-mark.contract"
 use moveReason from "./record-surface.contract"
-use ActionStatus from "./action.contract"
+use RefusalCard from "./action.contract"
 
 shape ScheduleMove
   step: string
@@ -705,22 +705,6 @@ component ScheduleGhost
             text (shut != "" ? shut : checking ? t("Checking") : spot.other != "" ? `${t("Swap with")} ${spot.otherLabel}` : spot.block.label) font="type.label" color="ink.primary" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             text `${clockText(spot.start)} – ${clockText(spot.start + spot.block.end - spot.block.start)}` font="type.meta" color="ink.muted" align-self="flex-start" max-width="100%" white-space="nowrap" overflow="hidden"
 
-component ScheduleRefusal
-  props
-    title: string
-    reason: string
-    dismiss: action
-    tid: string
-  view
-    column id=`${tid}-refusal` gap="space.xs" min-width=0 box-sizing="border-box" padding="space.md space.lg" border-radius="radius.card" border-width="space.hair" border-style="solid" border-color="viz.rose" background-color="surface.raised" testId=`${tid}-refusal`
-      row gap="space.sm" align-items="center" min-width=0
-        row flex=1 min-width=0
-          ActionStatus(status="refused", label="", tid=`${tid}-refusal-status`)
-        button class=PillAction press=dismiss tabindex=-1 aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
-          image glyph("close") class=IconSmall aria-hidden=true
-      text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
-      text reason font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-why`
-
 component SchedulePlaced
   props
     spot: ScheduleSpot
@@ -739,7 +723,7 @@ component SchedulePlaced
         view width=(late ? `calc(${from + size}% - 320px)` : `${from}%`) flex-shrink=0
         view width="320px" flex-shrink=0 box-sizing="border-box" padding="0 space.xs" pointer-events="auto"
           view border-radius="radius.card" box-shadow="shadow.overlay"
-            ScheduleRefusal(title=title, reason=reason, dismiss=dismiss, tid=tid)
+            RefusalCard(title=title, reason=reason, dismiss=dismiss, tid=tid)
 
 component ScheduleDayRow
   props
@@ -794,4 +778,4 @@ component ScheduleDayRow
             button class=PillAction press=lock(b) aria-label=`${b.locked ? t("Unlock") : t("Lock")} ${b.label}, ${person.label}` title=(b.locked ? t("Unlock") : t("Lock")) testId=`${tid}-lock-${b.id}`
               image glyph("lock") class=IconControl color=(b.locked ? "ink.primary" : "ink.faint") aria-hidden=true
         if stopped == b.id
-          ScheduleRefusal(title=title, reason=reason, dismiss=dismiss, tid=tid)
+          RefusalCard(title=title, reason=reason, dismiss=dismiss, tid=tid)

@@ -1,4 +1,4 @@
-use glyph, IconMicro, IconControl, Panel, PrimaryAction, PillAction from "./controls.contract"
+use glyph, IconMicro, IconSmall, IconControl, Panel, PrimaryAction, PillAction from "./controls.contract"
 use tagInk, vizColor, softColor from "./registry.contract"
 
 fn shortHash(value: string): string = value.length > 30 ? `${value.slice(0, 19)}…${value.slice(value.length - 8)}` : value
@@ -33,6 +33,22 @@ component ActionStatus
     row align-items="center" gap="space.sm" min-width=0 testId=tid
       view width=7 height=7 border-radius="radius.pill" flex-shrink=0 background-color=vizColor(actionTone(status)) aria-hidden=true
       text (label != "" ? label : actionTitle(status)) font="type.strong" color=tagInk(actionTone(status)) overflow-wrap="anywhere"
+
+component RefusalCard
+  props
+    title: string
+    reason: string
+    dismiss: action
+    tid: string
+  view
+    column id=`${tid}-refusal` gap="space.xs" min-width=0 box-sizing="border-box" padding="space.md space.lg" border-radius="radius.card" border-width="space.hair" border-style="solid" border-color="viz.rose" background-color="surface.raised" testId=`${tid}-refusal`
+      row gap="space.sm" align-items="center" min-width=0
+        row flex=1 min-width=0
+          ActionStatus(status="refused", label="", tid=`${tid}-refusal-status`)
+        button class=PillAction press=dismiss tabindex=-1 aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
+          image glyph("close") class=IconSmall aria-hidden=true
+      text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+      text reason font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-why`
 
 component ActionConfirm
   props

@@ -604,8 +604,8 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       }), "", false, object.lifecycle?.property ?? "status", context.locale) }
       const emptyCode = rows.length ? "attention" as const : offers.length ? "first" as const : "none" as const
       return { rows: items, records: plain, metrics, offers, table, emptyCode,
-        ...object.lifecycle?.states.length ? { lanes: lifecycleStates(object.lifecycle.states.map(id => ({ id, label: stateWord(object, id) })),
-          object.lifecycle.initial[0] ?? "", object.lifecycle.terminal, "") } : {},
+        ...object.lifecycle?.states.length ? { lifecycle: { steps: object.lifecycle.transitions, lanes: lifecycleStates(object.lifecycle.states.map(id => ({ id, label: stateWord(object, id) })),
+          object.lifecycle.initial[0] ?? "", object.lifecycle.terminal, "") } } : {},
         shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)),
         empty: { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet. They appear here when someone adds them." }[emptyCode] }
     },
@@ -680,7 +680,7 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
         const english = /^en(-|$)/i.test(context.locale ?? "en")
         const bound = (offers: readonly Offer[], scope: WorkScope) => offers.map(offer => ({ ...offer, bind: (command: Command) => generated.bind(command, scope) }))
         const known = new Set(list.rows.map(row => row.id)), rows = new Map(extra.rows.map(row => [row.id, row]))
-        return { ...list, ...extra.shape && !list.shape ? { shape: extra.shape } : {}, ...extra.lanes && !list.lanes ? { lanes: extra.lanes } : {}, ...extra.table && !list.table ? { table: { columns: extra.table.columns, rows: sameStatus(extra.table.rows, list.rows) } } : {}, offers: completed(list.offers, bound(extra.offers, "setup"), english),
+        return { ...list, ...extra.shape && !list.shape ? { shape: extra.shape } : {}, ...extra.lifecycle && !list.lifecycle ? { lifecycle: extra.lifecycle } : {}, ...extra.table && !list.table ? { table: { columns: extra.table.columns, rows: sameStatus(extra.table.rows, list.rows) } } : {}, offers: completed(list.offers, bound(extra.offers, "setup"), english),
           rows: [...list.rows.map(row => {
             const same = rows.get(row.id), offers = completed(row.offers, bound(same?.offers ?? [], "record"), english)
             return { ...row, ...laneOf(same, offers), offers }

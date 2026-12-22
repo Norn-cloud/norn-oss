@@ -1,6 +1,7 @@
 import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
+import type { BoardStep } from "./board.ts"
 import type { RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
@@ -205,7 +206,7 @@ export type WorkList = {
   importHint?: string
   table?: { columns: TableColumn[]; rows: TableRow[] }
   shape?: Cardinality
-  lanes?: RecordState[]
+  lifecycle?: { lanes: RecordState[]; steps: BoardStep[] }
   offers: Offer[]
 }
 

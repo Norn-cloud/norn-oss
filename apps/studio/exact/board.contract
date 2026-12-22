@@ -1,15 +1,21 @@
 use IconControl, IconSmall, Writing, glyph from "./controls.contract"
 use Choice, Options, OptionControl from "./registry.contract"
+use RefusalCard from "./action.contract"
 use RecordTransition, WorkRow, moveReason from "./record-surface.contract"
 
 shape BoardItem
   row: WorkRow
   moves: RecordTransition[]
 
+shape BoardWay
+  to: string
+  via: string
+
 shape BoardLane
   id: string
   label: string
   count: number
+  through: BoardWay[]
   items: BoardItem[]
 
 shape BoardView
@@ -23,7 +29,12 @@ shape BoardEvent
   move: string
 
 fn openInto(moves: RecordTransition[], lane: string): RecordTransition[] = moves.filter(m => m.toId == lane and m.available)
-fn refusal(moves: RecordTransition[], lane: string): string = match first(moves.filter(m => m.toId == lane and m.reason != "")) { case some(m) => moveReason(m.reason), case none => t("No action moves this record here.") }
+fn wayTo(board: BoardView, from: string, to: string): BoardWay[] = board.lanes.filter(l => l.id == from).map(l => l.through).flat().filter(w => w.to == to)
+fn refusedTitle(board: BoardView, record: string, from: string, to: string): string = match first(wayTo(board, from, to)) { case some(w) => (w.via == to ? t("{record} can’t go to {status}", record=record, status=laneName(board, to)) : w.via == "" ? t("{record} can’t go straight to {status}", record=record, status=laneName(board, to)) : t("{record} can’t go to {status} yet", record=record, status=laneName(board, to))), case none => t("{record} can’t go to {status}", record=record, status=laneName(board, to)) }
+fn stepWord(moves: RecordTransition[]): string = moves.length == 1 ? moves.filter(m => m.reason != "role").map(m => t("{step} first.", step=m.label)).join("") : ""
+fn stepWhy(moves: RecordTransition[]): string = moves.length == 1 ? moves.filter(m => !m.available and m.reason != "").map(m => " " + moveReason(m.reason)).join("") : ""
+fn firstStep(moves: RecordTransition[], status: string): string = (stepWord(moves) != "" ? stepWord(moves) : t("It has to be {status} first.", status=status)) + stepWhy(moves)
+fn refusal(board: BoardView, moves: RecordTransition[], from: string, to: string): string = match first(moves.filter(m => m.toId == to and m.reason != "")) { case some(m) => moveReason(m.reason), case none => match first(wayTo(board, from, to)) { case some(w) => (w.via == to ? moveReason("unavailable") : w.via == "" ? t("It has to go through another status first.") : firstStep(moves.filter(m => m.toId == w.via), laneName(board, w.via))), case none => t("No step leads here from {status}.", status=laneName(board, from)) } }
 fn laneTitle(lane: BoardLane): string = lane.id == "" ? t("Not set") : lane.label
 fn laneName(board: BoardView, lane: string): string = match first(board.lanes.filter(l => l.id == lane)) { case some(l) => laneTitle(l), case none => "" }
 fn laneCount(board: BoardView, lane: string): string = match first(board.lanes.filter(l => l.id == lane)) { case some(l) => l.count < 0 ? laneTitle(l) : `${laneTitle(l)} · ${formatNumber(l.count, "decimal")}`, case none => "" }
@@ -89,7 +100,8 @@ component Board
   state askedLane = ""
   state asking = false
   state pointed = 0
-  state said = ""
+  state stopRow = ""
+  state stopLane = ""
   derive filled = board.lanes.filter(l => l.items.length > 0)
   derive shownLane = match first(board.lanes.filter(l => l.id == lane)) { case some(l) => l.id, case none => board.start }
   derive lanes = compact ? board.lanes.filter(l => l.id == shownLane) : board.lanes
@@ -99,13 +111,18 @@ component Board
   derive raised = items.filter(c => c.row.id == lifted)
   derive moving = raised.map(c => c.moves).flat()
   derive leaving = match first(raised) { case some(c) => c.row.lane, case none => "" }
+  derive stopped = items.filter(c => c.row.id == stopRow and c.row.lane != stopLane and openInto(c.moves, stopLane).length == 0)
+  derive stopTitle = match first(stopped) { case some(c) => refusedTitle(board, c.row.title, c.row.lane, stopLane), case none => "" }
+  derive stopWhy = match first(stopped) { case some(c) => refusal(board, c.moves, c.row.lane, stopLane), case none => "" }
   derive askedMoves = items.filter(c => c.row.id == asked).map(c => c.moves).flat().filter(m => askedLane == "" or m.toId == askedLane)
   derive askedTitle = match first(items.filter(c => c.row.id == asked)) { case some(c) => c.row.title, case none => "" }
+  action dismiss
+    stopRow = ""
   action openCard(id: string)
     if dragged
       dragged = false
     else
-      said = ""
+      stopRow = ""
       act(BoardEvent(kind="open", row=id, move=""))
   action enter(id: string)
     at = id
@@ -124,7 +141,7 @@ component Board
       let dragging = lifted != "" or far
       if dragging
         lifted = held
-        said = ""
+        stopRow = ""
         x = e.clientX
         y = e.clientY
         let box = frame(`${tid}-port`)
@@ -144,8 +161,8 @@ component Board
         case some(m)
           act(BoardEvent(kind="move", row=id, move=m.id))
         case none
-          let title = match first(items.filter(c => c.row.id == id)) { case some(c) => c.row.title, case none => "" }
-          said = `${title}: ${laneName(board, target)}. ${refusal(moves, target)}`
+          stopRow = id
+          stopLane = target
   action release(done: bool)
     if lifted != ""
       dragged = true
@@ -154,12 +171,12 @@ component Board
           if done and over >= 0 and l.id != leaving
             choose(lifted, l.id)
         case none
-          said = ""
+          stopRow = ""
     held = ""
     lifted = ""
     over = -1
   action ask(id: string, target: string)
-    said = ""
+    stopRow = ""
     asked = id
     askedLane = target
     asking = true
@@ -184,7 +201,7 @@ component Board
       act(BoardEvent(kind="move", row=asked, move=m.id))
   action showLane(id: string)
     lane = id
-    said = ""
+    stopRow = ""
   action step(by: number, across: number)
     let mine = match first(lanes.filter(l => l.id == here)) { case some(l) => l.items, case none => [] }
     let spot = match first(mine.map((c, i) => c.row.id == tabbed ? i : -1).filter(i => i >= 0)) { case some(i) => i, case none => 0 }
@@ -204,12 +221,15 @@ component Board
       case some(l)
         choose(tabbed, l.id)
       case none
-        said = ""
+        stopRow = ""
   action pressed(k: string, e: KeyboardEvent)
     let ahead = page.dir == "rtl" ? 0 - 1 : 1
     if k == "Escape" and lifted != ""
       preventDefault()
       release(false)
+    else if k == "Escape" and stopped.length > 0
+      preventDefault()
+      dismiss()
     else if tabbed != "" and (k == "ArrowDown" or k == "ArrowUp") and !e.altKey
       preventDefault()
       step(k == "ArrowDown" ? 1 : 0 - 1, 0)
@@ -220,11 +240,11 @@ component Board
       else
         step(0, k == "ArrowRight" ? ahead : 0 - ahead)
   view
-    column flex=1 min-width=0 min-height=0 gap="space.md" testId=tid
+    column flex=1 min-width=0 min-height=0 position="relative" gap="space.md" testId=tid
       if compact and board.lanes.length > 0
         view padding="space.xs space.lg" min-width=0 flex-shrink=0
           OptionControl(options=Options(board.choices, items=board.choices.items.map(o => Choice(o, label=laneCount(board, o.id)))), selected=shownLane, label=t("Status"), pick=showLane, tid=`${tid}-tab`)
-      row id=`${tid}-port` key=pressed role="group" aria-label=label flex=1 min-height=0 min-width=0 gap="space.lg" align-items="stretch" overflow-x="auto" overflow-y="hidden" padding=(compact ? "0 space.lg space.lg" : "space.md space.lg space.lg") testId=`${tid}-lanes`
+      row id=`${tid}-port` key=pressed role="group" aria-label=label flex=1 min-height=0 min-width=0 gap="space.lg" align-items="stretch" overflow-x="auto" overflow-y="hidden" padding=(compact ? "0 space.lg space.lg" : "space.lg") testId=`${tid}-lanes`
         for l, i in lanes key=l.id
           column id=`${tid}-lane-${i}` role="group" aria-label=laneTitle(l) flex=(compact ? "1 1 0px" : "1 0 240px") min-width=0 max-width=(compact ? "100%" : "360px") min-height=0 box-sizing="border-box" border-radius="radius.panel" border-width="space.hair" border-style=(lifted != "" and openInto(moving, l.id).length > 0 ? "dashed" : "solid") border-color=(lifted != "" and openInto(moving, l.id).length > 0 ? "rail.focus" : "line.hairline") background-color=(lifted != "" and over == i and openInto(moving, l.id).length > 0 ? "surface.selection" : "surface.ground") testId=`${tid}-lane-${l.id}`
             column gap="space.xs" flex-shrink=0 padding=(compact ? "space.md 0 0" : "space.lg space.lg space.md")
@@ -234,14 +254,17 @@ component Board
                   if l.count >= 0
                     text formatNumber(l.count, "decimal") font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" testId=`${tid}-count-${l.id}`
               if lifted != "" and openInto(moving, l.id).length == 0 and l.id != leaving
-                text refusal(moving, l.id) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-why-${l.id}`
+                text refusal(board, moving, leaving, l.id) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-why-${l.id}`
+            if stopped.length > 0 and l.id == stopLane
+              view flex-shrink=0 padding="0 space.md space.md"
+                RefusalCard(title=stopTitle, reason=stopWhy, dismiss=dismiss, tid=tid)
             column role="list" aria-label=laneTitle(l) flex=1 min-height=0 overflow-y="auto" gap="space.md" padding="0 space.md space.md" opacity=(lifted != "" and openInto(moving, l.id).length == 0 and l.id != leaving ? 0.5 : 1)
               for c in l.items key=c.row.id
                 BoardCard(row=c.row, place=`${tid}-lane-${i}-card-${c.row.id}`, focused=(tabbed == c.row.id), selected=(selected == c.row.id), lifted=(lifted == c.row.id), movable=(c.moves.length > 0), open=openCard, grab=grab, carry=carry, release=release, ask=ask, enter=enter, tid=tid)
               if l.items.length == 0
                 text t("Nothing here") font="type.meta" color="ink.muted" padding="space.md"
-      if said != ""
-        text said role="status" font="type.row" color="ink.primary" flex-shrink=0 margin="0 space.lg space.lg" padding="space.md space.lg" border-radius="radius.card" background-color="surface.selection" overflow-wrap="anywhere" testId=`${tid}-said`
+      row role="status" position="absolute" bottom=0 inset-inline-start=0 width=1 height=1 overflow="hidden" opacity=0
+        text (stopTitle != "" ? `${stopTitle}. ${stopWhy}` : "") testId=`${tid}-said`
       for c in raised key=c.row.id
         view position="fixed" left=0 top=0 z-index=20 width="expression.menu" translate=`${x + 8}px ${y + 8}px` box-sizing="border-box" padding="space.md space.lg" border-radius="radius.card" border-width="space.hair" border-style="solid" border-color="rail.focus" background-color="surface.raised" box-shadow="shadow.overlay" pointer-events="none" aria-hidden=true testId=`${tid}-ghost`
           text c.row.title font="type.strong" overflow-wrap="anywhere"
@@ -254,7 +277,7 @@ component Board
             @media (max-width: 819px)
               min-height="segment.compact"
             column flex=1 min-width=0
-              text m.label font="type.row" overflow-wrap="anywhere"
+              text (m.reason == "role" ? laneName(board, m.toId) : m.label) font="type.row" overflow-wrap="anywhere"
               text (m.available ? laneName(board, m.toId) : moveReason(m.reason)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             if !m.available
               image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true

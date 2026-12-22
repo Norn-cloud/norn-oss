@@ -66,6 +66,7 @@ export const offered = {
   ScheduleName: "Shared schedule; the shift scheduler takes it next",
   ScheduleChip: "Shared schedule; the shift scheduler takes it next",
   ScheduleGhost: "Shared schedule; the shift scheduler takes it next",
+  SchedulePlaced: "Shared schedule; the shift scheduler takes it next",
   ScheduleDayRow: "Shared schedule; the shift scheduler takes it next",
   RailSwitcher: "Shell part for another app's own root, used by the second-root fixture",
   RailSection: "Shell part for another app's own root, used by the second-root fixture",

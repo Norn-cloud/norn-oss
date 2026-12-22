@@ -5,7 +5,7 @@ const lane = (id: string, terminal = false) => ({ id, label: id.toUpperCase(), s
 const move = (id: string, fromId: string, toId: string, reason = "") =>
   ({ id, label: id, from: fromId, to: toId, fromId, toId, available: reason === "", reason })
 const base = (): BoardData<{ id: string; lane: string }> => ({
-  lanes: [lane("draft"), lane("review"), lane("closed", true)],
+  lanes: [lane("draft"), lane("review"), lane("closed", true)], steps: [],
   rows: [{ id: "a", lane: "review" }, { id: "b", lane: "closed" }, { id: "c", lane: "review" }],
   moves: new Map([["a", [move("approve", "review", "closed"), move("return", "review", "draft", "role")]]]),
   counts: new Map([["review", 40]]),
@@ -38,7 +38,7 @@ test("a board refuses records, moves and lanes it cannot place", () => {
 
 test("an empty board opens on its first lane", () => {
   expect(boardView({ ...base(), rows: [], moves: new Map(), counts: new Map() }).start).toBe("draft")
-  expect(boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() })).toEqual({ start: "", choices: { items: [], pills: false }, lanes: [] })
+  expect(boardView({ lanes: [], steps: [], rows: [], moves: new Map(), counts: new Map() })).toEqual({ start: "", choices: { items: [], pills: false }, lanes: [] })
 })
 
 test("a record without a status keeps its place in a last lane of its own", () => {
