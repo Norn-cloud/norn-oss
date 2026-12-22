@@ -483,7 +483,7 @@ async function checkPreview(url: string) {
     for (const id of ["lake", "ontology", "mapper", "flows", "connections"]) {
       await page.getByTestId("pin-studio-" + id).waitFor()
     }
-    await page.getByTestId("page-studio-Data lake").waitFor()
+    await page.getByTestId("page-studio-Data lake").or(page.getByTestId("pin-studio-lake").and(page.locator('[aria-current="page"]'))).waitFor()
     await capture("studio")
     for (const [id, value] of [["Orders", "$172,100"], ["Time entries", "18.5 h"], ["Expenses", "$1,325"]]) {
       await page.getByTestId("dataset-" + id).click()
@@ -728,7 +728,7 @@ async function checkPreview(url: string) {
     await page.getByTestId("record-ORD-1044").click()
     await button("Open Automations").click()
     await currentPin("studio-flows", 5)
-    await page.getByTestId("page-studio-Automations").waitFor()
+    await page.getByTestId("page-studio-Automations").or(page.getByTestId("pin-studio-flows").and(page.locator('[aria-current="page"]'))).waitFor()
     await page.getByTestId("automation-worlds").click()
     await page.getByTestId("local-what-if").waitFor()
     await page.getByTestId("what-if-dataset-Expenses").click()

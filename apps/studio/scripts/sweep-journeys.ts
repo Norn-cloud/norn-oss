@@ -48,7 +48,7 @@ export async function queueTarget(page:Page,id:string) {
     const active = (await rail.getAttribute("data-testid"))!.slice(5)
     if (id === "@inbox") return visible("space-"+active+"-inbox")
     const pin = visible("pin-"+active+"-work-"+id)
-    if (await pin.getAttribute("aria-current") === "true") return visible("work-refresh")
+    if (await pin.getAttribute("aria-current") !== "false") return visible("work-refresh")
     return pin
   }
   if (!await visible("mobile-overview").isVisible()) await visible("switch-spaces").click()

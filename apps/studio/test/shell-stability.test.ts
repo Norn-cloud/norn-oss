@@ -145,3 +145,39 @@ test("initials skip the Arabic article", () => {
   expect(recordInitials("ألوان الشرق")).toBe("أش")
   expect(recordInitials("Northwind Trading")).toBe("NT")
 })
+
+test("a space never borrows the icon of an app inside it", () => {
+  const { spaces } = workNavigation([{ id: "receivables", title: "Receivables", accent: "indigo", space: "Finance", icon: "spaces" }], true)
+  expect(spaces.map(space => space.icon)).not.toContain("spaces")
+  const plain = workNavigation([{ id: "receivables", title: "Receivables", accent: "indigo", space: "Finance", icon: "chart" }], true)
+  expect(plain.spaces.map(space => space.icon)).not.toContain("chart")
+})
+
+test("every Studio page has its own address and unsaved edits hold their place", () => {
+  const app = read("app.contract"), designer = read("designer.contract")
+  for (const route of ["/studio/company/:section", "/studio/company/:section/:item", "/studio/apps/:app/:section", "/studio/apps/:app/:section/:item"])
+    expect(app).toContain(`"${route}"`)
+  for (const place of ["app", "section", "item"]) expect(designer).not.toMatch(new RegExp(`^  state ${place} =`, "m"))
+  expect(designer).toContain("derive holding = sending or edited.length > 0")
+  expect(designer).toContain("derive strayed = holding and")
+  expect(designer).toContain('testId="studio-elsewhere"')
+})
+
+test("built-in workspace names are translated and company names are not", () => {
+  const app = read("app.contract")
+  expect(app).toContain('id == "inbox" and label == "My work" ? t("My work") : id == "studio" and label == "Studio" ? t("Studio") : label')
+  expect(app).not.toContain("spaces=identity.spaces")
+})
+
+test("diagram controls take their own row", () => {
+  const flow = read("flow.contract")
+  const controls = flow.slice(0, flow.indexOf('aria-label="Canvas controls"')).split("\n").slice(-2).join("\n")
+  expect(controls).not.toContain("absolute")
+})
+
+test("the sidebar names a group only when its first page does not, and never lists a one-page app twice", () => {
+  const registry = read("registry.contract")
+  expect(registry).toContain("pin.pageIds.length > 1 and items.filter(item => item.id == pin.home and item.label == pin.label).length == 0)")
+  expect(registry).toContain("(item.owner == owner and !single.includes(owner))")
+  expect(registry).toContain("for item in items.filter(item => !single.includes(item.owner))")
+})

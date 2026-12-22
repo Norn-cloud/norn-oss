@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { inlineScripts } from "../scripts/script-policy.ts"
 import { runOperationsHost, type OperationsHostOptions } from "../scripts/operations-host.ts"
 
 const root = tmpdir()
@@ -208,4 +209,27 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   })
   expect(signedOut.status).toBe(200)
   expect((await fetch(recovered.url + "/api/me", { headers: { cookie: newCookie } })).status).toBe(401)
+})
+
+test("a Studio page address survives a reload and nothing else does", async () => {
+  const { host } = await setup()
+  const status = async (path: string) => (await fetch(host.url + path)).status
+  for (const path of ["/studio", "/studio/Apps", "/studio/company/apps", "/studio/company/apps/%2Brecords", "/studio/apps/time-off/workflow",
+    "/studio/apps/time-off/workflow/path%2Fpending", "/studio/apps/object%2Fcompany_leave/model"]) expect([path, await status(path)]).toEqual([path, 200])
+  for (const path of ["/studio/apps/time-off", "/studio/other/time-off/workflow", "/studio/apps/time-off/workflow/a/b", "/studio/app.js"])
+    expect([path, await status(path)]).toEqual([path, 404])
+})
+
+test("the page policy admits exactly the inline scripts of the build it serves", async () => {
+  const { host, config } = await setup()
+  const policy = async () => (await fetch(host.url + "/")).headers.get("content-security-policy")!
+  expect(await policy()).toContain("script-src 'self' 'wasm-unsafe-eval';")
+  const html = "<script>early()</script><script src=\"/app.js\"></script><script type=\"module\">late()</script>"
+  const hashes = inlineScripts(html)
+  expect(hashes).toHaveLength(2)
+  await writeFile(join(config.assets!, "script-policy.json"), JSON.stringify(hashes))
+  expect(await policy()).toContain(`script-src 'self' 'wasm-unsafe-eval' '${hashes[0]}' '${hashes[1]}';`)
+  expect(await policy()).not.toContain("script-src 'self' 'unsafe-inline'")
+  await writeFile(join(config.assets!, "script-policy.json"), JSON.stringify(["'unsafe-inline'"]))
+  expect(await policy()).toContain("script-src 'self' 'wasm-unsafe-eval';")
 })

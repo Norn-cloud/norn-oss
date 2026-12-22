@@ -9,23 +9,23 @@ export function group(id: string,label: string,icon: string,tone: string,pages: 
   return {id,label,icon,tone,pages:[first,...rest],...(caption ? {preview:{caption,values:[]}} : {})}
 }
 
-const markers = ["layers","package","globe","bookmark","calendar","document","chart","book","flows","people"]
+const markers = ["spaces","layers","package","globe","bookmark","calendar","document","chart","book","flows","people"]
 
-function distinct(taken: Set<string>,wanted: string[]) {
-  const icon = [...wanted,...markers].find(name => !taken.has(name)) ?? wanted[0]!
+function distinct(taken: Set<string>) {
+  const icon = markers.find(name => !taken.has(name)) ?? markers[0]!
   taken.add(icon)
   return icon
 }
 
 export function workNavigation(apps: AuthorizedApp[],designer: boolean,labels: WorkLabels = {work:"My work",studio:"Studio"}) {
   const inbox = choice(labels.work,"inbox","indigo",labels.work,"@inbox")
-  const taken = new Set(["inbox",...(designer ? ["layers"] : [])])
+  const taken = new Set(["inbox",...(designer ? ["layers"] : []),...apps.map(app => app.icon)])
   const spaceNames = [...new Set(apps.map(app => app.space))]
   const groups = spaceNames.map(name => {
     const pages = apps.filter(a => a.space === name)
     const home = pages[0]!
     const short = Array.from(name.trim())[0]?.toUpperCase() ?? ""
-    return {name,pages,home,space:choice(name,distinct(taken,pages.map(page => page.icon)),home.accent,short,"group-" + home.id)}
+    return {name,pages,home,space:choice(name,distinct(taken),home.accent,short,"group-" + home.id)}
   })
   const spaces = [choice(labels.work,"inbox","indigo",labels.work,"inbox"),...groups.map(g => g.space),
     ...(designer ? [choice(labels.studio,"layers","violet",labels.studio,"studio")] : [])]

@@ -56,7 +56,9 @@ export function studio(url:string): SweepConfig {
                 await tab.click()
                 await visible("switch-spaces").click()
               }
-              return visible("shortcut-" + item.id)
+              await visible("mobile-overview").waitFor()
+              const link = visible("shortcut-" + item.id)
+              return await link.isVisible() ? link : visible("applet-" + item.owner)
             }
             const rail = page.locator('[data-testid^="rail-"]:visible').first()
             const active = (await rail.getAttribute("data-testid"))!.slice(5)
@@ -67,7 +69,7 @@ export function studio(url:string): SweepConfig {
           },
           async ready(page) {
             const id = page.viewportSize()!.width < 820 ? "mobile-" + item.id : "page-" + space.id + "-" + item.id
-            await page.getByTestId(id).and(page.locator('[aria-current="page"]:visible')).waitFor()
+            await page.getByTestId(id).or(page.getByTestId("pin-" + space.id + "-" + item.owner)).and(page.locator('[aria-current="page"]:visible')).waitFor()
             await page.getByTestId("loading-rows").filter({visible:true}).first().waitFor({state:"hidden"})
           },
         }))
