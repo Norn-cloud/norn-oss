@@ -3,9 +3,10 @@ import { layoutGraph, type Graph } from "../exact/graph.ts"
 import { workflowDiagnostics } from "../exact/flow-graph.ts"
 import { dataGraph } from "../exact/data-graph.ts"
 import { modelGraph } from "../exact/model-graph.ts"
-import { link, pill } from "../exact/graph.ts"
+import { fact, link, pill } from "../exact/graph.ts"
 import { workflowGraph } from "../exact/workflow-graph.ts"
 import type { AppDesign } from "../exact/blueprint.ts"
+import { readFileSync } from "node:fs"
 
 function assert(ok: unknown, detail: string): asserts ok {
   if (!ok) throw Error(detail)
@@ -131,4 +132,8 @@ manyRoutes.model.steps=Array.from({length:20},(_,index)=>({key:`route_${index}`,
 const wideBranches=layoutGraph(workflowGraph(manyRoutes,true),837)
 tidy(wideBranches)
 assert(wideBranches.edges.filter(edge=>edge.from==="@").every(edge=>edge.startY===wideBranches.edges[0]!.startY),"many branches leave the start at one point")
+const graphContract=readFileSync(new URL("../exact/graph.contract",import.meta.url),"utf8")
+const shapeKeys=(name:string)=>[...graphContract.matchAll(new RegExp(`^shape ${name}\\n((?:  .+\\n)+)`,"gm"))].flatMap(match=>match[1]!.trim().split("\n").map(line=>line.trim().split(":")[0]!)).sort().join()
+for (const [name,value] of Object.entries({GraphFact:fact("",""),GraphCard:pill("",{}),GraphLink:link("","",""),GraphNode:workflow.nodes[0]!,GraphEdge:workflow.edges[0]!}))
+  assert(shapeKeys(name)===Object.keys(value).sort().join(),`graph.contract ${name} carries every value the diagram uses`)
 console.log(`structural · ${workflow.nodes.length} workflow nodes · ${data.cards.length} data cards · ${drawnModel.cards.length} objects`)
