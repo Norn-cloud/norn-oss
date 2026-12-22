@@ -635,7 +635,10 @@ component App
     else
       openPublished(page)
   action visitWork(page: string, id: string)
-    follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
+    if nav.tab == "studio"
+      openPublished(page)
+    else
+      follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
   action workList(page: string)
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive accessSettled = (!accessReady or (!pending(access) and (scoped or failed(access)))) and (!watchingOrders or bookReady or (!pending(b) and failed(b)))

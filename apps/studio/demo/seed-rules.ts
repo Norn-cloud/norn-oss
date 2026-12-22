@@ -57,7 +57,7 @@ export async function seedRules(url: string) {
   await run("vocabulary", "record", "save", { en: "order", ar: "طلب" })
   for (const person of people) await run("access", "person:" + person.id, "change", { duty: source + "_editor" })
   const edit = { "edit.row": "create", "edit.column": "order_cost", "edit.part": "", "edit.label": "" }
-  await run("rules", "", "add", { ...edit, "edit.operator": "gt", "edit.value": String(limit), "edit.label": "This order is over the limit" })
+  await run("rules", "", "add", { ...edit, "edit.operator": "gt", "edit.value": String(limit), "edit.label": "Over the order limit" })
   await publish()
 
   const record = recorder(await engine(await member(url, "sam", rulesWorkspace.id), rulesWorkspace.id))

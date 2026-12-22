@@ -214,6 +214,8 @@ component RuleEditor
       typed = fields.map(f => RuleTyped(key=f.key, value=(match values.at(f.index) { case some(v) => v, case none => f.value })))
   action command(id: string, row: string, field: string, part: string, sign: string, value: string, label: string)
     forget()
+    sent = id
+    landing = open != "" and id == "cell" and part != "" ? "rule-line-value-" + part : ""
     if id == "remove"
       open = ""
     send(id, inputs.map(f => f.key == "edit.row" ? row : f.key == "edit.column" ? field : f.key == "edit.part" ? part : f.key == "edit.operator" ? sign : f.key == "edit.value" ? value : f.key == "edit.label" ? label : f.value))
@@ -227,6 +229,13 @@ component RuleEditor
     focus("rule-port")
   action addRule
     show("+", "")
+  state sent = ""
+  state landing = ""
+  task land when landing != "" and !busy key=`${stamp}/${landing}/${problem}`
+    after(50, arrive)
+  action arrive
+    focus(landing)
+    landing = ""
   state asked: GridEvent[] = []
   state turn = 0
   action act(e: GridEvent)
@@ -267,7 +276,7 @@ component RuleEditor
           button class=StudioPress press=addRule disabled=busy border-radius="radius.pill" testId="rule-add"
             image glyph("plus") class=IconSmall aria-hidden=true
             text t("Add rule")
-        if problem != ""
+        if problem != "" and !(open == "+" and sent == "add") and (open == "" or sent != "cell")
           text problem role="alert" font="type.row" color="ink.rose" padding=(compact ? "0 0 12px" : "12px 16px 0") overflow-wrap="anywhere" testId="rule-problem"
         if pastProblem != ""
           text pastProblem role="alert" font="type.row" color="ink.rose" padding=(compact ? "0 0 12px" : "12px 16px 0") overflow-wrap="anywhere" testId="rule-past-problem"
@@ -303,11 +312,11 @@ component RuleEditor
               image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
           if open == "+"
             for once in [stamp] key=once
-              RuleStart(sheet=sheet, busy=busy, command=command)
+              RuleStart(sheet=sheet, busy=busy, problem=(sent == "add" ? problem : ""), command=command)
           match opened
             case some(r)
               if column != "past"
-                RuleCard(rule=r, sheet=sheet, column=column, busy=busy, command=command, fill=fill)
+                RuleCard(rule=r, sheet=sheet, column=column, busy=busy, problem=(sent == "cell" ? problem : ""), command=command, fill=fill)
               if current(drawn) and !looking and drawn.own.title != ""
                 for once in [open] key=once
                   RulePastList(past=drawn.own, busy=busy, fill=fill)
@@ -352,6 +361,7 @@ component RuleCard
     sheet: RuleSheet
     column: string
     busy: bool
+    problem: string
     command: action
     fill: action
   derive sample = first(sheet.samples.filter(s => s.row == rule.key))
@@ -366,11 +376,11 @@ component RuleCard
   view
     column gap="space.md" min-width=0
       for part in rule.parts.filter(p => column == "+" or column == "" or p.field == column) key=`${part.id}/${part.field}/${part.operator}/${part.value}`
-        RuleLine(rule=rule, part=part, sheet=sheet, busy=busy, command=command)
+        RuleLine(rule=rule, part=part, sheet=sheet, busy=busy, problem=problem, command=command)
       if column != "" and (column == "+" or rule.parts.filter(p => p.field == column).length == 0)
         text t("Add a condition") font="type.meta" color="ink.muted"
         for once in [`${rule.key}/${rule.parts.length}/${column}`] key=once
-          RuleLine(rule=rule, part=RulePart(id="", field=(column == "+" ? "" : column), operator="", value="", need=false), sheet=sheet, busy=busy, command=command)
+          RuleLine(rule=rule, part=RulePart(id="", field=(column == "+" ? "" : column), operator="", value="", need=false), sheet=sheet, busy=busy, problem=problem, command=command)
       if column == "" or column == "+"
         column gap="space.xs" min-width=0
           text t("And the person is") font="type.row" color="ink.muted"
@@ -454,15 +464,17 @@ component RuleValueField
     value: string
     typing: action
     busy: bool
+    wrong: bool
+    hintId: string
     tid: string
   view
     column flex=1 min-width=0
       if kind == "bool"
-        OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=value, label=t("Value"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=typing, tid=tid)
+        OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=value, label=t("Value"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId=hintId, pick=typing, tid=tid)
       else if kind == "date"
-        input class=StudioText appearance="none" type="date" value=value id=tid input=typing aria-label=t("Value") disabled=busy testId=tid
+        input class=StudioText appearance="none" type="date" value=value id=tid input=typing aria-label=t("Value") aria-invalid=wrong aria-describedby=hintId testId=tid
       else
-        input class=StudioText inputmode=(kind == "int" ? "numeric" : "text") value=value id=tid input=typing aria-label=t("Value") placeholder=t("Value") disabled=busy testId=tid
+        input class=StudioText inputmode=(kind == "int" ? "numeric" : "text") value=value id=tid input=typing aria-label=t("Value") placeholder=t("Value") aria-invalid=wrong aria-describedby=hintId testId=tid
 
 component RuleLine
   props
@@ -470,21 +482,29 @@ component RuleLine
     part: RulePart
     sheet: RuleSheet
     busy: bool
+    problem: string
     command: action
   state field = part.field
   state sign = part.operator
   state value = part.value
+  state tried = false
   derive kind = match first(sheet.fields.filter(f => f.key == field)) { case some(f) => f.kind, case none => "" }
   derive ready = field != "" and sign != "" and (wordless(sign) or value.trim() != "") and (field != part.field or sign != part.operator or value != part.value)
+  derive fault = !tried or busy ? "" : kind == "int" and value.trim() == "" and !wordless(sign) ? t("Enter a whole number.") : problem
+  derive faultId = "rule-line-problem-" + part.id
   action chooseField(id: string)
+    tried = false
     field = id
     sign = (match first(sheet.fields.filter(f => f.key == id)) { case some(f) => f.kind, case none => "" }) == "int" ? "gt" : "eq"
     value = ""
   action chooseSign(id: string)
+    tried = false
     sign = id
   action typing(next: string)
+    tried = false
     value = next
   action save
+    tried = true
     if ready and !busy
       command("cell", rule.key, field, part.id, sign, value.trim(), "")
   action entered(k: string, e: KeyboardEvent)
@@ -501,7 +521,9 @@ component RuleLine
           column flex=1 min-width=0
             OptionPicker(items=signsFor(kind).map(id => PickItem(id=id, label=signText(id), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("rule-line-sign-" + part.id))
           if !wordless(sign)
-            RuleValueField(kind=kind, value=value, typing=typing, busy=busy, tid=("rule-line-value-" + part.id))
+            RuleValueField(kind=kind, value=value, typing=typing, busy=busy, wrong=(fault != ""), hintId=(fault == "" ? "" : faultId), tid=("rule-line-value-" + part.id))
+        if fault != ""
+          text fault id=faultId role="alert" font="type.meta" color="ink.rose" overflow-wrap="anywhere" testId="rule-line-problem"
         row gap="space.md" align-items="center"
           button class=StudioPress press=save disabled=(!ready or busy) background-color="action.fill" color="action.text" border-radius="radius.pill" testId=("rule-line-save-" + part.id)
             text (part.id == "" ? t("Add condition") : t("Save condition"))
@@ -520,6 +542,7 @@ component RuleStart
   props
     sheet: RuleSheet
     busy: bool
+    problem: string
     command: action
   state on = "create"
   state field = ""
@@ -567,7 +590,7 @@ component RuleStart
             column flex=1 min-width=0
               OptionPicker(items=signsFor(kind).filter(id => id != "present").map(id => PickItem(id=id, label=signText(id), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid="rule-start-sign")
             if !wordless(sign)
-              RuleValueField(kind=kind, value=value, typing=typing, busy=busy, tid="rule-start-value")
+              RuleValueField(kind=kind, value=value, typing=typing, busy=busy, wrong=(tried and unvalued), hintId="", tid="rule-start-value")
         if tried and unvalued
           RuleMissing(text=t("Enter a value."), tid="rule-start-value")
       column gap="space.xs" min-width=0
@@ -575,5 +598,7 @@ component RuleStart
         input id="rule-start-label" class=StudioText value=label input=saying key=entered aria-invalid=(tried and label.trim() == "") aria-label=t("Refuse and say") placeholder=t("What to change, or who can help") disabled=busy testId="rule-start-label"
         if tried and label.trim() == ""
           RuleMissing(text=t("Write the message people will see."), tid="rule-start-label")
+      if problem != "" and !busy
+        RuleMissing(text=problem, tid="rule-start")
       button class=StudioPress press=save disabled=busy background-color="action.fill" color="action.text" border-radius="radius.pill" align-self="flex-start" testId="rule-start-save"
         text t("Add rule")

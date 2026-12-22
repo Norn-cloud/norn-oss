@@ -95,17 +95,16 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const people: GridOption[] = [["", "Anyone"], ["creator", "Who created it"], ["updater", "Who last changed it"], ["both", "Who created or changed it"]].map(([value, label]) => ({ value: value!, label: say(label!) }))
   const flagged = new Map(sheet.findings.map(item => [item.key, item.kind]))
   const personal = sheet.rows.some(row => row.person)
-  const outcome: GridColumnInput = { id: "label", label: say("Refuse and say"), kind: "text", width: narrow ? 210 : 230, editor: "text" }
+  const outcome: GridColumnInput = { id: "label", label: say("Refuse and say"), kind: "text", width: narrow ? 210 : 166, editor: "text" }
   const columns: GridColumnInput[] = [
-    { id: "order", label: "#", kind: "text", width: 88, editor: "custom" },
-    ...(tried || looking ? [{ id: "past", label: say("Would refuse"), kind: "text" as const, width: 116, editor: "custom" as const }] : []),
+    { id: "order", label: "#", kind: "text", width: 84, editor: "custom" },
+    ...(tried || looking ? [{ id: "past", label: say("Would refuse"), kind: "text" as const, width: 104, editor: "custom" as const }] : []),
     ...(narrow ? [outcome] : []),
-    { id: "on", label: say("Action"), kind: "text", width: 140, editor: "choice", options: choices },
-    ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: 130, editor: "custom" })),
+    { id: "on", label: say("Action"), kind: "text", width: choices.some(choice => choice.label.length > 12) ? 140 : 108, editor: "choice", options: choices },
+    ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: 112, editor: "custom" })),
     ...(personal ? [{ id: "person", label: say("And the person is"), kind: "text" as const, width: 196, editor: "choice" as const, options: people }] : []),
-    { id: "add", label: say("More"), kind: "text", width: 108, editor: "custom" },
+    { id: "add", label: say("More"), kind: "text", width: 92, editor: "custom" },
     ...(narrow ? [] : [outcome]),
-    { id: "live", label: say("On"), kind: "text", width: 72, editor: "switch" },
   ]
   const cell = (row: RuleRow, field: RuleField): GridValueInput => {
     const parts = row.parts.filter(part => part.field === field.key)
@@ -134,12 +133,12 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   })
   const rows = sheet.rows.map((row): GridSourceRow => {
     const { values, ...rest } = line(row)
-    return { ...rest, values: { ...(row.off ? Object.fromEntries(Object.entries(values).map(([key, value]) => [key, quiet(value)])) : values), live: row.off ? "false" : "true" } }
+    return { ...rest, values: row.off ? Object.fromEntries(Object.entries(values).map(([key, value]) => [key, quiet(value)])) : values }
   })
   const fixed = (text: string): GridValueInput => ({ value: text, text, editor: "" })
   const foot: GridSourceRow = {
     key: "@otherwise", fixed: true, lit: verdict.row === "@otherwise",
-    values: { order: fixed(say("Otherwise")), on: fixed(say("Anything else")), person: fixed(say("Anyone")), ...Object.fromEntries(used.map(field => ["field/" + field.key, fixed(say("Any"))])), live: fixed(" "), past: fixed(" "), add: fixed(" "), label: { ...fixed(say("Allow")), tone: "emerald" } },
+    values: { order: fixed(say("Otherwise")), on: fixed(say("Anything else")), person: fixed(say("Anyone")), ...Object.fromEntries(used.map(field => ["field/" + field.key, fixed(say("Any"))])), past: fixed(" "), add: fixed(" "), label: { ...fixed(say("Allow")), tone: "emerald" } },
   }
   return { grid: gridData({ columns, rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: true, ...at }), verdict, notices, past: summary, own }
 }
