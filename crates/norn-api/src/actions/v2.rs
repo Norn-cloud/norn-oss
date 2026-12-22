@@ -32,6 +32,7 @@ use crate::scope::CellScope;
 
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
 const TOKEN_TTL_MS: u64 = 60_000;
+const PERMIT_ATTEMPTS: u8 = 4;
 
 fn original_receipt<E: SqlEngine>(
     store: &norn_cell::HostStore<E>,
@@ -248,8 +249,12 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         return Some((StatusCode::OK, rendered));
     }
     let subject = principal.subject.clone();
-    let permitted = message(action, verb, body.as_bytes())
-        .is_ok_and(|msg| hosted.permits(host, &subject, msg, now_ms));
+    let Some((permitted, mut cell)) = permitted_cell(host, || {
+        message(action, verb, body.as_bytes())
+            .is_ok_and(|msg| hosted.permits(host, &subject, msg, now_ms))
+    }) else {
+        return Some(refused(&internal()));
+    };
     let readable = |cell: &Cell<E>, key: &FactKey| key_readable(host, access, &subject, cell, key);
     let caller = Caller {
         principal,
@@ -257,14 +262,30 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         permitted,
         readable: &readable,
     };
-    let Ok(mut cell) = host.cell() else {
-        return Some(refused(&internal()));
-    };
     Some(
         hosted.dispatch_json(&mut *cell, &caller, path, body.as_bytes(), || {
             may_disclose(host, &subject, action)
         }),
     )
+}
+
+fn head<E: SqlEngine>(cell: &Cell<E>) -> Option<u64> {
+    cell.owner().read().head_commit_seq().ok()
+}
+
+fn permitted_cell<E: SqlEngine>(
+    host: &DevHost<E>,
+    permits: impl Fn() -> bool,
+) -> Option<(bool, crate::host::CellGuard<'_, E>)> {
+    for _ in 0..PERMIT_ATTEMPTS {
+        let before = head(&host.cell().ok()?)?;
+        let permitted = permits();
+        let cell = host.cell().ok()?;
+        if !permitted || head(&cell)? == before {
+            return Some((permitted, cell));
+        }
+    }
+    Some((false, host.cell().ok()?))
 }
 
 fn may_disclose<E: SqlEngine>(host: &DevHost<E>, actor: &str, action_id: &str) -> bool {

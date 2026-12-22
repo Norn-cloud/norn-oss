@@ -109,9 +109,10 @@ fn capability_and_snapshot_routes_enforce_the_mandate() -> Test {
         include_str!("../../../tests/fixtures/decision_basis.ts.txt"),
         r#"
 export const issue = Norn.action(d, { id: "issue", produces: { mandate: Mandate }, decide: ctx => ({ write: { mandate: { company_id: "north", branch_id: "east", principal_id: ctx.actor.id, action_id: "ops.finish", grant_state: "active", valid_from: "2020-01-01", valid_until: "2099-01-01" } } }) })
+export const regrade = Norn.action(d, { id: "regrade", pins: { mandate: Mandate }, input: { state: Mandate.properties.grant_state }, decide: ctx => ({ write: { mandate: { grant_state: ctx.input.state } } }) })
 "#
     );
-    let held = json!({
+    let mut held = json!({
         "mandate_org": "org_demo", "mandate_env": "dev", "mandate_type": "ops.Mandate",
         "mandate_id": "held", "mandate_version": "1", "mandate_action": "ops.finish",
         "company_id": "north", "branch_id": "east",
@@ -142,7 +143,36 @@ export const issue = Norn.action(d, { id: "issue", produces: { mandate: Mandate 
             run("finish/snapshot", &finish, status)?;
         }
         Ok(())
-    })
+    })?;
+    held["mandate_version"] = json!("2");
+    for (state, decision, status) in [("active", "allow", 200), ("revoked", "deny", 403)] {
+        serve(&source, &held, |call| {
+            let run = |action: &str, input: &Value, status| {
+                let path = format!("/v2/actions/ops.{action}");
+                let body = json!({
+                    "ids": match action {
+                        "create" => json!({"entry": "e1"}),
+                        "issue" | "regrade" => json!({"mandate": "held"}),
+                        _ => json!({"entry": "e1", "mandate": "held"}),
+                    },
+                    "input": input, "idempotencyKey": action
+                });
+                call("staff", &path, Q_DEV, &body.to_string(), status)
+            };
+            run(
+                "create",
+                &json!({"company": "north", "branch": "east"}),
+                200,
+            )?;
+            run("issue", &json!({}), 200)?;
+            run("regrade", &json!({"state": state}), 200)?;
+            let token = run("finish/capability", &json!({}), 200)?;
+            assert_eq!(token.pointer("/claims/decision"), Some(&json!(decision)));
+            run("finish/snapshot", &json!({}), status)?;
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[test]
