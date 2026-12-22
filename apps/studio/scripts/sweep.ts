@@ -1,4 +1,4 @@
-import { checkBudget, checkFindings, testBudget, repetitions, summarize, type Timings, type Timing } from "./sweep-budget.ts"
+import { overBudget, checkBudget, checkFindings, testBudget, repetitions, summarize, type Timings, type Timing } from "./sweep-budget.ts"
 import { record, type Journey } from "./sweep-record.ts"
 import assert from "node:assert/strict"
 import { mkdirSync, writeFileSync } from "node:fs"
@@ -22,8 +22,10 @@ export type SweepConfig = {
   routes:(browser:Browser,errors:string[])=>Promise<Screen[]>
   journeys?:Record<string,Journey>
   budget?:string
+  noise?:string
   findingsBudget?:string
   chromeBudget?:string
+  localeBudget?:string
   leave?:(page:Page)=>Promise<void>
   breakpoints?:number[]
   configure?:(page:Page,locale:string,theme:string)=>Promise<void>
@@ -110,9 +112,9 @@ function report(out:string, rows:Result[],errors:string[],timings:Timings) {
   const failed = rows.filter(row => row.error).length
   const timingCells = (metrics:Timings[string]) => Object.entries(metrics).map(([field,m]) => {
     const format = (n:number) => field === "cls" ? n.toFixed(5) : n+" ms"
-    const limit = m.limit === undefined ? "" : " / "+format(m.limit)
+    const limit = m.limit === undefined ? "" : " / "+format(m.limit)+" + "+format(m.band ?? 0)
     const value = field+" "+format(m.median)+" ("+format(m.min)+"–"+format(m.max)+")"+limit
-    return m.limit !== undefined && m.median > m.limit ? "<strong>"+value+"</strong>" : value
+    return overBudget(m) ? "<strong>"+value+"</strong>" : value
   }).join(" · ")
   const table = Object.entries(timings).map(([name,metrics]) =>
     `<tr><th>${escape(name)}</th><td>${timingCells(metrics)}</td></tr>`).join("")
@@ -127,8 +129,8 @@ function report(out:string, rows:Result[],errors:string[],timings:Timings) {
 <p>Click to first visible change and last geometry change, followed by 200 ms of stability.
 CLS excludes recent input. Stability excludes continuously animated decorations marked aria-hidden. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
 <p>Each screen shows the median and minimum–maximum over three passes. Findings and media are from pass one.
-The gate compares the median of each group’s three per-pass peaks with its limit. Receipt measures action to confirmation.</p>
-<details><summary>Group medians (minimum–maximum) / limits</summary><table>${table}</table></details>
+The gate compares the median of three per-pass peaks with the limit plus the measured noise band. CLS has no band and the target is below 0.1. Receipt measures action to confirmation.</p>
+<details><summary>Group medians (minimum–maximum) / limit + band</summary><table>${table}</table></details>
 <label>Filter <input id="query" type="search" placeholder="Route, role or width"></label>
 <label><input id="problems" type="checkbox"> Only screens with findings</label>
 <pre>${escape(errors.join("\n"))}</pre><main>${cards.join("")}</main>
@@ -267,10 +269,10 @@ export async function runSweep(config:SweepConfig) {
       else delete row.ms
     }
     const complete = !errors.length && rows.every(row => !row.error && row.ms)
-    const timing = checkBudget(config.budget,out,rows)
+    const timing = checkBudget(config.budget,out,rows,config.noise)
     timings = timing.timings
     const write = process.argv.includes("--write") && complete && !timing.errors.some(error => error.startsWith("Missing "))
-    errors.push(...checkFindings(config.findingsBudget,out,rows,write,config.chromeBudget),...timing.errors)
+    errors.push(...checkFindings(config.findingsBudget,out,rows,write,config.chromeBudget,config.localeBudget),...timing.errors)
   } catch (error) {
     errors.push(String(error))
     throw error

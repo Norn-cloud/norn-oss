@@ -14,8 +14,10 @@ export function studio(url:string): SweepConfig {
     url,
     journeys,
     budget:"sweep-budget.json",
+    noise:"sweep-noise.json",
     findingsBudget:"sweep-findings.json",
     chromeBudget:"sweep-chrome.json",
+    localeBudget:"sweep-locale.json",
     leave:leaveSample,
     breakpoints:[819,820,1019,1020],
     async configure(page,locale,theme) {
