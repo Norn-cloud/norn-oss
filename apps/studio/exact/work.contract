@@ -2454,7 +2454,7 @@ component WorkLookup
     if onlyOption(field, value)
       text optionLabel(field.options, value) font="type.strong" color="ink.primary" padding-top="space.md" padding-bottom="space.md" overflow-wrap="anywhere" aria-describedby=hintId testId=`step-${field.key}-chosen`
     else
-      OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note=(plain or o.label.includes(o.id) ? "" : o.id))), selected=value, label=(field.required ? field.label : field.label + " " + t("(optional)")), empty=(field.options.length == 0 and field.code != "known" ? t("Nothing to choose from") : t("Choose")), entry=true, optional=!field.required, typed=(field.code == "known"), busy=busy, hintId=hintId, pick=pick, tid=`step-${field.key}`)
+      OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note=(plain or (field.kind == "enum" and o.unit == "") or o.label.includes(o.id) ? "" : o.id))), selected=value, label=(field.required ? field.label : field.label + " " + t("(optional)")), empty=(field.options.length == 0 and field.code != "known" ? t("Nothing to choose from") : t("Choose")), entry=true, optional=!field.required, typed=(field.code == "known"), busy=busy, hintId=hintId, pick=pick, tid=`step-${field.key}`)
 
 component WorkDay
   props

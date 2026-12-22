@@ -176,7 +176,7 @@ describe("generated surfaces", () => {
     const order = model.objects.find(item => item.type === "shop.Order")!
     expect([order.columns, order.sort, order.primary]).toEqual([["customer", "amount_minor"], { field: "placed", descending: true }, "shop.submit"])
     expect(() => appletSpec({ format: "norn-applet/1", objects: { "shop.Order": { columns: ["missing"] } } }, artifacts)).toThrow("does not have")
-    expect(() => appletSpec({ format: "norn-applet/1", objects: { "shop.Order": { icon: "rocket" } } }, artifacts)).toThrow()
+    expect(appletSpec({ format: "norn-applet/1", objects: { "shop.Order": { icon: "rocket" } } }, artifacts).objects).toEqual({ "shop.Order": {} })
     expect(() => appletSpec({ format: "norn-applet/1", objects: { "shop.Voucher": { hidden: true } } }, artifacts)).toThrow("unreachable")
     expect(() => appletSpec({ format: "norn-applet/1", extra: 1 })).toThrow()
   })

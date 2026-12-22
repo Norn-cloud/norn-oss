@@ -3,7 +3,7 @@ import { walked, type Measure, type Trace } from "./generated-measures.ts"
 import type { GeneratedAction, GeneratedField, GeneratedObject } from "./generated-model.ts"
 import { timelineData, type TimelineData, type TimelineInput } from "./timeline.ts"
 import { minorUnits, money, recordInitials, type CellRow } from "./work-items.ts"
-import { formatNumber, localDate } from "./record-model.ts"
+import { formatNumber, localDate, localDayOf } from "./record-model.ts"
 
 export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 6, events: 3, lines: 5, more: 45 } as const
 
@@ -119,13 +119,14 @@ export function detailSteps(object: GeneratedObject, state: string, events: read
   return route.map((id, i) => {
     const event = i <= at ? events.find(item => item.to === id) : undefined
     return { id, label: word(id), state: i < at ? "done" : i > at ? "upcoming" : stopped ? "stopped" : i === route.length - 1 ? "done" : "current",
-      by: event?.by ?? "", initials: event?.by ? recordInitials(event.by) : "", at: event?.at ? localDate(event.at.slice(0, 10), locale) : "" }
+      by: event?.by ?? "", initials: event?.by ? recordInitials(event.by) : "", at: event?.at ? localDate(localDayOf(event.at), locale) : "" }
   })
 }
 
 export function detailEvents(events: readonly TraceEvent[], now: number, locale: string): TimelineData {
-  const timed = events.filter(event => event.at.includes("T"))
-  const shown = events.filter(event => event.at && (event.at.includes("T") || !timed.some(other => other.title === event.title && other.by === event.by))).slice(0, detailLimits.events)
+  const source = (event: TraceEvent) => Number(event.id.slice(0, event.id.indexOf(":")))
+  const told = (event: TraceEvent) => events.some(other => other.title === event.title && other.by === event.by && (other.at.includes("T") || other.at === event.at && source(other) < source(event)))
+  const shown = events.filter(event => event.at && (event.at.includes("T") || !told(event))).slice(0, detailLimits.events)
   return timelineData(shown.map((event): TimelineInput => ({ id: event.id, at: event.at.includes("T") ? Date.parse(event.at) : event.at, title: event.title, detail: event.by, initials: event.by ? recordInitials(event.by) : "",
     icon: "activity", tone: "neutral", refused: false, fold: "" })), { now, open: [], locale, foldTitle: () => "", grouped: false })
 }
