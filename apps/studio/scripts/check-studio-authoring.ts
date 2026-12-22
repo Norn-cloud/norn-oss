@@ -141,7 +141,7 @@ export async function login(host: Host, id: string) {
   return {pin,send,me,profile,get,run,submit,release,queue,act}
 }
 
-const finance = new Set(["cash-count","till-oversight"])
+const finance = new Set(["cash-count","receivables","till-oversight"])
 
 function lawfulDetail(app: string, item: Awaited<ReturnType<typeof loadQueue>>["detail"][number]) {
   const at = `${app} ${item.id}`, layers = item.layers[0]
@@ -638,9 +638,9 @@ async function setup(host: Host) {
   assert(!JSON.stringify(await kim.me()).includes("المصروف"))
   const history = (await kim.queue("E-3")).detail[0]?.history ?? []
   assert.deepEqual(history.map(entry => entry.label),["Approve","Submit for review","Return","Submit for review","Edited","Created"])
-  assert.deepEqual([history[0]?.by,history[0]?.value],["kim","Pending → Approved"])
-  assert.deepEqual([history[2]?.by,history[2]?.value],["kim","Pending → Draft"])
-  assert.deepEqual([history.at(-1)?.by,history.at(-1)?.value],["sam","Draft"])
+  assert.deepEqual([history[0]?.by,history[0]?.value],["KIM","Pending → Approved"])
+  assert.deepEqual([history[2]?.by,history[2]?.value],["KIM","Pending → Draft"])
+  assert.deepEqual([history.at(-1)?.by,history.at(-1)?.value],["SAM","Draft"])
   const protectedEndpoint = "/api/host/v1/cell/definitions:apply" + scope
   const revision = (await sam.me()).revision
   const headers = {...sam.pin,"x-norn-revision":revision}
