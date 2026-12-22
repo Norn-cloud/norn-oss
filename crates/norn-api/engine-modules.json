@@ -357,11 +357,6 @@
       "reachable": true
     },
     {
-      "id": "norn-checker/agent",
-      "source": "crates/norn-checker/src/lib.rs",
-      "reachable": false
-    },
-    {
       "id": "norn-checker/answerable",
       "source": "crates/norn-checker/src/lib.rs",
       "reachable": true

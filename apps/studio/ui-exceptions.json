@@ -156,13 +156,6 @@
       "expires": "2027-02-28"
     },
     {
-      "subject": "module:norn-checker/agent",
-      "mode": "see",
-      "owner": "checker",
-      "reason": "No host reaches this analysis. Connect it to the check or remove it.",
-      "expires": "2027-02-28"
-    },
-    {
       "subject": "module:norn-checker/consumption",
       "mode": "see",
       "owner": "checker",

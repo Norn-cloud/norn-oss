@@ -1,7 +1,6 @@
 #![deny(clippy::disallowed_types)]
 
 pub mod admission_analysis;
-pub mod agent;
 pub mod answerable;
 pub mod artifact_set;
 pub mod cardinality;
@@ -60,7 +59,6 @@ pub mod v2_ext;
 mod v2_mc;
 mod webhook_binding;
 
-pub use agent::{AgentContext, check_agent};
 pub use answerable::{
     ANSWERABLE_FORMAT, AnswerabilityBlocker, AnswerabilityContext, AnswerabilityReport,
     AnswerabilityRequest, ResolvedItem, ResolvedItemKind, check_answerable,
