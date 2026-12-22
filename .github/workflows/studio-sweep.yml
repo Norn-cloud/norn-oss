@@ -28,9 +28,89 @@ on:
         description: Build only the release CLI of this commit and keep it as an artifact, without a release
         type: boolean
         default: false
+      pages:
+        description: Build only the sample's Studio pages for this address
+        type: string
+        default: ""
+      base:
+        description: Folder the sample's pages live under, / or /demo/
+        type: string
+        default: /
+      commit:
+        description: Pushed commit to build the sample's pages from, this branch when empty
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
+  pages:
+    if: ${{ inputs.pages }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      EXACT_STUDIO_PREBUILT_ONLY: "1"
+      EXACT_CHECKOUT: ${{ github.workspace }}/sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Take the published CLI whose engine sources match
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          commit=$(git merge-base origin/main HEAD)
+          git diff --quiet "$commit" HEAD -- crates Cargo.toml Cargo.lock .cargo
+          gh release download "cli-$commit" -R "$GITHUB_REPOSITORY" -p norn-linux-x86_64.tar.gz -p SHA256SUMS -D release
+          (cd release && sha256sum --check --ignore-missing SHA256SUMS)
+          mkdir -p cli
+          tar -xzf release/norn-linux-x86_64.tar.gz -C cli norn
+          ln -s "$GITHUB_WORKSPACE/registry" cli/registry
+          echo "$GITHUB_WORKSPACE/cli" >> "$GITHUB_PATH"
+      - name: Fetch pinned Exact web tools
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50627707275
+          name: exact-tools-linux-x86_64-bd65cc14
+          path: tools-bundle
+      - name: Install checked tools and packages
+        run: |
+          set -euo pipefail
+          git init -q sdk
+          git -C sdk fetch --no-tags --depth=1 https://github.com/expo/exact.git bd65cc14719c60eec5823098dd8f2d532248ff55
+          git -C sdk checkout --detach FETCH_HEAD
+          (cd sdk && bun install --frozen-lockfile)
+          python3 scripts/tools/install-exact.py --archive tools-bundle/exact-tools.tar.gz \
+            --sha256 ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76846527 --checkout "$EXACT_CHECKOUT"
+          (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
+          (cd apps/studio && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
+      - name: Build the pages for one address
+        working-directory: apps/studio
+        env:
+          EXACT_STUDIO_SAMPLE: "1"
+          EXACT_STUDIO_ID: cloud.norn.demo
+          EXACT_STUDIO_ORIGIN: ${{ inputs.pages }}
+          EXACT_STUDIO_BASE: ${{ inputs.base }}
+        run: |
+          set -euo pipefail
+          bash scripts/exact-studio.sh operations
+          for dir in dist/work ../../dist/work; do if [[ -d $dir ]]; then mv "$dir" "$GITHUB_WORKSPACE/pages"; break; fi; done
+          test -s "$GITHUB_WORKSPACE/pages/web/index.html"
+          git rev-parse HEAD > "$GITHUB_WORKSPACE/pages/commit.txt"
+          tar -czf "$GITHUB_WORKSPACE/pages.tar.gz" -C "$GITHUB_WORKSPACE/pages" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sample-pages
+          path: pages.tar.gz
+          if-no-files-found: error
+          retention-days: 7
   cli:
     if: ${{ inputs.cli }}
     runs-on: ubuntu-24.04
@@ -62,7 +142,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   sweep:
-    if: ${{ !inputs.cli }}
+    if: ${{ !inputs.cli && !inputs.pages }}
     runs-on: ubuntu-latest
     timeout-minutes: 100
     env:
@@ -175,7 +255,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   tests:
-    if: ${{ inputs.tests }}
+    if: ${{ inputs.tests && !inputs.pages }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
