@@ -50,6 +50,7 @@ export const messages = {
   "Someone else": "شخص آخر",
   "Starts in": "يبدأ في",
   "Status": "الحالة",
+  "Pin baseline": "تثبيت خط الأساس",
   "Stay on the record": "البقاء في السجل",
   "Stays in {name}": "يبقى في {name}",
   "The person did not create or last change the record": "لم ينشئ الشخص السجل ولم يكن آخر من غيّره",
