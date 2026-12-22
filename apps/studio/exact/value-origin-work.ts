@@ -154,7 +154,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const latest = watched && history?.versions.find(entry => entry.commit <= limit && touches(entry))
   return {
     available: true, label: held.label, subject: item.title, value, trueAt: known(hidden ? "hidden" : "not-recorded"),
-    learnedAt: latest ? shown(at(latest.logicalTime)) : known(hidden ? "hidden" : history ? "not-recorded" : state),
+    learnedAt: latest ? shown(at(latest.logicalTime)) : known(hidden ? "hidden" : history ? "unavailable" : state),
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
       : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? "difference" : stored === undefined ? "calculated" : "stored", name: "", version: "", steps },
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs),

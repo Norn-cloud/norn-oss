@@ -259,7 +259,7 @@ component ValueOriginPanel
             if place.kind == "field"
               OriginSection(title=t("Original source"), tid="origin-sources")
                 if origin.sources.items.length == 0
-                  text (origin.sources.state == "not-recorded" ? t("No source file or system is recorded for this value.") : knownText(Known(state=origin.sources.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                  text (origin.sources.state == "not-recorded" ? t("No origin to show.") : knownText(Known(state=origin.sources.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
                 for source in origin.sources.items.slice(0, take) key=source.id
                   column gap="space.sm" min-width=0
                     if source.field != ""
@@ -268,11 +268,11 @@ component ValueOriginPanel
                     OriginFact(label=t("Source record"), value=Known(state="shown", text=source.record))
                     OriginFact(label=t("Source version"), value=Known(state="shown", text=source.version))
                     OriginFact(label=t("Imported"), value=source.at)
-            OriginSection(title=t("Every change"), tid="origin-changes")
+            OriginSection(title=t("Changes"), tid="origin-changes")
               if origin.changes.items.length == 0
-                text (place.kind == "count" ? t("Changes to this number aren’t recorded. Open a record above to see its own changes.") : knownText(Known(state=origin.changes.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                text (place.kind == "count" ? t("Changes to this number aren’t recorded. Open a record above to see its own changes.") : origin.changes.state == "not-recorded" ? t("No changes to show.") : knownText(Known(state=origin.changes.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
               else
-                column gap="space.xl" min-width=0 role="list" aria-label=t("Every change")
+                column gap="space.xl" min-width=0 role="list" aria-label=t("Changes")
                   for change in origin.changes.items.slice(0, take) key=change.id
                     OriginChangeRow(change=change)
                 if partial
@@ -281,7 +281,7 @@ component ValueOriginPanel
                   button class=WorkLink press=showMore align-self="flex-start" testId="origin-more-changes"
                     text t("Show more")
                 else if origin.changes.more
-                  text t("Earlier changes are not shown.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  text t("Older changes may exist.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             OriginSection(title=t("What else uses it"), tid="origin-uses")
               if origin.uses.items.length == 0
                 text (origin.uses.state == "empty" ? t("Nothing you can see uses it.") : knownText(Known(state=origin.uses.state, text=""))) font="type.row" color="ink.muted" overflow-wrap="anywhere"
