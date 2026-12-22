@@ -1,0 +1,283 @@
+use IconControl, IconSmall, PillAction, Writing, glyph, glyphDir from "./controls.contract"
+use softColor, tagInk from "./registry.contract"
+use moveReason from "./record-surface.contract"
+
+shape DateChange
+  step: string
+  startKey: string
+  endKey: string
+  available: bool
+  reason: string
+
+shape CalendarItem
+  id: string
+  title: string
+  status: string
+  tone: string
+  start: number
+  end: number
+  ended: bool
+  when: string
+  change: DateChange[]
+
+shape CalendarPiece
+  key: string
+  item: CalendarItem
+  from: number
+  span: number
+  line: number
+  first: bool
+  last: bool
+
+shape CalendarDay
+  at: number
+  label: string
+  full: string
+  inside: bool
+  today: bool
+  count: number
+  hidden: number
+
+shape CalendarWeek
+  id: string
+  lines: number
+  days: CalendarDay[]
+  pieces: CalendarPiece[]
+
+shape CalendarView
+  ready: bool
+  month: string
+  title: string
+  before: string
+  after: string
+  names: string[]
+  today: number
+  items: CalendarItem[]
+  weeks: CalendarWeek[]
+
+shape CalendarEvent
+  kind: string
+  row: string
+  step: string
+  startKey: string
+  endKey: string
+  start: string
+  end: string
+  month: string
+
+fn dayText(at: number): string = formatDate(at, 0, "iso")
+fn itemWord(item: CalendarItem): string = [item.title, item.when, item.status].filter(part => part != "").join(", ")
+fn stuck(item: CalendarItem): string = match first(item.change) { case some(c) => (c.available ? "" : moveReason(c.reason)), case none => t("No action changes these dates.") }
+fn free(item: CalendarItem): bool = item.change.filter(c => c.available).length > 0
+
+component Calendar
+  props
+    calendar: CalendarView
+    label: string
+    selected: string
+    compact: bool
+    act: action
+    tid: string
+  resource page = exactPage() as shape Writing
+  state at = ""
+  state day = -1
+  state held: CalendarItem[] = []
+  state whole = true
+  state grabbed = 0
+  state over = 0
+  state lifted = false
+  state dragged = false
+  state fromX = 0
+  state fromY = 0
+  state said = ""
+  derive rtl = page.dir == "rtl"
+  derive flat = calendar.weeks.map(w => w.days).flat()
+  derive raised = lifted ? held : []
+  derive landing = raised.map(i => whole ? i.start + over - grabbed : i.start)
+  derive ending = raised.map(i => whole ? i.end + over - grabbed : max(i.start, over))
+  derive tabbed = at != "" ? at : match first(calendar.items) { case some(i) => i.id, case none => "" }
+  derive listed = calendar.items.filter(i => i.start <= day and i.end >= day)
+  derive dayName = match first(flat.filter(d => d.at == day)) { case some(d) => d.full, case none => "" }
+  action month(to: string)
+    said = ""
+    day = -1
+    at = ""
+    act(CalendarEvent(kind="month", row="", step="", startKey="", endKey="", start="", end="", month=to))
+  action open(item: CalendarItem)
+    if dragged
+      dragged = false
+    else
+      said = ""
+      act(CalendarEvent(kind="open", row=item.id, step="", startKey="", endKey="", start="", end="", month=""))
+  action change(item: CalendarItem, start: number, end: number)
+    match first(item.change.filter(c => c.available))
+      case some(c)
+        said = ""
+        act(CalendarEvent(kind="move", row=item.id, step=c.step, startKey=c.startKey, endKey=c.endKey, start=dayText(start), end=(item.ended ? dayText(end) : ""), month=""))
+      case none
+        said = `${item.title}: ${stuck(item)}`
+  action choose(d: CalendarDay)
+    said = ""
+    day = day == d.at ? -1 : d.at
+  action enter(id: string)
+    at = id
+  action dayAt(x: number, y: number, begin: bool)
+    let box = frame(`${tid}-grid`)
+    let col = max(0, min(6, floor((rtl ? box.x + box.width - x : x - box.x) / max(1, box.width) * 7)))
+    let row = max(0, min(calendar.weeks.length - 1, floor((y - box.y) / max(1, box.height) * calendar.weeks.length)))
+    match first(flat.slice(row * 7 + col, row * 7 + col + 1))
+      case some(d)
+        over = d.at
+        if begin
+          grabbed = d.at
+      case none
+        lifted = false
+  action grab(item: CalendarItem, move: bool, e: PointerEvent)
+    dragged = false
+    if e.pointerType == "mouse" and e.button == 0 and !compact
+      held = [item]
+      whole = move
+      fromX = e.clientX
+      fromY = e.clientY
+  action carry(e: PointerEvent)
+    if held.length > 0
+      if lifted
+        dayAt(e.clientX, e.clientY, false)
+      else if max(e.clientX - fromX, fromX - e.clientX) + max(e.clientY - fromY, fromY - e.clientY) > 6
+        match first(held)
+          case some(i)
+            if free(i)
+              dayAt(fromX, fromY, true)
+              lifted = true
+              said = ""
+            else
+              said = `${i.title}: ${stuck(i)}`
+              dragged = true
+              held = []
+          case none
+            held = []
+  action release(done: bool)
+    if lifted
+      dragged = true
+      match first(raised)
+        case some(i)
+          match first(landing)
+            case some(start)
+              match first(ending)
+                case some(end)
+                  if done and (start != i.start or end != i.end)
+                    change(i, start, end)
+                case none
+                  said = ""
+            case none
+              said = ""
+        case none
+          said = ""
+    held = []
+    lifted = false
+  action pressed(k: string, e: KeyboardEvent)
+    let way = k == "ArrowRight" ? 1 : k == "ArrowLeft" ? 0 - 1 : 0
+    let step = way != 0 ? (rtl ? 0 - way : way) : k == "ArrowDown" ? (e.altKey ? 7 : 1) : k == "ArrowUp" ? (e.altKey ? 0 - 7 : 0 - 1) : 0
+    if k == "Escape" and lifted
+      preventDefault()
+      release(false)
+    else if step != 0
+      match first(calendar.items.filter(i => i.id == tabbed))
+        case some(i)
+          preventDefault()
+          if e.altKey and e.shiftKey
+            change(i, i.start, max(i.start, i.end + step * 86400000))
+          else if e.altKey
+            change(i, i.start + step * 86400000, i.end + step * 86400000)
+          else
+            let spot = match first(calendar.items.map((o, n) => o.id == tabbed ? n : -1).filter(n => n >= 0)) { case some(n) => n, case none => 0 }
+            let next = max(0, min(calendar.items.length - 1, spot + step))
+            match first(calendar.items.slice(next, next + 1))
+              case some(o)
+                at = o.id
+                focus(`${tid}-item-${o.id}`)
+              case none
+                said = ""
+        case none
+          said = ""
+  view
+    if calendar.ready
+      column flex=1 min-width=0 min-height=0 gap="space.md" padding="space.md space.lg space.lg" testId=tid
+        row gap="space.sm" align-items="center" flex-shrink=0 min-width=0
+          text calendar.title role="heading" aria-level=2 font="type.section" color="ink.primary" flex=1 min-width=0 aria-live="polite" testId=`${tid}-title`
+          button class=PillAction press=month("") testId=`${tid}-today`
+            text t("Today")
+          button class=PillAction press=month(calendar.before) aria-label=t("Previous month") title=t("Previous month") testId=`${tid}-before`
+            image glyphDir("back", page.dir) class=IconControl aria-hidden=true
+          button class=PillAction press=month(calendar.after) aria-label=t("Next month") title=t("Next month") testId=`${tid}-after`
+            image glyphDir("forward", page.dir) class=IconControl aria-hidden=true
+        column flex=(compact ? "0 0 auto" : "1 1 0px") min-height=0 min-width=0 overflow-x="hidden" overflow-y=(compact ? "hidden" : "auto") border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" role="group" aria-label=`${label}, ${calendar.title}` key=pressed testId=`${tid}-month`
+          row aria-hidden=true position="sticky" top=0 z-index=1 flex-shrink=0 background-color="surface.ground" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
+            for n in calendar.names key=n
+              text n flex="1 1 0px" min-width=0 padding="space.sm space.md" font="type.meta" color="ink.muted" text-align=(compact ? "center" : "start") white-space="nowrap" overflow="hidden"
+          column id=`${tid}-grid` flex="1 0 auto" min-width=0
+            for w, i in calendar.weeks key=w.id
+              view position="relative" flex=(compact ? "0 0 auto" : "1 1 0px") height=(compact ? "segment.compact" : "auto") min-height=(compact ? "segment.compact" : `${30 + 28 * 3 + 20}px`) min-width=0 display="flex" align-items="stretch" border-top-width=(i == 0 ? "0px" : "space.hair") border-top-style="solid" border-top-color="line.hairline"
+                for d in w.days key=d.at
+                  CalendarCell(day=d, chosen=(day == d.at), landing=(match first(landing) { case some(a) => a <= d.at, case none => false } and match first(ending) { case some(b) => b >= d.at, case none => false }), compact=compact, press=choose, tid=tid)
+                if !compact
+                  for p in w.pieces key=p.key
+                    CalendarBar(piece=p, id=(p.first or p.from == 0 and i == 0 ? `${tid}-item-${p.item.id}` : `${tid}-item-${p.key}`), focused=(tabbed == p.item.id and (p.first or i == 0)), selected=(selected == p.item.id), lifted=raised.map(r => r.id).includes(p.item.id), open=open, grab=grab, carry=carry, release=release, enter=enter, tid=tid)
+        if said != ""
+          text said role="status" font="type.row" color="ink.primary" flex-shrink=0 padding="space.md space.lg" border-radius="radius.card" background-color="surface.selection" overflow-wrap="anywhere" testId=`${tid}-said`
+        if day >= 0
+          column gap="space.xs" flex=(compact ? "1 1 0px" : "0 1 auto") min-height=0 max-height=(compact ? "none" : "40%") overflow-y="auto" min-width=0 role="region" aria-label=dayName testId=`${tid}-day`
+            text dayName font="type.strong" color="ink.primary" padding="space.sm 0px"
+            if listed.length == 0
+              text t("Nothing here") font="type.meta" color="ink.muted"
+            for item in listed key=item.id
+              row gap="space.sm" align-items="center" min-width=0
+                button press=open(item) display="flex" flex-direction="column" align-items="flex-start" flex=1 min-width=0 min-height="segment.compact" box-sizing="border-box" padding="space.sm space.md" border-width=0 border-radius="radius.row" background-color=(selected == item.id ? "surface.selection" : "transparent") cursor="pointer" text-align="start" testId=`${tid}-listed-${item.id}`
+                  :hover
+                    background-color="fill.hover"
+                  text item.title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+                  text [item.when, item.status].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                if item.change.length > 0
+                  button class=PillAction press=change(item, item.start, item.end) aria-label=`${t("Change dates")} ${item.title}` testId=`${tid}-change-${item.id}`
+                    text t("Change dates")
+
+component CalendarCell
+  props
+    day: CalendarDay
+    chosen: bool
+    landing: bool
+    compact: bool
+    press: action
+    tid: string
+  view
+    button press=press(day) aria-label=`${day.full}${day.count > 0 ? ", " + formatNumber(day.count, "decimal") : ""}` aria-pressed=chosen aria-current=(day.today ? "date" : "false") display="flex" flex-direction="column" align-items=(compact ? "center" : "flex-start") justify-content=(compact ? "center" : "space-between") gap="focus.ring" flex="1 1 0px" min-width=0 box-sizing="border-box" padding="space.xs" border-width=0 border-radius=0 cursor="pointer" background-color=(landing or chosen ? "surface.selection" : day.inside ? "transparent" : "surface.subtle") testId=`${tid}-day-${dayText(day.at)}`
+      :focus-visible
+        outline="focus.ring solid rail.focus" outline-offset="-2px"
+      row min-width="size.line" height="size.line" align-items="center" justify-content="center" border-radius="radius.pill" background-color=(day.today ? "action.fill" : "transparent")
+        text day.label font=(day.today ? "type.label" : "type.meta") color=(day.today ? "action.text" : day.inside ? "ink.primary" : "ink.muted") font-variant-numeric="tabular-nums"
+      if compact
+        view width="space.xs" height="space.xs" border-radius="radius.pill" background-color=(day.count > 0 ? "viz.indigo" : "transparent") aria-hidden=true
+      else if day.hidden > 0
+        text `+${formatNumber(day.hidden, "decimal")}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" padding-inline="space.xs"
+
+component CalendarBar
+  props
+    piece: CalendarPiece
+    id: string
+    focused: bool
+    selected: bool
+    lifted: bool
+    open: action
+    grab: action
+    carry: action
+    release: action
+    enter: action
+    tid: string
+  view
+    view position="absolute" top=`${30 + 28 * piece.line}px` height="size.iconHero" inset-inline-start=`${piece.from * 100 / 7}%` width=`${piece.span * 100 / 7}%` box-sizing="border-box" padding-inline-start=(piece.first ? "focus.ring" : "0px") padding-inline-end=(piece.last ? "focus.ring" : "0px") opacity=(lifted ? 0.5 : 1)
+      button id=id press=open(piece.item) pointerdown=grab(piece.item, true) pointermove=carry pointerup=release(true) pointercancel=release(false) focusin=enter(piece.item.id) tabindex=(focused ? 0 : -1) aria-label=itemWord(piece.item) aria-current=(selected ? "true" : "false") title=itemWord(piece.item) display="flex" align-items="center" width="100%" height="100%" min-width=0 box-sizing="border-box" padding="0 space.sm" border-width=0 border-radius="radius.chip" cursor=(free(piece.item) ? "grab" : "pointer") background-color=softColor(piece.item.tone) box-shadow=(selected ? "shadow.focus" : "none") text-align="start" testId=`${tid}-bar-${piece.key}`
+        :focus-visible
+          outline="focus.ring solid rail.focus" outline-offset=0
+        text piece.item.title font="type.label" color=tagInk(piece.item.tone) min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      if piece.last and piece.item.ended and free(piece.item)
+        view position="absolute" top=0 bottom=0 inset-inline-end=0 width="space.md" cursor="ew-resize" pointerdown=grab(piece.item, false) pointermove=carry pointerup=release(true) pointercancel=release(false) aria-hidden=true testId=`${tid}-end-${piece.key}`
