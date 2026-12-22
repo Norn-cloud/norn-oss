@@ -295,7 +295,9 @@ jobs:
           for file in "${projects[@]}"; do
             dir=$(dirname "$file")
             echo "== $dir"
-            if (cd "$dir" && norn check); then echo "ok $dir"; else failed+=("$dir"); echo "error: norn check failed in $dir"; fi
+            base=()
+            [[ $(jq '.foundation // false' "$file") == true ]] || base=(--foundation)
+            if (cd "$dir" && norn check "${base[@]}"); then echo "ok $dir"; else failed+=("$dir"); echo "error: norn check failed in $dir"; fi
           done
           if (( ${#failed[@]} )); then echo "Failed: ${failed[*]}"; exit 1; fi
 
