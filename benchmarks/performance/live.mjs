@@ -118,6 +118,7 @@ async function measure({ child, base, headers }) {
     const confirmed = []
     const first = []
     const last = []
+    const later = []
     const interested = path(0) === path(1) ? subscriptions : Math.ceil(subscriptions / records)
     for (let write = 0; write < writes; write++) {
       await Bun.sleep(5 + (write % 7))
@@ -126,14 +127,20 @@ async function measure({ child, base, headers }) {
       const updated = expect(interested, (text) => text.includes('"quantity"],"value":' + wanted) || text.includes('"quantity":' + wanted))
       const began = now()
       await act("count", key(0), quantity)
-      confirmed.push(now() - began)
+      const answered = now()
+      confirmed.push(answered - began)
       await updated
       first.push(Math.min(...arrivals) - began)
       last.push(Math.max(...arrivals) - began)
+      later.push(Math.max(...arrivals) - answered)
     }
     await Bun.sleep(10000)
     const heldAfter = heldKiB(child.pid)
-    for (const socket of sockets) socket.close()
+    await Promise.all(sockets.map((socket) => new Promise((ok) => {
+      socket.onclose = ok
+      socket.close()
+    })))
+    await Bun.sleep(500)
     return {
       subscriptions,
       updated: interested,
@@ -143,6 +150,7 @@ async function measure({ child, base, headers }) {
       confirmedMs: summary(confirmed),
       firstUpdateMs: summary(first),
       lastUpdateMs: summary(last),
+      lastUpdateAfterAnswerMs: summary(later),
     }
   }
   const result = { records, samePage: [], ownRecord: [], pagePerPerson: [] }
