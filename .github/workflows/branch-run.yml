@@ -64,7 +64,7 @@ jobs:
           [[ $BRANCH =~ ^[A-Za-z0-9._/-]+$ ]]
           [[ $ARGS =~ ^[A-Za-z0-9._/\ -]*$ && $ARGS != *..* ]]
           [[ -z $PORT || $PORT =~ ^[1-9][0-9]{3,4}$ ]]
-          mkdir -p "$OUT/files"
+          mkdir -p "$OUT/files" "$RUNNER_TEMP/preview"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha || github.sha }}
