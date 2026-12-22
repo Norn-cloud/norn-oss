@@ -292,6 +292,17 @@ fn diff(
     Ok((added, changed, same))
 }
 
+pub(crate) fn already_installed<E: SqlEngine>(
+    host: &DevHost<E>,
+    body: &str,
+) -> Result<bool, Refusal> {
+    let (_request, tenant) = submission(host.scope(), body)?;
+    let active = active_set(host)?;
+    let retained = kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
+    let (added, changed, _same) = diff(&tenant, &retained)?;
+    Ok(added.is_empty() && changed.is_empty())
+}
+
 fn authorize_write<E: SqlEngine>(
     host: &DevHost<E>,
     scope: &ScopeQuery,

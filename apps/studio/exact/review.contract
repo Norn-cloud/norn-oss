@@ -1,5 +1,6 @@
-use glyph, IconMicro, IconSmall, IconControl, iconSource, TextField, PrimaryAction from "./controls.contract"
-use tagInk, softColor, vizColor from "./registry.contract"
+use glyph, IconMicro, IconSmall, IconControl, iconSource, TextField, PrimaryAction, Writing, glyphDir from "./controls.contract"
+use StatusPill, tagInk, softColor, vizColor from "./registry.contract"
+use ActionTool, ActionReceipt from "./action.contract"
 
 shape ReviewViewport
   height: number
@@ -113,20 +114,61 @@ style ReviewRailItem
   cursor="pointer" border-width=0 border-radius="radius.row" background-color="transparent" color="ink.primary"
   :hover
     background-color="fill.hover"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+  :disabled
+    opacity=0.6
+  @media (max-width: 819px)
+    min-height=44
 
 style ReviewMinor
   display="flex" flex-direction="row" align-items="center" justify-content="center"
-  min-height=26 padding="0 10px" border-radius="radius.pill" font="type.row" color="ink.primary"
+  min-height=32 min-width=32 padding="0 10px" border-radius="radius.pill" font="type.row" color="ink.primary"
   background-color="surface.well" gap=6 cursor="pointer" border-width=0
   :hover
     background-color="action.inactive"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  :disabled
+    color="ink.faint" opacity=0.7
+  @media (max-width: 819px)
+    min-height=44 min-width=44
 
-style ReviewTool
-  display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
-  height=28 padding="0 8px" border-radius="radius.row" border-width=0 cursor="pointer"
-  font="type.meta" color="ink.muted" background-color="transparent"
-  :hover
-    background-color="fill.hover"
+component ReviewAlert
+  props
+    title: string
+    message: string
+    code: string
+    actionLabel: string
+    act: action
+    tid: string
+    actionTid: string
+  view
+    row gap=12 padding="12px 14px" align-items="flex-start" flex-wrap="wrap" min-width=0 border-radius="radius.well" background-color="viz.rose.soft" role="alert" testId=tid
+      row width=28 height=28 flex-shrink=0 align-items="center" justify-content="center" border-radius=9 background-color="surface.island"
+        image glyph("help") class=IconControl color="ink.rose" aria-hidden=true
+      column flex=1 min-width=150 gap=4 padding-top=5
+        text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+        if message != ""
+          text message font="type.row" color="ink.primary" overflow-wrap="anywhere"
+        if code != ""
+          text code font="type.mono" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-code` direction="ltr"
+      if actionLabel != ""
+        button class=ReviewMinor press=act background-color="surface.island" testId=actionTid
+          text actionLabel
+
+component ReviewReceipt
+  props
+    message: string
+    receipt: string
+    receiptLabel: string
+    copyLabel: string
+    copiedLabel: string
+    dismissLabel: string
+    dismiss: action
+    tid: string
+  view
+    ActionReceipt(status="confirmed", message=message, who="", at="", version="", receipt=receipt, receiptTid="saved-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid=tid)
 
 component ReviewSearch
   props
@@ -137,13 +179,17 @@ component ReviewSearch
     busy: bool
     tid: string
   view
-    row align-items="center" position="relative" height=28
+    row align-items="center" position="relative" min-height=32
+      @media (max-width: 819px)
+        min-height=44
       input class=TextField value=query input=update placeholder=placeholder aria-label=label testId=tid disabled=busy
-        width="100%" padding-inline-start=32 padding-inline-end=(query != "" ? 34 : 10)
+        width="100%" padding-inline-start=32 padding-inline-end=(query != "" ? 44 : 10)
       image glyph("search") position="absolute" inset-inline-start=10 class=IconSmall color="ink.muted" aria-hidden=true pointer-events="none"
       if query != ""
-        button class=ReviewTool press=update("") disabled=busy position="absolute" inset-inline-end=3 padding=0 width=28 height=28 aria-label="Clear search"
-          image glyph("close") class=IconMicro
+        button class=ActionTool press=update("") disabled=busy position="absolute" inset-inline-end=2 padding=0 width=32 height=32 aria-label=t("Clear search")
+          @media (max-width: 819px)
+            width=44 height=44 inset-inline-end=0
+          image glyph("close") class=IconMicro aria-hidden=true
 
 component ReviewRow
   props
@@ -175,8 +221,8 @@ shape IntentRun
   end: number
   text: string
 
-decoration requestPhrase color="light-dark(#7e22ce, #d8b4fe)" background-color="light-dark(#f2e7ff, #3e2855)"
-decoration choicePhrase color="light-dark(#224fcc, #a7ceff)" background-color="light-dark(#e1edff, #19345a)"
+decoration requestPhrase color="ink.violet" background-color="viz.violet.soft"
+decoration choicePhrase color="ink.indigo" background-color="viz.indigo.soft"
 
 component IntentComposer
   props
@@ -202,29 +248,37 @@ component IntentComposer
   action leave
     focused = false
   view
-    row min-width=0 align-items="center" padding="5px 6px 5px 12px" gap=7 border-radius="radius.island" border-width=1 border-style="solid" border-color=(focused ? "rail.focus" : "line.input") background-color="surface.island" box-shadow="shadow.control" testId="intent-composer"
+    row min-width=0 align-items="center" padding="5px 0" padding-inline-start=12 padding-inline-end=6 gap=7 border-radius="radius.island" border-width=1 border-style="solid" border-color=(focused ? "rail.focus" : "line.input") background-color="surface.island" box-shadow="shadow.control" testId="intent-composer"
       if selection == ""
         textarea appearance="none" id=inputId value=value decorations=marks input=update focus=enter blur=leave placeholder=placeholder aria-label=label disabled=busy testId="composer"
           font="type.section" font-weight=400 color="ink.primary" background-color="transparent" border-width=0 field-sizing="content" flex=1 min-height=28 max-height=174 box-sizing="border-box" padding="5px 0" min-width=0
           ::placeholder
             color="ink.muted"
           :focus-visible
-            outline="none"
+            outline="2px solid rail.focus" outline-offset=-2
+          @media (max-width: 819px)
+            font-size=16 min-height=44
       else
-        button press=edit disabled=busy testId="revise-choice" aria-label=`Edit ${spoken}` display="flex" flex-direction="row" align-items="center" flex=1 flex-wrap="wrap" min-width=0 cursor="text" background-color="transparent" border-width=0 padding=0 color="ink.primary" text-align="start"
+        button press=edit disabled=busy testId="revise-choice" aria-label=`Edit ${spoken}` display="flex" flex-direction="row" align-items="center" flex=1 flex-wrap="wrap" min-width=0 min-height=32 cursor="text" background-color="transparent" border-width=0 padding=0 color="ink.primary" text-align="start"
+          :focus-visible
+            outline="2px solid rail.focus" outline-offset=-2
+          @media (max-width: 819px)
+            min-height=44
           for run in runs key=run.id
             if run.role == "choice"
               row gap=6 align-items="center" margin-inline-start=(run.text == "" ? 7 : 0) padding="3px 7px" border-radius="radius.pill" background-color="viz.indigo.soft" color="ink.indigo" cursor="pointer"
                 image iconSource(tokenIcon) class=IconSmall aria-hidden=true
                 text selection font="type.strong" overflow-wrap="anywhere"
-                image glyph("chevron") rotate=90 class=IconMicro aria-hidden=true
+                image glyph("dropdown") class=IconMicro aria-hidden=true
             else if run.role == "intent"
               text run.text font="type.section" font-weight=400 white-space="pre-wrap" color="ink.violet" background-color="viz.violet.soft" border-radius=4 padding="1px 3px" overflow-wrap="anywhere" testId=`request-phrase-${run.id}`
             else
               text run.text font="type.section" font-weight=400 white-space="pre-wrap" overflow-wrap="anywhere"
       if caption != ""
-        button class=PrimaryAction press=submit aria-label=caption title=caption disabled=(busy or !enabled) testId="confirm" padding=0 width=28 height=28 flex-shrink=0 align-self="center"
+        button class=PrimaryAction press=submit aria-label=caption title=caption disabled=(busy or !enabled) testId="confirm" padding=0 width=32 height=32 flex-shrink=0 align-self="center"
           background-color=(enabled ? "action.fill" : "action.inactive") color=(enabled ? "action.text" : "ink.muted") cursor=(enabled ? "pointer" : "default")
+          @media (max-width: 819px)
+            width=44 height=44
           image glyph("send") class=IconControl aria-hidden=true
 
 component IntentOptions
@@ -235,6 +289,7 @@ component IntentOptions
     busy: bool
     prompt: string
     context: string
+  resource writing = exactPage() as shape Writing
   view
     column gap=1 padding="5px" border-radius="radius.island" background-color="surface.island" border-color="line.hairline" border-style="solid" border-width=1 box-shadow="shadow.overlay" testId="intent-options"
       row gap=7 align-items="center" padding="5px 7px 3px" flex-wrap="wrap"
@@ -252,7 +307,7 @@ component IntentOptions
             if item.week.length > 0
               ReviewWeek(days=item.week)
             else
-              image glyph("chevron") class=IconSmall color="ink.muted" aria-hidden=true
+              image glyphDir("forward", writing.dir) class=IconSmall color="ink.muted" aria-hidden=true
       else
         ReviewDecision(contextId=contextId, choices=choices, selected="", suggested="", choose=choose, busy=busy)
 
@@ -275,6 +330,7 @@ component ReviewDecision
     busy: bool
     choose: action
     contextId: string
+  resource writing = exactPage() as shape Writing
   state currentId = ""
   state query = ""
   state offset = 0
@@ -300,16 +356,16 @@ component ReviewDecision
       if choices.items.length > limit
         row align-items="center" gap=9 flex-wrap="wrap"
           column flex=1 min-width=135
-            ReviewSearch(query=term, update=search, label="Find an option", placeholder="Find an option", tid="review-search", busy=busy)
+            ReviewSearch(query=term, update=search, label=t("Find an option"), placeholder=t("Find an option"), tid="review-search", busy=busy)
           if results.length == 0
-            text "No matching options" font="type.meta" color="ink.muted"
+            text t("No matching options") font="type.meta" color="ink.muted"
           else
-            text `${start + 1}–${end} / ${results.length}` font="type.meta" color="ink.muted"
+            text `${start + 1}–${end} / ${results.length}` font="type.meta" color="ink.muted" direction="ltr"
             if results.length > limit
-              button class=ReviewMinor padding=7 press=move(start - limit) disabled=(busy or start == 0) aria-label="Previous options" testId="review-previous"
-                image glyph("back") class=IconSmall aria-hidden=true
-              button class=ReviewMinor padding=7 press=move(end) disabled=(busy or end >= results.length) aria-label="Next options" testId="review-next"
-                image glyph("chevron") class=IconSmall aria-hidden=true
+              button class=ReviewMinor padding=7 press=move(start - limit) disabled=(busy or start == 0) aria-label=t("Previous options") testId="review-previous"
+                image glyphDir("back", writing.dir) class=IconSmall aria-hidden=true
+              button class=ReviewMinor padding=7 press=move(end) disabled=(busy or end >= results.length) aria-label=t("Next options") testId="review-next"
+                image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
       column gap=2
         for option in results.slice(start,end) key=option.id
           button class=ReviewRailItem press=choose(option.id) aria-pressed=(selected == option.id) disabled=busy testId=`choice-${option.id}`
@@ -402,7 +458,12 @@ component ReviewReadings
           column gap=3 flex=1 min-width=0
             text evidence.label font="type.row" overflow-wrap="anywhere"
             text evidence.record font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-          text evidence.value font="type.strong" max-width="44%" overflow-wrap="anywhere" testId=`source-${evidence.id}`
+          if evidence.tone == "withheld"
+            row gap=5 align-items="center" flex-shrink=0 testId=`source-${evidence.id}`
+              image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
+              text "Withheld" font="type.meta" color="ink.muted"
+          else
+            text evidence.value font="type.strong" max-width="44%" overflow-wrap="anywhere" testId=`source-${evidence.id}`
 
 component ReviewReferences
   props
@@ -417,7 +478,7 @@ component ReviewReferences
             text `${evidence.locator} · ${h.span}${evidence.point}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 style ProvenancePanel
-  min-width=254 flex=1 border-width=1 border-style="solid" border-color="line.border" border-radius="radius.well"
+  min-width=254 flex=1 border-width=1 border-style="solid" border-color="line.hairline" border-radius="radius.well"
   box-sizing="border-box" background-color="surface.island" box-shadow="shadow.island"
 
 style ProvenanceHead
@@ -468,15 +529,17 @@ component EvidenceMap
         @media (max-width: 550px)
           min-width=0 flex-basis="100%"
         row class=ProvenanceHead
-          column width=28 height=28 border-radius=8 align-items="center" justify-content="center" background-color=softColor(fileTone) flex-shrink=0
+          column width=28 height=28 border-radius="radius.row" align-items="center" justify-content="center" background-color=softColor(fileTone) flex-shrink=0
             image glyph(fileIcon) class=IconControl color=tagInk(fileTone) aria-hidden=true
           column flex=1 min-width=0 gap=1
             text source.title font="type.strong" overflow-wrap="anywhere"
             text format font="type.meta" color="ink.muted"
           if source.originalPath != ""
-            link href=source.originalPath target="_blank" testId="open-original" title="Open original" aria-label="Open original"
-              row align-items="center" gap=4 padding=4
-                text "Open" color="ink.muted" font="type.meta"
+            link href=source.originalPath target="_blank" testId="open-original" title=t("Open original") aria-label=t("Open original")
+              row align-items="center" gap=4 padding=4 min-height=32 min-width=32 box-sizing="border-box"
+                @media (max-width: 819px)
+                  min-height=44 min-width=44
+                text t("Open") color="ink.muted" font="type.meta"
                 image glyph("external") class=IconSmall color="ink.muted" aria-hidden=true
         if source.kind == "summary"
           column padding=14 gap=5
@@ -485,18 +548,22 @@ component EvidenceMap
               ReviewReadings(readings=source.readings)
         else if source.preview != ""
           column flex=1 align-items="center" justify-content="center" background-color="surface.well" padding=12
-            column position="relative" width="100%" max-width=(source.kind == "pdf" ? (viewport.height >= 705 ? 382 : 310) : (viewport.height >= 705 ? 314 : 280)) border-radius=3 overflow="hidden" box-shadow="shadow.island"
+            column position="relative" width="100%" max-width=(source.kind == "pdf" ? (viewport.height >= 705 ? 382 : 310) : (viewport.height >= 705 ? 314 : 280)) border-radius="radius.row" overflow="hidden" box-shadow="shadow.island"
               if broken == source.preview
                 column padding=15 gap=12
-                  text "Preview unavailable" font="type.strong"
+                  text t("Preview unavailable") font="type.strong"
                   text source.original color="ink.muted"
                   button class=ReviewMinor press=retry
-                    text "Retry preview"
+                    text t("Retry preview")
               else
                 image source.preview load=shown(source.preview) error=unavailable(source.preview) testId="document" width="100%" object-fit="contain" alt=source.original
               if marks and loaded == source.preview and broken != source.preview
                 for box in source.boxes key=box.id
                   button press=point(box.id) id=`${region}-source-${box.id}` testId=`box-${box.id}` aria-label=box.quote aria-pressed=(highlight == box.id) position="absolute" left=`${box.left}%` top=`${box.top}%` width=`${box.width}%` height=`${box.height}%` padding=0 border-radius=4 border-style="solid" border-width=(highlight == box.id ? 2 : 1) border-color=vizColor(box.tone) background-color=softColor(box.tone) opacity=(highlight == "" or highlight == box.id ? 1 : 0.25) cursor="pointer"
+                    :hover
+                      border-color="rail.focus" opacity=1
+                    :focus-visible
+                      outline="2px solid rail.focus" outline-offset=-2
         else
           column padding="16px 14px" gap=16 min-width=0
             if source.mailFrom != ""
@@ -520,7 +587,13 @@ component EvidenceMap
                       if chunk.field == "" or !marks
                         text chunk.text white-space="pre-wrap" overflow-wrap="anywhere"
                       else
-                        button id=`${region}-source-${chunk.field}` press=point(chunk.field) title=chunk.text testId=`chunk-${chunk.field}` padding="0 3px" border-radius=4 border-width=1 border-style="solid" cursor="pointer" aria-pressed=(highlight == chunk.field) border-color=(highlight == chunk.field ? vizColor(chunk.tone) : "transparent") background-color=(highlight == "" or highlight == chunk.field ? softColor(chunk.tone) : "surface.well")
+                        button id=`${region}-source-${chunk.field}` press=point(chunk.field) title=chunk.text testId=`chunk-${chunk.field}` padding="0 3px" min-width=32 min-height=32 border-radius=4 border-width=1 border-style="solid" cursor="pointer" aria-pressed=(highlight == chunk.field) border-color=(highlight == chunk.field ? vizColor(chunk.tone) : "transparent") background-color=(highlight == "" or highlight == chunk.field ? softColor(chunk.tone) : "surface.well")
+                          :hover
+                            border-color="rail.focus" background-color="fill.hover"
+                          :focus-visible
+                            outline="2px solid rail.focus" outline-offset=-2
+                          @media (max-width: 819px)
+                            min-height=44 min-width=44
                           text chunk.text font="type.strong" color=(highlight == "" or highlight == chunk.field ? tagInk(chunk.tone) : "ink.muted") overflow-wrap="anywhere"
             if source.stamp != ""
               text source.stamp color="ink.muted" font="type.meta"
@@ -531,13 +604,12 @@ component EvidenceMap
           column flex=1 gap=1 min-width=0
             text title font="type.strong" overflow-wrap="anywhere"
             if source.kind != "summary"
-              text "Extracted fields" font="type.meta" color="ink.muted"
+              text t("Extracted fields") font="type.meta" color="ink.muted"
           if status != ""
             text status font="type.meta" color="ink.muted" max-width="52%" overflow-wrap="anywhere"
           else if available.length > 0 and (source.preview == "" or loaded == source.preview)
-            row align-items="center" gap=5 padding="3px 8px" background-color=(complete ? "viz.emerald.soft" : "viz.amber.soft") border-radius="radius.pill" testId="located"
-              column width=5 height=5 border-radius=3 background-color=(complete ? "viz.emerald" : "viz.amber")
-              text `${available.length}/${expected} in source` font="type.meta" color=(complete ? "ink.emerald" : "ink.gold")
+            row direction="ltr"
+              StatusPill(label=(`${available.length}/${expected} ` + t("in source")), tone=(complete ? "emerald" : "amber"), tid="located")
         if expected == 0
           column padding=15 gap=8
             text emptyTitle font="type.strong"
@@ -546,26 +618,33 @@ component EvidenceMap
         else
           column padding="9px 7px 4px" gap=1 flex=(source.preview != "" ? "1 0 auto" : "0 0 auto") justify-content="center"
             for field in source.fields key=field.id
-              button class=ReviewRailItem position="relative" padding="8px 7px" gap=6 flex-wrap="wrap" min-height=38 press=point(field.id) disabled=(!marks or !field.linked or (source.preview != "" and loaded != source.preview)) cursor=(marks and field.linked and (source.preview == "" or loaded == source.preview) ? "pointer" : "default") aria-pressed=(highlight == field.id) background-color=(highlight == field.id ? softColor(field.tone) : "transparent") testId=`field-${field.id}`
+              button class=ReviewRailItem position="relative" padding="8px 7px" gap=6 flex-wrap="wrap" min-height=38 press=point(field.id) disabled=(!marks or !field.linked or field.tone == "withheld" or (source.preview != "" and loaded != source.preview)) cursor=(marks and field.linked and field.tone != "withheld" and (source.preview == "" or loaded == source.preview) ? "pointer" : "default") aria-pressed=(highlight == field.id) background-color=(highlight == field.id ? softColor(field.tone) : "transparent") testId=`field-${field.id}`
+                :disabled
+                  opacity=1
                 column position="absolute" id=`${region}-target-${field.id}` width=6 height=6 inset-inline-start=-11 pointer-events="none"
                 row align-items="center" gap=5 padding="3px 6px" border-radius=5 min-width=0 max-width="100%" background-color=(highlight == "" or highlight == field.id ? softColor(field.tone) : "surface.well")
                   column width=5 height=5 border-radius=4 background-color=vizColor(field.tone) flex-shrink=0
                   text field.label font="type.tag" color=(highlight == "" or highlight == field.id ? tagInk(field.tone) : "ink.muted") overflow-wrap="anywhere"
                 if field.dataType != "" and field.dataType != field.label
-                  text field.dataType font="type.mono" color="ink.faint"
+                  text field.dataType font="type.mono" color="ink.faint" direction="ltr"
                     @media (max-width: 1110px)
                       display="none"
                 column flex="1 1 50px" min-width=0 align-items="flex-end"
-                  text field.value font="type.tag" text-align="end" overflow-wrap="anywhere" color="ink.primary"
-                  if !field.linked and source.kind != "summary"
-                    text "No exact location" color="ink.muted" font="type.meta"
+                  if field.tone == "withheld"
+                    row gap=5 align-items="center" testId=`withheld-${field.id}`
+                      image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
+                      text "Withheld" font="type.meta" color="ink.muted"
+                  else
+                    text field.value font="type.tag" text-align="end" overflow-wrap="anywhere" color="ink.primary"
+                    if !field.linked and source.kind != "summary"
+                      text "No exact location" color="ink.muted" font="type.meta"
             for field in source.missing key=field.id
               row padding="8px 7px" align-items="center" min-height=38 gap=6 flex-wrap="wrap" testId=`missing-${field.id}`
                 row background-color="surface.well" padding="3px 6px" border-radius=5 min-width=0 align-items="center" gap=5
                   column width=5 height=5 border-radius=4 background-color="viz.neutral"
                   text field.label font="type.tag" color="ink.muted" overflow-wrap="anywhere"
                 if field.dataType != ""
-                  text field.dataType font="type.mono" color="ink.faint"
+                  text field.dataType font="type.mono" color="ink.faint" direction="ltr"
                     @media (max-width: 1110px)
                       display="none"
                 text "Not in source" flex=1 min-width=70 text-align="end" font="type.meta" color="ink.muted"

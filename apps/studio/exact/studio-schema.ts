@@ -125,7 +125,92 @@ export const GroupSchema = Schema.Struct({key:Key,label:Text,members:Schema.Arra
 export type Group = Mutable<typeof GroupSchema.Type>
 export const AppDesignSchema = Schema.Struct({...AppProjectionSchema.fields,...CompanyObjectSchema.fields})
 export type AppDesign = Mutable<typeof AppDesignSchema.Type>
-export const BlueprintSchema = Schema.Struct({objects:Schema.Array(CompanyObjectSchema),duties:Schema.Array(CompanyDutySchema),apps:Schema.Array(AppProjectionSchema),assignments:Schema.Array(AssignmentSchema),groups:Schema.optional(Schema.Array(GroupSchema))})
+const text = Schema.String
+const optional = Schema.optional
+const strings = Schema.Array(text)
+const integer = Schema.Number.check(Schema.isInt())
+const atom = Schema.Union([text, Schema.Boolean, integer])
+const decimal = Schema.Struct({
+  kind:Schema.Literal("decimal"), scale:integer, lo:text, hi:text,
+  rounding:optional(Schema.Literals(["refuse","toward_zero","half_even","half_away_from_zero","floor"])),
+  additivity:optional(Schema.Struct({kind:Schema.Literals(["additive","semi_additive","non_additive"])})),
+  unit:optional(Schema.Struct({system:Schema.Literals(["ucum","qudt"]),code:text})),
+  currencySource:optional(Schema.Struct({links:optional(strings),property:text})),
+})
+const scalar = Schema.Union([
+  Schema.Struct({kind:Schema.Literals(["bool","currency","date","instant","duration"])}),
+  Schema.Struct({kind:Schema.Literal("text"),maxBytes:integer}),
+  Schema.Struct({kind:Schema.Literal("int"),lo:integer,hi:integer}),
+  Schema.Struct({kind:Schema.Literal("enum"),values:strings}),
+  decimal,
+])
+type Value = typeof scalar.Type
+  | {readonly kind:"option"; readonly inner:Value}
+  | {readonly kind:"named"; readonly name:string; readonly inner:Value}
+  | {readonly kind:"list"; readonly maxLen:number; readonly inner:Value}
+  | {readonly kind:"record"; readonly members:readonly {readonly name:string; readonly type:Value}[]}
+const inner = Schema.suspend(():Schema.Codec<Value> => DraftTypeSchema)
+export const DraftTypeSchema = Schema.Union([
+  scalar,
+  Schema.Struct({kind:Schema.Literal("option"),inner}),
+  Schema.Struct({kind:Schema.Literal("named"),name:text,inner}),
+  Schema.Struct({kind:Schema.Literal("list"),maxLen:integer,inner}),
+  Schema.Struct({kind:Schema.Literal("record"),members:Schema.Array(Schema.Struct({name:text,type:inner}))}),
+])
+export type DraftType = Mutable<Value>
+export const DraftFieldSchema = Schema.Struct({
+  name:text,type:DraftTypeSchema,marking:optional(text),
+  collaborative:optional(Schema.Struct({driver:optional(Schema.Literals(["loro","yrs"])),checkpointAction:optional(text),presence:optional(Schema.Boolean)})),
+})
+export type DraftField = Mutable<typeof DraftFieldSchema.Type>
+export const DraftLinkSchema = Schema.Struct({
+  name:text,target:text,cardinality:Schema.Literals(["one","optional","many","oneOrMore"]),
+})
+export type DraftLink = Mutable<typeof DraftLinkSchema.Type>
+export const DraftCollectionSchema = Schema.Struct({
+  name:text,of:text,max:optional(integer),rowId:optional(text),order:optional(text),cascade:optional(Schema.Boolean),
+})
+export type DraftCollection = Mutable<typeof DraftCollectionSchema.Type>
+export const DraftSeriesSchema = Schema.Struct({
+  prefix:text,pad:optional(integer),property:optional(text),reset:optional(Schema.Literals(["none","yearly","monthly"])),
+})
+export type DraftSeries = Mutable<typeof DraftSeriesSchema.Type>
+const display = Schema.Struct({
+  label:optional(text),hidden:optional(Schema.Boolean),technical:optional(Schema.Boolean),
+  values:optional(Schema.Record(text,Schema.Struct({label:text,tone:optional(Schema.Literals(["neutral","info","positive","warning","critical"]))}))),
+})
+const members = {name:text,fields:Schema.Array(DraftFieldSchema),links:Schema.Array(DraftLinkSchema),markings:optional(strings)}
+export const DraftInterfaceSchema = Schema.Struct({...members,extends:optional(strings),disjointWith:optional(strings),description:optional(text)})
+export type DraftInterface = Mutable<typeof DraftInterfaceSchema.Type>
+export const DraftObjectSchema = Schema.Struct({
+  ...members,implements:strings,extends:optional(text),consumption:optional(Schema.Literals(["unrestricted","affine","linear"])),
+  unique:Schema.Array(strings),namingSeries:optional(DraftSeriesSchema),ownedRows:Schema.Array(DraftCollectionSchema),
+  distinctFrom:optional(Schema.Array(Schema.Struct({target:text,reason:text}))),
+  title:optional(text),description:optional(text),titleProperty:optional(text),summaryColumns:optional(strings),
+  presentation:optional(Schema.Record(text,display)),
+  catalog:optional(Schema.Struct({tier:Schema.Literals(["config","master"]),action:text,rows:Schema.Array(Schema.Struct({key:text,fields:Schema.JsonObject}))})),
+  lifecycle:optional(Schema.Struct({states:strings,initial:text,endings:optional(Schema.Record(text,Schema.Literals(["completed","compensated","cancelled","breached_visible","resting"])))})),
+})
+export type DraftObject = Mutable<typeof DraftObjectSchema.Type>
+export const DraftSettingSchema = Schema.Struct({key:text,type:DraftTypeSchema,value:atom,effectiveFrom:text,effectiveTo:optional(text)})
+export type DraftSetting = Mutable<typeof DraftSettingSchema.Type>
+export const declarationKinds = ["action","effect","expression","guard","refusal","rule","law","invariant","lifecycle","policy","marking","view","aggregate","observation","connector","ledger","noOverlap"] as const
+export const DraftDeclarationSchema = Schema.Struct({
+  kind:text.check(Schema.isMinLength(1)),id:text,owner:optional(text),spec:Schema.JsonObject,
+})
+export type DraftDeclaration<Kind extends string = string, Spec extends Schema.JsonObject = Schema.JsonObject> =
+  Mutable<typeof DraftDeclarationSchema.Type> & {kind:Kind;spec:Spec}
+export type KnownDeclaration = DraftDeclaration<typeof declarationKinds[number]>
+export const DraftDomainSchema = Schema.Struct({
+  name:optional(text),namespace:text,version:text,scope:Schema.Array(Schema.Literals(["org","tenant","workspace","environment","business_unit"])),
+  access:text,timezone:optional(text),readerRoles:optional(strings),
+  pack:optional(Schema.Struct({id:text,revision:optional(text),requires:optional(strings)})),
+  objects:Schema.Array(DraftObjectSchema),interfaces:Schema.Array(DraftInterfaceSchema),settings:Schema.Array(DraftSettingSchema),
+  declarations:Schema.Array(DraftDeclarationSchema),
+})
+export type DraftDomain = Mutable<typeof DraftDomainSchema.Type>
+
+export const BlueprintSchema = Schema.Struct({domains:Schema.optional(Schema.Array(DraftDomainSchema)),objects:Schema.Array(CompanyObjectSchema),duties:Schema.Array(CompanyDutySchema),apps:Schema.Array(AppProjectionSchema),assignments:Schema.Array(AssignmentSchema),groups:Schema.optional(Schema.Array(GroupSchema))})
 export type Blueprint = Mutable<typeof BlueprintSchema.Type>
 
 export const PortableAppSchema = Schema.Struct({

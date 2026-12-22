@@ -3,7 +3,10 @@ use std::collections::BTreeSet;
 use norn_datalog::{
     Budget, ExecBudget, Facts, Literal, Mode, Program, RelationKind, Rule, evaluate,
 };
-use norn_ir::access::{AccessCondition, AccessRule, ResourceCompareOp, ResourceOperand};
+use norn_ir::access::{
+    AUDIT_ACTION, AUDIT_RESOURCE, AccessCondition, AccessRule, MARKING_RESOURCE_TYPE,
+    ResourceCompareOp, ResourceOperand,
+};
 
 use super::{
     ExtractedSet, ScopeConfinementFinding, as_str, atom, collect_rule_roles,
@@ -47,13 +50,21 @@ fn rule_has_self_scope(rule: &AccessRule) -> bool {
     })
 }
 
+fn names_no_record(rule: &AccessRule) -> bool {
+    match rule.resource_type.as_str() {
+        MARKING_RESOURCE_TYPE => true,
+        AUDIT_RESOURCE => matches!(rule.actions.as_slice(), [action] if action == AUDIT_ACTION),
+        _ => false,
+    }
+}
+
 fn collect_scope_facts(set: &ExtractedSet) -> Facts {
     let mut facts = Facts::new();
     let mut scoped_props = BTreeSet::<String>::new();
     let mut seen_role_scoped = BTreeSet::<(String, String, String)>::new();
     for policy in &set.policies {
         for (rule_idx, rule) in policy.rules.iter().enumerate() {
-            if rule.resource_type.as_str() == "norn.Marking" {
+            if names_no_record(rule) {
                 continue;
             }
             let rule_key = format!("{}#{}#{}", policy.policy_id, rule.rule_id, rule_idx);
@@ -110,7 +121,7 @@ fn collect_applicable_type_props(
     for policy in &set.policies {
         for rule in &policy.rules {
             let ty_name = rule.resource_type.as_str();
-            if ty_name == "norn.Marking" || !seen_types.insert(ty_name) {
+            if names_no_record(rule) || !seen_types.insert(ty_name) {
                 continue;
             }
             if let Some(ty) = set.object_types.get(ty_name) {
@@ -190,4 +201,44 @@ pub(super) fn run_scope_confinement(
     out.sort();
     out.dedup();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn only_a_pure_audit_grant_may_leave_out_the_branch() {
+        for (resource, actions, unscoped) in [
+            ("norn.Activity", json!(["norn.audit"]), false),
+            ("norn.Activity", json!(["norn.audit", "norn.read"]), true),
+            ("norn.Activity", json!(["norn.read"]), true),
+            ("norn.Other", json!(["norn.audit"]), true),
+            ("norn.Marking", json!(["norn.reveal"]), false),
+        ] {
+            let scope = json!({"dimensions": ["org", "environment"]});
+            let auditor = json!({"role": {"anyOf": ["auditor"]}});
+            let policy = serde_json::from_value(json!({
+                "artifactId": "store.desk.policy", "dependencies": [], "irVersion": "0.1",
+                "kind": "policy", "lifecycle": "draft", "name": "desk", "namespace": "store",
+                "provenance": {"source": "authoring_sdk", "sourcePath": "store.ts"},
+                "scope": {"environmentId": "dev", "orgId": "org_demo"}, "version": "1.0.0",
+                "payload": {"accessVersion": "0.1", "policyId": "store.desk", "rules": [
+                    {"ruleId": "read", "actions": ["norn.read"], "resourceType": "store.Item",
+                        "scope": scope, "allOf": [auditor, {"resource": {"name": "branch", "op": "in",
+                            "value": {"principalAttribute": "branches"}}}]},
+                    {"ruleId": "watch", "actions": actions, "resourceType": resource,
+                        "scope": scope, "allOf": [auditor]},
+                ]},
+            }))
+            .expect("policy");
+            let report = crate::red_team::analyze_red_team(&[policy]);
+            assert!(report.is_complete(), "{report:?}");
+            let found = report
+                .scope_confinement
+                .iter()
+                .any(|f| f.rule_id == "watch");
+            assert_eq!(found, unscoped, "{resource} {actions}");
+        }
+    }
 }

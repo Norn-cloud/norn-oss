@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use http::StatusCode;
 use norn_cell::due_retry;
 use norn_cell::engine::SqlEngine;
-use norn_ir::v2::claims::{ActionContractV2, BindingMode};
+use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
 use norn_ir::v2::timer::{
     ACTION_TIMER_PAYLOAD_TYPE, ActionTimerDeadline, ActionTimerSchedule, ActionTimerSpec,
 };
@@ -92,8 +92,16 @@ pub fn v2_timer_spec(
     Some((spec, timezone))
 }
 
-fn v2_contract(action: &ActionRoot) -> Option<ActionContractV2> {
+pub(crate) fn v2_contract(action: &ActionRoot) -> Option<ActionContractV2> {
     v2_declaration(action).map(|decl| decl.contract)
+}
+
+pub(crate) fn primary_binding(action: &ActionRoot) -> Option<ResourceBinding> {
+    let bindings = v2_contract(action)?.bindings;
+    BindingMode::PRIMARY_ORDER
+        .into_iter()
+        .find_map(|mode| bindings.iter().find(|binding| binding.mode == mode))
+        .cloned()
 }
 
 fn v2_declaration(action: &ActionRoot) -> Option<V2ActionDecl> {
@@ -350,6 +358,9 @@ fn read_instance_pin<'a>(
 
 impl RetainedActions {
     pub(super) fn check_authority<E: SqlEngine>(&self, host: &DevHost<E>) -> Result<(), Refusal> {
+        if let Some(reason) = host.authorizer.authority_failure() {
+            return Err(Refusal::host(format!("action authority failed: {reason}")));
+        }
         let identity = host.authorizer.authority_identity();
         if !crate::privacy::read_binding::retained_authority_matches(
             self.version,

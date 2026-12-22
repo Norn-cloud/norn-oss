@@ -236,6 +236,9 @@
     "artifact_set.marking.unknown": {
       "message": "marking reference {$id} has no declaration in the base or candidate set"
     },
+    "artifact_set.policy.built_in_target": {
+      "message": "read rule {$rule} names {$resource}, a built-in record type; no rule can open built-in records"
+    },
     "artifact_set.policy.principal_catalog_conflict": {
       "message": "{$detail}"
     },
