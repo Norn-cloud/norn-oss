@@ -124,15 +124,23 @@ async function measure({ child, base, headers, trace }) {
     let waiting = 0
     let shows = (text) => text.includes('"type":"snapshot"')
     let settle
+    let stop
+    let from = "the first answers"
     let arrivals = []
+    let answered = new Set()
     let bytes = []
     const expect = (count, matches) => {
       waiting = count
       shows = matches
       arrivals = []
       bytes = []
+      answered = new Set()
       return new Promise((ok, fail) => {
-        const timer = setTimeout(() => fail(new Error("Missing " + waiting + " of " + count + " updates")), 30000)
+        stop = (why) => fail(new Error(why + ": missing " + waiting + " of " + count + " at " + from))
+        const timer = setTimeout(() => {
+          const silent = sockets.flatMap((socket, index) => (answered.has(index) ? [] : [index + " (state " + socket.readyState + ")"]))
+          stop("No update for 30 s on sockets " + silent.slice(0, 8).join(", "))
+        }, 30000)
         settle = () => {
           clearTimeout(timer)
           ok()
@@ -140,24 +148,26 @@ async function measure({ child, base, headers, trace }) {
       })
     }
     const ready = expect(subscriptions, shows)
-    for (let from = 0; from < subscriptions; from += perSocket) {
+    for (let start = 0; start < subscriptions; start += perSocket) {
       const socket = new WebSocket(base.replace("http:", "ws:") + "/v1/subscribe" + query, {
-        headers: reader(from / perSocket),
+        headers: reader(start / perSocket),
         protocols: ["norn.live.v2"],
       })
       socket.binaryType = "nodebuffer"
-      sockets.push(socket)
+      const index = sockets.push(socket) - 1
+      socket.onclose = ({ code, reason }) => stop("Socket " + index + " closed with " + code + " " + reason)
       socket.onmessage = ({ data }) => {
         const arrived = now()
         if (data === '{"type":"confirm"}') return socket.send('{"type":"confirmed"}')
         if (!shows(typeof data === "string" ? data : inflateRawSync(data).toString())) return
         arrivals.push(arrived)
+        answered.add(index)
         bytes.push(Buffer.byteLength(data))
         if (--waiting === 0) settle()
       }
       socket.onopen = () => {
-        for (let index = from; index < Math.min(from + perSocket, subscriptions); index++)
-          socket.send(JSON.stringify({ type: "subscribe", id: "s" + index, path: path(index) }))
+        for (let place = start; place < Math.min(start + perSocket, subscriptions); place++)
+          socket.send(JSON.stringify({ type: "subscribe", id: "s" + place, path: path(place) }))
       }
     }
     await ready
@@ -172,15 +182,16 @@ async function measure({ child, base, headers, trace }) {
       await Bun.sleep(5 + (write % 7))
       quantity += 1
       const wanted = quantity
+      from = "write " + write
       const updated = expect(interested, (text) => text.includes('"quantity"],"value":' + wanted) || text.includes('"quantity":' + wanted))
       const began = now()
       await act("count", key(0), quantity)
-      const answered = now()
-      confirmed.push(answered - began)
+      const replied = now()
+      confirmed.push(replied - began)
       await updated
       first.push(Math.min(...arrivals) - began)
       last.push(Math.max(...arrivals) - began)
-      later.push(Math.max(...arrivals) - answered)
+      later.push(Math.max(...arrivals) - replied)
       const wall = (moment) => performance.timeOrigin + moment
       seen.push({ began: wall(began), first: wall(Math.min(...arrivals)), last: wall(Math.max(...arrivals)) })
     }
