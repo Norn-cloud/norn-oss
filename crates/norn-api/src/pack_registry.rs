@@ -291,6 +291,19 @@ impl RegistryState {
         self.touch_lru(key, &pack);
         pack
     }
+
+    fn retire(&mut self, pack: &Arc<CompiledPack>) -> Option<Arc<CompiledPack>> {
+        const CALLER_AND_LRU: usize = 2;
+        let pos = self.lru.iter().position(|(_, held)| Arc::ptr_eq(held, pack))?;
+        if Arc::strong_count(pack) > CALLER_AND_LRU {
+            return None;
+        }
+        let (key, retired) = self.lru.remove(pos)?;
+        self.lru_bytes = self.lru_bytes.saturating_sub(retired.estimated_bytes());
+        self.weak.remove(&key);
+        self.by_hashes.remove(&key.hashes());
+        Some(retired)
+    }
 }
 
 pub struct CompiledPackRegistry {
@@ -332,6 +345,15 @@ impl CompiledPackRegistry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(pack)
+    }
+
+    pub(crate) fn retire(&self, pack: &Arc<CompiledPack>) {
+        let retired = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retire(pack);
+        drop(retired);
     }
 
     #[must_use]

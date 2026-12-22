@@ -587,10 +587,14 @@ impl<E: SqlEngine> CellRuntime<E> {
         let _epoch = self.definitions_epoch.write().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         let now_ms = self.clock_ms();
+        let replaced = self.host.compiled_pack();
         let applied = with_actor(actor, || {
             apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, publication)
         })?;
         self.refresh_policies()?;
+        if let Some(replaced) = replaced {
+            global_pack_registry().retire(&replaced);
+        }
         Ok(applied)
     }
 
