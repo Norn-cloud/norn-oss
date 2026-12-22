@@ -59,6 +59,7 @@ mod scrub;
 pub use scrub::ScrubStatus;
 pub(crate) mod sealed_fields;
 pub mod search;
+mod shown_seal;
 pub(crate) mod snapshot;
 pub mod store;
 pub mod system;
@@ -108,6 +109,7 @@ pub use sealed_fields::{
     SEALED_FIELD_VERSION, SealedFieldEnvelope, SealedFieldError, ShredReceipt, SubjectKey,
     SubjectKeyStore, SubjectKeyVault, seal_field, unseal_field,
 };
+pub use shown_seal::{SealBinding, SealPurpose, ShownSeal};
 pub use store::{
     AtomicBackfillSpan, CommitBatch, CommitOutcome, CommitPoint, Consumption,
     DefinitionInstallRecord, DefinitionReadmission, EffectRow, FactWriteRow, GuardedError,
