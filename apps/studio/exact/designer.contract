@@ -2,7 +2,7 @@ use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir from
 use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well, PanelControl, Options from "./registry.contract"
 
 use SkeletonPage from "./shell.contract"
-use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, StudioField, IntentLine, StudioText from "./intent.contract"
+use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, FieldProblem, StudioField, IntentLine, StudioText from "./intent.contract"
 use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPanel from "./rule.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph, FlowFacts from "./flow.contract"
@@ -1471,6 +1471,7 @@ component ModelField
     locale: string
   derive multiple = terms.filter(term => term.id == field.key and (term.kind == "multiple" or term.kind == "creatable"))
   derive derived = terms.filter(term => term.kind == "placeholder").map(term => term.id)
+  derive wrong = field.hint.startsWith("! ")
   derive related = field.key == "order" or field.key == "rowId" ? "child/" + inputText(fields, "of") : field.key == "currencyProperty" ? "currency/" + inputText(fields, "currencyLinks") : ""
   derive allowed = terms.filter(term => term.kind == related).map(term => term.id)
   derive choices = field.options.filter(opt => (related == "" or opt.id == "" or allowed.includes(opt.id) or opt.id == field.value) and (field.key != "requires" or opt.id != inputText(fields, "pack")))
@@ -1494,12 +1495,16 @@ component ModelField
           text control.hint font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       else if field.options.length > 0
         text control.label font="type.strong" overflow-wrap="anywhere"
-        StudioOptions(field=control, value=field.value, changeValue=changeValue, busy=busy, inspector=true, direct=false, locale=locale, describedBy=(field.hint == "" ? "" : ("studio-hint-" + field.key)))
-        if control.hint != ""
+        StudioOptions(field=control, value=field.value, changeValue=changeValue, busy=busy, inspector=true, direct=false, locale=locale, describedBy=(field.hint == "" ? "" : ((wrong ? "studio-problem-" : "studio-hint-") + field.key)))
+        if wrong
+          FieldProblem(name=field.key, hint=control.hint)
+        else if control.hint != ""
           text control.hint id=("studio-hint-" + field.key) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       else if field.key == "title" and derived.length > 0
         text control.label font="type.row" overflow-wrap="anywhere"
         for name in derived key=name
-          input class=StudioText value=field.value input=changeValue(field.index) aria-label=control.label placeholder=name disabled=busy testId="studio-field-title"
+          input class=StudioText value=field.value input=changeValue(field.index) aria-label=control.label placeholder=name id="studio-input-title" aria-invalid=wrong aria-describedby=(wrong ? "studio-problem-title" : "") disabled=busy testId="studio-field-title"
+        if wrong
+          FieldProblem(name=field.key, hint=control.hint)
       else
         StudioField(field=control, changeValue=changeValue, busy=busy, inspector=true, inline=false)
