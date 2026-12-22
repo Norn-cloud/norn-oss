@@ -181,30 +181,11 @@ async fn serve(
         return (1008, "access denied");
     }
     let mut commits = actor.live.commits.subscribe();
-    let mut follower = Follower {
-        actor,
-        socket,
-        scope,
-        request: HttpRequest {
-            method: "GET".to_owned(),
-            path: SUBSCRIBE_PATH.to_owned(),
-            query: String::new(),
-            headers,
-            body: String::new(),
-        },
-        person: None,
-        session: None,
+    let mut follower = Follower::new(actor, socket, scope, headers);
+    let _seat = match follower.seated().await {
+        Ok(seat) => seat,
+        Err(closed) => return closed,
     };
-    let Some(caller) = follower.caller().await else {
-        return EXPIRED;
-    };
-    follower.person = caller.as_ref().map(|actor| actor.user_id.clone());
-    let person = follower.person.as_deref();
-    let seat = person.map(|person| follower.actor.live.seat(person));
-    if matches!(seat, Some(None)) {
-        return TOO_MANY;
-    }
-    follower.session = Some(LiveSession::new(Some(CHANGES_PROTOCOL), caller));
     let mut pulse = interval(PULSE);
     pulse.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut held = VecDeque::new();
@@ -270,6 +251,39 @@ async fn serve(
 }
 
 impl Follower {
+    fn new(
+        actor: Arc<CellActor>,
+        socket: WebSocket,
+        scope: CellScope,
+        headers: BTreeMap<String, Vec<String>>,
+    ) -> Self {
+        Self {
+            actor,
+            socket,
+            scope,
+            request: HttpRequest {
+                method: "GET".to_owned(),
+                path: SUBSCRIBE_PATH.to_owned(),
+                query: String::new(),
+                headers,
+                body: String::new(),
+            },
+            person: None,
+            session: None,
+        }
+    }
+
+    async fn seated(&mut self) -> Result<Option<OwnedSemaphorePermit>, (u16, &'static str)> {
+        let caller = self.caller().await.ok_or(EXPIRED)?;
+        self.person = caller.as_ref().map(|actor| actor.user_id.clone());
+        let person = self.person.as_deref();
+        let seat = person
+            .map(|person| self.actor.live.seat(person).ok_or(TOO_MANY))
+            .transpose()?;
+        self.session = Some(LiveSession::new(Some(CHANGES_PROTOCOL), caller));
+        Ok(seat)
+    }
+
     fn keeps_up(&self) -> bool {
         self.session.as_ref().is_some_and(LiveSession::keeps_up)
     }

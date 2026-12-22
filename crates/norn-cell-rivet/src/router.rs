@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse as _, Response};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -257,13 +257,29 @@ impl Router {
         };
         let headers = forward_headers(&parts.headers, &scope);
         let forwarded = with_query(path, &query);
-        let Ok(handle) =
-            self.client
-                .get_or_create(actor_name, vec![actor_key], GetOrCreateOptions::default())
-        else {
+        self.forward(
+            (actor_name, actor_key),
+            &forwarded,
+            parts.method,
+            headers,
+            body,
+        )
+        .await
+    }
+
+    async fn forward(
+        &self,
+        (name, key): (&str, String),
+        path: &str,
+        method: Method,
+        headers: HeaderMap,
+        body: Option<Bytes>,
+    ) -> Response {
+        let options = GetOrCreateOptions::default();
+        let Ok(handle) = self.client.get_or_create(name, vec![key], options) else {
             return actor_unavailable("the actor is unavailable");
         };
-        let Ok(answered) = handle.fetch(&forwarded, parts.method, headers, body).await else {
+        let Ok(answered) = handle.fetch(path, method, headers, body).await else {
             return actor_unavailable("the actor did not answer");
         };
         let status = answered.status();
