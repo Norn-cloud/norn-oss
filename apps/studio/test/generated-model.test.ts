@@ -365,6 +365,19 @@ describe("the resettable demo company", () => {
     return { pages, list: await page.adapter.load({ actor, roles: [role], practice: true, clock, ...locale ? { locale } : {}, read: async type => type === "supply.Record" ? rows : type === "supply.Supplier" ? suppliers : [] }) }
   }
 
+  test("the same step can be taken again once the record has changed, and a repeat on the same version stays one step", async () => {
+    const eventOf = async (version: number) => {
+      const plain = memberModel(artifacts, ["supply_buyer"], "r1")
+      const page = generatedPages(plain).find(entry => entry.page.source === "supply.Record")!
+      const row = { ...order, version, values: { ...order.values, revision: version } }
+      const list = await page.adapter.load({ actor: "user:sam", roles: ["supply_buyer"], practice: true, clock, read: async type => type === "supply.Record" ? [row] : [] })
+      const submit = list.rows[0]!.offers.find(offer => offer.action === "supply.submit")!
+      return (await submit.commandFields!(await submit.supply!({}))).ids.event
+    }
+    expect(await eventOf(3)).toBe(await eventOf(3))
+    expect(await eventOf(3)).not.toBe(await eventOf(5))
+  })
+
   test("a refusal over the limit says what was tried, the limit and what passes", async () => {
     const { list } = await opened("supply_buyer", "user:sam")
     const edit = list.rows.find(row => row.id === "PO-1")!.offers.find(offer => offer.action === "supply.edit")!

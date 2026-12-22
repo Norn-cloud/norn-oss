@@ -431,7 +431,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       .filter(keys => keys.every(part => part && !blank(valueOf(part)))).map(keys => keys.map(part => String(valueOf(part!))))
     const day = scope.context.clock?.date ?? new Date().toISOString().slice(0, 10)
     const stable = Object.fromEntries(entered.map(item => [item.key, input[item.key] ?? null]))
-    return slug(binding) + "-" + (await digest(parts[0] ?? [action.id, row?.id ?? "", day, stable])).slice(0, 40)
+    return slug(binding) + "-" + (await digest(parts[0] ?? [action.id, row?.id ?? "", row?.version ?? 0, day, stable])).slice(0, 40)
   }
   const supply = async (answers: Record<string, string>) => {
     checkRefs(answers)
