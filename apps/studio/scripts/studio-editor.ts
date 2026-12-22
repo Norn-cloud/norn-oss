@@ -178,7 +178,10 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   if (test.person) f.note("End your test before publishing.")
   if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
     const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
-    return {readOnly:true,message:"Release " + result.revision + " is live.",item:String(result.revision)}
+    const waited = !!store.refusedInstall()
+    if (waited) await install()
+    const installed = waited && !store.refusedInstall()
+    return {readOnly:true,restart:installed,message:"Release " + result.revision + " is live." + (installed ? " The updated source is installed." : ""),item:String(result.revision)}
   })
   if (saved) {
     f.action("review",review ? "Check again" : "Review release",async () => {
