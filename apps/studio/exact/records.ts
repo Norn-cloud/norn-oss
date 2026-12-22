@@ -1,11 +1,12 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
 import { checkModel, isRecordDate, isRecordInteger, recordTextFits, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, matchesRecord, namesPerson, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
-import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
+import { appIcon, modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import { amountEntry, amountOf, currencies, currencyKey, fieldEntry, fieldGap, fieldParts, isTyped, linkKey, moneyLimit, splitAmount, storedValue, type FieldInput, type FieldNames } from "./record-fields.ts"
 import { fieldError, numeral } from "./work-form.ts"
 import { currencyDigits, emptyList, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type WorkAdapter, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
 import type { LimitText } from "./rule-limits.ts"
+import type { GeneratedField, MemberModel } from "./generated-model.ts"
 
 const actor = (value: unknown) => typeof value === "string" && value.startsWith("user:") ? value.slice(5) : ""
 const rawText = (value: unknown) => typeof value === "string" ? value : ""
@@ -297,6 +298,29 @@ async function choicesFor(app: AppDesign, context: WorkContext): Promise<Choices
     people: people.map(({ id, name }) => ({ id, label: name })), records, currencies: fields.some(field => field.kind === "money" && !field.currency) ? currencyChoices(context.locale ?? "en") : [],
     names: { person: id => people.find(person => person.id === id)?.name ?? context.names?.get(id) ?? "", link: (target, id) => labels.get(target)?.get(id) ?? "" },
   }
+}
+
+const kept: Readonly<Record<string, string>> = { created_by: "Created by", updated_by: "Last updated by", updated_at: "Last updated", stage: "Stage", reference: "Reference", revision: "Revision" }
+
+export function recordModel(model: MemberModel, designs: readonly AppDesign[], say: (text: string) => string = text => text): MemberModel {
+  const apps = new Map(designs.filter(app => app.kind === "records").map(app => [modelNamespace(app) + ".Record", app]))
+  return { ...model, objects: model.objects.map(object => {
+    const app = apps.get(object.type)
+    if (!app) return object
+    const fields = modelFields(app), { titleField, summaryField } = recordDisplayFields(app, fields)
+    const words = new Map<string, Partial<GeneratedField>>(Object.entries(kept).map(([key, label]) => [key, { label: say(label),
+      ...["reference", "revision", ...app.model.steps.length ? [] : ["stage"]].includes(key) && !object.key.includes(key) ? { technical: true } : {} }]))
+    const spare = new Set(["label", "code", ...fields.flatMap(field => field.kind === "money" && field.currency ? [currencyKey(field)] : [])])
+    for (const field of fields) {
+      spare.delete(field.key)
+      words.set(field.kind === "link" ? linkKey(field) : field.key, { label: field.label, technical: false, ...field.kind === "person" ? { person: true } : {} })
+      if (field.kind === "money") words.set(currencyKey(field), { label: say(field.label + " · currency"), technical: true })
+    }
+    return { ...object, plural: app.title, icon: appIcon(app), title: object.fields.some(field => field.key === titleField.key) ? titleField.key : object.title,
+      fields: object.fields.filter(field => !spare.has(field.key) || object.key.includes(field.key)).map(field => ({ ...field, ...words.get(field.key) })),
+      links: object.links.map(link => ({ ...link, label: fields.find(field => field.key === link.name)?.label ?? link.label })),
+      detail: { ...object.detail, lead: summaryField?.kind === "money" ? summaryField.key : object.detail.lead } }
+  }) }
 }
 
 export function recordsAdapter(app: AppDesign): WorkAdapter {

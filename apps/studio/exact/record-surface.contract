@@ -111,6 +111,7 @@ shape DetailLayers
   events: TimelineData
   onward: DetailOnward[]
   lines: DetailLines
+  linked: DetailLines[]
   others: DetailLines
 
 shape WorkRow
@@ -505,6 +506,8 @@ component RecordOverview
               view height=0
           else
             RecordActivity(entries=entries.slice(0, 3), more=false)
+      for group in layers.linked key=group.label
+        RecordLines(lines=group, openLink=openLink)
       RecordLines(lines=layers.others, openLink=openLink)
       RecordDetails(groups=rest, openLink=openLink, reveal=reveal, canReveal=canReveal)
         children

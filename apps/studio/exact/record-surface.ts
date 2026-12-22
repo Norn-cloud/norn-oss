@@ -119,7 +119,7 @@ const categories: readonly { id: Category; label: string }[] = [
 
 export function fieldCategory(field: Pick<SurfaceField, "key" | "kind">): Category {
   const key = field.key.toLowerCase(), kind = valueKind(field.kind)
-  if (actorKey.test(key)) return "people"
+  if (actorKey.test(key) && field.kind !== "date" && field.kind !== "instant") return "people"
   if (kind === "reference") return "references"
   if (identityKey.test(key) && kind !== "money" && kind !== "date" && kind !== "instant") return "identity"
   if (kind === "money" || kind === "number" || (amountKey.test(key) && kind === "text")) return "amounts"

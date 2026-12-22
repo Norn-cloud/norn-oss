@@ -3,7 +3,7 @@ import { decodeStrict, WorkClockSchema } from "./studio-schema.ts"
 import { appIcon, modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
 import { boundFinanceAdapter } from "./finance-adapter.ts"
 import { viewMetrics } from "./record-views.ts"
-import { recordsAdapter } from "./records.ts"
+import { recordModel, recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
@@ -196,9 +196,14 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
     }
   }
   const mine = owned(shown), desked = withDesks(mine, desks), say = speaker(view.locale, model, shown)
+  const first = (id: string) => active.designs.find(design => design.id === id)?.sourceId === id
+  const named = recordModel(shown, active.designs.filter(design => first(design.id) || !active.designs.some(other => other.id === design.sourceId)), say)
+  const housed = withDesks(named, [...desks].sort((a, b) => Number(first(a.id)) - Number(first(b.id))))
+  const homes = new Set([...housed.objects.filter(object => object.desk).map(object => object.type), ...mine.domains.flatMap(domain => domain.objects)])
+  const records = { ...housed, domains: housed.domains.map(domain => ({ ...domain, objects: domain.objects.filter(type => homes.has(type)) })) }
   const complete = active.pages.map(page => {
     const adapter = active.installed.find(item => item.id === page.id)
-    if (adapter && active.studioApps && (adapter.detailed || !active.modules.length)) return { page: { ...page, title: say(page.title) }, adapter: detailedDesk(shown, page, english ? adapter : spoken(adapter, say)) }
+    if (adapter && active.studioApps && (adapter.detailed || !active.modules.length)) return { page: { ...page, title: say(page.title) }, adapter: detailedDesk(records, page, english ? adapter : spoken(adapter, say)) }
     return adapter ? completeDesk(desked, { ...page, title: say(page.title) }, english ? adapter : spoken(adapter, say)) : { page, adapter: undefined }
   })
   const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))

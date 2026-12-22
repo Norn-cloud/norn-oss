@@ -18,7 +18,7 @@ export type DetailVisual = "" | "limit" | "part" | "pair" | "locked" | "dates" |
 export type DetailTurn = "" | "decide" | "mine" | "other" | "done" | "told"
 export type DetailLayers = {
   icon: string; kind: string; turn: DetailTurn; step: string; lead: string; leadLabel: string; visual: DetailVisual; label: string; other: string
-  limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines; others: DetailLines
+  limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines; linked: DetailLines[]; others: DetailLines
 }
 
 export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; made: string[]; stamped: string[] }

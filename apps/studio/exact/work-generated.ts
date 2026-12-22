@@ -145,17 +145,15 @@ const offerId = (action: GeneratedAction) => stepId(action.id)
 
 function pageOf(model: MemberModel, type: string) {
   const target = model.objects.find(object => object.type === type)
-  return target && !target.desk && model.domains.some(domain => domain.objects.includes(type)) ? generatedPageId(type) : ""
+  return target?.desk || (target && model.domains.some(domain => domain.objects.includes(type)) ? generatedPageId(type) : "")
 }
-
-const homeOf = (model: MemberModel, type: string) => model.objects.find(object => object.type === type)?.desk || pageOf(model, type)
 
 const markedIn = (model: MemberModel, action: GeneratedAction, place: { binding: string; property: string }) => {
   const type = action.bindings.find(binding => binding.name === place.binding)?.objectType
   return !!model.objects.find(object => object.type === type)?.fields.find(field => field.key === place.property)?.marking
 }
 
-const linkOf = (object: GeneratedObject, key: string) => object.links.find(link => link.name === key || link.name + "_ref" === key)
+const linkOf = (object: GeneratedObject, key: string) => object.links.find(link => link.name === key || link.name + "_ref" === key || link.name + "_refs" === key)
 
 function surfaceField(model: MemberModel, object: GeneratedObject, field: GeneratedField): SurfaceField {
   const type = inner(field.type)
@@ -211,7 +209,8 @@ function hiddenOf(object: GeneratedObject, row: CellRow) {
 const detailOrder = ["amounts", "dates", "references", "people", "other", "identity"] as const
 
 function groupsOf(model: MemberModel, object: GeneratedObject, row: CellRow, lookup: Lookup, headed: ReadonlySet<string>, locale?: string) {
-  const fields = object.fields.filter(field => field.key !== object.title && !headed.has(field.key)).map(field => surfaceField(model, object, field))
+  const listed = (key: string) => !!object.desk && !!linkOf(object, key)?.many
+  const fields = object.fields.filter(field => field.key !== object.title && !headed.has(field.key) && !listed(field.key)).map(field => surfaceField(model, object, field))
   const links: Record<string, SurfaceLink> = {}
   for (const field of fields) {
     const link = field.kind === "reference" ? linkOf(object, field.key) : undefined
@@ -234,7 +233,7 @@ function groupsOf(model: MemberModel, object: GeneratedObject, row: CellRow, loo
 }
 
 function linkedIds(row: CellRow, name: string) {
-  const raw = row.values[name] ?? row.values[name + "_ref"]
+  const raw = row.values[name] ?? row.values[name + "_ref"] ?? row.values[name + "_refs"]
   return (Array.isArray(raw) ? raw : [raw]).flatMap((value): string[] => {
     const id = value && typeof value === "object" ? (value as Record<string, unknown>).id : value
     return typeof id === "string" && id ? [id] : []
@@ -243,13 +242,13 @@ function linkedIds(row: CellRow, name: string) {
 
 function relatedOf(model: MemberModel, object: GeneratedObject, row: CellRow, lookup: Lookup): RelatedGroup[] {
   return object.links.flatMap(link => {
-    if (object.fields.some(field => linkOf(object, field.key) === link && field.key !== object.title)) return []
+    if (!(object.desk && link.many) && object.fields.some(field => linkOf(object, field.key) === link && field.key !== object.title)) return []
     const ids = linkedIds(row, link.name)
     const page = pageOf(model, link.target)
     if (!ids.length || !page) return []
     const target = model.objects.find(item => item.type === link.target)!
     return [{ id: link.name, label: link.label, items: [...new Set(ids)].slice(0, 20).map(id =>
-      ({ type: page, id, title: lookup.get(link.target)?.find(option => option.id === id)?.label ?? id, detail: target.label })) }]
+      ({ type: page, id, title: lookup.get(link.target)?.find(option => option.id === id)?.label ?? id, detail: target.desk ? id : target.label })) }]
   })
 }
 
@@ -272,7 +271,8 @@ function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string,
 
 function money_(object: GeneratedObject) {
   const shown = object.fields.filter(field => !field.marking && ["int", "decimal"].includes(inner(field.type).kind))
-  return [/^amount(_minor)?$/, /^(total|balance)(_|$)/, /amount|total|balance|price|_minor$/]
+  const chosen = object.desk ? shown.find(field => field.key === object.detail.lead) : undefined
+  return chosen ?? [/^amount(_minor)?$/, /^(total|balance)(_|$)/, /amount|total|balance|price|_minor$/]
     .flatMap(pattern => shown.find(field => pattern.test(field.key)) ?? [])[0]
 }
 
@@ -320,7 +320,7 @@ type Typed = (type: string) => GeneratedObject | undefined
 async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own: readonly CellRow[], next: GeneratedAction | undefined, turn: { kind: DetailTurn; step: string }, state: string, context: WorkContext, rows: (type: string) => readonly CellRow[]): Promise<DetailLayers> {
   const typed: Typed = type => model.objects.find(item => item.type === type), locale = context.locale ?? "en"
   const targets = object.fields.flatMap(field => { const link = linkOf(object, field.key); return link && pageOf(model, link.target) ? [link.target] : [] })
-  const wanted = [...new Set([...object.traces.map(trace => trace.type), ...targets, ...incomingOf(model, object).map(item => item.from.type)])].filter(type => type !== object.type && type.startsWith(object.domain + "."))
+  const wanted = [...new Set([...object.traces.map(trace => trace.type), ...targets, ...incomingOf(model, object).map(item => item.from.type), ...pointingAt(model, object).map(item => item.from.type)])].filter(type => type !== object.type && (type.startsWith(object.domain + ".") || !!typed(type)?.desk))
   const fetched = await Promise.all(wanted.map(async type => [type, await context.read(type).catch((): CellRow[] => [])] as const))
   const extra = new Map(fetched.map(([type, found]) => [type, named(typed(type), found, context.names)]))
   const held = (type: string) => type === object.type ? own : extra.get(type) ?? rows(type)
@@ -364,9 +364,9 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
       const there = held(link.target).find(item => item.id === raw), text = there ? titleOf(target, there) : raw
       const copy = object.fields.find(other => other !== field && row.values[other.key] === text)
       if (copy) copies.set(copy.key, field)
-      return { ...base, label: object.links.filter(other => other.target === link.target).length > 1 ? link.label : target.label, text, kind: "record", linkType: page, linkId: raw, icon: iconOf(model, target) }
+      return { ...base, label: target.desk || object.links.filter(other => other.target === link.target).length > 1 ? link.label : target.label, text, kind: "record", linkType: page, linkId: raw, icon: iconOf(model, target) }
     }
-    const text = placeText(object, model.actions, field, raw, row.values, locale)
+    const text = object.desk && link?.many ? "" : placeText(object, model.actions, field, raw, row.values, locale)
     if (!text || coded(text)) return null
     const kind = inner(field.type).kind
     return { ...base, text, kind: field.person ? "person" : "text", tone: toneNames[field.tones[String(raw)] ?? ""] ?? "", ltr: ["int", "decimal", "date", "instant", "quantity"].includes(kind) && /^en(-|$)/i.test(locale) || ["int", "decimal"].includes(kind) }
@@ -385,6 +385,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
     ...figured && !locked ? shown : detailFigure(undefined, label, read, () => null), visual, secrets: pair, steps: visual === "steps" ? steps : [],
     dates,
     lines: incoming.lines,
+    linked: pointingLines(model, object, row, held, today, locale),
     facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
       ...changeOf(trend?.field === key ? trend : null) }))].sort((a, b) => Number(b.notable) - Number(a.notable)).slice(0, detailLimits.facts),
     others: incoming.lines.count ? noLines : othersOf(model, object, row, own, held, today, locale),
@@ -420,6 +421,30 @@ const movesOn = (object: GeneratedObject, row: CellRow) => !!object.path?.moves.
 const incomingOf = (model: MemberModel, object: GeneratedObject) => object.path || measureOf(object) ? [] : model.objects.flatMap(from =>
   from.type === object.type || from.domain !== object.domain || !pageOf(model, from.type) || object.traces.some(trace => trace.type === from.type) ? []
     : from.links.filter(link => link.target === object.type).slice(0, 1).map(link => ({ from, link: link.name })))
+
+export const pointingAt = (model: MemberModel, object: GeneratedObject) => !object.desk ? [] : model.objects.flatMap(from =>
+  from.desk ? from.links.filter(link => link.target === object.type).map(link => ({ from, link })) : [])
+
+function pointingLines(model: MemberModel, object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[], today: string, locale: string): DetailLines[] {
+  const pointing = pointingAt(model, object)
+  return pointing.flatMap(({ from, link }) => {
+    const rows = newestFirst(from, held(from.type).filter(item => linkedIds(item, link.name).includes(row.id)), today)
+    const items = rows.slice(0, detailLimits.lines + detailLimits.more).map(item => lineOf(from, item, today, locale))
+    const several = pointing.filter(other => other.from === from).length > 1
+    return rows.length ? [{ ...noLines, label: from.plural + (several ? " · " + link.label : ""), page: pageOf(model, from.type), count: rows.length,
+      items: items.slice(0, detailLimits.lines), more: items.slice(detailLimits.lines) }] : []
+  })
+}
+
+const lineDay = (from: GeneratedObject) => {
+  const dated = from.dated[0] ?? from.fields.find(field => field.type.kind === "date" && !field.marking)?.key ?? ""
+  return (item: CellRow) => String(item.values[dated] ?? "")
+}
+
+function newestFirst(from: GeneratedObject, rows: readonly CellRow[], today: string) {
+  const day = lineDay(from), open = (item: CellRow) => isOpen(from, item, today)
+  return [...rows].sort((a, b) => Number(open(b)) - Number(open(a)) || (day(a) < day(b) ? 1 : day(a) > day(b) ? -1 : a.id < b.id ? -1 : 1))
+}
 
 const noLines: DetailLines = { label: "", page: "", count: 0, open: -1, next: "", items: [], more: [] }
 
@@ -459,9 +484,9 @@ function othersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own
 function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[], today: string, locale: string): { lines: DetailLines; trend: DetailFact | null } {
   const found = incomingOf(model, object).map(({ from, link }) => ({ from, rows: held(from.type).filter(item => linkedIds(item, link).includes(row.id)) })).find(item => item.rows.length)
   if (!found) return { lines: noLines, trend: null }
-  const { from } = found, dated = from.dated[0] ?? from.fields.find(field => field.type.kind === "date" && !field.marking)?.key ?? "", day = (item: CellRow) => String(item.values[dated] ?? "")
+  const { from } = found, day = lineDay(from)
   const open = (item: CellRow) => isOpen(from, item, today)
-  const rows = [...found.rows].sort((a, b) => Number(open(b)) - Number(open(a)) || (day(a) < day(b) ? 1 : day(a) > day(b) ? -1 : a.id < b.id ? -1 : 1))
+  const rows = newestFirst(from, found.rows, today)
   const items = rows.slice(0, detailLimits.lines + detailLimits.more).map(item => lineOf(from, item, today, locale))
   const next = found.rows.flatMap(item => days(from, item, item.id, locale)).filter(date => date.at > today).sort((a, b) => a.at < b.at ? -1 : 1)[0]
   const by = from.detail.trend?.by, newest = [...found.rows].sort((a, b) => day(a) < day(b) ? 1 : -1)[0]!
@@ -737,8 +762,8 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     }
     return { changes: found, calculated }
   }
-  const made = row ? undefined : action.bindings.filter(binding => binding.mode === "produce").find(binding => homeOf(model, binding.objectType))
-  const landing = made && { page: homeOf(model, made.objectType), binding: made.name }
+  const made = row ? undefined : action.bindings.filter(binding => binding.mode === "produce").find(binding => pageOf(model, binding.objectType))
+  const landing = made && { page: pageOf(model, made.objectType), binding: made.name }
   const writes = (made ?? own)?.name
   const told = (answers: Readonly<Record<string, string>>, input: Command["input"]) => {
     const target = made ? model.objects.find(entry => entry.type === made.objectType)! : object
@@ -917,7 +942,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const lifecycle = lifecycleOf(model, object, state, actions, offers)
   const steps = stepped(model, object, row, context.locale)
   const headed = new Set([...steps.steps ? ["revision"] : [], ...state ? [statusKey(object)] : [], ...amount ? [amountField!.key] : [],
-    ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical).map(field => field.key)])
+    ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical && !linkOf(object, field.key)).map(field => field.key)])
   return {
     id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
     status: state ? stateWord(object, state) : "", tone: toneOf(object, state), owner: "",
@@ -938,8 +963,9 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
   const used = [...recordActions, ...listActions]
   const referenced = [...new Set(used.flatMap(action => action.bindings.filter(b => b.mode !== "produce" && b.objectType !== object.type)
     .map(b => b.objectType)))].filter(type => model.objects.some(entry => entry.type === type))
+  const listed = object.desk ? object.links.flatMap(link => link.target !== object.type && model.objects.some(entry => entry.type === link.target && entry.desk) ? [link.target] : []) : []
   const types = [...new Set([...referenced, ...used.flatMap(action => action.input.flatMap(input => input.choice ? [input.choice.type] : [])),
-    ...object.fields.flatMap(field => field.money?.via ? [field.money.via.type] : []), ...object.measures.flatMap(measure => measure.kind === "pair" ? [measure.other] : []), ...incomingOf(model, object).map(({ from }) => from.type)])].filter(type => type !== object.type)
+    ...object.fields.flatMap(field => field.money?.via ? [field.money.via.type] : []), ...object.measures.flatMap(measure => measure.kind === "pair" ? [measure.other] : []), ...incomingOf(model, object).map(({ from }) => from.type), ...listed])].filter(type => type !== object.type)
   const bindingOf = (action: string, scope: WorkScope): WorkBinding => {
     const generated = used.find(item => item.id === action)
     if (!generated) throw Error("Unknown action or target")
@@ -975,7 +1001,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         .map(via => ({ ...via, codes: new Map((known.get(via.type) ?? []).map(row => [row.values[via.key], row.values[via.currency]])) }))
       const rows = !priced.length ? read : read.map(row => ({ ...row, values: { ...row.values,
         ...Object.fromEntries(priced.map(via => [via.type + "." + via.currency, via.codes.get(row.values[via.field])])) } }))
-      const lookup: Lookup = new Map(referenced.map(type => {
+      const lookup: Lookup = new Map([...new Set([...referenced, ...listed])].map(type => {
         const target = model.objects.find(item => item.type === type)!
         return [type, known.get(type)!.slice(0, optionLimit).map(row => ({ id: row.id, values: row.values, label: pickLabel(target, row, context.locale ?? "en") }))]
       }))
@@ -1100,7 +1126,8 @@ export function detailedDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
   const object = model.objects.find(item => item.type === page.source)
   if (!adapter.detailed || !object) return adapter
   const generated = generatedAdapter(model, object)
-  return { ...adapter, async load(context) {
+  const outside = pointingAt(model, object).map(({ from }) => from.type).filter(type => type !== object.type)
+  return { ...adapter, reads: [...new Set([...adapter.reads ?? [], ...outside])], async load(context) {
     const reads = new Map<string, Promise<CellRow[]>>()
     const { people: _, ...reader } = context
     const shared: WorkContext = { ...reader, read: type => {
