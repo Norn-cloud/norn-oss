@@ -8,7 +8,7 @@ import { inputEvidence, type InputEvidence, type Need, type Place, type Written 
 export type CoreType = import("./work-form.ts").IrType
 
 export type FieldMoney = { currency: string; via: { field: string; type: string; key: string } | null }
-export type InputSupply = "" | "identity" | "version" | "digest" | "now" | "exact" | "source"
+export type InputSupply = "" | "identity" | "version" | "digest" | "now" | "exact" | "source" | "entry"
 export type InputMoney = { input: string; binding: string; property: string }
 export type InputChoice = { type: string; property: string; unique: boolean }
 export type KeyPart = { binding: string; property: string; input: string; from: Place | null }
@@ -16,6 +16,7 @@ export type KeyPart = { binding: string; property: string; input: string; from: 
 export type GeneratedField = {
   key: string
   label: string
+  entryLabel: string
   type: CoreType
   marking: string
   revealable: boolean
@@ -48,13 +49,14 @@ export type GeneratedObject = {
   desk: string
   group: string
   consumption: string
+  entry: { field: string; value: string } | null
   lifecycle: GeneratedLifecycle | null
   links: GeneratedLink[]
 }
 
 export type GeneratedBinding = { name: string; mode: "pin" | "consume" | "produce"; objectType: string }
 export type GeneratedInput = { key: string; label: string; type: CoreType; person: "" | "member" | "account"; values: Record<string, string>
-  from: { type: string; property: string } | null; supply: InputSupply; follow: (Place & { above: boolean }) | null; money: InputMoney | null; choice: InputChoice | null }
+  from: { type: string; property: string } | null; supply: InputSupply; entry: string; follow: (Place & { above: boolean }) | null; money: InputMoney | null; choice: InputChoice | null }
 export type GeneratedTimer = { id: string; action: string; after: string; daily: boolean }
 
 export type GeneratedAction = {
@@ -65,6 +67,7 @@ export type GeneratedAction = {
   input: GeneratedInput[]
   parts: KeyPart[]
   needs: Need[]
+  writes: string[]
   refusals: { code: string; message: string }[]
   effects: WorkEffect[]
   effectSummary: string
@@ -110,9 +113,10 @@ export const AppletSpecSchema = Schema.Struct({
     hidden: Schema.optionalKey(Schema.Boolean),
     technical: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(64))),
     supplied: Schema.optionalKey(Schema.Record(Field, Schema.Literals(["identity", "version", "digest", "now"]))),
+    entry: Schema.optionalKey(Schema.Struct({ field: Field, value: Label, labels: Schema.optionalKey(Schema.Record(Field, Text)) })),
     desk: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,39}$/))),
   }))),
-  actions: Schema.optionalKey(Schema.Record(Name, Schema.Struct({ label: Text }))),
+  actions: Schema.optionalKey(Schema.Record(Name, Schema.Struct({ label: Schema.optionalKey(Text), inputs: Schema.optionalKey(Schema.Record(Field, Text)) }))),
 })
 export type AppletSpec = typeof AppletSpecSchema.Type
 
@@ -264,8 +268,11 @@ function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Re
     ...(item.groups ?? []).flatMap(group => group.objects.map(type => ["group:" + type, group.label] as [string, typeof group.label])),
     ...Object.entries(item.objects ?? {}).flatMap(([type, object]) => [
       ...object.label ? [["objectType:" + type, object.label] as [string, typeof object.label]] : [],
-      ...object.plural ? [["plural:" + type, object.plural] as [string, typeof object.plural]] : []]),
-    ...Object.entries(item.actions ?? {}).map(([id, action]) => ["action:" + id, action.label] as [string, typeof action.label]),
+      ...object.plural ? [["plural:" + type, object.plural] as [string, typeof object.plural]] : [],
+      ...Object.entries(object.entry?.labels ?? {}).map(([key, label]) => ["entry:" + type + "." + key, label] as [string, typeof label])]),
+    ...Object.entries(item.actions ?? {}).flatMap(([id, action]) => [
+      ...action.label ? [["action:" + id, action.label] as [string, typeof action.label]] : [],
+      ...Object.entries(action.inputs ?? {}).map(([key, label]) => ["input:" + id + "." + key, label] as [string, typeof label])]),
   ])
 }
 
@@ -344,7 +351,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
         const name = word("enumValue:" + type + "." + key + "=" + option) || text(info.label)
         if (name) values[option] = name
       }
-      return [{ key, label: word("property:" + type + "." + key) || text(hint.label) || fieldLabel(key), type: value.type as CoreType,
+      return [{ key, label: word("property:" + type + "." + key) || text(hint.label) || fieldLabel(key), entryLabel: word("entry:" + type + "." + key) ?? "", type: value.type as CoreType,
         marking: strings(value.markings)[0] ?? "", revealable: false, tones, values, person: people.fields.has(type + "." + key), money: null,
         technical: hint.technical === true || !!override?.technical?.includes(key) || Object.hasOwn(override?.supplied ?? {}, key) }]
     })
@@ -364,7 +371,8 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       type, domain: type.split(".")[0]!, label, plural: word("plural:" + type) ?? pluralLabel(label), fields, key, keys, title,
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
-      primary: override?.primary ?? "", icon: override?.icon ?? "", desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption), lifecycle, links,
+      primary: override?.primary ?? "", icon: override?.icon ?? "", desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
+      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links,
     })
   }
   for (const object of objects.values()) for (const field of object.fields)
@@ -386,11 +394,12 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       dict(binding) && ["pin", "consume", "produce"].includes(text(binding.mode)) && text(binding.name) && objects.has(text(binding.objectType))
         ? [{ name: text(binding.name), mode: text(binding.mode) as GeneratedBinding["mode"], objectType: text(binding.objectType) }] : [])
     const schema = dict(action.inputSchema) ? action.inputSchema : {}
-    const input = inputsOf({ id, schema, bindings, objects, overrides, evidence, people })
+    const input = inputsOf({ id, schema, bindings, objects, overrides, evidence, people, word })
     const refusals = (Array.isArray(ext.refusals) ? ext.refusals : []).flatMap(item =>
       dict(item) && text(item.code) ? [{ code: text(item.code), message: word("refusal:" + text(item.code)) ?? text(item.message) }] : [])
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
-      needs: (evidence.actions.get(id)?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other))), refusals,
+      needs: (evidence.actions.get(id)?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other))),
+      writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
@@ -412,6 +421,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
 type InputScope = {
   id: string; schema: Record<string, unknown>; bindings: readonly GeneratedBinding[]; objects: ReadonlyMap<string, GeneratedObject>
   overrides: ReadonlyMap<string, { readonly supplied?: Readonly<Record<string, InputSupply>> }>; evidence: InputEvidence; people: ReturnType<typeof personEvidence>
+  word: (key: string) => string | undefined
 }
 
 function shownPlace(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], place: Place) {
@@ -419,12 +429,14 @@ function shownPlace(objects: ReadonlyMap<string, GeneratedObject>, bindings: rea
   return !!type && objects.get(type)!.fields.some(field => field.key === place.property && !field.marking)
 }
 
-function inputsOf({ id, schema, bindings, objects, overrides, evidence, people }: InputScope): GeneratedInput[] {
+function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, word }: InputScope): GeneratedInput[] {
   const found = evidence.actions.get(id)
   const open = (place: Place | undefined) => !!place && shownPlace(objects, bindings, place)
   const produced = new Set(bindings.filter(binding => binding.mode === "produce").map(binding => binding.objectType))
   const placesOf = (key: string) => (found?.writes ?? []).filter(write => write.slot?.kind === "input" && write.slot.key === key && objects.has(write.type))
   const keys = Object.keys(schema)
+  const entryOf = (key: string) => placesOf(key).find(place => objects.get(place.type)!.entry?.field === place.property && place.slot?.kind === "input")
+  const byHand = new Set(keys.map(entryOf).flatMap(place => place ? [place.type] : []))
   const targets = new Map(keys.map(key => [key, placesOf(key).map(place => uniqueTarget(objects, evidence, place.type + "." + place.property, produced)).find(Boolean)]))
   const inputs = Object.entries(schema).flatMap(([key, type]): GeneratedInput[] => {
     if (!dict(type) || typeof type.kind !== "string") return []
@@ -435,9 +447,11 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people }
       : exact && equal && open(exact) ? { type: equal.objectType, property: exact.property } : null
     const person = !people.inputs.has(id + "." + key) ? "" : people.duties.has(id + "." + key) ? "member" as const : "account" as const
     const declared = places.map(place => suppliedBy(objects.get(place.type), place.property, overrides.get(place.type)))
-    const supply = person ? "" : exact && open(exact) ? "exact" as const : declared.find(kind => kind && kind !== "source") ?? (declared.length && declared.every(Boolean) ? "source" as const : "")
+    const entry = entryOf(key), shown = places.find(place => byHand.has(place.type) && objects.get(place.type)!.fields.some(field => field.key === place.property && field.entryLabel))
+    const supply = entry ? "entry" as const : person ? "" : exact && open(exact) ? "exact" as const : declared.find(kind => kind && kind !== "source") ?? (declared.length && declared.every(Boolean) ? "source" as const : "")
     const own = from && objects.get(from.type)!.fields.find(field => field.key === from.property)
-    return [{ key, label: own ? own.label : fieldLabel(key), type: type as CoreType, values: own ? own.values : {}, person, from, supply,
+    const told = word("input:" + id + "." + key) ?? (shown ? objects.get(shown.type)!.fields.find(field => field.key === shown.property)!.entryLabel : undefined)
+    return [{ key, label: told ?? (own ? own.label : fieldLabel(key)), type: type as CoreType, values: own ? own.values : {}, person, from: shown && !entry ? { type: shown.type, property: shown.property } : from, supply, entry: entry ? objects.get(entry.type)!.entry!.value : shown ? "label" : "",
       follow: supply === "exact" ? { ...exact!, above: false } : supply === "version" && floor && open(floor) ? floor : null,
       money: inputMoney(objects, bindings, found?.writes ?? [], places, from, schema),
       choice: !person && !supply ? inputChoice(objects, evidence, places, targets, key) : null }]
@@ -542,6 +556,7 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
   for (const object of own) {
     for (const field of object.fields) {
       add("property:" + object.type + "." + field.key)
+      add("entry:" + object.type + "." + field.key)
       for (const option of enumValues(field.type)) add("enumValue:" + object.type + "." + field.key + "=" + option)
     }
     for (const link of object.links) add("property:" + object.type + "." + link.name)
@@ -554,8 +569,10 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
       const from = input.from
       if (from) {
         add(key, "property:" + from.type + "." + from.property)
+        if (input.entry && input.supply !== "entry") add(key, "entry:" + from.type + "." + from.property)
         for (const option of enumValues(input.type)) add(key + "=" + option, "enumValue:" + from.type + "." + from.property + "=" + option)
       }
+      add(key)
     }
     for (const refusal of action.refusals) add("refusal:" + refusal.code)
   }
@@ -572,7 +589,7 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
       label: word("objectType:" + object.type, object.label),
       plural: word("plural:" + object.type, word("objectType:" + object.type, object.plural)),
       group: word("group:" + object.type, object.group),
-      fields: object.fields.map(field => ({ ...field, label: word("property:" + object.type + "." + field.key, field.label),
+      fields: object.fields.map(field => ({ ...field, label: word("property:" + object.type + "." + field.key, field.label), entryLabel: word("entry:" + object.type + "." + field.key, field.entryLabel),
         values: values("enumValue:" + object.type + "." + field.key, enumValues(field.type), field.values) })),
       links: object.links.map(link => ({ ...link, label: word("property:" + object.type + "." + link.name, link.label) })),
       lifecycle: object.lifecycle && { ...object.lifecycle,
@@ -616,6 +633,11 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
           : value.kind === "text" && (how === "digest" ? (value.maxBytes ?? 64) >= 64 : object.keys.some(parts => parts.includes(name)))
         if (!fits) throw Error("The applet cannot supply " + type + "." + name + " as " + how)
       }
+      if (item.entry) {
+        const { field, value, labels } = item.entry
+        if (!enumValues(object.fields.find(entry => entry.key === field)?.type ?? { kind: "text" }).includes(value)) throw Error("The applet cannot mark how " + type + " was entered with " + field)
+        if (Object.keys(labels ?? {}).some(key => !fields.has(key))) throw Error("The applet names a field that " + type + " does not have")
+      }
       if ([...item.columns ?? [], ...item.sort ? [item.sort.field] : []].some(field => !fields.has(field)))
         throw Error("The applet names a field that " + type + " does not have")
       if (item.primary && !full.actions.some(action => action.id === item.primary && action.bindings.some(b => b.objectType === type)))
@@ -623,7 +645,11 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
     }
     for (const group of spec.groups ?? []) for (const type of group.objects) if (!types.has(type))
       throw Error("The applet groups an object that is not installed: " + type)
-    for (const id of Object.keys(spec.actions ?? {})) if (!ids.has(id)) throw Error("The applet names an action that is not installed: " + id)
+    for (const [id, item] of Object.entries(spec.actions ?? {})) {
+      const action = ids.has(id) && full.actions.find(entry => entry.id === id)
+      if (!action) throw Error("The applet names an action that is not installed: " + id)
+      if (Object.keys(item.inputs ?? {}).some(key => !action.input.some(input => input.key === key))) throw Error("The applet names a value that " + id + " does not take")
+    }
     const hidden = new Set(Object.entries(spec.objects ?? {}).flatMap(([type, item]) => item.hidden ? [type] : []))
     for (const action of full.actions) if (action.bindings.length && action.bindings.every(binding => hidden.has(binding.objectType)))
       throw Error("Hiding these objects would leave " + action.id + " unreachable")

@@ -26,11 +26,13 @@ export function dayLabel(iso: string) {
 }
 
 export function recordInitials(title:string) {
-  return title.normalize("NFC").trim().split(/\s+/).flatMap(word => {
+  const marks = title.normalize("NFC").trim().split(/\s+/).flatMap(word => {
     const first = word.match(/\p{L}\p{M}*/u)?.[0]
     const initial = first?.toLocaleUpperCase().match(/^\p{L}\p{M}*/u)?.[0]
     return initial ? [initial] : []
-  }).slice(0,2).join("")
+  })
+  const arabic = /^\p{Script=Arabic}/u
+  return marks.filter(mark => arabic.test(mark) === arabic.test(marks[0] ?? "")).slice(0,2).join("")
 }
 
 export async function digest(value: unknown) {
@@ -94,6 +96,7 @@ export type WorkContext = {
   locale?: string
   assignees?: readonly { id: string; name: string }[]
   read: (objectType: string) => Promise<CellRow[]>
+  names?: ReadonlyMap<string, string>
   people?: (action: string) => Promise<Record<string, { id: string; name: string }[]> | null>
 }
 
@@ -120,7 +123,7 @@ export type WorkFormField = {
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
 export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
 
-export type FilledValue = { key: string; label: string; shown: string; value: string }
+export type FilledValue = { key: string; label: string; shown: string; value: string; stated: boolean }
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
 
@@ -139,6 +142,7 @@ export type Offer = {
   effectSummary?: string
   outcomes?: WorkOutcome[]
   supplied?: string[]
+  elsewhere?: boolean
   command: (value: string) => Command
   commandFields?: (values: Record<string, string>) => Command | Promise<Command>
   supply?: (values: Record<string, string>) => Promise<Record<string, string>>
@@ -177,6 +181,7 @@ export type WorkItem = {
   lifecycle?: RecordLifecycle
   related?: RelatedGroup[]
   activity?: string
+  guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
   history: WorkEvent[]
   offers: Offer[]
@@ -208,6 +213,7 @@ export type WorkAdapter = {
   namespace: string
   roles: readonly string[]
   actions: readonly string[]
+  stepNames?: readonly { id: string; label: string }[]
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   refusalMessage?: (code: string) => string | undefined

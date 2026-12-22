@@ -136,7 +136,7 @@ function summary(row: WorkItem, work: Workspace, detail = false, metric?: string
   const initials = recordInitials(title)
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
   return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
-    owner:owner.replace(/^user:/,""), reason, attention, reference: row.coded ? "" : id, ...assignedStep(row,work) }
+    owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference: row.coded ? "" : id, ...assignedStep(row,work) }
 }
 
 async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
@@ -155,7 +155,7 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
           typeof entry.occurred_at !== "string") return [unavailable]
       const path = entry.from_stage && entry.from_stage !== entry.to_stage ?
         stageLabel(entry.from_stage) + " → " + stageLabel(entry.to_stage) : stageLabel(entry.to_stage)
-      steps.push({label:entry.step_label,value:path,by:entry.actor_id.replace(/^user:/,""),at:timestamp(entry.occurred_at)})
+      steps.push({label:entry.step_label,value:path,by:work.context.names?.get(entry.actor_id) ?? entry.actor_id.replace(/^user:/,""),at:timestamp(entry.occurred_at)})
       expected--
     }
     if (incomplete || rows.length > 40 || expected > 0) steps.push({label:"Earlier changes",value:
@@ -164,12 +164,18 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
   } catch { return [unavailable] }
 }
 
-async function objectActivity(work: Workspace, type: string, id: string, names: WorkItem["fieldNames"], locale: string): Promise<{ activity: ActivityEntry[]; activityState: string }> {
+async function objectActivity(work: Workspace, type: string, id: string, names: WorkItem["fieldNames"], locale: string, guarded: boolean): Promise<{ activity: ActivityEntry[]; activityState: string; activityMore: boolean }> {
+  let state = "unavailable"
   try {
     const response = await work.request("/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/lineage", {})
-    if (response.ok) return { activity: activityFrom(historyRows(JSON.parse(await response.text()), type, id), [], names, locale), activityState: "ready" }
+    if (response.ok) {
+      const doc: unknown = JSON.parse(await response.text())
+      const activity = activityFrom(historyRows(doc, type, id), [], names, locale)
+      if (activity.length) return { activity, activityState: "ready", activityMore: (doc as { truncated?: unknown }).truncated === true }
+    } else if (response.status === 404 && guarded) state = "protected"
+    else if (response.status === 403) state = "denied"
   } catch {}
-  return { activity: [], activityState: "unavailable" }
+  return { activity: [], activityState: state, activityMore: false }
 }
 
 async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
@@ -252,7 +258,7 @@ export function queueInput(page: string, pin: string, id: string, raw: unknown):
 
 export function unavailableQueue() {
   return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry("en") }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry("en"), stepNames: [] }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -291,15 +297,15 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     ? origin.title + (selector ? " · " + selector.label : "") : ""
   const history = selected && design?.history && design.kind === "records" ?
     await recordHistory(work,list,selected) : selected?.history ?? []
-  const activity = !selected?.activity ? { activity: [], activityState: "" } : incomplete ? { activity: [], activityState: "unavailable" } :
-    await objectActivity(work,selected.activity,selected.id,selected.fieldNames,locale)
+  const activity = !selected?.activity ? { activity: [], activityState: "", activityMore: false } : incomplete ? { activity: [], activityState: "unavailable", activityMore: false } :
+    await objectActivity(work,selected.activity,selected.id,selected.fieldNames,locale,!!selected.guarded)
   const opened = new Set(offers.map(offer => offer.id))
   const lifecycle = selected?.lifecycle
   const transitions = (lifecycle?.transitions ?? []).map(move => !move.available || opened.has(move.id) ? move :
     { ...move, available: false, reason: incomplete ? "paused" : "unavailable" })
   const reveals = (selected?.reveals ?? []).flatMap((field, i) => opened.has("reveal-" + i) ? [{ id: field.property, label: field.label, value: "reveal-" + i }] : [])
   const result = {
-    days: dayEntry(locale),
+    days: dayEntry(locale), stepNames: [...work.adapter.stepNames ?? []],
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
     sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
@@ -314,7 +320,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
       evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
       transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], related: selected.related ?? [], reveals, ...activity }] : [],
-    offers, stamp: await stamp(work,list,selected), next, nextStart,
+    offers, stamp: await stamp(work,list,selected), basis: await digest([work.active.pin, page, id, selected?.version ?? 0]), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
@@ -402,7 +408,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const updated = row && list?.rows.find(item => item.id === id)
     const created = !row && offer.id === "create-record" && list?.rows.some(item => item.id === command.ids.record)
     if (!list || work.incomplete || (offer.id === "create-record" && !created) ||
-        (row && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
+        (row && !offer.elsewhere && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
       return response("updating", row ? "A receipt arrived. Refresh to confirm the change." :
         "A receipt arrived. Refresh to confirm the new record.", result.receipt)
     return response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",

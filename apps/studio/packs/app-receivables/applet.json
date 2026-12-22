@@ -1,6 +1,9 @@
 {
   "format": "norn-applet/1",
   "domain": { "id": "receivables", "label": { "en": "Receivables", "ar": "المستحقات" } },
+  "actions": {
+    "receivables.decide_allocation": { "inputs": { "decision": { "en": "Decision", "ar": "القرار" } } }
+  },
   "objects": {
     "receivables.AllocationProposal": {
       "icon": "review",
@@ -10,6 +13,16 @@
     "receivables.BankCredit": {
       "icon": "collections",
       "supplied": { "credit_code": "identity", "digest": "digest", "observed_at": "now", "source_version": "version" },
+      "entry": {
+        "field": "entry_method",
+        "value": "by_hand",
+        "labels": {
+          "credit_code": { "en": "Entry reference", "ar": "مرجع الإدخال" },
+          "digest": { "en": "Entry fingerprint", "ar": "بصمة الإدخال" },
+          "observed_at": { "en": "Entered at", "ar": "وقت الإدخال" },
+          "source_version": { "en": "Entry version", "ar": "إصدار الإدخال" }
+        }
+      },
       "technical": ["allocated_proposal"]
     },
     "receivables.BuyerReport": { "supplied": { "report_code": "identity" } },

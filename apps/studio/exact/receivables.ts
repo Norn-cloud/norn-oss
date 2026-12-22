@@ -62,7 +62,7 @@ function creditFacts(label: string, credit: Row): Fact[] {
 
 function person(actor: string, context: WorkContext) {
   const handle = actor.replace(/^user:/,"")
-  return context.assignees?.find(member => member.id === actor || member.id === handle)?.name ?? handle
+  return context.assignees?.find(member => member.id === actor || member.id === handle)?.name ?? context.names?.get(actor) ?? handle
 }
 
 const refusals: Readonly<Record<string, readonly [RefusalStatus, string]>> = {

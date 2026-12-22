@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { appletSpec, eligiblePeople, entryPoints, generatedCoverage, generatedPageId, localizeModel, memberLabels, memberModel, projectModel, withDesks, type AppletSpec,
   type DeskPage } from "../exact/generated-model.ts"
-import { filledSort, generatedAdapter, generatedPages } from "../exact/work-generated.ts"
-import { digest, type CellRow, type Offer } from "../exact/work-items.ts"
+import { filledSort, generatedAdapter, generatedPages, phrase } from "../exact/work-generated.ts"
+import { digest, recordInitials, type CellRow, type Offer } from "../exact/work-items.ts"
 import { nativeCli } from "../scripts/native-cli.ts"
 import { admitWorkPage } from "../scripts/work-admission.ts"
 import { installedAdapters } from "../scripts/work-sources.ts"
@@ -359,7 +359,8 @@ describe("bundled demo domains", () => {
     expect(offer.fields!.map(field => [field.key, field.kind, field.code ?? ""])).toEqual([["order_ref", "reference", "known"], ["account_ref", "reference", "known"],
       ["customer", "reference", "known"], ["currency", "reference", "currency"], ["amount_minor", "money", ""], ["direction", "enum", ""], ["booking_date", "date", ""],
       ["source_ref", "text", ""], ["source_system", "text", ""]])
-    expect(offer.supplied).toEqual(["Credit code", "Digest", "Observed at", "Source version"])
+    expect(offer.supplied).toEqual(["Entry reference", "Entry fingerprint", "Entered at", "Entry version"])
+    expect(offer.outcomes).toEqual([{ kind: "records", value: "a bank credit and a credit source", detail: "" }])
     const order = offer.fields![0]!.options!.find(option => option.id === "ORD-2")!
     expect(order.fills).toEqual([{ key: "account_ref", value: "account-ORD-2" }, { key: "currency", value: "KWD" }, { key: "customer", value: "Beacon Bakery" }])
     const currencies = offer.fields!.find(field => field.key === "currency")!.options!
@@ -373,7 +374,9 @@ describe("bundled demo domains", () => {
     expect(made.input.credit_code).toBe(made.ids.credit!)
     expect(made.input.digest).toMatch(/^[0-9a-f]{64}$/)
     expect(made.review.checked).toEqual(expect.arrayContaining([{ key: "amount_minor", value: "KWD\u00a01,250.505" }, { key: "booking_date", value: "21 Dec 2026" }]))
-    expect(made.review.filled.map(item => item.key)).toEqual(["credit_code", "digest", "observed_at", "source_version"])
+    expect(made.review.filled.filter(item => !item.stated).map(item => item.key)).toEqual(["credit_code", "digest", "observed_at", "source_version"])
+    expect(made.review.filled.filter(item => item.stated)).toEqual([{ key: "entry_method", label: "Entry method", shown: "By hand", value: "by_hand", stated: true }])
+    expect(made.input.entry_method).toBe("by_hand")
     expect((await command(offer, answers)).input).toEqual(made.input)
     expect((await command(offer, { ...answers, amount_minor: "1,250.504" })).input.digest).not.toBe(made.input.digest!)
     for (const [change, message] of [[{ amount_minor: "1250.5055" }, "at most 3 decimal places"], [{ amount_minor: "0" }, "between 0.001 and 10,000,000 KWD"],
@@ -381,6 +384,37 @@ describe("bundled demo domains", () => {
       await expect(command(offer, { ...answers, ...change })).rejects.toThrow(message)
     const unlisted = await command(offer, { ...answers, order_ref: "ORD-77", customer: "New Buyer", currency: "JPY", amount_minor: "1250" })
     expect(unlisted.input).toMatchObject({ order_ref: "ORD-77", customer: "New Buyer", amount_minor: 1250 })
+  })
+
+  test("only a credit recorded as typed by hand carries entry wording", async () => {
+    const credit = (id: string, entry_method: string | null): CellRow => ({ id, version: 1, state: "current", values: { id, credit_code: id, digest: "d".repeat(64), entry_method,
+      customer: id, currency: "USD", amount_minor: 100, observed_at: clock.asOf, recorded_by: "user:kim", status: "current" } })
+    const model = receivables(["reviewer"])
+    const list = await generatedAdapter(model, model.objects.find(item => item.type === "receivables.BankCredit")!).load({ actor: "user:kim", roles: ["reviewer"], practice: false, clock,
+      names: new Map([["user:kim", "Kim Adel"]]), read: async name => name === "receivables.BankCredit" ? [credit("typed", "by_hand"), credit("imported", "statement_import"), credit("older", null)] : [] })
+    const labels = (id: string) => ["digest", "observed_at"].map(key => list.rows.find(row => row.id === id)!.facts.find(fact => fact.id === key)!.label)
+    expect([labels("typed"), labels("imported"), labels("older")]).toEqual([["Entry fingerprint", "Entered at"], ["Digest", "Observed at"], ["Digest", "Observed at"]])
+    const people = list.rows.find(row => row.id === "typed")!.groups!.flatMap(group => group.values).find(value => value.id === "recorded_by")
+    expect(people?.value).toBe("Kim Adel")
+  })
+
+  test("a decision is named for the decision, and outcomes read as sentences", async () => {
+    const { artifacts, specs } = demo.get("receivables")!
+    const decision = (model: MemberModel) => model.actions.find(action => action.id === "receivables.decide_allocation")!.input.find(input => input.key === "decision")!.label
+    const model = receivables(["reviewer"])
+    expect(decision(model)).toBe("Decision")
+    expect(decision(localizeModel(model, memberLabels(artifacts, ["reviewer"], "r1", "receivables", "ar", specs).labels))).toBe("القرار")
+    expect(phrase(["Bank credit", "Evidence request", "SKU"])).toBe("a bank credit, an evidence request, and a SKU")
+    expect(phrase(["Bank credit"], "en", "the")).toBe("the bank credit")
+    expect(phrase(["إيداع بنكي", "مصدر إيداع"], "ar")).toBe("إيداع بنكي ومصدر إيداع")
+  })
+
+  test("an applet can only mark entry with a value the field allows", () => {
+    const { artifacts } = demo.get("receivables")!
+    const spec = (entry: Record<string, unknown>) => () => appletSpec({ format: "norn-applet/1", objects: { "receivables.BankCredit": { entry } } }, artifacts)
+    expect(spec({ field: "entry_method", value: "by_hand" })).not.toThrow()
+    for (const wrong of [{ field: "entry_method", value: "guess" }, { field: "customer", value: "by_hand" }]) expect(spec(wrong)).toThrow("cannot mark how")
+    expect(spec({ field: "entry_method", value: "by_hand", labels: { missing: "Missing" } })).toThrow("does not have")
   })
 
   test("a correction takes the next source version from the source it corrects", async () => {
@@ -495,4 +529,11 @@ describe("bundled demo domains", () => {
       expect([domain, missing]).toEqual([domain, []])
     }
   })
+})
+
+test("record marks never mix two scripts", () => {
+  expect(recordInitials("till-1 · رقم الوردية 1")).toBe("T")
+  expect(recordInitials("Delta Catering")).toBe("DC")
+  expect(recordInitials("رقم الوردية")).toBe("را")
+  expect(recordInitials("")).toBe("")
 })

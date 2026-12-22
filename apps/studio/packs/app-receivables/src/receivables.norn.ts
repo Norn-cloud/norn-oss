@@ -11,6 +11,7 @@ export const receivables = Norn.domain({
 
 const Reference = T.text({ maxBytes: 120 })
 const EventTime = T.option(T.instant())
+const EntryMethod = T.option(T.enum(["by_hand", "statement_import"]))
 const Principal = T.text({ maxBytes: 256 })
 const AmountMinor = T.int({ lo: 0, hi: 10000000000 })
 const PositiveMinor = T.int({ lo: 1, hi: 10000000000 })
@@ -81,6 +82,7 @@ export const BankCredit = Norn.object(receivables, {
     observed_at: T.instant(),
     recorded_at: T.instant(),
     recorded_by: Principal,
+    entry_method: EntryMethod,
     status: T.enum(["current", "superseded", "allocated"]),
     allocated_to: Reference,
     allocated_by: Principal,
@@ -292,6 +294,7 @@ export const recordCredit = Norn.action(receivables, {
     currency: Currency,
     booking_date: T.date(),
     observed_at: T.instant(),
+    entry_method: EntryMethod,
   },
   refusal: [MissingReference, NotEligible],
   decide: ctx => ({
@@ -321,6 +324,7 @@ export const recordCredit = Norn.action(receivables, {
         observed_at: ctx.input.observed_at,
         recorded_at: ctx.now,
         recorded_by: ctx.actor.id,
+        entry_method: ctx.input.entry_method,
         status: "current",
         allocated_to: "",
         allocated_by: "",
@@ -352,6 +356,7 @@ export const correctCredit = Norn.action(receivables, {
     amount_minor: PositiveMinor,
     booking_date: T.date(),
     observed_at: T.instant(),
+    entry_method: EntryMethod,
   },
   refusal: [MissingReference, NotCurrentCredit, NotEligible, CreditUsed],
   decide: ctx => ({
@@ -386,6 +391,7 @@ export const correctCredit = Norn.action(receivables, {
         observed_at: ctx.input.observed_at,
         recorded_at: ctx.now,
         recorded_by: ctx.actor.id,
+        entry_method: ctx.input.entry_method,
         status: "current",
         allocated_to: "",
         allocated_by: "",
@@ -629,6 +635,9 @@ export const arabicLabels = Norn.lexicon(receivables, {
     { target: { kind: "property", objectType: "receivables.BankCredit", property: "direction" }, label: { ar: "الاتجاه" } },
     { target: { kind: "enumValue", objectType: "receivables.BankCredit", property: "direction", value: "credit" }, label: { ar: "دائن" } },
     { target: { kind: "enumValue", objectType: "receivables.BankCredit", property: "direction", value: "debit" }, label: { ar: "مدين" } },
+    { target: { kind: "property", objectType: "receivables.BankCredit", property: "entry_method" }, label: { ar: "طريقة الإدخال" } },
+    { target: { kind: "enumValue", objectType: "receivables.BankCredit", property: "entry_method", value: "by_hand" }, label: { ar: "إدخال يدوي" } },
+    { target: { kind: "enumValue", objectType: "receivables.BankCredit", property: "entry_method", value: "statement_import" }, label: { ar: "استيراد كشف حساب" } },
     { target: { kind: "property", objectType: "receivables.BankCredit", property: "observed_at" }, label: { ar: "وقت الرصد" } },
     { target: { kind: "property", objectType: "receivables.BankCredit", property: "order_ref" }, label: { ar: "مرجع الطلب" } },
     { target: { kind: "property", objectType: "receivables.BankCredit", property: "recorded_at" }, label: { ar: "وقت التسجيل" } },
@@ -643,6 +652,7 @@ export const arabicLabels = Norn.lexicon(receivables, {
     { target: { kind: "objectType", objectType: "receivables.CreditSource" }, label: { ar: "مصدر إيداع" }, plural: { ar: { other: "مصادر الإيداع" } } },
     { target: { kind: "property", objectType: "receivables.CreditSource", property: "current_credit_code" }, label: { ar: "الإيداع الحالي" } },
     { target: { kind: "property", objectType: "receivables.CreditSource", property: "current_version" }, label: { ar: "الإصدار الحالي" } },
+    { target: { kind: "property", objectType: "receivables.CreditSource", property: "id" }, label: { en: "Record reference", ar: "مرجع السجل" } },
     { target: { kind: "property", objectType: "receivables.CreditSource", property: "source_ref" }, label: { ar: "مرجع المصدر" } },
     { target: { kind: "property", objectType: "receivables.CreditSource", property: "source_system" }, label: { ar: "نظام المصدر" } },
     { target: { kind: "property", objectType: "receivables.CreditSource", property: "credit" }, label: { ar: "الإيداع" } },

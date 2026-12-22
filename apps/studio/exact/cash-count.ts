@@ -36,7 +36,7 @@ function recordedVariance(input: unknown, currency: string): bigint | undefined 
 
 function person(id: string, context: WorkContext) {
   const handle = id.replace(/^user:/,"")
-  return context.assignees?.find(member => member.id === id || member.id === handle)?.name ?? handle
+  return context.assignees?.find(member => member.id === id || member.id === handle)?.name ?? context.names?.get(id) ?? handle
 }
 
 const refusals: Readonly<Record<string, readonly [RefusalStatus, string]>> = {

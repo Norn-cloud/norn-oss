@@ -325,7 +325,25 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     return response.text()
   }
   let incomplete = false, hideAt = 0
+  const names = new Map<string, string>(), asked = new Map<string, Promise<void>>()
+  async function resolveNames(rows: readonly { values: Record<string, unknown> }[]) {
+    const ids = [...new Set(rows.flatMap(row => Object.values(row.values).filter((value): value is string => typeof value === "string" && /^user:[^\s]{1,250}$/.test(value))))]
+    const fresh = ids.filter(id => !asked.has(id))
+    for (let start = 0; start < fresh.length; start += 40) {
+      const part = fresh.slice(start, start + 40)
+      const answer = (async () => {
+        const response = await send("/api/work/people?" + part.map(id => "id=" + encodeURIComponent(id)).join("&"), { ...readOptions, headers })
+        if (!response.ok) return
+        const value: unknown = await response.json()
+        if (!record(value) || value.format !== "norn-member-names/1" || value.revision !== active.revision || !record(value.names)) return
+        for (const id of part) if (Object.hasOwn(value.names, id) && typeof value.names[id] === "string" && value.names[id]) names.set(id, value.names[id])
+      })().catch(() => {})
+      for (const id of part) asked.set(id, answer)
+    }
+    await Promise.all(ids.map(id => asked.get(id)))
+  }
   const context: WorkContext = {
+    names,
     actor: active.actor, roles: active.roles, practice: active.practice, locale,
     ...(active.assignees ? {assignees:active.assignees} : {}),
     ...(active.clock ? {clock:active.clock} : {}),
@@ -362,11 +380,14 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
           return false
         })
       }
+      await resolveNames(data.rows)
       return data.rows
     },
   }
   const timeline = async (reference:string) => {
-    return readRows(read,active.org + "/" + active.env,adapter.namespace + ".StepEvent",reference)
+    const events = await readRows(read,active.org + "/" + active.env,adapter.namespace + ".StepEvent",reference)
+    await resolveNames(events.rows)
+    return events
   }
   return { active, page, adapter, context, check, request, timeline, detail, get incomplete() { return incomplete },
     get hideAfter() { return hideAt ? Math.max(1,hideAt - Date.now()) : 0 } }

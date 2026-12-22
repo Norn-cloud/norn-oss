@@ -236,7 +236,7 @@ component RecordActivity
     more: bool
   view
     if entries.length == 0
-      text t("No recorded activity yet.") font="type.row" color="ink.muted" testId="record-activity-empty"
+      text t("This page has no history to show for this record.") font="type.row" color="ink.muted" testId="record-activity-empty"
     else
       column gap=0 min-width=0 role="list" aria-label=t("Activity") testId="record-activity"
         for entry, index in entries key=entry.id

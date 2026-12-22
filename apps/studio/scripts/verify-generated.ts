@@ -128,7 +128,7 @@ async function verify() {
       "Recording a credit asks a person for a system value: " + JSON.stringify(recording?.inputs.map(input => input.key)))
     const credited = await step(reviewer, creditPin, credits, "", "receivables-record_credit", { order_ref: order, ...Object.fromEntries(known.fills.map(fill => [fill.key, fill.value])),
       amount_minor: "1,000.00", direction: "credit", booking_date: "2026-12-01", source_system: "bank", source_ref: "statement-2001" })
-    assert(credited.check.status === "ready" && credited.check.filled.length === 4 && credited.outcome?.status === "confirmed" && credited.outcome.receipt,
+    assert(credited.check.status === "ready" && credited.check.filled.filter(item => !item.stated).length === 4 && credited.check.filled.some(item => item.stated && item.value === "by_hand") && credited.outcome?.status === "confirmed" && credited.outcome.receipt,
       "Recording a credit without system values did not return a receipt: " + JSON.stringify(credited))
     const entry = (await loadQueue(reviewer, adapters, credits, creditPin, "", "", 0, "all")).rows[0]
     const shown = entry && (await loadQueue(reviewer, adapters, credits, creditPin, entry.id, "", 0, "all")).detail[0]
@@ -161,6 +161,10 @@ async function verify() {
     assert(registered.check.status === "ready" && registered.outcome?.status === "confirmed" && registered.outcome.receipt,
       "Registering a till did not return a receipt: " + JSON.stringify(registered))
     journey.push("treasury queue -> confirm -> receipt: " + registered.outcome.receipt.slice(0, 19))
+    const sealed = (await loadQueue(supervisor, adapters, till, tillPin, "till-9", "", 0, "all")).detail[0]
+    assert(sealed?.activityState === "protected" && !sealed.activity.length, "A record whose history is withheld does not say so: " + JSON.stringify([sealed?.activityState, sealed?.activity]))
+    assert(sealed.facts.some(fact => fact.id === "assigned_cashier_id" && fact.value === "Cashier"), "The till shows an account ID where the workspace knows the name: " + JSON.stringify(sealed.facts))
+    journey.push("till: history withheld for protected fields is stated; cashier shown by name")
     const opening = await step(supervisor, tillPin, till, "till-9", "treasury-open_shift", { expected_balance: "100.00" })
     assert(opening.outcome?.status === "confirmed" && opening.check.filled.some(item => item.key === "previous_shift" && item.value === "0"),
       "Opening a shift did not take the shift number from the till: " + JSON.stringify(opening))
