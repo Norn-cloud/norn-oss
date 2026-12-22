@@ -188,6 +188,14 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
     if (Object.keys(object.bindings).length!==roles.length)
       throw Error("Remove bindings for missing permissions.")
   }
+  const startable=new Set<string>()
+  const waiting=(object:CompanyObject)=>object.model.fields.find(field=>field.kind==="link" && field.required && !startable.has(field.target!))
+  for (let size=-1; size!==startable.size;) {
+    size=startable.size
+    for (const object of objects) if (!waiting(object)) startable.add(object.source)
+  }
+  const stuck=objects.find(object=>!startable.has(object.source))
+  if (stuck) throw Error(stuck.name+" · "+waiting(stuck)!.label+" cannot be required, because the first record would need one that already exists. Make it optional.")
   const apps=resolveApps(blueprint)
   if (new Set(apps.map(app=>app.id)).size!==apps.length || new Set(apps.map(app=>app.title.toLowerCase())).size!==apps.length)
     throw Error("Give each app its own address and title.")
