@@ -61,3 +61,10 @@ test("a row near its limit, a weekend and a refused cell are marked", () => {
   expect(days.map(day => day.weekend)).toEqual([false, false, false, false, false, true, true])
   expect(rows[1]!.cells[3]!.stop).toBe("Needs rest")
 })
+
+test("a schedule says that something can move only when a block shown has an action for it", () => {
+  const step = { step: "move", available: true, reason: "" }
+  expect(view([block("s", "a", "2026-12-21T09:00", "2026-12-21T17:00")]).moves).toBe(false)
+  expect(view([block("s", "a", "2026-12-21T09:00", "2026-12-21T17:00", { move: { ...step, available: false, reason: "role" } })]).moves).toBe(false)
+  expect(view([block("s", "a", "2026-12-21T09:00", "2026-12-21T17:00", { move: step })], { counts: "People on shift" })).toMatchObject({ moves: true, counts: "People on shift" })
+})
