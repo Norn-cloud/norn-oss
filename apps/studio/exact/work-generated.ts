@@ -1,7 +1,7 @@
 import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
-import { formatNumber, humanize, localDate, localInstant, stageLabel } from "./record-model.ts"
+import { formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
@@ -343,13 +343,13 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
   const leadText = lead && !idle(model, object, lead, row) ? cellText(lead, row.values[lead.key], row.values, locale) : ""
   const steps = detailSteps(object, state, events, value => stateWord(object, value), locale)
-  const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at }))
+  const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: localDayOf(event.at) }))
   const settled = !movesOn(object, row), drawn = locked || ["pair", "part"].includes(shown.visual)
   const figured = drawn || (shown.visual === "limit" && !settled)
-  const dates = figured ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
+  const dates = figured ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), localDayOf(context.clock?.asOf ?? new Date().toISOString()), locale)
   const drawnKeys = new Set([...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && figured ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : []])
   const used = new Set([...drawnKeys, ...object.traces.flatMap(trace => trace.type !== object.type || trace.join.length || !events.length || model.actions.find(action => action.id === trace.action)?.bindings.some(binding => binding.mode === "produce" && binding.objectType === object.type) ? [] : [trace.at, trace.by])])
-  const today = (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), dated = days(object, row, "own", locale)
+  const today = localDayOf(context.clock?.asOf ?? new Date().toISOString()), dated = days(object, row, "own", locale)
   if (dated.some(day => day.at > today && !used.has(day.id.slice(4)))) for (const day of dated) if (day.at <= today) used.add(day.id.slice(4))
   const told = new Set(events.slice(0, detailLimits.events).map(event => event.by).filter(Boolean))
   if (!object.detail.facts.length) for (const field of object.fields) if (field.person && told.has(placeText(object, model.actions, field, row.values[field.key], row.values, locale))) used.add(field.key)
@@ -376,7 +376,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key)
   const choose = (skip: ReadonlySet<string>) => chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], skip, titleOf(object, row), source)
   const fresh = choose(used), facts = fresh.length ? fresh : choose(drawnKeys)
-  const incoming = linesOf(model, object, row, held, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), locale)
+  const incoming = linesOf(model, object, row, held, localDayOf(context.clock?.asOf ?? new Date().toISOString()), locale)
   const visual: DetailVisual = locked ? "locked" : figured ? shown.visual : dates.ready ? "dates" : incoming.lines.count ? "" : steps.length > 1 ? "steps" : ""
   const onward = onwardOf(model, object, row, held, context)
   const acts: { kind: DetailTurn; step: string } = turn.kind === "mine" || turn.kind === "decide" || !onward.length ? turn : { kind: "mine", step: onward[0]!.label }
@@ -933,7 +933,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
     status: state ? stateWord(object, state) : "", tone: toneOf(object, state), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
-    attention, open: openLines(model, object, row, rowsOf, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10)), contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
+    attention, open: openLines(model, object, row, rowsOf, localDayOf(context.clock?.asOf ?? new Date().toISOString())), contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale), icon: goodsOf(object, row),
     ...shared.dated ? { when: whenOf(shared.dated, row, offers, context) } : {},
@@ -998,7 +998,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const dated = datedOf(object, recordActions)
       const items = rows.map(row => item(model, object, row, recordActions, lookup, context, people, { ...shared, own: rows, dated }))
       const sort = object.sort ?? filledSort(object.dated, rows)
-      const ongoing = new Set(object.path ? rows.filter(row => isOpen(object, row, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10))).map(row => row.id) : [])
+      const ongoing = new Set(object.path ? rows.filter(row => isOpen(object, row, localDayOf(context.clock?.asOf ?? new Date().toISOString()))).map(row => row.id) : [])
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || Number(ongoing.has(b.id)) - Number(ongoing.has(a.id)) || (sort
         ? compareValues(byId.get(a.id)![sort.field], byId.get(b.id)![sort.field], sort.descending)
         : a.title.localeCompare(b.title, undefined, { numeric: true })) || a.id.localeCompare(b.id))

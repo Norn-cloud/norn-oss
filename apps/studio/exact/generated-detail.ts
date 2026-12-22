@@ -3,7 +3,7 @@ import { walked, type Measure, type Trace } from "./generated-measures.ts"
 import type { GeneratedAction, GeneratedField, GeneratedObject } from "./generated-model.ts"
 import { timelineData, type TimelineData, type TimelineInput } from "./timeline.ts"
 import { minorUnits, money, recordInitials, type CellRow } from "./work-items.ts"
-import { apart, formatNumber, happened, localDate, took } from "./record-model.ts"
+import { apart, formatNumber, happened, localDate, localDayOf, took } from "./record-model.ts"
 
 export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, others: 3, notable: 10, events: 3, lines: 5, more: 45 } as const
 
@@ -121,7 +121,7 @@ export function detailSteps(object: GeneratedObject, state: string, events: read
   return route.map((id, i) => {
     const event = i <= at ? events.find(item => item.to === id) : undefined
     return { id, label: word(id), state: i < at ? "done" : i > at ? "upcoming" : stopped ? "stopped" : i === route.length - 1 ? "done" : "current",
-      by: event?.by ?? "", initials: event?.by ? recordInitials(event.by) : "", at: event?.at ? localDate(event.at.slice(0, 10), locale) : "" }
+      by: event?.by ?? "", initials: event?.by ? recordInitials(event.by) : "", at: event?.at ? localDate(localDayOf(event.at), locale) : "" }
   })
 }
 

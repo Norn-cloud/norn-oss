@@ -38,10 +38,20 @@ export const localShortDate = (value: string, locale = "en") =>
   english(locale) ? formatDate(value).replace(/ \d{4}$/, "")
     : turned(new Intl.DateTimeFormat(locale + "-u-ca-gregory-nu-latn", { timeZone: "UTC", day: "numeric", month: "short" }).format(new Date(value + "T00:00:00Z")), locale)
 
+const two = (part: number) => String(part).padStart(2, "0")
+
+export function wallTime(value: string): string {
+  const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|\+00:00)$/.test(value) ? new Date(value) : null
+  return !at || !Number.isFinite(at.getTime()) || at.getTimezoneOffset() === 0 ? value
+    : at.getFullYear() + "-" + two(at.getMonth() + 1) + "-" + two(at.getDate()) + "T" + two(at.getHours()) + ":" + two(at.getMinutes())
+}
+
+export const localDayOf = (value: string) => wallTime(value).slice(0, 10)
+
 export function localInstant(value: string, locale = "en") {
   const text = formatInstant(value)
   if (english(locale) || text === value) return text
-  const day = localDay(value.slice(0, 10), locale)
+  const day = localDay(localDayOf(value), locale)
   return turned(day + " · " + text.slice(text.indexOf(", ") + 2), locale)
 }
 
@@ -52,7 +62,7 @@ export function formatDate(value: string): string {
 }
 
 export function formatInstant(value: string): string {
-  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/.exec(value)
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/.exec(wallTime(value))
   if (!match) return value
   const day = formatDate(match[1]!)
   if (day === match[1]) return value
