@@ -150,11 +150,12 @@ component TestBar
     page: string
     leave: action
     manage: action
-  resource panel = studioView(pin, page, "test", "") as shape StudioPanel else empty()
+  resource writing = exactPage() as shape Writing
+  resource panel = studioView(pin, page, "test", "", writing.lang) as shape StudioPanel else empty()
   mutation stopped as shape StudioResult then settle
   derive failing = failed(panel) or failed(stopped) or (match stopped { case some(r) => !r.ok, case none => false })
   action stop
-    send stopped = studioEdit(pin, page, "test", panel.item, panel.stamp, StudioCommand(command="stop", values=[], digest=panel.review))
+    send stopped = studioEdit(pin, page, "test", panel.item, panel.stamp, StudioCommand(command="stop", values=[], digest=panel.review, locale=writing.lang))
   action settle
     match stopped
       case some(r)
@@ -294,7 +295,7 @@ component Designer
   action lookBack(inputs: string[])
     if current(panel)
       pastProblem = ""
-      send searched = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="past", values=inputs, digest=""))
+      send searched = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="past", values=inputs, digest="", locale=locale))
   action acceptPast
     match searched
       case some(result)

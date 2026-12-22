@@ -80,7 +80,6 @@ component App
   derive bookReady = watchingOrders and current(b) and !pending(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
   derive bookShown = watchingOrders and current(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))
   derive bookKnown = !failed(b) and (b.local or (b.pin != "" and b.pin == identity.workspacePin))
-  resource locale = exactPage() as shape Language
   resource window = exactPage() as shape Attention
   derive arabic = locale.lang.startsWith("ar")
   state railCollapsed = false persist
