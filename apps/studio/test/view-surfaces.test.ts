@@ -7,6 +7,7 @@ import { pageWidgets, viewShape, viewSurfaces } from "../exact/view-surfaces.ts"
 import { ViewWidgetSchema, type ViewWidget } from "../exact/view-widgets.ts"
 import { viewPage } from "../exact/view-present.ts"
 import { workspaceScope } from "../exact/dashboard.ts"
+import { contractShapes } from "../scripts/contract-shapes.ts"
 
 type Spec = [id: string, type: string, value: string | null, source?: string]
 const row = (key: string, ...specs: Spec[]) => ({ key, fields: specs.map(([id, type, value, source = "field"]) => ({
@@ -148,5 +149,10 @@ test("a money total never mixes currencies", async () => {
   }
   expect((await open([total], [{ due_minor: "175" }])).surfaces[0]!.metrics.map(m => m.value)).toEqual(["Not split by currency"])
   const split = await open([{ ...property("currency"), ty: { kind: "currency" } }, total], [{ currency: "USD", due_minor: "125" }, { currency: "EUR", due_minor: "50" }])
+  const declared = contractShapes({ "views.contract": contracts })
+  const keys = (name: string) => Object.keys(declared.get(name)![0]!.fields).sort()
+  expect(Object.keys(split.rows[0]!.fields[1]!).sort()).toEqual(keys("InstalledField"))
+  expect(Object.keys(split.rows[0]!).sort()).toEqual(keys("InstalledRow"))
+  expect(Object.keys(split).sort()).toEqual(keys("InstalledPage"))
   expect(split.surfaces[0]!.points.map(p => [p.label, p.value, p.share])).toEqual([["USD", 125, 100], ["EUR", 50, 100]])
 })
