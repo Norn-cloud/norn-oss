@@ -474,7 +474,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const cell = cells.get(workspace.id)
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
-        if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
+        if (!allowedNativeRoute(request.method, endpoint) || (runtime && /\/(?:decision|apply-capacity)$/.test(endpoint))) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
         const planned = /^\/v1\/views\/([^/]+)(?:\/decision)?$/.exec(endpoint) ?? /^\/v2\/actions\/([^/]+)\/apply-capacity$/.exec(endpoint)
