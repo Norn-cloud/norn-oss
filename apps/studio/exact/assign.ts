@@ -341,7 +341,7 @@ async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: s
     if (!book.can.includes(known)) return answered("denied")
     if (!sameFacts(book, facts)) return answered("stale")
     const week = pick(book, ask.week), p = problemOf(book, week, [], -1, null), cells = shownCells(ask, week, p, readAnswer(ask.answer, week).result), { ids, input } = sending(book, week, p, cells, reason)
-    const task = known === "send" ? { ids, input } : known === "publish" ? { ids, input: { revision: week.revision } } : { ids: { week: week.id }, input: { reason } }
+    const task: { ids: Record<string, string>; input: Parameters<typeof installedAction>[3] } = known === "send" ? { ids, input } : known === "publish" ? { ids, input: { revision: week.revision } } : { ids: { week: week.id }, input: { reason } }
     const submit: Send = (path, init) => { started = true; return open.request(path, init) }
     const result = await installedAction(submit, plan.actions[known], task.ids, task.input, await digest([plan.actions[known], task.ids, task.input, week.at, week.stage]))
     if (result.kind === "committed") return answered("confirmed", { receipt: result.receipt })
