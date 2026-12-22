@@ -691,14 +691,13 @@ component ScheduleChip
           text block.label font="type.label" color=identityInk(block.tone) text-decoration=(block.change == "was" ? "line-through" : "none") flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if block.change != "" and single
             text changeWord(block.change) font="type.meta" color=identityInk(block.tone) flex-shrink=0 white-space="nowrap"
+          else if block.change != ""
+            image glyph(changeIcon(block.change)) class=IconMicro color=identityInk(block.tone) aria-hidden=true testId=`${tid}-change-${block.id}`
           if block.locked
             image glyph("lock") class=IconSmall color=identityInk(block.tone) aria-hidden=true
           if block.problem != ""
             image glyph("alert") class=IconSmall color="viz.rose" aria-hidden=true
-        row gap="space.xs" align-items="center" justify-content="space-between" min-width=0
-          text block.hours font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-          if block.change != "" and !single
-            image glyph(changeIcon(block.change)) class=IconMicro color=identityInk(block.tone) aria-hidden=true testId=`${tid}-change-${block.id}`
+        text block.hours font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" align-self="flex-start" max-width="100%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
 
 component ScheduleGhost
   props
