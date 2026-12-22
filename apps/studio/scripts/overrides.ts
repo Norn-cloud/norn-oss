@@ -6,7 +6,7 @@ export const screens = {
   WorkSpace: "records, lists and inbox", ObjectRecords: "records", InstalledViews: "report", SavedDashboards: "dashboard", DashboardContent: "dashboard",
   WorkspaceFrame: "shell", FrameMain: "shell", FrameRail: "shell", FrameOverview: "shell", FrameSpaces: "shell", RailFind: "shell", ReviewQuickFind: "shell",
   OrgTrigger: "shell", OrganizationSwitcher: "shell", ShellLinks: "shell", ShellBoot: "shell", ShellState: "shell", AccountEntry: "shell", WorkspacePicker: "shell",
-  Preferences: "shell", Title: "shell", SkeletonPage: "loading", PageNotice: "state", ActionRefusal: "state",
+  Preferences: "shell", Title: "shell", SkeletonPage: "loading", PageNotice: "state", ActionRefusal: "state", DashboardsEmpty: "state",
 } as const satisfies Readonly<Record<string, string>>
 
 export type StyleOption = "border-radius" | "font-size" | "font-weight" | "font-family" | "line-height" | "box-shadow" | "color" | "background-color" | "border-color"
@@ -35,11 +35,30 @@ const declared: readonly Declaration[] = [
   custom({ screen: "OrderDetail", reason: "Sample order record, kept until the generated record covers purchasing" }),
   custom({ screen: "Operations", reason: "Sample overview, kept until the generated dashboard covers its figures" }),
   custom({ screen: "CashDesk", reason: "Sample till page, kept until the generated cash count covers it" }),
+  override({ screen: "grid.contract", part: "GridValue", option: "box-shadow", value: '(active ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
+  override({ screen: "grid.contract", part: "GridValue", option: "box-shadow", value: '(active or selected ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
+  override({ screen: "grid.contract", part: "GridLight", option: "box-shadow", value: '(active ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
+  override({ screen: "grid.contract", part: "GridLine", option: "box-shadow", value: '(active >= 0 ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
+  override({ screen: "grid.contract", part: "GridLine", option: "box-shadow", value: '(active == 0 ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
+  override({ screen: "grid.contract", part: "GridLine", option: "box-shadow", value: '(active == i + 1 ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
+  override({ screen: "grid.contract", part: "Grid", option: "box-shadow", value: '(marked and !placed ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
+  override({ screen: "grid.contract", part: "Grid", option: "box-shadow", value: '(marked and row == -1 and col == i ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
 ]
 export default declared
 
 export const offered = {
-  Grid: "The one table; screens move onto it one at a time",
+  LimitBar: "Record figure; the generated record detail takes it next",
+  PartsBar: "Record figure; the generated record detail takes it next",
+  TrendLine: "Record figure; the generated record detail takes it next",
+  TwoMarks: "Record figure; the generated record detail takes it next",
+  DateLine: "Record figure; the generated record detail takes it next",
+  FigureValue: "Record figure; the generated record detail takes it next",
+  FigureMark: "Record figure; the generated record detail takes it next",
+  Timeline: "Shared time line; Activity and record history take it next",
+  TimelineHead: "Shared time line; Activity and record history take it next",
+  TimelineItem: "Shared time line; Activity and record history take it next",
+  TimelineNode: "Shared time line; Activity and record history take it next",
+  ActivityStrip: "Shared time line; Activity and record history take it next",
   RailSwitcher: "Shell part for another app's own root, used by the second-root fixture",
   RailSection: "Shell part for another app's own root, used by the second-root fixture",
 } as const satisfies Readonly<Record<string, string>>

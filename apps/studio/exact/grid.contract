@@ -269,7 +269,7 @@ component GridLine
             if row.tag != ""
               text row.tag font="type.meta" color="ink.primary" flex-shrink=0 padding="space.hair space.md" border-radius="radius.pill" background-color="viz.neutral.soft"
     else
-      row id=`${tid}-line-${at}` position="relative" min-height=unit align-items="stretch" box-sizing="border-box" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" background-color=(chosen or row.lit ? "surface.selection" : foot ? "surface.ground" : "surface.island") white-space=(wrap or active >= 0 ? "normal" : "nowrap") font-weight=(foot ? 500 : 400) opacity=(lifted ? 0.4 : 1) pointerdown=touch(at) role="row" aria-label=(row.level == 0 or !tree ? row.label : `${row.label}, ${t("Level")} ${row.level + 1}`) aria-selected=(chosen or row.lit) aria-rowindex=(at + 2) testId=`${tid}-row-${row.key}`
+      row id=`${tid}-line-${at}` position="relative" min-height=unit align-items="stretch" box-sizing="border-box" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" background-color=(chosen or row.lit ? "surface.selection" : foot ? "surface.ground" : "surface.island") white-space=(wrap or active >= 0 ? "normal" : "nowrap") font=(foot ? "type.strong" : "type.row") opacity=(lifted ? 0.4 : 1) pointerdown=touch(at) role="row" aria-label=(row.level == 0 or !tree ? row.label : `${row.label}, ${t("Level")} ${row.level + 1}`) aria-selected=(chosen or row.lit) aria-rowindex=(at + 2) testId=`${tid}-row-${row.key}`
         for c, i in row.cells.slice(0, 1) key=c.id
           view flex-grow=1 flex-shrink=0 flex-basis=(c.width + lead) min-width=0 box-sizing="border-box" display="flex" align-items="stretch" position=(pin ? "sticky" : "static") inset-inline-start=0 z-index=(pin ? 1 : 0) background-color=(chosen or row.lit ? "surface.selection" : foot ? "surface.ground" : "surface.island") padding-inline-start=(row.level * 20)
             if row.lit
@@ -621,7 +621,7 @@ component Grid
                   view width=(unit == 45 ? "segment.compact" : "segment.desktop") flex-shrink=0
                 button press=headed(c) aria-disabled=(!ready or (!c.sortable and !c.press)) tabindex=-1 retainFocus=true display="flex" flex-direction="column" justify-content="center" align-items=(c.numeric ? "flex-end" : "flex-start") flex=1 min-width=0 box-sizing="border-box" padding="0 space.lg" border-width=0 border-radius="radius.row" background-color="transparent" box-shadow=(marked and row == -1 and col == i ? "inset 0 0 0 2px rail.focus" : "none") cursor=(c.sortable or c.press ? "pointer" : "default") aria-label=(c.sort == "asc" ? `${c.label}, ${t("sorted ascending")}` : c.sort == "desc" ? `${c.label}, ${t("sorted descending")}` : joined([c.label, c.note])) title=c.label testId=`${tid}-head-${c.id}`
                   row gap="space.xs" align-items="center" max-width="100%" min-width=0
-                    text c.label font="type.meta" font-weight=500 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color=(c.sort == "" and !c.press ? "ink.muted" : "ink.primary")
+                    text c.label font="type.label" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color=(c.sort == "" and !c.press ? "ink.muted" : "ink.primary")
                     if c.sort != ""
                       image (c.sort == "asc" ? glyph("up") : glyph("down")) class=IconControl aria-hidden=true
                   if c.note != ""
