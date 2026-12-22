@@ -93,7 +93,7 @@ component ReleaseReview
         if story.more != ""
           text story.more font="type.row" color="ink.muted" overflow-wrap="anywhere"
       for part in story.parts key=part.id
-        column gap="space.md" min-width=0 testId=("release-" + part.id)
+        column gap="space.md" min-width=0 role=(part.id == "differs" ? "alert" : "group") testId=("release-" + part.id)
           text part.label font="type.strong" role="heading" aria-level=3
           for line in part.lines key=line.id
             ReviewLineRow(line=line, open=open, busy=busy)
