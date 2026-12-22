@@ -825,6 +825,7 @@ const messages = {
   "Outstanding orders": "الطلبات المستحقة",
   "Purchase orders": "أوامر الشراء",
   "Order or customer": "الطلب أو العميل",
+  "No flagged orders": "لا توجد طلبات مميّزة",
   "No matching orders": "لا توجد طلبات مطابقة",
   "View all orders": "عرض جميع الطلبات",
   "View flagged orders": "عرض الطلبات المميّزة",

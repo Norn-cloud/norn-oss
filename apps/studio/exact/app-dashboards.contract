@@ -157,7 +157,7 @@ component Operations
           case some(plan)
             DashboardContent(plan=plan, book=book, overview=true, layout=layout, changeLayout=changeLayout, pick=pick, inspect=inspect)
       else
-        OrderRows(limit=book.previewRows, columns=book.columns, rows=rows, inspect=inspect, pick=pick, destination="")
+        OrderRows(limit=book.previewRows, columns=book.columns, rows=rows, inspect=inspect, pick=pick, destination="", blank=(page == "@route.flagged" ? t("No flagged orders") : t("No orders")))
 
 component DashboardContent
   props
@@ -222,7 +222,7 @@ component DashboardContent
                     text `${book.share}% ${t("received")}` font="type.meta" color="ink.muted" testId="collection-share" flex=1
                     OptionControl(options=book.layouts, selected=layout, label=t("Dashboard view"), pick=changeLayout, tid="layout")
               else if block.kind == "orders"
-                OrderRows(limit=book.previewRows, columns=book.columns, rows=(block.text == "all" ? book.rows : block.text == "flagged" ? book.rows.filter(o => o.flagged) : openOrders), inspect=inspect, pick=pick, destination=(block.text == "all" ? "@route.orders" : block.text == "flagged" ? "@route.flagged" : "@route.outstanding"))
+                OrderRows(limit=book.previewRows, columns=book.columns, rows=(block.text == "all" ? book.rows : block.text == "flagged" ? book.rows.filter(o => o.flagged) : openOrders), inspect=inspect, pick=pick, destination=(block.text == "all" ? "@route.orders" : block.text == "flagged" ? "@route.flagged" : "@route.outstanding"), blank=(block.text == "flagged" ? t("No flagged orders") : t("No orders")))
 
 fn metricLabel(id: string, fallback: string): string = id == "total" ? t("Order value") : id == "received" ? t("Received") : id == "due" ? t("Outstanding") : id == "unpaid" ? t("Open orders") : fallback
 fn orderColumn(id: string): string = id == "order" ? t("Order") : id == "customer" ? t("Customer") : id == "day" ? t("Date") : id == "status" ? t("Status") : id == "amount" ? t("Order value") : t("Balance")
@@ -240,6 +240,7 @@ component OrderRows
     inspect: action
     pick: action
     destination: string
+    blank: string
   state term = ""
   state sorted = ""
   state falling = false
@@ -264,7 +265,7 @@ component OrderRows
       row align-items="center" gap="space.md" flex-wrap="wrap"
         text title role="heading" aria-level=2 font="type.strong" flex="1 1 auto"
         input class=TextField value=term input=search placeholder=t("Order or customer") aria-label=t("Order or customer") width=210 max-width="100%" testId="order-search"
-      Grid(grid=grid, label=title, height=(71 + 41 * max(3, min(12, listed.length))), selectable=false, emptyLabel=t("No matching orders"), sort=sort, more=extend, open=inspect, tid="order")
+      Grid(grid=grid, label=title, height=(71 + 41 * max(3, min(12, listed.length))), selectable=false, emptyLabel=(term != "" ? t("No matching orders") : blank), sort=sort, more=extend, open=inspect, tid="order")
       if destination != "" and found.length > limit
         button class=PillAction press=all
           text (destination == "@route.orders" ? t("View all orders") : destination == "@route.flagged" ? t("View flagged orders") : t("View outstanding orders"))
