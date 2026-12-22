@@ -679,6 +679,7 @@ component FrameOverview
     orgCanSwitch: bool
     orgOpen: bool
     openOrganizations: action
+    railParts: string[]
     brand: string
   slot
   view
@@ -699,7 +700,7 @@ component FrameOverview
       children
       if open
         if ready
-          MobileApplets(spaces=spaces, space=space, destination=destination, pins=pins, items=items, selected=selected, pick=openView, visit=openSpace)
+          MobileApplets(spaces=spaces, space=space, destination=destination, pins=pins, items=items, selected=selected, pick=openView, visit=openSpace, parts=railParts)
         else
           column gap=4 role="status" testId="applets-unavailable"
             text t("Navigation unavailable") font="type.strong"
@@ -843,6 +844,7 @@ component MobileApplets
     destination: string
     pick: action
     visit: action
+    parts: string[]
   state query = ""
   action search(value: string)
     query = value
@@ -862,6 +864,8 @@ component MobileApplets
                   text item.label font="type.meta" color=(space == item.id ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
             if pins.length > 0
               SpacePages(space="open", label=(match first(spaces.filter(item => item.id == space)) { case some(item) => item.label, case none => "" }), pins=pins, selected=selected, destination=destination, pick=pick, narrow=false)
+            if parts.includes("home")
+              column id=`overview-home-${space}`
           else
             if apps.length == 0 and results.length == 0
               text t("No matching apps or pages") role="status" font="type.row" color="space.caption"
