@@ -634,6 +634,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   return {
     url: issuer,
     revision: options.revision(),
+    ended: Promise.race([...cells.values()].map(cell => cell.child.exited)),
     close: async () => {
       server.stop(true)
       await Promise.all([...runtimes.values()].map(runtime => runtime.close()))

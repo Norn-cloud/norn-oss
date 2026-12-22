@@ -25,4 +25,5 @@ if (!existsSync(seeded)) {
 }
 host = await openCompany(home, assets, Number(port), { roster, origins: listed?.split(",") })
 console.log("ready", host.url)
+void host.ended.then(() => { if (!stopping) { console.error("The engine stopped"); void stop(1) } })
 setInterval(() => {}, 1e6)

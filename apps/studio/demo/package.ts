@@ -1,8 +1,8 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 
-const [target, studio, norn, runtime] = process.argv.slice(2).map(path => resolve(path))
-if (!target || !studio || !norn || !runtime) throw Error("Usage: bun demo/package.ts <new directory> <built Studio> <Norn CLI> <Bun>")
+const [target, studio, norn, runtime, first] = process.argv.slice(2).map(path => resolve(path))
+if (!target || !studio || !norn || !runtime) throw Error("Usage: bun demo/package.ts <new directory> <built Studio> <Norn CLI> <Bun> [first step folder]")
 if (existsSync(target)) throw Error("Choose a new directory")
 const root = join(import.meta.dir, "../../..")
 const git = (...args: string[]) => {
@@ -22,6 +22,7 @@ cpSync(studio, join(target, "studio"), { recursive: true })
 cpSync(runtime, join(target, "runtime/bun"))
 cpSync(norn, join(target, "runtime/norn"))
 cpSync(join(dirname(norn), "registry"), join(target, "runtime/registry"), { recursive: true })
+if (first) cpSync(first, join(target, "first-step"), { recursive: true })
 const enter = `#!/bin/sh
 set -eu
 root=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
@@ -33,7 +34,14 @@ exec "$root/runtime/bun" "$root/apps/studio/demo/serve.ts"
 `,
   demo: enter + `case "\${1:-}" in
   order) shift; exec "$root/runtime/bun" "$root/apps/studio/demo/order.ts" "url=\${DEMO_URL:-http://127.0.0.1:4420}" "$@" ;;
-  *) echo "Usage: demo order units=1200 cost=546 [price=600] [number=PO-900] [url=http://127.0.0.1:4420]" >&2; exit 2 ;;
+  import) shift
+    [ -d "$root/first-step" ] || { echo "This build has no import step" >&2; exit 2; }
+    work=$(mktemp -d "$PWD/import-XXXXXX")
+    cp -R "$root/first-step/." "$work/"
+    chmod -R u+w "$work"
+    cd "$work"
+    exec python3 step1.py --norn "$root/runtime/norn" "$@" ;;
+  *) echo "Usage: demo import [--pause] | demo order units=1200 cost=546 [price=600] [number=PO-900] [url=http://127.0.0.1:4420]" >&2; exit 2 ;;
 esac
 `,
 }
