@@ -1,5 +1,5 @@
 import { readDocument, member } from "../src/lib/exact.ts"
-import { memberDuties, sessionBinding } from "./studio-schema.ts"
+import { memberDuties, sessionBinding } from "./session-profile.ts"
 import { timestamp } from "./work-items.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>

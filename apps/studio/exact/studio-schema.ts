@@ -4,25 +4,6 @@ import { isRecordDate, recordIntLimit, recordKeyPattern, recordTextFits } from "
 export type Mutable<T> = T extends readonly (infer U)[] ? Mutable<U>[] : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T
 
 const Strict = { onExcessProperty: "error" as const }
-const SessionBinding = Schema.Struct({
-  revision:Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
-  authMethod:Schema.Literals(["password","magic_link","oauth"]),
-})
-export function sessionBinding(profile:Record<string,unknown>) {
-  if (!Object.hasOwn(profile,"sessionBinding")) return undefined
-  try { return decodeStrict(SessionBinding,profile.sessionBinding) }
-  catch { throw Error("Invalid account session revision") }
-}
-
-const Duties = Schema.Array(Schema.String).check(Schema.isMaxLength(64))
-export function memberDuties(profile:unknown, requested:readonly string[]) {
-  if (!requested.length || typeof profile !== "object" || !profile || !Object.hasOwn(profile,"memberDuties") || !("memberDuties" in profile)) return []
-  const duties = decodeStrict(Duties,profile.memberDuties)
-  if (new Set(duties).size !== duties.length || duties.some(duty => !requested.includes(duty)))
-    throw Error("Unexpected membership duties")
-  return duties.sort()
-}
-
 const Text = Schema.String
 const Bool = Schema.Boolean
 const Identifier = Schema.String
