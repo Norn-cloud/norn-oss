@@ -191,6 +191,7 @@ async function setup(host: Host) {
   assert.equal((await jo.get("apps")).apps.length,0)
   await jo.run("apps","+records","create",{title:"Expenses"})
   await jo.run("apps","+records","create",{title:"Travel"})
+  await jo.run("access","person:sam","change",{duty:"company_expenses_editor"})
   await assert.rejects(jo.run("test","sam","test"),/NORN-STRUCTURAL-DUPLICATE.*company_expenses\.Record.*company_travel\.Record/)
   await jo.run("releases","@","discard",{discard:"confirm"})
   await jo.run("apps","+records","create",{title:"Private",workflow:"simple",firstField:"Supplier"})

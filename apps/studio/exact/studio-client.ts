@@ -11,9 +11,27 @@ class Refused extends Error {
   constructor(message: string, readonly field: string) { super(message) }
 }
 
+const publishingPause = 1000
+const publishingPauses = 60
+
+async function settledAccount(send: Send, left = publishingPauses): Promise<Awaited<ReturnType<typeof accountProfile>>> {
+  let status = 0
+  try {
+    return await accountProfile(async (path,init) => {
+      const response = await send(path,init)
+      status = response.status
+      return response
+    })
+  } catch (error) {
+    if (status !== 409 || left === 0) throw error
+  }
+  await new Promise<void>(resolve => { setTimeout(resolve,publishingPause) })
+  return settledAccount(send,left - 1)
+}
+
 async function request(send: Send,[pin,app,section,item]: Route, change?: {stamp:string;input:unknown}) {
   const confirm = async () => {
-    if (!pin || (await accountProfile(send)).pin !== pin) throw Error("Account changed. Reload to continue.")
+    if (!pin || (await settledAccount(send)).pin !== pin) throw Error("Account changed. Reload to continue.")
   }
   await confirm()
   const session = JSON.parse(pin)[2]
@@ -48,6 +66,7 @@ export async function studioEdit(send: Send,...args: [...Route,stamp:string,inpu
     if (data.ok !== true || !Array.isArray(data.lines)) throw Error("Refresh to confirm whether the command completed.")
     return {...data as Outcome,field:"",trace:(data as Outcome).trace ?? [],past:(data as Outcome).past ?? emptyPast()}
   } catch (error) {
+    if (error instanceof TypeError || (error instanceof Error && error.name === "FetchError")) throw error
     return {ok:false,outcome:"",stopped:"",observed:"",checks:[],app,section,item,field:error instanceof Refused ? error.field : "",message:error instanceof Error ? error.message : "Check the connection and reload.",
       restart:false,lines:[],samples:[],trace:[],past:emptyPast()}
   }

@@ -12,7 +12,7 @@ export type ReleaseStory = {
 }
 export type ReviewChange = { id: string; title: string; place: string; before: string; after: string; app: string; item: string }
 export type ReviewLine = { id: string; text: string; tone: "" | "good" | "wrong" | "quiet"; app: string; section: string; item: string; link: string }
-export type ReviewPart = { id: "effect" | "people" | "concerns"; label: string; lines: ReviewLine[] }
+export type ReviewPart = { id: "effect" | "people" | "concerns" | "unusable"; label: string; lines: ReviewLine[] }
 export type ReviewStory = { locale: string; stops: string[]; heading: string; now: string; next: string; changes: ReviewChange[]; others: ReviewLine[]; more: string; parts: ReviewPart[] }
 
 const named = 6
@@ -71,14 +71,15 @@ export function reviewStory(locale: string, story: ReleaseStory): ReviewStory {
     ...story.losses.map((text, index) => line("loss/" + index, say("Loses access: {text}", { text }), { tone: "wrong" })),
   ]
   const concerns = [
-    ...story.findings.map((item, index) => line("finding/" + index, say("No access rule says who may use “{action}”, which changes {object}.", item), { tone: "wrong", ...(item.app ? { app: item.app, section: "rules", link: say("Open {name}", { name: item.object }) } : {}) })),
     ...story.concerns.map((text, index) => line("concern/" + index, text, { tone: "wrong" })),
   ]
+  const unusable = story.findings.map((item, index) => line("finding/" + index, item.action + " · " + item.object, { tone: "quiet", ...(item.app ? { app: item.app, section: "rules", link: say("Open {name}", { name: item.object }) } : {}) }))
   const others = story.changes.slice(0, shown).map((text, index) => line("other/" + index, text)), left = story.changes.length - others.length
   const parts: ReviewPart[] = [
     { id: "effect", label: say("What it does"), lines: effect },
     { id: "people", label: say("Who it affects"), lines: [...reach, ...(access.length ? access : [line("access", say("Nobody gains or loses access."), { tone: "quiet" })])] },
     { id: "concerns", label: say("Look at this first"), lines: concerns },
+    { id: "unusable", label: say("Not usable yet: no access rule"), lines: unusable },
   ]
   return {
     locale, stops: stopsWork(locale, story), heading: say("What changes"), now: say("Now"), next: say("After publishing"), changes, others, more: left > 0 ? say("{count} more under Technical details.", { count: amount(left) }) : "",

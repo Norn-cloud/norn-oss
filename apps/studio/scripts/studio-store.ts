@@ -348,7 +348,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       releaseGroup("Existing records in affected types",records,"caution"),
       ...impactGroups(target,live,editor.id,plan,capabilities,evidence),
       releaseGroup("Advisories",[...coverage,...lines.map(advisorySummary)],"warning"),
-      releaseGroup("Built-in packs · actions without an access rule",gaps.packs),
+      releaseGroup("Built-in packs · Not usable yet: no access rule",gaps.packs),
       releaseGroup("Access and object lineage",details),
     ].filter(group=>group.rows.length)
     const digest = hash([impactContext,plan,evidence,groups,gaps])

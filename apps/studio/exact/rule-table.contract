@@ -249,6 +249,18 @@ component RuleEditor
     after(1000, countSecond)
   action countSecond
     waited = waited + 1
+  state unanswered = false
+  task noticeTest when proving and !unanswered key=`${stamp}/${tested}`
+    after(5000, noteTest)
+  action noteTest
+    unanswered = true
+  action askAgain
+    unanswered = false
+    ask()
+  task settleTest when unanswered and !proving
+    after(1, clearTest)
+  action clearTest
+    unanswered = false
   action tryPast
     waited = 0
     if watching
@@ -320,9 +332,9 @@ component RuleEditor
           text t("Rules") font="type.strong" role="heading" aria-level=1 flex=1 min-width=0
           if busy
             text t("Saving…") font="type.meta" color="ink.muted" role="status"
-          button class=StudioPress press=tryPast disabled=(busy or looking) border-radius="radius.pill" testId="rule-past"
+          button class=StudioPress press=tryPast disabled=(busy or (looking and waited < 5)) border-radius="radius.pill" testId="rule-past"
             image glyph("history") class=IconSmall aria-hidden=true
-            text (looking ? (waited > 1 ? t("Checking past records… {count} s", count=waited) : t("Checking past records…")) : t("Try on past records"))
+            text (looking and waited >= 5 ? t("No answer from Studio yet.") + " " + t("Try again") : looking ? (waited > 1 ? t("Checking past records… {count} s", count=waited) : t("Checking past records…")) : t("Try on past records"))
           button class=StudioPress press=addRule disabled=busy border-radius="radius.pill" testId="rule-add"
             image glyph("plus") class=IconSmall aria-hidden=true
             text t("Add rule")
@@ -393,12 +405,18 @@ component RuleEditor
             for field in inputs.filter(f => f.key.startsWith("try.who.") and path.includes(f.key.slice(8))) key=field.key
               FlowField(field=field, label=(field.key == firstWho ? t("Created by") : ruleAction(field.key.slice(8), field.label)), choices=field.options, typed=false, empty="", changeValue=type, busy=busy)
           if current(drawn)
-            column gap="space.xs" min-width=0 padding="space.lg" border-radius="radius.well" background-color="surface.well" role="status" testId="rule-verdict"
-              row gap="space.md" align-items="center" min-width=0
-                image glyph(drawn.verdict.outcome == "allowed" ? "checkmark" : "close") class=IconControl color=(drawn.verdict.outcome == "allowed" ? "ink.emerald" : "ink.rose") aria-hidden=true
-                text drawn.verdict.title font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
-              text drawn.verdict.detail font="type.row" color="ink.primary" overflow-wrap="anywhere"
-              text (proofProblem != "" ? proofProblem : proof.outcome != "" and !proving ? t("Checked by the engine") : t("Checking…")) font="type.meta" color=(proofProblem != "" ? "ink.rose" : "ink.muted") overflow-wrap="anywhere" testId="rule-proof"
+            column gap="space.sm" min-width=0 padding="space.lg" border-radius="radius.well" background-color="surface.well" role="status" testId="rule-verdict"
+              if proof.outcome != "" and !proving
+                row gap="space.md" align-items="center" min-width=0
+                  image glyph(drawn.verdict.outcome == "allowed" ? "checkmark" : "close") class=IconControl color=(drawn.verdict.outcome == "allowed" ? "ink.emerald" : "ink.rose") aria-hidden=true
+                  text drawn.verdict.title font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
+                text drawn.verdict.detail font="type.row" color="ink.primary" overflow-wrap="anywhere"
+                text t("Checked by the engine") font="type.meta" color="ink.muted" testId="rule-proof"
+              else
+                text (proofProblem != "" and !proving ? proofProblem : unanswered ? t("No answer from Studio yet.") : t("Checking…")) font="type.row" color=(proofProblem != "" and !proving ? "ink.rose" : "ink.muted") overflow-wrap="anywhere" testId="rule-proof"
+                if unanswered or (proofProblem != "" and !proving)
+                  button class=StudioPress press=askAgain disabled=busy align-self="flex-start" testId="rule-ask-again"
+                    text t("Try again")
           if !sheet.source
             button class=StudioPress press=command("keep", "", "", "", "", "", "", "") disabled=(busy or proof.outcome == "") border-radius="radius.pill" align-self="flex-start" testId="rule-keep"
               text t("Save as test")
