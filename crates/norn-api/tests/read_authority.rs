@@ -181,11 +181,13 @@ fn denied_read_documents_do_not_reveal_the_physical_scope(tc: hegel::TestCase) {
 }
 
 use crate::hosted_read::Mapping;
+use norn_api::object_routes::lineage::get_object_lineage;
 use norn_api::object_routes::{
     ObjectAccess, get_object, get_object_page, get_object_query, get_queried_object,
 };
 use norn_api::privacy::{NornRevealRequest, reveal, serialize_disclosed};
 use norn_cell::engine::{NativeEngine, SqlEngine};
+use serde_json::{Value, json};
 
 struct Contact {
     host: DevHost<NativeEngine>,
@@ -205,10 +207,7 @@ fn contact_at_revision(update: Option<&str>, include_second: bool) -> Contact {
 fn contact_fixture(update: Option<&str>, include_second: bool, marked_identity: bool) -> Contact {
     use crate::query_support::governed::GovernedCommit as _;
     use norn_cell::FactWriteRow;
-    use serde_json::{Value, json};
 
-    let temp = tempfile::tempdir().expect("temp");
-    let path = temp.path().join("cell.sqlite");
     let mut object = json!({
         "name": "marking.Contact",
         "properties": [{
@@ -223,6 +222,38 @@ fn contact_fixture(update: Option<&str>, include_second: bool, marked_identity: 
             json!([{"name":"primary","properties":["email"]}]),
         );
     }
+    let (mut store, temp) = marked_store(&object);
+    for (logical_time, email) in
+        std::iter::once((2, "secret@example.test")).chain(update.map(|email| (3, email)))
+    {
+        let mut writes = vec![FactWriteRow::Put {
+            object_type: "marking.Contact".into(),
+            key: "contact-1".into(),
+            values: BTreeMap::from([("email".into(), email.into())]),
+        }];
+        if include_second && logical_time == 2 {
+            writes.push(FactWriteRow::Put {
+                object_type: "marking.Contact".into(),
+                key: "contact-2".into(),
+                values: BTreeMap::from([("email".into(), "other@example.test".into())]),
+            });
+        }
+        store
+            .commit(&norn_cell::CommitBatch {
+                world: norn_cell::MAIN_WORLD.into(),
+                scope: "example/dev".into(),
+                logical_time,
+                writes,
+                ..Default::default()
+            })
+            .expect("write contact");
+    }
+    marked_host(store, temp)
+}
+
+fn marked_store(object: &Value) -> (HostStore<NativeEngine>, tempfile::TempDir) {
+    let temp = tempfile::tempdir().expect("temp");
+    let path = temp.path().join("cell.sqlite");
     let object_type = serde_json::from_value(object.clone()).expect("object type");
     let model = Model::from_definitions(&[object_type], &[]).expect("model");
     let envelope = |artifact_id: &str, name: &str, payload: Value| {
@@ -264,31 +295,10 @@ fn contact_fixture(update: Option<&str>, include_second: bool, marked_identity: 
         1,
     )
     .expect("install");
-    for (logical_time, email) in
-        std::iter::once((2, "secret@example.test")).chain(update.map(|email| (3, email)))
-    {
-        let mut writes = vec![FactWriteRow::Put {
-            object_type: "marking.Contact".into(),
-            key: "contact-1".into(),
-            values: BTreeMap::from([("email".into(), email.into())]),
-        }];
-        if include_second && logical_time == 2 {
-            writes.push(FactWriteRow::Put {
-                object_type: "marking.Contact".into(),
-                key: "contact-2".into(),
-                values: BTreeMap::from([("email".into(), "other@example.test".into())]),
-            });
-        }
-        store
-            .commit(&norn_cell::CommitBatch {
-                world: norn_cell::MAIN_WORLD.into(),
-                scope: "example/dev".into(),
-                logical_time,
-                writes,
-                ..Default::default()
-            })
-            .expect("write contact");
-    }
+    (store, temp)
+}
+
+fn marked_host(store: HostStore<NativeEngine>, directory: tempfile::TempDir) -> Contact {
     let reveal = Arc::new(AtomicBool::new(true));
     let values = Arc::new(AtomicBool::new(true));
     let host = DevHost::from_store(store, scope(), |_| BTreeMap::new())
@@ -298,7 +308,7 @@ fn contact_fixture(update: Option<&str>, include_second: bool, marked_identity: 
         host,
         reveal,
         values,
-        directory: temp,
+        directory,
     }
 }
 
@@ -697,7 +707,6 @@ fn review_grid_rows() -> Vec<norn_cell::FactWriteRow> {
 fn review_grid_fixture() -> (DevHost<NativeEngine>, Model, tempfile::TempDir) {
     use crate::query_support::governed::GovernedCommit as _;
     use norn_cell::BindingIndexSpec;
-    use serde_json::{Value, json};
 
     let dir = tempfile::tempdir().expect("temp");
     let item = json!({"name":"review.Item","properties":[
@@ -988,4 +997,234 @@ fn indexed_and_unindexed_grid_paths_agree_on_quarantine_release_and_snapshots() 
         &dir.path().join("cell.sqlite"),
         cursors,
     );
+}
+
+const DAY_MS: u64 = 86_400_000;
+
+type Revision = (u64, &'static str, usize, usize);
+
+fn tills(revisions: &[Revision]) -> Contact {
+    use crate::query_support::governed::{Governed, commit_on};
+    let (store, temp) = marked_store(&json!({
+        "name": "marking.Contact",
+        "properties": [
+            {"id": "amount", "type": {"kind": "text"}, "markings": ["pii.contact"]},
+            {"id": "label", "type": {"kind": "text"}}
+        ]
+    }));
+    let mut cell = Governed::new(store, "example/dev".into(), |command| {
+        command.payload.clone()
+    })
+    .expect("cell");
+    for (index, (day, key, label, amount)) in (2_u64..).zip(revisions) {
+        let row = crate::cell_fixture::put_row(
+            "marking.Contact",
+            key,
+            [
+                ("amount", format!("secret-{amount}").into()),
+                ("label", format!("label-{label}").into()),
+            ],
+        );
+        let at = day.saturating_mul(DAY_MS).saturating_add(index);
+        let batch = crate::cell_fixture::writes("example/dev".into(), at, vec![row]);
+        commit_on(&mut cell, &batch).expect("revision");
+    }
+    marked_host(cell.into_store(), temp)
+}
+
+fn history(cell: &Contact, granted: bool) -> Result<Value, Refusal> {
+    cell.reveal.store(granted, Ordering::SeqCst);
+    get_object_lineage(
+        &cell.host,
+        &scope_query("example", "dev"),
+        Some("viewer"),
+        "marking.Contact",
+        "till",
+        &Mapping,
+    )
+    .map(|doc| {
+        serde_json::from_str(&serialize_disclosed(&doc).expect("document")).expect("history")
+    })
+}
+
+fn partial(days: &[&str], truncated: bool) -> Value {
+    let days: Vec<Value> = days
+        .iter()
+        .map(|day| {
+            json!({"day": day, "changedProperties": ["label"], "withheldProperties": ["amount"]})
+        })
+        .collect();
+    json!({"objectType": "marking.Contact", "id": "till", "versions": [],
+        "truncated": truncated, "partial": true, "days": days})
+}
+
+fn changed(full: &Value) -> Vec<Value> {
+    full.get("versions")
+        .and_then(Value::as_array)
+        .expect("versions")
+        .iter()
+        .map(|version| version.get("changedProperties").expect("changed").clone())
+        .collect()
+}
+
+#[test]
+fn a_withheld_property_leaves_no_trace_in_the_history() {
+    let base: &[Revision] = &[
+        (0, "till", 1, 70),
+        (2, "till", 2, 70),
+        (5, "till", 2, 71),
+        (5, "till", 3, 71),
+    ];
+    let shown = partial(&["1970-01-06", "1970-01-03", "1970-01-01"], false);
+    let cell = tills(base);
+    let full = history(&cell, true).expect("granted");
+    assert_eq!(history(&cell, false).expect("withheld"), shown);
+    assert_eq!(full.get("partial"), Some(&json!(false)));
+    assert_eq!(full.get("days"), Some(&json!([])));
+    assert_eq!(
+        changed(&full),
+        [
+            json!(["label"]),
+            json!(["amount"]),
+            json!(["label"]),
+            json!(["amount", "label"])
+        ]
+    );
+    let leaks: [(&str, &[Revision]); 6] = [
+        (
+            "value",
+            &[
+                (0, "till", 1, 90),
+                (2, "till", 2, 90),
+                (5, "till", 2, 91),
+                (5, "till", 3, 91),
+            ],
+        ),
+        (
+            "whether it changed",
+            &[
+                (0, "till", 1, 70),
+                (2, "till", 2, 70),
+                (5, "till", 2, 70),
+                (5, "till", 3, 70),
+            ],
+        ),
+        (
+            "change beside a visible one",
+            &[
+                (0, "till", 1, 70),
+                (2, "till", 2, 71),
+                (5, "till", 2, 71),
+                (5, "till", 3, 71),
+            ],
+        ),
+        (
+            "count of entries",
+            &[
+                (0, "till", 1, 70),
+                (2, "till", 2, 70),
+                (2, "till", 2, 71),
+                (2, "till", 2, 72),
+                (5, "till", 3, 72),
+            ],
+        ),
+        (
+            "time of an entry",
+            &[
+                (0, "till", 1, 70),
+                (2, "till", 2, 70),
+                (3, "till", 2, 71),
+                (5, "till", 3, 71),
+                (9, "till", 3, 72),
+            ],
+        ),
+        (
+            "commit and receipt",
+            &[
+                (0, "other", 1, 70),
+                (0, "till", 1, 70),
+                (2, "till", 2, 70),
+                (5, "till", 2, 71),
+                (5, "till", 3, 71),
+            ],
+        ),
+    ];
+    for (leak, revisions) in leaks {
+        let cell = tills(revisions);
+        assert_eq!(history(&cell, false).expect("withheld"), shown, "{leak}");
+        let granted = history(&cell, true).expect("granted");
+        assert_eq!(granted == full, leak == "value", "{leak}");
+    }
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn a_partial_history_is_a_function_of_the_visible_changes(tc: hegel::TestCase) {
+    let days = || crate::ints::<u64>(0, 58);
+    let visible: Vec<u64> = tc.draw(gs::vecs(days()).max_size(48));
+    let hidden: Vec<(u64, usize)> = tc.draw(
+        gs::vecs(norn_testkit::hegel::tuples!(
+            days(),
+            crate::ints::<usize>(0, 2)
+        ))
+        .max_size(8),
+    );
+    let mut events: Vec<(u64, Option<usize>)> = visible.iter().map(|day| (*day, None)).collect();
+    events.extend(hidden.iter().map(|(day, amount)| (*day, Some(*amount))));
+    if tc.draw(gs::booleans()) {
+        events.reverse();
+    }
+    events.sort_by_key(|(day, _)| *day);
+    let (mut label, mut amount) = (0_usize, 0_usize);
+    let mut revisions: Vec<Revision> = vec![(0, "till", label, amount)];
+    let mut expected = vec![json!(["amount", "label"])];
+    for (day, protected) in events {
+        if let Some(next) = protected {
+            expected.push(if next == amount {
+                json!([])
+            } else {
+                json!(["amount"])
+            });
+            amount = next;
+        } else {
+            label = label.saturating_add(1);
+            expected.push(json!(["label"]));
+        }
+        revisions.push((day, "till", label, amount));
+    }
+    let cell = tills(&revisions);
+    let shown: std::collections::BTreeSet<u64> = visible.into_iter().chain([0]).collect();
+    let names: Vec<String> = shown
+        .iter()
+        .rev()
+        .take(32)
+        .map(|day| match day {
+            0..=30 => format!("1970-01-{:02}", day.saturating_add(1)),
+            _ => format!("1970-02-{:02}", day.saturating_sub(30)),
+        })
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert_eq!(
+        history(&cell, false).expect("withheld"),
+        partial(&names, shown.len() > 32)
+    );
+    expected.reverse();
+    expected.truncate(32);
+    assert_eq!(changed(&history(&cell, true).expect("granted")), expected);
+}
+
+#[test]
+fn a_partial_history_is_refused_by_its_public_version_alone() {
+    for (count, allowed) in [(1024_usize, true), (1025, false)] {
+        let revisions: Vec<Revision> = (0..count).map(|amount| (0, "till", 1, amount)).collect();
+        let cell = tills(&revisions);
+        let shown = history(&cell, false);
+        if allowed {
+            assert_eq!(shown.expect("withheld"), partial(&["1970-01-01"], false));
+        } else {
+            let refused = shown.expect_err("too long");
+            assert_eq!(refused.status, http::StatusCode::PAYLOAD_TOO_LARGE);
+            assert_eq!(refused.code, "object.history_too_long");
+        }
+        assert_eq!(changed(&history(&cell, true).expect("granted")).len(), 32);
+    }
 }
