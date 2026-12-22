@@ -4,7 +4,7 @@ use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 use Island from "./app-frame.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
-use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
+use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash, WorkFormAnswer, WorkFormValue, HeldDraft from "./action.contract"
 use DecidePage from "./decide.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
@@ -99,24 +99,6 @@ shape WorkFormField
   code: string
   detail: string
   options: WorkFieldOption[]
-
-shape WorkFormAnswer
-  key: string
-  value: string
-
-shape WorkFormValue
-  locale: string
-  value: string
-  answers: WorkFormAnswer[]
-
-shape HeldDraft
-  gate: string
-  saved: string
-  page: string
-  record: string
-  step: string
-  value: string
-  answers: WorkFormAnswer[]
 
 shape WorkOutcome
   kind: string
@@ -512,9 +494,10 @@ component WorkOffline
   props
     pin: string
     kept: bool
+    unsaved: bool
     reloadApp: action
   resource back = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
-  derive renewing = kept and current(back) and back.gate == "updated"
+  derive renewing = !unsaved and current(back) and back.gate == "updated"
   action restart
     reload()
   task renewal when renewing
@@ -749,7 +732,11 @@ component WorkInbox
   derive active = inspecting != "" ? inspecting : firstGroup
   derive firstRow = match first(inboxes.filter(g => g.rows.length > 0 and g.plan == "")) { case some(g) => match first(g.rows) { case some(r) => r.id, case none => "" }, case none => "" }
   derive currentRow = selected != "" ? selected : firstRow
-  derive split = !compact and !failed(inboxes)
+  state typedOn = ""
+  derive typing = !compact and currentRow != "" and typedOn == active + ":" + currentRow
+  derive split = !compact and (typing or !failed(inboxes))
+  action typeOn(place: string)
+    typedOn = place
   action selectDefault
     if inspecting == ""
       inspecting = firstGroup
@@ -814,7 +801,7 @@ component WorkInbox
             if message != ""
               WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
           if failed(inboxes)
-            WorkOffline(pin=pin, kept=false, reloadApp=refreshInbox)
+            WorkOffline(pin=pin, kept=(shelf != ""), unsaved=(typing and shelf == ""), reloadApp=refreshInbox)
           else
             scroll flex=1 min-height=0 aria-busy=(!current(inboxes))
               if !current(inboxes)
@@ -831,7 +818,7 @@ component WorkInbox
               HeadButton(icon="refresh", label=t("Refresh"), on=false, busy=pending(inboxes), press=retry, tid="inbox-refresh")
           if message != ""
             WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
-          if current(inboxes)
+          if current(inboxes) or typing
             match first(inboxes.filter(i => i.id == reviewing and i.incoming > 0))
               case some(target)
                 scroll flex=1 min-width=0 min-height=0
@@ -841,7 +828,7 @@ component WorkInbox
                 if !compact
                   match first(inboxes.filter(i => i.id == active))
                     case some(group)
-                      WorkRecord(known=group.rows.filter(r => r.id == currentRow), page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
+                      WorkRecord(known=group.rows.filter(r => r.id == currentRow), page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, lost=failed(inboxes), typeOn=typeOn, shelf=shelf, shelve=shelve)
                     case none
                       column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                         if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1070,6 +1057,11 @@ component WorkBoard
   derive activeId = mode != "" ? "" : selected != "" ? selected : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
   state seen = ""
   derive offline = failed(board) or (current(board) and !board.available)
+  state typedOn = ""
+  derive typingRecord = activeId != "" and typedOn == app.id + ":" + activeId
+  derive typing = mode == "import" or (mode == "create" and draftOf != "") or typingRecord
+  action typeOn(place: string)
+    typedOn = place
   derive ready = current(board) or (seen == app.id and !failed(board))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
@@ -1285,7 +1277,7 @@ component WorkBoard
     focus("work-result")
     refresh board
     recount()
-  derive paned = !offline and shownView == "list-detail" and (!compact or showPane)
+  derive paned = (!offline or typingRecord) and shownView == "list-detail" and (!compact or showPane)
   derive split = paned and !compact
   derive roomy = wide and !split
   derive stocked = ready and board.available and (board.all > 0 or board.incomplete)
@@ -1350,14 +1342,14 @@ component WorkBoard
         if !paned
           if notice != ""
             WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-          if ready and board.incomplete
+          if ready and board.incomplete and !offline
             row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
               text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160
               button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
         if offline
-          WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
+          WorkOffline(pin=pin, kept=(shelf != ""), unsaved=(typing and (shelf == "" or pending(kept))), reloadApp=reloadApp)
         else
           scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))
             if !ready
@@ -1412,14 +1404,14 @@ component WorkBoard
         column class=Island flex=1
           if notice != ""
             WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-          if ready and board.incomplete
+          if ready and board.incomplete and !offline
             row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
               text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160
               button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
           if activeId != ""
-            WorkRecord(known=board.rows.filter(r => r.id == activeId), page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
+            WorkRecord(known=board.rows.filter(r => r.id == activeId), page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, lost=offline, typeOn=typeOn, shelf=shelf, shelve=shelve)
           else if !ready
             WorkLoadingRows(label=t("Loading records"), lead="")
           else
@@ -1764,6 +1756,8 @@ component WorkRecord
     visit: action
     resume: HeldDraft
     resumed: action
+    lost: bool
+    typeOn: action
     shelf: string
     shelve: action
   mutation kept as shape HeldDraft then store
@@ -1774,6 +1768,8 @@ component WorkRecord
   state importing = false
   state importOutcome = ""
   state followed = ""
+  state typedPage = ""
+  state typedRecord = ""
   state chosenLang = ""
   state chosenBasis = ""
   state draftOf = ""
@@ -1785,6 +1781,7 @@ component WorkRecord
     after(1, renewInfo)
   resource past = workQueue(page, pin, recordId, WorkWindow(term="", start=0, filter="all", locale=writing.lang, versions=true), "live") when recordId != "" and (tab == "history" or tab == "activity") as shape WorkQueue else empty()
   derive offline = failed(info) or (current(info) and !info.available)
+  derive typing = (importing and followed == page + ":" + recordId) or (offer != "" and draftOf != "")
   derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "") : []
   action store
     match kept
@@ -1794,8 +1791,8 @@ component WorkRecord
         shelve("")
   action holdForm
     if offer != "" and draftOf != ""
-      send kept = workReturn(pin, "", page, recordId, offer, WorkFormValue(value=answerOf(draft, "", ""), answers=draft.filter(a => a.key != ""), locale=writing.lang))
-  task holdUnread when offline key=recordId
+      send kept = workReturn(pin, "", typedPage, typedRecord, offer, WorkFormValue(value=answerOf(draft, "", ""), answers=draft.filter(a => a.key != ""), locale=writing.lang))
+  task holdUnread when offline or lost key=recordId
     change(holdForm)
   action resumeForm
     chosenAt = info.stamp
@@ -1803,6 +1800,9 @@ component WorkRecord
     chosenBasis = info.basis
     offer = resume.step
     draftOf = info.basis + ":" + resume.step
+    typedPage = page
+    typedRecord = recordId
+    typeOn(page + ":" + recordId)
     draft = resume.answers.concat([WorkFormAnswer(key="", value=resume.value)])
     focus("work-form")
     resumed()
@@ -1815,6 +1815,7 @@ component WorkRecord
       importing = false
       offer = ""
       chosenAt = ""
+      typeOn("")
       scrollIntoView("work-top", block="start", behavior="instant")
   task followRecord when current(info) and info.available key=(page + ":" + recordId)
     change(reset)
@@ -1823,6 +1824,8 @@ component WorkRecord
       let own = draftOf == chosenBasis + ":" + offer ? draft.filter(a => a.key != "@record" and a.key != "@ready") : []
       draft = own.concat(chosenLang == writing.lang and (chosenBasis != info.basis or answerOf(draft, "@ready", "") != "") ? [WorkFormAnswer(key="@record", value="changed")] : [])
       draftOf = info.basis + ":" + offer
+      typedPage = page
+      typedRecord = recordId
       chosenAt = info.stamp
       chosenLang = writing.lang
       chosenBasis = info.basis
@@ -1830,6 +1833,7 @@ component WorkRecord
     change(followStamp)
   action refreshWork
     offer = ""
+    typeOn("")
     refresh info
     refresh past
   action reread
@@ -1850,12 +1854,16 @@ component WorkRecord
   action keep(of: string, values: WorkFormAnswer[])
     draftOf = of
     draft = values
+    typedPage = page
+    typedRecord = recordId
+    typeOn(of == "" ? "" : page + ":" + recordId)
   action choose(id: string)
     chosenAt = info.stamp
     chosenLang = writing.lang
     chosenBasis = info.basis
     offer = id
     draftOf = ""
+    typeOn("")
     focus("work-form")
   action reveal(field: string)
     choose(info.detail.map(r => r.reveals).flat().filter(r => r.id == field).map(r => r.value).join(""))
@@ -1863,8 +1871,10 @@ component WorkRecord
     offer = ""
     draftOf = ""
     importing = false
+    typeOn("")
   action intake
     importing = true
+    typeOn(page + ":" + recordId)
     importOutcome = ""
     offer = ""
   action afterIntake(outcome: string)
@@ -1906,7 +1916,7 @@ component WorkRecord
                 text t("Next record")
                 image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
         if offline
-          WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
+          WorkOffline(pin=pin, kept=(shelf != ""), unsaved=(typing and (shelf == "" or pending(kept))), reloadApp=reloadApp)
         else if !current(info)
           for row in known key=row.id
             row gap="space.lg" align-items="center" min-width=0 flex-wrap="wrap" testId="work-known"

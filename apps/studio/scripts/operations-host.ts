@@ -8,7 +8,7 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
-import { appletSpec, eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
+import { appletSpec, companyPlaces, eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { readSources, type FirstRoles } from "./source-modules.ts"
@@ -385,7 +385,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (request.headers.get("x-norn-session") !== currentPin) return json({status:"stale"},409)
         if (request.method === "POST" && request.headers.get("content-type") !== "application/json") return denied(415)
         try {
-          const result = await runtime.handle(session,url,bodyBytes,sameAccount)
+          const installed = await installedModel(workspace!,session,currentRevision,managed.origin)
+          const result = await runtime.handle(session,url,bodyBytes,sameAccount,installed ? companyPlaces(installed.artifacts,installed.applets,managed.modules) : undefined)
           if (!await sameAccount()) return json({status:"stale"},409)
           const now = runtime.context(session)
           return json(result, 200, now?.revision === currentRevision && JSON.stringify(now.roles) === currentRoles ? confirmed : {})
@@ -415,8 +416,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         return options.revision()===currentRevision && Object.hasOwn(activeUser.workspaceRoles,workspace.id) &&
           JSON.stringify(activeUser.workspaceRoles[workspace.id])===currentRoles
       }
+      const places=managed?.catalog.apps.flatMap(app=>[app,...app.surfaces ?? []].map(page=>page.place ?? "")) ?? []
       const member=(installed:{artifacts:unknown[];applets:AppletSpec[]})=>{
-        const model=memberModel(installed.artifacts,userRoles,currentRevision,installed.applets)
+        const model=memberModel(installed.artifacts,userRoles,currentRevision,installed.applets,places)
         return managed ? ownedModel(model,managed.modules) : model
       }
       const viewPages=async ()=>{
@@ -477,7 +479,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (path === "/api/work/labels") {
           const area=url.searchParams.get("area") ?? "", locale=url.searchParams.get("locale") ?? ""
           if (!/^(?:[a-z][a-z0-9_]{0,63})?$/.test(area) || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
-          return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets),200,confirmed)
+          return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets,places),200,confirmed)
         }
         if (path === "/api/work/people") {
           if (managed && !managed.modules.length) return denied(404)

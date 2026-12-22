@@ -1,5 +1,7 @@
+import { tileOf } from "./blueprint.ts"
 import { workNavigation, type AuthorizedPage } from "./workspace-navigation.ts"
 import type { AppMark } from "./navigation.ts"
+import { firstSpace } from "./generated-model.ts"
 import { organizationProfile } from "./workspace-context.ts"
 import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
@@ -98,17 +100,19 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const accentOf = (domain: string) => active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))?.accent ?? "indigo"
   const plans = [...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) =>
     ({id,title:label,accent:accentOf(domain),initialFilter:"",view,app:active.apps.find(app => app.id === domain)?.id ?? active.apps.find(app => app.domain === domain)?.id ?? domain,icon:view === "budget" ? "chart" : "flows"}))
-  const desks = new Map<string,{label:string;icon:AppMark | ""}>()
+  const desks = new Map<string,{label:string;icon:AppMark | "";space:string}>(), joined = new Set<string>()
   const listed = [...plans,...active.pages.map(({id,title,accent}) => {
     const generated = active.generatedApps.find(app => app.id === id)
     if (generated) return {id,title,accent,view:"",initialFilter:generated.initialFilter,app:generated.app,icon:generated.icon}
-    const design = active.designs.find(d => d.id === id), place = design?.space ?? "Finance", app = "desk-" + place.toLowerCase().replaceAll(/[^\p{L}\p{N}]+/gu,"-")
-    const held = desks.get(app)?.icon ?? "app"
-    desks.set(app,{label:active.say(place),icon:held === "app" ? deskMark(active.designs,id) : held})
+    const design = active.designs.find(d => d.id === id), name = design?.space ?? "Finance", {id:app,space} = tileOf({space:name,place:design?.place,app:design?.app},active)
+    if (active.apps.some(own => own.id === app)) joined.add(id)
+    else {
+      const held = desks.get(app)?.icon ?? "app"
+      desks.set(app,{label:active.say(name),icon:held === "app" ? deskMark(active.designs,id) : held,space})
+    }
     return {id,title,accent,view:"",initialFilter:design?.initialFilter ?? "attention",app,icon:deskIcon(active.designs,id)}
   })]
-  const first = active.spaces[0]?.id ?? "work"
-  const navigation = workNavigation(listed,{spaces:active.spaces,apps:[...active.apps,...[...desks].map(([id,desk]) => ({id,...desk,space:first}))]},designer)
+  const navigation = workNavigation([...listed.filter(page => !joined.has(page.id)),...listed.filter(page => joined.has(page.id))],{spaces:active.spaces.length ? active.spaces : [firstSpace],apps:[...active.apps,...[...desks].map(([id,desk]) => ({id,...desk}))]},designer)
   const workApps = listed.map(({icon: _,app: _app,...page}) => ({...page,space:navigation.workspaces.find(space => space.pages.some(p => p.id === page.id))!.id}))
   return { ...entry, ...navigation, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
     environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }

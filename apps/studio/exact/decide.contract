@@ -1,6 +1,6 @@
 use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice from "./registry.contract"
-use ActionToast, ActionRefusal from "./action.contract"
+use ActionToast, ActionRefusal, HeldDraft, WorkFormValue from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData, ChartSwatch from "./chart.contract"
 use PageHead from "./page-head.contract"
@@ -199,6 +199,33 @@ component PlanFact
       Figure(value=value, label=t("Explain {figure}", figure=label), strong="type.stat", hint="", tone="", tid=tid, about=about, words=true, open=open)
       text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
 
+component PlanOffline
+  props
+    pin: string
+    unsaved: bool
+    again: action
+    tid: string
+  resource back = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
+  derive updated = current(back) and back.gate == "updated"
+  derive renewing = updated and !unsaved
+  action restart
+    reload()
+  action retry
+    if updated
+      reload()
+    else
+      again()
+  task renewal when renewing
+    after(50, restart)
+  view
+    if renewing or (!current(back) and !failed(back))
+      Skeleton(still=false, tid="plan-loading")
+        SkeletonBlock(kind="field", width="100%")
+        SkeletonBlock(kind="bar", width="62%")
+        SkeletonBlock(kind="bar", width="44%")
+    else
+      ActionRefusal(status="failed", reason=(updated ? t("This workspace was updated") + ". " + t("Reload to continue with the current rules and screens.") : t("The plan couldn’t be loaded.")), code="", busy=false, again=retry, tid=tid)
+
 component DecidePage
   props
     page: string
@@ -343,7 +370,7 @@ component DecidePage
               button class=PillAction press=again
                 text t("Check again")
           else if failed(base) or failed(plan)
-            ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid="decide-failed")
+            PlanOffline(pin=pin, unsaved=(goal != "@cost" or typed != "" or budget != "" or weeks != 4 or change != 3 or locked.length > 0 or chosen != ""), again=again, tid="decide-failed")
           else if base.state == "" or plan.state == "" or plan.weeks == 0
             Skeleton(still=false, tid="decide-loading")
               SkeletonBlock(kind="field", width="100%")

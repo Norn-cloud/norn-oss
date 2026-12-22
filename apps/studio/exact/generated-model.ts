@@ -697,7 +697,7 @@ function projectDecision(spec: DecisionSpec, rows: readonly Record<string, unkno
 
 const humanLabel = (id: string) => fieldLabel(id.replaceAll("-", "_"))
 
-export function memberModel(artifacts: readonly unknown[], roles: readonly string[], revision: string, spec?: AppletSpec[]): MemberModel {
+export function memberModel(artifacts: readonly unknown[], roles: readonly string[], revision: string, spec?: AppletSpec[], places: readonly string[] = []): MemberModel {
   const full = projectModel(artifacts, spec)
   const held = new Set(roles)
   const granted = full.actions.filter(action => action.roles.some(role => held.has(role)))
@@ -726,8 +726,16 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   const planned = new Set([...decisions.map(plan => plan.domain), ...budgets.map(plan => plan.domain)])
   const shown = new Set(domains.flatMap(domain => domain.objects))
   const apps = full.apps.map(app => ({ ...app, objects: app.objects.filter(type => shown.has(type)) })).filter(app => app.objects.length || app.id === app.domain && planned.has(app.domain))
-  const spaces = full.spaces.filter(space => apps.some(app => app.space === space.id))
+  const kept = new Set(places.map(place => full.spaces.find(space => space.id === place)?.id ?? full.spaces[0]?.id))
+  const spaces = full.spaces.filter(space => kept.has(space.id) || apps.some(app => app.space === space.id))
   return { format: "norn-member-model/1", revision, domains, apps, spaces, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets }
+}
+
+export type CompanyPlaces = { spaces: readonly { id: string; label: string }[]; apps: readonly { id: string; label: string; icon: AppMark | ""; space: string }[] }
+
+export function companyPlaces(artifacts: readonly unknown[], spec: AppletSpec[], namespaces: readonly string[]): CompanyPlaces {
+  const { apps, spaces } = projectModel(artifacts, spec)
+  return { spaces: spaces.map(({ id, label }) => ({ id, label })), apps: apps.filter(app => namespaces.includes(app.domain)).map(({ id, label, icon, space }) => ({ id, label, icon, space })) }
 }
 
 export function ownedModel(model: MemberModel, namespaces: readonly string[]): MemberModel {
@@ -747,8 +755,8 @@ function inputProperty(objects: ReadonlyMap<string, GeneratedObject>, bindings: 
 }
 
 export function memberLabels(artifacts: readonly unknown[], roles: readonly string[], revision: string, area: string, locale: string,
-  spec?: AppletSpec[]): MemberLabels {
-  const model = memberModel(artifacts, roles, revision, spec)
+  spec?: AppletSpec[], places: readonly string[] = []): MemberLabels {
+  const model = memberModel(artifacts, roles, revision, spec, places)
   const { words } = projectModel(artifacts, spec)
   const labels: Record<string, string> = {}
   const add = (key: string, source = key) => {

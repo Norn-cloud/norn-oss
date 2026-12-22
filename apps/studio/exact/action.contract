@@ -1,6 +1,24 @@
 use glyph, IconMicro, IconControl, Panel, PrimaryAction, PillAction from "./controls.contract"
 use tagInk, vizColor, softColor from "./registry.contract"
 
+shape WorkFormAnswer
+  key: string
+  value: string
+
+shape WorkFormValue
+  locale: string
+  value: string
+  answers: WorkFormAnswer[]
+
+shape HeldDraft
+  gate: string
+  saved: string
+  page: string
+  record: string
+  step: string
+  value: string
+  answers: WorkFormAnswer[]
+
 fn shortHash(value: string): string = value.length > 30 ? `${value.slice(0, 19)}…${value.slice(value.length - 8)}` : value
 
 fn actionTone(status: string): string = status == "confirmed" or status == "replay" or status == "replayed" ? "emerald" : status == "accepted" ? "amber" : status == "denied" or status == "refused" ? "rose" : status == "" ? "neutral" : "amber"

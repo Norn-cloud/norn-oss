@@ -33,7 +33,7 @@ type DraftRow = { base: number; stamp: string; content: string }
 function keepPublishedObjects(before:Blueprint,next:Blueprint) {
   const sources=new Set(next.objects.map(object=>object.source))
   for (const object of before.objects) if (!sources.has(object.source))
-    throw Error("Keep the published company object "+object.name+" even when no app uses it.")
+    throw Error("Keep the published company object "+object.name+" even when no page uses it.")
 }
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[]) {
@@ -117,7 +117,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     keepPublishedObjects(live.blueprint,next)
     for (const app of next.apps) {
       const current = before.apps.find(a => a.id === app.id)
-      if (current && current.source!==app.source) throw Error("Keep the original company object at this app address.")
+      if (current && current.source!==app.source) throw Error("Keep the original company object at this page address.")
       if (!current) {
         const prior = releasedAddresses().get(app.id)
         if (prior) throw Error("The address " + app.id + " is reserved by release " + prior.revision +
@@ -126,7 +126,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       for (const page of app.surfaces ?? []) if (!current?.surfaces?.some(p => p.id === page.id)) {
         const prior = releasedAddresses().get(page.id)
         if (prior && prior.owner !== app.id)
-          throw Error("The address " + page.id + " belongs to a different app in release " + prior.revision + ". Choose another page address.")
+          throw Error("The address " + page.id + " belongs to a different page in release " + prior.revision + ". Choose another page address.")
       }
     }
   }
