@@ -1031,6 +1031,10 @@ component WorkBoard
     mode = "create"
     focus("work-form")
   action done(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string)
+    if mode == "create" and !["", "queue", "record"].includes(after)
+      openRecord(after)
+    else if after == "queue" or mode == "create"
+      list()
     notice = message
     noticeStep = step
     noticeWas = was
@@ -1039,8 +1043,6 @@ component WorkBoard
     receipt = hash
     outcome = status
     focus("work-result")
-    if after == "queue" or mode == "create"
-      list()
     refresh board
   view
     if notice != ""

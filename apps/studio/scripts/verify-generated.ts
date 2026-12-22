@@ -131,6 +131,7 @@ async function verify() {
     assert(credited.check.status === "ready" && credited.check.filled.filter(item => !item.stated).length === 4 && credited.check.filled.some(item => item.stated && item.value === "by_hand") && credited.outcome?.status === "confirmed" && credited.outcome.receipt,
       "Recording a credit without system values did not return a receipt: " + JSON.stringify(credited))
     const entry = (await loadQueue(reviewer, adapters, credits, creditPin, "", "", 0, "all")).rows[0]
+    assert(entry && credited.outcome.after === entry.id, "A recorded credit does not lead to its own record: " + JSON.stringify(credited.outcome))
     const shown = entry && (await loadQueue(reviewer, adapters, credits, creditPin, entry.id, "", 0, "all")).detail[0]
     assert(shown?.amount === "$1,000.00" && shown.groups.find(group => group.code === "unset")?.values.some(value => value.id === "allocated_at"),
       "An unallocated credit shows an allocation time: " + JSON.stringify(shown?.groups))

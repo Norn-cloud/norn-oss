@@ -406,13 +406,14 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const list = await work.adapter.load(work.context).catch(() => null)
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)
+    const made = row ? undefined : list?.rows.find(item => Object.values(command.ids).includes(item.id))
     const created = !row && offer.id === "create-record" && list?.rows.some(item => item.id === command.ids.record)
     if (!list || work.incomplete || (offer.id === "create-record" && !created) ||
         (row && !offer.elsewhere && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
       return response("updating", row ? "A receipt arrived. Refresh to confirm the change." :
         "A receipt arrived. Refresh to confirm the new record.", result.receipt)
     return response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
-      result.receipt, "", binding.after)
+      result.receipt, "", made?.id ?? binding.after)
   } catch (error) { return started ? uncertain() : interrupted(error) }
 }
 
