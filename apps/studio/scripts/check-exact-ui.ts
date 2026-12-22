@@ -105,8 +105,8 @@ async function recordSamples(browser: import("playwright-core").Browser, root: s
             if (trial === "repeat") {
               for (let pass = 0; pass <= 6; pass++) {
                 if (pass) {
-                  await page.getByTestId("page-studio-Data lake").click()
-                  await page.getByTestId("page-studio-Ontology").click()
+                  await page.getByTestId("app-studio-lake").click()
+                  await page.getByTestId("app-studio-ontology").click()
                   await page.getByTestId("object-type-Order").click()
                   await page.getByTestId("object-view-Records").click()
                   await page.getByTestId("record-ORD-1").waitFor()
@@ -133,9 +133,9 @@ async function recordSamples(browser: import("playwright-core").Browser, root: s
             }
             let recovery: null | { outcome: string; elapsedMs: number } = null
             if (constrained) {
-              await page.getByTestId("page-studio-Data lake").click()
+              await page.getByTestId("app-studio-lake").click()
               await cdp.send("Network.emulateNetworkConditions", { ...link, offline: true })
-              await page.getByTestId("page-studio-Ontology").click()
+              await page.getByTestId("app-studio-ontology").click()
               await page.getByTestId("object-type-Order").click()
               await page.getByTestId("object-view-Records").click()
               await page.getByRole("button", { name: "Try again", exact: true }).first().waitFor({ timeout: 10000 })
@@ -298,6 +298,7 @@ async function checkPreview(url: string) {
       const rows = page.locator('[data-testid^="page-"][aria-current="page"]').filter({ visible: true })
       assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(el => el.getAttribute("data-testid"))), ["page-" + id])
     }
+    const currentApp = async (id: string) => assert.equal(await page.getByTestId("app-" + id).getAttribute("aria-current"), "true")
     await currentPage("operations-Overview")
     await capture("operations")
     await page.getByTestId("page-operations-Orders").click()
@@ -364,7 +365,7 @@ async function checkPreview(url: string) {
     assert.equal(await page.getByTestId("page-operations-Paid").count(), 0)
     await button("Collapse sidebar").click()
     await button("Expand sidebar").click()
-    const tiles = await page.getByTestId("space-list-operations").getByRole("button").evaluateAll(buttons => buttons.map(button => ({
+    const tiles = await page.getByTestId("spaces-operations").getByRole("button").evaluateAll(buttons => buttons.map(button => ({
       top: button.getBoundingClientRect().top, label: button.textContent?.trim(), current: button.getAttribute("aria-current") === "true",
     })))
     assert.deepEqual(tiles.map(item => item.label), ["Work", "Studio"])
@@ -381,9 +382,9 @@ async function checkPreview(url: string) {
     await page.getByTestId("theme-light").click()
     await button("Close settings").click()
     const find = page.getByRole("textbox", { name: "Search workspace", exact:true }).filter({ visible: true })
-    await find.fill("stu")
-    await page.getByTestId("space-operations-studio").waitFor()
-    assert.equal(await page.getByTestId("space-operations-operations").count(), 0)
+    await find.fill("collec")
+    await page.getByTestId("app-operations-collections").waitFor()
+    assert.equal(await page.getByTestId("app-operations-purchasing").count(), 0)
     await button("Clear search").click()
     assert.equal(await find.inputValue(), "")
     await page.keyboard.press("Control+k")
@@ -459,8 +460,8 @@ async function checkPreview(url: string) {
     await button("Studio").click()
     await page.getByTestId("data-view-datasets").click()
     await page.getByTestId("dataset-explorer").waitFor()
-    await currentPage("studio-Data lake")
-    for (const id of ["page-studio-Ontology", "pin-studio-mapper", "page-studio-Automations", "page-studio-Connectors"]) await page.getByTestId(id).waitFor()
+    await currentApp("studio-lake")
+    for (const id of ["app-studio-ontology", "app-studio-mapper", "app-studio-flows", "app-studio-connections"]) await page.getByTestId(id).waitFor()
     await capture("studio")
     for (const [id, value] of [["Orders", "$172,100"], ["Time entries", "18.5 h"], ["Expenses", "$1,325"]]) {
       await page.getByTestId("dataset-" + id).click()
@@ -499,8 +500,8 @@ async function checkPreview(url: string) {
     await button("Try changes").click()
     await page.getByLabel("E-441 team", { exact: true }).waitFor()
     await page.setViewportSize({ width: 1440, height: 1000 })
-    await page.getByTestId("page-studio-Ontology").click()
-    await currentPage("studio-Ontology")
+    await page.getByTestId("app-studio-ontology").click()
+    await currentApp("studio-ontology")
     assert.equal(await page.getByTestId("object-title").innerText(), "Holding")
     await page.getByTestId("relation-owner").waitFor()
     await page.getByTestId("relation-custodian").waitFor()
@@ -703,8 +704,8 @@ async function checkPreview(url: string) {
     await page.getByLabel("Search records").fill("Atlas")
     await page.getByTestId("record-ORD-1045").waitFor({ state: "detached" })
     await page.getByTestId("record-ORD-1044").click()
-    await page.getByTestId("page-studio-Automations").click()
-    await currentPage("studio-Automations")
+    await page.getByTestId("app-studio-flows").click()
+    await currentApp("studio-flows")
     await page.getByTestId("automation-worlds").click()
     await page.getByTestId("local-what-if").waitFor()
     await page.getByTestId("what-if-dataset-Expenses").click()
@@ -716,7 +717,7 @@ async function checkPreview(url: string) {
     await capture("fork-scenario")
     await page.getByTestId("discard-what-if").click()
     await page.getByTestId("what-if-baseline").waitFor({ state: "detached" })
-    await page.getByTestId("page-studio-Data lake").click()
+    await page.getByTestId("app-studio-lake").click()
     await page.getByTestId("data-view-datasets").click()
     await page.getByTestId("dataset-Orders").click()
     await text("ORD-1040").waitFor()
@@ -741,7 +742,7 @@ async function checkPreview(url: string) {
     await text("0 of 4 fields held").waitFor()
     await capture("checks")
     await button("Work").click()
-    await page.getByTestId("page-operations-Dashboards").click()
+    await button("Open Dashboards").click()
     try {
       await page.getByTestId("loading-rows").waitFor()
       await capture("loading")
@@ -810,11 +811,11 @@ async function checkPreview(url: string) {
     await page.getByTestId("page-open-dashboard-collections").click()
     await text("Cash position").waitFor()
     await button("All apps").click()
-    await page.getByTestId("open-space-studio").click()
+    await page.getByTestId("space-open-studio").click()
     await button("Expenses").click()
     await page.getByLabel("E-441 team", { exact: true }).waitFor()
     await button("All apps").click()
-    await page.getByTestId("open-space-operations").click()
+    await page.getByTestId("space-open-operations").click()
     await text("Cash position").waitFor()
     const reviewPositions = await page.getByRole("button", { name: /^Review ORD-/ })
       .evaluateAll(rows => rows.map(row => Math.round(row.getBoundingClientRect().right)))
