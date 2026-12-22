@@ -16,8 +16,7 @@ export type TimelineData = { grouped: boolean; height: number; from: number; to:
 export const timelineHeights: Readonly<Record<TimelineKind, number>> = { day: 40, hour: 28, quiet: 32, event: 56, fold: 56 }
 const nearby = 3000
 const busyDay = 12
-const foldFrom = 3
-const quietHours = 4
+const quietHours = 2
 const hourMs = 3600000
 const dayMs = 24 * hourMs
 const dayOnly = /^\d{4}-\d{2}-\d{2}$/
@@ -45,13 +44,15 @@ function placed(event: TimelineInput): Placed {
 const newest = (a: Placed, b: Placed) => a.day === b.day ? (b.at ?? -Infinity) === (a.at ?? -Infinity) ? 0 : (b.at ?? -Infinity) > (a.at ?? -Infinity) ? 1 : -1 : a.day < b.day ? 1 : -1
 
 function runs(items: readonly Placed[]) {
-  const groups: Placed[][] = []
+  const groups: Placed[][] = [], latest = new Map<string, Placed[]>()
   for (const item of items) {
-    const last = groups.at(-1), before = last?.[0]
-    if (last && before && item.event.fold && !item.event.plain && !before.event.plain && before.event.fold === item.event.fold && before.event.refused === item.event.refused && before.hour === item.hour) last.push(item)
-    else groups.push([item])
+    const { fold, plain, refused } = item.event, own = fold && !plain && !refused ? latest.get(fold) : undefined, near = own?.at(-1)
+    if (own && near && (near.at === null ? item.at === null : item.at !== null && near.at - item.at <= hourMs)) { own.push(item); continue }
+    const group = [item]
+    groups.push(group)
+    if (fold && !plain && !refused) latest.set(fold, group)
   }
-  return groups.flatMap(group => group.length >= foldFrom ? [group] : group.map(item => [item]))
+  return groups
 }
 
 function lay(events: readonly TimelineInput[], options: TimelineOptions) {
@@ -70,17 +71,17 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
     const newer = days[d - 1]?.[0]!.day, empty = newer ? dayNumber(newer) - dayNumber(day) - 1 : 0
     if (grouped && options.quiet !== false && empty > 0) lines.push({ ...blank, id: "quiet:" + day, kind: "quiet", count: empty, unit: "days" })
     if (grouped) lines.push({ ...blank, id: "day:" + day, kind: "day", count: list.length })
-    const hours = new Map<number, number>()
-    for (const item of list) if (item.at !== null) hours.set(item.hour, (hours.get(item.hour) ?? 0) + 1)
+    const entries = grouped ? runs(list) : list.map(item => [item]), hours = new Map<number, number>()
+    for (const [first, ...rest] of entries) if (first!.at !== null) hours.set(first!.hour, (hours.get(first!.hour) ?? 0) + 1 + rest.length)
     const busy = grouped && list.length >= busyDay && hours.size > 1
     const minutes = new Map<string, number>()
     if (!grouped) for (const { at } of list) if (at !== null) minutes.set(clock(at), (minutes.get(clock(at)) ?? 0) + 1)
-    let before: Placed | undefined
-    for (const run of grouped ? runs(list) : list.map(item => [item])) {
+    let hour = -1, oldest: number | null = null
+    for (const run of entries) {
       const first = run[0]!, last = run.at(-1)!
-      const gap = before?.at != null && first.at !== null ? Math.floor((before.at - first.at) / hourMs) : 0
+      const gap = oldest !== null && first.at !== null ? Math.floor((oldest - first.at) / hourMs) : 0
       if (grouped && options.quiet !== false && gap >= quietHours) lines.push({ ...blank, id: "quiet:" + first.event.id, kind: "quiet", count: gap, unit: "hours" })
-      if (busy && first.at !== null && before?.hour !== first.hour) lines.push({ ...blank, id: `hour:${day}:${first.hour}`, kind: "hour", time: two(first.hour) + ":00", count: hours.get(first.hour)! })
+      if (busy && first.at !== null && hour !== first.hour) lines.push({ ...blank, id: `hour:${day}:${first.hour}`, kind: "hour", time: two(first.hour) + ":00", count: hours.get(first.hour)! })
       const line = ({ event, at }: Placed, level: number): Line => {
         const { id, title, detail, initials, icon, tone, refused } = event
         return { ...blank, id, kind: "event", level, title, detail, initials, icon, tone, refused, plain: event.plain === true,
@@ -88,11 +89,12 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
       }
       if (run.length === 1) lines.push(line(first, 1))
       else {
-        const id = "fold:" + first.event.id, shown = open.has(id)
-        lines.push({ ...line(first, 1), id, kind: "fold", title: options.foldTitle(run.map(item => item.event)), detail: "", count: run.length, open: shown })
+        const id = "fold:" + last.event.id, shown = open.has(id), alone = run.every(item => item.event.initials === first.event.initials)
+        lines.push({ ...line(first, 1), ...alone ? {} : { initials: "", tone: "neutral" }, id, kind: "fold", title: options.foldTitle(run.map(item => item.event)), detail: "", count: run.length, open: shown })
         if (shown) for (const item of run) lines.push(line(item, 2))
       }
-      before = last
+      hour = first.hour
+      if (last.at !== null) oldest = oldest === null ? last.at : Math.min(oldest, last.at)
     }
   })
   const joins = (line: Line | undefined) => line !== undefined && line.kind !== "quiet" && line.kind !== "day"
