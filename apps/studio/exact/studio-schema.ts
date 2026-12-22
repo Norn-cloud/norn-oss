@@ -1,3 +1,4 @@
+import { appMarks } from "./navigation.ts"
 import * as Schema from "effect/Schema"
 import { isRecordDate, recordIntLimit, recordKeyPattern, recordTextFits } from "./record-model.ts"
 
@@ -96,7 +97,7 @@ export type SharedPage = Mutable<typeof SharedPageSchema.Type>
 const projectionFields = {
   id:Text,title:Text,space:Text,accent:Accent,size:Schema.Number,
   titleField:Schema.optional(Text),summaryField:Schema.optional(Text),
-  icon:Schema.optional(Text),blocks:Schema.optional(Schema.Array(PageBlockSchema)),
+  icon:Schema.optional(Text),mark:Schema.optional(Schema.Literals(appMarks)),blocks:Schema.optional(Schema.Array(PageBlockSchema)),
   views:Schema.optional(Schema.Array(RecordViewSchema)),vocabulary:Schema.optional(Schema.Array(AppTermSchema)),
   outbound:Schema.optional(Schema.Struct({destination:Text,fields:Schema.Array(Schema.Struct({field:Text,property:Text}))})),
   sampleCsv:Schema.optional(Text),scenario:Schema.optional(Schema.Array(ScenarioActionSchema)),
@@ -232,7 +233,7 @@ export type Blueprint = Mutable<typeof BlueprintSchema.Type>
 
 export const PortableAppSchema = Schema.Struct({
   kind:Kind,accent:Accent,size:Schema.Number,titleField:Schema.optional(Text),summaryField:Schema.optional(Text),
-  history:Schema.optional(Bool),icon:Schema.optional(Text),blocks:Schema.optional(Schema.Array(PageBlockSchema)),
+  history:Schema.optional(Bool),icon:Schema.optional(Text),mark:Schema.optional(Schema.Literals(appMarks)),blocks:Schema.optional(Schema.Array(PageBlockSchema)),
   views:Schema.optional(Schema.Array(RecordViewSchema)),vocabulary:Schema.optional(Schema.Array(AppTermSchema)),
   model:LegacyModelSchema,pipeline:Schema.Union([DataPipelineSchema,Schema.Null]),
   destinations:Schema.Record(Text,Destination),

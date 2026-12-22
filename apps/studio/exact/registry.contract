@@ -307,7 +307,9 @@ component SwatchGroup
     row role="radiogroup" aria-label=label aria-describedby=hintId flex-wrap="wrap" gap="space.xs" min-width=0
       for o in items key=o.id
         button class=Swatch role="radio" aria-label=o.label title=o.label aria-checked=(selected == o.id) press=pick(o.id) disabled=busy border-color=(selected == o.id ? "ink.muted" : "line.hairline") background-color=(selected == o.id ? "surface.well" : "transparent")
-          if o.icon != ""
+          if o.icon.startsWith("app:")
+            AppMark(icon=o.icon, size="rail.tileIcon")
+          else if o.icon != ""
             image glyph(o.icon) class=IconAction color=(selected == o.id ? "ink.primary" : "ink.muted") aria-hidden=true
           else
             view width="space.lg" height="space.lg" border-radius="radius.pill" background-color=vizColor(o.tone) flex-shrink=0 aria-hidden=true

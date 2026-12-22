@@ -1,6 +1,6 @@
 import { WorkCatalogSchema } from "./studio-boundary.ts"
 import { decodeStrict, WorkClockSchema } from "./studio-schema.ts"
-import { appIcon, modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
+import { appIcon, appMark, modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
 import { boundFinanceAdapter } from "./finance-adapter.ts"
 import { viewMetrics } from "./record-views.ts"
 import { recordsAdapter } from "./records.ts"
@@ -16,8 +16,14 @@ import { hasLocale, localizeModel, withDesks, type GeneratedApp, type GeneratedD
 import { sameLanguage } from "./generated-labels.ts"
 import { speaker, spoken } from "./work-words.ts"
 
+const deskKind = (id: string) => id === "receivables" || id === "cash-count" ? id : "records"
+
+export function deskMark(designs: readonly Pick<AppDesign, "id" | "mark" | "kind">[], id: string) {
+  return appMark(designs.find(design => design.id === id) ?? { kind: deskKind(id) })
+}
+
 export function deskIcon(designs: readonly Pick<AppDesign, "id" | "icon" | "kind">[], id: string) {
-  return appIcon(designs.find(design => design.id === id) ?? { kind: id === "receivables" || id === "cash-count" ? id : "records" })
+  return appIcon(designs.find(design => design.id === id) ?? { kind: deskKind(id) })
 }
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>
