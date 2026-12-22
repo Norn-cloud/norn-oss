@@ -62,6 +62,7 @@ const Revision = Norn.object(pay, {
     next: T.link(Case, "one"),
     namedInvoice: T.link("pay.Invoice", "one"),
     unregistered: T.link("pay.External", "one"),
+    gathered: T.link(Case, "many"),
   },
 })
 const Ticket = Norn.object(pay, {
@@ -100,6 +101,12 @@ const revise = Norn.action(pay, {
     },
   }),
 })
+const regroup = Norn.action(pay, {
+  id: "regroup",
+  pins: { revision: Revision },
+  input: { related: T.option(T.text({ maxBytes: 32 })), gathered: T.list(T.text({ maxBytes: 32 }), { maxLen: 8 }) },
+  decide: ({ input }) => ({ write: { revision: { related: input.related, gathered: input.gathered } } }),
+})
 const replaceTicket = Norn.action(pay, {
   id: "replace_ticket",
   consumes: { old_ticket: Ticket },
@@ -125,6 +132,7 @@ type ReviseCtx = Parameters<typeof revise.decide>[0]
 type LegacyCtx = ActionCtx<{ readonly id: typeof Case.properties.id }, { readonly old_ticket: typeof Ticket }, { readonly prior_case: typeof Case }>
 type ProducedCase = ReviseCtx["revised_case"]
 type NextLinkValue = NonNullable<WriteShape<typeof Revision>["next"]>
+type RevisionLinks = WriteShape<typeof Revision>
 
 const Census = Norn.object(pay, {
   name: "Census",
@@ -172,6 +180,10 @@ type RecordedSource = Extract<RecordCountBasis, { authority: "authority" }>["sou
 type MatchFields = typeof matched extends Expr<infer R> ? keyof NonNullable<R> : never
 type Projected = { page: number; line: number; cost: Decimal }
 export type AuthoringContract = [
+  Require<typeof regroup extends { readonly kind: "action" } ? true : false>,
+  Require<null extends RevisionLinks["related"] ? true : false>,
+  Require<null extends RevisionLinks["next"] ? false : true>,
+  Require<string extends RevisionLinks["gathered"] ? false : true>,
   Require<typeof matched extends Expr<{ line: number; bucket: string } | null> ? true : false>,
   Require<"page" extends MatchFields ? false : true>,
   Require<typeof position extends Expr<string | null> ? true : false>,

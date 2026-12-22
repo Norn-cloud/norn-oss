@@ -855,13 +855,10 @@ where
         };
         let mut staged =
             admitted_clauses.stage(call, (&view, &access), (&bound, &pending), inputs)?;
-        let replaced: BTreeSet<(&FactKey, &str)> = staged
-            .links
-            .iter()
-            .map(|explicit| (&explicit.key.source, explicit.key.link.as_str()))
-            .collect();
         link_writes.retain(|implicit| {
-            !replaced.contains(&(&implicit.key.source, implicit.key.link.as_str()))
+            !staged
+                .linked
+                .contains(&(implicit.key.source.clone(), implicit.key.link.clone()))
         });
         link_writes.extend(std::mem::take(&mut staged.links));
         if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())

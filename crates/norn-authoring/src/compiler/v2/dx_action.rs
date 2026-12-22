@@ -43,6 +43,8 @@ const MODES: [(&str, BindingMode); 3] = [
     ("produces", BindingMode::Produce),
 ];
 
+const MAX_LINKED: u32 = 63;
+
 struct Target {
     binding: String,
     object_type: ObjectTypeName,
@@ -50,6 +52,7 @@ struct Target {
     ty: CoreType,
     value: P<Node>,
     link: Option<ObjectTypeName>,
+    clears: bool,
 }
 
 struct Refuse {
@@ -359,7 +362,18 @@ fn lower(
     for target in targets {
         if target.link.is_some() {
             let rule_id = format!("{action_id}.link.{}.{}", target.binding, target.property);
-            let pending = program(rule_id, Some(target.ty.clone()), target.value)?;
+            let pending = program(rule_id.clone(), Some(target.ty.clone()), target.value).or_else(
+                |refused| {
+                    let absent = CoreType::Option {
+                        inner: Box::new(target.ty.clone()),
+                    };
+                    if target.clears {
+                        program(rule_id, Some(absent), target.value).map_err(|_| refused)
+                    } else {
+                        Err(refused)
+                    }
+                },
+            )?;
             links.push((target, pending));
             continue;
         }
@@ -395,6 +409,7 @@ fn lower(
                 ty: transfer.ty.clone(),
                 value: at,
                 link: None,
+                clears: false,
             };
             writes.push((
                 target,
@@ -589,6 +604,7 @@ fn targets(
                 ty: ID_TYPE,
                 value: expr,
                 link: None,
+                clears: false,
             };
             if let Some(declared) = decl.and_then(|decl| decl.properties.get(property)) {
                 target.ty = declared.ty.clone();
@@ -604,15 +620,22 @@ fn targets(
                     ),
                 ));
             };
-            if link.cardinality.to != norn_ir::Multiplicity::One {
+            let many = link.cardinality.to == norn_ir::Multiplicity::Many;
+            if many && link.cardinality.required {
                 return Err(write_error(
                     at,
                     format!(
-                        "{property:?} is a many link; write re-points only one or optional links"
+                        "{property:?} is a oneOrMore link; write sets one, optional and many links"
                     ),
                 ));
             }
             match bound_target(decide, bindings, expr) {
+                Some(_) if many => {
+                    return Err(write_error(
+                        at,
+                        format!("{property:?} is a many link; write the whole list of record ids"),
+                    ));
+                }
                 Some(other) if other.object_type == link.target => bound.push(LinkWriteDecl {
                     alias: name.to_owned(),
                     object_type: resource.object_type.clone(),
@@ -632,6 +655,13 @@ fn targets(
                 }
                 None => {
                     target.link = Some(link.target.clone());
+                    target.clears = !many && !link.cardinality.required;
+                    if many {
+                        target.ty = CoreType::List {
+                            elem: Box::new(ID_TYPE),
+                            max_len: MAX_LINKED,
+                        };
+                    }
                     out.push(target);
                 }
             }

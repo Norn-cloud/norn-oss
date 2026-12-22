@@ -193,6 +193,7 @@ pub(super) struct Admitted<'c> {
 #[derive(Default)]
 pub(super) struct Staged {
     pub(super) links: Vec<LinkWrite>,
+    pub(super) linked: BTreeSet<(FactKey, String)>,
     pub(super) quantity: Option<(QuantityRequest, String)>,
     pub(super) effects: Vec<Effect<JsonObject, JsonObject>>,
     pub(super) function_commands: Vec<FactWrite>,
@@ -632,12 +633,9 @@ impl Admitted<'_> {
         let mut staged = Staged::default();
         for (decl, rule) in self.clauses.action.link_writes.iter().zip(&self.links) {
             let target = match (rule, &decl.to) {
-                (Some(rule), None) => {
-                    let Value::Text(id) = view.evaluate(rule, inputs)? else {
-                        return Err(unwired(&format!("{} yields no target id", rule.id)));
-                    };
-                    Target::Id(id)
-                }
+                (Some(rule), None) => target_ids(view.evaluate(rule, inputs)?)
+                    .map(Target::Ids)
+                    .ok_or_else(|| unwired(&format!("{} yields no target id", rule.id)))?,
                 (None, Some(name)) => Target::Bound(&binding(bound, name)?.key),
                 (Some(_), Some(_)) | (None, None) => {
                     return Err(unwired(&format!("link {} needs one target", decl.link)));
@@ -743,8 +741,31 @@ fn field_rules(fields: &[(String, Rule)]) -> impl Iterator<Item = &Rule> {
 }
 
 enum Target<'a> {
-    Id(String),
+    Ids(Vec<String>),
     Bound(&'a FactKey),
+}
+
+fn target_ids(value: Value) -> Option<Vec<String>> {
+    let value = match value {
+        Value::None => return Some(Vec::new()),
+        Value::Some(inner) => *inner,
+        other => other,
+    };
+    let items = if let Value::List(items) = value {
+        items
+    } else {
+        vec![value]
+    };
+    items
+        .into_iter()
+        .map(|item| {
+            if let Value::Text(id) = item {
+                Some(id)
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 pub(super) struct TargetGate<'a> {
@@ -766,37 +787,57 @@ fn set_link<H: CellHost + ?Sized>(
         .links
         .get(&(source.object_type.clone(), decl.link.clone()))
         .ok_or_else(|| unwired(&format!("undeclared link {}", decl.link)))?;
-    let target = match target {
-        Target::Id(id) => {
-            let key = FactKey::new(declared.as_str(), id.clone());
-            if !bound.iter().any(|row| row.key == key) {
-                let state = host.load(&key).map_err(super::super::host_failure)?;
-                let name = format!("{}.{}", decl.from, decl.link);
-                access.gate.check(&name, &key, state.values.as_ref())?;
-                target_cleared(host, &key, &state, access.clearance)?;
-                staged.reads.push(FactExpectation {
-                    key: key.clone(),
-                    expected: state.version,
-                });
+    let mut targets = BTreeSet::new();
+    match target {
+        Target::Ids(ids) => {
+            for id in ids {
+                let key = FactKey::new(declared.as_str(), id.clone());
+                if targets.contains(&key) {
+                    continue;
+                }
+                if !bound.iter().any(|row| row.key == key) {
+                    let state = host.load(&key).map_err(super::super::host_failure)?;
+                    let name = format!("{}.{}", decl.from, decl.link);
+                    access.gate.check(&name, &key, state.values.as_ref())?;
+                    target_cleared(host, &key, &state, access.clearance)?;
+                    staged.reads.push(FactExpectation {
+                        key: key.clone(),
+                        expected: state.version,
+                    });
+                }
+                targets.insert(key);
             }
-            key
         }
-        Target::Bound(key) if key.object_type == *declared => (*key).clone(),
+        Target::Bound(key) if key.object_type == *declared => {
+            targets.insert((*key).clone());
+        }
         Target::Bound(_) => {
             return Err(unwired(&format!("link {} targets another type", decl.link)));
         }
-    };
+    }
+    if targets.is_empty()
+        && view
+            .policy
+            .required_links
+            .contains(&(source.object_type.clone(), decl.link.clone()))
+    {
+        return Err(unwired(&format!("link {} needs a target", decl.link)));
+    }
     let current = host
         .read_link_targets(source, &decl.link, MAX_LINK_TARGETS, MAX_LINK_KEY_BYTES)
         .map_err(super::super::host_failure)?
         .ok_or_else(|| unwired(&format!("the host cannot read link {}", decl.link)))?;
-    if current.len() >= MAX_LINK_TARGETS {
+    if current.len().max(targets.len()) >= MAX_LINK_TARGETS {
         return Err(unwired(&format!("link {} has too many targets", decl.link)));
     }
     view.log
         .borrow_mut()
         .insert((source.clone(), decl.link.clone()), current.clone());
-    for old in current.iter().filter(|old| old.key.target != target) {
+    staged.linked.insert((source.clone(), decl.link.clone()));
+    for old in current
+        .iter()
+        .filter(|old| !targets.contains(&old.key.target))
+    {
         let key = LinkKey::new(source.clone(), decl.link.clone(), old.key.target.clone());
         let expected = host
             .load_link(&key)
@@ -808,18 +849,20 @@ fn set_link<H: CellHost + ?Sized>(
             mutation: LinkMutation::Remove,
         });
     }
-    let key = LinkKey::new(source.clone(), decl.link.clone(), target);
-    let expected = host
-        .load_link(&key)
-        .map_err(super::super::host_failure)?
-        .version;
-    staged.links.push(LinkWrite {
-        key,
-        expected,
-        mutation: LinkMutation::Add {
-            values: JsonObject::new(),
-        },
-    });
+    for target in targets {
+        let key = LinkKey::new(source.clone(), decl.link.clone(), target);
+        let expected = host
+            .load_link(&key)
+            .map_err(super::super::host_failure)?
+            .version;
+        staged.links.push(LinkWrite {
+            key,
+            expected,
+            mutation: LinkMutation::Add {
+                values: JsonObject::new(),
+            },
+        });
+    }
     Ok(())
 }
 

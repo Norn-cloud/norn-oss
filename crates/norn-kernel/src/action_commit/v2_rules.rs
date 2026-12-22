@@ -57,6 +57,7 @@ pub struct V2Policy {
     pub reveals: BTreeMap<String, BTreeSet<String>>,
     pub declassifies: BTreeMap<String, BTreeSet<String>>,
     pub links: BTreeMap<(ObjectTypeName, String), ObjectTypeName>,
+    pub required_links: BTreeSet<(ObjectTypeName, String)>,
     pub sources: Sources,
     pub laws: BTreeMap<ObjectTypeName, Vec<RulePayloadV3>>,
     pub lifecycles: BTreeMap<ObjectTypeName, Vec<V2Lifecycle>>,
@@ -191,6 +192,8 @@ struct PropertyWire {
 struct LinkWire {
     id: String,
     target: ObjectTypeName,
+    #[serde(default)]
+    cardinality: Option<norn_ir::LinkCardinality>,
 }
 
 #[derive(Deserialize)]
@@ -294,6 +297,14 @@ impl V2Policy {
                     .insert(object.name.clone(), object.lifecycles);
             }
             for link in object.links {
+                if link
+                    .cardinality
+                    .is_some_and(|cardinality| cardinality.required)
+                {
+                    policy
+                        .required_links
+                        .insert((object.name.clone(), link.id.clone()));
+                }
                 policy
                     .links
                     .insert((object.name.clone(), link.id), link.target);

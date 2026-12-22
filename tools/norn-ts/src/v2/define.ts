@@ -190,9 +190,12 @@ type Writable<Props> = {
   readonly [K in keyof Props as Props[K] extends LinkSpec<unknown> ? never : K]?: Operand<Unmarked<Props[K]>> | DirectInput | undefined
 }
 type Relinkable<Links> = {
-  readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one" | "optional"> ? K : never]?: Links[K] extends LinkSpec<infer Target>
-    ? (ObjectView<Target> & { readonly [producedBinding]?: never }) | ProducedLink<Target> | Operand<string>
-    : never
+  readonly [K in keyof Links as Links[K] extends LinkSpec<unknown, "one" | "optional" | "many"> ? K : never]?: Links[K] extends LinkSpec<unknown, "many">
+    ? Operand<readonly string[]>
+    : Links[K] extends LinkSpec<infer Target>
+      ? (ObjectView<Target> & { readonly [producedBinding]?: never }) | ProducedLink<Target> | Operand<string>
+        | (Links[K] extends LinkSpec<unknown, "optional"> ? Operand<string | null> : never)
+      : never
 }
 
 export type WriteShape<D> = WriteFields<Bound<D>>
