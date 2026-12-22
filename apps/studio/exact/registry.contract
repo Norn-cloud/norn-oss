@@ -1073,6 +1073,16 @@ component SpaceContents
             button class=RailView press=pick("@chats") testId=`chats-all-${scope}`
               text t("+{count} more", count=chats.more) font="type.row" color="space.caption" flex=1 text-align="start"
 
+component SpaceFace
+  props
+    item: Choice
+    current: bool
+    named: bool
+  view
+    image iconSource(item.icon) class=IconRail color=(current ? "ink.primary" : "space.caption") aria-hidden=true
+    if named
+      text item.label font="type.meta" color=(current ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
+
 component SpaceStrip
   props
     scope: string
@@ -1081,16 +1091,15 @@ component SpaceStrip
     pick: action
     panels: string
     narrow: bool
-  derive stacked = narrow or spaces.length > 2
   view
-    if spaces.length > 1
-      row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" flex-shrink=0 gap="space.xs" padding-top="space.md" border-top-width="space.hair" border-top-style="solid" border-top-color="rail.rule" role=(panels != "" ? "tablist" : "group") aria-label=t("Spaces") testId=`spaces-${scope}`
+    if spaces.length == 2 and !narrow
+      PillSwitch(items=spaces.map(item => PillItem(id=item.id, label=item.label, icon=item.icon, tone="", tid=`space-${scope}-${item.id}`)), selected=space, label=t("Spaces"), tabs=(panels != ""), panel=panels, fill=true, rail=true, busy=false, hintId="", pick=pick, tid=`spaces-${scope}`)
+    else if spaces.length > 1
+      row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" flex-shrink=0 gap="space.xs" role=(panels != "" ? "tablist" : "group") aria-label=t("Spaces") testId=`spaces-${scope}`
         for item in spaces key=item.id
           button class=Favorite press=pick(item.id) role=(panels != "" ? "tab" : "button") aria-controls=(panels != "" ? `${panels}${item.id}` : "") aria-selected=(panels != "" ? some(space == item.id) : none) aria-current=(panels != "" ? "" : space == item.id ? "true" : "false") testId=`space-${scope}-${item.id}` aria-label=item.label title=(narrow ? item.label : "")
-            flex-direction=(stacked ? "column" : "row") flex=(narrow ? "0 0 auto" : "1 1 0") width=(narrow ? "100%" : "auto") min-width=0 min-height="segment.compact" padding="space.xs" gap=(stacked ? "space.hair" : "space.sm") background-color=(space == item.id ? "rail.current" : "transparent") box-shadow=(space == item.id ? "shadow.control" : "none")
-            image iconSource(item.icon) class=IconRail color=(space == item.id ? "ink.primary" : "space.caption") aria-hidden=true
-            if !narrow
-              text item.label font=(stacked ? "type.meta" : "type.row") color=(space == item.id ? "ink.primary" : "space.caption") text-align="center" min-width=0 overflow-wrap="anywhere"
+            flex=(narrow ? "0 0 auto" : "1 1 0") width=(narrow ? "100%" : "auto") min-height="segment.compact" padding="space.xs" gap="space.hair" background-color=(space == item.id ? "rail.current" : "transparent") box-shadow=(space == item.id ? "shadow.control" : "none")
+            SpaceFace(item=item, current=(space == item.id), named=!narrow)
 
 fn tileSlots(apps: Applet[], open: string, room: number): Applet[] = apps.length <= room ? apps : open == "" or apps.slice(0, room - 1).filter(app => app.id == open).length > 0 ? apps.slice(0, room - 1) : apps.slice(0, room - 2).concat(apps.filter(app => app.id == open))
 
