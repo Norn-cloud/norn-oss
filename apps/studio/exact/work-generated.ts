@@ -133,8 +133,8 @@ function toneOf(object: GeneratedObject, state: string): Tone {
   if (object.lifecycle?.terminal.includes(state)) return "emerald"
   if (!state) return "neutral"
   const onward = object.path?.moves.filter(move => move.from === state && !move.back) ?? []
-  if (object.path?.starts.includes(state)) return onward.length ? "neutral" : "emerald"
-  if (object.lifecycle || !object.path || onward.length === 1) return "indigo"
+  if (object.path?.starts.includes(state)) return onward.length ? "neutral" : object.path.starts.some(start => walked(object.path, start).length) ? "emerald" : "indigo"
+  if (object.lifecycle || !object.path || onward.length === 1 || roundOf(object.path, state) === "closing") return "indigo"
   if (onward.length) return "amber"
   return object.path.starts.some(start => walked(object.path, start).includes(state)) ? "emerald" : "rose"
 }
