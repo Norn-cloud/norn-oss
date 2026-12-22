@@ -11,20 +11,24 @@ fn boundary(id: string): string = id == "org" ? t("organization") : id == "tenan
 fn answer(field: StudioInput): string = field.options.length == 0 ? field.value : field.value.split(",").map(id => field.options.filter(o => o.id == id).map(o => o.label).concat([id]).slice(0, 1).join("")).join(", ")
 
 fn openPart(field: StudioInput): string = field.key == "scope" ? t("Kept separate by {boundaries}", boundaries=joined(field.value.split(",").map(id => boundary(id)))) : field.key == "readerRoles" ? (field.value == "" ? t("No one can read it until you give them access") : t("{roles} can read it", roles=answer(field))) : field.key == "space" ? t("In the {space} space", space=field.value) : field.key == "firstField" ? t("Each record is titled by {field}", field=field.value) : field.key == "required" ? (field.value == "yes" ? t("Must be filled in") : t("Can be left empty")) : field.value == "" or field.key == "version" ? "" : `${field.label}: ${answer(field)}`
+fn typedIn(fields: StudioInput[], key: string): string = fields.filter(f => f.key == key).map(f => f.value.trim()).join("")
+fn fixedName(key: string): string = key == "extends" ? t("the parent object") : key == "id" ? t("the address") : t("the ID")
+fn madeHint(field: StudioInput, rest: FormDefaults): string = field.value.trim() != "" ? field.hint : rest.fixed.filter(f => f.key == field.key and f.key != "extends" and f.value != "").map(f => t("Left empty, it is {id}", id=f.value)).concat([field.hint]).slice(0, 1).join("")
 fn fixedPart(field: StudioInput): string = field.key == "extends" ? (field.value == "" ? t("no parent object") : t("the parent {object}", object=field.value)) : field.key == "id" ? (field.value == "" ? t("the address") : t("address {id}", id=field.value)) : field.value == "" ? t("the ID made from the name") : t("ID {id}", id=field.value)
 
 component FormRest
   props
     rest: FormDefaults
+    fields: StudioInput[]
     opened: bool
     busy: bool
     toggle: action
-  derive locked = rest.fixed.map(f => fixedPart(f))
-  derive loose = rest.open.map(f => openPart(f)).filter(part => part != "")
+  derive locked = rest.fixed.map(f => opened ? fixedName(f.key) : fixedPart(StudioInput(f, value=typedIn(fields, f.key))))
+  derive loose = opened ? [] : rest.open.map(f => openPart(f)).filter(part => part != "")
   derive parts = (locked.length == 0 ? [] : [t("Can’t be changed later: {what}", what=joined(locked))]).concat(loose)
   view
-    row min-width=0 align-items="center" gap="space.sm" flex-wrap="wrap" testId="form-rest"
-      text (parts.length == 0 ? t("Everything else is optional") : parts.join(" · ")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" min-width=0
-      button class=StudioLink press=toggle disabled=busy aria-expanded=opened testId="form-rest-change" padding="space.xs"
+    row min-width=0 max-width="35rem" align-items="baseline" gap="space.sm" testId="form-rest"
+      text (parts.length == 0 ? t("Everything else is optional") : parts.join(" · ")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" flex=1 min-width=0
+      button class=StudioLink press=toggle disabled=busy aria-expanded=opened testId="form-rest-change" flex-shrink=0 padding="space.xs"
         text t("Change") font="type.strong"
         image glyph("dropdown") class=IconControl rotate=(opened ? "180deg" : "0deg") color="ink.muted" aria-hidden=true

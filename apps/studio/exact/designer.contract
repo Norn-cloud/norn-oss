@@ -5,7 +5,7 @@ use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizC
 
 use SkeletonPage from "./shell.contract"
 use priorValue, StudioChoice, StudioInput, StudioTerm, CompanyTerm, StudioIntent, StudioLink, StudioPress, StudioOptions, FieldProblem, StudioField, IntentLine, StudioText from "./intent.contract"
-use FormRest, FormDefaults, restKeys from "./form-rest.contract"
+use FormRest, FormDefaults, restKeys, madeHint from "./form-rest.contract"
 use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPanel from "./rule.contract"
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph, FlowFacts from "./flow.contract"
@@ -452,7 +452,7 @@ component Designer
   derive restShown = restOpen or (onField and resting.includes(faulty))
   derive asked = displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or v.key != "discard"))
   derive later = asked.filter(f => resting.includes(f.key))
-  derive drawn = later.length == 0 ? asked : asked.filter(f => !resting.includes(f.key)).concat(later.slice(0, 1).map(f => StudioInput(f, key="form.rest", options=[]))).concat(restShown ? later : [])
+  derive drawn = later.length == 0 ? asked : asked.filter(f => !resting.includes(f.key)).concat(later.slice(0, 1).map(f => StudioInput(f, key="form.rest", options=[]))).concat(restShown ? later.map(f => StudioInput(f, hint=(onField and f.key == faulty ? f.hint : madeHint(f, rest)))) : [])
   derive exporting = displayed.filter(v => v.key == "exportText").length > 0
   action findRow(value: string)
     rowQuery = value
@@ -1050,7 +1050,7 @@ component Designer
                               view display="none"
                           for field in drawn key=field.key
                             if field.key == "form.rest"
-                              FormRest(rest=rest, opened=restShown, busy=busy, toggle=toggleRest)
+                              FormRest(rest=rest, fields=values, opened=restShown, busy=busy, toggle=toggleRest)
                             else if field.key == "exportText"
                               ExportApp(body=field.value, app=panel.app, busy=busy, primary=(primaryId == ""))
                             else if editingModel
