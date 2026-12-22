@@ -126,22 +126,23 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
         serde_json::from_str(artifacts_json).map_err(|error| error.to_string())?;
     let context: AdvisoryContext =
         serde_json::from_str(context_json).map_err(|error| error.to_string())?;
-    if let Some(reason) = scope_conflict(&artifacts, &context.base) {
+    let conflict = scope_conflict(&artifacts, &context.base);
+    let admitted = conflict.is_none();
+    if let Some(reason) = conflict {
         refuse_report(&mut value, vec![reason]);
-        let refused = serde_json::to_string(&value).map_err(|error| error.to_string())?;
-        return Ok((refused, false));
+    } else {
+        let _advisory = crate::cache::stage("checker_advisory");
+        let (verification, obligations, red_team, cardinality) =
+            run_advisory_analyses((artifacts_json, &artifacts), (context_json, &context))?;
+        if let Some(object) = value.as_object_mut() {
+            attach_scope_checks(object, &verification, cardinality)?;
+            object.insert("redTeam".into(), red_team);
+            object.insert("obligations".into(), obligations);
+            object.insert("verification".into(), Value::Array(verification));
+        }
     }
-    let _advisory = crate::cache::stage("checker_advisory");
-    let (verification, obligations, red_team, cardinality) =
-        run_advisory_analyses((artifacts_json, &artifacts), (context_json, &context))?;
-    if let Some(object) = value.as_object_mut() {
-        attach_scope_checks(object, &verification, cardinality)?;
-        object.insert("redTeam".into(), red_team);
-        object.insert("obligations".into(), obligations);
-        object.insert("verification".into(), Value::Array(verification));
-    }
-    let enriched = serde_json::to_string(&value).map_err(|error| error.to_string())?;
-    Ok((enriched, true))
+    let checked = serde_json::to_string(&value).map_err(|error| error.to_string())?;
+    Ok((checked, admitted))
 }
 
 fn scope_conflict(
