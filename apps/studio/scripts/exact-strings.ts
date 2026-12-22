@@ -849,6 +849,7 @@ const messages = {
   "The organization didn’t confirm the switch. Try again.": "لم تؤكّد المؤسسة التبديل. حاول مرة أخرى.",
   "Ask a workspace designer for access, or switch organization.": "اطلب الصلاحية من مصمّم مساحة العمل، أو بدّل المؤسسة.",
   "Switching…": "جارٍ التبديل…",
+  "Updates are paused. Data from": "التحديثات متوقفة. البيانات من",
   "Access pending": "الصلاحية قيد الانتظار",
   "Expired": "انتهت الصلاحية",
   "Access removed": "أُزيلت الصلاحية",
