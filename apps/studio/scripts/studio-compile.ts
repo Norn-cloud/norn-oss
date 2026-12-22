@@ -29,6 +29,7 @@ export type DefinitionsPlan = {
   newObjectTypes: string[]; checkedObjects?: number; receiptSha256: string; impactSnapshot?:string
   diagnostics: { code:string; message:string }[]
 }
+export class Unanswered extends Error {}
 export type ReviewPin = { impactContext:string; expectedSnapshot?:string }
 export type NativeRequest = (operation: "plan" | "apply", artifacts: string, version?: number, review?:ReviewPin) => Promise<DefinitionsPlan>
 export type Compilation = { report: unknown; artifacts: string; receipt: string; pages: WorkPage[] }
