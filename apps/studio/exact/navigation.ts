@@ -84,7 +84,8 @@ export function workspaceNavigation(spaces:readonly ShellSpace[], id:string, pre
   const pins = space.apps.flatMap((app):Applet[] => {
     const [first,...rest] = app.pages.filter(p => p.audience === "both" || p.audience === (preview ? "preview" : "session"))
       .map(p => choice(p.label,p.icon,p.tone,p.short,p.id))
-    return first ? [{id:app.id,label:app.label,icon:app.icon,tone:app.tone,pages:[first,...rest],...summaries[app.summary]}] : []
+    const label = first && !rest.length && app.pages.length > 1 ? first.label : app.label
+    return first ? [{id:app.id,label,icon:app.icon,tone:app.tone,pages:[first,...rest],...summaries[app.summary]}] : []
   })
   return {id:space.id,title:space.title,spaces:spaces.map(s => choice(s.label,s.icon,s.tone,s.short,s.id)),...navigation(...pins)}
 }

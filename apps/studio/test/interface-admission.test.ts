@@ -86,6 +86,9 @@ test("the complete pack admits together and the renderer covers every mounted pa
     expect(pages.filter(p => p.owner === "dashboards").map(p => p.id)).toEqual(preview
       ? [ui.shell.routes.drafts] : [ui.shell.routes.views])
     expect(pages.some(p => p.id === ui.shell.routes.views)).toBe(!preview)
+    const pins = workspaceNavigation(ui.shell.spaces,"operations",preview,{}).pins
+    expect(pins.find(pin => pin.id === "dashboards")?.label).toBe(preview ? "Dashboards" : "Views")
+    expect(pins.find(pin => pin.id === "purchasing")?.label).toBe("Purchasing")
     expect(pages.filter(p => p.owner === "ontology").map(p => p.id)).toEqual(["Ontology"])
     expect(pages.some(p => p.id === ui.shell.routes.drafts)).toBe(preview)
   }
