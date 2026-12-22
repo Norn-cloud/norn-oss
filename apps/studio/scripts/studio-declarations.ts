@@ -10,6 +10,7 @@ import {
 } from "../exact/expression.ts"
 import { fieldValue, names, type Form, type Values } from "./studio-form.ts"
 import type { RuleScope } from "../exact/rule-sentence.ts"
+import { DraftRefusal } from "./studio-refusal.ts"
 export { typeSource } from "./domain-source.ts"
 
 export function declarationItem(domain: DraftDomain, declaration: Pick<DraftDeclaration, "kind" | "id">) {
@@ -48,7 +49,7 @@ export function saveDeclaration(
 const checks = new WeakMap<Form, { label: string; text: string; tree: Expression }[]>()
 export function engineMessage(f: Form, error: unknown) {
   const message = error instanceof Error ? error.message : String(error)
-  const construct = message.split(" · ").at(-1)
+  const construct = error instanceof DraftRefusal ? error.construct : ""
   if (construct)
     for (const { label, text, tree } of checks.get(f) ?? []) {
       const span = expressionRange(tree, construct)

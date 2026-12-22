@@ -6,7 +6,7 @@ import { sampleStudio, walkPanels } from "./studio-walk.ts"
 
 const dir = join(import.meta.dir, "../exact")
 const slots = (text: string) => [...text.matchAll(/\{[a-z]+\}/g)].map(match => match[0]).sort()
-const code = /^(?:[a-z0-9_]+(?:[.:/ ·→]+[A-Za-z0-9_]+)*|(?:\d+\. )?[a-z_.]+\.[A-Za-z_.]+|\d+\. \d+ ms|[a-zA-Z]+\(…\)|[A-Za-z]+(?:\/[A-Za-z_ +\-0-9]+)+|UTC|YYYY-MM-DD)$/
+const code = /^(?:[a-z0-9_]+(?:[.:/ ·→]+[A-Za-z0-9_]+)*|(?:\d+\. )?[a-z_.]+\.[A-Za-z_.]+|\d+\. \d+ ms|[a-zA-Z]+\(…\)|[A-Za-z]+(?:\/[A-Za-z_ +\-0-9]+)+|UTC|Norn|YYYY-MM-DD)$/
 let studio: Awaited<ReturnType<typeof sampleStudio>>
 beforeAll(async () => { studio = await sampleStudio() }, 60000)
 afterAll(() => studio.close())
@@ -39,6 +39,9 @@ test("results and refusals are Arabic and keep the marked range", () => {
   const outcome = { ok: true, outcome: "", stopped: "", observed: "", checks: [], message: "Field saved.", app: "", section: "", item: "", lines: [], samples: [], restart: false }
   expect(outcomeText(outcome, words).message).toBe("حُفظ الحقل.")
   expect(refusalText("Set up ledger before continuing.")).toMatch(/^أعدّ .+ قبل المتابعة\.$/)
+  for (const message of ["Saved. Inspection is missing what the kind “Catalog · Canon” needs: Currency, Status and 2 more. Add them, or choose another kind.",
+    "Two rules cover the same case. Check your last change, then try again.", "This draft could not be checked. Undo your last change, or ask the person who maintains the model."])
+    expect(refusalText(message, words).replace("Inspection", "")).not.toMatch(/[A-Za-z]/)
   expect(refusalText("Must hold [1–4] item · broken")).toMatch(/^[\u0600-\u06ff ]+ \[1–4\] item · broken$/)
 })
 

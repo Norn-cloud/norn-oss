@@ -1,5 +1,5 @@
 {
-  "total": {"px":3179,"styles":66,"text":577,"missingArabic":0,"identicalArabic":0,"tsText":572},
+  "total": {"px":3184,"styles":66,"text":577,"missingArabic":0,"identicalArabic":0,"tsText":572},
   "files": {
     "action.contract": {"px":26,"styles":1,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "app-account.contract": {"px":52,"styles":1,"text":8,"missingArabic":0,"identicalArabic":0,"tsText":0},
@@ -17,7 +17,7 @@
     "chart.contract": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "controls.contract": {"px":53,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "decision.contract": {"px":47,"styles":0,"text":24,"missingArabic":0,"identicalArabic":0,"tsText":0},
-    "designer.contract": {"px":255,"styles":0,"text":14,"missingArabic":0,"identicalArabic":0,"tsText":0},
+    "designer.contract": {"px":260,"styles":0,"text":14,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "directory.contract": {"px":26,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "expression.contract": {"px":0,"styles":0,"text":8,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "flow-panel.contract": {"px":28,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},

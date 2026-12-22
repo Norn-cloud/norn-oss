@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema"
+import { draftRefusal } from "./studio-refusal.ts"
 import { projectFile, workModule } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
@@ -111,16 +112,6 @@ const inheritedInterface=Schema.is(Schema.Struct({
   }),
 }))
 
-function diagnosticText(text:string) {
-  try {
-    const report=JSON.parse(text)
-    const issue=report.failures?.[0]?.diagnostics?.[0] ?? report.diagnostics?.diagnostics?.[0]
-    if (typeof issue?.message==="string") return [issue.artifactId,issue.span?.pointer,issue.code,issue.message,
-      issue.construct?.slice(0,120)].filter(Boolean).join(" · ").slice(0,640)
-  } catch {}
-  return text.slice(0,480)
-}
-
 export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[]) {
   checkBlueprint(project,people,true)
   const binary = nativeCli()
@@ -142,7 +133,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
         {timeout:20_000,cwd:staging})
       if (result.exitCode !== 0) {
         const cause = (result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"draft")
-        throw Error("Check the draft definitions. " + diagnosticText(cause))
+        throw draftRefusal(cause,project)
       }
       return result.stdout.toString().trim()
     }

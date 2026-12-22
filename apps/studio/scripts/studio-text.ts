@@ -107,7 +107,7 @@ const table: Readonly<Record<string, string>> = { ...messages, ...panelMessages 
 const slot = /\{([a-z]+)\}/g
 const patterns = Object.keys(table).filter(key => key.search(slot) >= 0)
   .map(key => ({ key, weight: key.replace(slot, "").length,
-    form: RegExp("^" + key.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(slot, (_, name: string) => "(?<" + name + ">" + (name === "count" ? "\\d+" : /s$/.test(name) ? "[^·\\n]+?" : "[^·,\\n]+?") + ")") + "$") }))
+    form: RegExp("^" + key.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(slot, (_, name: string) => "(?<" + name + ">" + (name === "count" ? "\\d+" : /^(?:kinds|details)$/.test(name) ? ".+?" : /s$/.test(name) ? "[^·\\n]+?" : "[^·,\\n]+?") + ")") + "$") }))
   .sort((a, b) => b.weight - a.weight)
 
 function word(text: string, { names, labels }: Words) {
@@ -117,20 +117,21 @@ function word(text: string, { names, labels }: Words) {
 export function arabicText(text: string, words: Words = nothing): string {
   const each = (separator: string, joiner = separator) => text.split(separator).map(part => arabicText(part, words)).join(joiner)
   if (!text || words.names.has(text)) return text
-  if (text.startsWith("! ")) return "! " + arabicText(text.slice(2), words)
+  for (const lead of ["! ", "Saved. "]) if (text.startsWith(lead)) return (table[lead.trim()] ?? lead.trim()) + " " + arabicText(text.slice(lead.length), words)
   const exact = word(text, words)
   if (exact !== undefined) return exact
   if (text.includes("\n")) return each("\n")
   for (const { key, form } of patterns) {
     const slots = form.exec(text)?.groups
-    if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, list(value, words)])), isolate)
+    if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, value.split(" · ").map(part => list(part, words)).join(" · ")])), isolate)
   }
   for (const separator of [" · ", " → ", " / "]) if (text.includes(separator)) return each(separator)
-  return list(text, words)
+  const sentences = text.split(/(?<=\.) (?=[A-Z])/)
+  return sentences.length > 1 ? sentences.map(part => arabicText(part, words)).join(" ") : list(text, words)
 }
 
 function list(text: string, words: Words) {
-  const parts = text.split(", "), said = parts.map(part => word(part, words))
+  const parts = text.split(/, | and /), said = parts.map(part => word(part, words) ?? (/^\d+ more$/.test(part) ? fill(table["{count} more"]!, { count: part.split(" ")[0]! }) : undefined))
   return said.some(part => part !== undefined) && parts.every((part, index) => said[index] !== undefined || words.names.has(part))
     ? parts.map((part, index) => said[index] ?? part).join("، ") : text
 }
