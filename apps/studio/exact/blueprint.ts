@@ -1,3 +1,4 @@
+import { typeIdentity } from "./identity.ts"
 import type { AppDesign, CompanyObject } from "./studio-schema.ts"
 
 export type {
@@ -7,9 +8,16 @@ export type {
   AppProjection, CompanyObject, CompanyDuty, LegacyBlueprint, SharedPage,
 } from "./studio-schema.ts"
 
-export function appIcon(app:Pick<AppDesign,"icon"|"kind">) {
-  return app.icon ?? (app.kind === "receivables" ? "timer" : app.kind === "cash-count" ? "chart" : "list")
+const mainTypes: Partial<Record<CompanyObject["kind"], string>> = { receivables: "receivables.Receivable", "cash-count": "treasury.CashCount" }
+type Shown = Pick<AppDesign,"kind"> & Partial<Pick<AppDesign,"source"|"name"|"icon"|"identity">>
+
+export const objectType = (object: Pick<CompanyObject,"source"|"kind">) => mainTypes[object.kind] ?? modelNamespace(object) + ".Record"
+
+export function objectIcon(app: Shown) {
+  return typeIdentity({ type: objectType({ kind: app.kind, source: app.source ?? "" }), label: app.name ?? "", identity: app.identity }).icon
 }
+
+export const appIcon = (app: Shown) => app.icon || objectIcon(app)
 
 export function amountInMinorUnits(value: string) {
   if (typeof value !== "string" || !/^(?:0|[1-9]\d{0,8})(?:\.\d{1,2})?$/.test(value)) return undefined

@@ -1,16 +1,13 @@
 import { identityChoice, identityIcons, identityTones, typeIdentities, type IdentityChoice, type TypeIdentity } from "../exact/identity.ts"
-import { modelNamespace } from "../exact/blueprint.ts"
-import type { Blueprint, CompanyObject } from "../exact/studio-schema.ts"
+import { objectType } from "../exact/blueprint.ts"
+import type { Blueprint } from "../exact/studio-schema.ts"
 import { choice, fieldValue, type Form } from "./studio-form.ts"
 import type { Values } from "./studio-form.ts"
 
-const mainTypes: Record<string, string> = { receivables: "receivables.Receivable", "cash-count": "treasury.CashCount" }
 const toneNames = { blue: "Blue", sky: "Sky blue", petrol: "Petrol", violet: "Violet", plum: "Plum", clay: "Clay", slate: "Slate" }
 
 type Holder = { identity?: IdentityChoice | undefined }
 type ProjectType = { type: string; label: string; group?: string; holder: Holder }
-
-export const objectType = (object: Pick<CompanyObject, "source" | "kind">) => mainTypes[object.kind] ?? modelNamespace(object) + ".Record"
 
 function projectTypes(project: Blueprint): ProjectType[] {
   return [

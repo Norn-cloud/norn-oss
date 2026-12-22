@@ -41,14 +41,14 @@ assert.deepEqual(impact(before,visibility),["Expenses · Approve · in My work �
 visibility.objects[0]!.model.steps[0]!.task=true
 assert.deepEqual(impact(before,visibility),[])
 const placement=structuredClone(before)
-placement.apps[0]!.icon="list"
+placement.apps[0]!.icon="expense"
 assert.deepEqual(impact(before,placement),[])
 Object.assign(placement.apps[0]!,{title:"Travel expenses",space:"Travel",size:5,icon:"chart",titleField:"name",summaryField:"amount"})
 assert.deepEqual(impact(before,placement),[
   "Rename Expenses to Travel expenses.",
   "Travel expenses · Space · Finance → Travel",
   "Travel expenses · Rows per page · 12 → 5",
-  "Travel expenses · Icon · list → chart",
+  "Travel expenses · Icon · expense → chart",
   "Travel expenses · Record title · Automatic → Requester",
   "Travel expenses · Summary · Automatic → Amount",
 ])

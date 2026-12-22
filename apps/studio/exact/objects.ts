@@ -1,4 +1,4 @@
-import { recordMark, typeIdentities, typeIdentity, type IdentityChoice, type TypeIdentity } from "./identity.ts"
+import { recordMark, typeIdentities, typeIdentity, type TypeIdentity } from "./identity.ts"
 import { responseSupport, workspace } from "./dashboard.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 
@@ -113,33 +113,17 @@ function inputProperty(expression:unknown): string | undefined {
 
 type Send = Parameters<typeof workspace>[0]
 
-type Workspace = Awaited<ReturnType<typeof workspace>>
-const served = new Map<string, Promise<Record<string, IdentityChoice>>>()
 const shownLooks = new Map<string, ReadonlyMap<string, TypeIdentity>>()
 
-export const ontologyLooks = (types: readonly string[], stored: Readonly<Record<string, IdentityChoice>> = {}) =>
-  typeIdentities(types.map(type => ({ type, label: humanizeType(type), identity: Object.hasOwn(stored, type) ? stored[type] : undefined })))
+export const ontologyLooks = (types: readonly string[]) => typeIdentities(types.map(type => ({ type, label: humanizeType(type) })))
 
 export const shownTone = (pin: string, type: string) => (shownLooks.get(pin)?.get(type) ?? typeIdentity({ type })).tone
 
-export async function storedLooks(send: Send, { release }: Pick<Workspace, "release">): Promise<Record<string, IdentityChoice>> {
-  if (!release) return {}
-  const key = JSON.stringify([release.session, release.revision])
-  let pending = served.get(key)
-  if (!pending) {
-    pending = send("/api/work/looks", { credentials: "same-origin", redirect: "error", cache: "no-store",
-      headers: { "x-norn-session": release.session, "x-norn-revision": release.revision } }).then(async response => {
-      if (response.status === 403 || response.status === 404) return {}
-      const body: unknown = response.ok ? await response.json() : null
-      if (!dict(body) || body.format !== "norn-member-looks/1" || body.revision !== release.revision || !dict(body.looks) ||
-          !Object.values(body.looks).every(look => dict(look) && valid(look.icon) && valid(look.tone))) throw Error("Object icons unavailable")
-      return body.looks as Record<string, IdentityChoice>
-    })
-    if (served.size > 8) served.clear()
-    served.set(key, pending)
-    pending.catch(() => served.delete(key))
-  }
-  return pending
+export function keepShown(pin: string, artifacts: readonly unknown[]) {
+  const looks = ontologyLooks(artifacts.flatMap(unpack).map(def => def.id))
+  if (shownLooks.size > 8) shownLooks.clear()
+  shownLooks.set(pin, looks)
+  return looks
 }
 
 async function installedSources(send:Send, expected:string) {
@@ -147,10 +131,7 @@ async function installedSources(send:Send, expected:string) {
   const scope = await workspace(send,expected)
   const {document} = readDocument<unknown>(await scope.request("/api/host/v1/definitions?" + scope.query),"live")
   const {artifacts} = admittedCatalog(document,scope.active.org,scope.active.env)
-  const looks = ontologyLooks(artifacts.flatMap(unpack).map(def => def.id),await storedLooks(send,scope))
-  if (shownLooks.size > 8) shownLooks.clear()
-  shownLooks.set(scope.pin,looks)
-  return {...scope,artifacts,looks,counts:dict(document) && dict(document.objectCounts) ? document.objectCounts : {}}
+  return {...scope,artifacts,looks:keepShown(scope.pin,artifacts),counts:dict(document) && dict(document.objectCounts) ? document.objectCounts : {}}
 }
 
 async function installedProjection<T>(send:Send, expected:string, project:(artifacts:unknown[])=>T) {

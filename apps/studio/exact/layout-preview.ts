@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison, PageBlock } from "./blueprint.ts"
-import { appIcon, modelNamespace } from "./blueprint.ts"
+import { appIcon, modelNamespace, objectIcon } from "./blueprint.ts"
 import { recordInitials, type WorkProgress } from "./work-items.ts"
 import { conditionMatches, progressForRecord, recordDisplayFields, recordHighlights, stageLabel } from "./record-model.ts"
 import { recordBlocks, type BlockRow } from "./record-blocks.ts"
@@ -14,7 +14,7 @@ export type LayoutRow = { id:string; title:string; initials:string; status:strin
 export type LayoutFact = { id:string; label:string; value:string }
 export type LayoutAction = { id:string; target:string; label:string }
 export type LayoutQuickAdd = { id:string; label:string }
-export type LayoutPreview = { title:string; icon:string; accent:string; space:string; size:number; titleField:string; summaryField:string; subtitle:string; selected:string; initial:string; fields:LayoutField[]; steps:LayoutStep[]; blocks:LayoutBlock[]; rows:LayoutRow[]; quickAdds:LayoutQuickAdd[]; ghost:string }
+export type LayoutPreview = { title:string; icon:string; objectIcon:string; accent:string; space:string; size:number; titleField:string; summaryField:string; subtitle:string; selected:string; initial:string; fields:LayoutField[]; steps:LayoutStep[]; blocks:LayoutBlock[]; rows:LayoutRow[]; quickAdds:LayoutQuickAdd[]; ghost:string }
 export type LayoutScreen = { title:string; icon:string; accent:string; space:string; size:number; blocks:LayoutBlock[]; rows:LayoutRow[]; facts:LayoutFact[]; highlights:LayoutFact[]; progress:WorkProgress[]; actions:LayoutAction[]; start:number; previous:string; next:string }
 
 function comparisons(app:AppDesign,field:string) {
@@ -98,7 +98,7 @@ function rawRows(layout:LayoutPreview):BlockRow[] {
 }
 
 function previewIdentity(app:AppDesign) {
-  return {title:app.title,icon:appIcon(app),accent:app.accent,space:app.space,size:app.size,titleField:app.titleField ?? "",summaryField:app.summaryField ?? ""}
+  return {title:app.title,icon:appIcon(app),objectIcon:objectIcon(app),accent:app.accent,space:app.space,size:app.size,titleField:app.titleField ?? "",summaryField:app.summaryField ?? ""}
 }
 
 function queueRows(rows:BlockRow[],app:AppDesign) {
@@ -186,7 +186,7 @@ export function studioLayout(layout:LayoutPreview,inputs:Input[],recordId:string
   const start=Math.floor(Math.max(0,rows.findIndex(row => row.id === recordKey))/size)*size
   const title=values.get("title")?.trim() || layout.title
   const space=values.get("space")?.trim() || layout.space
-  const icon=values.get("icon") ?? layout.icon
+  const icon=values.has("icon") ? values.get("icon") || layout.objectIcon : layout.icon
   const accent=values.get("accent") ?? layout.accent
   return {title,icon,accent,space,size,blocks,start,previous:rows[start-size]?.id ?? "",next:rows[start+size]?.id ?? "",
     rows:layout.rows.slice(start,start+size).map((row,index) => ({...row,...changed[start+index],selected:row.id === recordKey})),facts,highlights,progress,actions}

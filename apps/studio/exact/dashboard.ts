@@ -230,12 +230,10 @@ export async function workspace(send: Transport, expected: string, requested: re
     return JSON.parse(await request("/api/me",{headers}))
   }
   function scope(me: unknown) {
-    const release = record(me) && me.operations === true && typeof me.sessionPin === "string" && typeof me.revision === "string"
-      ? {session:me.sessionPin,revision:me.revision} : null
     const active = workspaceScope(me)
-    return {active,release,pin:workspacePin(me),duties:active.revision ? memberDuties(me,requested) : []}
+    return {active,pin:workspacePin(me),duties:active.revision ? memberDuties(me,requested) : []}
   }
-  const {active,release,pin,duties} = scope(cached ? await cached() : await server())
+  const {active,pin,duties} = scope(cached ? await cached() : await server())
   if (expected && expected !== pin) throw Error("Workspace changed")
   const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
   async function confirm() {
@@ -243,7 +241,7 @@ export async function workspace(send: Transport, expected: string, requested: re
     if (current.pin !== pin || JSON.stringify(current.duties) !== JSON.stringify(duties))
       throw Error("Workspace changed")
   }
-  return { request, active, release, pin, query, confirm, duties }
+  return { request, active, pin, query, confirm, duties }
 }
 
 export async function dashboardIndex(request: (path:string) => Promise<string>, query:string) {

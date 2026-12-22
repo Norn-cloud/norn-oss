@@ -1,7 +1,7 @@
 import { choice, sessionSources, studioModule, type Applet, type ShellSpace } from "./navigation.ts"
 import { connectorGateway } from "./connectors.ts"
 import { workspace, type ShellReads } from "./dashboard.ts"
-import { admittedCatalog, collection, installedObjects, ontologyLooks, projectMaps, projectOntology, storedLooks } from "./objects.ts"
+import { admittedCatalog, collection, installedObjects, keepShown, projectMaps, projectOntology } from "./objects.ts"
 
 type Send = Parameters<typeof workspace>[0]
 export type StudioReads = Readonly<Pick<ShellReads, "flows">>
@@ -74,6 +74,7 @@ export async function installedStudio(
     request("/api/connectors/status","connectorCatalog"),
   ])
   const artifacts = definitions === null ? [] : admittedCatalog(definitions,org,env).artifacts
+  const looks = keepShown(scope.pin,artifacts)
   let automation = false
   if (definitions !== null && reads.flows === true) {
     const flows = await request("/api/host/v1/definitions:list?kind=flow&limit=1&" + scope.query,"automationCatalog")
@@ -92,12 +93,10 @@ export async function installedStudio(
   const home = menu.pages.find(p => pages.get(p.id) === "ontology")?.id ?? menu.home
   const destination = requested || home
   const source = menu.pages.some(p => p.id === destination) ? pages.get(destination) : undefined
-  const types = source === "ontology" ? projectOntology(artifacts).types : []
-  const looks = ontologyLooks(types.map(type => type.id),types.length ? await storedLooks(send,scope) : {})
   return {
     looks,pin:scope.pin,requested,home,pins:menu.pins,pages:menu.pages,
     spaces:menu.space ? [choice(definition.label,definition.icon,definition.tone,definition.short,definition.id)] : [],
-    types,
+    types:source === "ontology" ? projectOntology(artifacts).types : [],
     datasets:source === "workspaceMaps" ? projectMaps(artifacts) : [],
   }
 }

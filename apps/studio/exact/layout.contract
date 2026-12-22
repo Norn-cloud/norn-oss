@@ -62,6 +62,7 @@ shape LayoutQuickAdd
 shape LayoutPreview
   title: string
   icon: string
+  objectIcon: string
   accent: string
   space: string
   size: number

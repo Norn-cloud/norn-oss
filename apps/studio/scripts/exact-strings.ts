@@ -10,6 +10,7 @@ function messageId(source: string) {
 
 export const messages = {
   "How it looks": "كيف يظهر",
+  "Same as its object": "مثل الكائن",
   "In a list": "في قائمة",
   "On its page": "في صفحته",
   "In a chart": "في مخطط",

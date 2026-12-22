@@ -1,6 +1,6 @@
 import ts from "typescript"
 import { addDesign, addObject, projectionOf, resolveApp } from "./studio-ontology.ts"
-import { appIcon, type AppDesign } from "../exact/blueprint.ts"
+import type { AppDesign } from "../exact/blueprint.ts"
 import type { WorkDestination } from "../exact/work-pages.ts"
 import { choice, directions, entry, fieldValue, names, option, options, quantity, type Active, type Context, type Form } from "./studio-form.ts"
 import { appIcons, designFor, makeDesign, makeObject, rolesOf, safeName } from "./studio-project.ts"
@@ -116,7 +116,7 @@ export function page(f: Form, {app,dir}: Active) {
     f.heading("Record queue","/apps/" + app.id)
     f.field("title","App name",app.title)
     f.field("space","Space",app.space)
-    f.select("icon","App icon",options(...appIcons),appIcon(app))
+    f.select("icon","App icon",[choice("","Same as its object"),...options(...appIcons)],app.icon ?? "")
     f.select("accent","Accent",options("indigo","emerald","amber","violet"),app.accent)
     f.field("size","Rows per page",String(app.size),[],"Choose between 1 and 24.")
     if (app.kind === "records") {
@@ -127,7 +127,8 @@ export function page(f: Form, {app,dir}: Active) {
     f.action("save","Save page",v => {
       app.title = safeName(fieldValue(v,"title"),"title")
       app.space = safeName(fieldValue(v,"space"),"space name",32)
-      app.icon = fieldValue(v,"icon")
+      if (fieldValue(v,"icon")) app.icon = fieldValue(v,"icon")
+      else delete app.icon
       app.accent = fieldValue(v,"accent") as AppDesign["accent"]
       if (!/^[1-9][0-9]?$/.test(fieldValue(v,"size"))) throw Error("Choose a whole number between 1 and 24.")
       app.size = Number(fieldValue(v,"size"))
