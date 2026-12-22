@@ -73,3 +73,23 @@ style TextField
     background-color="action.inactive" color="ink.muted"
   @media (max-width: 819px)
     min-width=44 min-height=44 font-size=16
+
+shape DeclaredClaim
+  id: string
+  label: string
+  kind: string
+  approvals: string
+
+fn claimTitle(kind: string): string = kind == "priorApproval" ? t("Prior approval") : t("Emergency stop")
+
+component DeclaredClaims
+  props
+    claims: DeclaredClaim[]
+  view
+    column gap=8 min-width=0 testId="declared-claims"
+      for claim in claims key=claim.id
+        column gap=3 padding="8px 0" min-width=0 testId=("declared-claim-" + claim.id)
+          row gap="4px 10px" flex-wrap="wrap" align-items="center"
+            text claimTitle(claim.kind) font="type.strong" color="ink.primary"
+            text (claim.approvals == "" ? claim.label : claim.label + " · " + claim.approvals) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          text t("Declared claim, not enforced when the action runs") font="type.row" color="ink.muted" overflow-wrap="anywhere"

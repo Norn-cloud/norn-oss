@@ -4,7 +4,7 @@ import { decodeStrict } from "./studio-schema.ts"
 import { modelNamespace } from "./blueprint.ts"
 import { recordAccess } from "./records.ts"
 import { recordTextBytes } from "./record-model.ts"
-import type { AccessRelation, Condition as RelationCondition, Grant } from "./access-relation.ts"
+import { claimText, type AccessRelation, type Condition as RelationCondition, type Grant } from "./access-relation.ts"
 
 export const securityKinds = ["policy", "separation", "marking"] as const
 export type SecurityKind = typeof securityKinds[number]
@@ -285,8 +285,7 @@ export function separationSummary(rule: Separation, catalog: SecurityCatalog | u
   const spec = rule.spec
   if (spec.rule === "makerChecker") return label + " must be done by someone other than the person in " + fieldLabel(spec.requesterField) + "."
   if (spec.rule === "independentActor") return label + " must be done by someone independent of " + series(spec.actorFields.map(fieldLabel), "and") + "."
-  if (spec.rule === "priorApproval") return label + " is only reachable after an independent " + series(spec.approvalActions.map(actionLabel), "or") + " of the same record. Checked when you publish."
-  return label + " is an emergency stop. Publishing proves it only removes authority."
+  return claimText(label, spec.rule, spec.rule === "priorApproval" ? spec.approvalActions.map(actionLabel) : [])
 }
 
 export function conditionSummary(when: readonly Condition[], catalog: SecurityCatalog | undefined, object: string) {

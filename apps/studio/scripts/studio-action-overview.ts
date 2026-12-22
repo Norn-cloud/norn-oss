@@ -1,5 +1,5 @@
 import { readSecurity } from "../exact/security-model.ts"
-import type { Condition, Grant } from "../exact/access-relation.ts"
+import { claimLabels, claimWording, type Condition, type Grant } from "../exact/access-relation.ts"
 import { draftRelation } from "./studio-compile.ts"
 import type { Blueprint, DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
 import type { Expression } from "../exact/expression.ts"
@@ -81,6 +81,11 @@ export function actionSummary(project: Blueprint, dir: string, d: DraftDomain, a
       (when.length ? text(" when ", " عندما ") + when.join(text(" and ", " و ")) : "")
   }
   const roles = [...new Set([...grants.filter((g) => g.member), ...grants.filter((g) => !g.member)].map(grantee))]
+  const actionLabel = (target: string) => {
+    const decl = d.declarations.find((x) => x.kind === "action" && d.namespace + "." + x.id === target)
+    return decl ? declarationName(decl) : names(target.slice(target.lastIndexOf(".") + 1))
+  }
+  const claims: string[] = []
   const needs = action.inputs.map((i) => names(i.name))
   for (const { spec } of security.separations.filter((rule) => rule.action === actionId)) {
     if (spec.rule === "makerChecker" || spec.rule === "independentActor") {
@@ -90,8 +95,10 @@ export function actionSummary(project: Blueprint, dir: string, d: DraftDomain, a
       const personFields = fields.map((field) => object?.presentation?.[field]?.label || names(field))
       const context = binding ? text(" on ", " في ") + (object?.title || names(binding)) : ""
       needs.push(text("a different person from ", "شخصًا مختلفًا عن ") + list(personFields) + context)
-    } else if (spec.rule === "priorApproval")
-      needs.push(text("prior approval by ", "موافقة مسبقة من ") + list(spec.approvalActions))
+    } else {
+      const title = arabic ? behaviorText(claimLabels[spec.rule], "ar") : claimLabels[spec.rule]
+      claims.push(title + (spec.rule === "priorApproval" ? text(" by ", " من ") + list(spec.approvalActions.map(actionLabel)) : ""))
+    }
   }
   const changes: string[] = []
   const refusals: string[] = []
@@ -161,6 +168,7 @@ export function actionSummary(project: Blueprint, dir: string, d: DraftDomain, a
       needs.length ? text("Requires ", "يتطلب ") + list(needs) : "",
       effects.charAt(0).toUpperCase() + effects.slice(1),
       refusals.length ? text("Refuses ", "يرفض ") + list(refusals) : "",
+      claims.length ? (arabic ? behaviorText(claimWording, "ar") : claimWording) + ": " + list(claims) : "",
     ]
       .filter(Boolean)
       .join(". ") + "."

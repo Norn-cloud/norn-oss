@@ -57,7 +57,7 @@ export function dutyGrid(f:Form,ctx:Active){
     count:`${people.length} ${people.length===1?"person":"people"} · ${duties.length} ${duties.length===1?"duty":"duties"}`,
     selected:"",empty:people.length===0,actions:duties.map(duty=>({id:duty.id,label:dutyLabel(duty.id),
       detail:`${project.objects.filter(object=>Object.values(object.bindings).includes(duty.id)).map(object=>object.name).join(", ")||"Not currently used by an object"}`})),
-    rows:people.map(person=>({id:person.id,label:person.name,detail:person.id,tag:project.groups?.filter(group=>group.members.includes(person.id)).map(group=>group.label).join(" · ")||"Member",cells:[]}))}
+    rows:people.map(person=>({id:person.id,label:person.name,detail:person.id,tag:project.groups?.filter(group=>group.members.includes(person.id)).map(group=>group.label).join(" · ")||"Member",cells:[]})),claims:[]}
   f.panel.matrices.push(matrix)
   for(const person of people) for(const duty of duties){
     const key=directKey(person.id,duty.id),inherited=grouped.has(key),value=direct.has(key)?"yes":"no"

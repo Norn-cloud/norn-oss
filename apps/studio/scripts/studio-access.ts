@@ -1,7 +1,7 @@
 import type { AppRole, Blueprint } from "../exact/blueprint.ts"
 import { modelRole } from "../exact/blueprint.ts"
 import type { AccessAction, AccessCell, AccessMatrix, AccessRow } from "../exact/access-matrix.ts"
-import type { AccessRelation, Capability, Condition } from "../exact/access-relation.ts"
+import { declaredClaims, type AccessRelation, type Capability, type Condition } from "../exact/access-relation.ts"
 import { createFinancePolicyReader, financeRoleActions } from "./studio-finance.ts"
 import { draftRelation } from "./studio-compile.ts"
 import { principalsOf } from "./access-principals.ts"
@@ -64,7 +64,7 @@ export function accessMatrix(ctx: Active, section: Section = "people", selected 
   catch (error) {
     return { title:section === "roles" ? "Duty action coverage" : "Effective access by person",
       caption:"Access is unknown until the draft compiles. "+(error instanceof Error ? error.message : String(error)),
-      scope:`${app.title} · ${app.space} · ${namespace}`,count:"Unavailable",selected,empty:true,actions:[],rows:[] }
+      scope:`${app.title} · ${app.space} · ${namespace}`,count:"Unavailable",selected,empty:true,actions:[],rows:[],claims:[] }
   }
   const list = columns(relation,namespace)
   const actions = list.map(({capability: _,target: _target,...action}): AccessAction => action)
@@ -103,7 +103,8 @@ export function accessMatrix(ctx: Active, section: Section = "people", selected 
     caption:section === "roles" ? "Every column comes from this draft’s compiled policy." : "Direct assignments and workspace group duties combine for this app. Removing one source keeps access granted by another.",
     scope:`${app.title} · ${app.space} · ${namespace} · reads, actions, reveals and shares from the compiled policy of this draft.`,
     count:`${rows.length} ${section === "roles" ? "duties" : "people"}`,
-    selected,empty:rows.length === 0,actions,rows }
+    selected,empty:rows.length === 0,actions,rows,
+    claims:declaredClaims(relation,claim => claim.action.slice(0,claim.action.lastIndexOf(".")) === namespace,titled) }
 }
 
 function assertCanAssign({editor}: Active) {

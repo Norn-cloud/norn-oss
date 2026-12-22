@@ -7,6 +7,11 @@ export type Grant = {
   conditions: Condition[]; member: boolean
 }
 export type Constraint = { kind: "guard" | "confidential" | "marking" | "separation"; target: string; detail: string; label: string }
+export const claimLabels = { priorApproval: "Prior approval", emergencyStop: "Emergency stop" } as const
+export const claimWording = "Declared claim, not enforced when the action runs"
+export type ClaimKind = keyof typeof claimLabels
+export type Claim = { id: string; kind: ClaimKind; action: string; object: string; approvals: string[] }
+export type DeclaredClaim = { id: string; label: string; kind: ClaimKind; approvals: string }
 export type RelationAction = {
   id: string; namespace: string; access: string
   bindings: { name: string; mode: string; object: string }[]; confidential: string[]
@@ -15,7 +20,7 @@ export type RelationPolicy = { id: string; namespace: string; members: string[];
 export type RelationMarking = { id: string; label: string; severity: string; mask: string }
 export type RelationObject = { id: string; namespace: string; markings: string[]; fields: { id: string; markings: string[] }[] }
 export type AccessRelation = {
-  grants: Grant[]; constraints: Constraint[]; actions: RelationAction[]
+  grants: Grant[]; constraints: Constraint[]; claims: Claim[]; actions: RelationAction[]
   policies: RelationPolicy[]; markings: RelationMarking[]; objects: RelationObject[]
 }
 export type Principal = { id: string; roles: readonly string[] }
@@ -52,12 +57,22 @@ function condition(entry: Row): Condition {
   return { raw: canonical(entry) }
 }
 
+export const isClaim = (kind: unknown): kind is ClaimKind => typeof kind === "string" && Object.hasOwn(claimLabels, kind)
+
+export const claimText = (label: string, kind: ClaimKind, approvals: readonly string[]) =>
+  label + " · " + claimLabels[kind] + (approvals.length ? " by " + approvals.join(", ") : "") + ". " + claimWording + "."
+
+export function declaredClaims(relation: AccessRelation, keep: (claim: Claim) => boolean, label: (action: string) => string): DeclaredClaim[] {
+  return relation.claims.filter(keep).map(claim => ({ id: claim.id, label: label(claim.action), kind: claim.kind, approvals: claim.approvals.map(label).join(", ") }))
+}
+
 export const conditionKey = (conditions: readonly Condition[]) => conditions.map(item => canonical(item)).sort().join("&")
 
 export function accessRelation(artifacts: readonly unknown[]): AccessRelation {
   const all = envelopes(artifacts)
   const actions: RelationAction[] = []
   const constraints: Constraint[] = []
+  const claims = new Map<string, Claim>()
   const markings: RelationMarking[] = []
   const objects: RelationObject[] = []
   for (const { kind, payload } of all) {
@@ -95,8 +110,14 @@ export function accessRelation(artifacts: readonly unknown[]): AccessRelation {
     const members = texts(access.roles)
     const admits = actions.filter(action => action.access === id).map(action => action.id)
     policies.push({ id: policyId, namespace: namespaceOf(policyId), members, admits })
-    for (const separation of rows(access.separationOfDuties)) if (text(separation.action) && admitted.get(separation.action) === id)
-      constraints.push({ kind: "separation", target: text(separation.action) ? separation.action : policyId, detail: canonical(separation), label: text(separation.kind) ? separation.kind : "" })
+    for (const separation of rows(access.separationOfDuties)) {
+      if (!text(separation.action) || admitted.get(separation.action) !== id) continue
+      if (isClaim(separation.kind)) {
+        const claim = [separation.kind, separation.action, ...(text(separation.binding) ? [separation.binding] : [])].join(":")
+        claims.set(claim, { id: claim, kind: separation.kind, action: separation.action,
+          object: text(separation.resourceType) ? separation.resourceType : "", approvals: texts(separation.approvalActions) })
+      } else constraints.push({ kind: "separation", target: separation.action, detail: canonical(separation), label: text(separation.kind) ? separation.kind : "" })
+    }
     for (const rule of rows(payload.rules)) {
       const entries = rows(rule.allOf)
       const roles = entries.flatMap(entry => dict(entry.role) ? texts(entry.role.anyOf) : []).filter(role => !role.startsWith("norn."))
@@ -115,7 +136,7 @@ export function accessRelation(artifacts: readonly unknown[]): AccessRelation {
       }
     }
   }
-  return { grants, constraints, actions, policies, markings, objects }
+  return { grants, constraints, claims: [...claims.values()], actions, policies, markings, objects }
 }
 
 export function holds(relation: AccessRelation, role: string, capability: Capability, target: string) {

@@ -4,11 +4,14 @@ import { projectOntology } from "../exact/objects.ts"
 import { exploreOntology } from "../exact/ontology.ts"
 import { uiLimits } from "../exact/cardinality.ts"
 import { draftRelation } from "../scripts/studio-compile.ts"
+import { claimLabels, claimWording } from "../exact/access-relation.ts"
+import { messages } from "../scripts/exact-strings.ts"
 import { definitionsDir, typedAccess } from "./typed-access-fixture.ts"
 
 const contract = await Bun.file(new URL("../exact/object-governance.contract", import.meta.url)).text()
 const artifacts: unknown[] = await Bun.file(new URL("./fixtures/object-governance.definitions.json", import.meta.url)).json()
-const keys = (shape: string) => contract.split(`\nshape ${shape}\n`)[1]!.split("\n\n")[0]!.split("\n")
+const controls = await Bun.file(new URL("../exact/controls.contract", import.meta.url)).text()
+const keys = (shape: string) => (shape === "DeclaredClaim" ? controls : contract).split(`\nshape ${shape}\n`)[1]!.split("\n\n")[0]!.split("\n")
   .map(line => line.trim().split(":")[0]!).sort()
 const payee = projectOntology(artifacts).types.find(type => type.id === "bank.Payee")!
 const governance = payee.governance!
@@ -17,7 +20,7 @@ test("projection keys match the contract shapes", () => {
   expect(Object.keys(governance).sort()).toEqual(keys("ObjectGovernanceData"))
   for (const [shape, rows] of [["GovernanceField", governance.markedFields], ["GovernanceColumn", governance.columns],
     ["GovernanceRole", governance.roles], ["GovernanceSeparation", governance.separations], ["GovernanceLaw", governance.laws],
-    ["GovernanceAction", governance.actions], ["GovernanceCell", governance.roles.flatMap(role => role.cells)]] as const)
+    ["GovernanceAction", governance.actions], ["DeclaredClaim", governance.claims], ["GovernanceCell", governance.roles.flatMap(role => role.cells)]] as const)
     for (const row of rows) expect(Object.keys(row).sort()).toEqual(keys(shape))
   expect(Object.keys(emptyGovernance()).sort()).toEqual(keys("ObjectGovernanceData"))
 })
@@ -49,16 +52,31 @@ test("roles, reveal grants and bound actions come from the admitted policy", () 
 test("every separation check carries a plain-language sentence", () => {
   expect(governance.separations.map(rule => [rule.kind, rule.action])).toEqual([
     ["makerChecker", "bank.approve"], ["independentActor", "bank.approve"],
-    ["priorApproval", "bank.release"], ["emergencyStop", "bank.release"],
   ])
+  expect(governance.separationCount).toBe(2)
   expect(governance.separations[0]!.sentence).toBe("The person recorded in created by cannot approve the same Payee.")
   expect(governance.separations.every(rule => rule.sentence.length > 0)).toBe(true)
+})
+
+test("a declared claim is listed apart from the checks and named as not enforced in both languages", () => {
+  expect(governance.claims).toEqual([
+    { id: "priorApproval:bank.release:record", label: "Release", kind: "priorApproval", approvals: "Approve" },
+    { id: "emergencyStop:bank.release:record", label: "Release", kind: "emergencyStop", approvals: "" },
+  ])
+  expect(governance.claimCount).toBe(2)
+  expect(contract).toContain("DeclaredClaims(claims=governance.claims)")
+  expect(controls).toContain(`text t("${claimWording}")`)
+  expect(messages[claimWording]).toBe("إقرار مُعلن، لا يُفرض عند تشغيل الإجراء")
+  for (const title of Object.values(claimLabels)) {
+    expect(controls).toContain(`t("${title}")`)
+    expect(messages[title]).toMatch(/[\u0600-\u06ff]/)
+  }
 })
 
 test("absent facts stay empty and nothing is invented from names", () => {
   const bare = projectObjectGovernance([], { id: "bank.Payee", label: "Payee", fields: [{ id: "iban", label: "Iban", markings: ["x.y"] }] })
   expect(bare.markedFields.map(field => [field.label, field.severity, field.mask])).toEqual([["x.y", "", ""]])
-  expect([bare.roles, bare.separations, bare.laws, bare.actions, bare.columns]).toEqual([[], [], [], [], []])
+  expect([bare.roles, bare.separations, bare.claims, bare.laws, bare.actions, bare.columns]).toEqual([[], [], [], [], [], []])
   expect(contract).not.toMatch(/sha256|sampleValue|Preview/)
 })
 

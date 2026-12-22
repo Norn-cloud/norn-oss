@@ -109,7 +109,7 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
     try {
       if (construct.security) {
         result.file="apps/studio/scripts/studio-security.ts"
-        await authorAccess(ui,construct.security,roles)
+        result.gap=await authorAccess(ui,construct.security,roles)
       } else if (construct.via) {
         const {kind,key}=construct.via
         const source=attempts.find(a=>a.construct.kind===kind && a.construct.key===key)

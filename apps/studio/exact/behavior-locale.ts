@@ -1,4 +1,5 @@
 import type { StudioPanel, Outcome } from "./studio-view.ts"
+import { claimLabels, claimWording } from "./access-relation.ts"
 
 import { messages } from "../scripts/exact-strings.ts"
 
@@ -50,6 +51,31 @@ const patterns = Object.keys(messages)
     const parts = key.split(/\{(?:first|second|third)\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     return { key, match: new RegExp("^" + parts.join("(.+?)") + "$") }
   })
+const claimPatterns = patterns.filter(({ key }) => key.endsWith(" " + claimWording + "."))
+function claimLine(value: string) {
+  for (const { key, match } of claimPatterns) {
+    const args = match.exec(value)
+    if (args) return formatNotice(translate(key), args.slice(1))
+  }
+  return value
+}
+const claimName = (value: string) => {
+  const label = Object.values(claimLabels).find((label) => value === label || value.startsWith(label + " · "))
+  return label ? translate(label) + value.slice(label.length) : value
+}
+function localizeClaims(view: StudioPanel): StudioPanel {
+  const description = claimLine(view.description)
+  return {
+    ...view,
+    heading: description === view.description ? view.heading : claimName(view.heading),
+    description,
+    notes: view.notes.map(claimLine),
+    rows: view.rows.map((row) => {
+      const detail = claimLine(row.detail)
+      return detail === row.detail ? row : { ...row, label: claimName(row.label), detail }
+    }),
+  }
+}
 const prefixed = (value: string, keys: string[]) => {
   const key = keys.find((key) => value.startsWith(key + " "))
   return key ? translate(key) + value.slice(key.length) : translate(value)
@@ -158,6 +184,7 @@ function declarationRow(r: StudioPanel["rows"][number]) {
 }
 export function localizeBehavior(view: StudioPanel, locale: string): StudioPanel {
   const { section, item } = view
+  if (locale.startsWith("ar") && section === "separation") return localizeClaims(view)
   if (!locale.startsWith("ar") || !["workflow", "declarations", "scenarios"].includes(section)) return view
   const flow = section === "workflow",
     scenarios = section === "scenarios"

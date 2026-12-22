@@ -142,23 +142,22 @@ export async function authorAccess(ui: Controls, { access, markings }: PolicyCon
   }
   for (const maker of access.abac?.makerChecker ?? [])
     await separate(maker.action, { rule: "makerChecker", field: maker.requesterField })
+  const claims = new Set<string>()
   for (const rule of access.separationOfDuties ?? []) {
-    const data: Record<string, string> = { rule: rule.kind }
-    if (rule.kind !== "independentActor" && rule.lifecycle !== "status")
-      throw Error("The typed separation control requires a status lifecycle")
-    if (rule.kind === "independentActor") {
-      if (
-        !rule.actorFields.length ||
-        rule.actorFields.length > 8 ||
-        new Set(rule.actorFields).size !== rule.actorFields.length
-      )
-        throw Error("Independent actor requires one to eight distinct person fields")
-      for (const [index, field] of rule.actorFields.entries())
-        data[index === 0 ? "field" : index === 1 ? "second" : "actor" + (index + 1)] = field
-    } else if (rule.kind === "priorApproval") {
-      if (rule.approvalActions.length !== 1) throw Error("Prior approval requires a single approval action")
-      data.approval = rule.approvalActions[0]!
+    if (rule.kind !== "independentActor") {
+      claims.add(rule.kind)
+      continue
     }
-    await separate(rule.action, data, rule.kind === "independentActor" ? rule.binding : undefined)
+    if (
+      !rule.actorFields.length ||
+      rule.actorFields.length > 8 ||
+      new Set(rule.actorFields).size !== rule.actorFields.length
+    )
+      throw Error("Independent actor requires one to eight distinct person fields")
+    const data: Record<string, string> = { rule: rule.kind }
+    for (const [index, field] of rule.actorFields.entries())
+      data[index === 0 ? "field" : index === 1 ? "second" : "actor" + (index + 1)] = field
+    await separate(rule.action, data, rule.binding)
   }
+  return claims.size ? "no control declares " + [...claims].sort().join(" or ") : ""
 }

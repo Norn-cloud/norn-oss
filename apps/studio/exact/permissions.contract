@@ -1,5 +1,5 @@
 use priorValue, StudioInput, StudioPress, StudioLink, StudioText from "./intent.contract"
-use glyph, IconControl, Writing, glyphDir from "./controls.contract"
+use glyph, IconControl, Writing, glyphDir, DeclaredClaim, DeclaredClaims from "./controls.contract"
 use ReviewSearch from "./review.contract"
 
 shape AccessAction
@@ -29,6 +29,7 @@ shape AccessMatrix
   empty: bool
   actions: AccessAction[]
   rows: AccessRow[]
+  claims: DeclaredClaim[]
 
 fn actionName(actions: AccessAction[], id: string): string = match first(actions.filter(action => action.id == id)) { case some(action) => action.label, case none => id }
 
@@ -177,6 +178,10 @@ component AccessMatrixView
                   text (right.state == "none" ? "No grant" : right.state == "granted" ? right.label : right.detail) flex=1 min-width=140 font="type.row" overflow-wrap="anywhere" color=(right.state == "none" ? "ink.muted" : right.state == "granted" ? "ink.emerald" : "ink.amber")
         case none
           text "Choose an action to inspect its rules. Grants marked “checked” must still pass their checks when the action runs." font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      if matrix.claims.length > 0
+        column gap=2 min-width=0 testId="access-claims"
+          text t("Declared claims") font="type.meta" color="ink.muted"
+          DeclaredClaims(claims=matrix.claims)
       text "These grants are projected from the draft’s duties. Direct and group grants both provide access; removing one source keeps a duty while another source still grants it." font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 component DirectDuties

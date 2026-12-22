@@ -1,4 +1,4 @@
-use PillAction, IconSmall, glyph from "./controls.contract"
+use PillAction, IconSmall, glyph, DeclaredClaim, DeclaredClaims from "./controls.contract"
 use ShellCard, StatusPill from "./registry.contract"
 
 shape GovernanceField
@@ -55,12 +55,14 @@ shape ObjectGovernanceData
   markedCount: number
   roleCount: number
   separationCount: number
+  claimCount: number
   lawCount: number
   actionCount: number
   columns: GovernanceColumn[]
   markedFields: GovernanceField[]
   roles: GovernanceRole[]
   separations: GovernanceSeparation[]
+  claims: DeclaredClaim[]
   laws: GovernanceLaw[]
   actions: GovernanceAction[]
 
@@ -169,6 +171,12 @@ component ObjectGovernance
                     text s.title font="type.strong" color="ink.primary"
                     text s.actionLabel font="type.meta" color="ink.faint"
                   text s.sentence font="type.row" color="ink.muted" overflow-wrap="anywhere"
+
+      if governance.claims.length > 0
+        row min-width=0
+          ShellCard(title=t("Declared claims"), icon=glyph("document"), meta=`${governance.claimCount}`, tid="governance-claims", grow=1)
+            column min-width=0 padding="0 10px 4px"
+              DeclaredClaims(claims=governance.claims)
 
       row min-width=0
         ShellCard(title="Laws", icon=glyph("document"), meta=`${governance.lawCount} ${governance.lawCount == 1 ? "law" : "laws"}`, tid="governance-logic", grow=1)

@@ -1,4 +1,4 @@
-import { accessRelation, type AccessRelation, type Condition } from "./access-relation.ts"
+import { accessRelation, declaredClaims, type AccessRelation, type Condition, type DeclaredClaim } from "./access-relation.ts"
 
 type Row = Record<string, unknown>
 type Field = { id: string; label: string; markings?: readonly string[] }
@@ -14,9 +14,9 @@ export type GovernanceSeparation = { id: string; action: string; actionLabel: st
 export type GovernanceLaw = { id: string; classification: string; sentence: string }
 export type GovernanceAction = { id: string; label: string; binding: string; mode: string; policy: string; roles: string; sentence: string }
 export type ObjectGovernanceData = {
-  markedCount: number; roleCount: number; separationCount: number; lawCount: number; actionCount: number
+  markedCount: number; roleCount: number; separationCount: number; claimCount: number; lawCount: number; actionCount: number
   columns: GovernanceColumn[]; markedFields: GovernanceField[]; roles: GovernanceRole[]
-  separations: GovernanceSeparation[]; laws: GovernanceLaw[]; actions: GovernanceAction[]
+  separations: GovernanceSeparation[]; claims: DeclaredClaim[]; laws: GovernanceLaw[]; actions: GovernanceAction[]
 }
 export type GovernanceType = { id: string; label: string; fields: readonly Field[] }
 
@@ -31,8 +31,8 @@ const humanize = (id: string) => (id.split(".").at(-1) ?? id).replace(/([a-z0-9]
 const severityTone: Record<string, string> = { critical: "rose", high: "rose", medium: "amber", low: "sky" }
 
 export function emptyGovernance(): ObjectGovernanceData {
-  return { markedCount: 0, roleCount: 0, separationCount: 0, lawCount: 0, actionCount: 0,
-    columns: [], markedFields: [], roles: [], separations: [], laws: [], actions: [] }
+  return { markedCount: 0, roleCount: 0, separationCount: 0, claimCount: 0, lawCount: 0, actionCount: 0,
+    columns: [], markedFields: [], roles: [], separations: [], claims: [], laws: [], actions: [] }
 }
 
 export function fieldMarkings(raw: unknown) {
@@ -157,17 +157,12 @@ export function projectObjectGovernance(artifacts: readonly unknown[], type: Gov
       const fields = texts(duty.actorFields).map(field => humanize(field).toLowerCase())
       add({ id: key, action, actionLabel: label, kind, title: "Independent actor",
         sentence: `${label} must be done by someone other than the person recorded in ${sentenceList(fields)}${on}.` })
-    } else if (kind === "priorApproval") {
-      const approvals = texts(duty.approvalActions).map(actionLabel)
-      add({ id: key, action, actionLabel: label, kind, title: "Prior approval",
-        sentence: `${label} needs ${sentenceList(approvals)} to have happened first.` })
-    } else if (kind === "emergencyStop") {
-      add({ id: key, action, actionLabel: label, kind, title: "Emergency stop",
-        sentence: `${label} is declared an emergency stop: it may only restrict future operations.` })
     } else {
       add({ id: key, action, actionLabel: label, kind, title: humanize(kind), sentence: `${label} is checked by ${kind}.` })
     }
   }
+
+  const claims = declaredClaims(relation, claim => claim.object === type.id && bound.some(action => action.id === claim.action), actionLabel)
 
   const laws = invariants(artifacts, type.id)
     .flatMap((law): GovernanceLaw[] => text(law.id) ? [{ id: law.id, classification: text(law.classification) ? law.classification : "",
@@ -192,6 +187,6 @@ export function projectObjectGovernance(artifacts: readonly unknown[], type: Gov
         (clauses.length ? `; ${clauses.join("; ")}.` : ".") }
   })
 
-  return { markedCount: markedFields.length, roleCount: roles.length, separationCount: separations.length, lawCount: laws.length,
-    actionCount: actions.length, columns: columnList, markedFields, roles, separations, laws, actions }
+  return { markedCount: markedFields.length, roleCount: roles.length, separationCount: separations.length, claimCount: claims.length, lawCount: laws.length,
+    actionCount: actions.length, columns: columnList, markedFields, roles, separations, claims, laws, actions }
 }

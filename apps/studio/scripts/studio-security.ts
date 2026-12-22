@@ -6,7 +6,7 @@ import {
 } from "../exact/security-model.ts"
 import { checkBlueprint } from "./studio-project.ts"
 import { draftRelation } from "./studio-compile.ts"
-import type { AccessRelation, Grant } from "../exact/access-relation.ts"
+import { claimLabels, declaredClaims, type AccessRelation, type Grant } from "../exact/access-relation.ts"
 import { disclosurePreview } from "./security-disclosure.ts"
 import { choice, entry, fieldValue, keyFor, names, quantity, type Active, type Form, type Values } from "./studio-form.ts"
 import { createHash } from "node:crypto"
@@ -90,7 +90,8 @@ export function securityMatrix(project: Blueprint, relation: AccessRelation, cat
     return { id: "role:" + role, label: words.role(role), detail: role + " · " + sources.join(", "), tag: quantity(cells.filter(cell => cell.state !== "none").length, "ability", "abilities"), cells }
   })
   return { title: "Who can do what", caption: "Every cell comes from the compiled policies the cell enforces. Members of the policy that admits an action run every action it admits. Checked cells hold only under a condition or a separation rule.",
-    scope: catalog.label + " · " + catalog.namespace, count: quantity(rows.length, "role"), selected, empty: rows.length === 0, actions: columns.map(({ id, label, detail }) => ({ id, label, detail })), rows }
+    scope: catalog.label + " · " + catalog.namespace, count: quantity(rows.length, "role"), selected, empty: rows.length === 0, actions: columns.map(({ id, label, detail }) => ({ id, label, detail })), rows,
+    claims: declaredClaims(relation, claim => own(claim.action), words.action) }
 }
 
 function relationOf(f: Form, ctx: Scope) {
@@ -296,7 +297,8 @@ export function securityPolicies(f: Form, ctx: Scope) {
   }, "danger")
 }
 
-const ruleLabels = { makerChecker: "Maker-checker", independentActor: "Independent actor", priorApproval: "Prior approval", emergencyStop: "Emergency stop" } as const
+const enforcedRules = { makerChecker: "Maker-checker", independentActor: "Independent actor" } as const
+const ruleLabels = { ...enforcedRules, ...claimLabels }
 
 export function separationId(rule: SeparationSpec["rule"], action: string, binding = "") {
   const readable = [rule.replace(/[A-Z]/g, letter => "_" + letter.toLowerCase()), action.split(".").at(-1)!, ...(binding ? [binding] : [])].join("_").slice(0, 39)
@@ -308,7 +310,7 @@ export function securitySeparation(f: Form, ctx: Scope) {
   if (!catalog) return
   const { project, editor } = ctx
   const rules = readSecurity(project).separations.filter(rule => rule.namespace === catalog.namespace)
-  const item = f.list("Separation of duties", "Who may act after whom on " + catalog.label + ". Every rule applies to everyone who may run the action.", "Rules", [
+  const item = f.list("Separation of duties", "Who may act after whom on " + catalog.label + ". Maker-checker and independent actor rules apply to everyone who may run the action.", "Rules", [
     ...rules.map(rule => entry("rule:" + rule.id, ruleLabels[rule.spec.rule] + " · " + (catalog.actions.find(action => action.id === rule.action)?.label ?? rule.action), separationSummary(rule, catalog))),
     ...(editor.assign ? [entry("+", "+ Add rule"), ...catalog.actions.filter(action => f.panel.item === "new:" + action.id).map(action => entry("new:" + action.id, "+ Rule on " + action.label))] : []),
   ], editor.assign ? "+" : "")
@@ -332,33 +334,28 @@ export function securitySeparation(f: Form, ctx: Scope) {
     const objects = [...new Set(action.bindings.map(binding => binding.object))]
     const fields = [...new Map(objects.flatMap(name => catalog.objects.find(object => object.name === name)?.fields ?? [])
       .filter(field => field.kind === "text").map(field => [field.name, choice(field.name, field.label + (field.actor ? " · actor" : ""))])).values()]
-    const approvals = catalog.actions.filter(entry => entry.id !== action.id)
-    const allowed = Object.entries(ruleLabels).filter(([id]) => id === "emergencyStop" || (id === "priorApproval" ? approvals.length > 0 : fields.length > 0))
     f.heading("New rule · " + action.label, "It applies to everyone who may run " + action.label + ".")
-    f.select("rule", "Rule", allowed.map(([id, label]) => choice(id, label)))
+    if (!fields.length) return f.note("Add a text field that records a person to " + action.label + "’s object before you separate duties.")
+    f.select("rule", "Rule", Object.entries(enforcedRules).map(([id, label]) => choice(id, label)))
     if (bound.length > 1) f.select("binding", "Object the people are recorded on", [choice("", "Main object · " + bound[0]!.name), ...bound.map(binding =>
       choice(binding.name, binding.name + " · " + (catalog.objects.find(object => object.name === binding.object)?.label ?? binding.object)))], "",
       "Independent actor only. " + action.label + " works on more than one object; pick the one whose record holds the person fields.")
-    if (fields.length) {
-      f.select("field", "Person field", fields, fields.some(field => field.id === "created_by") ? "created_by" : fields[0]?.id, "Maker-checker and independent actor compare the acting person with this field.")
-      f.select("second", "Second person field", [choice("", "None"), ...fields], "", "Independent actor only.")
-      for (let position = 3; position <= 8; position++)
-        f.select("actor" + position, "Person field " + position, [choice("", "None"), ...fields], "", "Independent actor only. Leave None to stop the list.")
-    }
-    if (approvals.length) f.select("approval", "Earlier approval", approvals.map(entry => choice(entry.id, entry.label)), undefined, "Prior approval only.")
+    f.select("field", "Person field", fields, fields.some(field => field.id === "created_by") ? "created_by" : fields[0]!.id, "Maker-checker and independent actor compare the acting person with this field.")
+    f.select("second", "Second person field", [choice("", "None"), ...fields], "", "Independent actor only.")
+    for (let position = 3; position <= 8; position++)
+      f.select("actor" + position, "Person field " + position, [choice("", "None"), ...fields], "", "Independent actor only. Leave None to stop the list.")
     if (!editor.assign) return f.note("Access management permission required.")
     f.action("save", "Add rule", values => {
-      const rule = fieldValue(values, "rule") as SeparationSpec["rule"]
-      if (!allowed.some(([id]) => id === rule)) throw Error("Choose a separation rule.")
-      const slots = fields.length ? [fieldValue(values, "field"), fieldValue(values, "second"), ...[3, 4, 5, 6, 7, 8].map(position => fieldValue(values, "actor" + position))] : []
+      const rule = fieldValue(values, "rule")
+      if (rule !== "makerChecker" && rule !== "independentActor") throw Error("Choose a separation rule.")
+      const slots = [fieldValue(values, "field"), fieldValue(values, "second"), ...[3, 4, 5, 6, 7, 8].map(position => fieldValue(values, "actor" + position))]
       const stop = slots.indexOf("")
       const actors = stop < 0 ? slots : slots.slice(0, stop)
       if (slots.slice(actors.length).some(Boolean)) throw Error("Fill the person fields in order without gaps.")
       if (new Set(actors).size !== actors.length) throw Error("Choose each person field once.")
       const binding = bound.length > 1 ? fieldValue(values, "binding") : ""
       const value: SeparationSpec = rule === "makerChecker" ? { rule, requesterField: fieldValue(values, "field") }
-        : rule === "independentActor" ? { rule, ...(binding ? { binding } : {}), actorFields: actors }
-        : rule === "priorApproval" ? { rule, approvalActions: [fieldValue(values, "approval")] } : { rule }
+        : { rule, ...(binding ? { binding } : {}), actorFields: actors }
       const id = separationId(rule, action.id, rule === "independentActor" ? binding : "")
       change(ctx, catalog.namespace, declarations => {
         const same = (entry: DraftDeclaration) => {
@@ -377,7 +374,6 @@ export function securitySeparation(f: Form, ctx: Scope) {
   const rule = rules.find(entry => "rule:" + entry.id === item)
   if (!rule) return
   f.heading(ruleLabels[rule.spec.rule], separationSummary(rule, catalog))
-  if (rule.spec.rule === "priorApproval" || rule.spec.rule === "emergencyStop") f.note("Proved by the native checker when you publish, not by a runtime test.")
   if (!editor.assign) return f.note("Access management permission required.")
   f.action("delete", "Delete rule", () => {
     change(ctx, catalog.namespace, declarations => {
