@@ -483,7 +483,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
           return json({format:"norn-member-people/1",revision:currentRevision,action,people})
         }
-        return json(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets))
+        const model=memberModel(installed.artifacts,userRoles,currentRevision,installed.applets)
+        return json(runtime && !managed?.testing ? {...model,valueLimits:runtime.valueLimits(model)} : model)
       }
 
       if (gateway) {

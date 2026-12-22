@@ -6,6 +6,7 @@ import { displayText } from "./record-surface.ts"
 import { flatRef, known, noRef, originLimit, section, shown, unavailableOrigin, valueRef, type Known, type OriginChange, type OriginInput, type OriginSource,
   type OriginStep, type OriginUse, type ValueOrigin, type ValueRef } from "./value-origin.ts"
 import { appSteps, type VersionStep } from "./record-versions.ts"
+import { limitAt, noLimit } from "./value-limit.ts"
 import { addsUp, followsRule, leaves, unchanged } from "./rule-limits.ts"
 import { cellText } from "./work-generated.ts"
 import { currencyDigits, isCurrency, moneyTotals, type CellRow, type Fact, type WorkAdapter, type WorkItem, type WorkList } from "./work-items.ts"
@@ -259,6 +260,8 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const used = [...parts, ...worked, ...uses, ...views ?? []]
   const latest = watched && history?.versions.find(entry => entry.commit <= limit && touches(entry))
   const act = latest && steps.find(step => step.version === latest.version && coversTime(history!, latest, step.at))
+  const declared = object?.fields.find(entry => entry.key === stored)
+  const checked = act?.action ? work.active.model?.valueLimits?.find(entry => entry.object === type && entry.field === stored && entry.action === act.action) : undefined
   const entered = stored !== undefined && !hidden && !from && !concealed && !terms && !running && !ref.asOf &&
     (object?.fields.find(entry => entry.key === stored)?.entered ?? (!object && !!designOf(work)?.model.fields.some(entry => entry.key === stored)))
   const typed: OriginStep[] = !entered || !act ? [] : [...act.who ? [{ id: "who" as const, label: "", text: act.who }] : [], { id: "step", label: "", text: act.label }]
@@ -267,6 +270,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     learnedAt: latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : known(hidden ? "hidden" : history ? "unavailable" : state),
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
       : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? terms.how : running ? running.inputs ? "total" : "running" : stored === undefined ? "calculated" : entered ? "entered" : "stored", name: "", version: "", steps: entered ? typed : rule },
+    limit: latest && !from && !hidden && value.state === "shown" ? limitAt(checked, latest.logicalTime, most => cellText(declared, most, row?.values ?? {}, locale), at) : noLimit(),
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs, (running?.inputs?.length ?? 0) > originLimit),
     sources: !history ? section(state) : section(sources.length ? "shown" : concealed ? "hidden" : "not-recorded", sources, concealed),
     changes: !history ? section(state) : section(changes.length ? "shown" : "not-recorded", changes, history.truncated),
@@ -308,6 +312,7 @@ function countOrigin({ work, list, object }: Scope, ref: CountRef): ValueOrigin 
     available: true, label: metric.label, subject: work.page.title, value: partial || ref.asOf ? known("unavailable") : shown(metric.value),
     trueAt: proven ? { state: "shown", text: "" } : known("unavailable"), learnedAt: known("not-recorded"),
     method: { state: proven ? "shown" : "not-recorded", kind: added ? "total" : "count", name: "", version: "", steps },
+    limit: noLimit(),
     inputs: section(proven ? inputs.length ? "shown" : "empty" : "unavailable", inputs, proven && rows.length > originLimit),
     sources: section("not-recorded"), changes: section("not-recorded"), uses: section("not-recorded"), record: { type: "", id: "" },
     technical: [{ id: "type", text: work.page.source }, { id: "field", text: ref.metric }],

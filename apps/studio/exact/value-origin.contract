@@ -91,6 +91,10 @@ shape OriginDetail
   id: string
   text: string
 
+shape LimitCheck
+  steps: OriginStep[]
+  fixed: bool
+
 shape ValueOrigin
   available: bool
   label: string
@@ -99,6 +103,7 @@ shape ValueOrigin
   trueAt: Known
   learnedAt: Known
   method: OriginMethod
+  limit: LimitCheck
   inputs: OriginInputs
   sources: OriginSources
   changes: OriginChanges
@@ -110,6 +115,7 @@ fn knownText(item: Known): string = item.state == "shown" ? item.text : item.sta
 fn knownInk(item: Known): string = item.state == "shown" ? "ink.primary" : "ink.muted"
 fn methodText(method: OriginMethod): string = method.state == "hidden" ? t("Hidden from you") : method.state == "unavailable" ? t("Not available yet") : method.state == "not-recorded" ? t("This page works it out, but the calculation isn’t recorded.") : method.kind == "count" ? t("A count of the records below.") : method.kind == "total" ? t("The amounts below, added together.") : method.kind == "difference" ? t("The first value below, less the second.") : method.kind == "product" ? t("The two values below, multiplied.") : method.kind == "running" ? t("It starts at zero, and an action adds to it each time.") : method.kind == "sum" ? t("The two values below, added together.") : method.kind == "copied" ? t("Copied from the source below.") : method.kind == "estimate" ? t("An estimate, not a recorded value.") : method.kind == "entered" ? t("Entered in a step, not calculated.") : t("Saved on the record. No calculation is shown for it.")
 fn stepText(step: OriginStep): string = step.id == "from" ? t("Records counted") : step.id == "add" ? t("Records added") : step.id == "amount" ? t("Amount added") : step.id == "by" ? t("Added by") : step.id == "who" ? t("Entered by") : step.id == "step" ? t("Step") : step.id == "is" ? (step.label == "" ? t("Counted as") : step.label) : step.id == "rule" ? t("Rule") : t("Source fields")
+fn limitText(step: OriginStep): string = step.id == "guard" ? t("Rule") : step.id == "limit" ? t("Limit") : step.id == "before" ? t("Before") : step.id == "changer" ? t("Changed by") : step.id == "since" ? t("In force since") : step.id == "release" ? t("Release") : t("Limit now")
 fn stepName(text: string): string = text == "Created" ? t("Created") : text == "Edited" ? t("Edited") : text
 fn detailText(id: string): string = id == "type" ? t("Record type") : id == "record" ? t("Record ID") : id == "field" ? t("Field ID") : id == "action" ? t("Action ID") : id == "version" ? t("Record version") : t("Change number")
 fn gapText(changes: OriginChange[]): string = changes.filter(c => c.who.state == "unavailable").length > 0 ? t("Some changes don’t show who made them, why, or the value before.") : changes.filter(c => c.before.state == "unavailable").length > 0 ? t("The value before each change isn’t available here yet.") : ""
@@ -281,6 +287,12 @@ component ValueOriginPanel
                   text t("Only the first records are listed.") font="type.meta" color="ink.muted"
               else if origin.method.kind == "count" or origin.method.kind == "total"
                 text (origin.inputs.state == "empty" ? t("No records match.") : t("The records behind this number can’t be listed for you.")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            if origin.limit.steps.length > 0
+              OriginSection(title=t("Limit it was checked against"), tid="origin-limit")
+                for step in origin.limit.steps key=(step.id + step.label)
+                  OriginFact(label=limitText(step), value=Known(state="shown", text=(step.text == "" ? t("No limit") : step.text)))
+                if origin.limit.fixed
+                  text t("No change to this limit is recorded in Studio.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
             if place.kind == "field"
               OriginSection(title=t("Original source"), tid="origin-sources")
                 if origin.sources.items.length == 0
