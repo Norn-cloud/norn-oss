@@ -24,6 +24,11 @@ export const options = (...ids: string[]) => ids.map(id => choice(id,id[0]!.toUp
 export const yesNo = [choice("yes","Yes"),choice("no","No")]
 export const bool = (v: boolean | undefined) => v ? "yes" : "no"
 export const keyFor = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"").slice(0,24)
+export const stableKey = (text: string) => {
+  const key = keyFor(text)
+  if (/^[a-z]/.test(key) || !text.trim()) return key
+  return key ? ("k_" + key).slice(0,24) : "k_" + [...text.trim()].reduce((sum,letter) => (sum * 31 + letter.codePointAt(0)!) >>> 0, 7).toString(36)
+}
 export const directions = [choice("record","Stay on record"),choice("queue","Return to queue")]
 export const names = (s: string) => s.replaceAll("_"," ").replace(/^./, c => c.toUpperCase())
 
