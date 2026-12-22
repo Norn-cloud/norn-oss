@@ -27,7 +27,7 @@ const J=JSON.parse(defs.s); const all=(J.artifacts??J.definitions??J) as any[]
 const mine=process.env.ARTIFACTS?JSON.parse(readFileSync(process.env.ARTIFACTS,"utf8")):all.filter((x:any)=>new RegExp(process.env.NS??'^(planning|staffing|supply)\\.').test(x.artifactId))
 let v=J.version??J.definitionsVersion
 if(process.env.CPUPUB)await ctl('r')
-const perf=process.env.PERF?Bun.spawn(["sudo","perf","record","-q","-F","197","--call-graph","dwarf,32768","-m","64M","-p",String(c.pid),"-o",`${S}/perf.data`],{stdout:"inherit",stderr:"inherit"}):null; if(perf)await Bun.sleep(1500)
+const perf=process.env.PERF?Bun.spawn(["sudo","perf","record","-q","-F","997","--call-graph","fp","-m","64M","-p",String(c.pid),"-o",`${S}/perf.data`],{stdout:"inherit",stderr:"inherit"}):null; if(perf)await Bun.sleep(1500)
 for(let i=0;i<N;i++){
   const set=structuredClone(mine); const x=set.find((q:any)=>q.kind=="entity"&&q.payload.objectType)!; x.payload.objectType.description=`Edited in run ${i} ${label}`
   const p=await req("/v1/cell/definitions:plan",{artifacts:set}); if(p.status!=200){console.log("plan",p.status,p.s.slice(0,1500));process.exit(1)}
