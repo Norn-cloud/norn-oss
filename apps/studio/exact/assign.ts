@@ -34,7 +34,7 @@ const AskSchema = Schema.Struct({
   week: Text.check(Schema.isMaxLength(200)), chosen: Text.check(Schema.isMaxLength(20)), cells: Text.check(Schema.isMaxLength(4000)),
   out: Schema.Array(Text.check(Schema.isMaxLength(4))).check(Schema.isMaxLength(40)), most: Schema.Int.check(Schema.isBetween({ minimum: -1, maximum: 96 })),
   answer: Text.check(Schema.isMaxLength(900000)), reason: Text.check(Schema.isMaxLength(300)),
-  words: Schema.Struct({ open: Text, away: Text, cost: Text, changes: Text, plan: Text, broken: Text }), locale: localeText,
+  words: Schema.Struct({ open: Text, away: Text, cost: Text, changes: Text, plan: Text, broken: Text, counts: Text }), locale: localeText,
 })
 type Ask = typeof AskSchema.Type
 
@@ -234,7 +234,7 @@ function drawSchedule(book: Book, week: Week, p: AssignProblem, cells: readonly 
     })),
     closed: book.people.flatMap(person => [0, 1, 2, 3, 4, 5, 6].filter(day => p.away.some(item => item.person === person.number && item.day === day) ||
       shifts.every(shift => p.offs.some(item => item.person === person.number && item.weekday === day && item.shift === shift))).map(day => ({ row: isRow(person.number), day: say.iso(day), label: ask.words.away }))),
-    from: week.monday, days: 7, today: new Date().toISOString().slice(0, 10), locale: ask.locale, adds: false,
+    from: week.monday, days: 7, today: new Date().toISOString().slice(0, 10), locale: ask.locale, adds: false, counts: ask.words.counts,
   })
 }
 

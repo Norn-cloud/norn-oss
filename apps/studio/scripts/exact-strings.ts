@@ -9,6 +9,8 @@ function messageId(source: string) {
 }
 
 export const messages = {
+  "The move was refused when checked against the live rules.": "رُفض النقل عند التحقق منه وفق القواعد السارية.",
+  "People on shift": "الأشخاص في الوردية",
   "1 place stays open. Say why before you send it.": "يبقى مكان واحد شاغرًا. اذكر السبب قبل الإرسال.",
   "1 shift breaks a rule now": "وردية واحدة تخالف قاعدة الآن",
   "A late shift has no transport home.": "لا توجد وسيلة نقل للعودة بعد وردية متأخرة.",

@@ -13,6 +13,7 @@ shape ScheduleWords
   changes: string
   plan: string
   broken: string
+  counts: string
 
 shape ScheduleAsk
   week: string
@@ -314,12 +315,13 @@ component SchedulePage
   state checking = ""
   state stopped = ""
   state said = ""
+  state stop = ""
   state outcome = ""
   state step = ""
   state receipt = ""
   state message = ""
   state code = ""
-  derive words = ScheduleWords(open=t("Open places"), away=t("Not available"), cost=t("Cost"), changes=t("Changed shifts"), plan=t("Schedule"), broken=t("Breaks a rule now"))
+  derive words = ScheduleWords(open=t("Open places"), away=t("Not available"), cost=t("Cost"), changes=t("Changed shifts"), plan=t("Schedule"), broken=t("Breaks a rule now"), counts=t("People on shift"))
   derive ask = ScheduleAsk(week=(week == "" ? record : week), chosen=chosen, cells=cells, out=out, most=most, answer=answer, reason=reason, words=words, locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource plan = previewSchedule(base.facts, ask) as shape SchedulePlan else empty()
@@ -340,6 +342,7 @@ component SchedulePage
     checking = ""
     stopped = ""
     said = ""
+    stop = ""
   action forget
     cells = ""
     past = []
@@ -423,7 +426,8 @@ component SchedulePage
           said = ""
         else
           stopped = r.block
-          said = r.status == "refused" ? `${ruleText(r.rule)} ${r.code}` : r.status == "elsewhere" ? t("This shift stays on {day}. Move it to another person.", day=r.rule.day) : r.status == "stale" ? t("The people, leave or week changed. Load the new facts and try again.") : r.status == "denied" ? t("You are not allowed to change this week.") : t("The move couldn’t be checked, so it was not made.")
+          stop = r.code
+          said = r.status == "refused" ? ruleText(r.rule) : r.status == "elsewhere" ? t("This shift stays on {day}. Move it to another person.", day=r.rule.day) : r.status == "stale" ? t("The people, leave or week changed. Load the new facts and try again.") : r.status == "denied" ? t("You are not allowed to change this week.") : t("The move couldn’t be checked, so it was not made.")
       case none
         stopped = ""
         said = ""
@@ -540,6 +544,10 @@ component SchedulePage
                 for r in plan.problems.slice(0, 4) key=r.key
                   text ruleText(r) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             Schedule(schedule=plan.schedule, label=t("Shifts by person, {week}", week=plan.title), selected="", compact=compact, answer=ScheduleAnswer(id=(checking != "" ? checking : stopped), state=(checking != "" ? "checking" : stopped != "" ? "refused" : ""), text=said), act=act, tid="schedule-grid")
+            if stop != ""
+              row gap="space.sm" flex-wrap="wrap" min-width=0
+                text t("The move was refused when checked against the live rules.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                text stop font="type.meta" color="ink.muted" direction="ltr" overflow-wrap="anywhere" testId="schedule-stop-code"
             if plan.outcome != ""
               if plan.paid and plan.outcome == "solved"
                 Chart(chart=plan.tradeoff, title=t("What fewer changes cost"), captions=[t("Schedule")], across=t("Changed shifts"), upward=t("Cost"), inspect=choose, tid="schedule-tradeoff")
