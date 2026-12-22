@@ -313,6 +313,7 @@ fn boundText(l: LimitText): string = l.kind.startsWith("most") ? t("The limit is
 fn passText(l: LimitText): string = l.pass == "" ? "" : l.kind.endsWith("-most") ? " " + t("To pass, {field} can be at most {pass}.", field=l.field, pass=l.pass) : " " + t("To pass, {field} must be at least {pass}.", field=l.field, pass=l.pass)
 fn heldText(l: LimitText): string = l.field == "" ? "" : l.kind == "most-held" ? " " + t("You can still choose “{action}”, or ask for a higher limit.", action=l.field) : " " + t("You can still choose “{action}”.", action=l.field)
 fn limitText(l: LimitText): string = l.kind.endsWith("-held") ? t("{name} is {value}.", name=l.name, value=l.value) + " " + boundText(l) + heldText(l) : t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
+fn problemStatus(r: WorkResult): string = r.limit.kind.endsWith("-held") ? "held" : r.status
 fn resultText(r: WorkResult): string = r.limit.kind != "" ? limitText(r.limit) : r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
 fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("No records yet. Record the first one.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
@@ -448,11 +449,12 @@ component WorkProblem
   view
     if status == "expired"
       WorkSessionEnded(gate=status, kept=false)
-    else if status == "withheld"
+    else if status == "withheld" or status == "held"
       column gap="space.md" padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="alert" testId="work-problem"
         ActionStatus(status="refused", label="", tid="work-problem-status")
         text message font="type.row" color="ink.primary" overflow-wrap="anywhere" testId="work-problem-reason"
-        text t("Check the values you entered. If they are right, ask a workspace admin which rule applies.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="work-problem-next"
+        if status == "withheld"
+          text t("Check the values you entered. If they are right, ask a workspace admin which rule applies.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="work-problem-next"
     else
       ActionRefusal(status=status, reason=message, code="", busy=busy, again=again, tid="work-problem")
 
@@ -2305,12 +2307,12 @@ component WorkSteps
       else if !ready
         match prepared
           case some(r)
-            WorkProblem(status=r.status, message=resultText(r), busy=busy, again=check)
+            WorkProblem(status=problemStatus(r), message=resultText(r), busy=busy, again=check)
           case none
             if unsent
               match applied
                 case some(r)
-                  WorkProblem(status=r.status, message=resultText(r), busy=busy, again=check)
+                  WorkProblem(status=problemStatus(r), message=resultText(r), busy=busy, again=check)
                 case none
                   view height=0
             else if note != ""
