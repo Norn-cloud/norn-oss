@@ -154,6 +154,8 @@ function assignedStep(row: WorkItem, work: Workspace) {
   return hidden?.subject ? step(hidden.subject, "reveal") : step(hidden?.label)
 }
 
+const needsYou = (row: WorkItem, work: Workspace) => row.attention && (work.incomplete || !!assignedStep(row,work).next)
+
 function headline(row: WorkItem, work: Workspace, detail = false, metric?: string) {
   const { id, title, amount, status, tone, owner, attention } = row
   const reason = !work.active.versionedReveal && row.reveals?.length
@@ -258,7 +260,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
       if (!own) return failed
       const {work,list} = own
       const records = !work.incomplete && design?.kind === "records" && !!list.records
-      const waiting = list.rows.filter(row => row.attention && assignedStep(row,work).next)
+      const waiting = work.incomplete ? [] : list.rows.filter(row => needsYou(row,work))
       if (snapshot.approvals.has(id) && !waiting.length && !work.incomplete) return {id,entry:undefined}
       const named = {title:work.page.title,space:work.active.say(space)}
       const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => summary(row,work))
@@ -348,7 +350,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const query = term.trim().toLowerCase()
   const metric = list.metrics.find(m => m.id === filter)
   if (!metric && filter !== "attention" && filter !== "all") throw Error("Unknown queue filter")
-  const matching = list.rows.filter(row => (metric ? Object.hasOwn(row.contributions, filter) : filter === "all" || row.attention) &&
+  const matching = list.rows.filter(row => (metric ? Object.hasOwn(row.contributions, filter) : filter === "all" || needsYou(row,work)) &&
     (!query || [row.title,row.id,row.status,row.owner].some(item => item.toLowerCase().includes(query))))
   const { size, title, accent } = work.page
   const start = Math.max(0, Math.min(Math.floor(offset / size), Math.ceil(matching.length / size) - 1) * size)
@@ -365,12 +367,12 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
         consequence: "This opens the protected value for this review. Access is recorded.", primary: false })
   }
   const position = matching.findIndex(r => r.id === id)
-  const following = matching.findIndex((row,index) => index > position && row.attention)
-  const target = following >= 0 ? following : matching.findIndex((row,index) => index < position && row.attention)
+  const following = matching.findIndex((row,index) => index > position && needsYou(row,work))
+  const target = following >= 0 ? following : matching.findIndex((row,index) => index < position && needsYou(row,work))
   const next = matching[target]?.id ?? ""
   const nextStart = target < 0 ? start : Math.floor(target / size) * size
-  const before = matching.findLastIndex((row, index) => index < position && row.attention)
-  const back = before >= 0 ? before : matching.findLastIndex((row, index) => index > position && row.attention)
+  const before = matching.findLastIndex((row, index) => index < position && needsYou(row,work))
+  const back = before >= 0 ? before : matching.findLastIndex((row, index) => index > position && needsYou(row,work))
   const prior = position < 0 ? "" : matching[back]?.id ?? "", priorStart = back < 0 ? start : Math.floor(back / size) * size
   const design = work.active.designs.find(a => a.id === page)
   const origin = design?.feed && work.active.designs.find(d=>d.id===design.feed!.app && d.id===d.sourceId)
@@ -399,7 +401,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       return [id, permitted(row.moves ?? [], new Set(incomplete ? [] : row.offers.filter(offer => permit(work, offer.action, "record")).map(offer => offer.id)), incomplete)] })),
       counts: new Map(incomplete ? [] : lanes.map(lane => [lane.id, matching.filter(row => row.lane === lane.id).length])) }),
     columns: list.table?.columns ?? [], table: rows.flatMap(row => list.table?.rows.filter(line => line.id === row.id) ?? []),
-    all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
+    all: list.rows.length, waiting: list.rows.filter(row => needsYou(row,work)).length,
     metrics: incomplete ? [] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
     emptyCode: query ? "search" : metric ? "view" : list.emptyCode ?? "",

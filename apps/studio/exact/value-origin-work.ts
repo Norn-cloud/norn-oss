@@ -293,7 +293,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
       : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? terms.how : running ? running.inputs ? "total" : "running" : stored === undefined ? "calculated" : entered ? "entered" : "stored", name: "", version: "", steps: plainly || (entered && act) ? typed : rule },
     unseen: !plainly || failed ? "" : entered ? who ? "" : "who" : label || changes.length ? "" : "how",
-    limits, asked: /\.request_/.test(act?.action ?? ""), capped: cap ? { applies: true, name: /^en(-|$)/i.test(locale) ? capName.replace(/^[A-Z](?=[a-z])/, first => first.toLowerCase()) : capName } : noCap,
+    limits, asked: /\.request_/.test(act?.action ?? ""), capped: cap ? { applies: true, name: /^en(-|$)/i.test(locale) ? capName.replace(/^[A-Z](?=[a-z])/, first => first.toLowerCase()) : capName, page: work.active.pages.find(entry => entry.source === cap.by)?.id ?? "" } : noCap,
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs, (running?.inputs?.length ?? 0) > originLimit),
     sources: !history ? section(state) : section(sources.length ? "shown" : "not-recorded", sources),
     changes: !history ? section(state) : section(changes.length ? "shown" : "not-recorded", changes, history.truncated),

@@ -104,6 +104,7 @@ shape LimitLine
 shape OriginCap
   applies: bool
   name: string
+  page: string
 
 shape ValueOrigin
   available: bool
@@ -290,7 +291,12 @@ component ValueOriginPanel
                   for line in origin.limits.filter(l => l.place == "now") key=line.id
                     LimitRow(line=line, asked=origin.asked)
                   if origin.capped.applies
-                    text (origin.capped.name == "" ? t("A separate limit also applies.") : t("The {name} also applies.", name=origin.capped.name)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="origin-limit-apart"
+                    if origin.capped.page != ""
+                      button class=WorkLink padding-inline=0 align-self="flex-start" max-width="100%" press=openRecord(origin.capped.page, "") testId="origin-limit-apart"
+                        text (origin.capped.name == "" ? t("A separate limit also applies.") : t("The {name} also applies.", name=origin.capped.name)) font="type.meta" min-width=0 overflow-wrap="anywhere"
+                        RowChevron(dir=writing.dir)
+                    else
+                      text (origin.capped.name == "" ? t("A separate limit also applies.") : t("The {name} also applies.", name=origin.capped.name)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="origin-limit-apart"
             if origin.trueAt.state == "shown" or origin.learnedAt.state != "not-recorded"
               OriginSection(title=t("When"), tid="origin-when")
                 if origin.trueAt.state == "shown"
@@ -364,7 +370,10 @@ component ValueOriginPanel
                 if technical
                   column gap="space.md" width="100%" min-width=0
                     for entry in origin.technical key=(entry.id + entry.text)
-                      OriginFact(label=detailText(entry.id), value=Known(state="shown", text=entry.text))
+                      row gap="space.lg" align-items="baseline" min-width=0
+                        text detailText(entry.id) font="type.row" color="ink.muted" width="42%" flex-shrink=0 overflow-wrap="anywhere"
+                        view flex=1 min-width=0
+                          text entry.text font="type.row" color="ink.primary" max-width="100%" overflow-wrap="anywhere" direction="ltr"
             if depth > 1 and origin.record.type != ""
               row padding="space.xl 0" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
                 button class=PillAction press=openRecord(origin.record.type, origin.record.id) testId="origin-open-record"

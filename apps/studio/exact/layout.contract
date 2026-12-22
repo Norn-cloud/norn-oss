@@ -1,7 +1,7 @@
 use vizColor, ZenChip from "./registry.contract"
 use WorkPrimary, WorkButton, WorkListEntry, WorkListLabel, WorkRecordLabel, WorkHighlightBox, WorkProgress, WorkPhase, WorkDatum, WorkFacts from "./work.contract"
 use StudioInput from "./intent.contract"
-use PillAction, glyph, Writing, glyphDir from "./controls.contract"
+use PillAction, glyph, Writing, glyphDir, Dot from "./controls.contract"
 
 shape LayoutField
   id: string
@@ -187,7 +187,11 @@ component LayoutCanvas
             match selectedRow
               case some(row)
                 row align-items="center" gap=14 flex-wrap="wrap" min-width=0
-                  WorkRecordLabel(initials=row.initials, title=row.title, reference=row.id, tone="indigo", status=row.status, owner="", sample=true)
+                  WorkRecordLabel(initials=row.initials, title=row.title, reference=row.id, owner="", sample=true)
+                    if row.status != ""
+                      row align-items="center" gap="space.sm" min-width=0
+                        view class=Dot background-color=vizColor("indigo") flex-shrink=0 aria-hidden=true
+                        text row.status font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" testId="layout-record-status"
                   if preview.actions.length > 0
                     row gap=9 align-items="center" flex-wrap="wrap" min-width=0
                       for action in preview.actions key=action.id

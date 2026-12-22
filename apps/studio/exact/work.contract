@@ -305,7 +305,7 @@ fn nextText(row: WorkRow): string = row.nextForm == "reveal" ? t("Reveal") + " "
 
 fn viewFor(remembered: string, key: string, options: Choice[]): string = match first(options.filter(o => remembered.split("|").includes(key + "=" + o.id))) { case some(o) => o.id, case none => match first(options) { case some(o) => o.id, case none => match first(remembered.split("|").filter(entry => entry.startsWith(key + "="))) { case some(entry) => entry.slice(key.length + 1), case none => "list-detail" } } }
 fn countText(count: number, lang: string): string = counted(count, lang, t("1 record"), t("2 records"), t("records (few)"), t("records (many)"), t("records"))
-fn waitingFor(groups: InboxGroup[], id: string): string = groups.filter(g => g.id == id and g.waiting + g.incoming > 0).map(g => `${g.waiting + g.incoming}`).join("")
+fn waitingFor(groups: InboxGroup[], id: string): string = groups.filter(g => g.id == id and g.waiting > 0).map(g => `${g.waiting}`).join("")
 fn filterTerm(id: string, partial: bool, waiting: number, all: number): string = (id == "attention" ? t("Needs attention") : t("All records")) + (partial ? "" : ` · ${id == "attention" ? waiting : all}`)
 fn viewTerm(id: string): string = id == "table" ? t("Table") : id == "board" ? t("Board") : id == "calendar" ? t("Calendar") : id == "timeline" ? t("Timeline") : id == "gallery" ? t("Gallery") : id == "map" ? t("Places") : t("List")
 fn stepLabel(step: WorkStep): string = step.subject != "" ? t("Reveal") + " " + step.subject : step.label
@@ -688,7 +688,7 @@ component WorkSpace
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
               if page == "@inbox" and apps.length > 0
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, explain=explain)
+                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=mine, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount, explain=explain)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -749,6 +749,7 @@ component WorkInbox
     explain: action
     testing: string
     manageTest: action
+    recount: action
   resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape PickerScreen
   resource inboxes = workInbox(pin, writing.lang) as shape InboxGroup[] else empty()
@@ -786,6 +787,7 @@ component WorkInbox
       reload()
     else
       refresh inboxes
+    recount()
   action retry
     clearNotice()
     refreshInbox()
@@ -811,6 +813,7 @@ component WorkInbox
       inspecting = place
       selected = ref
       refresh inboxes
+      recount()
     else
       refreshInbox()
   action openRecord(id: string, position: number)
@@ -1115,10 +1118,12 @@ component WorkBoard
     dismiss()
     clearMode()
     refresh board
+    recount()
   action refreshList(id: string)
     refreshWork()
   action reread
     refresh board
+    recount()
   action afterImport(outcome: string)
     mode = "import"
     refresh board
@@ -1675,10 +1680,9 @@ component WorkRecordLabel
     initials: string
     title: string
     reference: string
-    tone: string
-    status: string
     owner: string
     sample: bool
+  slot
   view
     row gap=13 align-items="center" flex=1 min-width=212
       ObjectMark(initials=initials, icon="document", size="header")
@@ -1687,10 +1691,7 @@ component WorkRecordLabel
         row align-items="center" flex-wrap="wrap" gap=7
           if reference != ""
             text reference font="type.meta" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
-          if status != ""
-            row align-items="center" gap="space.sm" min-width=0
-              view class=Dot background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
-              text status font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" testId=(sample ? "layout-record-status" : "work-status")
+          children
           if owner != ""
             text (t("With") + " " + owner) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
@@ -1983,7 +1984,11 @@ component WorkRecord
                   case some(l)
                     RecordHeading(icon=l.icon, says=(working and l.turn == "decide" ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel, leadField=l.leadField, explain=explainField)
                   case none
-                    WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, tone=record.tone, status=record.status, owner=record.owner, sample=false)
+                    WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, owner=record.owner, sample=false)
+                      if record.status != ""
+                        OriginValue(label=(t("Status") + ": " + record.status), press=explainField("@status"), tid="origin-of-status")
+                          view class=Dot background-color=vizColor(record.tone) flex-shrink=0 aria-hidden=true
+                          text record.status font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" testId="work-status"
                 row gap=9 align-items="center" flex-wrap="wrap" min-width=0
                   if !importing and (offer == "" or chosenAt != info.stamp)
                     if record.intake != ""

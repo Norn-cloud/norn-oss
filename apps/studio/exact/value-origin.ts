@@ -36,7 +36,7 @@ export type ValueOrigin = {
   limits: LimitLine[]
   asked: boolean
   unseen: "" | "who" | "how"
-  capped: { applies: boolean; name: string }
+  capped: { applies: boolean; name: string; page: string }
   inputs: Section<OriginInput>
   sources: Section<OriginSource>
   changes: Section<OriginChange>
@@ -49,7 +49,7 @@ export type OriginRef = { kind: string; source: string; type: string; id: string
 
 export const noRef: OriginRef = { kind: "", source: "", type: "", id: "", field: "", commit: 0, at: "" }
 export const originLimit = 240
-export const noCap = { applies: false, name: "" }
+export const noCap = { applies: false, name: "", page: "" }
 
 export const shown = (text: string): Known => ({ state: "shown", text })
 export const known = (state: Exclude<KnownState, "shown">): Known => ({ state, text: "" })
