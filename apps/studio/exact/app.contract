@@ -632,12 +632,8 @@ component App
     let home = section == ""
     let url = home ? appStudio : app == "" and entry == "" ? path("companyTool", section) : app == "" ? path("companyItem", section, entry) : entry == "" ? path("appTool", app, section) : path("appItem", app, section, entry)
     if toolRoute ? app != toolApp or section != toolSection or entry != toolItem : !home
-      if toolRoute and app == toolApp and section == toolSection
-        nav = replace(nav, url)
-      else if nav.tab == "studio"
-        follow(url)
-      else
-        nav = open(nav, url)
+      peeking = false
+      nav = toolRoute and app == toolApp and section == toolSection ? replace(nav, url) : nav.tab == "studio" and depth(nav) < retainedPageLimit ? go(nav, url) : open(nav, url)
   action leaveTool(page: string)
     if page == "@studio" and nav.tab == "studio"
       refresh identity
