@@ -28,7 +28,7 @@ import type { StudioSession } from "./studio-session.ts"
 
 type Runtime = {
   reports?:ReportCatalog
-  sources:readonly SourceModule[]; firstRoles:FirstRoles
+  sources:readonly SourceModule[]; firstRoles:FirstRoles; publishWaitSeconds:number
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
   launch:(home:string) => Promise<{ origin:string; close:() => Promise<void> }>
   sign:(session:StudioSession | null) => string
@@ -58,7 +58,7 @@ async function answered(url:string,init:RequestInit) {
   } catch (cause) { throw new Unanswered("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,publishWaitSeconds}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
@@ -73,7 +73,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         throw Error("A checked publication is required.")
       const options=JSON.stringify({expectedVersion:version,...review})
       const {response,data} = await answered(cell + "/v1/cell/definitions:" + op + "?" + query,{
-        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(120_000),
+        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(publishWaitSeconds * 1000),
         headers:{authorization:"Bearer " + sign(session),"content-type":"application/json"},
         body:'{"artifacts":' + artifacts + (options==="{}" ? "}" : ","+options.slice(1)),
       })

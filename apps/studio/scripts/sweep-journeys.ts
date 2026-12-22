@@ -29,7 +29,7 @@ async function enterAs(page: Page, actor: string) {
 
 async function choosePerson(page: Page, actor: Person, workspace: Place) {
   await enterAs(page,actor)
-  await page.getByTestId("choose-" + workspace).filter({visible:true}).click({timeout:15000})
+  if (actor !== "alex") await page.getByTestId("choose-" + workspace).filter({visible:true}).click({timeout:15000})
 }
 
 async function signIn(page: Page, actor: Person, workspace: Place) {
@@ -46,7 +46,7 @@ async function checkEveryPerson(page:Page) {
   for (const actor of people) {
     await page.goto(sample+"/")
     await enterAs(page,actor)
-    await page.locator('[data-testid^="choose-"]').filter({visible:true}).first().waitFor()
+    await page.locator('[data-testid^="choose-"],[data-testid="studio-editor"]').filter({visible:true}).first().waitFor()
     await leaveSample(page)
   }
 }
