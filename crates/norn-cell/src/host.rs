@@ -932,6 +932,7 @@ where
                     quantity_auto_fence,
                     bookkeeping,
                     settling,
+                    hold,
                 },
             derived,
             references,
@@ -1014,6 +1015,18 @@ where
                 &batch,
                 (&self.receipts, self.scope.as_str(), self.now),
             )?;
+            if let Some(attached) = &hold {
+                attached.held.set(
+                    reader
+                        .write_hold(attached.timer_id, attached.incarnation, attached.hold)
+                        .map_err(CommitError::Host)?,
+                );
+                if attached.held.get().is_none() {
+                    return Err(CommitError::Host(CellError::Engine(
+                        "the timer is no longer pending".into(),
+                    )));
+                }
+            }
             Ok((seal, versions))
         };
         match self.store.commit_guarded_submitted_with_fence(

@@ -207,6 +207,13 @@ pub const ROUTE_TABLE: &[RouteMeta] = &[
     },
     RouteMeta {
         method: "GET",
+        template: "/v1/cell/timers",
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+        authz: AuthzPolicy::CellAuthz,
+        effect: RouteEffect::Reads,
+    },
+    RouteMeta {
+        method: "GET",
         template: "/v1/activity",
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         authz: AuthzPolicy::CellAuthz,

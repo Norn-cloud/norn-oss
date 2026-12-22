@@ -1,0 +1,523 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::time::{Duration, Instant};
+
+use norn_kernel::{FactKey, FactMutation, FactWrite};
+use norn_testkit::hegel::generators as gs;
+
+use super::*;
+use crate::actions::timers::{HOLD_PAUSES, TimerNotice, run_due_within};
+use crate::runtime::HttpRequest;
+use crate::timer_service::{SAFETY_CHECK_MS, TimerHooks};
+
+const FIRST_DUE: u64 = 1_781_568_000_000;
+const DAY: u64 = 86_400_000;
+const ISSUED: u64 = FIRST_DUE - 3_600_000;
+const REFUSED: &str = "norn.action.timer.refused/v1";
+
+struct Gate {
+    deny: Arc<AtomicBool>,
+    down: Arc<AtomicBool>,
+}
+
+impl Authorizer for Gate {
+    fn authority_failure(&self) -> Option<String> {
+        self.down
+            .load(Ordering::Acquire)
+            .then(|| "unreadable".to_owned())
+    }
+    fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
+        Floor.authorize(request)
+    }
+    fn action(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        if request.actor == TIMER_PRINCIPAL && self.deny.load(Ordering::Acquire) {
+            return Err(ActionDenial::Forbidden {
+                reason: "a detail that must not travel".to_owned(),
+            });
+        }
+        Ok(())
+    }
+    fn action_read(&self, request: &ActionReadAuthzRequest<'_>) -> Result<(), ActionDenial> {
+        Floor.action_read(request)
+    }
+    fn action_read_type(
+        &self,
+        request: &ActionReadTypeAuthzRequest<'_>,
+    ) -> Result<(), ActionDenial> {
+        Floor.action_read_type(request)
+    }
+    fn verified_principal(&self, actor: &str) -> Option<norn_cell::flow_run::RunStarter> {
+        Floor.verified_principal(actor)
+    }
+}
+
+struct Desk {
+    _dir: tempfile::TempDir,
+    path: PathBuf,
+    model: norn_cell::Model,
+    deny: Arc<AtomicBool>,
+    down: Arc<AtomicBool>,
+}
+
+type Host = DevHost<NativeEngine>;
+type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
+
+impl Desk {
+    fn new() -> Outcome<(Self, Host)> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("desk.sqlite");
+        let store = open_day_pass_store(&path, &day_pass_documents("UTC"))?;
+        let desk = Self {
+            _dir: dir,
+            path,
+            model: store.model().clone(),
+            deny: Arc::default(),
+            down: Arc::default(),
+        };
+        drop(store);
+        let host = desk.open()?;
+        Ok((desk, host))
+    }
+
+    fn open(&self) -> Outcome<Host> {
+        test_host(
+            HostStore::open(&self.path, self.model.clone(), StoreOptions::default())?,
+            Gate {
+                deny: Arc::clone(&self.deny),
+                down: Arc::clone(&self.down),
+            },
+        )
+    }
+}
+
+fn issue(host: &Host, pass: &str, day: u64) -> Checked {
+    let date = if day == 0 { "2026-06-15" } else { "2026-06-16" };
+    let _outcome = invoke_input(
+        host,
+        "clerk",
+        "passes.issue",
+        &format!("k-{pass}"),
+        &json!({"pass": pass}),
+        &json!({"valid_through": date}),
+        ISSUED,
+    )
+    .map_err(refused)?;
+    Ok(())
+}
+
+fn touch(host: &Host, pass: &str) -> Checked {
+    let mut cell = host.cell().map_err(refused)?;
+    let key = FactKey::new("passes.DayPass", pass);
+    let state = cell.load(&key)?;
+    let _receipt = cell.commit(CellCommit {
+        writes: vec![FactWrite {
+            key,
+            expected: state.version,
+            mutation: FactMutation::Put {
+                values: state.values.ok_or("missing pass")?,
+            },
+        }],
+        ..CellCommit::empty()
+    })?;
+    Ok(())
+}
+
+fn expired(host: &Host, pass: &str) -> Outcome<bool> {
+    Ok(host
+        .host_object("passes.DayPass", pass)
+        .map_err(refused)?
+        .ok_or("missing pass")?
+        .get("status")
+        .and_then(RuntimeValue::as_str)
+        == Some("expired"))
+}
+
+fn receipts(host: &Host) -> Outcome<(BTreeMap<String, usize>, BTreeMap<String, usize>)> {
+    let cell = host.cell().map_err(refused)?;
+    let (mut refusals, mut firings) = (BTreeMap::new(), BTreeMap::new());
+    for entry in cell.owner().read().ledger(0)? {
+        if entry.event.get("type").and_then(RuntimeValue::as_str) == Some(REFUSED) {
+            assert_eq!(
+                entry.event.get("code").and_then(RuntimeValue::as_str),
+                Some("authz.denied")
+            );
+            let timer = entry.event.get("timer").and_then(RuntimeValue::as_str);
+            *refusals
+                .entry(timer.ok_or("no timer")?.to_owned())
+                .or_insert(0) += 1;
+        }
+    }
+    for record in cell.commits()? {
+        if let Some(Consumed::Timer { id, .. }) = record.consumed {
+            *firings.entry(id.0).or_insert(0) += 1;
+        }
+    }
+    Ok((refusals, firings))
+}
+
+fn turn(host: &Host, now: u64) -> Outcome<super::super::DueWork> {
+    let work = run_due_within(host, LogicalTime::from_millis(now), 1).map_err(refused)?;
+    let effective = host.cell().map_err(refused)?.now().as_millis();
+    if work.timers == 0 && work.failed.is_empty() {
+        assert!(
+            work.next.is_none_or(|next| next > effective),
+            "nothing was tried and the next turn is already due"
+        );
+    }
+    assert!(work.timers + work.failed.len() <= 1);
+    Ok(work)
+}
+
+fn settle(host: &Host, now: u64, bound: usize) -> Checked {
+    for _ in 0..bound {
+        if turn(host, now)?.next.is_none_or(|next| next > now) {
+            return Ok(());
+        }
+    }
+    Err("due timers kept the host busy".into())
+}
+
+#[hegel::test(crate::hegel_cases(40))]
+fn a_due_action_runs_once_through_restarts_two_hosts_and_refusals(tc: hegel::TestCase) {
+    let steps = tc.draw(gs::vecs(crate::ints(0_u8, 7)).min_size(4).max_size(24));
+    let days = tc.draw(gs::vecs(crate::ints(0_u64, 1)).min_size(1).max_size(3));
+    a_due_action_runs_once(&steps, &days).unwrap();
+}
+
+fn a_due_action_runs_once(steps: &[u8], days: &[u64]) -> Checked {
+    let (desk, mut host) = Desk::new()?;
+    let second = desk.open()?;
+    let passes: Vec<(String, u64)> = days
+        .iter()
+        .enumerate()
+        .map(|(index, day)| (format!("p{index}"), *day))
+        .collect();
+    for (pass, day) in &passes {
+        issue(&host, pass, *day)?;
+    }
+    let mut now = ISSUED;
+    for (index, step) in steps.iter().enumerate() {
+        match step {
+            0 => now += 3_600_000,
+            1 => now += DAY,
+            2 => {
+                drop(host);
+                host = desk.open()?;
+            }
+            3 => {
+                let _work = turn(&second, now)?;
+            }
+            4 => {
+                let _was = desk.deny.fetch_xor(true, Ordering::AcqRel);
+            }
+            5 => touch(&host, &passes[index % passes.len()].0)?,
+            6 => {
+                let _work = turn(&host, now.saturating_sub(DAY))?;
+            }
+            _ => {
+                let _work = turn(&host, now)?;
+            }
+        }
+        let (refusals, firings) = receipts(&host)?;
+        assert!(refusals.values().chain(firings.values()).all(|n| *n == 1));
+        for (pass, day) in &passes {
+            assert!(!expired(&host, pass)? || now >= FIRST_DUE + day * DAY);
+        }
+    }
+    desk.deny.store(false, Ordering::Release);
+    now = now.max(FIRST_DUE + DAY);
+    for (pass, _) in &passes {
+        touch(&host, pass)?;
+    }
+    settle(&host, now, passes.len() + 1)?;
+    let (_, firings) = receipts(&host)?;
+    assert_eq!(firings.len(), passes.len());
+    for (pass, _) in &passes {
+        assert!(expired(&host, pass)?);
+    }
+    assert_eq!(next_due(&host).map_err(refused)?, None);
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(12))]
+fn a_refused_action_pauses_longer_stops_after_the_window_and_a_change_gives_one_try(
+    tc: hegel::TestCase,
+) {
+    let late = tc.draw(crate::ints(0_u64, 10 * DAY));
+    let changes = tc.draw(crate::ints(0_u64, 3));
+    refusal_pauses(late, changes).unwrap();
+}
+
+fn refusal_pauses(late: u64, changes: u64) -> Checked {
+    let (desk, mut host) = Desk::new()?;
+    issue(&host, "p0", 0)?;
+    desk.deny.store(true, Ordering::Release);
+    let start = FIRST_DUE + late;
+    let (mut now, mut tries, mut pause) = (start, 0_usize, 0);
+    loop {
+        let work = turn(&host, now)?;
+        assert_eq!((work.timers, work.failed.len()), (0, 1));
+        assert_eq!(
+            work.notices
+                .contains(&("passes.expire".to_owned(), TimerNotice::Refused)),
+            tries == 0
+        );
+        tries += 1;
+        let Some(next) = work.next else { break };
+        let step = next - now;
+        assert!(step >= pause || next == start + HOLD_PAUSES.window_ms);
+        assert!(step <= HOLD_PAUSES.longest_ms);
+        (pause, now) = (step, next);
+    }
+    assert_eq!(now, start + HOLD_PAUSES.window_ms);
+    assert!(tries < 64, "{tries}");
+    host = {
+        drop(host);
+        desk.open()?
+    };
+    for _ in 0..changes {
+        now += DAY;
+        assert_eq!(turn(&host, now)?.failed.len(), 0);
+        touch(&host, "p0")?;
+        assert_eq!(next_due(&host).map_err(refused)?, Some(FIRST_DUE));
+        let work = turn(&host, now)?;
+        assert_eq!((work.failed.len(), work.next), (1, None));
+    }
+    let overdue = host
+        .cell()
+        .map_err(refused)?
+        .owner()
+        .read()
+        .overdue_action_timers(now)?;
+    assert_eq!(overdue.len(), 1);
+    assert_eq!(
+        (
+            overdue[0].overdue,
+            overdue[0].oldest_due,
+            overdue[0].stopped
+        ),
+        (1, FIRST_DUE, 1)
+    );
+    assert_eq!(receipts(&host)?.0.values().sum::<usize>(), 1);
+    desk.deny.store(false, Ordering::Release);
+    touch(&host, "p0")?;
+    settle(&host, now, 1)?;
+    assert!(expired(&host, "p0")?);
+    let held: i64 = i64::try_from(
+        host.cell()
+            .map_err(refused)?
+            .owner()
+            .read()
+            .due_retries("timer/")?
+            .len(),
+    )?;
+    assert_eq!(held, 0);
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(12))]
+fn an_unreadable_authority_never_counts_as_a_refusal(tc: hegel::TestCase) {
+    let tries = tc.draw(crate::ints(1_usize, 40));
+    unreadable_authority(tries).unwrap();
+}
+
+fn unreadable_authority(tries: usize) -> Checked {
+    let (desk, host) = Desk::new()?;
+    issue(&host, "p0", 0)?;
+    desk.down.store(true, Ordering::Release);
+    desk.deny.store(true, Ordering::Release);
+    let mut now = FIRST_DUE;
+    for _ in 0..tries {
+        let next = turn(&host, now)?.next.ok_or("the timer was given up")?;
+        assert!(next > now && next <= now + super::super::MAX_STUCK_RETRY_MS);
+        now = next;
+    }
+    assert!(receipts(&host)?.0.is_empty());
+    desk.down.store(false, Ordering::Release);
+    desk.deny.store(false, Ordering::Release);
+    settle(&host, now, 1)?;
+    assert!(expired(&host, "p0")?);
+    Ok(())
+}
+
+fn audited_documents() -> Outcome<Vec<Value>> {
+    let mut documents = day_pass_documents("UTC");
+    let rules = documents
+        .iter_mut()
+        .find(|doc| doc["artifactId"] == "passes.ops.policy")
+        .and_then(|doc| doc.pointer_mut("/payload/rules"))
+        .and_then(Value::as_array_mut)
+        .ok_or("no rules")?;
+    rules.push(json!({
+        "actions": ["norn.audit"],
+        "allOf": [{"role": {"anyOf": ["records_auditor"]}}],
+        "resourceType": "norn.Activity",
+        "ruleId": "audit",
+        "scope": {"dimensions": ["org", "environment"]}
+    }));
+    Ok(documents)
+}
+
+fn runtime(documents: &[Value]) -> Outcome<(tempfile::TempDir, CellRuntime<NativeEngine>)> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("runtime.sqlite");
+    drop(open_day_pass_store(&path, documents)?);
+    let runtime = CellRuntime::open_engine(
+        NativeEngine::open(&path, StoreOptions::default())?,
+        demo_scope(),
+        ISSUED,
+        &LocalCellPacks::default(),
+        None,
+    )
+    .map_err(refused)?;
+    Ok((dir, runtime))
+}
+
+fn issue_as_clerk(runtime: &CellRuntime<NativeEngine>, pass: &str) -> Checked {
+    with_actor(Some(&pass_issuer()), || issue(runtime.host(), pass, 0))
+}
+
+#[hegel::test(crate::hegel_cases(16))]
+fn only_an_auditor_learns_that_an_action_is_overdue(tc: hegel::TestCase) {
+    let roles = tc.draw(gs::vecs(crate::ints(0_usize, 4)).max_size(5));
+    let pending = tc.draw(crate::ints(0_u64, 3));
+    overdue_visibility(&roles, pending).unwrap();
+}
+
+fn overdue_visibility(roles: &[usize], pending: u64) -> Checked {
+    const ROLES: [&str; 5] = ["viewer", "member", "admin", "owner", "records_auditor"];
+    let (_dir, runtime) = runtime(&audited_documents()?)?;
+    let get = |path: &str, actor: Option<&LocalActor>| {
+        let scope = demo_scope();
+        let answer = runtime.dispatch(
+            &HttpRequest {
+                method: "GET".to_owned(),
+                path: path.to_owned(),
+                query: format!(
+                    "orgId={}&environmentId={}",
+                    scope.org_id, scope.environment_id
+                ),
+                headers: BTreeMap::new(),
+                body: String::new(),
+            },
+            actor,
+        );
+        (answer.status, answer.body)
+    };
+    let caller = LocalActor::new(
+        "casey",
+        roles.iter().map(|role| ROLES[*role].to_owned()).collect(),
+    );
+    let quiet = (get("/readyz", None), get("/v1/cell/timers", Some(&caller)));
+    for index in 0..pending {
+        issue_as_clerk(&runtime, &format!("p{index}"))?;
+    }
+    let _now = runtime.advance_clock_to(FIRST_DUE + 1);
+    let late = (get("/readyz", None), get("/v1/cell/timers", Some(&caller)));
+    assert_eq!(quiet.0, late.0);
+    if roles.contains(&4) {
+        let actions = serde_json::from_str::<Value>(&late.1.1)?["actions"].clone();
+        let want = if pending == 0 {
+            json!([])
+        } else {
+            json!([{"action": "passes.expire", "overdue": pending, "oldestDueMs": FIRST_DUE, "stopped": 0}])
+        };
+        assert_eq!((late.1.0, actions), (200, want));
+    } else {
+        assert_eq!(late.1.0, 403);
+        assert_eq!(quiet.1, late.1);
+    }
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(8))]
+fn a_running_host_fires_on_time_and_sleeps_when_nothing_is_due(tc: hegel::TestCase) {
+    let count = tc.draw(crate::ints(1_usize, 6));
+    running_host(count).unwrap();
+}
+
+fn running_host(count: usize) -> Checked {
+    let (_dir, runtime) = runtime(&day_pass_documents("UTC"))?;
+    for index in 0..count {
+        issue_as_clerk(&runtime, &format!("p{index}"))?;
+    }
+    let (wall, turns, commits) = (
+        AtomicU64::new(ISSUED),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    );
+    let until = |done: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        while !done() && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    };
+    std::thread::scope(|scope| {
+        let _driver = scope.spawn(|| {
+            runtime.drive_timers(&TimerHooks {
+                wall: &|| {
+                    let _turn = turns.fetch_add(1, Ordering::AcqRel);
+                    Some(wall.load(Ordering::Acquire))
+                },
+                committed: &|| {
+                    let _commit = commits.fetch_add(1, Ordering::AcqRel);
+                },
+                log: &|_| {},
+            });
+        });
+        let checked = (|| -> Checked {
+            assert!(until(&|| turns.load(Ordering::Acquire) == 1));
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(turns.load(Ordering::Acquire), 1);
+            wall.store(FIRST_DUE, Ordering::Release);
+            runtime.timers().ring();
+            assert!(until(&|| commits.load(Ordering::Acquire) == count));
+            for index in 0..count {
+                assert!(expired(runtime.host(), &format!("p{index}"))?);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(turns.load(Ordering::Acquire) <= count + 2);
+            assert_eq!(
+                runtime.next_timer_wake().map_err(refused)?,
+                Some(FIRST_DUE + SAFETY_CHECK_MS)
+            );
+            Ok(())
+        })();
+        runtime.timers().stop();
+        checked
+    })?;
+    assert_eq!(runtime.timers().status(), "ok");
+    Ok(())
+}
+
+fn without_timers(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            let _timers = fields.remove("timers");
+            fields.values_mut().for_each(without_timers);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_timers),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+#[hegel::test(crate::hegel_cases(4))]
+fn a_host_without_a_running_clock_refuses_definitions_with_timers(tc: hegel::TestCase) {
+    let declares = tc.draw(gs::booleans());
+    still_host(declares).unwrap();
+}
+
+fn still_host(declares: bool) -> Checked {
+    let timed = day_pass_documents("UTC");
+    let mut plain = timed.clone();
+    plain.iter_mut().for_each(without_timers);
+    let (_dir, runtime) = runtime(if declares { &timed } else { &plain })?;
+    assert_eq!(runtime.refuse_timers().is_err(), declares);
+    if !declares {
+        assert_eq!(runtime.next_timer_wake().map_err(refused)?, None);
+        assert!(install_day_pass_revision(runtime.host(), &timed, 1, ISSUED).is_err());
+        assert!(runtime.refuse_timers().is_ok());
+    }
+    Ok(())
+}

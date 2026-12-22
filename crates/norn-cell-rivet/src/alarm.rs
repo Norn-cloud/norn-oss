@@ -1,3 +1,4 @@
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result};
@@ -31,8 +32,15 @@ struct Row {
 #[doc = "`pub struct Alarm`"]
 pub struct Alarm {
     lock: Mutex<Option<i64>>,
+    requested: std::sync::Mutex<Option<i64>>,
     run_lock: Mutex<()>,
     created: AtomicBool,
+}
+
+fn settle(next: Option<i64>, requested: Option<i64>, stored: Option<i64>) -> Option<i64> {
+    let at = |value: Option<i64>| value.map(|at| u64::try_from(at).unwrap_or(0));
+    norn_api::timer_service::alarm_after_firing(at(next), at(requested), at(stored))
+        .map(|at| i64::try_from(at).unwrap_or(i64::MAX))
 }
 
 fn integer(value: Option<&ColumnValue>) -> Option<i64> {
@@ -46,6 +54,21 @@ fn integer(value: Option<&ColumnValue>) -> Option<i64> {
 }
 
 impl Alarm {
+    fn request(&self, at: i64) {
+        let mut requested = self
+            .requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *requested = settle(Some(at), *requested, None);
+    }
+
+    fn take_requested(&self) -> Option<i64> {
+        self.requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
     async fn ensure(&self, db: &SqliteDb) -> Result<()> {
         if !self.created.load(Ordering::Acquire) {
             db.exec(SCHEMA)
@@ -110,20 +133,10 @@ impl Alarm {
         Ok(self.row(ctx.sql()).await?.map(|row| row.at))
     }
 
-    #[doc = "`pub async fn set<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
-    pub async fn set<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()> {
-        let mut armed = self.lock.lock().await;
-        self.ensure(ctx.sql()).await?;
-        let generation = Self::write(ctx.sql(), at, 0).await?;
-        *armed = None;
-        arm(ctx, at).await?;
-        *armed = Some(generation);
-        Ok(())
-    }
-
     #[doc = "`pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()>`\n\n# Errors\n\n`Result<()>`"]
     pub async fn set_earliest<A: Actor>(&self, ctx: &Ctx<A>, at: i64) -> Result<()> {
         let mut armed = self.lock.lock().await;
+        self.request(at);
         if let Some(row) = self.row(ctx.sql()).await?
             && row.at <= at
         {
@@ -188,7 +201,7 @@ impl Alarm {
     pub async fn fire<A: Actor, F, Fut>(&self, ctx: &Ctx<A>, now: i64, handler: F) -> Result<()>
     where
         F: FnOnce(Delivery) -> Fut,
-        Fut: Future<Output = Result<()>>,
+        Fut: Future<Output = Result<Option<i64>>>,
     {
         let _running = self.run_lock.lock().await;
         let (claimed, delivery) = {
@@ -213,6 +226,7 @@ impl Alarm {
             *armed = None;
             arm(ctx, retry_at).await?;
             *armed = Some(generation);
+            let _earlier = self.take_requested();
             (
                 generation,
                 Delivery {
@@ -220,13 +234,19 @@ impl Alarm {
                 },
             )
         };
-        handler(delivery).await?;
+        let next = handler(delivery).await?;
         let mut armed = self.lock.lock().await;
-        if self
+        let stored = self
             .row(ctx.sql())
             .await?
-            .is_some_and(|row| row.generation == claimed)
-        {
+            .filter(|row| row.generation != claimed)
+            .map(|row| row.at);
+        if let Some(at) = settle(next, self.take_requested(), stored) {
+            let generation = Self::write(ctx.sql(), at, 0).await?;
+            *armed = None;
+            arm(ctx, at).await?;
+            *armed = Some(generation);
+        } else {
             ctx.sql()
                 .run("DELETE FROM _norn_host_alarm WHERE id = 1", None)
                 .await?;

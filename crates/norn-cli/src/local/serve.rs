@@ -12,8 +12,8 @@ use serde_json::json;
 use crate::authoring::CommandOutput;
 
 use super::dev_server::{
-    DevPackArgs, RoutedResponse, ServeHooks, parse_bind, route_request_outcome, serve_listener,
-    wall_clock_ms,
+    DevPackArgs, HostClock, RoutedResponse, ServeHooks, parse_bind, route_request_outcome,
+    serve_listener, wall_clock_ms,
 };
 use super::http_wire::{HttpRequest, HttpResponse, method_not_allowed};
 use super::pack::PackInput;
@@ -308,7 +308,7 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         live_auth: &live_auth,
         wal: Some(&wal),
     };
-    let served = serve_listener(&listener, &cell, true, &hooks, &state.stop);
+    let served = serve_listener(&listener, &cell, &HostClock::Live, &hooks, &state.stop);
     state.ready.store(false, Ordering::Release);
     drop(listener);
     if let Err(err) = served {

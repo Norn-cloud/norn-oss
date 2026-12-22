@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use clap::Args;
 use norn_api::local_cell::{LocalActor, LocalCell};
 use norn_api::route_table::RouteEffect;
+use norn_api::timer_service::TimerHooks;
 
 use crate::authoring::CommandOutput;
 
@@ -24,6 +25,7 @@ use super::serve_live::{
 use super::serve_wal::WalCheckpointer;
 
 pub(super) use norn_api::http_server::wall_clock_ms;
+pub(super) use norn_api::timer_service::HostClock;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAINT_POLL_CAP: Duration = Duration::from_secs(1);
@@ -119,7 +121,7 @@ enum MaintenanceEvent {
 
 struct ConnectionCtx<'env, 'scope> {
     cell: &'env LocalCell,
-    live_clock: bool,
+    clock: &'env HostClock,
     hooks: &'env ServeHooks<'env>,
     live_hub: Arc<LiveHub>,
     maint_sender: mpsc::SyncSender<MaintenanceEvent>,
@@ -128,6 +130,16 @@ struct ConnectionCtx<'env, 'scope> {
 }
 
 fn publish_commit(
+    cell: &LocalCell,
+    live_hub: &LiveHub,
+    wal: Option<&WalCheckpointer>,
+    maint_sender: &mpsc::SyncSender<MaintenanceEvent>,
+) {
+    cell.timers().ring();
+    announce_commit(live_hub, wal, maint_sender);
+}
+
+fn announce_commit(
     live_hub: &LiveHub,
     wal: Option<&WalCheckpointer>,
     maint_sender: &mpsc::SyncSender<MaintenanceEvent>,
@@ -141,7 +153,7 @@ fn publish_commit(
 }
 
 fn record_committed_write(ctx: &ConnectionCtx<'_, '_>) {
-    publish_commit(&ctx.live_hub, ctx.hooks.wal, &ctx.maint_sender);
+    publish_commit(ctx.cell, &ctx.live_hub, ctx.hooks.wal, &ctx.maint_sender);
 }
 
 fn run_maintenance_loop(
@@ -163,7 +175,7 @@ fn run_maintenance_loop(
 pub(super) fn serve_listener(
     listener: &TcpListener,
     cell: &LocalCell,
-    live_clock: bool,
+    clock: &HostClock,
     hooks: &ServeHooks<'_>,
     stop: &AtomicBool,
 ) -> Result<(), String> {
@@ -182,12 +194,30 @@ pub(super) fn serve_listener(
         {
             return Err(format!("failed to start WAL maintenance thread: {err}"));
         }
+        if matches!(clock, HostClock::Live) {
+            cell.timers().open();
+            let hub = Arc::clone(&live_hub);
+            let sender = maint_sender.clone();
+            let driver = std::thread::Builder::new()
+                .name("norn-timers".to_owned())
+                .spawn_scoped(scope, move || {
+                    cell.drive_timers(&TimerHooks {
+                        wall: &wall_clock_ms,
+                        committed: &|| announce_commit(&hub, hooks.wal, &sender),
+                        log: &super::serve::log,
+                    });
+                });
+            if let Err(err) = driver {
+                let _stopped = maint_sender.try_send(MaintenanceEvent::Stop);
+                return Err(format!("failed to start the timer thread: {err}"));
+            }
+        }
         let mut spawned = 0_usize;
         for idx in 0..DEV_WORKERS {
             let rx = &rx;
             let ctx = ConnectionCtx {
                 cell,
-                live_clock,
+                clock,
                 hooks,
                 live_hub: Arc::clone(&live_hub),
                 maint_sender: maint_sender.clone(),
@@ -212,7 +242,7 @@ pub(super) fn serve_listener(
         }
         let inline_ctx = ConnectionCtx {
             cell,
-            live_clock,
+            clock,
             hooks,
             live_hub: Arc::clone(&live_hub),
             maint_sender: maint_sender.clone(),
@@ -232,6 +262,7 @@ pub(super) fn serve_listener(
                 let _queued = tx.try_send((stream, deadline));
             }
         }
+        cell.timers().stop();
         drop(tx);
         drop(inline_ctx);
         let _stopped = maint_sender.try_send(MaintenanceEvent::Stop);
@@ -261,7 +292,7 @@ fn handle_connection_by_deadline(
         Ok(request) => request,
         Err(resp) => return write_http_response(&stream, &resp),
     };
-    if ctx.live_clock
+    if matches!(ctx.clock, HostClock::Live)
         && let Some(now_ms) = wall_clock_ms()
     {
         let _advanced = ctx.cell.advance_clock_to(now_ms);
@@ -305,7 +336,7 @@ fn handle_live_upgrade(
     let _spawned = std::thread::Builder::new()
         .name("norn-live-ws".to_owned())
         .spawn_scoped(ctx.scope, move || {
-            let on_commit = || publish_commit(&hub, wal, &maint_sender);
+            let on_commit = || publish_commit(cell, &hub, wal, &maint_sender);
             let runtime = LiveRuntime {
                 cell,
                 hub: &hub,
@@ -420,6 +451,16 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         Ok(cell) => cell,
         Err(failure) => return failure.into_output(),
     };
+    let clock = if args.clock_ms.is_some() {
+        match cell.refuse_timers() {
+            Ok(none) => HostClock::Still(none),
+            Err(refusal) => {
+                return CommandOutput::usage_or_io_error(&super::format_refusal(&refusal));
+            }
+        }
+    } else {
+        HostClock::Live
+    };
     let listener = match TcpListener::bind(addr) {
         Ok(listener) => listener,
         Err(err) => {
@@ -467,13 +508,7 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         live_auth: &live_auth,
         wal: None,
     };
-    match serve_listener(
-        &listener,
-        &cell,
-        args.clock_ms.is_none(),
-        &hooks,
-        &AtomicBool::new(false),
-    ) {
+    match serve_listener(&listener, &cell, &clock, &hooks, &AtomicBool::new(false)) {
         Ok(()) => CommandOutput::ok(String::new()),
         Err(err) => CommandOutput::usage_or_io_error(&err),
     }

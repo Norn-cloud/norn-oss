@@ -122,6 +122,7 @@ fn open_cell(
                 .map_err(Refusal::host)?
         };
     let cell = LocalCell::from_base_store(store, None, scope.clone(), now, None)?;
+    let _none = cell.refuse_timers()?;
     cell.initialize_cell()?;
     Ok(cell)
 }

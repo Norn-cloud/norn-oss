@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use http::StatusCode;
 use norn_cell::due_retry;
 use norn_cell::engine::SqlEngine;
+use norn_cell::store::Consumption;
+use norn_cell::timer_hold::{Held, HoldPauses, TimerHold};
 use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
 use norn_ir::v2::timer::{
     ACTION_TIMER_PAYLOAD_TYPE, ActionTimerDeadline, ActionTimerSchedule, ActionTimerSpec,
@@ -11,11 +13,12 @@ use norn_ir::{
     ActionRoot, ArtifactEnvelope, ArtifactKind, RuntimeObject, RuntimeValue, SliceReadPolicy,
 };
 use norn_kernel::action_commit::v2_exec::{V2_EXTENSION, V2Policy};
+use norn_kernel::quantity::QuantityError;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionAuthorizer, ActionAuthzRequest, ActionCall, ActionCallRecord,
-    ActionDenial, ActionOutcome, ActionReadAuthzRequest, ActionRefusal, CellHost, DecisionTurn,
-    DueTimer, FactKey, LedgerSeq, LogicalTime, RefusalCategory, Timer, World, commit_action,
-    resolve_next_local_day_start_millis,
+    ActionDenial, ActionOutcome, ActionReadAuthzRequest, ActionRefusal, CellHost, DecisionRefusal,
+    DecisionTurn, DueTimer, FactKey, LedgerSeq, LogicalTime, RefusalCategory, Timer, World,
+    commit_action, resolve_next_local_day_start_millis,
 };
 use serde::Deserialize;
 
@@ -29,11 +32,42 @@ pub const STUCK_RETRY_MS: u64 = 5_000;
 pub const MAX_STUCK_RETRY_MS: u64 = 60_000;
 const MAX_DUE_PER_TURN: usize = 64;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+const HOLD_PAUSES: HoldPauses = HoldPauses {
+    first_ms: STUCK_RETRY_MS,
+    longest_ms: 6 * 60 * 60 * 1_000,
+    window_ms: 7 * 24 * 60 * 60 * 1_000,
+};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DueWork {
     pub timers: usize,
     pub failed: Vec<(String, Refusal)>,
     pub next: Option<u64>,
+    pub notices: Vec<(String, TimerNotice)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerNotice {
+    Delayed,
+    Refused,
+    Stopped,
+}
+
+enum Firing {
+    Delivered,
+    Held { held: Held, refusal: Refusal },
+}
+
+enum Unfired {
+    NotPermitted,
+    Refused { code: String, refusal: Refusal },
+    Unavailable(Refusal),
+}
+
+impl From<Refusal> for Unfired {
+    fn from(refusal: Refusal) -> Self {
+        Self::Unavailable(refusal)
+    }
 }
 
 #[derive(Deserialize)]
@@ -104,6 +138,21 @@ pub(crate) fn primary_binding(action: &ActionRoot) -> Option<ResourceBinding> {
         .cloned()
 }
 
+pub(crate) fn artifacts_declare_timers(artifacts: &[ArtifactEnvelope]) -> bool {
+    artifacts
+        .iter()
+        .filter(|envelope| envelope.kind() == ArtifactKind::Action)
+        .any(|envelope| {
+            envelope
+                .payload
+                .to_json_value()
+                .decode::<ActionRoot>()
+                .ok()
+                .and_then(|action| v2_declaration(&action))
+                .is_some_and(|decl| !decl.timers.is_empty())
+        })
+}
+
 fn v2_declaration(action: &ActionRoot) -> Option<V2ActionDecl> {
     let raw = action.extensions.as_ref()?.get(V2_EXTENSION)?;
     let value = serde_json::to_value(raw).ok()?;
@@ -122,67 +171,32 @@ pub fn next_due<E: SqlEngine>(host: &DevHost<E>) -> Result<Option<u64>, Refusal>
 }
 
 pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueWork, Refusal> {
+    run_due_within(host, now, MAX_DUE_PER_TURN)
+}
+
+pub(crate) fn run_due_within<E: SqlEngine>(
+    host: &DevHost<E>,
+    now: LogicalTime,
+    budget: usize,
+) -> Result<DueWork, Refusal> {
     let _epoch = host.definition_read()?;
     let mut cell = host.cell()?;
     cell.advance_to(now);
     let effective = cell.now();
-    let mut work = DueWork {
-        timers: 0,
-        failed: Vec::new(),
-        next: None,
-    };
+    let mut work = DueWork::default();
     let due_rows = cell
         .owner()
         .read()
-        .eligible_due_action_timers(effective.as_millis(), MAX_DUE_PER_TURN.saturating_add(1))
+        .eligible_due_action_timers(effective.as_millis(), budget.saturating_add(1))
         .map_err(Refusal::host)?;
-    let (take, more) =
-        norn_kernel::timer_schedule::dispatch_window(due_rows.len(), MAX_DUE_PER_TURN);
+    let (take, more) = norn_kernel::timer_schedule::dispatch_window(due_rows.len(), budget);
     for pending in due_rows.into_iter().take(take) {
-        let item = due_retry::timer_item(&pending.timer.timer_id);
-        let due = match decode_due_timer(&pending) {
-            Ok(due) => due,
-            Err(refusal) => {
-                let _retry = cell
-                    .owner()
-                    .record_due_failure(
-                        &item,
-                        pending.commit_seq,
-                        now.as_millis(),
-                        effective.as_millis(),
-                        (STUCK_RETRY_MS, MAX_STUCK_RETRY_MS),
-                    )
-                    .map_err(Refusal::host)?;
-                work.failed.push((pending.timer.timer_id, refusal));
-                continue;
-            }
-        };
-        if due.timer.payload.get("type").and_then(RuntimeValue::as_str)
-            != Some(ACTION_TIMER_PAYLOAD_TYPE)
-        {
-            continue;
-        }
-        match deliver(host, &mut cell, &due, effective) {
-            Ok(()) => {
-                cell.owner().clear_due_retry(&item).map_err(Refusal::host)?;
-                work.timers = work.timers.saturating_add(1);
-            }
-            Err(refusal) => {
-                let _retry = cell
-                    .owner()
-                    .record_due_failure(
-                        &item,
-                        due.incarnation.0,
-                        now.as_millis(),
-                        effective.as_millis(),
-                        (STUCK_RETRY_MS, MAX_STUCK_RETRY_MS),
-                    )
-                    .map_err(Refusal::host)?;
-                work.failed.push((due.timer.id.0, refusal));
-            }
-        }
+        fire(host, &mut cell, &pending, (now, effective), &mut work)?;
     }
-    cell.owner().prune_timer_retries().map_err(Refusal::host)?;
+    if take > 0 {
+        cell.owner().prune_timer_retries().map_err(Refusal::host)?;
+        cell.owner().prune_timer_holds().map_err(Refusal::host)?;
+    }
     let pending = cell
         .owner()
         .read()
@@ -193,18 +207,85 @@ pub fn run_due<E: SqlEngine>(host: &DevHost<E>, now: LogicalTime) -> Result<DueW
     Ok(work)
 }
 
-pub(crate) fn deliver<E: SqlEngine>(
+fn fire<E: SqlEngine>(
+    host: &DevHost<E>,
+    cell: &mut ActionCell<E>,
+    pending: &norn_cell::PendingTimer,
+    (now, effective): (LogicalTime, LogicalTime),
+    work: &mut DueWork,
+) -> Result<(), Refusal> {
+    let timer_id = &pending.timer.timer_id;
+    let action = || {
+        pending
+            .timer
+            .timer
+            .pointer("/payload/action")
+            .and_then(RuntimeValue::as_str)
+            .unwrap_or("unknown")
+            .to_owned()
+    };
+    let refusal =
+        match decode_due_timer(pending).and_then(|due| deliver(host, cell, &due, effective)) {
+            Ok(Firing::Delivered) => {
+                work.timers = work.timers.saturating_add(1);
+                return Ok(());
+            }
+            Ok(Firing::Held { held, refusal }) => {
+                if held.first {
+                    work.notices.push((action(), TimerNotice::Refused));
+                }
+                if held.next.is_none() {
+                    work.notices.push((action(), TimerNotice::Stopped));
+                }
+                work.failed.push((timer_id.clone(), refusal));
+                return Ok(());
+            }
+            Err(refusal) => refusal,
+        };
+    let store = cell.owner();
+    if !store
+        .read()
+        .is_pending(&Consumption::Timer {
+            timer_id: timer_id.clone(),
+            incarnation: pending.commit_seq,
+        })
+        .map_err(Refusal::host)?
+    {
+        return Ok(());
+    }
+    let retry = store
+        .record_due_failure(
+            &due_retry::timer_item(timer_id),
+            pending.commit_seq,
+            now.as_millis(),
+            effective.as_millis(),
+            (STUCK_RETRY_MS, MAX_STUCK_RETRY_MS),
+        )
+        .map_err(Refusal::host)?;
+    store.note_hold_seen(timer_id).map_err(Refusal::host)?;
+    if retry.attempts == 1 {
+        work.notices.push((action(), TimerNotice::Delayed));
+    }
+    work.failed.push((timer_id.clone(), refusal));
+    Ok(())
+}
+
+fn deliver<E: SqlEngine>(
     host: &DevHost<E>,
     cell: &mut ActionCell<E>,
     due: &DueTimer<RuntimeObject>,
     now: LogicalTime,
-) -> Result<(), Refusal> {
+) -> Result<Firing, Refusal> {
     if now < due.timer.due {
         return Err(Refusal::host("action timer delivered before deadline"));
     }
     let delivery = Delivery::read(cell, due)?;
-    host.authorizer
-        .with_timer_principal(&mut || dispatch(host, cell, &delivery, due, now))
+    let mut outcome = None;
+    host.authorizer.with_timer_principal(&mut || {
+        outcome = Some(dispatch(host, cell, &delivery, due, now));
+        Ok(())
+    })?;
+    outcome.ok_or_else(|| Refusal::host("the timer principal is unavailable"))?
 }
 
 fn decode_due_timer(pending: &norn_cell::PendingTimer) -> Result<DueTimer<RuntimeObject>, Refusal> {
@@ -421,40 +502,97 @@ fn dispatch<E: SqlEngine>(
     delivery: &Delivery<'_>,
     due: &DueTimer<RuntimeObject>,
     now: LogicalTime,
-) -> Result<(), Refusal> {
+) -> Result<Firing, Refusal> {
     let retained = load_retained_actions(cell)?;
     retained.check_authority(host)?;
+    let orphaned = |cell: &mut ActionCell<E>| {
+        consume_orphaned_timer(cell, &retained, delivery, due).map(|()| Firing::Delivered)
+    };
     let Some((_, source_action)) = retained.actions.get(delivery.source) else {
-        return consume_orphaned_timer(cell, &retained, delivery, due);
+        return orphaned(cell);
     };
     if verify_source_timer(source_action, delivery).is_err() {
-        return consume_orphaned_timer(cell, &retained, delivery, due);
+        return orphaned(cell);
     }
     let Some((artifact, action)) = retained.actions.get(delivery.action) else {
-        return consume_orphaned_timer(cell, &retained, delivery, due);
+        return orphaned(cell);
     };
     if review_mapped(action) {
-        return consume_terminal_timer(cell, &retained, delivery, due, "timer.review_target");
+        return consume_terminal_timer(cell, &retained, delivery, due, "timer.review_target")
+            .map(|()| Firing::Delivered);
     }
     let Some(contract) = v2_contract(action) else {
-        return consume_orphaned_timer(cell, &retained, delivery, due);
+        return orphaned(cell);
     };
     if verify_target_binding(&contract, delivery).is_err() {
-        return consume_orphaned_timer(cell, &retained, delivery, due);
+        return orphaned(cell);
     }
-    host.authorizer.authorize(&AccessRequest {
+    let permitted = host.authorizer.authorize(&AccessRequest {
         scope: host.scope(),
         actor: Some(TIMER_PRINCIPAL),
         operation: Operation::CallAction(delivery.action.to_owned()),
-    })?;
-    let kernel_call = build_timer_call(host, (artifact, action, &contract), (delivery, due), now)?;
-    commit_timer_delivery(
-        host,
-        cell,
-        (delivery, due),
-        &retained,
-        (action, &contract, &kernel_call),
-    )
+    });
+    let fired = if permitted.is_err() {
+        Err(Unfired::NotPermitted)
+    } else {
+        let kernel_call =
+            build_timer_call(host, (artifact, action, &contract), (delivery, due), now)?;
+        commit_timer_delivery(
+            host,
+            cell,
+            (delivery, due),
+            &retained,
+            (action, &contract, &kernel_call),
+        )
+    };
+    let (code, refusal) = match fired {
+        Ok(()) => return Ok(Firing::Delivered),
+        Err(Unfired::Unavailable(refusal)) => return Err(refusal),
+        Err(Unfired::NotPermitted) => (
+            crate::refusal::codes::AUTHZ_DENIED.to_owned(),
+            not_permitted(),
+        ),
+        Err(Unfired::Refused { code, refusal }) => (code, refusal),
+    };
+    let held = hold_timer(cell, &retained, (delivery, due), &contract, (&code, now))?;
+    Ok(Firing::Held { held, refusal })
+}
+
+fn hold_timer<E: SqlEngine>(
+    cell: &mut ActionCell<E>,
+    retained: &RetainedActions,
+    (delivery, due): (&Delivery<'_>, &DueTimer<RuntimeObject>),
+    contract: &ActionContractV2,
+    (code, now): (&str, LogicalTime),
+) -> Result<Held, Refusal> {
+    let bound: Vec<FactKey> = contract
+        .bindings
+        .iter()
+        .filter_map(|binding| {
+            let id = delivery.ids.get(&binding.name)?.as_str()?;
+            Some(FactKey::new(binding.object_type.as_str(), id))
+        })
+        .collect();
+    cell.with_definitions_version(retained.version, |cell| {
+        let head = cell
+            .owner()
+            .read()
+            .head_commit_seq()
+            .map_err(Refusal::host)?;
+        cell.hold_timer(
+            due,
+            head,
+            &TimerHold {
+                action: delivery.action,
+                code,
+                bound: &bound,
+                now: now.as_millis(),
+                pauses: HOLD_PAUSES,
+            },
+        )
+        .map_err(|error| Refusal::from_commit_host_error(&error))
+    })
+    .map_err(Refusal::host)?
 }
 
 fn consume_orphaned_timer<E: SqlEngine>(
@@ -624,7 +762,7 @@ fn commit_timer_delivery<E: SqlEngine>(
     (delivery, due): (&Delivery<'_>, &DueTimer<RuntimeObject>),
     retained: &RetainedActions,
     (action, contract, kernel_call): (&ActionRoot, &ActionContractV2, &ActionCall<'_>),
-) -> Result<(), Refusal> {
+) -> Result<(), Unfired> {
     let model = cell.owner().model().clone();
     let catalog = model.action_catalog();
     let authority = KernelAuthorizer(
@@ -644,17 +782,18 @@ fn commit_timer_delivery<E: SqlEngine>(
                 (action, contract, kernel_call),
                 &authority,
                 (delivery, due, pin),
-            )?
+            )
+            .map_err(pin_unfired)?
         {
             return cell
                 .commit_timer_refusal(due, head, delivery.action, code)
                 .map(|_receipt| ())
-                .map_err(|error| Refusal::from_commit_host_error(&error));
+                .map_err(|error| Refusal::from_commit_host_error(&error).into());
         }
         match commit_action(cell, &catalog, kernel_call, &authority) {
             Ok(ActionOutcome::Committed { .. }) => Ok(()),
             Ok(ActionOutcome::Replayed { .. }) => {
-                Err(Refusal::host("timer call key already committed"))
+                Err(Refusal::host("timer call key already committed").into())
             }
             Err(ActionRefusal::V2Domain {
                 category: RefusalCategory::Precondition | RefusalCategory::Conflict,
@@ -662,11 +801,70 @@ fn commit_timer_delivery<E: SqlEngine>(
             }) if is_terminal_timer_refusal(&refusal) => cell
                 .commit_timer_refusal(due, head, delivery.action, &refusal.code)
                 .map(|_receipt| ())
-                .map_err(|error| Refusal::from_commit_host_error(&error)),
-            Err(error) => Err(action_refusal_to_host(error)),
+                .map_err(|error| Refusal::from_commit_host_error(&error).into()),
+            Err(error) => Err(unfired(error)),
         }
     })
     .map_err(Refusal::host)?
+}
+
+fn not_permitted() -> Refusal {
+    Refusal::new(
+        StatusCode::FORBIDDEN,
+        crate::refusal::codes::AUTHZ_DENIED,
+        "the action timer is not authorized",
+        "the installed rules, roles or records do not permit this timed action",
+    )
+}
+
+fn pin_unfired(refusal: Refusal) -> Unfired {
+    if matches!(
+        refusal.code.as_str(),
+        crate::refusal::codes::AUTHZ_DENIED | crate::refusal::codes::OBJECT_NOT_FOUND
+    ) {
+        Unfired::NotPermitted
+    } else {
+        Unfired::Unavailable(refusal)
+    }
+}
+
+fn unfired(error: ActionRefusal<norn_cell::CellError>) -> Unfired {
+    let code = match &error {
+        ActionRefusal::PermissionDenied { .. }
+        | ActionRefusal::TargetNotFound
+        | ActionRefusal::V2Domain {
+            category: RefusalCategory::Permission | RefusalCategory::Visibility,
+            ..
+        } => return Unfired::NotPermitted,
+        ActionRefusal::V2Domain {
+            category: RefusalCategory::Internal | RefusalCategory::Limit,
+            ..
+        }
+        | ActionRefusal::StalePreconditionRead { .. }
+        | ActionRefusal::IdempotencyConflict { .. } => {
+            return Unfired::Unavailable(action_refusal_to_host(error));
+        }
+        ActionRefusal::Decision(DecisionRefusal::Host(
+            norn_cell::CellError::UniqueConflict
+            | norn_cell::CellError::Quantity(QuantityError::InsufficientAvailable { .. }),
+        )) => None,
+        ActionRefusal::Decision(_) => {
+            return Unfired::Unavailable(action_refusal_to_host(error));
+        }
+        ActionRefusal::V2Domain { refusal, .. } => Some(refusal.code.clone()),
+        ActionRefusal::MissingScope { .. }
+        | ActionRefusal::UnsupportedEffect { .. }
+        | ActionRefusal::InvalidInput { .. }
+        | ActionRefusal::SliceObjectMissing { .. }
+        | ActionRefusal::ApprovedIntentChanged
+        | ActionRefusal::ReceiptRefused { .. }
+        | ActionRefusal::V2Refused { .. } => Some(error.code().to_owned()),
+    };
+    let refusal = action_refusal_to_host(error);
+    Unfired::Refused {
+        code: code.unwrap_or_else(|| refusal.code.clone()),
+        refusal,
+    }
 }
 
 fn check_instance_pin<E: SqlEngine>(
@@ -2020,4 +2218,6 @@ mod tests {
         }
         assert_pass_status(&host, "p_later", "active")
     }
+
+    mod laws;
 }

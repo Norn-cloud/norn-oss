@@ -4,6 +4,7 @@ pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
 mod startup;
+pub mod timers;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
@@ -11,7 +12,7 @@ use std::sync::{Arc, RwLock};
 use http::StatusCode;
 use norn_cell::{HostStore, InstalledDefinitionInput, engine::SqlEngine};
 use norn_ir::{ArtifactEnvelope, RuntimeObject};
-use norn_kernel::Command;
+use norn_kernel::{Command, LogicalTime};
 use serde_json::{json, value::RawValue};
 
 use crate::actions::{ActionAnswer, ActionQuery};
@@ -147,6 +148,7 @@ pub struct CellRuntime<E: SqlEngine> {
     trusted_base: Option<TrustedBase>,
     issue_disclosure: Option<Arc<dyn IssueDisclosure>>,
     definitions_epoch: RwLock<()>,
+    timer_loop: crate::timer_service::TimerLoop,
     pub(crate) guests: std::sync::Mutex<crate::guest::Journal>,
 }
 
@@ -430,6 +432,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             trusted_base: None,
             issue_disclosure: None,
             definitions_epoch: RwLock::new(()),
+            timer_loop: crate::timer_service::TimerLoop::default(),
             guests: std::sync::Mutex::default(),
         })
     }
@@ -492,6 +495,19 @@ impl<E: SqlEngine> CellRuntime<E> {
     pub fn run_due_timers(&self) -> Result<crate::actions::timers::DueWork, Refusal> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         crate::actions::timers::run_due(&self.host, self.clock.now())
+    }
+
+    pub(crate) fn with_definitions<T>(
+        &self,
+        run: impl FnOnce(&DevHost<E>, LogicalTime) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        run(&self.host, self.clock.now())
+    }
+
+    #[must_use]
+    pub const fn timers(&self) -> &crate::timer_service::TimerLoop {
+        &self.timer_loop
     }
 
     pub fn active_definitions_version(&self) -> Result<Option<u64>, Refusal> {
@@ -841,7 +857,12 @@ impl<E: SqlEngine> CellRuntime<E> {
                 match self.installed_app_definitions_version() {
                     Ok(Some(version)) => HttpResponse::json(
                         200,
-                        json!({ "ready": true, "definitionsVersion": version }).to_string(),
+                        json!({
+                            "ready": true,
+                            "definitionsVersion": version,
+                            "timers": self.timer_loop.status(),
+                        })
+                        .to_string(),
                     ),
                     Ok(None) => HttpResponse::json(
                         503,
@@ -985,6 +1006,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == crate::object_routes::activity::ACTIVITY_PATH {
             return self.dispatch_activity(req, scope, params, actor);
+        }
+        if path == timers::TIMERS_PATH {
+            return self.dispatch_timers(req, scope, params, actor);
         }
         if let Some(rest) = path.strip_prefix("/v1/objects/") {
             return self.dispatch_objects(req, rest, scope, params, actor);

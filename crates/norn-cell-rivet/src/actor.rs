@@ -21,6 +21,8 @@ pub const CELL_ACTOR: &str = "cell";
 #[doc = "`pub const CELL_HEADER: &str`"]
 pub const CELL_HEADER: &str = "x-norn-cell";
 
+const TURNS_PER_WAKE: usize = 64;
+
 static RESOLVER: OnceLock<Arc<PrincipalResolver>> = OnceLock::new();
 static CHECKPOINT_KEY: OnceLock<Option<norn_cell::CheckpointKey>> = OnceLock::new();
 
@@ -127,13 +129,12 @@ impl Actor for CellActor {
 
 impl Handler<WakeNow> for CellActor {
     async fn handle(self: Arc<Self>, ctx: Ctx<Self>, _action: WakeNow) -> Result<()> {
-        let now_u64 = now_ms();
-        let now = i64::try_from(now_u64).unwrap_or(i64::MAX);
+        let now = i64::try_from(now_ms()).unwrap_or(i64::MAX);
         let this = Arc::clone(&self);
         let wake_ctx = ctx.clone();
         self.alarm
             .fire(&ctx, now, move |_delivery| async move {
-                this.deliver_due_timers(&wake_ctx, now_u64).await
+                this.deliver_due_timers(&wake_ctx).await
             })
             .await
     }
@@ -158,28 +159,34 @@ impl CellActor {
         Ok(scope_from_actor_key(ctx.key()))
     }
 
-    async fn deliver_due_timers(&self, ctx: &Ctx<Self>, now_u64: u64) -> Result<()> {
+    async fn deliver_due_timers(&self, ctx: &Ctx<Self>) -> Result<Option<i64>> {
         let Some(scope) = self.resolve_alarm_scope(ctx).await? else {
-            return Ok(());
+            return Ok(None);
         };
-        let next_due = self
-            .cell
+        let mut next = None;
+        for _turn in 0..TURNS_PER_WAKE {
+            next = self.run_timer_turn(scope.clone()).await?;
+            if next.is_none_or(|at| at > now_ms()) {
+                break;
+            }
+        }
+        Ok(next.map(|at| i64::try_from(at).unwrap_or(i64::MAX)))
+    }
+
+    async fn run_timer_turn(&self, scope: CellScope) -> Result<Option<u64>> {
+        self.cell
             .call(move |slot| -> Result<Option<u64>, String> {
                 let runtime =
-                    runtime_on_slot(slot, scope, now_u64).map_err(|refusal| refusal.message)?;
-                let work = runtime
-                    .run_due_timers()
-                    .map_err(|refusal| refusal.message)?;
+                    runtime_on_slot(slot, scope, now_ms()).map_err(|refusal| refusal.code)?;
+                let work = runtime.run_timer_turn().map_err(|refusal| refusal.code)?;
+                for (action, notice) in &work.notices {
+                    tracing::warn!(action, ?notice, "a timed action did not run");
+                }
                 Ok(work.next)
             })
             .await
             .map_err(|gone| anyhow::anyhow!("timer delivery failed: {gone}"))?
-            .map_err(|msg| anyhow::anyhow!("timer delivery refused: {msg}"))?;
-        if let Some(next_at) = next_due {
-            let at = i64::try_from(next_at).unwrap_or(i64::MAX);
-            self.alarm.set(ctx, at).await?;
-        }
-        Ok(())
+            .map_err(|code| anyhow::anyhow!("timer delivery failed: {code}"))
     }
 
     async fn arm_next_timer(&self, ctx: &Ctx<Self>, scope: &CellScope, next_at: u64) {
@@ -310,13 +317,17 @@ fn dispatch_on_slot(
     now: u64,
     is_mutating: bool,
 ) -> (HttpResponse, Option<u64>) {
+    let opening = slot.runtime.is_none();
     let runtime = match runtime_on_slot(slot, scope, now) {
         Ok(runtime) => runtime,
         Err(refusal) => return (HttpResponse::refusal(&refusal), None),
     };
     let resp = runtime.dispatch(http_req, actor);
-    let next_due = if is_mutating {
-        runtime.next_due_timer().ok().flatten()
+    let next_due = if is_mutating || opening {
+        runtime.next_timer_wake().unwrap_or_else(|refusal| {
+            tracing::warn!(code = refusal.code, "reading the next timed action failed");
+            Some(now.saturating_add(norn_api::actions::timers::MAX_STUCK_RETRY_MS))
+        })
     } else {
         None
     };

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +19,7 @@ use crate::reactive::{DecodeBudget, ReactiveLimits};
 use crate::read::{HostReader, PendingTimer, to_i64, to_u64};
 use crate::store::{Consumption, EffectRow, FactWriteRow, MAIN_WORLD, TimerEntry};
 use crate::system::LEDGER;
+use crate::timer_hold::{Held, RELEASED, STOPPED, TIMER_HOLD, TimerHold};
 
 const ACTION_TIMER_REFUSED_EVENT_TYPE: &str = "norn.action.timer.refused/v1";
 const ACTION_TIMER_JOIN: &str = r#"LEFT JOIN "_norn_due_retry" AS r ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq""#;
@@ -37,6 +39,14 @@ pub(crate) struct CommitAttachments<'a> {
     pub(crate) quantity_auto_fence: bool,
     pub(crate) bookkeeping: Option<(norn_ir::RuntimeValue, Option<u64>)>,
     pub(crate) settling: Option<crate::store::ParkedSettlement>,
+    pub(crate) hold: Option<HoldAttachment<'a>>,
+}
+
+pub(crate) struct HoldAttachment<'a> {
+    pub(crate) timer_id: &'a str,
+    pub(crate) incarnation: u64,
+    pub(crate) hold: &'a TimerHold<'a>,
+    pub(crate) held: &'a Cell<Option<Held>>,
 }
 
 #[derive(Default)]
@@ -330,16 +340,9 @@ where
         action: &str,
         code: &str,
     ) -> Result<CommitReceipt, CommitError<CellError>> {
-        let event = norn_ir::runtime::encode(&serde_json::json!({
-            "type": ACTION_TIMER_REFUSED_EVENT_TYPE,
-            "timer": due.timer.id.0,
-            "incarnation": due.incarnation.0,
-            "action": action,
-            "code": code,
-        }))
-        .map_err(|error| CommitError::Host(CellError::Encoding(error)))?;
         let mut options = CommitOptions::default();
-        options.attachments.bookkeeping = Some((event, Some(head)));
+        options.attachments.bookkeeping =
+            Some((timer_refused_event(due, action, code)?, Some(head)));
         self.commit_admitted(
             CellCommit {
                 consumes: Some(due.consumed()),
@@ -348,6 +351,59 @@ where
             options,
         )
     }
+
+    pub fn hold_timer(
+        &mut self,
+        due: &DueTimer<I>,
+        head: u64,
+        hold: &TimerHold<'_>,
+    ) -> Result<Held, CommitError<CellError>> {
+        let (timer_id, incarnation) = (due.timer.id.0.as_str(), due.incarnation.0);
+        let gone = || CommitError::NotPending {
+            consumed: due.consumed(),
+        };
+        let known = self
+            .store
+            .read()
+            .held_since(timer_id, incarnation)
+            .map_err(CommitError::Host)?;
+        if known.is_some() {
+            return self
+                .store
+                .repeat_hold(timer_id, incarnation, hold)
+                .map_err(CommitError::Host)?
+                .ok_or_else(gone);
+        }
+        let held = Cell::new(None);
+        let mut options = CommitOptions::default();
+        options.attachments.bookkeeping = Some((
+            timer_refused_event(due, hold.action, hold.code)?,
+            Some(head),
+        ));
+        options.attachments.hold = Some(HoldAttachment {
+            timer_id,
+            incarnation,
+            hold,
+            held: &held,
+        });
+        let _receipt = self.commit_admitted(CellCommit::empty(), options)?;
+        held.take().ok_or_else(gone)
+    }
+}
+
+fn timer_refused_event<I>(
+    due: &DueTimer<I>,
+    action: &str,
+    code: &str,
+) -> Result<norn_ir::RuntimeValue, CommitError<CellError>> {
+    norn_ir::runtime::encode(&serde_json::json!({
+        "type": ACTION_TIMER_REFUSED_EVENT_TYPE,
+        "timer": due.timer.id.0,
+        "incarnation": due.incarnation.0,
+        "action": action,
+        "code": code,
+    }))
+    .map_err(|error| CommitError::Host(CellError::Encoding(error)))
 }
 
 fn is_host_bookkeeping_event(event: &norn_ir::RuntimeValue) -> bool {
@@ -435,7 +491,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         self.check_live()?;
         let rows = self.conn.query(
             &format!(
-                r#"SELECT t."commit_seq",t."timer_id",t."due",t."timer" FROM "_norn_timer" AS t INDEXED BY "_norn_timer/ordinary_due" {ACTION_TIMER_JOIN} WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND t."due"<=?2 AND (r."item" IS NULL OR r."eligible_at"<=?2) ORDER BY t."due",t."timer_id" LIMIT ?3"#
+                r#"SELECT t."commit_seq",t."timer_id",t."due",t."timer" FROM "_norn_timer" AS t INDEXED BY "_norn_timer/ordinary_due" {ACTION_TIMER_JOIN} WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND t."due"<=?2 AND (r."item" IS NULL OR r."eligible_at"<=?2 OR EXISTS (SELECT 1 FROM "{TIMER_HOLD}" AS h WHERE h."timer_id"=t."timer_id" AND h."incarnation"=t."commit_seq" AND {RELEASED})) ORDER BY t."due",t."timer_id" LIMIT ?3"#
             ),
             params![
                 norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE,
@@ -470,16 +526,30 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )?;
         let retried = self.conn.query_optional(
             &format!(
-                r#"SELECT MIN(MAX(t."due",r."eligible_at")) FROM "{DUE_RETRY}" AS r JOIN "_norn_timer" AS t ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH}"#
+                r#"SELECT MIN(MAX(t."due",r."eligible_at")) FROM "{DUE_RETRY}" AS r JOIN "_norn_timer" AS t ON r."item"=('timer/'||t."timer_id") AND r."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND r."eligible_at"<?2"#
+            ),
+            params![norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE, STOPPED],
+            |row| row.get::<Option<i64>>(0),
+        )?;
+        let released = self.conn.query_optional(
+            &format!(
+                r#"SELECT MIN(t."due") FROM "{TIMER_HOLD}" AS h JOIN "_norn_timer" AS t ON h."timer_id"=t."timer_id" AND h."incarnation"=t."commit_seq" WHERE {ACTION_TIMER_ORDINARY} AND {ACTION_TIMER_TYPE_MATCH} AND {RELEASED}"#
             ),
             params![norn_ir::v2::timer::ACTION_TIMER_PAYLOAD_TYPE],
             |row| row.get::<Option<i64>>(0),
         )?;
+        let released = released
+            .flatten()
+            .map(|due| to_u64(due, "timer due"))
+            .transpose()?;
         let retried = match retried.flatten() {
             Some(value) => Some(to_u64(value, "timer retry")?),
             None => None,
         };
-        Ok(norn_kernel::timer_schedule::earliest(fresh, retried))
+        Ok(norn_kernel::timer_schedule::earliest(
+            norn_kernel::timer_schedule::earliest(fresh, retried),
+            released,
+        ))
     }
 
     pub fn is_action_deadline_superseded(
