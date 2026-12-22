@@ -313,11 +313,12 @@ async function follow(host: string, who: Identity, path: string, origin = host) 
 async function checkLive(host: string, collector: Identity, reviewer: Identity, delegate: Identity, outsider: Identity) {
   const order = "ORD-LIVE", path = "/v1/objects/receivables.Receivable/" + order
   await open(host, collector, order, 1000000)
-  const [watcher, rotated, denied, unlisted, foreign] = await Promise.all([
-    follow(host, reviewer, path), follow(host, delegate, path), follow(host, outsider, path),
+  const [watcher, author, rotated, denied, unlisted, foreign] = await Promise.all([
+    follow(host, reviewer, path), follow(host, collector, path), follow(host, delegate, path), follow(host, outsider, path),
     follow(host, reviewer, "/v1/history"), follow(host, reviewer, path, "http://elsewhere.test"),
   ])
   await watcher.until(() => watcher.texts.length > 0, "A reader received no first answer")
+  await author.until(() => author.texts.length > 0, "An author received no first answer")
   await rotated.until(() => rotated.texts.length > 0, "A second reader received no first answer")
   await denied.until(() => denied.texts.length > 0, "An ungranted reader received no refusal")
   await unlisted.until(() => unlisted.texts.length > 0, "An unlisted read was not refused")
@@ -332,13 +333,15 @@ async function checkLive(host: string, collector: Identity, reviewer: Identity, 
   await new Promise(done => setTimeout(done, 1_100))
   const seen = rotated.texts.length
   await report(host, collector, order, "report-live-v1", 500000, "PO-7790 deposit")
-  watcher.caughtUp()
-  await watcher.until(() => watcher.texts.some(text => text.includes('"type":"caughtUp"')), "A follower was never told it is caught up")
-  const told = watcher.texts.findIndex(text => text.includes('"type":"caughtUp"'))
-  assert(watcher.texts.slice(0, told).some(text => text.includes("report-live-v1") || text.includes("500000")), "Another person's change did not arrive before the follower was caught up")
+  author.caughtUp()
+  const shows = (text: string) => text.includes("report-live-v1") || text.includes("500000")
+  await watcher.until(() => watcher.texts.some(shows), "Another person's change did not arrive")
+  await author.until(() => author.texts.some(text => text.includes('"type":"caughtUp"')), "An author was never told they are caught up")
+  const told = author.texts.findIndex(text => text.includes('"type":"caughtUp"'))
+  assert(author.texts.slice(0, told).some(shows), "An author was caught up before their own change arrived")
   await rotated.until(() => rotated.ended() !== null, "A rotated session kept its live connection")
   assert(rotated.ended() === 4401 && rotated.texts.length === seen, "A rotated session received another person's change")
-  for (const connection of [watcher, denied, unlisted]) connection.close()
+  for (const connection of [watcher, author, denied, unlisted]) connection.close()
 }
 
 async function checkAccess(host: string, outsider: Identity, member: Identity, order: string) {

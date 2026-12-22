@@ -137,8 +137,8 @@ pub(super) struct LiveHub {
 }
 
 impl LiveHub {
-    pub(super) fn notify_commit(&self, cell: &LocalCell) {
-        self.reads.committed(cell);
+    pub(super) fn notify_commit(&self, cell: &LocalCell, writer: Option<&str>) {
+        self.reads.committed(cell, writer);
         let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
         for mailbox in sockets.open.values() {
             mailbox.wake();

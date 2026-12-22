@@ -17,7 +17,7 @@ struct Row {
     readers: BTreeSet<usize>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct World {
     seq: u64,
     rows: Vec<Row>,
@@ -26,7 +26,7 @@ struct World {
     model: u64,
 }
 
-struct Cell(RefCell<World>);
+struct Cell(RefCell<World>, RefCell<u64>);
 
 fn token(row: &Row) -> String {
     format!("held-{}-{}-", row.id, row.edits)
@@ -109,6 +109,7 @@ impl LiveCell for Cell {
     }
 
     fn ask(&self, question: &Question) -> Reply {
+        *self.1.borrow_mut() += 1;
         let (status, body) = self.0.borrow().body(person(question));
         Reply {
             status,
@@ -123,6 +124,7 @@ struct Screen {
     held: Option<(String, u16, Value)>,
     scope: Option<String>,
     at: u64,
+    covers: u64,
 }
 
 fn place(items: &[Value], step: &Value) -> usize {
@@ -199,6 +201,7 @@ impl Screen {
             held: None,
             scope: None,
             at: 0,
+            covers: 0,
         }
     }
 
@@ -217,6 +220,7 @@ impl Screen {
         let world = cell.0.borrow();
         let (_, status, document) = self.held.as_ref().unwrap();
         assert_eq!((*status, document.clone()), world.body(self.person));
+        self.covers = world.seq;
     }
 
     fn take(&mut self, cell: &Cell, out: Vec<Outgoing>) {
@@ -239,6 +243,9 @@ impl Screen {
                 }
                 continue;
             }
+            if message["type"] == "caughtUp" {
+                continue;
+            }
             self.at = message["at"].as_u64().unwrap();
             let digest = || message["digest"].as_str().unwrap().to_owned();
             match message["type"].as_str().unwrap() {
@@ -254,7 +261,7 @@ impl Screen {
                     }
                     *held = digest();
                 }
-                "current" | "caughtUp" => {}
+                "current" => {}
                 other => panic!("unknown message {other}"),
             }
         }
@@ -263,10 +270,13 @@ impl Screen {
 
 #[hegel::test(crate::hegel_cases(400))]
 fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::TestCase) {
-    let cell = Cell(RefCell::new(World {
+    let first = World {
         named: tc.draw(gs::booleans()),
         ..World::default()
-    }));
+    };
+    let mut worlds = vec![first.clone()];
+    let mut wrote = [0_u64; PEOPLE.len()];
+    let cell = Cell(RefCell::new(first), RefCell::default());
     let reads = LiveReads::default();
     let mut screens: BTreeMap<usize, Screen> = BTreeMap::new();
     let steps = tc.draw(crate::ints(1_usize, 24));
@@ -328,7 +338,11 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
         world.seq += u64::from(committed);
         drop(world);
         if committed {
-            reads.committed(&cell);
+            let writer = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
+            let world = cell.0.borrow().clone();
+            wrote[writer] = world.seq;
+            worlds.push(world);
+            reads.committed(&cell, Some(PEOPLE[writer]));
         }
         match action {
             7 => {
@@ -356,12 +370,28 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
             11 => {
                 if let Some(screen) = screens.get_mut(&slot) {
                     let ask = r#"{"type":"catchUp","id":"mine"}"#;
+                    let own = wrote[screen.person];
+                    let before = *cell.1.borrow();
+                    let same_rules = worlds[usize::try_from(screen.covers).unwrap()].model
+                        == cell.0.borrow().model;
                     let out = screen.session.receive(&reads, &cell, ask);
+                    if same_rules && own <= screen.covers {
+                        assert_eq!(*cell.1.borrow(), before, "a hidden commit was read");
+                    }
                     let Some(Outgoing::Message(last)) = out.last() else {
                         panic!("no answer to {ask}")
                     };
                     assert!(last.contains(r#""type":"caughtUp","id":"mine""#), "{last}");
-                    screen.settle(&cell, out);
+                    screen.take(&cell, out);
+                    let (_, status, document) = screen.held.as_ref().unwrap();
+                    let held = (*status, document.clone());
+                    let since = usize::try_from(own).unwrap();
+                    assert!(
+                        worlds[since..]
+                            .iter()
+                            .any(|world| world.body(screen.person) == held),
+                        "the answer misses the person's own change"
+                    );
                 }
             }
             _ => {}

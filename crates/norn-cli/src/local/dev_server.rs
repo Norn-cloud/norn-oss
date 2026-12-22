@@ -95,6 +95,7 @@ pub(super) fn dev_app_pack(pack: &DevPackArgs, dir: &Path) -> Option<PackInput> 
 pub(super) struct RoutedResponse {
     pub(super) response: HttpResponse,
     pub(super) committed: bool,
+    pub(super) writer: Option<String>,
 }
 
 impl RoutedResponse {
@@ -102,6 +103,7 @@ impl RoutedResponse {
         Self {
             response,
             committed: false,
+            writer: None,
         }
     }
 }
@@ -127,8 +129,8 @@ struct ConnectionCtx<'env, 'scope> {
     stop: &'env AtomicBool,
 }
 
-fn record_committed_write(ctx: &ConnectionCtx<'_, '_>) {
-    ctx.live_hub.notify_commit(ctx.cell);
+fn record_committed_write(ctx: &ConnectionCtx<'_, '_>, writer: Option<&str>) {
+    ctx.live_hub.notify_commit(ctx.cell, writer);
     if let Some(wal) = ctx.hooks.wal
         && wal.record_write()
     {
@@ -266,7 +268,7 @@ fn handle_connection_by_deadline(
     }
     let routed = (ctx.hooks.dispatch)(&request);
     if routed.committed {
-        record_committed_write(ctx);
+        record_committed_write(ctx, routed.writer.as_deref());
     }
     write_http_response(&stream, &routed.response)
 }
@@ -358,7 +360,10 @@ pub(super) fn route_request_outcome(
         }
         return RoutedResponse::plain(upgrade_required_response());
     }
-    observe_dispatch(cell, req, || cell.dispatch(req, actor))
+    RoutedResponse {
+        writer: actor.map(|actor| actor.user_id.clone()),
+        ..observe_dispatch(cell, req, || cell.dispatch(req, actor))
+    }
 }
 
 pub(super) fn observe_dispatch(
@@ -395,6 +400,7 @@ pub(super) fn observe_dispatch(
     RoutedResponse {
         response,
         committed,
+        writer: None,
     }
 }
 

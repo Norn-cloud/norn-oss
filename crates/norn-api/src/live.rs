@@ -35,6 +35,7 @@ const HELD_STEP: usize = 2 * 1_024 * 1_024;
 const SHARED_OVERHEAD: usize = 2 * size_of::<usize>();
 const MAX_CACHED_CHANGES: usize = 4;
 const MAX_RECENT_COMMITS: usize = 64;
+const MAX_WRITERS: usize = 4_096;
 const UNCONFIRMED_BYTES: usize = 16 * 1_024;
 const CONFIRM: &str = r#"{"type":"confirm"}"#;
 
@@ -350,6 +351,26 @@ struct Recent {
 }
 
 #[derive(Default)]
+struct Writers {
+    others: u64,
+    last: BTreeMap<Option<String>, u64>,
+}
+
+impl Writers {
+    fn wrote(&mut self, writer: Option<&str>, seq: u64) {
+        self.last.insert(writer.map(str::to_owned), seq);
+        while self.last.len() > MAX_WRITERS {
+            let oldest = self.last.iter().min_by_key(|(_, seq)| **seq);
+            let Some((oldest, seq)) = oldest.map(|(writer, seq)| (writer.clone(), *seq)) else {
+                break;
+            };
+            self.last.remove(&oldest);
+            self.others = self.others.max(seq);
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct LiveReads {
     epoch: AtomicU64,
     lines: Mutex<Vec<Arc<Line>>>,
@@ -357,11 +378,16 @@ pub struct LiveReads {
     trimmed: AtomicUsize,
     recent: Mutex<Recent>,
     turn: Mutex<()>,
+    writers: Mutex<Writers>,
 }
 
 impl LiveReads {
-    pub fn committed(&self, cell: &dyn LiveCell) {
+    pub fn committed(&self, cell: &dyn LiveCell, writer: Option<&str>) {
         let head = cell.head();
+        self.writers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wrote(writer, head);
         let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         if recent.to == 0 {
             recent.from = head.saturating_sub(1);
@@ -387,6 +413,12 @@ impl LiveReads {
         })
     }
 
+    fn last_write_of(&self, person: Option<&LocalActor>) -> u64 {
+        let writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        let person = person.map(|actor| actor.user_id.clone());
+        writers.last.get(&person).copied().unwrap_or(writers.others)
+    }
+
     #[must_use]
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
@@ -409,13 +441,13 @@ impl LiveReads {
         line
     }
 
-    fn answer(&self, line: &Line, cell: &dyn LiveCell) -> Arc<Answer> {
+    fn answer(&self, line: &Line, cell: &dyn LiveCell) -> (Arc<Answer>, u64) {
         let answer = self.read(line, cell);
         self.stay_within_limit();
         answer
     }
 
-    fn read(&self, line: &Line, cell: &dyn LiveCell) -> Arc<Answer> {
+    fn read(&self, line: &Line, cell: &dyn LiveCell) -> (Arc<Answer>, u64) {
         let mut held = line.held();
         let now = cell.now_ms();
         if let Some(read) = held.read
@@ -424,7 +456,7 @@ impl LiveReads {
             && now.saturating_sub(read.at) < SHARED_FOR_MS
             && let Some(latest) = held.answers.back()
         {
-            return Arc::clone(latest);
+            return (Arc::clone(latest), read.seq);
         }
         let mut retries = MOVED_RETRIES;
         loop {
@@ -439,7 +471,7 @@ impl LiveReads {
                 && cell.head() != seq
                 && let Some(latest) = held.answers.back()
             {
-                return Arc::clone(latest);
+                return (Arc::clone(latest), held.read.map_or(0, |read| read.seq));
             }
             let answer = Arc::new(Answer::new(reply, &line.question, now));
             held.read = Some(Read {
@@ -451,11 +483,11 @@ impl LiveReads {
             if let Some(latest) = held.answers.back()
                 && latest.digest == answer.digest
             {
-                return Arc::clone(latest);
+                return (Arc::clone(latest), seq);
             }
             held.keep(&answer);
             self.weigh(line, &held);
-            return answer;
+            return (answer, seq);
         }
     }
 }
@@ -531,6 +563,7 @@ struct Subscription {
     line: Arc<Line>,
     sent: Option<Arc<Answer>>,
     seen: u64,
+    covers: u64,
 }
 
 pub struct LiveSession {
@@ -708,17 +741,7 @@ impl LiveSession {
                 Vec::new()
             }
             Some("subscribe") => self.open(reads, cell, id, message),
-            Some("catchUp") if self.changes => {
-                let at = cell.now_ms();
-                let mut out = self.refresh(reads, cell);
-                if out.last() != Some(&EXPIRED) {
-                    let id = quoted(&id);
-                    out.push(Outgoing::Message(format!(
-                        r#"{{"type":"caughtUp","id":{id},"at":{at}}}"#
-                    )));
-                }
-                out
-            }
+            Some("catchUp") if self.changes => self.catch_up(reads, cell, &id),
             Some("renew") if self.changes => {
                 let token = message.get("token").and_then(Value::as_str);
                 token.map_or_else(
@@ -743,6 +766,27 @@ impl LiveSession {
                 "messages are subscribe or unsubscribe",
             ),
         }
+    }
+
+    fn catch_up(&mut self, reads: &LiveReads, cell: &dyn LiveCell, id: &str) -> Vec<Outgoing> {
+        let own = reads.last_write_of(self.actor.as_ref());
+        let mut out = self.refresh_where(reads, cell, |held| held.covers < own);
+        if out.last() == Some(&EXPIRED) {
+            return out;
+        }
+        if self.subscriptions.values().any(|held| held.covers < own) {
+            out.extend(refused(
+                Some(id),
+                "live.still_moving",
+                "an answer kept changing while it was read, ask again",
+            ));
+            return out;
+        }
+        let id = quoted(id);
+        out.push(Outgoing::Message(format!(
+            r#"{{"type":"caughtUp","id":{id}}}"#
+        )));
+        out
     }
 
     fn open(
@@ -788,9 +832,14 @@ impl LiveSession {
         let line = reads.line(question, cell.now_ms());
         let sent = request.since.filter(|_| self.changes).and_then(|digest| {
             line.since(&digest)
-                .or_else(|| Some(reads.answer(&line, cell)).filter(|now| now.digest == digest))
+                .or_else(|| Some(reads.answer(&line, cell).0).filter(|now| now.digest == digest))
         });
-        let mut subscription = Subscription { line, sent, seen };
+        let mut subscription = Subscription {
+            line,
+            sent,
+            seen,
+            covers: 0,
+        };
         let resumed = subscription.sent.is_some();
         let mut out = self.update(reads, cell, &id, &mut subscription);
         if resumed
@@ -810,7 +859,8 @@ impl LiveSession {
         id: &str,
         subscription: &mut Subscription,
     ) -> Vec<Outgoing> {
-        let answer = reads.answer(&subscription.line, cell);
+        let (answer, covers) = reads.answer(&subscription.line, cell);
+        subscription.covers = covers;
         if answer.status == 401 {
             return vec![EXPIRED];
         }
@@ -832,10 +882,10 @@ impl LiveSession {
         self.glanced = recent
             .as_ref()
             .map_or_else(|| cell.head(), |(head, _)| *head);
-        self.refresh_where(reads, cell, |question| {
+        self.refresh_where(reads, cell, |held| {
             recent
                 .as_ref()
-                .is_none_or(|(_, written)| question.likely_changed_by(written))
+                .is_none_or(|(_, written)| held.line.question.likely_changed_by(written))
         })
     }
 
@@ -847,7 +897,7 @@ impl LiveSession {
         &mut self,
         reads: &LiveReads,
         cell: &dyn LiveCell,
-        wanted: impl Fn(&Question) -> bool,
+        wanted: impl Fn(&Subscription) -> bool,
     ) -> Vec<Outgoing> {
         let epoch = reads.epoch();
         let rules = cell.rules();
@@ -860,7 +910,7 @@ impl LiveSession {
         };
         let mut subscriptions = std::mem::take(&mut self.subscriptions);
         for (id, subscription) in &mut subscriptions {
-            if !moved && !wanted(&subscription.line.question) {
+            if !moved && !wanted(subscription) {
                 continue;
             }
             subscription.seen = epoch;

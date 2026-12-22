@@ -98,11 +98,11 @@ test("a screen that follows changes holds exactly what the server holds, once an
     }
     const catchUp = () => {
       const { id } = sockets.at(-1)!.sent.at(-1) as { readonly id: string }
-      sockets.at(-1)!.emit("message", { data: `{"type":"caughtUp","id":"${id}","at":${version}}` })
+      sockets.at(-1)!.emit("message", { data: `{"type":"caughtUp","id":"${id}"}` })
     }
     const catchUpAll = () => {
       for (const message of sockets.at(-1)!.sent as { readonly type: string; readonly id: string }[])
-        if (message.type === "catchUp") sockets.at(-1)!.emit("message", { data: `{"type":"caughtUp","id":"${message.id}","at":${version}}` })
+        if (message.type === "catchUp") sockets.at(-1)!.emit("message", { data: `{"type":"caughtUp","id":"${message.id}"}` })
     }
     const snapshot = () => `{"type":"snapshot","id":"${asked().id}","status":200,"digest":"d${version}","at":${version},"body":${pageText(rows)}}`
     const change = (from: number, ops: string) => `{"type":"change","id":"${asked().id}","from":"d${from}","digest":"d${version}","at":${version},"ops":${ops}}`
