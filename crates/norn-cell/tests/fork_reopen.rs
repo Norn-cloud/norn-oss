@@ -96,8 +96,8 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
     let bytes = norn_ir::canonical::canonical_json_of(&body)?;
     let hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
     rusqlite::Connection::open(&path)?.execute(
-        "UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2 WHERE commit_seq = ?3",
-        rusqlite::params![String::from_utf8(bytes)?, hash, i64::try_from(commit)?],
+        "UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2, world = ?3 WHERE commit_seq = ?4",
+        rusqlite::params![String::from_utf8(bytes)?, hash, body.world, i64::try_from(commit)?],
     )?;
     HostStore::open(&path, model()?, StoreOptions::default())
         .err()
@@ -132,10 +132,14 @@ fn forks_answer_and_reopen(tc: &TestCase) -> Run<()> {
             ("world", "fork receipt names a world other than main"),
             ("pin", "fork receipt does not match store fork pin"),
         ] {
-            assert!(matches!(
-                forge(store, head.commits, part)?,
-                CellError::LedgerCorrupt { seq, reason } if seq == head.commits && reason == refusal
-            ));
+            let expected = CellError::LedgerCorrupt {
+                seq: head.commits,
+                reason: refusal.to_owned(),
+            };
+            assert_eq!(
+                forge(store, head.commits, part)?.to_string(),
+                expected.to_string()
+            );
         }
     }
     assert_eq!(holds(live.owner(), &rows)?, before);
