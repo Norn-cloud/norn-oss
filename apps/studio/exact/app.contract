@@ -96,11 +96,22 @@ component App
   state changing = false
   state tabSelection = "" persist window
   resource identity = profile(tabSelection, locale.lang) as shape Profile else empty()
-  state painted = false
-  action markPainted
-    painted = true
-  task firstPaint when identityShown and !painted
-    after(1, markPainted)
+  state routeOwner = "" persist window
+  derive ownerKnown = identityShown and !identity.signedOut and identity.owner != ""
+  derive foreignRoute = ownerKnown and routeOwner != "" and routeOwner != identity.owner
+  state mounted = false
+  derive painted = mounted and !foreignRoute
+  action markMounted
+    mounted = true
+  task firstPaint when identityShown and !mounted
+    after(1, markMounted)
+  action claimRoute
+    if routeOwner != ""
+      clearLostWorkspace()
+      resetSessionView()
+    routeOwner = identity.owner
+  task followOwner when ownerKnown and routeOwner != identity.owner
+    after(1, claimRoute)
   action clearTabSelection
     tabSelection = ""
   task dropSignedOutSelection when identity.signedOut and tabSelection != ""
@@ -180,30 +191,14 @@ component App
       switchTarget = key
       send switched = selectOrganization(identity.pin, key)
   action enterOrganization
-    close("org-switcher")
-    peeking = false
-    selected = ""
-    scope = ""
-    reviewing = ""
-    lastTicket = ""
-    agentReply = ""
-    invalidDestination = false
-    editorDirty = false
+    clearWorkspaceView()
     resetSessionView()
     if workspaceSeen
       nav = open(nav, "/")
     refresh identity
   action evictOrganization
-    close("org-switcher")
+    clearWorkspaceView()
     close("preferences")
-    peeking = false
-    selected = ""
-    scope = ""
-    reviewing = ""
-    lastTicket = ""
-    agentReply = ""
-    invalidDestination = false
-    editorDirty = false
     resetSessionView()
     nav = open(nav, "/")
     refresh identity
@@ -212,7 +207,7 @@ component App
     workspaceSeen = true
   task seeWorkspace when identityShown and !accountOnly and !identity.signedOut and !workspaceSeen
     after(1, noteWorkspace)
-  action clearLostWorkspace
+  action clearWorkspaceView
     close("org-switcher")
     peeking = false
     selected = ""
@@ -222,6 +217,8 @@ component App
     agentReply = ""
     invalidDestination = false
     editorDirty = false
+  action clearLostWorkspace
+    clearWorkspaceView()
     nav = open(nav, "/")
   task closeLostWorkspace when workspaceSeen and (accountOnly or identity.signedOut) and (organizationsOpen or top(nav).name != "operations" or selected != "" or scope != "" or reviewing != "" or editorDirty)
     after(1, clearLostWorkspace)

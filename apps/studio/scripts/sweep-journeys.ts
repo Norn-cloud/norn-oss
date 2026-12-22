@@ -14,14 +14,45 @@ export async function leaveSample(page:Page) {
   if (!response.ok()) throw Error("Sample sign-out failed: "+response.status())
 }
 
-async function signIn(page: Page, actor: "sam" | "kim" | "alex", workspace: "practice" | "team") {
-  await page.goto(sample+"/")
+type Person = "sam" | "kim" | "alex"
+type Place = "practice" | "team"
+
+async function choosePerson(page: Page, actor: Person, workspace: Place) {
   const [response] = await Promise.all([
     page.waitForResponse(r => r.url() === sample+"/api/demo/actors/"+actor && r.request().method() === "POST"),
     page.getByTestId("sample-" + actor).click(),
   ])
   if (!response.ok()) throw Error("Sample sign-in failed: "+response.status())
   await page.getByTestId("choose-" + workspace).filter({visible:true}).click({timeout:15000})
+}
+
+async function signIn(page: Page, actor: Person, workspace: Place) {
+  await page.goto(sample+"/")
+  await choosePerson(page,actor,workspace)
+}
+
+export async function checkPersonSwitch(page:Page) {
+  const inbox = page.getByTestId("inbox-refresh").filter({visible:true})
+  const editor = page.getByTestId("studio-editor")
+  const landed = async (path:string,place:Locator,foreign:Locator) => {
+    await page.waitForURL(sample+path)
+    await place.waitFor()
+    assert.equal(await foreign.count(),0)
+  }
+  const move = async (from:string,ready:Locator,actor:Person,workspace:Place) => {
+    await page.goto(sample+from)
+    await ready.waitFor()
+    await leaveSample(page)
+    await page.reload()
+    await choosePerson(page,actor,workspace)
+  }
+  await enterBuilder(page)
+  for (const route of ["/studio","/studio/Apps","/studio/company/apps/%2Bobject"]) {
+    await move(route,editor,"sam","practice")
+    await landed("/",inbox,editor)
+    await move("/apps/receivables",page.getByTestId("work-refresh").filter({visible:true}),"alex","team")
+    await landed("/",editor,inbox)
+  }
 }
 
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
