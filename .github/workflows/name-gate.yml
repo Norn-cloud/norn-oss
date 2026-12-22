@@ -100,11 +100,15 @@ jobs:
           if [[ $EVENT_NAME == pull_request ]]; then
             printf '%s\n%s\n' "$TITLE" "$BODY" | run_text
           fi
+          range="$BASE..HEAD"
           published=()
-          if [[ $EVENT_NAME == pull_request ]] && git cat-file -e "$PUBLISHED^{commit}" 2>/dev/null; then
-            published=(--not "$PUBLISHED")
+          if [[ $EVENT_NAME == pull_request ]]; then
+            range="$(git rev-parse --verify "HEAD^1")..$(git rev-parse --verify "HEAD^2")"
+            if git cat-file -e "$PUBLISHED^{commit}" 2>/dev/null; then
+              published=(--not "$PUBLISHED")
+            fi
           fi
-          git log --format=%B "$BASE..HEAD" "${published[@]}" | run_text
+          git log --format=%B "$range" "${published[@]}" | run_text
 
   discussion:
     name: Issue title and body
