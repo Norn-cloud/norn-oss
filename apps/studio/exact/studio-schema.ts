@@ -210,7 +210,12 @@ export const DraftDomainSchema = Schema.Struct({
 })
 export type DraftDomain = Mutable<typeof DraftDomainSchema.Type>
 
-export const BlueprintSchema = Schema.Struct({domains:Schema.optional(Schema.Array(DraftDomainSchema)),objects:Schema.Array(CompanyObjectSchema),duties:Schema.Array(CompanyDutySchema),apps:Schema.Array(AppProjectionSchema),assignments:Schema.Array(AssignmentSchema),groups:Schema.optional(Schema.Array(GroupSchema))})
+export const InstalledModuleSchema = Schema.Struct({
+  namespace:text.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/)),digest:text.check(Schema.isPattern(/^[a-f0-9]{64}$/)),roles:strings,types:strings,
+})
+export type InstalledModule = Mutable<typeof InstalledModuleSchema.Type>
+
+export const BlueprintSchema = Schema.Struct({modules:Schema.optional(Schema.Array(InstalledModuleSchema)),domains:Schema.optional(Schema.Array(DraftDomainSchema)),objects:Schema.Array(CompanyObjectSchema),duties:Schema.Array(CompanyDutySchema),apps:Schema.Array(AppProjectionSchema),assignments:Schema.Array(AssignmentSchema),groups:Schema.optional(Schema.Array(GroupSchema))})
 export type Blueprint = Mutable<typeof BlueprintSchema.Type>
 
 export const PortableAppSchema = Schema.Struct({

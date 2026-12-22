@@ -96,7 +96,7 @@ test("a record without a figure of its own lists what points at it, unfinished f
   const { lines, facts, visual } = await see(orders)
   expect([visual, lines.count, lines.page]).toEqual(["", 3, "g-supply-purchase-order"])
   expect(lines.items.map(item => [item.id, item.amount, item.note])).toEqual([["PO-3", "$5,460.00", "Promised 1 Jan 2027"], ["PO-2", "$4,800.00", "Promised 11 Nov 2026 · Received 18 Nov 2026"], ["PO-1", "$4,200.00", "Promised 11 Oct 2026 · Received 11 Oct 2026"]])
-  expect(facts.map(fact => fact.label)).toEqual(["Cost per unit"])
+  expect(facts.map(fact => fact.label)).toEqual(["Cost per unit", "Approved and on order"])
   expect(facts[0]!.trend.stops.map(stop => stop.shown)).toEqual(["$4.20", "$4.80", "$5.46"])
   expect((await see([...orders, order("PO-4", "2026-12-02", 100, "received", null, "Tahini")])).facts.some(fact => fact.trend.ready)).toBe(false)
   expect((await see(Array.from({ length: 9 }, (_, i) => order("PO-" + i, "2026-10-0" + (i + 1), 420, "received", null)))).lines).toMatchObject({ count: 9, items: { length: detailLimits.lines }, more: { length: 4 } })

@@ -68,8 +68,10 @@ export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:Fin
     sources.add(object.source)
     for (const action of objectActions(object,readPolicy)) if (action.roles.some(role=>assigned.has(role))) actions.add(action.id)
   }
+  const modules=new Set((project.modules ?? []).filter(module=>module.roles.some(role=>assigned.has(role))).map(module=>module.namespace))
   for (const domain of project.domains ?? []) {
     if (!domain.readerRoles?.some(role=>assigned.has(role))) continue
+    modules.add(domain.namespace.split(".")[0]!)
     for (const declaration of domain.declarations) if (declaration.kind==="action")
       actions.add(domain.namespace+"."+declaration.id)
   }
@@ -77,8 +79,8 @@ export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:Fin
   return (endpoint:string) => {
     if (endpoint.startsWith("/v1/views/")) return views.has(endpoint.slice("/v1/views/".length))
     const action = /^\/v2\/actions\/([a-z0-9_]+(?:\.[a-z0-9_]+)+)(?:\/|$)/.exec(endpoint)
-    if (action) return actions.has(action[1]!)
+    if (action) return actions.has(action[1]!) || modules.has(action[1]!.split(".")[0]!)
     const object = /^\/v1\/objects\/([a-z][a-z0-9_]*)\.[A-Z][A-Za-z0-9_]*(?:\/|$)/.exec(endpoint)
-    return !!object && sources.has(object[1]!)
+    return !!object && (sources.has(object[1]!) || modules.has(object[1]!))
   }
 }

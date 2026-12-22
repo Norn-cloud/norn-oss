@@ -36,6 +36,10 @@ function checkType(type:DraftType,path:string) {
 export function checkDomains(project:Blueprint,publishing:boolean) {
   const domains=project.domains ?? []
   distinct([...domains.map(d=>d.namespace),...project.objects.map(o=>o.source)],"Domain namespace")
+  const modules=(project.modules ?? []).map(module=>module.namespace)
+  distinct(modules,"Installed module")
+  for (const name of [...domains.map(d=>d.namespace),...project.objects.map(o=>o.source)]) if (modules.includes(name.split(".")[0]!))
+    throw Error("The name "+name.split(".")[0]+" belongs to an installed module. Choose another name.")
   const packs=new Set(domains.flatMap(d=>d.pack?[d.pack.id]:[]))
   const implemented=new Set(domains.flatMap(d=>d.objects.flatMap(o=>o.implements)))
   for (const domain of domains) {

@@ -5,22 +5,25 @@ import { adapters, studioIdentity } from "../exact/operations.ts"
 import { minorUnits } from "../exact/work-items.ts"
 import { runOperationsHost } from "../scripts/operations-host.ts"
 import { recorder, seedPlanning, seedStaffing } from "./seed-plans.ts"
-import { definitions, rulesWorkspace, seedRules } from "./seed-rules.ts"
 import { engine, member } from "./session.ts"
 import { answers, company, costingOver, nextOrder, olderOrders, orderPage, orders, people, priceRise, suppliers } from "./story.ts"
 
+const author = "kim"
 const supplierPage = "g-supply-supplier"
 const packs = join(import.meta.dir, "../packs")
 
 type Options = { roster?: string | undefined; origins?: readonly string[] | undefined }
 
 export function openCompany(home: string, assets: string, port: number, { roster, origins }: Options = {}) {
-  return runOperationsHost({ home, definitions, assets: resolve(assets), port, ...(origins ? { origins } : {}), pages: () => [], revision: () => "demo",
-    identity: { kind: "sample" }, users: people.map(({ id, name, roles }) => ({ id, name, workspaceRoles: { [company.id]: roles } })),
+  const used = (role: string) => !!roster || !role.startsWith("roster_")
+  return runOperationsHost({ home, definitions: join(import.meta.dir, "../exact"), assets: resolve(assets), port, ...(origins ? { origins } : {}), pages: () => [], revision: () => "demo",
+    identity: { kind: "sample" }, users: people.map(({ id, name }) => ({ id, name, workspaceRoles: {} })),
     workspaces: [{ id: company.id, name: company.name, environmentId: "local", practice: true,
       sourcePaths: { supply: join(import.meta.dir, "supply.norn.ts"),
         planning: join(packs, "app-planning/src/planning.norn.ts"), staffing: join(packs, "app-staffing/src/staffing.norn.ts"),
-        ...roster ? { roster: join(resolve(roster), "src/roster.norn.ts") } : {} } }, rulesWorkspace] })
+        ...roster ? { roster: join(resolve(roster), "src/roster.norn.ts") } : {} },
+      firstRoles: Object.fromEntries(people.map(({ id, roles }) => [id, roles.filter(used)])),
+      studio: { members: people.map(person => person.id), authors: [author], publishers: [author], managers: [author] } }] })
 }
 
 export async function seedCompany(url: string, { roster }: Options = {}) {
@@ -64,6 +67,5 @@ export async function seedCompany(url: string, { roster }: Options = {}) {
   assert.deepEqual(margins(true), answers.marginAfterRise)
   assert.deepEqual(past.filter(row => String(row.received_on) > String(row.promised_on)).map(row => row.reference), answers.late)
   assert.deepEqual(rows.filter(row => cents(row.order_total) > 2_500_000).map(row => row.reference).sort(), costingOver(2_500_000).sort())
-  console.log("rules", JSON.stringify(await seedRules(url)))
   return rows.length
 }
