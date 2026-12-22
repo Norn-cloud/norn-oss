@@ -209,10 +209,7 @@ fn link(previous: &str, seq: u64, at: u64, body: &str) -> String {
         hash.update(part.len().to_be_bytes());
         hash.update(part.as_bytes());
     }
-    hash.finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex::encode(hash.finalize())
 }
 
 impl<E: SqlEngine> AttemptLog<E> {
