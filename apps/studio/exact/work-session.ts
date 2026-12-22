@@ -384,6 +384,16 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
   } catch { return { gate: "", ...noDraft } }
 }
 
+export async function readAgain(ask: () => Promise<Response>) {
+  for (let turn = 1; ; turn++) {
+    const response = await ask()
+    if (response.status !== 409 || turn > 9) return response
+    const told: unknown = await response.clone().json().catch(() => null)
+    if (!record(told) || told.code !== "object.snapshot_moved") return response
+    await new Promise(resolve => setTimeout(resolve, 30 * turn))
+  }
+}
+
 export type ReadShare = Map<string, ReturnType<typeof readRows>>
 
 type NameMemory = { pin: string; known: Map<string, { name: string; until: number }>; asked: Map<string, Promise<void>> }
@@ -416,7 +426,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     return send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
   }
   async function read(path: string) {
-    const response = await request(path, {})
+    const response = await readAgain(() => request(path, {}))
     if (!response.ok) throw Error("Read unavailable")
     return response.text()
   }
