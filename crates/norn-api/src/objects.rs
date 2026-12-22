@@ -169,7 +169,10 @@ pub struct NornObjectQueryPage {
     #[doc = " The page, in the applied order."]
     pub records: Vec<NornQueriedRecord>,
     #[doc = " Readable candidates held back by source disputes or open findings."]
-    pub quarantine_count: u64,
+    #[doc = " Absent while `totalPending` is true, when it is not known yet."]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub quarantine_count: Option<u64>,
     #[doc = " The sort and filter applied."]
     pub query: NornAppliedQuery,
     #[doc = " The cursor for the next page; null at the end."]
@@ -181,7 +184,7 @@ pub struct NornObjectQueryPage {
     #[schema(required = true, nullable = true)]
     pub total: Option<NornQueryTotal>,
     #[doc = " The rows are complete and the count is not finished yet: `total` is null"]
-    #[doc = " and `quarantineCount` is 0 until it is. Sent only to a caller that asked"]
+    #[doc = " and `quarantineCount` is absent until it is. Sent only to a caller that asked"]
     #[doc = " with `totalPending=true`; absent otherwise."]
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schema(required = false)]

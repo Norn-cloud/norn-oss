@@ -102,7 +102,7 @@ async function check(at) {
       if (quick.value.totalPending) {
         done.pending++
         assert.equal(quick.value.total ?? null, null)
-        assert.equal(quick.value.quarantineCount, 0)
+        assert.ok(!("quarantineCount" in quick.value))
         assert.deepEqual(quick.value.records, first.value.records)
       } else assert.deepEqual(quick.value, first.value)
       const ids = first.value.records.map((record) => record.id)

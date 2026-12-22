@@ -182,7 +182,7 @@ pub(crate) fn project_listed_row<E: SqlEngine>(
 impl DisclosedObjectQueryPage {
     pub(crate) const fn still_counting(mut self) -> Self {
         self.inner.total = None;
-        self.inner.quarantine_count = 0;
+        self.inner.quarantine_count = None;
         self.inner.total_pending = true;
         self
     }
@@ -200,7 +200,7 @@ pub(crate) fn project_object_query_page(
         inner: NornObjectQueryPage {
             object_type,
             records: records.into_iter().map(|record| record.inner).collect(),
-            quarantine_count,
+            quarantine_count: Some(quarantine_count),
             query,
             next,
             total,
