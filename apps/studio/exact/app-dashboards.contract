@@ -216,7 +216,7 @@ component DashboardContent
                 if overview
                   row align-items="center" gap=12 flex-wrap="wrap"
                     text `${book.share}% received · ${book.range}` font="type.meta" color="ink.muted" testId="collection-share" flex=1 direction="ltr"
-                    OptionControl(options=book.layouts, selected=layout, label="Dashboard view", pick=changeLayout, tid="layout")
+                    OptionControl(options=book.layouts, selected=layout, label="Dashboard view", pick=changeLayout, tid="layout", tabs=true)
               else if block.kind == "orders"
                 OrderRows(limit=book.previewRows, rows=(block.text == "all" ? book.rows : block.text == "flagged" ? book.rows.filter(o => o.flagged) : openOrders), inspect=inspect, pick=pick, destination=(block.text == "all" ? "@route.orders" : block.text == "flagged" ? "@route.flagged" : "@route.outstanding"))
 

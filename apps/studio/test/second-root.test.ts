@@ -60,7 +60,7 @@ test("the frame places a root's rail parts without importing them", () => {
   expect(spaceRail).toContain('parts.includes("find")\n              column id=`rail-find-${space}`')
   expect(spaceRail).toContain('if brand != ""\n          OrgMark(initials="", logo=brand, tone="", size=28)')
   expect(spaceRail).toContain('role=(panels != "" ? "tab" : "button") aria-controls=(panels != "" ? `${panels}${destination.id}` : "")')
-  expect(block(registry, "component", "FrameSpaces")).toContain('button class=SpaceChoice role="tab" aria-controls=`${panels}${destination.id}`')
+  expect(block(registry, "component", "FrameSpaces")).toMatch(/PillSwitch\(.*tid=`tab-\$\{o\.id\}`.* tabs=true, panel=panels, .*rail=true/)
 })
 
 test("Studio uses the same extension points with its built-in content", () => {

@@ -1,5 +1,5 @@
-use glyph, iconSource, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, Track, TabAction from "./controls.contract"
-use OptionPicker, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk, EntryOption, WorkApp, WorkLink, navTerm from "./registry.contract"
+use glyph, iconSource, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, Track from "./controls.contract"
+use OptionPicker, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk, EntryOption, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs from "./registry.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
@@ -583,10 +583,8 @@ component WorkSpace
                 else
                   text group.title color="ink.primary" font="type.strong" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               if !compact and (narrow or floating) and group.id != "inbox" and group.pages.length > 1 and group.pages.length <= 4
-                row role="group" aria-label=t("Apps in this space") gap=2 padding=3 border-radius="radius.pill" background-color="surface.well" min-width=0 max-width="45%"
-                  for tab in group.pages key=tab.id
-                    button class=WorkLink press=pick(tab.id) testId=("app-link-" + tab.id) min-width=0 padding="7px 14px" border-radius=18 aria-current=(tab.id == page ? "page" : "false") background-color=(tab.id == page ? "surface.island" : "transparent") box-shadow=(tab.id == page ? "shadow.control" : "none") color=(tab.id == page ? "ink.primary" : "ink.muted")
-                      text tab.label font="type.meta" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+                column flex-shrink=1 min-width=0 max-width="45%"
+                  PillSwitch(items=group.pages.map(tab => pillAs("app-link-" + tab.id, tab.id, tab.label)), selected=page, label=t("Apps in this space"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=pick, tid="space-apps")
               row align-items="center" justify-content="flex-end" gap="space.md" flex=(compact ? "none" : "1") min-width=0
                 if testing != ""
                   button class=WorkLink press=switchSpace("studio") testId="manage-test" title=t("Manage test") min-width=0
@@ -1109,10 +1107,7 @@ component WorkBoard
                       text t("Use up to 200 characters to search.") role="alert" color="ink.rose" font="type.meta" padding="0 17px 9px"
                     if app.initialFilter == "attention" or board.waiting > 0 or filter == "attention" or board.incomplete
                       WorkFilterRow()
-                        button class=WorkLink padding="5px 9px" press=chooseFilter("attention") aria-pressed=(filter == "attention") background-color=(filter == "attention" ? "surface.well" : "transparent") color=(filter == "attention" ? "ink.primary" : "ink.muted") testId="needs-attention"
-                          text (board.incomplete ? t("Needs attention") : t("Needs attention") + ` · ${board.waiting}`) font="type.meta"
-                        button class=WorkLink padding="5px 9px" press=chooseFilter("all") aria-pressed=(filter == "all") background-color=(filter == "all" ? "surface.well" : "transparent") color=(filter == "all" ? "ink.primary" : "ink.muted") testId="all-work"
-                          text (board.incomplete ? t("All records") : t("All records") + ` · ${board.all}`) font="type.meta"
+                        PillSwitch(items=[pillAs("needs-attention", "attention", (board.incomplete ? t("Needs attention") : t("Needs attention") + ` · ${board.waiting}`)), pillAs("all-work", "all", (board.incomplete ? t("All records") : t("All records") + ` · ${board.all}`))], selected=filter, label=t("Filter records"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=chooseFilter, tid="work-filter")
                     if activeMetric != ""
                       row align-items="center" gap=5 padding="0 0 6px" padding-inline="19 14"
                         text (board.count == 1 ? activeMetric + " · " + t("1 record") : `${activeMetric} · ${board.count} ` + t("records")) role="status" font="type.meta" flex=1
@@ -1588,21 +1583,8 @@ component WorkRecord
                       text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
                       button class=WorkButton press=cancel
                         text t("Close")
-              row gap=24 align-items="center" flex-wrap="wrap" role="tablist" aria-label=t("Record sections") background-color="transparent" border-top-width=0
-                @media (max-width: 819px)
-                  gap=16
-                button class=TabAction role="tab" id="work-tab-overview" aria-controls="work-panel" press=nextTab("overview") aria-selected=(tab == "overview") color=(tab == "overview" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "overview" ? "ink.primary" : "transparent") testId="work-overview"
-                  text t("Overview")
-                if record.evidence.length > 0
-                  button class=TabAction role="tab" id="work-tab-evidence" aria-controls="work-panel" press=nextTab("evidence") aria-selected=(tab == "evidence") color=(tab == "evidence" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "evidence" ? "ink.primary" : "transparent") testId="work-evidence"
-                    text t("Evidence")
-                if record.activityState == ""
-                  button class=TabAction role="tab" id="work-tab-history" aria-controls="work-panel" press=nextTab("history") aria-selected=(tab == "history") color=(tab == "history" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "history" ? "ink.primary" : "transparent") testId="work-history"
-                    text t("History")
-                else
-                  button class=TabAction role="tab" id="work-tab-activity" aria-controls="work-panel" press=nextTab("activity") aria-selected=(tab == "activity") color=(tab == "activity" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "activity" ? "ink.primary" : "transparent") testId="work-activity"
-                    text t("Activity")
-              column role="tabpanel" id="work-panel" aria-labelledby=("work-tab-" + (tab == "evidence" and record.evidence.length == 0 ? "overview" : tab)) gap=22 min-width=0
+              PillSwitch(items=[pillAs("work-overview", "overview", t("Overview"))].concat(record.evidence.length > 0 ? [pillAs("work-evidence", "evidence", t("Evidence"))] : []).concat(record.activityState == "" ? [pillAs("work-history", "history", t("History"))] : [pillAs("work-activity", "activity", t("Activity"))]), selected=tab, label=t("Record sections"), tabs=true, panel="work-panel", fill=false, rail=false, busy=false, hintId="", pick=nextTab, tid="work-sections")
+              column role="tabpanel" id="work-panel" aria-label=(tab == "evidence" and record.evidence.length > 0 ? t("Evidence") : tab == "history" ? t("History") : tab == "activity" ? t("Activity") : t("Overview")) gap=22 min-width=0
                 @media (max-width: 819px)
                   gap=18
                 if tab == "evidence" and record.evidence.length > 0
@@ -1846,6 +1828,11 @@ component ImportRecords
     pasted = ""
     saved = none
     send plan = inspectImport(page, pin, "", "", "sample")
+  action chooseSource(id: string)
+    if id == "sample"
+      useSample()
+    else
+      changeMode(id == "paste")
   action changeMode(paste: bool)
     if sourceKind != "file" or paste != pasteMode or (!paste and practice and !upload)
       upload = !paste
@@ -1897,17 +1884,7 @@ component ImportRecords
         text t("Import a file") font="type.strong"
       if hint != ""
         text hint font="type.row" overflow-wrap="anywhere"
-      row align-items="center" flex-wrap="wrap" gap=9
-        if practice
-          button class=WorkButton press=useSample disabled=waiting testId="try-sample" aria-pressed=(sourceKind == "sample") background-color=(sourceKind == "sample" ? "surface.well" : "surface.island")
-            image glyph("layers") class=IconControl aria-hidden=true
-            text t("Try sample data")
-        button class=WorkButton press=changeMode(false) disabled=waiting aria-pressed=(upload or (!practice and !pasteMode and sourceKind == "file")) testId="work-source-file" background-color=(upload or (!practice and !pasteMode and sourceKind == "file") ? "surface.well" : "surface.island")
-          image glyph("document") class=IconControl aria-hidden=true
-          text t("CSV file")
-        button class=WorkButton press=changeMode(true) disabled=waiting aria-pressed=pasteMode testId="work-source-paste" background-color=(pasteMode ? "surface.well" : "surface.island")
-          image glyph("list") class=IconControl aria-hidden=true
-          text t("Paste CSV")
+      PillSwitch(items=(practice ? [PillItem(id="sample", label=t("Try sample data"), icon=glyph("layers"), tone="", tid="try-sample")] : []).concat([PillItem(id="file", label=t("CSV file"), icon=glyph("document"), tone="", tid="work-source-file"), PillItem(id="paste", label=t("Paste CSV"), icon=glyph("list"), tone="", tid="work-source-paste")]), selected=(pasteMode ? "paste" : sourceKind == "sample" ? "sample" : upload or (!practice and sourceKind == "file") ? "file" : ""), label=t("Import source"), tabs=false, panel="", fill=false, rail=false, busy=waiting, hintId="", pick=chooseSource, tid="work-source")
       if sourceKind == "file"
         text t("Include the header row. Up to 250 rows and 256 KB per import. You can review each record before importing.") font="type.meta" color="ink.muted"
         if !pasteMode and (upload or !practice)
@@ -2076,22 +2053,9 @@ component WorkField
   view
     column gap=5 min-width=0
       if field.kind == "bool"
-        row role="radiogroup" aria-label=name gap="space.sm" align-self="flex-start"
-          button class=WorkButton role="radio" aria-checked=(value == "true") press=put("true") disabled=busy background-color=(value == "true" ? "surface.well" : "surface.island") testId=`step-${field.key}-yes`
-            if value == "true"
-              image glyph("checkmark") class=IconSmall aria-hidden=true
-            text t("Yes")
-          button class=WorkButton role="radio" aria-checked=(value == "false") press=put("false") disabled=busy background-color=(value == "false" ? "surface.well" : "surface.island") testId=`step-${field.key}-no`
-            if value == "false"
-              image glyph("checkmark") class=IconSmall aria-hidden=true
-            text t("No")
+        PillSwitch(items=[pillAs(`step-${field.key}-yes`, "true", t("Yes")), pillAs(`step-${field.key}-no`, "false", t("No"))], selected=value, label=name, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=hintId, pick=put, tid=`step-${field.key}`)
       else if field.kind == "enum" and field.options.length <= 4 and !onlyOption(field, value)
-        row role="radiogroup" aria-label=name aria-describedby=hintId gap="space.sm" flex-wrap="wrap" align-self="flex-start" min-width=0
-          for option in field.options key=option.id
-            button class=WorkButton role="radio" aria-checked=(value == option.id) press=put(option.id) disabled=busy background-color=(value == option.id ? "surface.well" : "surface.island") testId=`step-${field.key}-${option.id}`
-              if value == option.id
-                image glyph("checkmark") class=IconSmall aria-hidden=true
-              text option.label overflow-wrap="anywhere"
+        PillSwitch(items=field.options.map(option => pill(option.id, option.label)), selected=value, label=name, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=hintId, pick=put, tid=`step-${field.key}`)
       else if field.kind == "enum" or field.kind == "reference"
         WorkLookup(field=field, value=value, busy=busy, hintId=hintId, pick=put)
       else if field.kind == "date" or field.kind == "instant"

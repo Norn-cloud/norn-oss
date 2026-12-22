@@ -1,4 +1,4 @@
-use vizColor, softColor, tagInk, Shell, Well from "./registry.contract"
+use vizColor, softColor, tagInk, Shell, Well, PillSwitch, pill from "./registry.contract"
 use PillAction, iconSource from "./controls.contract"
 
 shape PipelineChoice
@@ -83,20 +83,6 @@ fn pipelineStepBorder(step: PipelineStep): string = pipelineFlagged(step) ? vizC
 fn pipelineStepFill(step: PipelineStep): string = step.selected ? (pipelineFlagged(step) ? softColor(step.tone) : "surface.selection") : step.status == "skipped" ? "surface.subtle" : "surface.island"
 fn pipelineOutputInk(tone: string): string = tone == "rose" or tone == "amber" ? tagInk(tone) : "ink.primary"
 
-style ShowcaseTrack
-  display="flex" flex-direction="row" flex-wrap="wrap" align-items="center" gap=2 min-width=0 max-width="100%"
-  box-sizing="border-box" padding="segment.inset" border-radius="radius.segmentTrack" background-color="surface.well"
-
-style ShowcaseChoice
-  display="flex" align-items="center" justify-content="center" cursor="pointer"
-  min-height="segment.desktop" padding="0 11px" border-width=0 border-radius="radius.segment"
-  flex-shrink=0 white-space="nowrap" color="ink.primary"
-  transition="background-color 140ms ease, box-shadow 140ms ease"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=2
-  @media (max-width: 639px)
-    padding="0 9px" min-height="segment.compact"
-
 style ShowcaseCode
   font="type.mono" color="ink.primary" direction="ltr" text-align="left" white-space="pre-wrap" overflow-wrap="anywhere"
 
@@ -145,10 +131,7 @@ component PipelineShowcase
           text view.title role="heading" aria-level=2 font="type.stat" color="ink.primary" overflow-wrap="anywhere" testId="pipeline-title"
           text view.caption font="type.row" color="ink.muted" overflow-wrap="anywhere"
         row flex-wrap="wrap" align-items="center" gap=10 min-width=0 max-width="100%"
-          row class=ShowcaseTrack role="group" aria-label="Pipeline"
-            for choice in view.pipelines key=choice.id
-              button class=ShowcaseChoice press=choosePipeline(choice.id) aria-pressed=choice.selected testId=`pipeline-choice-${choice.id}` background-color=(choice.selected ? "segment.active" : "transparent") box-shadow=(choice.selected ? "shadow.control" : "none")
-                text choice.label font="type.row" font-weight=(choice.selected ? 500 : 400) color=(choice.selected ? "ink.primary" : "ink.muted")
+          PillSwitch(items=view.pipelines.map(choice => pill(choice.id, choice.label)), selected=(match first(view.pipelines.filter(choice => choice.selected)) { case some(choice) => choice.id, case none => "" }), label=t("Pipeline"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=choosePipeline, tid="pipeline-choice")
           button class=PillAction press=chooseStep(view.nextStepId) aria-label=("Next step, currently " + view.pagerLabel) testId="pipeline-pager"
             :focus-visible
               outline="2px solid rail.focus" outline-offset=2
@@ -186,10 +169,7 @@ component PipelineShowcase
                     text step.detail font="type.meta" color=(pipelineFlagged(step) ? tagInk(step.tone) : "ink.muted") flex=1 min-width=0 white-space="nowrap" direction="ltr" text-align="left"
                     text step.latency font="type.mono" color="ink.faint" flex-shrink=0 direction="ltr"
           row flex-wrap="wrap" align-items="center" justify-content="space-between" gap=10 min-width=0 padding="6px 8px 6px 6px"
-            row class=ShowcaseTrack role="group" aria-label="Scenario"
-              for choice in view.scenarios key=choice.id
-                button class=ShowcaseChoice press=chooseScenario(choice.id) aria-pressed=choice.selected testId=`pipeline-scenario-${choice.id}` background-color=(choice.selected ? "segment.active" : "transparent") box-shadow=(choice.selected ? "shadow.control" : "none")
-                  text choice.label font="type.row" font-weight=(choice.selected ? 500 : 400) color=(choice.selected ? "ink.primary" : "ink.muted")
+            PillSwitch(items=view.scenarios.map(choice => pill(choice.id, choice.label)), selected=(match first(view.scenarios.filter(choice => choice.selected)) { case some(choice) => choice.id, case none => "" }), label=t("Scenario"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=chooseScenario, tid="pipeline-scenario")
             ShowcaseStatus(label=view.verdict.label, tone=view.verdict.tone, tid="pipeline-verdict")
         column flex="1 1 280px" min-width=0 max-width="100%" box-sizing="border-box" gap=14 padding=18 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.island" role="region" aria-label="Guard inspector" testId="pipeline-inspector"
           row flex-wrap="wrap" align-items="center" justify-content="space-between" gap=8 min-width=0

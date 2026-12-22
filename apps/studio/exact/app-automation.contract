@@ -1,8 +1,8 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use RailView, SegmentTrack, tagInk, HairlineTable from "./registry.contract"
+use RailView, tagInk, HairlineTable, PillSwitch, pillAs from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use PipelineShowcase from "./pipeline-showcase.contract"
-use Viewport, Line, SectionTab, SampleChip, RecordLabel from "./app-frame.contract"
+use Viewport, Line, SampleChip, RecordLabel from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, SkeletonHeader, SkeletonRows from "./shell.contract"
 use ActionReceipt, ActionRefusal from "./action.contract"
 use Dataset, SheetEditor from "./app-data.contract"
@@ -209,14 +209,10 @@ component Automation
       PageHeader(title=t("Automations"), subtitle=(expected == "" ? "Explore source data, rules and destinations" : "Installed workflows, dependencies and committed runs"), ltr=false, level=1, tid="automation-title")
         if expected == ""
           SampleChip()
-        row class=SegmentTrack role="tablist" aria-label="Automation view" testId="automation-view"
-          if expected == ""
-            SectionTab(label=t("Workflow DAG"), active=(section != "Mappings" and section != "Forks"), choose=selectSection("Flows"), tid="automation-flows")
-            SectionTab(label=t("Mappings"), active=(section == "Mappings"), choose=selectSection("Mappings"), tid="automation-mappings")
-            SectionTab(label=t("Simulation"), active=(section == "Forks"), choose=selectSection("Forks"), tid="automation-worlds")
-          else
-            SectionTab(label=t("Installed flows"), active=(section != "Lab"), choose=selectSection("Flows"), tid="automation-flows")
-            SectionTab(label=t("Workflow DAG"), active=(section == "Lab"), choose=selectSection("Lab"), tid="automation-lab")
+        if expected == ""
+          PillSwitch(items=[pillAs("automation-flows", "Flows", t("Workflow DAG")), pillAs("automation-mappings", "Mappings", t("Mappings")), pillAs("automation-worlds", "Forks", t("Simulation"))], selected=(section == "Mappings" or section == "Forks" ? section : "Flows"), label=t("Automation view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=selectSection, tid="automation-view")
+        else
+          PillSwitch(items=[pillAs("automation-flows", "Flows", t("Installed flows")), pillAs("automation-lab", "Lab", t("Workflow DAG"))], selected=(section == "Lab" ? "Lab" : "Flows"), label=t("Automation view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=selectSection, tid="automation-view")
       if expected == "" and section == "Forks"
         LocalWhatIf(datasets=datasets)
       else if expected == "" and section == "Mappings"

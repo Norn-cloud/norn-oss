@@ -1,5 +1,5 @@
 use glyph, IconControl, PillAction, PrimaryAction, Writing, glyphDir from "./controls.contract"
-use EntryOption, WorkApp, PublishedSpace, Segment, SegmentTrack, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection from "./registry.contract"
+use EntryOption, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection, PillSwitch, pill from "./registry.contract"
 use Language, Tool from "./app-frame.contract"
 use NoticeCard from "./shell.contract"
 
@@ -111,10 +111,7 @@ component Preferences
           row align-items="center" gap=8
             image glyph("moon") font-size=16 color="ink.muted" aria-hidden=true
             text t("@panel.appearance.title") font="type.strong"
-          row class=SegmentTrack role="group" aria-label=t("Appearance") testId="theme" align-self="stretch"
-            for mode in ["@panel.appearance.options"] key=mode
-              button class=Segment press=setAppearance(mode) aria-pressed=(scheme == mode) testId=`theme-${mode}` flex=1 background-color=(scheme == mode ? "segment.active" : "transparent") box-shadow=(scheme == mode ? "shadow.island" : "none")
-                text "@panel.appearance.label" font="type.row" font-weight=(scheme == mode ? 500 : 400) color=(scheme == mode ? "ink.primary" : "ink.muted")
+          PillSwitch(items=["@panel.appearance.options"].map(mode => pill(mode, "@panel.appearance.label")), selected=scheme, label=t("Appearance"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=setAppearance, tid="theme")
         column gap=10
           text t("@panel.tint.title") font="type.strong"
           row gap=4 align-items="center"
@@ -126,10 +123,7 @@ component Preferences
           row align-items="center" gap=8
             image glyph("globe") font-size=16 color="ink.muted" aria-hidden=true
             text t("@panel.language.title") font="type.strong"
-          row class=SegmentTrack role="group" aria-label=t("Language") testId="language" align-self="stretch"
-            for tag in ["@panel.language.options"] key=tag
-              button class=Segment press=useLanguage(tag) aria-pressed=(language.lang == tag) testId=`language-${tag}` flex=1 background-color=(language.lang == tag ? "segment.active" : "transparent") box-shadow=(language.lang == tag ? "shadow.island" : "none")
-                text "@panel.language.label" font="type.row" font-weight=(language.lang == tag ? 500 : 400) color=(language.lang == tag ? "ink.primary" : "ink.muted")
+          PillSwitch(items=["@panel.language.options"].map(tag => pill(tag, "@panel.language.label")), selected=language.lang, label=t("Language"), tabs=false, panel="", fill=true, rail=false, busy=false, hintId="", pick=useLanguage, tid="language")
         if canSignOut and leaving
           column gap=10 testId="preferences-sign-out-confirm"
             text t("Sign out across this browser?") role="alert" font="type.row" overflow-wrap="anywhere"

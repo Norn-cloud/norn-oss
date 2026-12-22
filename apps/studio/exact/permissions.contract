@@ -1,3 +1,4 @@
+use PillSwitch, pillAs from "./registry.contract"
 use priorValue, StudioInput, StudioPress, StudioLink, StudioText from "./intent.contract"
 use glyph, IconControl, Writing, glyphDir from "./controls.contract"
 use ReviewSearch from "./review.contract"
@@ -139,13 +140,7 @@ component AccessMatrixView
         column gap=10 min-width=0 display="none" testId="access-cards"
           @media (max-width: 819px)
             display="flex"
-          row gap=6 flex-wrap="wrap" role="group" aria-label="Choose an action"
-            for action in matrix.actions key=action.id
-              button class=StudioLink press=explain(action.id) aria-pressed=(columnId == action.id) testId=("access-pick-" + action.id) border-radius="radius.pill" padding="6px 13px" border-width=1 border-style="solid"
-                border-color=(columnId == action.id ? "ink.primary" : "line.hairline") background-color=(columnId == action.id ? "surface.well" : "surface.island")
-                @media (max-width: 819px)
-                  min-height=44
-                text action.label font=(columnId == action.id ? "type.strong" : "type.row") overflow-wrap="anywhere"
+          PillSwitch(items=matrix.actions.map(action => pillAs("access-pick-" + action.id, action.id, action.label)), selected=columnId, label=t("Choose an action"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=explain, tid="access-pick")
           column min-width=0 background-color="surface.island" border-width=0 border-top-width=1 border-bottom-width=1 border-style="solid" border-color="line.hairline"
             for row in peopleRows key=row.id
               button class=StudioLink press=pick(row.id) aria-label=cardSummary(row, matrix.actions, columnId) aria-pressed=(row.id == matrix.selected) testId=("access-card-" + row.id) flex-direction="column" align-items="stretch" gap=5 padding="11px 12px" border-radius=0

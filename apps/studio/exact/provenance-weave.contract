@@ -1,4 +1,4 @@
-use vizColor, softColor, tagInk, ShellCard, StatWell, StatusPill from "./registry.contract"
+use vizColor, softColor, tagInk, ShellCard, StatWell, StatusPill, PillSwitch, PillItem from "./registry.contract"
 use IconSmall, IconMicro, glyph, Writing, glyphDir from "./controls.contract"
 
 shape WeaveChoice
@@ -92,20 +92,6 @@ fn markingState(field: WeaveField): string = field.visibility == "denied" ? "Red
 fn weaveGlyph(tone: string): string = tone == "amber" or tone == "rose" ? "lock" : tone == "emerald" ? "checkmark" : "inbox"
 fn weaveFieldEdge(active: string, field: WeaveField): string = active == field.id ? vizColor(field.tone) : field.matched ? "transparent" : "line.border"
 
-style WeaveTrack
-  display="flex" flex-direction="row" flex-wrap="wrap" align-items="center" gap=2 min-width=0 max-width="100%"
-  box-sizing="border-box" padding="segment.inset" border-radius="radius.segmentTrack" background-color="surface.well"
-
-style WeaveSegment
-  display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6 flex-shrink=0
-  min-height="segment.desktop" padding="0 11px" border-radius="radius.segment" cursor="pointer" white-space="nowrap"
-  font="type.row" border-width=0
-  transition="background-color 140ms ease, box-shadow 140ms ease"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=2
-  @media (max-width: 819px)
-    min-height="segment.compact"
-
 style WeaveCard
   box-sizing="border-box" min-width=0 border-radius="radius.card" background-color="surface.island" box-shadow="shadow.island"
   border-width=1 border-style="solid" border-color="line.hairline"
@@ -170,11 +156,7 @@ component ProvenanceWeave
         column gap=4 min-width=0 flex="1 1 280px"
           text "Provenance weave" role="heading" aria-level=2 font="type.hero" color="ink.primary"
           text `Source evidence → typed ${weave.target} · every value carries its span, transform and marking` font="type.row" color="ink.muted" overflow-wrap="anywhere"
-        row class=WeaveTrack role="radiogroup" aria-label="Source document"
-          for s in weave.sources key=s.id
-            button class=WeaveSegment role="radio" aria-checked=s.active press=pickSource(s.id) testId=`weave-source-${s.id}` background-color=(s.active ? "segment.active" : "transparent") box-shadow=(s.active ? "shadow.control" : "none") color=(s.active ? "ink.primary" : "ink.muted")
-              image glyph("document") class=IconSmall aria-hidden=true
-              text s.label font="type.row" font-weight=(s.active ? 500 : 400)
+        PillSwitch(items=weave.sources.map(s => PillItem(id=s.id, label=s.label, icon=glyph("document"), tone="", tid="")), selected=(match first(weave.sources.filter(s => s.active)) { case some(s) => s.id, case none => "" }), label=t("Source document"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=pickSource, tid="weave-source")
       row gap=8 flex-wrap="wrap" min-width=0 testId="weave-stats"
         for st in weave.stats key=st.label
           row flex="1 1 170px" min-width=0
@@ -188,11 +170,7 @@ component ProvenanceWeave
                 text g.name font="type.meta" color="ink.faint" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
       row gap=10 flex-wrap="wrap" align-items="center" min-width=0
         text "Viewing as" font="type.meta" color="ink.faint"
-        row class=WeaveTrack role="radiogroup" aria-label="Role"
-          for r in weave.roles key=r.id
-            button class=WeaveSegment role="radio" aria-checked=r.active press=pickRole(r.id) testId=`weave-role-${r.id}` background-color=(r.active ? "segment.active" : "transparent") box-shadow=(r.active ? "shadow.control" : "none") color=(r.active ? "ink.primary" : "ink.muted")
-              image glyph("person") class=IconSmall aria-hidden=true
-              text r.label font="type.row" font-weight=(r.active ? 500 : 400)
+        PillSwitch(items=weave.roles.map(r => PillItem(id=r.id, label=r.label, icon=glyph("person"), tone="", tid="")), selected=(match first(weave.roles.filter(r => r.active)) { case some(r) => r.id, case none => "" }), label=t("Role"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=pickRole, tid="weave-role")
       row gap="6px 0" flex-wrap="wrap" align-items="stretch" min-width=0 box-sizing="border-box" padding=6 border-radius="radius.island" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline" testId="weave-canvas"
         column class=WeaveCard flex="1 1 300px" padding="0 16px 14px" testId="weave-source"
           row class=WeaveCardHead

@@ -1,5 +1,5 @@
 use PillAction, glyph from "./controls.contract"
-use vizColor, ShellCard, StatusPill, Well from "./registry.contract"
+use vizColor, ShellCard, StatusPill, Well, PillSwitch, pill from "./registry.contract"
 
 shape MarkedFieldPolicy
   id: string
@@ -61,16 +61,6 @@ style GovernanceStat
   transition="background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease"
   :focus-visible
     outline="2px solid rail.focus" outline-offset=2
-
-style GovernanceSegment
-  display="flex" align-items="center" justify-content="center" cursor="pointer"
-  border-radius="radius.segment" min-height="segment.desktop" padding="0 11px" border-width=0
-  flex-shrink=0 white-space="nowrap" color="ink.primary"
-  transition="background-color 140ms ease, box-shadow 140ms ease"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=2
-  @media (max-width: 639px)
-    min-height="segment.compact"
 
 style GovernanceReveal
   display="flex" flex-direction="row" align-items="center" justify-content="center" flex-shrink=0
@@ -148,12 +138,7 @@ component ObjectGovernance
           ShellCard(title="Security & Markings", icon=glyph("lock"), meta=`${governance.markedCount} marked`, tid="governance-security", grow=1)
             column gap=12 min-width=0
               column gap=10 min-width=0 padding="4px 6px 0"
-                row role="radiogroup" aria-label="Preview role" align-self="flex-start" max-width="100%" flex-wrap="wrap" padding="segment.inset" gap=2 border-radius="radius.segmentTrack" background-color="surface.well"
-                  for r in governance.roles key=r.id
-                    button class=GovernanceSegment role="radio" aria-checked=(activeRole == r.id) press=chooseRole(r.id) testId=`governance-role-${r.id}`
-                      background-color=(activeRole == r.id ? "segment.active" : "transparent")
-                      box-shadow=(activeRole == r.id ? "shadow.control" : "none")
-                      text r.label font="type.row" font-weight=(activeRole == r.id ? 500 : 400) color=(activeRole == r.id ? "ink.primary" : "ink.muted")
+                PillSwitch(items=governance.roles.map(r => pill(r.id, r.label)), selected=activeRole, label=t("Preview role"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=chooseRole, tid="governance-role")
                 for r in governance.roles.filter(r => r.id == activeRole) key=r.id
                   column gap=6 padding-inline=4 testId="governance-grant"
                     text r.summary font="type.row" color="ink.muted" overflow-wrap="anywhere"

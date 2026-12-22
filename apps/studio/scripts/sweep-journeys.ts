@@ -102,7 +102,7 @@ export async function queueTarget(page:Page,id:string):Promise<Locator> {
   }
   const link = visible("app-link-"+id).or(visible("mobile-"+id))
   if (await link.isVisible()) {
-    if (await link.getAttribute("aria-current") === "page") return visible("work-refresh")
+    if (await link.and(page.locator('[aria-current="page"],[aria-selected="true"]')).isVisible()) return visible("work-refresh")
     return link
   }
   const rail = page.locator('[data-testid^="rail-"]:visible').first()
@@ -151,7 +151,8 @@ export function assertSampleAccess(gains:string[]) {
 async function reviewAccess(page:Page) {
   const wider = page.getByRole("radiogroup",{name:"Wider access",exact:true})
   const heading = page.getByRole("heading",{name:"Access widens",exact:true})
-  if (!await wider.isVisible()) {
+  const picker = page.getByRole("button",{name:/^Wider access/})
+  if (!await wider.or(picker).isVisible()) {
     assert(!await heading.isVisible(),"Unconfirmed access gains")
     return
   }
@@ -159,11 +160,18 @@ async function reviewAccess(page:Page) {
   assert.equal(lines.shift(),"Access widens")
   assertSampleAccess(lines)
   await page.getByText("Expenses · Unassigned duties · Editor, Reviewer",{exact:true}).waitFor()
+  const confirmed = "I confirm these people gain access"
+  if (await picker.isVisible()) {
+    assert.equal(await picker.getAttribute("aria-label"),"Wider access: Not confirmed")
+    await picker.click()
+    await page.getByRole("option",{name:confirmed,exact:true}).click()
+    assert.equal(await picker.getAttribute("aria-label"),"Wider access: "+confirmed)
+    return
+  }
   const radio = (name:string) => wider.getByRole("radio",{name,exact:true})
   assert.equal(await radio("Not confirmed").getAttribute("aria-checked"),"true")
-  const confirm = radio("I confirm these people gain access")
-  await confirm.click()
-  assert.equal(await confirm.getAttribute("aria-checked"),"true")
+  await radio(confirmed).click()
+  assert.equal(await radio(confirmed).getAttribute("aria-checked"),"true")
 }
 
 export const journeys: Record<string,Journey> = {

@@ -1,6 +1,6 @@
-use IconControl, IconSmall, IconLarge, PillAction, PrimaryAction, TextField, glyph, Writing, glyphDir, RowChevron, Rule, TabAction, Track from "./controls.contract"
+use IconControl, IconSmall, IconLarge, PillAction, PrimaryAction, TextField, glyph, Writing, glyphDir, RowChevron, Rule, Track from "./controls.contract"
 use ReviewAlert, ReviewReceipt, ReviewRow, ReviewSearch, ReviewReadings, ReviewSource from "./review.contract"
-use StatusPill, Well, tagInk from "./registry.contract"
+use StatusPill, Well, tagInk, PillSwitch, pillAs from "./registry.contract"
 use ChartPoint, ViewChart from "./view-chart.contract"
 
 use ReviewPagedList, ReviewMatches, ReviewIndexRow from "./directory.contract"
@@ -501,13 +501,7 @@ component ViewRows
         column width=(narrow ? "100%" : "27%") min-width=0 gap=12
           ReviewSearch(query=filter, placeholder=t("Search these rows"), label=t("Search these rows"), update=rowsMatching, busy=(mode != ""), tid="row-search")
           if page.review
-            row gap=12 align-items="center" flex-wrap="wrap"
-              button class=TabAction press=showGroup("all") disabled=(mode != "") aria-pressed=(segment == "all") border-bottom-color=(segment == "all" ? "ink.primary" : "transparent") color=(segment == "all" ? "ink.primary" : "ink.muted") testId="rows-all"
-                text t("All")
-              button class=TabAction press=showGroup("pending") disabled=(mode != "") aria-pressed=(segment == "pending") border-bottom-color=(segment == "pending" ? "ink.primary" : "transparent") color=(segment == "pending" ? "ink.primary" : "ink.muted") testId="rows-pending"
-                text t("Pending")
-              button class=TabAction press=showGroup("issues") disabled=(mode != "") aria-pressed=(segment == "issues") border-bottom-color=(segment == "issues" ? "ink.primary" : "transparent") color=(segment == "issues" ? "ink.primary" : "ink.muted") testId="rows-issues"
-                text t("Discrepancies")
+            PillSwitch(items=[pillAs("rows-all", "all", t("All")), pillAs("rows-pending", "pending", t("Pending")), pillAs("rows-issues", "issues", t("Discrepancies"))], selected=segment, label=t("Filter rows"), tabs=false, panel="", fill=false, rail=false, busy=(mode != ""), hintId="", pick=showGroup, tid="rows-filter")
           row gap=8 align-items="center"
             text (page.review ? t("Reports") : page.type) font="type.strong" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
             if page.atLimit
@@ -587,14 +581,8 @@ component ViewRows
               if mode != "" and page.writable
                 ReviewEditor(pin=page.pin, identity=identity, rowKey=item.key, value=draftText, editDraft=editDraft, mode=mode, heading=item.heading, cancel=stopReview, saved=complete)
               column gap=16 min-width=0
-                row role="tablist" aria-label=item.heading gap=22 background-color="transparent" border-top-width=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-                  button role="tab" class=TabAction id=`row-overview-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("overview") aria-selected=(panel == "overview") color=(panel == "overview" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "overview" ? "ink.primary" : "transparent") testId="show-overview"
-                    text t("Overview")
-                  button role="tab" class=TabAction id=`row-source-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("source") aria-selected=(panel == "source") color=(panel == "source" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "source" ? "ink.primary" : "transparent") testId="show-source"
-                    text (page.review ? t("Evidence") : t("Sources"))
-                  button role="tab" class=TabAction id=`row-details-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("details") aria-selected=(panel == "details") color=(panel == "details" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "details" ? "ink.primary" : "transparent") testId="show-details"
-                    text t("Details")
-                column role="tabpanel" id=`report-panel-${item.key}` aria-labelledby=`row-${panel}-${item.key}` gap=16 min-width=0
+                PillSwitch(items=[pillAs("show-overview", "overview", t("Overview")), pillAs("show-source", "source", (page.review ? t("Evidence") : t("Sources"))), pillAs("show-details", "details", t("Details"))], selected=panel, label=item.heading, tabs=true, panel=`report-panel-${item.key}`, fill=false, rail=false, busy=false, hintId="", pick=seePanel, tid="row-sections")
+                column role="tabpanel" id=`report-panel-${item.key}` aria-label=(panel == "overview" ? t("Overview") : panel == "source" ? (page.review ? t("Evidence") : t("Sources")) : t("Details")) gap=16 min-width=0
                   if panel == "overview" and page.review
                     match first(item.reports)
                       case none

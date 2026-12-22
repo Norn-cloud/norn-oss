@@ -1,8 +1,8 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use SegmentTrack, tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle from "./registry.contract"
+use tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle, PillSwitch, pill from "./registry.contract"
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 use ProvenanceWeave from "./provenance-weave.contract"
-use Line, Viewport, SectionTab, SampleChip from "./app-frame.contract"
+use Line, Viewport, SampleChip from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
 use ActionRefusal from "./action.contract"
 
@@ -144,13 +144,7 @@ component Studio
             text t("Browse datasets")
       if lake or trace
         row align-items="center" gap=12 flex-wrap="wrap" min-height=38
-          row class=SegmentTrack role="tablist" aria-label=t("Data view") testId="data-view"
-            if lake
-              SectionTab(label=t("Provenance weave"), active=weave, choose=showView("weave"), tid="data-view-weave")
-              SectionTab(label=t("Workspace datasets"), active=!weave, choose=showView("datasets"), tid="data-view-datasets")
-            else
-              SectionTab(label=t("Field lineage"), active=!weave, choose=showView("fields"), tid="data-view-fields")
-              SectionTab(label=t("Provenance weave"), active=weave, choose=showView("weave"), tid="data-view-weave")
+          PillSwitch(items=(lake ? [pill("weave", t("Provenance weave")), pill("datasets", t("Workspace datasets"))] : [pill("fields", t("Field lineage")), pill("weave", t("Provenance weave"))]), selected=(weave ? "weave" : lake ? "datasets" : "fields"), label=t("Data view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=showView, tid="data-view")
           view flex=1 min-width=0
           if lake and !weave and inventory.length > 0
             column width=230 max-width="100%"
@@ -360,7 +354,7 @@ component SheetEditor
             text `${focusField.from} → ${draft.target}.${focusField.to} · ${focusField.held == 1 ? t("1 row held") : t("{count} rows held", count=focusField.held)}` font="type.strong"
             if selected == 3
               text draft.explanation color="ink.muted" font="type.row"
-            OptionControl(options=draft.sources, selected=focusField.from, label=t("Source column"), pick=assign, tid="use")
+            OptionControl(options=draft.sources, selected=focusField.from, label=t("Source column"), pick=assign, tid="use", tabs=false)
             HairlineTable()
               for result in focusField.cells key=result.id
                 row class=Line
