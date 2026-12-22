@@ -89,6 +89,13 @@ function inputRecord(fields: AppField[], answers: Record<string, string>): Recor
     : { [field.key]: typedValue(field, Object.hasOwn(answers, field.key) ? answers[field.key] : blankValue(field)) }))
 }
 
+function reviewed(fields: AppField[], choices: Choices): NonNullable<Offer["review"]> {
+  return answers => ({ filled: [], checked: fields.filter(field => field.kind === "money" || field.kind === "date").flatMap(field => {
+    const value = displayValue(field, isTyped(field) ? answered(field, answers) : answers[field.key] ?? "", choices.names)
+    return value ? [{ key: field.key, value }] : []
+  }) })
+}
+
 function command(app: AppDesign, action: string, record: string, input: Record<string, FieldInput> = {}): Command {
   return { action: modelNamespace(app) + "." + action, ids: recordTargets(app,record,Number(input.previous ?? 0)), input }
 }
@@ -148,6 +155,7 @@ function initialRecord(app: AppDesign, fields: AppField[], choices: Choices): Of
     consequence: "The new record starts in " + stageLabel(app.model.initial) + ".",
     fields: [{ key: "reference", label: "Reference", kind: "text", required: true, value: "" }, ...fieldInputs(fields, choices)],
     command: () => { throw Error("Enter the record fields") },
+    review: reviewed(fields, choices),
     limit: (code, _values, input) => brokenRule(app, code, input),
     commandFields: ({reference: raw, ...values}) => {
       const reference = raw?.trim() ?? ""
@@ -166,6 +174,7 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
     action, id: "edit-record", label: "Edit record", consequence: "Update the record fields and record who made this change.",
     optional:true,
     fields: fieldInputs(app.model.fields, choices, row.values), command: () => { throw Error("Enter the record fields") },
+    review: reviewed(app.model.fields, choices),
     limit: (code, _values, input) => brokenRule(app, code, input),
     changes: input => ({ calculated: [], changes: app.model.fields.map(field => ({ key: field.key, label: field.label,
       before: displayValue(field, storedValue(field, row.values), choices.names), after: displayValue(field, storedValue(field, input), choices.names) })).filter(item => item.before !== item.after) }),
