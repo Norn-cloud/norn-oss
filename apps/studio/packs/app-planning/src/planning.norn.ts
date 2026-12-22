@@ -4,13 +4,13 @@ export const planning = Norn.domain({
   namespace: "planning",
   version: "1.0.0",
   scope: ["org", "environment"],
-  access: "planning.reader",
+  access: "planning.planning_reader",
   timezone: "UTC",
 })
 
-export const reader = Norn.access(planning, { id: "reader", roles: ["planning_viewer", "planning_planner", "planning_approver", "planning_recorder"] })
+export const planningReader = Norn.access(planning, { id: "planning_reader", roles: ["planning_viewer", "planning_planner", "planning_approver", "planning_recorder"] })
 
-const Amount = T.decimal({ scale: 2, lo: "0.00", hi: "1000000000.00", currencySource: { property: "currency" }, additivity: { kind: "additive" } })
+const PlanningAmount = T.decimal({ scale: 2, lo: "0.00", hi: "1000000000.00", currencySource: { property: "currency" }, additivity: { kind: "additive" } })
 const Change = T.int({ lo: -10000, hi: 10000 })
 const Key = T.text({ maxBytes: 48 })
 const Order = T.int({ lo: 0, hi: 1000 })
@@ -20,7 +20,7 @@ export const PlanLine = Norn.object(planning, {
   implements: ["core.Process"],
   properties: {
     line: Key, label: T.text({ maxBytes: 64 }), position: Order, income: T.bool(), month: T.date(), currency: T.currency(),
-    budget: Amount, closed: T.bool(), actual: Amount,
+    budget: PlanningAmount, closed: T.bool(), actual: PlanningAmount,
   },
   unique: [["line", "month"]],
   invariants: { open_months_have_no_actual: row => row.closed || row.actual === E.dec("0.00") },
@@ -44,7 +44,7 @@ export const PlanAssumption = Norn.object(planning, {
   name: "PlanAssumption",
   implements: ["core.Process"],
   properties: {
-    version: Key, line: Key, currency: T.currency(), base: Amount, change: Change, low: Change, high: Change, forecast: Amount,
+    version: Key, line: Key, currency: T.currency(), base: PlanningAmount, change: Change, low: Change, high: Change, forecast: PlanningAmount,
   },
   unique: [["version", "line"]],
   invariants: {
@@ -69,7 +69,7 @@ export const SamePerson = Norn.refusal(planning, { code: "same_person", status: 
 export const EmptyNote = Norn.refusal(planning, { code: "empty_note", status: "invalid" })
 export const OtherPlan = Norn.refusal(planning, { code: "other_plan", status: "invalid" })
 
-const planners = "planning.operations"
+const planners = "planning.planning_operations"
 
 export const openLine = Norn.action(planning, {
   id: "open_line",
@@ -195,8 +195,8 @@ export const addNote = Norn.action(planning, {
   }),
 })
 
-export const operations = Norn.access(planning, {
-  id: "operations",
+export const planningOperations = Norn.access(planning, {
+  id: "planning_operations",
   grants: { planning_planner: [setAssumption, lockPlan, unlockPlan, sendPlan], planning_recorder: [openLine, openVersion, openAssumption] },
 })
 export const approvals = Norn.access(planning, { id: "approvals", grants: { planning_approver: [approvePlan, returnPlan] } })
