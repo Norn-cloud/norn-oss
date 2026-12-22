@@ -152,8 +152,8 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 [layers.durable]
 requires = ["commit"]
 laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention"]
-sources = ["crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs"]
-units = ["crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/review_subjects.rs", "spock:traces"]
+sources = ["crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/record_proof.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs"]
+units = ["crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/record_vouch.rs", "crates/norn-cell/src/review_subjects.rs", "spock:traces"]
 gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions and recovery correspondence"
 
 [layers.durable.callers]
@@ -163,6 +163,8 @@ gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, sc
 "crates/norn-cell/src/history_selection.rs#storage_root" = ["crates/norn-cell/src/read/objects.rs::HostReader::root_type"]
 "crates/norn-cell/src/marking_evidence.rs#slot_count_after" = ["crates/norn-cell/src/system.rs::edit_marking_slot"]
 "crates/norn-cell/src/marking_evidence.rs#same_migrated_column" = ["crates/norn-cell/src/migration.rs::installed_column_default", "crates/norn-cell/src/system.rs::check_marking_slot_schema"]
+"crates/norn-cell/src/record_vouch.rs#Vouched::admits" = ["crates/norn-cell/src/record_proof.rs::HostReader::proven_record_matches"]
+"crates/norn-cell/src/record_vouch.rs#Vouched::by_receipt" = ["crates/norn-cell/src/record_proof.rs::vouch"]
 "crates/norn-cell/src/review_subjects.rs#model_is_a" = ["crates/norn-cell/src/model.rs::Model::is_a"]
 
 [layers.external]
@@ -281,6 +283,12 @@ law = "retention"
 guard = "crate::history_selection::storage_root"
 
 [mediation."crates/norn-cell/src/history.rs::HostReader::proven_snapshot -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "retention"
+guard = "crate::history_selection::storage_root"
+
+[mediation."crates/norn-cell/src/record_proof.rs::HostReader::records_before_release -> query"]
 layer = "durable"
 unit = "crates/norn-cell/src/history_selection.rs"
 law = "retention"

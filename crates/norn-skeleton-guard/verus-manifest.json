@@ -12,6 +12,7 @@
     "crates/norn-cell-rivet/src/ignored_rule.rs",
     "crates/norn-cell/src/history_selection.rs",
     "crates/norn-cell/src/marking_evidence.rs",
+    "crates/norn-cell/src/record_vouch.rs",
     "crates/norn-cell/src/review_subjects.rs",
     "crates/norn-cell/src/search/revision_core.rs",
     "crates/norn-cell/src/search/visibility_core.rs",

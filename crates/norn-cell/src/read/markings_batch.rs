@@ -41,6 +41,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
                 return Ok(Vec::new());
             }
             let subjects = self.review_subjects()?;
+            self.refresh_record_proofs()?;
             let stored = if world == crate::MAIN_WORLD {
                 read_batched(
                     records,

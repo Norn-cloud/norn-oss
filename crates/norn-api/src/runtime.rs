@@ -533,6 +533,18 @@ impl<E: SqlEngine> CellRuntime<E> {
         self.policy.refresh(cell.owner())
     }
 
+    #[must_use]
+    pub fn has_unproven_records(&self) -> bool {
+        self.host
+            .cell()
+            .is_ok_and(|cell| cell.owner().has_unproven_records())
+    }
+
+    pub fn prove_next_records(&self) -> Result<norn_cell::ProofStep, Refusal> {
+        let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
+        self.host.prove_next_records(self.clock_ms())
+    }
+
     pub fn shrink_memory(&self) {
         self.host.shrink_memory();
     }
