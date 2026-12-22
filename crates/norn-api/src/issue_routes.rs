@@ -798,7 +798,8 @@ fn resolve_bound_receipt<E: SqlEngine>(
             session_id = Some(trace_session.to_owned());
         }
         if session_id.is_none()
-            && let Some(turn) = non_empty_map_str(&record.values, "turn")
+            && let Some(turn) =
+                non_empty_map_str(&record.values, "turn").filter(|turn| !turn.contains("/review/"))
         {
             session_id = Some(turn.to_owned());
         }
