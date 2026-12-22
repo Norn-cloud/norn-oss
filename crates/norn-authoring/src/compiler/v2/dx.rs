@@ -78,8 +78,6 @@ pub(super) struct LocalNames {
     pub(super) global_actions: BTreeSet<String>,
     unattended_actions: BTreeSet<String>,
     timer_targets: BTreeSet<String>,
-    pub(super) action_access: BTreeMap<String, String>,
-    pub(super) access: Vec<super::model::AccessDecl>,
     pub(super) ledgers: BTreeMap<String, super::model::LedgerDecl>,
 }
 
@@ -212,10 +210,6 @@ pub(super) fn lower(
             if decl.contract.global {
                 registry.locals.global_actions.insert(id.clone());
             }
-            registry
-                .locals
-                .action_access
-                .insert(id.clone(), decl.access.clone());
             Declared {
                 kind: DefinitionKind::Action,
                 id,

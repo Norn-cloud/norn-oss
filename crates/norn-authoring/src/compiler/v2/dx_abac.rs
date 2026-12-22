@@ -9,10 +9,14 @@ use tsrs_core::P;
 
 use super::dx::{Registry, names, object_ref};
 use super::dx_policy::action_ref;
-use super::model::{AbacDecl, AbacRuleDecl, AccessDecl, MakerCheckerDecl, PrincipalMatch};
+use super::model::{
+    AbacDecl, AbacRuleDecl, AccessDecl, ActionDecl, MakerCheckerDecl, PrincipalMatch,
+};
 use super::syntax::Scope;
+use super::{Definition, Payload};
 use crate::compiler::types::CompileError;
 
+const MAX_ATTRIBUTE_BYTES: usize = 64;
 const RESERVED_ATTRIBUTES: [&str; 9] = [
     "scope",
     "represents",
@@ -55,55 +59,103 @@ pub(super) fn abac(
     Ok(decl)
 }
 
-pub(super) fn conflict(registry: &Registry, declared: &AccessDecl) -> Option<String> {
-    let policies = || registry.locals.access.iter().chain([declared]);
+pub(super) fn conflicts(definitions: &[Definition]) -> Vec<(&str, String)> {
+    let mut policies = Vec::new();
+    let mut actions = BTreeMap::new();
+    for definition in definitions {
+        if let Payload::Access(policy) = &definition.payload {
+            policies.push(policy);
+        } else if let Payload::ActionDecl(action) = &definition.payload {
+            actions.insert(action.contract.action_id.as_str(), action.as_ref());
+        }
+    }
+    let mut found = mixed_matches(&policies);
+    for &policy in &policies {
+        let id = policy.policy_id.as_str();
+        found.extend(
+            dead_grants(policy, &actions)
+                .chain(overlaps(policy, &policies, &actions))
+                .map(|message| (id, message)),
+        );
+    }
+    found
+}
+
+fn rules(policy: &AccessDecl) -> impl Iterator<Item = &AbacRuleDecl> {
+    policy.abac.iter().flat_map(|abac| &abac.rules)
+}
+
+fn mixed_matches<'a>(policies: &[&'a AccessDecl]) -> Vec<(&'a str, String)> {
     let mut matched: BTreeMap<&str, (ResourceCompareOp, &str)> = BTreeMap::new();
-    for policy in policies() {
-        let rules = policy.abac.iter().flat_map(|abac| &abac.rules);
-        for found in rules.flat_map(|rule| rule.principal.values()) {
+    let mut found = Vec::new();
+    for policy in policies {
+        for named in rules(policy).flat_map(|rule| rule.principal.values()) {
             let (op, first) = *matched
-                .entry(found.attribute.as_str())
-                .or_insert((found.op, policy.policy_id.as_str()));
-            if op != found.op {
-                return Some(format!(
-                    "principal attribute {:?} is matched as a single value and as a set, in {first} and {}",
-                    found.attribute, policy.policy_id
+                .entry(named.attribute.as_str())
+                .or_insert((named.op, policy.policy_id.as_str()));
+            if op != named.op {
+                found.push((
+                    policy.policy_id.as_str(),
+                    format!(
+                        "principal attribute {:?} is matched as a single value and as a set, in {first} and {}",
+                        named.attribute, policy.policy_id
+                    ),
                 ));
             }
         }
     }
-    for scoped in policies() {
-        let rules = scoped.abac.iter().flat_map(|abac| &abac.rules);
-        for (index, rule) in rules.enumerate() {
-            if !rule.reads && rule.principal.is_empty() {
-                continue;
-            }
-            for (action, role) in rule
-                .actions
-                .iter()
-                .flat_map(|action| rule.roles.iter().map(move |role| (action, role)))
-            {
-                for other in policies() {
+    found
+}
+
+fn dead_grants<'a>(
+    policy: &'a AccessDecl,
+    actions: &'a BTreeMap<&str, &ActionDecl>,
+) -> impl Iterator<Item = String> + 'a {
+    let granted = policy.grants.values().flatten().map(|id| (id, "a grant"));
+    let ruled = rules(policy)
+        .flat_map(|rule| &rule.actions)
+        .map(|id| (id, "an abac rule"));
+    granted.chain(ruled).filter_map(move |(id, what)| {
+        let admitting = &actions.get(id.as_str())?.access;
+        (*admitting != policy.policy_id).then(|| {
+            format!(
+                "{id} is admitted through {admitting}; {what} in {} has no effect",
+                policy.policy_id
+            )
+        })
+    })
+}
+
+fn overlaps<'a>(
+    scoped: &'a AccessDecl,
+    policies: &'a [&AccessDecl],
+    actions: &'a BTreeMap<&str, &ActionDecl>,
+) -> impl Iterator<Item = String> + 'a {
+    rules(scoped).enumerate().flat_map(move |(index, rule)| {
+        rule.actions
+            .iter()
+            .flat_map(move |action| rule.roles.iter().map(move |role| (action, role)))
+            .flat_map(move |(action, role)| {
+                policies.iter().filter_map(move |other| {
                     let blanket = other.roles.contains(role)
-                        && registry.locals.action_access.get(action) == Some(&other.policy_id)
-                        && !registry.locals.global_actions.contains(action);
+                        && actions.get(action.as_str()).is_some_and(|declared| {
+                            declared.access == other.policy_id && !declared.contract.global
+                        });
                     let granted = other
                         .grants
                         .get(role)
-                        .is_some_and(|actions| actions.contains(action));
-                    if blanket || granted {
-                        return Some(format!(
+                        .is_some_and(|granted| granted.contains(action));
+                    (blanket || granted).then(|| {
+                        format!(
                             "abac rule {index} of {} scopes {action} for role {role:?}, and {} of {} permits it on every record",
                             scoped.policy_id,
                             if blanket { "roles" } else { "grants" },
                             other.policy_id
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    None
+                        )
+                    })
+                })
+            })
+    })
 }
 
 fn maker_checker(
@@ -284,7 +336,7 @@ fn principal_match(scope: &Scope, node: P<Node>) -> Result<PrincipalMatch, Compi
             b'0'..=b'9' => index > 0,
             _ => false,
         });
-    if attribute.is_empty() || !named {
+    if attribute.is_empty() || attribute.len() > MAX_ATTRIBUTE_BYTES || !named {
         return Err(access_error(
             attribute_node,
             format!("{attribute:?} is not a principal attribute name"),

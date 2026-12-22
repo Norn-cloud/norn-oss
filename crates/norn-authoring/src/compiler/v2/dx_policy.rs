@@ -79,15 +79,11 @@ pub(super) fn ledger_decl(
 
 pub(super) fn access_decl(
     scope: &Scope,
-    registry: &mut Registry,
+    registry: &Registry,
     domain: &DomainDecl,
     spec: P<Node>,
 ) -> Result<Declared, CompileError> {
     let decl = access(scope, registry, domain, spec)?;
-    if let Some(conflict) = super::dx_abac::conflict(registry, &decl) {
-        return Err(CompileError::new("NORN-V2-ACCESS", conflict, spec));
-    }
-    registry.locals.access.push(decl.clone());
     Ok(declared(
         DefinitionKind::Access,
         decl.policy_id.clone(),
@@ -421,19 +417,7 @@ fn access(
             }
             let mut actions = Vec::new();
             for item in scope.list(value)? {
-                let action = action_ref(scope, registry, item)?;
-                if let Some(admitting) = registry.locals.action_access.get(&action)
-                    && *admitting != policy_id
-                {
-                    return Err(CompileError::new(
-                        "NORN-V2-ACCESS",
-                        format!(
-                            "{action} is admitted through {admitting}; a grant in {policy_id} has no effect"
-                        ),
-                        item,
-                    ));
-                }
-                actions.push(action);
+                actions.push(action_ref(scope, registry, item)?);
             }
             grants.insert(role.to_owned(), actions);
         }
