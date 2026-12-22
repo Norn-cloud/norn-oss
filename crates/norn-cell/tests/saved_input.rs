@@ -26,6 +26,7 @@ const SECRET: &str = "shop.secret";
 const LATER: &str = "shop.later";
 const UNKNOWN: &str = "norn.unknown-lineage";
 const CALL: &str = "shop.add/t1";
+const RULE_RUN: &str = "norn.RuleRun";
 
 type Cell = SqliteCell<(), (), ()>;
 type Marks = BTreeMap<String, Vec<String>>;
@@ -484,6 +485,12 @@ fn a_call_on_a_dropped_type_is_closed_to_everyone(tc: TestCase) {
 fn other_built_in_records_are_protected_without_marking_the_rows_that_read_them() {
     let case = case(0, Body::Copied, 7);
     let mut store = store(&case, &[SECRET], &[], true);
+    let mut declared = types(&case, &[SECRET], &[]).to_vec();
+    declared.push(json!({"name": RULE_RUN, "properties": [
+        {"id": "outcome", "type": {"kind": "text"}},
+        {"id": "detail", "type": {"kind": "json-ext"}}
+    ]}));
+    install(&mut store, &declared, Some(action(&case)), 2);
     let digest = |fill: &str| format!("sha256:{}", fill.repeat(64));
     let state = json!({"state": {
         "generation": 1, "cancelled": false, "reschedules": 0,
@@ -503,25 +510,47 @@ fn other_built_in_records_are_protected_without_marking_the_rows_that_read_them(
         put_row("norn.OwnedRows", "m1", row(rows)),
         put_row("norn.NamingSeriesCounter", "s1", row(counter)),
         put_row("norn.ObservedTombstone", "d1", row(tombstone)),
+        put_row(
+            RULE_RUN,
+            "r1",
+            row(json!({"outcome": "decided", "detail": {"cost": 7}})),
+        ),
     ];
     store
-        .commit(&writes_batch(SCOPE, 11, writes))
+        .commit(&writes_batch(SCOPE, 13, writes))
         .expect("built-in");
-    let mut batch = writes_batch(
-        SCOPE,
-        12,
-        vec![put_row(NOTE, "n1", row(json!({"body": "done"})))],
-    );
-    batch.marking_reads = [
+    let read = [
+        (ACTION_CALL_TYPE, CALL),
+        ("norn.OwnedRows", "m1"),
+        (RULE_RUN, "r1"),
+        ("norn.ObservedTombstone", "d1"),
         ("norn.FunctionCommand", "c1"),
         ("norn.NamingSeriesCounter", "s1"),
-    ]
-    .map(|(object_type, id)| FactExpectation {
-        key: FactKey::new(object_type, id),
-        expected: FactVersion(1),
-    })
-    .to_vec();
-    store.commit(&batch).expect("note");
+    ];
+    for (object_type, id) in read {
+        let source = FactExpectation {
+            key: FactKey::new(object_type, id),
+            expected: FactVersion(1),
+        };
+        let fields = store
+            .read()
+            .object(MAIN_WORLD, object_type, id)
+            .expect("read")
+            .expect("record")
+            .values
+            .into_keys()
+            .collect();
+        let mut batch = writes_batch(
+            SCOPE,
+            14,
+            vec![put_row(NOTE, object_type, row(json!({"body": "done"})))],
+        );
+        batch.marking_reads = vec![source.clone()];
+        batch.marking_historical_reads = vec![source.clone()];
+        batch.marking_reference_reads = vec![source.clone()];
+        batch.marking_property_reads = vec![(source, fields)];
+        store.commit(&batch).expect("note");
+    }
     let found = |object_type: &str, id: &str, property: &str| {
         store
             .read()
@@ -531,6 +560,17 @@ fn other_built_in_records_are_protected_without_marking_the_rows_that_read_them(
             .remove(property)
             .expect("property")
     };
+    for (object_type, _) in read {
+        assert_eq!(
+            found(NOTE, object_type, "body"),
+            Vec::<String>::new(),
+            "{object_type}"
+        );
+    }
+    assert_eq!(found(ACTION_CALL_TYPE, CALL, "input"), [SECRET]);
+    for property in ["outcome", "detail"] {
+        assert_eq!(found(RULE_RUN, "r1", property), [UNKNOWN]);
+    }
     assert_eq!(found("norn.FunctionCommand", "c1", "state"), [UNKNOWN]);
     assert_eq!(found("norn.OwnedRows", "m1", "rowIds"), [UNKNOWN]);
     for property in ["scope", "current"] {
@@ -544,7 +584,6 @@ fn other_built_in_records_are_protected_without_marking_the_rows_that_read_them(
         ("norn.OwnedRows", "m1", "parentKey"),
         ("norn.NamingSeriesCounter", "s1", "objectType"),
         ("norn.ObservedTombstone", "d1", "key"),
-        (NOTE, "n1", "body"),
     ] {
         assert_eq!(
             found(object_type, id, property),
