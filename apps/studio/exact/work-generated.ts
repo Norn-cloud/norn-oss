@@ -446,7 +446,7 @@ function lineOf(from: GeneratedObject, item: CellRow, today: string, locale: str
   const state = stateOf(from, item), dates = days(from, item, item.id, locale).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
   const ahead = dates.filter(date => date.at > today)
   const told = ahead.length ? ahead.slice(0, 1) : dates.slice(-2), late = daysLate(from, item) ?? 0
-  return { id: item.id, title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(from, state),
+  return { id: item.id, field: money?.key ?? "", title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(from, state),
     note: (late > 0 ? told.filter(date => date.id === item.id + ":" + from.detail.late!.done) : told).map(date => date.label + " " + date.shown).join(" · "), late, amount: money ? cellText(money, item.values[money.key], item.values, locale) : "" }
 }
 

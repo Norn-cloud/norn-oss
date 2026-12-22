@@ -73,6 +73,7 @@ shape DetailOnward
 
 shape DetailLine
   id: string
+  field: string
   title: string
   code: string
   status: string
@@ -564,6 +565,7 @@ component RecordLines
   props
     lines: DetailLines
     openLink: action
+    explainAt: action
   state all = false
   action expand
     all = true
@@ -581,25 +583,28 @@ component RecordLines
           text formatNumber(lines.count, "decimal") font="type.meta" color="ink.muted"
         column gap=0 min-width=0
           for line in (all ? lines.items.concat(lines.more) : lines.items) key=line.id
-            button class=WorkLink width="100%" padding-top="space.md" padding-bottom="space.md" padding-left=0 padding-right=0 border-radius=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" color="ink.primary" press=openLink(lines.page, line.id) testId=`line-${line.id}`
-              column flex=1 min-width=0 gap="space.hair"
-                row gap="space.md" align-items="baseline" min-width=0
-                  text line.title font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                  if line.code != ""
-                    text line.code font="type.meta" color="ink.muted" flex-shrink=0 direction="ltr"
-                if line.note != "" or line.late > 0
-                  row gap="2px 10px" align-items="center" flex-wrap="wrap" min-width=0
-                    if line.note != ""
-                      text line.note font="type.meta" color="ink.muted" text-align="start" min-width=0 overflow-wrap="anywhere"
-                    if line.late > 0
-                      LateMark(days=line.late)
-              column align-items="flex-end" flex-shrink=0 gap="space.hair"
-                if line.amount != ""
-                  text line.amount font="type.strong" font-variant-numeric="tabular-nums" direction="ltr"
-                if line.status != ""
-                  row gap="space.sm" align-items="center"
-                    view class=Dot background-color=vizColor(line.tone) aria-hidden=true
-                    text line.status font="type.meta" color="ink.muted" white-space="nowrap"
+            row gap="space.lg" align-items="center" min-width=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
+              button class=WorkLink flex=1 min-width=0 padding-top="space.md" padding-bottom="space.md" padding-left=0 padding-right=0 border-radius=0 color="ink.primary" press=openLink(lines.page, line.id) testId=`line-${line.id}`
+                column flex=1 min-width=0 gap="space.hair"
+                  row gap="space.md" align-items="baseline" min-width=0
+                    text line.title font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                    if line.code != ""
+                      text line.code font="type.meta" color="ink.muted" flex-shrink=0 direction="ltr"
+                  if line.note != "" or line.late > 0
+                    row gap="2px 10px" align-items="center" flex-wrap="wrap" min-width=0
+                      if line.note != ""
+                        text line.note font="type.meta" color="ink.muted" text-align="start" min-width=0 overflow-wrap="anywhere"
+                      if line.late > 0
+                        LateMark(days=line.late)
+              if line.amount != "" or line.status != ""
+                column align-items="flex-end" flex-shrink=0 max-width="50%" gap="space.hair"
+                  if line.amount != ""
+                    OriginValue(label=(line.title + ": " + line.amount), press=explainAt("field", lines.page, line.id, line.field), tid=`origin-of-line-${line.id}`)
+                      text line.amount font="type.strong" font-variant-numeric="tabular-nums" direction="ltr"
+                  if line.status != ""
+                    OriginValue(label=(line.title + ". " + t("Status") + ": " + line.status), press=explainAt("field", lines.page, line.id, "@status"), tid=`origin-of-line-status-${line.id}`)
+                      view class=Dot background-color=vizColor(line.tone) aria-hidden=true
+                      text line.status font="type.meta" color="ink.muted" white-space="nowrap"
         if lines.more.length > 0 and !all
           button class=WorkLink align-self="flex-start" padding-left=0 padding-right=0 press=expand testId="record-lines-all"
             text t("Show all")
@@ -615,6 +620,7 @@ component RecordOverview
     canReveal: string[]
     seeAll: action
     explain: action
+    explainAt: action
     dir: string
   slot
   derive told = layers.facts.map(f => f.id)
@@ -627,7 +633,7 @@ component RecordOverview
         column gap=22 min-width=0
           if !worked or layers.visual != "steps"
             RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal, explain=explain)
-          RecordLines(lines=layers.lines, openLink=openLink)
+          RecordLines(lines=layers.lines, openLink=openLink, explainAt=explainAt)
       if layers.facts.length > 0
         view display="grid" grid-template-columns="repeat(2, minmax(0, 280px))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
           for fact in layers.facts key=fact.id
@@ -644,7 +650,7 @@ component RecordOverview
               view height=0
           else
             RecordActivity(entries=entries.slice(0, 3), more=false)
-      RecordLines(lines=layers.others, openLink=openLink)
+      RecordLines(lines=layers.others, openLink=openLink, explainAt=explainAt)
       RecordDetails(groups=rest, openLink=openLink, reveal=reveal, canReveal=canReveal, explain=explain)
         children
 

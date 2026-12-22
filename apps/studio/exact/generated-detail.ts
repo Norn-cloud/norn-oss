@@ -11,7 +11,7 @@ export type DetailStep = { id: string; label: string; state: "done" | "current" 
 export type DetailFact = { id: string; explained: boolean; label: string; value: string; icon: string; initials: string; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
   linkType: string; linkId: string; trend: TrendData; rise: string; from: string; notable: boolean; late: number }
 export type DetailOnward = { id: string; label: string; page: string; record: string }
-export type DetailLine = { id: string; title: string; code: string; status: string; tone: string; note: string; late: number; amount: string }
+export type DetailLine = { field: string; id: string; title: string; code: string; status: string; tone: string; note: string; late: number; amount: string }
 export type DetailLines = { label: string; page: string; count: number; open: number; next: string; late: number; ended: number; items: DetailLine[]; more: DetailLine[] }
 export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailVisual = "" | "limit" | "part" | "pair" | "locked" | "dates" | "steps"
