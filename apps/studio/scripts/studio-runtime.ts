@@ -3,6 +3,7 @@ import { recordAccess } from "../exact/records.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
 import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
 import { projectWidgets } from "./view-access.ts"
+import type { Outcome } from "../exact/studio-view.ts"
 import { StudioRequestSchema } from "../exact/studio-boundary.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
 import { resolveApps, dutyOf } from "./studio-ontology.ts"
@@ -28,7 +29,7 @@ import type { StudioSession } from "./studio-session.ts"
 
 type Runtime = {
   reports?:ReportCatalog
-  sources:readonly SourceModule[]; firstRoles:FirstRoles
+  sources:readonly SourceModule[]; firstRoles:FirstRoles; publishWaitSeconds:number
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
   launch:(home:string) => Promise<{ origin:string; close:() => Promise<void> }>
   sign:(session:StudioSession | null) => string
@@ -58,12 +59,14 @@ async function answered(url:string,init:RequestInit) {
   } catch (cause) { throw new Unanswered("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,publishWaitSeconds}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
   const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources)
   const trials = new Map<string,Trial>()
+  const answering = new Map<string,Promise<Outcome>>()
+  const published = new Map<string,{request:string;outcome:Outcome}>()
   const starting = new Set<string>()
   let closing = false
 
@@ -73,7 +76,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         throw Error("A checked publication is required.")
       const options=JSON.stringify({expectedVersion:version,...review})
       const {response,data} = await answered(cell + "/v1/cell/definitions:" + op + "?" + query,{
-        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(20000),
+        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(publishWaitSeconds * 1000),
         headers:{authorization:"Bearer " + sign(session),"content-type":"application/json"},
         body:'{"artifacts":' + artifacts + (options==="{}" ? "}" : ","+options.slice(1)),
       })
@@ -326,6 +329,13 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
     const editor = asEditor(authority,session)
     if (!editor) throw Error("You do not have permission to edit this workspace.")
+    const request = body && hash([session.pin,url.search,new TextDecoder().decode(body)])
+    if (request) {
+      const last = published.get(editor.id)
+      if (last?.request === request) return last.outcome
+      const running = answering.get(request)
+      if (running) return running
+    }
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
@@ -335,7 +345,14 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     let command
     try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
     catch { throw Error("Invalid Studio action.") }
-    return view.submit(command.stamp,command.input)
+    if (!request) throw Error("Invalid Studio action.")
+    const answer = view.submit(command.stamp,command.input)
+    answering.set(request,answer)
+    try {
+      const outcome = await answer
+      if (isRecord(command.input) && command.input.command === "publish") published.set(editor.id,{request,outcome})
+      return outcome
+    } finally { answering.delete(request) }
   }
   async function close() {
     closing = true

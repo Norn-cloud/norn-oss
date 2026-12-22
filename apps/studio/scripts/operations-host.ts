@@ -1,6 +1,6 @@
 import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
-import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
+import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken, type WorkClaims } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { FormRefusal } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
@@ -49,6 +49,7 @@ export type OperationsHostUser = {
   id: string
   name: string
   note?: string
+  opens?: boolean
   listed?: boolean
   workspaceRoles: Record<string, string[]>
 }
@@ -79,11 +80,12 @@ export type OperationsHostOptions = {
   root?: string
   binary?: string
   tokenLifetimeSeconds?: number
+  publishWaitSeconds?: number
 }
 
 type Cell = { origin: string; child: ReturnType<typeof Bun.spawn> }
 
-function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number) {
+function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number): WorkClaims {
   const subject = userSubject(session.user.id)
   return {
     iss: issuer,
@@ -216,6 +218,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const port = options.port ?? 8791
   if (host !== "127.0.0.1") throw Error("Work host is loopback only")
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error("Invalid operations host port")
+  const publishWaitSeconds = options.publishWaitSeconds ?? 20
+  if (!Number.isInteger(publishWaitSeconds) || publishWaitSeconds < 20 || publishWaitSeconds > 300) throw Error("Wait between 20 and 300 seconds for a publication")
   const studio = options.identity.kind === "studio" ? options.identity : null
   const shared = studio ? studioSession(studio) : null
   const origins = options.origins
@@ -629,7 +633,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           environmentId:workspace.environmentId,amr:"password",pin:"",
         }
         const runtime = await studioRuntime({
-          sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},
+          sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},publishWaitSeconds,
           root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),
           sign:session => signJwt(privateKey,issuer,workspace,session ?? recovery,[],30,true),

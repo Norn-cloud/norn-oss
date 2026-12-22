@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert"
 import type { AppRule, Blueprint } from "../exact/blueprint.ts"
+import type { SourceRule } from "../exact/studio-schema.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import { ruleSheet } from "../exact/rule-grid.ts"
 import { emptyPast, trialRow, type RuleInput } from "../exact/rule-table.ts"
@@ -7,6 +8,7 @@ import { modelSource, starterModel } from "./model-source.ts"
 import { form, type Active, type Result } from "./studio-form.ts"
 import { dutyOf, projectOf } from "./studio-ontology.ts"
 import { makeDesign } from "./studio-project.ts"
+import { applySourceRules, readSourceRules, rowTest } from "./source-rules.ts"
 import type { PastSource } from "./studio-past-records.ts"
 import { ruleTable } from "./studio-rule-table.ts"
 
@@ -128,4 +130,76 @@ assert.equal(app.model.rules.find(item => item.key === "too_large")!.off, true, 
 assert.deepEqual((await open().run("past", {})).past!.rows.map(item => item.key), ["same_person"])
 await open().run("set", edit("too_large", "live", "", "true"))
 assert(modelSource(app).includes(`code: "too_large"`))
-console.log("Rule table checks passed: past records, rules turned off, " + proved + " examples agree with the engine, edits, order, overlaps and saved tests.")
+
+app.model.fields.push({ key: "units", label: "Units", kind: "int", required: true }, { key: "budget", label: "Budget", kind: "int", required: true }, { key: "starts", label: "Starts", kind: "date", required: true }, { key: "ends", label: "Ends", kind: "date", required: true })
+app.model.rules = []
+const joined = [["amount * units", "gt", "40,000", "false"], ["amount * units", "gt", "budget", "true"], ["ends", "lt", "starts", "true"], ["ends", "gt", "2026-12-31", "false"], ["amount + units - budget", "ge", "900", "false"]] as const
+for (const [field, operator, value, other] of joined) await open().run("add", { ...edit("create", field, operator, value, "", "Stop " + app.model.rules.length), "edit.other": other })
+for (const [field, operator, value, other] of [["amount * units * budget", "gt", "1", "false"], ["amount * starts", "gt", "1", "false"], ["amount", "gt", "starts", "true"], ["amount", "gt", "$5", "false"]] as const)
+  await assert.rejects(open().run("add", { ...edit("create", field, operator, value, "", "Refused"), "edit.other": other }))
+assert.equal(app.model.rules.length, joined.length)
+const mixed = open()
+let agreed = 0
+for (const sample of mixed.sheet.samples) for (const values of [sample.refused, sample.passed]) {
+  const inputs = mixed.inputs(values), local = trialRow(mixed.sheet, inputs), engine = await mixed.run("try", Object.fromEntries(inputs.map(item => [item.key, item.value])))
+  assert.deepEqual([engine.outcome, engine.stopped], [local.outcome, local.row], sample.row)
+  agreed++
+}
+assert.equal(agreed, joined.length * 2)
+
+const orderInput = "units: Units, unit_cost: Money, currency: T.currency(), ordered_on: T.date(), promised_on: T.date()"
+const orderChecks = 'Norn.refuseIf(ctx.input.units <= 0, NoUnits), Norn.refuseIf(E.lt(ctx.input.promised_on, ctx.input.ordered_on), PromisedEarly), Norn.refuseIf(ctx.input.currency !== "USD", OtherCurrency), Norn.refuseIf(E.gt(E.mul(ctx.input.unit_cost, ctx.input.units), E.dec("40000.00")), OverLimit)'
+const orderValues = "units: ctx.input.units, unit_cost: ctx.input.unit_cost, currency: ctx.input.currency, ordered_on: ctx.input.ordered_on, promised_on: ctx.input.promised_on"
+const module = { path: "orders.norn.ts", source: `import { E, Norn, T } from "@norn/authoring/v2"
+
+const Text = T.text({ maxBytes: 120 })
+const Units = T.int({ lo: 0, hi: 100000 })
+const Money = T.decimal({ scale: 2, lo: "0.00", hi: "1000000.00" })
+const Cost = T.decimal({ scale: 2, lo: "0.00", hi: "1000000.00", currencySource: { property: "currency" } })
+
+export const orders = Norn.domain({ namespace: "orders", version: "1.0.0", scope: ["org", "environment"], access: "orders.reader" })
+export const NoUnits = Norn.refusal(orders, { code: "no_units", status: "precondition" })
+export const OverLimit = Norn.refusal(orders, { code: "over_limit", status: "precondition" })
+export const PromisedEarly = Norn.refusal(orders, { code: "promised_before_ordered", status: "precondition" })
+export const OtherCurrency = Norn.refusal(orders, { code: "other_currency", status: "precondition" })
+
+export const Order = Norn.object(orders, {
+  name: "Order",
+  implements: ["core.Process"],
+  properties: { id: Text, units: Units, unit_cost: Cost, currency: T.currency(), ordered_on: T.date(), promised_on: T.date() },
+})
+
+export const new_order = Norn.action(orders, {
+  id: "new_order",
+  access: "orders.permissions",
+  produces: { record: Order },
+  input: { reference: Text, ${orderInput} },
+  refusal: [NoUnits, PromisedEarly, OtherCurrency, OverLimit],
+  decide: ctx => ({
+    refuse: [${orderChecks}],
+    write: { record: { id: ctx.input.reference, ${orderValues} } },
+  }),
+})
+
+export const edit_order = Norn.action(orders, {
+  id: "edit_order",
+  access: "orders.permissions",
+  pins: { record: Order },
+  input: { ${orderInput} },
+  refusal: [NoUnits, PromisedEarly, OtherCurrency, OverLimit],
+  decide: ctx => ({
+    refuse: [${orderChecks}],
+    write: { record: { ${orderValues} } },
+  }),
+})
+` }, order = readSourceRules([module]).find(item => item.id === "orders.Order")!
+assert.ok(order.rows.length >= 3, "the source has rules to change")
+const changed = (row: (typeof order.rows)[number], test = rowTest(row)): SourceRule => ({ object: order.id, key: row.key, label: row.label, ...(row.source ? { source: row.source } : {}), by: "sam", at: "2026-01-01T00:00:00.000Z", ...test })
+for (const row of order.rows) assert.equal(applySourceRules([module], [changed(row)])[0]!.source, module.source, "an unchanged rule leaves the source as it is")
+const limit = order.rows.find(row => row.key === "over_limit")!, cap = rowTest(limit).conditions[0]!
+for (const value of ["0.01", "25000.00", "45000.00", "999999999.99"]) {
+  const [edited] = applySourceRules([module], [changed(limit, { ...rowTest(limit), conditions: [{ ...cap, value }] })])
+  const read = readSourceRules([edited!]).find(item => item.id === order.id)!
+  assert.deepEqual(read.rows.map(row => [row.key, rowTest(row)]), order.rows.map(row => [row.key, row === limit ? { ...rowTest(row), conditions: [{ ...cap, value }] } : rowTest(row)]), "one edit changes one rule, everywhere it applies")
+}
+console.log("Rule table checks passed: past records, rules turned off, " + proved + " examples agree with the engine, " + agreed + " calculated or compared ones too, source rules, edits, order, overlaps and saved tests.")

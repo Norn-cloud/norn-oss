@@ -243,17 +243,30 @@ component RuleEditor
   task lookAgain when watching and !busy key=stamp
     after(200, lookUp)
   action lookUp
+    waited = 0
     look(inputs.map(f => f.value))
   state waited = 0
   task countSeconds when looking key=waited
     after(1000, countSecond)
   action countSecond
     waited = waited + 1
+  state unanswered = false
+  task noticeTest when proving and !unanswered key=`${stamp}/${tested}`
+    after(5000, noteTest)
+  action noteTest
+    unanswered = true
+  action askAgain
+    unanswered = false
+    ask()
+  task settleTest when unanswered and !proving
+    after(1, clearTest)
+  action clearTest
+    unanswered = false
   action tryPast
-    waited = 0
     if watching
       lookUp()
     else
+      waited = 0
       watching = true
   action type(index: number, value: string)
     forget()
@@ -320,9 +333,9 @@ component RuleEditor
           text t("Rules") font="type.strong" role="heading" aria-level=1 flex=1 min-width=0
           if busy
             text t("Saving…") font="type.meta" color="ink.muted" role="status"
-          button class=StudioPress press=tryPast disabled=(busy or looking) border-radius="radius.pill" testId="rule-past"
+          button class=StudioPress press=tryPast disabled=(busy or (looking and waited < 5)) border-radius="radius.pill" testId="rule-past"
             image glyph("history") class=IconSmall aria-hidden=true
-            text (looking ? (waited > 1 ? t("Checking past records… {count} s", count=waited) : t("Checking past records…")) : t("Try on past records"))
+            text (looking and waited >= 5 ? t("No answer from Studio yet.") + " " + t("Try again") : looking ? (waited > 1 ? t("Checking past records… {count} s", count=waited) : t("Checking past records…")) : t("Try on past records"))
           button class=StudioPress press=addRule disabled=busy border-radius="radius.pill" testId="rule-add"
             image glyph("plus") class=IconSmall aria-hidden=true
             text t("Add rule")
@@ -342,7 +355,7 @@ component RuleEditor
               for line in drawn.past.left key=line
                 text line font="type.row" color="ink.muted" width="100%" min-width=0 overflow-wrap="anywhere" testId="rule-past-left"
           column gap="space.lg" min-width=0 min-height=0 padding=(compact ? 0 : "0px 0px space.xl")
-            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, min(height - 160, 96 + 46 * (sheet.rows.length + 1))), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
+            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, height - 100 - (drawn.past.title != "" and !looking ? 88 : 0) - (drawn.locked != "" ? 36 : 0) - 28 * min(4, drawn.notices.length)), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
             if drawn.locked != ""
               text drawn.locked font="type.meta" color="ink.muted" padding=(compact ? 0 : "0px space.xl") overflow-wrap="anywhere" testId="rule-locked"
             if drawn.notices.length > 0
@@ -372,6 +385,9 @@ component RuleEditor
               if current(drawn)
                 for word in drawn.words.filter(w => w.row == r.key) key=word.row
                   RuleStory(word=word, busy=busy, command=command)
+              if column == ""
+                for once in [`${r.key}/${r.label}`] key=once
+                  RuleName(rule=r, busy=busy, problem=(sent == "set" ? problem : ""), command=command)
               if column != "past"
                 RuleCard(rule=r, sheet=sheet, column=column, busy=busy, problem=(sent == "cell" ? problem : ""), command=command, fill=fill)
               if current(drawn) and !looking and drawn.own.title != ""
@@ -390,12 +406,18 @@ component RuleEditor
             for field in inputs.filter(f => f.key.startsWith("try.who.") and path.includes(f.key.slice(8))) key=field.key
               FlowField(field=field, label=(field.key == firstWho ? t("Created by") : ruleAction(field.key.slice(8), field.label)), choices=field.options, typed=false, empty="", changeValue=type, busy=busy)
           if current(drawn)
-            column gap="space.xs" min-width=0 padding="space.lg" border-radius="radius.well" background-color="surface.well" role="status" testId="rule-verdict"
-              row gap="space.md" align-items="center" min-width=0
-                image glyph(drawn.verdict.outcome == "allowed" ? "checkmark" : "close") class=IconControl color=(drawn.verdict.outcome == "allowed" ? "ink.emerald" : "ink.rose") aria-hidden=true
-                text drawn.verdict.title font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
-              text drawn.verdict.detail font="type.row" color="ink.primary" overflow-wrap="anywhere"
-              text (proofProblem != "" ? proofProblem : proof.outcome != "" and !proving ? t("Checked by the engine") : t("Checking…")) font="type.meta" color=(proofProblem != "" ? "ink.rose" : "ink.muted") overflow-wrap="anywhere" testId="rule-proof"
+            column gap="space.sm" min-width=0 padding="space.lg" border-radius="radius.well" background-color="surface.well" role="status" testId="rule-verdict"
+              if proof.outcome != "" and !proving
+                row gap="space.md" align-items="center" min-width=0
+                  image glyph(drawn.verdict.outcome == "allowed" ? "checkmark" : "close") class=IconControl color=(drawn.verdict.outcome == "allowed" ? "ink.emerald" : "ink.rose") aria-hidden=true
+                  text drawn.verdict.title font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
+                text drawn.verdict.detail font="type.row" color="ink.primary" overflow-wrap="anywhere"
+                text t("Checked by the engine") font="type.meta" color="ink.muted" testId="rule-proof"
+              else
+                text (proofProblem != "" and !proving ? proofProblem : unanswered ? t("No answer from Studio yet.") : t("Checking…")) font="type.row" color=(proofProblem != "" and !proving ? "ink.rose" : "ink.muted") overflow-wrap="anywhere" testId="rule-proof"
+                if unanswered or (proofProblem != "" and !proving)
+                  button class=StudioPress press=askAgain disabled=busy align-self="flex-start" testId="rule-ask-again"
+                    text t("Try again")
           if !sheet.source
             button class=StudioPress press=command("keep", "", "", "", "", "", "", "") disabled=(busy or proof.outcome == "") border-radius="radius.pill" align-self="flex-start" testId="rule-keep"
               text t("Save as test")
@@ -412,6 +434,32 @@ component RuleEditor
                   text (item.detail == "Allowed" ? t("Allowed") : item.detail.startsWith("Refused · ") ? t("Refused") + item.detail.slice(7) : item.detail) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 if item.tag != ""
                   text (item.tag == "Matched" ? t("Passed") : t("Changed")) font="type.meta" color=(item.tag == "Matched" ? "ink.emerald" : "ink.rose")
+
+component RuleName
+  props
+    rule: RuleRow
+    busy: bool
+    problem: string
+    command: action
+  state label = rule.label
+  action saying(next: string)
+    label = next
+  action save
+    if !busy and label.trim() != rule.label
+      command("set", rule.key, "label", "", "", label.trim(), "", "")
+  action entered(k: string, e: KeyboardEvent)
+    if k == "Enter" and !e.isComposing
+      save()
+  view
+    column gap="space.xs" min-width=0
+      text t("Refuse and say") font="type.row" color="ink.muted"
+      row gap="space.sm" align-items="center" min-width=0
+        input id="rule-name" class=StudioText value=label input=saying key=entered aria-label=t("Refuse and say") placeholder=t("What to change, or who can help") disabled=busy flex=1 min-width=0 testId="rule-name"
+        if label.trim() != rule.label
+          button class=StudioPress press=save disabled=busy border-radius="radius.pill" flex-shrink=0 testId="rule-name-save"
+            text t("Save")
+      if problem != "" and !busy
+        RuleMissing(text=problem, tid="rule-name")
 
 component RuleCard
   props
@@ -515,7 +563,7 @@ component RuleMeasure
     put(left, sign, id)
   view
     column gap="space.sm" min-width=0
-      OptionPicker(items=choices.map(f => PickItem(id=f.key, label=f.label, note="")).concat(sheet.source and numbers.length > 1 and like != "text" and like != "bool" and like != "date" ? [PickItem(id="@work", label=t("Calculation…"), note="")] : []), selected=(working ? "@work" : selected), label=label, empty=empty, entry=true, optional=false, typed=false, busy=busy, hintId=hintId, pick=choose, tid=tid)
+      OptionPicker(items=choices.map(f => PickItem(id=f.key, label=f.label, note="")).concat(numbers.length > 1 and like != "text" and like != "bool" and like != "date" ? [PickItem(id="@work", label=t("Calculation…"), note="")] : []), selected=(working ? "@work" : selected), label=label, empty=empty, entry=true, optional=false, typed=false, busy=busy, hintId=hintId, pick=choose, tid=tid)
       if working
         OptionPicker(items=numbers.map(f => PickItem(id=f.key, label=f.label, note="")), selected=left, label=t("First part"), empty=t("Choose a field"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=putLeft, tid=(tid + "-left"))
         row gap="space.sm" min-width=0
@@ -657,7 +705,7 @@ component RuleLine
             RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), kind=kind, value=value, typing=typing, busy=busy, wrong=(fault != ""), hintId=(fault == "" ? "" : faultId), tid=("rule-line-value-" + part.id))
         if !wordless(sign) and other
           RuleMeasure(sheet=sheet, selected=value, like=kind, skip=field, label=t("Compare with"), empty=t("Choose a field"), busy=busy, hintId=(fault == "" ? "" : faultId), pick=typing, tid=("rule-line-other-" + part.id))
-        if sheet.source and !wordless(sign) and kind != "bool"
+        if !wordless(sign) and kind != "bool"
           RuleTurn(other=other, busy=busy, turn=turn, tid=("rule-line-turn-" + part.id))
         if fault != ""
           text fault id=faultId role="alert" font="type.meta" color="ink.rose" overflow-wrap="anywhere" testId="rule-line-problem"
@@ -745,7 +793,7 @@ component RuleStart
               RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), kind=kind, value=value, typing=typing, busy=busy, wrong=(tried and unvalued), hintId="", tid="rule-start-value")
           if !wordless(sign) and other
             RuleMeasure(sheet=sheet, selected=value, like=kind, skip=field, label=t("Compare with"), empty=t("Choose a field"), busy=busy, hintId="", pick=typing, tid="rule-start-other")
-          if sheet.source and !wordless(sign) and kind != "bool"
+          if !wordless(sign) and kind != "bool"
             RuleTurn(other=other, busy=busy, turn=turn, tid="rule-start-turn")
         if tried and unvalued
           RuleMissing(text=t("Enter a value."), tid="rule-start-value")

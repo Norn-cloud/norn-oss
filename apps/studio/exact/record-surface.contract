@@ -125,6 +125,7 @@ shape WorkRow
   attention: bool
   next: string
   nextForm: string
+  icon: string
   lane: string
   aside: string
 

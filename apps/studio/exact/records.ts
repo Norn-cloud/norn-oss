@@ -1,5 +1,5 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
+import { checkModel, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
@@ -85,7 +85,7 @@ const edges: Partial<Record<Comparison["operator"], { kind: "most" | "least"; sh
 function brokenRule(app: AppDesign, code: string, input: Command["input"]): LimitText | undefined {
   const rule = enforcedRules(app.model).find(item => code === modelNamespace(app) + "." + item.key)
   const field = rule && app.model.fields.find(item => item.key === rule.field), edge = rule && edges[rule.operator]
-  if (!rule || !edge || field?.kind !== "int" || rule.conditions?.length || (rule.kind && rule.kind !== "condition")) return undefined
+  if (!rule || !edge || field?.kind !== "int" || rule.other || rule.conditions?.length || (rule.kind && rule.kind !== "condition")) return undefined
   const value = input[field.key], bound = Number(rule.value) + edge.shift
   if (typeof value !== "number" || (edge.kind === "most" ? value <= bound : value >= bound)) return undefined
   return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "" }
@@ -126,8 +126,7 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
 }
 
 export function matchesRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison) {
-  const field = fields.find(f => f.key === test.field)
-  return !!field && conditionMatches(values[test.field],field,test)
+  return comparisonHolds(values,fields,test)
 }
 
 function separationReason(app: AppDesign, action: string, values: Record<string, unknown>, context: WorkContext, independent = false) {

@@ -195,6 +195,7 @@ export type WorkItem = {
   lifecycle?: RecordLifecycle
   lane?: string
   aside?: string
+  icon?: string
   moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string
@@ -235,6 +236,7 @@ export type WorkAdapter = {
   namespace: string
   roles: readonly string[]
   actions: readonly string[]
+  reads?: readonly string[]
   stepNames?: readonly { id: string; label: string }[]
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>

@@ -29,7 +29,7 @@ const plainNumber: Show = value => formatNumber(value)
 export function figure(value: unknown, kind: string, currency: string): Figure {
   if (!currency) return { value: typeof value === "number" && Number.isFinite(value) ? value : typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value) ? Number(value) : null, show: plainNumber }
   const minor = kind === "int" ? value === null || value === undefined || value === "" ? undefined : Number(value) : Number(minorUnits(value, currency) ?? NaN)
-  return { value: minor !== undefined && Number.isSafeInteger(minor) ? minor : null, show: amount => money(amount, currency) }
+  return { value: minor !== undefined && Number.isSafeInteger(minor) ? minor : null, show: amount => money(Math.round(amount), currency) }
 }
 
 const signs: readonly [RegExp, string][] = [[/event|history|log$|step/i, "history"], [/person|people|employee|member|customer|supplier|vendor/i, "people"], [/order|purchase/i, "purchasing"],

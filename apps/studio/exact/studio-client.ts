@@ -1,5 +1,6 @@
 import { studioNavigation } from "./studio-navigation.ts"
-import { accountProfile } from "./dashboard.ts"
+import { accountProfile, SessionFailure } from "./dashboard.ts"
+import { reviewStory } from "./release-review.ts"
 import { emptyPast } from "./rule-table.ts"
 import type { Outcome, StudioPanel } from "./studio-view.ts"
 import { record, type Send } from "./work-session.ts"
@@ -10,9 +11,32 @@ class Refused extends Error {
   constructor(message: string, readonly field: string) { super(message) }
 }
 
+class Unheard extends Error {}
+
+const unheard = (error: unknown) => error instanceof Unheard || error instanceof TypeError ||
+  (error instanceof SessionFailure ? error.reason === "unavailable" : error instanceof Error && error.name === "FetchError")
+
+const publishingPause = 1000
+const publishingPauses = 60
+
+async function settledAccount(send: Send, left = publishingPauses): Promise<Awaited<ReturnType<typeof accountProfile>>> {
+  let status = 0
+  try {
+    return await accountProfile(async (path,init) => {
+      const response = await send(path,init)
+      status = response.status
+      return response
+    })
+  } catch (error) {
+    if (status !== 409 || left === 0) throw error
+  }
+  await new Promise<void>(resolve => { setTimeout(resolve,publishingPause) })
+  return settledAccount(send,left - 1)
+}
+
 async function request(send: Send,[pin,app,section,item]: Route, change?: {stamp:string;input:unknown}) {
   const confirm = async () => {
-    if (!pin || (await accountProfile(send)).pin !== pin) throw Error("Account changed. Reload to continue.")
+    if (!pin || (await settledAccount(send)).pin !== pin) throw Error("Account changed. Reload to continue.")
   }
   await confirm()
   const session = JSON.parse(pin)[2]
@@ -25,7 +49,7 @@ async function request(send: Send,[pin,app,section,item]: Route, change?: {stamp
   })
   if (response.status === 401 || response.status === 403 || response.status === 409)
     throw Error("Your session or workspace changed. Reload to continue.")
-  const data: unknown = await response.json()
+  const data: unknown = await response.json().catch(cause => { throw new Unheard("Studio did not answer.",{cause}) })
   await confirm()
   if (!record(data)) throw Error("Could not read the Studio response.")
   if (!response.ok) throw new Refused(typeof data.message === "string" ? data.message : "The change could not be completed.",typeof data.field === "string" ? data.field : "")
@@ -36,8 +60,8 @@ export async function studioView(send: Send,...args: Route) {
   const panel = await request(send,args)
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
-  const view = panel as StudioPanel
-  return {...view,access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ?? null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
+  const {story,...view} = panel as StudioPanel
+  return {...view,access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ?? null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],stories:story ? ["en","ar"].map(locale=>reviewStory(locale,story)) : [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 
 export async function studioEdit(send: Send,...args: [...Route,stamp:string,input:unknown]): Promise<Outcome> {
@@ -47,6 +71,7 @@ export async function studioEdit(send: Send,...args: [...Route,stamp:string,inpu
     if (data.ok !== true || !Array.isArray(data.lines)) throw Error("Refresh to confirm whether the command completed.")
     return {...data as Outcome,field:"",trace:(data as Outcome).trace ?? [],past:(data as Outcome).past ?? emptyPast()}
   } catch (error) {
+    if (unheard(error)) throw error
     return {ok:false,outcome:"",stopped:"",observed:"",checks:[],app,section,item,field:error instanceof Refused ? error.field : "",message:error instanceof Error ? error.message : "Check the connection and reload.",
       restart:false,lines:[],samples:[],trace:[],past:emptyPast()}
   }

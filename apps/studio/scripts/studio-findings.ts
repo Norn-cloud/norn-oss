@@ -16,6 +16,28 @@ function unique<T>(values: T[], key: (value: T) => string): T[] {
     return true
   })
 }
+export type WriteGap = { action: string; object: string; type: string }
+
+const spelled = (id: string) => (id.split(".").at(-1) ?? id).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replaceAll("_", " ").toLowerCase().replace(/^./, first => first.toUpperCase())
+function declaredActions(artifacts: unknown[]) {
+  return new Set(artifacts.map(object).flatMap(value => {
+    const data = value && payload(value), action = object(object(object(data?.extensions)?.["norn.v2/1.0.0"])?.action), contract = object(action?.contract)
+    return [text(contract?.actionId), text(data?.actionId)].filter(Boolean)
+  }))
+}
+export function writeGaps(report: unknown, artifacts: unknown[]) {
+  const rows = unique(checksOf(report).flatMap(checks => array(object(checks.redTeam)?.missingWritePolicies)).map(object)
+    .filter((value): value is JsonObject => value !== null && !!text(value.actionId)), value => text(value.actionId) + "/" + text(value.objectType))
+  const declared = declaredActions(artifacts), own: WriteGap[] = [], packs = new Map<string, WriteGap[]>()
+  for (const row of rows) {
+    const id = text(row.actionId), type = text(row.objectType), gap = { action: spelled(id), object: spelled(type), type }, pack = id.split(".")[0]!
+    if (declared.has(id)) own.push(gap)
+    else packs.set(pack, [...packs.get(pack) ?? [], gap])
+  }
+  return { own, packs: [...packs].map(([pack, gaps]) => spelled(pack) + " · " + gaps.map(gap => gap.action + " (" + gap.object + ")").join(", ")), count: rows.length }
+}
+export const isWriteGapLine = (line: DiagnosticLine, count: number) => line.code === "verification.analysis.advisory" && new RegExp("^redTeam reported " + count + " missingWritePolicies findings?$", "i").test(line.message)
+
 function checksOf(report: unknown): JsonObject[] {
   const root = object(report)
   if (!root) return []
