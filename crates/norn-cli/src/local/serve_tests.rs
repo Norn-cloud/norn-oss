@@ -1250,7 +1250,7 @@ export const counts = Norn.view(serve, {
     );
     assert_eq!(
         run(&db, Some(&updated), false),
-        json!({"ok": true, "output": {}, "receiptHash": original["receiptHash"]})
+        json!({"ok": true, "output": {}, "receiptHash": original["receiptHash"], "commitSeq": original["commitSeq"]})
     );
     let later = written_at + 1;
     let reopened = boot_durable_cell(

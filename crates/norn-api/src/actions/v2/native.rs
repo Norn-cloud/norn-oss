@@ -37,7 +37,11 @@ pub(super) fn http<E: SqlEngine>(
 
 fn response(result: Result<Option<ActionReceipt>, Refusal>) -> (StatusCode, String) {
     match result {
-        Ok(Some(done)) => wire::committed(&done.output, &done.receipt.receipt_hash),
+        Ok(Some(done)) => wire::committed(
+            &done.output,
+            &done.receipt.receipt_hash,
+            done.receipt.commit_seq,
+        ),
         Ok(None) => wire::preflight(),
         Err(error) => wire::denied(
             StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
