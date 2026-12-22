@@ -1415,7 +1415,7 @@ component RecordHeading
     lead: string
     leadLabel: string
   view
-    row gap="space.lg" align-items="flex-start" flex=1 min-width=212
+    row gap="space.lg" align-items="flex-start" flex="1 1 24rem" min-width=0
       ObjectMark(initials="", icon=icon, size="header")
       column gap="space.xs" flex=1 min-width=0
         text title role="heading" aria-level=1 font="type.hero" overflow-wrap="anywhere"
