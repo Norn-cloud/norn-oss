@@ -9,7 +9,7 @@ try {
   const [alex,sam,kim,pat] = await Promise.all(["alex","sam","kim","pat"].map(id => login(host!,id)))
   const outcomes = await securityProof({alex:alex!,sam:sam!,kim:kim!,pat:pat!})
   for (const outcome of outcomes) console.log((outcome.passed ? "pass" : "FAIL") + " · " + outcome.label + " · " + outcome.detail)
-  if (outcomes.length !== 7 || outcomes.some(outcome => !outcome.passed)) process.exitCode = 1
+  if (outcomes.length !== 10 || outcomes.some(outcome => !outcome.passed)) process.exitCode = 1
 } finally {
   await host?.close()
   await rm(home,{recursive:true,force:true})

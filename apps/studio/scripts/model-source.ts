@@ -14,10 +14,11 @@ const nativeType = {
   date:"T.date()",
 } satisfies Record<AppField["kind"],string>
 const fieldType = (field: AppField) => nativeType[field.kind]
-const properties = (fields: AppField[], typed: (field: AppField) => string = fieldType) => [
+const labelType = "T.text({ maxBytes: 120 })"
+const properties = (fields: AppField[], typed: (field: AppField) => string = fieldType, label = labelType) => [
   `id: T.text({ maxBytes: 120 })`,
   `code: T.text({ maxBytes: 120 })`,
-  `label: T.text({ maxBytes: 120 })`,
+  `label: ${label}`,
   `reference: T.text({ maxBytes: 120 })`,
   ...fields.map(field => `${field.key}: ${typed(field)}`),
   `stage: T.text({ maxBytes: 24 })`,
@@ -207,7 +208,8 @@ export const ${prefix}Record = Norn.object(${prefix}domain, {
   name: "Record",
   implements: [${quote(model.steps.length ? "core.Process" : "canon.Catalog")}],
   properties: {
-    ${properties(model.fields,field => security.fieldType(namespace,"Record",field.key,fieldType(field)))},
+    ${properties(model.fields,field => security.fieldType(namespace,"Record",field.key,fieldType(field)),
+      titleField ? security.fieldType(namespace,"Record",titleField.key,labelType) : labelType)},
   },
   unique: [["reference"]],
   invariants: { ${invariants.join(", ")} },

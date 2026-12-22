@@ -105,9 +105,20 @@ export async function securityProof(users: { alex: Session; sam: Session; kim: S
     detail: "kim · read " + masked.status + " account=" + value(masked.data, "account") + " · reveal " + kimReveal.status })
   await record({ id: "revealed", label: "Marked field is visible with the reveal grant", passed: patRead.status === 200 && patReveal.status === 200 && shown.includes("ACCT-100042"),
     detail: "pat · read account=" + value(patRead.data, "account") + " · reveal " + patReveal.status + " " + shown })
-  await alex.run("security", "policy:audit", "save", { ["act:duty_auditor:" + namespace + ".approve"]: "no" }, app)
+  const message = (error: unknown) => error instanceof Error ? error.message : String(error)
+  await alex.run("security", "policy:audit", "save", { "read:duty_auditor": "no", "reveal:duty_auditor:account_number": "no" }, app)
+  const emptied = await publish(alex).then(() => "published", message)
+  const kept = await (await host(pat)).reveal("req-1", "account")
+  await record({ id: "emptied", label: "Leaving a live policy out is refused while the cell still enforces it", passed: emptied.includes("stays active in the cell") && kept.status === 200,
+    detail: "alex · publish · " + emptied.slice(0, 200) + " · pat · reveal " + kept.status })
+  await alex.run("releases", "@", "discard", { discard: "confirm" })
+  const removed = await alex.run("security", "policy:audit", "delete", {}, app).then(() => "deleted", message)
+  await record({ id: "deleted", label: "Deleting a live policy is refused", passed: removed.includes("Policy Audit is live, and the cell keeps every installed policy."), detail: "alex · delete · " + removed.slice(0, 200) })
+  await alex.run("security", "policy:audit", "save", { ["act:duty_auditor:" + namespace + ".approve"]: "no", "reveal:duty_auditor:account_number": "no" }, app)
   await publish(alex)
   const revoked = await (await host(pat)).act("approve", "req-2", 3, { previous: 2 })
   await record({ id: "revoked", label: "Revoked grant is refused on the next request", passed: revoked.status === 403, detail: "pat · approve after revoke · " + revoked.status })
+  const hidden = await (await host(pat)).reveal("req-1", "account")
+  await record({ id: "unrevealed", label: "Revoked reveal is refused on the next request", passed: hidden.status === 403, detail: "pat · reveal after revoke · " + hidden.status })
   return outcomes
 }

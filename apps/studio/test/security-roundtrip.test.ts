@@ -6,6 +6,8 @@ import { typedSecurity } from "../scripts/security-source.ts"
 import { checkSecurity, readSecurity, securityCatalogs, separationSummary } from "../exact/security-model.ts"
 import { projectOf } from "../scripts/studio-ontology.ts"
 import { compileSource as compile, rebuildFixture as fixture } from "./native-compile.ts"
+import { draftRelation } from "../scripts/studio-compile.ts"
+import { exactDir, studioHarness } from "./studio-harness.ts"
 
 const target = /export const RequestsPolicy = Norn\.access\(purchasing, \{[\s\S]*?\n\}\)\n/
 const text = { kind: "text", maxBytes: 256 } as const
@@ -115,3 +117,17 @@ test("an action with two pins separates people recorded on the binding the autho
   expect(() => checkSecurity(checker)).toThrow("Choose a text field of Supplier that records who asked.")
   expect(() => compile(policy('binding: "request", ').replace('      { action: Reject, requesterField: "requester" },', '      { action: Approve, requesterField: "requester" },\n      { action: Reject, requesterField: "requester" },'))).toThrow(/NORN-V2-ACCESS[\s\S]*purchasing\.Supplier/)
 }, 120_000)
+
+test("marking the title field also masks the catalogue label the cell stores beside it", async () => {
+  const h = studioHarness()
+  try {
+    await h.run("apps", "+records", "create", { title: "Requests", workflow: "approval" })
+    const labels = () => draftRelation(exactDir, h.project()).objects.find(object => object.id === "company_requests.Record")!.fields.filter(field => field.markings.length).map(field => field.id).sort()
+    expect(labels()).toEqual([])
+    await h.run("model", "+", "save", { label: "Amount", kind: "int" }, "requests")
+    await h.run("markings", "+", "save", { label: "Private", key: "private", "field:Record:amount": "yes" }, "requests")
+    expect(labels()).toEqual(["amount"])
+    await h.run("markings", "marking:private", "save", { "field:Record:name": "yes" }, "requests")
+    expect(labels()).toEqual(["amount", "label", "name"])
+  } finally { h.close() }
+}, 60_000)
