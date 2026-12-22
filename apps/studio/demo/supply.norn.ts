@@ -74,6 +74,9 @@ export const StepEvent = Norn.object(supply, {
   properties: {
     record_ref: Text, revision: Revision, step_key: Step, step_label: Text,
     from_stage: Word, to_stage: Word, actor_id: Person, occurred_at: T.instant(),
+    currency: T.currency(),
+    product: T.option(Text), units: T.option(Units), unit_cost: T.option(UnitAmount), unit_price: T.option(UnitAmount),
+    order_total: T.option(Total), unit_margin: T.option(Margin), ordered_on: T.option(T.date()), promised_on: T.option(T.date()),
   },
   links: { record: T.link(PurchaseOrder, "one") },
   unique: [["record_ref", "revision"]],
@@ -113,7 +116,10 @@ export const new_order = Norn.action(supply, {
       stage: "draft", revision: 1, created_by: ctx.actor.id, updated_by: ctx.actor.id, updated_at: ctx.now,
     }, event: {
       record: ctx.input.reference, record_ref: ctx.input.reference, revision: 1, step_key: "create", step_label: "Created",
-      from_stage: "", to_stage: "draft", actor_id: ctx.actor.id, occurred_at: ctx.now,
+      from_stage: "", to_stage: "draft", actor_id: ctx.actor.id, occurred_at: ctx.now, currency: ctx.input.currency,
+      product: ctx.input.product, units: ctx.input.units, unit_cost: ctx.input.unit_cost, unit_price: ctx.input.unit_price,
+      order_total: E.mul(ctx.input.unit_cost, ctx.input.units), unit_margin: E.sub(ctx.input.unit_price, ctx.input.unit_cost),
+      ordered_on: ctx.input.ordered_on, promised_on: ctx.input.promised_on,
     } },
   }),
 })
@@ -143,7 +149,10 @@ export const bring_in = Norn.action(supply, {
       stage: "received", revision: 1, created_by: ctx.actor.id, updated_by: ctx.actor.id, updated_at: ctx.now,
     }, event: {
       record: ctx.input.reference, record_ref: ctx.input.reference, revision: 1, step_key: "bring_in", step_label: "Brought in",
-      from_stage: "", to_stage: "received", actor_id: ctx.actor.id, occurred_at: ctx.now,
+      from_stage: "", to_stage: "received", actor_id: ctx.actor.id, occurred_at: ctx.now, currency: ctx.input.currency,
+      product: ctx.input.product, units: ctx.input.units, unit_cost: ctx.input.unit_cost, unit_price: ctx.input.unit_price,
+      order_total: E.mul(ctx.input.unit_cost, ctx.input.units), unit_margin: E.sub(ctx.input.unit_price, ctx.input.unit_cost),
+      ordered_on: ctx.input.ordered_on, promised_on: ctx.input.promised_on,
     } },
   }),
 })
@@ -169,7 +178,10 @@ export const edit = Norn.action(supply, {
       revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now,
     }, event: {
       record: ctx.record, record_ref: ctx.record.reference, revision: ctx.record.revision + 1, step_key: "edit", step_label: "Edited",
-      from_stage: "draft", to_stage: "draft", actor_id: ctx.actor.id, occurred_at: ctx.now,
+      from_stage: "draft", to_stage: "draft", actor_id: ctx.actor.id, occurred_at: ctx.now, currency: ctx.record.currency,
+      product: ctx.input.product, units: ctx.input.units, unit_cost: ctx.input.unit_cost, unit_price: ctx.input.unit_price,
+      order_total: E.mul(ctx.input.unit_cost, ctx.input.units), unit_margin: E.sub(ctx.input.unit_price, ctx.input.unit_cost),
+      ordered_on: ctx.input.ordered_on, promised_on: ctx.input.promised_on,
     } },
   }),
 })
@@ -188,7 +200,7 @@ export const submit = Norn.action(supply, {
       revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now,
     }, event: {
       record: ctx.record, record_ref: ctx.record.reference, revision: ctx.record.revision + 1, step_key: "submit", step_label: "Send for approval",
-      from_stage: "draft", to_stage: "pending", actor_id: ctx.actor.id, occurred_at: ctx.now,
+      from_stage: "draft", to_stage: "pending", actor_id: ctx.actor.id, occurred_at: ctx.now, currency: ctx.record.currency,
     } },
   }),
 })
@@ -207,7 +219,7 @@ export const withdraw = Norn.action(supply, {
       revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now,
     }, event: {
       record: ctx.record, record_ref: ctx.record.reference, revision: ctx.record.revision + 1, step_key: "withdraw", step_label: "Withdraw",
-      from_stage: "pending", to_stage: "draft", actor_id: ctx.actor.id, occurred_at: ctx.now,
+      from_stage: "pending", to_stage: "draft", actor_id: ctx.actor.id, occurred_at: ctx.now, currency: ctx.record.currency,
     } },
   }),
 })
@@ -226,7 +238,7 @@ export const approve = Norn.action(supply, {
       revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now,
     }, supplier: { on_order: E.add(ctx.supplier.on_order, ctx.record.order_total) }, event: {
       record: ctx.record, record_ref: ctx.record.reference, revision: ctx.record.revision + 1, step_key: "approve", step_label: "Approve",
-      from_stage: "pending", to_stage: "approved", actor_id: ctx.actor.id, occurred_at: ctx.now,
+      from_stage: "pending", to_stage: "approved", actor_id: ctx.actor.id, occurred_at: ctx.now, currency: ctx.record.currency,
     } },
   }),
 })
@@ -245,7 +257,7 @@ export const decline = Norn.action(supply, {
       revision: ctx.record.revision + 1, updated_by: ctx.actor.id, updated_at: ctx.now,
     }, event: {
       record: ctx.record, record_ref: ctx.record.reference, revision: ctx.record.revision + 1, step_key: "decline", step_label: "Decline",
-      from_stage: "pending", to_stage: "declined", actor_id: ctx.actor.id, occurred_at: ctx.now,
+      from_stage: "pending", to_stage: "declined", actor_id: ctx.actor.id, occurred_at: ctx.now, currency: ctx.record.currency,
     } },
   }),
 })
@@ -310,6 +322,15 @@ export const labels = Norn.lexicon(supply, {
     { target: { kind: "property", objectType: "supply.StepEvent", property: "to_stage" }, label: { en: "To stage", ar: "إلى مرحلة" } },
     { target: { kind: "property", objectType: "supply.StepEvent", property: "actor_id" }, label: { en: "Done by", ar: "نفّذها" } },
     { target: { kind: "property", objectType: "supply.StepEvent", property: "occurred_at" }, label: { en: "Done at", ar: "وقت التنفيذ" } },
+    { target: { kind: "property", objectType: "supply.StepEvent", property: "product" }, label: { en: "Product", ar: "المنتج" } },
+    { target: { kind: "property", objectType: "supply.StepEvent", property: "units" }, label: { en: "Units", ar: "الوحدات" } },
+    { target: { kind: "property", objectType: "supply.StepEvent", property: "unit_cost" }, label: { en: "Cost per unit", ar: "تكلفة الوحدة" } },
+    { target: { kind: "property", objectType: "supply.StepEvent", property: "unit_price" }, label: { en: "Sale price per unit", ar: "سعر بيع الوحدة" } },
+    { target: { kind: "property", objectType: "supply.StepEvent", property: "order_total" }, label: { en: "Order cost", ar: "تكلفة الطلب" } },
+    { target: { kind: "property", objectType: "supply.StepEvent", property: "unit_margin" }, label: { en: "Margin per unit", ar: "هامش الوحدة" } },
+    { target: { kind: "property", objectType: "supply.StepEvent", property: "ordered_on" }, label: { en: "Ordered", ar: "تاريخ الطلب" } },
+    { target: { kind: "property", objectType: "supply.StepEvent", property: "promised_on" }, label: { en: "Promised", ar: "موعد التسليم" } },
+    { target: { kind: "property", objectType: "supply.StepEvent", property: "currency" }, label: { en: "Currency", ar: "العملة" } },
     { target: { kind: "action", actionId: "supply.new_order" }, label: { en: "New order", ar: "طلب جديد" } },
     { target: { kind: "action", actionId: "supply.bring_in" }, label: { en: "Bring in a past order", ar: "إضافة طلب سابق" } },
     { target: { kind: "action", actionId: "supply.edit" }, label: { en: "Edit", ar: "تعديل" } },
