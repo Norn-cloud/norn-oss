@@ -17,14 +17,16 @@ import { objectGrants } from "./studio-permissions.ts"
 import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts"
 import { rebaseDraft } from "./studio-rebase.ts"
 import { accessChanges } from "./studio-access-map.ts"
-import { advisorySummary, findings } from "./studio-findings.ts"
+import { advisorySummary, findings, isWriteGapLine, writeGaps, type WriteGap } from "./studio-findings.ts"
+import { releaseStory, ruleEffects, type StoryReaders } from "./studio-release-story.ts"
+import type { RuleEffect } from "../exact/release-review.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { Unanswered, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
-export type Review = { digest: string; groups: ReleaseGroup[]; details: string[]; plan: DefinitionsPlan }
+export type Review = { digest: string; groups: ReleaseGroup[]; plan: DefinitionsPlan; coverage: string[]; gaps: WriteGap[]; effects: RuleEffect[] }
 
 type Preview = Review & { binding:string; impactContext:string; artifacts:string }
 type Row = { revision: number; content: string; digest: string }
@@ -338,15 +340,19 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
         warn.push(object.name + " · Independent review needs a second person.")
       return warn
     })
-    const details = findings(compiled.report, JSON.parse(compiled.artifacts), plan.diagnostics)
+    const installed = JSON.parse(compiled.artifacts), gaps = writeGaps(compiled.report, installed)
+    const lines = plan.diagnostics.filter(line => !isWriteGapLine(line, gaps.count))
+    const details = findings(compiled.report, installed, lines)
     const groups = [
       ...draftGroups(editor.id,project),
       releaseGroup("Existing records in affected types",records,"caution"),
       ...impactGroups(target,live,editor.id,plan,capabilities,evidence),
-      releaseGroup("Advisories",[...coverage,...plan.diagnostics.map(advisorySummary)],"warning"),
+      releaseGroup("Advisories",[...coverage,...lines.map(advisorySummary)],"warning"),
+      releaseGroup("Built-in packs · actions without an access rule",gaps.packs),
+      releaseGroup("Access and object lineage",details),
     ].filter(group=>group.rows.length)
-    const digest = hash([impactContext,plan,evidence,groups,details])
-    return { reviewed:{ digest,groups,details,plan,impactContext,binding:session.binding,artifacts:compiled.artifacts }, compiled, project, nextReports }
+    const digest = hash([impactContext,plan,evidence,groups,gaps])
+    return { reviewed:{ digest,groups,plan,gaps:gaps.own,coverage,effects:[] as RuleEffect[],impactContext,binding:session.binding,artifacts:compiled.artifacts }, compiled, project, nextReports }
   }
   function activeReview(actor:string,binding:string) {
     const preview=previews.get(actor)
@@ -363,9 +369,19 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       if (!(error instanceof Unanswered) && previews.get(actor)===preview) previews.delete(actor)
     }
   }
-  async function review(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession) {
+  function story(actor:string,project:Blueprint,binding:string) {
+    const review=activeReview(actor,binding), groups=draftGroups(actor,project)
+    const lines=(label:string,tone?:string)=>groups.filter(group=>group.label===label && (!tone || group.tone===tone)).flatMap(group=>group.rows.map(row=>row.label))
+    return releaseStory(live.blueprint,project,sources(project),{
+      gains:lines("People who gain access"),losses:lines("People who lose access"),model:[...lines("Removed declarations"),...lines("Model changes")],
+      concerns:[...review?.coverage ?? [],...review ? lines("Saved tests","caution") : []],...review ? {effects:review.effects,gaps:review.gaps} : {},
+    })
+  }
+  async function review(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession,readers?:StoryReaders) {
     previews.delete(editor.id)
-    const {reviewed} = await inspect(editor,stamp,native,session)
+    const {reviewed,project} = await inspect(editor,stamp,native,session)
+    if (readers) reviewed.effects = await ruleEffects(live.blueprint,project,sources(project),reviewed.artifacts,people,readers)
+    assertCurrent(editor,stamp)
     previews.set(editor.id,reviewed)
     return reviewed
   }
@@ -434,7 +450,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
-    active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
+    active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups, story,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite,
     previousAccess,saveAccess,reviewed:activeReview,revalidate,

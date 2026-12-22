@@ -1,3 +1,4 @@
+import type { ReleaseStory } from "./release-review.ts"
 import type { PastReport, RuleSheet } from "./rule-table.ts"
 import type { ReviewReading, ReviewSource } from "./review.ts"
 import type { AppTerm } from "./blueprint.ts"
@@ -48,6 +49,7 @@ export type Control = Pick & { tone: "primary" | "quiet" | "danger" }
 export type ReleaseGroup = { label:string; tone:"normal"|"warning"|"caution"|"grant"|"remove"|"receipt"; rows:Pick[] }
 export type StudioPanel = Selection & {
   releaseGroups?: ReleaseGroup[]
+  story?: ReleaseStory | null
   starters?: Entry[]
   actionOverview?: ActionOverview | null
   path?: GraphInput | null

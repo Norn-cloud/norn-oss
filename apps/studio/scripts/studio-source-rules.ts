@@ -45,7 +45,7 @@ function savedText(field: Measure, value: unknown): string | undefined {
   return String(value)
 }
 
-async function tryPast(object: SourceObject, live: SourceObject, source: SourcePast, stamp: string, app: string, fill: (action: string, values: Record<string, string>) => string[]): Promise<PastReport> {
+export async function tryPast(object: SourceObject, live: SourceObject, source: SourcePast, stamp: string, app: string, fill: (action: string, values: Record<string, string>) => string[], watch?: (row: CellRow, refused: boolean, change: string) => void): Promise<PastReport> {
   const fields = asked(object), rows = object.rows, now = probeOf(object, rows), then = probeOf(live, live.rows), bench = ruleBench(object.fields)
   let missing = 0, broken = source.broken
   const known = source.rows.flatMap(row => {
@@ -82,6 +82,7 @@ async function tryPast(object: SourceObject, live: SourceObject, source: SourceP
     const change = hits.length && !gone.length ? "added" : ""
     const named = { id: String(row.values.reference ?? row.id), title: String(row.values.label ?? row.values.reference ?? row.id) }
     const facts = (rule: RuleRow) => usedMeasures([rule]).map(key => ({ field: key, value: String(bench.read(Object.fromEntries(fields.map(field => [field.key, field.kind === "int" ? Number(values[field.key]) : field.kind === "bool" ? values[field.key] === "true" : values[field.key]!])), key) ?? "") }))
+    watch?.(row, !!hits.length, change || (gone.length && !hits.length ? "freed" : ""))
     if (hits.length) refused++
     if (change) added++
     let first = true

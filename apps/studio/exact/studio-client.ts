@@ -1,5 +1,6 @@
 import { studioNavigation } from "./studio-navigation.ts"
 import { accountProfile } from "./dashboard.ts"
+import { reviewStory } from "./release-review.ts"
 import { emptyPast } from "./rule-table.ts"
 import type { Outcome, StudioPanel } from "./studio-view.ts"
 import { record, type Send } from "./work-session.ts"
@@ -37,7 +38,7 @@ export async function studioView(send: Send,...args: Route) {
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
   const view = panel as StudioPanel
-  return {...view,access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ?? null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
+  return {...view,access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ?? null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],stories:view.story ? ["en","ar"].map(locale=>reviewStory(locale,view.story!)) : [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 
 export async function studioEdit(send: Send,...args: [...Route,stamp:string,input:unknown]): Promise<Outcome> {

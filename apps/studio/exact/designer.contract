@@ -12,6 +12,7 @@ use Graph, GraphInput, GraphCard, GraphFact, GraphLink from "./graph.contract"
 use StepPanel, RunPanel, TraceStep, FlowCase, flowWord, flowWords, traceMarks from "./flow-panel.contract"
 use EvidenceMap, ReviewAlert, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
 use AccessPage, AccessView from "./access.contract"
+use ReleaseGroup, ReleaseSummary, ReleaseDetails, ReleaseReview, ReviewStory from "./release-review.contract"
 
 fn domainCommand(raw: string): string = raw == "Add field" ? t("Add field") : raw == "Add interface" ? t("Add interface") : raw == "Add key field" ? t("Add key field") : raw == "Add member" ? t("Add member") : raw == "Add numbering series" ? t("Add numbering series") : raw == "Add object" ? t("Add object") : raw == "Add owned collection" ? t("Add owned collection") : raw == "Add relationship" ? t("Add relationship") : raw == "Add setting" ? t("Add setting") : raw == "Add unique key" ? t("Add unique key") : raw == "Check model" ? t("Check model") : raw == "Create domain" ? t("Create domain") : raw == "Create interface" ? t("Create interface") : raw == "Create object" ? t("Create object") : raw == "Delete domain" ? t("Delete domain") : raw == "Delete field" ? t("Delete field") : raw == "Delete interface" ? t("Delete interface") : raw == "Delete object" ? t("Delete object") : raw == "Delete setting" ? t("Delete setting") : raw == "Edit nested type" ? t("Edit nested type") : raw == "Edit type" ? t("Edit type") : raw == "Implement interface" ? t("Implement interface") : raw == "Install a pack" ? t("Install a pack") : raw == "Remove collection" ? t("Remove collection") : raw == "Remove interface" ? t("Remove interface") : raw == "Remove key" ? t("Remove key") : raw == "Remove last field" ? t("Remove last field") : raw == "Remove numbering series" ? t("Remove numbering series") : raw == "Remove relationship" ? t("Remove relationship") : raw == "Save collection" ? t("Save collection") : raw == "Save domain" ? t("Save domain") : raw == "Save field" ? t("Save field") : raw == "Save interface" ? t("Save interface") : raw == "Save key" ? t("Save key") : raw == "Save properties" ? t("Save properties") : raw == "Save relationship" ? t("Save relationship") : raw == "Save series" ? t("Save series") : raw == "Save setting" ? t("Save setting") : raw == "Save type" ? t("Save type") : raw
 
@@ -77,11 +78,6 @@ shape MappingSample
   error: string
   steps: ReviewReading[]
 
-shape ReleaseGroup
-  label: string
-  tone: string
-  rows: StudioChoice[]
-
 shape StudioPanel
   actionOverview: option<ActionOverview>
   path: option<GraphInput>
@@ -89,6 +85,7 @@ shape StudioPanel
   cases: StudioEntry[]
   starters: StudioEntry[]
   releaseGroups: ReleaseGroup[]
+  stories: ReviewStory[]
   decisions: DecisionRow[]
   samples: MappingSample[]
   rail: WorkspaceViews
@@ -1071,8 +1068,10 @@ component Designer
                           for graph in panel.graphs key=graph.title
                             if graph.facts.length > 0 and !panel.item.includes("/transition/")
                               FlowFacts(graph=graph)
-                          if panel.releaseGroups.length > 0
-                            ReleaseSummary(groups=panel.releaseGroups, canInspect=(panel.item == "@" and panel.review != ""), inspect=pickItem, busy=busy, compact=compact)
+                          for told in panel.stories.filter(s => s.locale == locale) key=told.locale
+                            ReleaseReview(story=told, open=goTo, busy=busy, compact=compact)
+                          if panel.releaseGroups.length > 0 and panel.stories.length == 0
+                            ReleaseSummary(groups=panel.releaseGroups, compact=compact)
                           if flowing and !running
                             StepPanel(fields=(onField ? values.map(f => StudioInput(f, hint=(f.key == faulty ? "! " + notice : ""))) : values), terms=panel.terms, checks=panel.decisions, fresh=panel.item.includes("/"), changeValue=changeValue, openRule=openRule, explain=explain, toggleExplain=toggleExplain, busy=busy)
                           if flowing and !running and panel.notes.length > 0
@@ -1122,6 +1121,8 @@ component Designer
                               else
                                 button class=StudioLink press=changeValue(field.index, "confirm") align-self="flex-start" disabled=busy testId="studio-request-discard" padding="5px 0"
                                   text t("Discard draft…") color="ink.muted" font="type.meta"
+                          if panel.releaseGroups.length > 0 and panel.stories.length > 0
+                            ReleaseDetails(groups=panel.releaseGroups, compact=compact)
 
 
                           if !ontology and panel.starters.length > 0 and !beside
@@ -1245,36 +1246,6 @@ component StarterPreview
               text step.tag font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             text step.detail font="type.meta" color="ink.muted" padding-top=3
       text (workflow == "approval" ? t("Assign people after creating the app. A different person must approve each record.") : t("Assign editors after creating the app. You can add review steps later.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-
-fn releaseHeading(raw: string): string = raw == "People who gain access" ? t("People who gain access") : raw == "People who lose access" ? t("People who lose access") : raw
-
-component ReleaseSummary
-  props
-    groups: ReleaseGroup[]
-    compact: bool
-    canInspect: bool
-    inspect: action
-    busy: bool
-  resource writing = exactPage() as shape Writing
-  view
-    column min-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId="studio-release-summary"
-      for group in groups key=group.label
-        row min-width=0 flex-direction=(compact ? "column" : "row") align-items="flex-start" gap=(compact ? 8 : 20) padding="14px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-          row width=(compact ? "100%" : "27%") max-width=202 gap=8 align-items="center"
-            if group.tone != "normal"
-              image (group.tone == "warning" or group.tone == "caution" ? glyph("adjust") : group.tone == "grant" ? glyph("plus") : group.tone == "remove" ? glyph("close") : glyph("document")) class=IconControl color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.muted") aria-hidden=true
-            text releaseHeading(group.label) font="type.strong" color=(group.tone == "warning" or group.tone == "caution" or group.tone == "remove" ? "ink.amber" : group.tone == "grant" ? "ink.emerald" : "ink.primary") role="heading" aria-level=3 overflow-wrap="anywhere"
-          column flex=(compact ? "none" : "1") gap=6 min-width=0 max-width="100%"
-            if group.tone == "warning"
-              text t("You can publish with these findings. Review them with the people responsible for this app.") font="type.row" color="ink.muted"
-            if group.tone == "caution"
-              text t("Inspect the saved tests before you decide whether to publish.") font="type.row" color="ink.muted"
-            for line in group.rows key=line.id
-              text line.label font=(group.tone == "receipt" ? "type.mono" : "type.row") color=(group.tone == "receipt" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere"
-      if canInspect
-        button class=StudioLink press=inspect("details") disabled=busy align-self="flex-start" padding="10px 0" gap=5 testId="studio-check-findings"
-          text t("Inspect access and object lineage") font="type.row"
-          image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
 
 shape AppFile
   text: string

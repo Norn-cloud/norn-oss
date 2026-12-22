@@ -45,7 +45,7 @@ function history(events: CellRow[]) {
   return steps
 }
 
-export async function tryPastRecords(app: AppDesign, people: Person[], source: PastSource, stamp: string, fill: (action: string, values: Record<string, string>, who: Record<string, string>) => string[]): Promise<PastReport> {
+export async function tryPastRecords(app: AppDesign, people: Person[], source: PastSource, stamp: string, fill: (action: string, values: Record<string, string>, who: Record<string, string>) => string[], watch?: (row: CellRow, refused: boolean, change: string) => void): Promise<PastReport> {
   const rows = enforcedRules(app.model).map(ruleRow), earlier = comparable(app, enforcedRules(source.model))
   const before = earlier?.model.rules.map(ruleRow) ?? [], every = [...rows, ...before]
   const actions = ["create", "edit", ...app.model.steps.map(step => step.key)].filter(action => every.some(row => rowApplies(row, action)))
@@ -105,6 +105,7 @@ export async function tryPastRecords(app: AppDesign, people: Person[], source: P
     const now = stopped.some(Boolean), then = published.some(Boolean), change = earlier && now && !then ? "added" : ""
     const who = Object.fromEntries([["create", String(row.values.created_by)], ...[...steps.get(String(row.values.reference)) ?? []].map(([action, step]) => [action, step.actor] as const)].map(([action, id]) => [action!, person(id!)?.id ?? ""]))
     const named = { id: String(row.values.reference), title: String(row.values.label ?? row.values.reference) }
+    watch?.(row, now, change || (then && !now ? "freed" : ""))
     if (change) added++
     if (now) refused++
     let first = true

@@ -372,6 +372,9 @@ component RuleEditor
               if current(drawn)
                 for word in drawn.words.filter(w => w.row == r.key) key=word.row
                   RuleStory(word=word, busy=busy, command=command)
+              if column == ""
+                for once in [`${r.key}/${r.label}`] key=once
+                  RuleName(rule=r, busy=busy, problem=(sent == "set" ? problem : ""), command=command)
               if column != "past"
                 RuleCard(rule=r, sheet=sheet, column=column, busy=busy, problem=(sent == "cell" ? problem : ""), command=command, fill=fill)
               if current(drawn) and !looking and drawn.own.title != ""
@@ -412,6 +415,32 @@ component RuleEditor
                   text (item.detail == "Allowed" ? t("Allowed") : item.detail.startsWith("Refused · ") ? t("Refused") + item.detail.slice(7) : item.detail) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 if item.tag != ""
                   text (item.tag == "Matched" ? t("Passed") : t("Changed")) font="type.meta" color=(item.tag == "Matched" ? "ink.emerald" : "ink.rose")
+
+component RuleName
+  props
+    rule: RuleRow
+    busy: bool
+    problem: string
+    command: action
+  state label = rule.label
+  action saying(next: string)
+    label = next
+  action save
+    if !busy and label.trim() != rule.label
+      command("set", rule.key, "label", "", "", label.trim(), "", "")
+  action entered(k: string, e: KeyboardEvent)
+    if k == "Enter" and !e.isComposing
+      save()
+  view
+    column gap="space.xs" min-width=0
+      text t("Refuse and say") font="type.row" color="ink.muted"
+      row gap="space.sm" align-items="center" min-width=0
+        input id="rule-name" class=StudioText value=label input=saying key=entered aria-label=t("Refuse and say") placeholder=t("What to change, or who can help") disabled=busy flex=1 min-width=0 testId="rule-name"
+        if label.trim() != rule.label
+          button class=StudioPress press=save disabled=busy border-radius="radius.pill" flex-shrink=0 testId="rule-name-save"
+            text t("Save")
+      if problem != "" and !busy
+        RuleMissing(text=problem, tid="rule-name")
 
 component RuleCard
   props
