@@ -11,6 +11,7 @@ const [scratch, assets, port = "8791"] = process.argv.slice(2)
 if (!scratch || !assets) throw Error("Usage: bun demo/run.ts <scratch directory> <built Studio> [port]")
 const home = mkdtempSync(join(resolve(scratch), "demo-story-"))
 const page = "g-supply-record"
+const supplierPage = "g-supply-supplier"
 const host = await runOperationsHost({ home, assets: resolve(assets), port: Number(port), pages: () => [], revision: () => "demo",
   identity: { kind: "sample" }, users: people.map(({ id, name, role }) => ({ id, name, workspaceRoles: { [company.id]: [role] } })),
   workspaces: [{ id: company.id, name: company.name, environmentId: "local", practice: true,
@@ -42,12 +43,14 @@ async function perform(offer: string, record: string, values: Record<string, str
   const done = await submitStep(buyer, adapters, on, pin, record, offer, form({ ...values, ...Object.fromEntries(ready.filled.map(field => [field.key, field.value])) }), ready.proof)
   assert.equal(done.status, "confirmed", `${offer}: ${done.message}`)
 }
+const numberOf = (name: string) => suppliers.find(supplier => supplier.display_name === name)!.reference
 const money = (minor: number) => (minor / 100).toFixed(2)
-for (const supplier of suppliers) await perform("supply-add_supplier", "", { ...supplier, currency: company.currency }, "g-supply-supplier")
-for (const order of orders) await perform("supply-bring_in", "", { reference: order.reference, currency: company.currency, supplier: order.supplier,
+for (const supplier of suppliers) await perform("supply-add_supplier", "", { ...supplier, currency: company.currency }, supplierPage)
+for (const order of orders) await perform("supply-bring_in", numberOf(order.supplier), { reference: order.reference, currency: company.currency,
   product: order.product, units: String(order.units), unit_cost_minor: money(order.cost), unit_price_minor: money(order.price), ordered_on: order.ordered,
-  promised_on: order.promised, received_on: order.received, approval_asked_on: order.asked, approval_given_on: order.approved })
-await perform("supply-create", "", { ...nextOrder, currency: company.currency })
+  promised_on: order.promised, received_on: order.received, approval_asked_on: order.asked, approval_given_on: order.approved }, supplierPage)
+const { supplier: nextSupplier, ...next } = nextOrder
+await perform("supply-create", numberOf(nextSupplier), { ...next, currency: company.currency }, supplierPage)
 
 const stored = await (await buyer(`/api/host/v1/objects/supply.Record?limit=200&orgId=${company.id}&environmentId=local`, {})).json() as { records: { values: Record<string, unknown> }[] }
 const rows = stored.records.map(record => record.values)

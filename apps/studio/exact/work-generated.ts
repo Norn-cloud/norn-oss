@@ -84,7 +84,7 @@ const isPlace = (object: GeneratedObject, actions: readonly GeneratedAction[], f
 
 const placeText = (object: GeneratedObject, actions: readonly GeneratedAction[], field: GeneratedField, value: unknown, values: Record<string, unknown>, locale?: string) =>
   typeof value === "string" && value && isPlace(object, actions, field)
-    ? stageLabel(value) : cellText(field, value, values, locale)
+    ? field.values[value] ?? stageLabel(value) : cellText(field, value, values, locale)
 
 function titleOf(object: GeneratedObject, row: CellRow) {
   const keys = object.key.length > 1 && object.key.includes(object.title) ? [object.title, ...object.key.filter(key => key !== object.title)] : [object.title]
@@ -152,12 +152,14 @@ function surfaceField(model: MemberModel, object: GeneratedObject, field: Genera
 
 const stepFields = ["record_ref", "revision", "step_label", "from_stage", "to_stage", "actor_id", "occurred_at"]
 
-function stepped(model: MemberModel, object: GeneratedObject, row: CellRow): Pick<WorkItem, "steps"> {
+function stepped(model: MemberModel, object: GeneratedObject, row: CellRow, locale?: string): Pick<WorkItem, "steps"> {
   const { reference, revision } = row.values
   const events = object.type === object.domain + ".Record" ? model.objects.find(entry => entry.type === object.domain + ".StepEvent") : undefined
   if (!events || !stepFields.every(key => events.fields.some(field => field.key === key)) || typeof reference !== "string" ||
       typeof revision !== "number" || object.fields.some(field => field.marking)) return {}
-  return { steps: { reference, revision } }
+  const prefix = object.domain + "."
+  return { steps: { reference, revision, stages: object.fields.find(field => field.key === "stage")?.values ?? {},
+    ...locale && !/^en(-|$)/i.test(locale) ? { labels: Object.fromEntries(model.actions.filter(action => action.id.startsWith(prefix)).map(action => [action.id.slice(prefix.length), action.label])) } : {} } }
 }
 
 function surfaceValues(object: GeneratedObject, row: CellRow, actions: readonly GeneratedAction[]) {
@@ -165,7 +167,7 @@ function surfaceValues(object: GeneratedObject, row: CellRow, actions: readonly 
   for (const field of object.fields) {
     const raw = row.values[field.key], type = inner(field.type)
     if (field.person && typeof raw === "string") values[field.key] = personName(raw, row.values)
-    else if (type.kind === "text" && typeof raw === "string" && raw && isPlace(object, actions, field)) values[field.key] = stageLabel(raw)
+    else if (type.kind === "text" && typeof raw === "string" && raw && isPlace(object, actions, field)) values[field.key] = field.values[raw] ?? stageLabel(raw)
     else if (field.money && raw !== undefined && raw !== null) {
       const currency = currencyIn(field, row.values)
       const minor = !currency ? undefined : type.kind === "int" ? minorOf(raw) : minorUnits(raw, currency)
@@ -382,7 +384,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
   const move = transition ? undefined : action.moves.find(item => item.binding === own?.name)
   const outcomes: WorkOutcome[] = [
     ...transition && row ? [{ kind: "moves" as const, value: stateWord(object, transition.to), detail: "" }] : [],
-    ...move ? [{ kind: "moves" as const, value: stageLabel(move.to), detail: "" }] : [],
+    ...move ? [{ kind: "moves" as const, value: object.fields.find(field => field.key === move.property)?.values[move.to] ?? stageLabel(move.to), detail: "" }] : [],
     ...produced.length ? [{ kind: "records" as const, value: phrase(produced, scope.context.locale), detail: "" }] : [],
     ...consumed.length ? [{ kind: "uses" as const, value: phrase(consumed, scope.context.locale, "the"), detail: "" }] : [],
     ...action.timers.map(timer => ({ kind: "starts" as const, value: humanize(timer.id), detail: timer.daily ? "day-start" : wait(timer.after) })),
@@ -572,7 +574,8 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     return field?.revealable ? [{ label: "Reveal " + field.label.toLowerCase(), subject: field.label, objectType: object.type, id: row.id, version: row.version, property }] : []
   })
   const lifecycle = lifecycleOf(model, object, state, actions, offers)
-  const headed = new Set([...state ? [object.lifecycle?.property ?? "status"] : [], ...amount ? [amountField!.key] : [],
+  const steps = stepped(model, object, row, context.locale)
+  const headed = new Set([...steps.steps ? ["revision"] : [], ...state ? [object.lifecycle?.property ?? "status"] : [], ...amount ? [amountField!.key] : [],
     ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical).map(field => field.key)])
   return {
     id: row.id, version: row.version, title: titleOf(object, row), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
@@ -580,7 +583,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
-    activity: object.type, ...stepped(model, object, row), guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
+    activity: object.type, ...steps, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }
 

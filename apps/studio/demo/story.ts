@@ -67,7 +67,7 @@ export const steps: { story: number, title: string, clicks: Click[] }[] = [
     { as: "kim", click: "work-check", expect: "Ready to confirm" },
     { as: "kim", click: "work-confirm", expect: "Stage Approved, Approval asked and Approval given both filled in" } ] },
   { story: 7, title: "Move back through the order's versions", clicks: [
-    { as: "kim", click: "work-activity", expect: "Current, Approve, Kim" },
+    { as: "kim", click: "work-activity", expect: "Current, Approve, Kim. Approval given and Stage changed; Show everything opens the rest" },
     { as: "kim", click: "version-older", expect: "Earlier version, Send for approval, Sam" },
     { as: "kim", click: "version-older", expect: "Earlier version, Created, Sam" } ] },
   { story: 7, title: "See what the approval changed", clicks: [

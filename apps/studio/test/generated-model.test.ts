@@ -322,12 +322,12 @@ describe("default order", () => {
 describe("the resettable demo company", () => {
   const studio = resolve(import.meta.dir, "..")
   const clock = { date: "2026-12-22", timezone: "UTC", asOf: "2026-12-22T08:00:00.000Z" }
-  const order = { id: "PO-1", version: 3, state: "", values: { id: "PO-1", code: "PO-1", label: "Olive oil", reference: "PO-1", supplier: "Cedar Oils", product: "Olive oil", units: 7000, unit_cost_minor: 546,
+  const order = { id: "PO-1", version: 3, state: "", values: { id: "PO-1", code: "PO-1", label: "Olive oil", reference: "PO-1", supplier: "Cedar Oils", supplier_record_ref: "cedar-oils", product: "Olive oil", units: 7000, unit_cost_minor: 546,
     unit_price_minor: 900, ordered_on: "2026-12-01", promised_on: "2026-12-09", currency: "USD", order_total_minor: 3_822_000, unit_margin_minor: 354, stage: "draft", revision: 3, created_by: "user:sam", updated_by: "user:sam", updated_at: "2026-12-01T09:00:00Z" } }
   const rows: CellRow[] = [order, { ...order, id: "PO-2", values: { ...order.values, id: "PO-2", code: "PO-2", reference: "PO-2", stage: "pending" } },
     ...["Cedar Oils", "Mill Lane"].map((supplier, at): CellRow => ({ ...order, id: "PO-" + (at + 3), values: { ...order.values, id: "PO-" + (at + 3), code: "PO-" + (at + 3), reference: "PO-" + (at + 3), supplier, stage: "received" } }))]
   const suppliers: CellRow[] = ["Cedar Oils", "Mill Lane"].map(display_name => ({ id: display_name.toLowerCase().replace(" ", "-"), version: 1, state: "",
-    values: { display_name, reference: display_name, kind: "organization", currency: "USD", on_order_minor: 0 } }))
+    values: { id: display_name.toLowerCase().replace(" ", "-"), display_name, reference: display_name, kind: "organization", currency: "USD", on_order_minor: 0 } }))
   let artifacts: unknown[] = []
   beforeAll(() => {
     const run = Bun.spawnSync([nativeCli(), "compile", "--no-cache", resolve(studio, "demo/supply.norn.ts"), "--org", "local", "--env", "dev"], { cwd: studio, timeout: 30_000 })
@@ -335,7 +335,8 @@ describe("the resettable demo company", () => {
     artifacts = JSON.parse(run.stdout.toString()) as unknown[]
   }, 60_000)
   const opened = async (role: string, actor: string, locale?: string) => {
-    const model = memberModel(artifacts, [role], "r1")
+    const plain = memberModel(artifacts, [role], "r1")
+    const model = locale ? localizeModel(plain, memberLabels(artifacts, [role], "r1", "supply", locale).labels) : plain
     const pages = generatedPages(model)
     const page = pages.find(entry => entry.page.source === "supply.Record")!
     return { pages, list: await page.adapter.load({ actor, roles: [role], practice: true, clock, ...locale ? { locale } : {}, read: async type => type === "supply.Record" ? rows : type === "supply.Supplier" ? suppliers : [] }) }
@@ -350,7 +351,7 @@ describe("the resettable demo company", () => {
     expect(edit.limit!("supply.over_limit", filled, command.input)).toEqual({ kind: "most-most", name: "Order cost", value: "$43,680.00", bound: "$40,000.00", field: "Units", pass: "7,326" })
     expect(edit.limit!("supply.wrong_stage", filled, command.input)).toBeUndefined()
     expect(edit.changes!(command.input)).toEqual({ changes: [{ key: "units", label: "Units", before: "7,000", after: "8,000" }], calculated: ["Order cost", "Margin per unit"] })
-    expect(edit.fields!.find(field => field.key === "supplier")).toMatchObject({ kind: "reference", code: "known", value: "Cedar Oils" })
+    expect(edit.fields!.some(field => field.key.includes("supplier"))).toBe(false)
     expect(edit.fields!.filter(field => ["units", "unit_cost_minor", "ordered_on"].includes(field.key)).map(field => field.now).sort()).toEqual(["$5.46", "1 Dec 2026", "7,000"])
     const arabic = (await opened("supply_buyer", "user:sam", "ar")).list.rows.find(row => row.id === "PO-1")!.offers.find(offer => offer.action === "supply.edit")!
     expect(arabic.limit!("supply.over_limit", filled, command.input)).toMatchObject({ value: "\u2068$43,680.00\u2069", pass: "\u20687,326\u2069" })
@@ -376,6 +377,10 @@ describe("the resettable demo company", () => {
     expect(shown?.value).toBe("Pending")
     const approve = (await opened("supply_approver", "user:kim")).list.rows.find(row => row.id === "PO-2")!.offers.find(offer => offer.action === "supply.approve")!
     expect(approve.blocked).toBeUndefined()
+    const arabic = (await opened("supply_buyer", "user:sam", "ar")).list.rows.find(row => row.id === "PO-1")!
+    expect(arabic.offers.find(offer => offer.action === "supply.submit")!.outcomes).toEqual([{ kind: "moves", value: "بانتظار الموافقة", detail: "" }])
+    expect(arabic.steps!.labels!.submit).toBe("إرسال للموافقة")
+    expect(arabic.groups!.flatMap(group => group.values).some(value => value.id === "revision")).toBe(false)
     expect(approve.fields!.find(field => field.key === "x_ref_supplier")!.options!.map(option => option.id)).toEqual(["cedar-oils"])
   })
 
