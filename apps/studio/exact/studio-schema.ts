@@ -47,7 +47,7 @@ export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Lit
 export type AppField = Mutable<typeof AppFieldSchema.Type>
 export const AppRoleSchema = Schema.Struct({key:Key,label:Label,create:Bool,edit:Bool})
 export type AppRole = Mutable<typeof AppRoleSchema.Type>
-export const ComparisonSchema = Schema.Struct({field:Identifier,operator:Operator,value:Text})
+export const ComparisonSchema = Schema.Struct({field:Identifier,operator:Operator,value:Text,other:Schema.optional(Bool)})
 export type Comparison = Mutable<typeof ComparisonSchema.Type>
 export const AppTermSchema = Schema.Struct({key:Text,en:Text,fr:Text,es:Text,ar:Text})
 export type AppTerm = Mutable<typeof AppTermSchema.Type>
@@ -57,7 +57,7 @@ export const AppRuleSchema = Schema.Struct({
   kind:Schema.optional(Schema.Literals(["condition","different_creator","different_updater","different_both"])),
   combine:Schema.optional(Schema.Literals(["all","any"])),
   conditions:Schema.optional(Schema.Array(ComparisonSchema)),when:Schema.optional(Schema.Array(ComparisonSchema)),
-  key:Key,label:Label,on:Identifier,field:Identifier,operator:Operator,value:Text,off:Schema.optional(Bool),
+  key:Key,label:Label,on:Identifier,field:Identifier,operator:Operator,value:Text,other:Schema.optional(Bool),off:Schema.optional(Bool),
 })
 export type AppRule = Mutable<typeof AppRuleSchema.Type>
 export const AppStepSchema = Schema.Struct({task:Schema.optional(Bool),when:Schema.optional(Schema.Array(ComparisonSchema)),
@@ -209,7 +209,15 @@ export const DraftDomainSchema = Schema.Struct({
 })
 export type DraftDomain = Mutable<typeof DraftDomainSchema.Type>
 
-export const BlueprintSchema = Schema.Struct({domains:Schema.optional(Schema.Array(DraftDomainSchema)),objects:Schema.Array(CompanyObjectSchema),duties:Schema.Array(CompanyDutySchema),apps:Schema.Array(AppProjectionSchema),assignments:Schema.Array(AssignmentSchema),groups:Schema.optional(Schema.Array(GroupSchema))})
+export const SourceConditionSchema = Schema.Struct({field:Text,operator:Schema.Literals(["eq","ne","gt","ge","lt","le","present","empty"]),value:Text,other:Schema.optional(Bool)})
+const sourceTest = {on:Schema.Array(Text).check(Schema.isMinLength(1)),conditions:Schema.Array(SourceConditionSchema).check(Schema.isMinLength(1),Schema.isMaxLength(14)),either:Schema.optional(Bool),off:Schema.optional(Bool)}
+export const SourceTestSchema = Schema.Struct(sourceTest)
+export type SourceTest = Mutable<typeof SourceTestSchema.Type>
+export const SourceRuleSchema = Schema.Struct({object:Text,key:Text,label:Label,...sourceTest,
+  source:Schema.optional(SourceTestSchema),before:Schema.optional(SourceTestSchema),by:Text,at:Text})
+export type SourceRule = Mutable<typeof SourceRuleSchema.Type>
+
+export const BlueprintSchema = Schema.Struct({sourceRules:Schema.optional(Schema.Array(SourceRuleSchema)),domains:Schema.optional(Schema.Array(DraftDomainSchema)),objects:Schema.Array(CompanyObjectSchema),duties:Schema.Array(CompanyDutySchema),apps:Schema.Array(AppProjectionSchema),assignments:Schema.Array(AssignmentSchema),groups:Schema.optional(Schema.Array(GroupSchema))})
 export type Blueprint = Mutable<typeof BlueprintSchema.Type>
 
 export const PortableAppSchema = Schema.Struct({
