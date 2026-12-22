@@ -22,7 +22,7 @@ const action = (id, names) => `export const ${id} = Norn.action(ledger, {
   input: { ${shared.map((name) => `${name}: Entry.properties.${name}`).join(", ")} },
   decide: (ctx) => ({ write: { ${names.map((name, at) => `${name}: ${row(REGIONS[at % REGIONS.length])}`).join(", ")} } }),
 })`
-const model = `import { Agg, Norn, T, marking } from "@norn/authoring/v2"
+const source = (extra) => `import { Agg, Norn, T, marking } from "@norn/authoring/v2"
 export const ledger = Norn.domain({ namespace: "ledger", version: "1.0.0", scope: ["org", "environment"], access: "ledger.desk" })
 export const Entry = Norn.object(ledger, {
   name: "Entry",
@@ -37,7 +37,7 @@ export const Entry = Norn.object(ledger, {
     source: marking("ledger.review", T.text({ maxBytes: 64 })),
     reader: marking("ledger.review", T.text({ maxBytes: 64 })),
     offer: marking("ledger.review", T.text({ maxBytes: 64 })),
-    reason: marking("ledger.review", T.text({ maxBytes: 64 })),
+    reason: marking("ledger.review", T.text({ maxBytes: 64 })),${extra}
   },
 })
 ${action("add", ["entry"])}
@@ -93,119 +93,162 @@ function cpuMs(pid) {
   return (Number(fields[11]) + Number(fields[12])) * 10
 }
 
-async function measure(count) {
-  const scratch = mkdtempSync(resolve(tmpdir(), "norn-reads-"))
+async function boot(scratch, extra) {
   const secret = randomBytes(32).toString("hex")
   writeFileSync(scratch + "/token", secret, { mode: 0o600 })
-  writeFileSync(scratch + "/ledger.ts", model)
+  writeFileSync(scratch + "/ledger.ts", source(extra))
   const child = Bun.spawn(
-    [exe, "serve", "--org", "org_demo", "--env", "dev", "--source", scratch + "/ledger.ts", "--data-dir", scratch,
-      "--token-file", scratch + "/token", "--bind", "127.0.0.1:0", "--no-cache"],
+    [
+      exe,
+      "serve",
+      "--org",
+      "org_demo",
+      "--env",
+      "dev",
+      "--source",
+      scratch + "/ledger.ts",
+      "--data-dir",
+      scratch,
+      "--token-file",
+      scratch + "/token",
+      "--bind",
+      "127.0.0.1:0",
+      "--no-cache",
+    ],
     { stdout: "ignore", stderr: "pipe" },
   )
+  const reader = child.stderr.getReader()
+  let banner = "",
+    base
+  while (!base) {
+    const { done, value } = await reader.read()
+    if (done) throw new Error("No listener: " + banner.slice(-1500))
+    banner += new TextDecoder().decode(value)
+    base = banner.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1]
+  }
+  void (async () => {
+    while (!(await reader.read()).done) {}
+  })()
+  const headers = {
+    "x-norn-dev-token": secret,
+    "x-norn-actor": "clerk-1",
+    "x-norn-roles": "member,clerk,reviewer",
+    "content-type": "application/json",
+  }
+  const request = async (path, body) => {
+    const start = now()
+    const response = await fetch(base + path, {
+      headers,
+      method: body ? "POST" : "GET",
+      body,
+      signal: AbortSignal.timeout(300000),
+    })
+    const text = await response.text()
+    const wall = now() - start
+    return { wall, status: response.status, text }
+  }
+  const good = async (path, body) => {
+    const answer = await request(path, body)
+    assert.equal(answer.status, 200, path + " " + answer.text.slice(0, 600))
+    return { wall: answer.wall, value: JSON.parse(answer.text) }
+  }
+  const write = (id, names, at) =>
+    good(
+      "/v2/actions/ledger." + id + query,
+      JSON.stringify({
+        ids: Object.fromEntries(
+          names.map((name, slot) => [name, "e" + String(at * BATCH + slot).padStart(9, "0")]),
+        ),
+        input: input(at),
+        idempotencyKey: id + "-" + at,
+      }),
+    )
+  return { child, request, good, write }
+}
+
+async function stop(child) {
+  child.kill("SIGTERM")
+  await child.exited
+}
+
+async function measure(count) {
+  const scratch = mkdtempSync(resolve(tmpdir(), "norn-reads-"))
+  let running
   try {
-    const reader = child.stderr.getReader()
-    let banner = "",
-      base
-    while (!base) {
-      const { done, value } = await reader.read()
-      if (done) throw new Error("No listener: " + banner.slice(-1500))
-      banner += new TextDecoder().decode(value)
-      base = banner.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1]
-    }
-    void (async () => {
-      while (!(await reader.read()).done) {}
-    })()
-    const headers = {
-      "x-norn-dev-token": secret,
-      "x-norn-actor": "clerk-1",
-      "x-norn-roles": "member,clerk,reviewer",
-      "content-type": "application/json",
-    }
-    const request = async (path, body) => {
-      const start = now()
-      const response = await fetch(base + path, {
-        headers,
-        method: body ? "POST" : "GET",
-        body,
-        signal: AbortSignal.timeout(300000),
-      })
-      const text = await response.text()
-      const wall = now() - start
-      return { wall, status: response.status, text }
-    }
-    const good = async (path, body) => {
-      const answer = await request(path, body)
-      assert.equal(answer.status, 200, path + " " + answer.text.slice(0, 600))
-      return { wall: answer.wall, value: JSON.parse(answer.text) }
-    }
-    const write = (id, names, at) =>
-      good(
-        "/v2/actions/ledger." + id + query,
-        JSON.stringify({
-          ids: Object.fromEntries(names.map((name, slot) => [name, "e" + String(at * BATCH + slot).padStart(9, "0")])),
-          input: input(at),
-          idempotencyKey: id + "-" + at,
-        }),
-      )
+    running = await boot(scratch, "")
+    let { child, request, good, write } = running
     const seedStart = now()
     const commits = count / BATCH
     for (let at = 0; at < commits; at++) assert.equal((await write("add_many", slots, at)).value.ok, true)
     const seedMs = round(now() - seedStart)
     let extra = 1000000
     const add = () => write("add", ["entry"], extra++)
+    const out = { count, seedMs, fresh: {}, revised: {} }
     const list = "/v1/objects/ledger.Entry" + query + "&limit=50"
     const reads = {
       region: "/v1/views/ledger.by_region" + query,
       review: "/v1/views/ledger.by_review" + query + "&limit=500",
       page: list,
-      filtered: list + "&filter=" + encodeURIComponent(JSON.stringify([{ property: "region", op: "eq", value: "east" }])),
+      filtered:
+        list +
+        "&filter=" +
+        encodeURIComponent(JSON.stringify([{ property: "region", op: "eq", value: "east" }])),
       sorted: list + "&sort=party",
     }
-    const out = { count, seedMs, reads: {} }
-    for (const [name, path] of Object.entries(reads)) {
-      const probe = await request(path)
-      if (probe.status !== 200) {
-        out.reads[name] = { refused: probe.status, detail: probe.text.slice(0, 300) }
-        continue
-      }
-      const repeats = Math.max(5, Math.min(100, Math.ceil(3000 / probe.wall)))
-      let trace
-      if (profile && count === sizes.at(-1)) {
-        trace = Bun.spawn(["perf", "record", "-F", "499", "-g", "-o", `${profile}/${name}.data`, "-p", String(child.pid)], {
-          stdout: "ignore",
-          stderr: "ignore",
-        })
-        await Bun.sleep(500)
-      }
-      const before = cpuMs(child.pid)
-      const warm = []
-      for (let turn = 0; turn < repeats; turn++) warm.push((await good(path)).wall)
-      const cpu = (cpuMs(child.pid) - before) / repeats
-      if (trace) {
-        trace.kill("SIGINT")
-        await trace.exited
-      }
-      const after = []
-      for (let turn = 0; turn < Math.min(repeats, 20); turn++) {
-        await add()
-        after.push((await good(path)).wall)
-      }
-      out.reads[name] = {
-        firstMs: round(probe.wall),
-        warmMs: summary(warm),
-        afterCommitMs: summary(after),
-        cpuMs: round(cpu),
-        cpuUsPerRecord: round((cpu * 1000) / count),
+    const phase = async (kept, traced) => {
+      for (const [name, path] of Object.entries(reads)) {
+        const probe = await request(path)
+        if (probe.status !== 200) {
+          kept[name] = { refused: probe.status, detail: probe.text.slice(0, 300) }
+          continue
+        }
+        const repeats = Math.max(5, Math.min(100, Math.ceil(3000 / probe.wall)))
+        let trace
+        if (profile && traced && count === sizes.at(-1)) {
+          trace = Bun.spawn(
+            ["perf", "record", "-F", "499", "-g", "-o", `${profile}/${name}.data`, "-p", String(child.pid)],
+            {
+              stdout: "ignore",
+              stderr: "ignore",
+            },
+          )
+          await Bun.sleep(500)
+        }
+        const before = cpuMs(child.pid)
+        const warm = []
+        for (let turn = 0; turn < repeats; turn++) warm.push((await good(path)).wall)
+        const cpu = (cpuMs(child.pid) - before) / repeats
+        if (trace) {
+          trace.kill("SIGINT")
+          await trace.exited
+        }
+        const after = []
+        for (let turn = 0; turn < Math.min(repeats, 20); turn++) {
+          await add()
+          after.push((await good(path)).wall)
+        }
+        kept[name] = {
+          firstMs: round(probe.wall),
+          warmMs: summary(warm),
+          afterCommitMs: summary(after),
+          cpuMs: round(cpu),
+          cpuUsPerRecord: round((cpu * 1000) / count),
+        }
       }
     }
+    await phase(out.fresh, false)
+    await stop(child)
+    const reopened = now()
+    running = await boot(scratch, "\n    memo: T.option(T.text({ maxBytes: 64 })),")
+    out.reopenMs = round(now() - reopened)
+    ;({ child, request, good, write } = running)
+    await phase(out.revised, true)
     const writes = []
     for (let turn = 0; turn < 200; turn++) writes.push((await add()).wall)
     out.writeMs = summary(writes)
     return out
   } finally {
-    child.kill("SIGKILL")
-    await child.exited
+    if (running) await stop(running.child)
     rmSync(scratch, { recursive: true, force: true })
   }
 }
