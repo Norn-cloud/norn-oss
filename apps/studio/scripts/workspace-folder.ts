@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { Schema } from "effect"
 import ts from "typescript"
+import { appletSpec } from "../exact/generated-model.ts"
 import type { OperationsHostOptions } from "./operations-host.ts"
 import { runOperationsHost } from "./operations-host.ts"
 
@@ -53,6 +54,10 @@ export function readWorkspace(path: string): WorkspaceFolder {
     if (held === file) continue
     if (held) throw Error(`${held} and ${file} both declare the namespace ${namespace}`)
     sourcePaths[namespace] = file
+  }
+  for (const file of folders.map(folder => join(folder, "applet.json")).filter(file => existsSync(file))) {
+    try { appletSpec(JSON.parse(readFileSync(file, "utf8"))) }
+    catch (error) { throw Error(file + ": " + (error instanceof Error ? error.message : "is not valid")) }
   }
   return { root, id, name, people, folders, sourcePaths }
 }

@@ -22,9 +22,9 @@ const form = (values: Record<string, string>) => ({ value: "", answers: Object.e
 
 export async function openPerson(url: string, id: string, workspace: string) {
   const send = await signIn(url, id, workspace)
-  const now = await (await send("/api/me", {})).json() as { sessionPin: string; revision: string }
   const pin = (await studioIdentity(send)).workPin
   if (!pin) throw Error(id + " has no apps in this workspace")
+  const now = await (await send("/api/me", {})).json() as { sessionPin: string; revision: string }
   const engine: Send = (path, init) => send(`/api/host${path}${path.includes("?") ? "&" : "?"}orgId=${workspace}&environmentId=local`,
     { ...init, headers: { ...init?.headers as Record<string, string>, "x-norn-session": now.sessionPin, "x-norn-revision": now.revision } })
   const prepare = async ({ page, record, offer }: Step, values: Record<string, string>) => {
