@@ -17,7 +17,7 @@ type Options = { roster?: string | undefined; origins?: readonly string[] | unde
 export function openCompany(home: string, assets: string, port: number, { roster, origins, root }: Options = {}) {
   const used = (role: string) => !!roster || !role.startsWith("roster_")
   return runOperationsHost({ home, definitions: join(import.meta.dir, "../exact"), assets: resolve(assets), port, ...(origins ? { origins } : {}), ...(root ? { root } : {}), pages: () => [], revision: () => "demo",
-    identity: { kind: "sample" }, users: people.map(({ id, name }) => ({ id, name, workspaceRoles: {} })),
+    identity: { kind: "sample" }, users: people.map(({ id, name, note }) => ({ id, name, note, workspaceRoles: {} })),
     workspaces: [{ id: company.id, name: company.name, environmentId: "local", practice: true,
       sourcePaths: { supply: join(import.meta.dir, "supply.norn.ts"),
         planning: join(packs, "app-planning/src/planning.norn.ts"), staffing: join(packs, "app-staffing/src/staffing.norn.ts"),
