@@ -79,7 +79,7 @@ export class AssignModel {
         overtime.push([1, "over_" + n])
         if (person.rate !== null) cost.push([person.rate * p.overtime / 600000, "over_" + n])
       }
-      const heavy = mine.filter(group => group.shift === p.nightShift || group.day > 4).map(group => term(group))
+      const heavy = mine.filter(group => group.shift === p.nightShift || p.weekend.includes(group.day)).map(group => term(group))
       if (heavy.length) this.add("known_people", "share_" + n, [...heavy, [-1, "burden"]], null, 0, n)
     }
     this.whole.set("burden", 21)

@@ -247,6 +247,7 @@ shape SchedulePlan
   timedOut: bool
   nightMore: number
   overMore: number
+  weekend: string
   canMake: bool
   canEdit: bool
   canSend: bool

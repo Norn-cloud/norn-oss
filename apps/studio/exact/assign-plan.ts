@@ -9,7 +9,7 @@ export type AssignProblem = {
   offs: { person: number; weekday: number; shift: number }[]
   wishes: AssignWish[]
   base: AssignCell[]
-  rest: number; nightShift: number; nightBonus: number; overtime: number
+  rest: number; nightShift: number; weekend: readonly number[]; nightBonus: number; overtime: number
   maxChanges: number | null
 }
 export type AssignRule = "right_skill" | "not_away" | "not_unavailable" | "enough_rest" | "weekly_hours" | "night_limit" | "rest_between_weeks" | "one_person_per_place" | "every_place_counted" | "known_people"
@@ -102,7 +102,7 @@ export function score(p: AssignProblem, cells: readonly AssignCell[]): AssignSco
     const worked = places.reduce((sum, place) => sum + place.ends - place.starts, 0), extra = Math.max(0, worked - person.contract)
     const night = places.reduce((sum, place) => sum + (place.shift === p.nightShift ? place.ends - place.starts : 0), 0)
     overtime += extra
-    burden = Math.max(burden, places.filter(place => place.shift === p.nightShift || place.day > 4).length)
+    burden = Math.max(burden, places.filter(place => place.shift === p.nightShift || p.weekend.includes(place.day)).length)
     cost = cost === null || person.rate === null ? null : cost + person.rate * (worked * 10000 + extra * p.overtime + night * p.nightBonus)
   }
   const refused = p.wishes.filter(wish => wishRefusal(wish, (byPerson.get(wish.person) ?? []).map(cell => p.places[cell.place]!)))

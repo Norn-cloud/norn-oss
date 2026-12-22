@@ -44,7 +44,7 @@ function smallWeek(): AssignProblem {
   const base = pick(2) ? places.map((_, place) => ({ person: pick(4), place })).filter((cell, at, all) => all.findIndex(item => item.person === cell.person && placeGroup(places[item.place]!) === placeGroup(places[cell.place]!)) === at) : []
   return { people, places, skills, base, away: pick(2) ? [{ person: pick(4), day: pick(8) }] : [], offs: pick(2) ? [{ person: pick(4), weekday: pick(7), shift: pick(4) }] : [],
     wishes: Array.from({ length: pick(4) }, () => ({ person: pick(4), want: !pick(2), weekday: pick(2) ? pick(7) : null, shift: pick(4), strength: pick(101) })),
-    rest: [480, 660, 720, 0, 960][pick(5)]!, nightShift: 2, nightBonus: 2000 + pick(777), overtime: 5000, maxChanges: base.length && !pick(3) ? pick(4) : null }
+    rest: [480, 660, 720, 0, 960][pick(5)]!, nightShift: 2, weekend: [0, 1, 2, 3, 4, 5, 6].filter(() => !pick(3)), nightBonus: 2000 + pick(777), overtime: 5000, maxChanges: base.length && !pick(3) ? pick(4) : null }
 }
 
 const exactCost = (p: AssignProblem, cells: readonly AssignCell[]) => p.people.reduce((sum, person) => {
@@ -105,7 +105,7 @@ function checkScreen(p: AssignProblem) {
   const people = p.people.map(({ number, contract, most, nights }) => ({ id: "p" + number, number, name: "Person " + number, nameAr: "Person " + number, contract, most, nights })), held = p.places.map((_, place) => ({ person: pick(4), place })).filter(() => pick(3))
   const ready = !!p.base.length, rides = p.places.filter(() => pick(5)).map(({ day, shift }) => ({ day, shift })), stage = pick(3) ? "open" : "sent", actor = pick(2) ? "user:a" : "user:b", out = pick(3) ? [] : ["1"]
   const week = (id: string, monday: string, firstDay: number, more = {}) => ({ id, monday, firstDay, revision: 1, stage: "published", places: p.places, rides: [], proposal: [], published: [], gaps: [], gapReason: "", returned: "", by: "user:a", at: "2026-12-22T10:00:00Z", ...more })
-  const book = { site: { id: "main", name: "Main", rest: p.rest, nightShift: 2, lateFrom: 1350, nightMore: 20, overtimeMore: 50, shifts: [0, 1, 2, 3].map(at => ({ en: "Shift " + at, ar: "Shift " + at, starts: 0, ends: 480 })), skillNames: [0, 1].map(at => ({ en: "Skill " + at, ar: "Skill " + at })), skills: p.skills, away: p.away.map(item => ({ person: item.person, day: item.day + 107 })), offs: p.offs },
+  const book = { site: { id: "main", name: "Main", rest: p.rest, nightShift: 2, weekend: [...p.weekend], lateFrom: 1350, nightMore: 20, overtimeMore: 50, shifts: [0, 1, 2, 3].map(at => ({ en: "Shift " + at, ar: "Shift " + at, starts: 0, ends: 480 })), skillNames: [0, 1].map(at => ({ en: "Skill " + at, ar: "Skill " + at })), skills: p.skills, away: p.away.map(item => ({ person: item.person, day: item.day + 107 })), offs: p.offs },
     weeks: [week("w0", "2026-12-21", 100, { published: p.base }), week("w1", "2026-12-28", 107, { stage, rides, proposal: held }), week("w2", "2027-01-04", 114)], people, wishes: p.wishes, pay: [], currency: "", seesPay: false, can: ["send", "publish", "giveBack"], actor, names: {} }
   const plan = previewSchedule(JSON.stringify(book), { week: "w1", chosen: "", cells: stage === "open" ? held.map(cell => cell.person + "." + cell.place).join(" ") : "", out, most: -1, answer: "", reason: "", from: "", days: 7, words, locale: "en" })
   const stranded = p.places.some(place => place.ends - place.day * 1440 > 1350 && !rides.some(ride => ride.day === place.day && ride.shift === place.shift)), facts = { book, plan }

@@ -14,7 +14,7 @@ export const AssignProblemSchema = Schema.Struct({
   offs: few(Schema.Struct({ person: Person, weekday: Weekday, shift: Shift }), 320),
   wishes: few(Schema.Struct({ person: Person, want: Schema.Boolean, weekday: Schema.NullOr(Weekday), shift: Schema.NullOr(Shift), strength: Weight }), 200),
   base: few(Cell, 96),
-  rest: within(0, 2880), nightShift: Shift, nightBonus: within(0, 10000), overtime: within(0, 20000), maxChanges: Schema.NullOr(within(0, 96)),
+  rest: within(0, 2880), nightShift: Shift, weekend: few(Weekday, 7), nightBonus: within(0, 10000), overtime: within(0, 20000), maxChanges: Schema.NullOr(within(0, 96)),
 })
 
 const seconds = 20, grace = 5000, most = 2
