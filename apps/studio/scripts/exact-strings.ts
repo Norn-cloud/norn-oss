@@ -2230,7 +2230,8 @@ export const messages = {
   "Couldn’t read these records.": "تعذّرت قراءة هذه السجلات.",
   "Some records are unavailable, so no figure is shown.": "بعض السجلات غير متاحة، لذلك لا يظهر أي رقم.",
   "The filter this used no longer exists.": "لم تعد التصفية المستخدمة هنا موجودة.",
-  "{name} by status": "{name} حسب الحالة",
+  "Records by status": "السجلات حسب الحالة",
+  "{count} in all": "الإجمالي: {count}",
   "Some parts of this dashboard aren’t available to you.": "بعض أجزاء هذه اللوحة غير متاحة لك.",
   "Loading saved items": "جارٍ تحميل المحفوظات",
 }

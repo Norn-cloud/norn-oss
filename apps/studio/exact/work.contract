@@ -610,16 +610,19 @@ component WorkSpace
     returnToList: action
     shelf: string
     shelve: action
+  resource stored = artifacts(pin, noSources(), writing.lang) when apps.length > 0 as shape ArtifactShelf else empty()
   state lastPage = ""
   derive aside = page.startsWith("@artifact")
-  derive firstPage = match first(apps) { case some(app) => app.id, case none => "" }
-  derive place = !aside ? page : apps.map(a => a.id).includes(lastPage) ? lastPage : firstPage
-  derive spaceId = match first(apps.filter(a => a.id == place)) { case some(app) => app.space, case none => match first(groups) { case some(group) => group.id, case none => "" } }
+  derive firstSpace = match first(groups) { case some(group) => group.id, case none => "" }
+  derive heldPage = !aside ? page : lastPage != "" ? lastPage : "@inbox"
+  derive heldSpace = match first(apps.filter(a => a.id == heldPage)) { case some(app) => app.space, case none => firstSpace }
+  derive itemSpace = !aside ? "" : match first(stored.items.filter(i => "@artifact:" + i.id == page)) { case some(item) => item.space, case none => "" }
+  derive spaceId = itemSpace != "" and groups.map(g => g.id).includes(itemSpace) ? itemSpace : heldSpace
+  derive place = spaceId == heldSpace ? heldPage : match first(apps.filter(a => a.space == spaceId)) { case some(app) => app.id, case none => heldPage }
   derive homes = spaces.filter(s => s.id != "studio")
-  resource stored = artifacts(pin, noSources(), writing.lang) when apps.length > 0 as shape ArtifactShelf else empty()
   action keepPage
     lastPage = page
-  task holdPage when !aside and apps.map(a => a.id).includes(page) key=page
+  task holdPage when !aside key=page
     change(keepPage)
   action refreshShelf
     refresh stored

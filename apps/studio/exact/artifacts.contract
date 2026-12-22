@@ -346,6 +346,33 @@ component ArtifactsPage
                     ArtifactTools(item=item, spaces=spaces, busy=busy, rename=rename, submit=submit, tid=`artifact-more-${item.id}`)
                 view class=Rule
 
+component ArtifactFigureState
+  props
+    tile: ArtifactTile
+    figures: ArtifactFigure[]
+    loading: bool
+    unavailable: bool
+    again: action
+  slot
+  view
+    match first(figures.filter(f => f.id == tile.id and f.state != "failed"))
+      case none
+        if loading and !unavailable
+          Skeleton(still=false, tid=`figure-loading-${tile.id}`)
+            if tile.figure == "status"
+              SkeletonChart(height="9rem")
+            else
+              SkeletonLine(size="figure", width="40%")
+        else
+          text t("Couldn’t read these records.") font="type.row" color="ink.muted" role="status"
+          button class=PillAction press=again align-self="flex-start"
+            text t("Try again")
+      case some(figure)
+        if figure.state != "ready"
+          text (figure.state == "gone" ? t("The filter this used no longer exists.") : t("Some records are unavailable, so no figure is shown.")) font="type.row" color="ink.muted" role="status" overflow-wrap="anywhere"
+        else
+          children
+
 component ArtifactFigureCard
   props
     tile: ArtifactTile
@@ -356,38 +383,38 @@ component ArtifactFigureCard
     again: action
     open: action
   resource writing = exactPage() as shape Writing
+  derive figure = first(figures.filter(f => f.id == tile.id))
+  derive count = match figure { case some(f) => f.count, case none => "" }
   action show
     open(tile.page)
   action inspect(id: string)
     open(tile.page)
   view
-    column class=Well gap="space.md" padding="space.xl" min-width=0 box-sizing="border-box" flex=(alone or tile.figure == "status" ? "1 1 100%" : "1 1 12rem") testId=`figure-${tile.id}`
-      row align-items="center" gap="space.md" min-width=0
-        column flex=1 min-width=0
-          if !alone
-            text tile.title font="type.label" color="ink.primary" role="heading" aria-level=2 overflow-wrap="anywhere"
-          text tile.from font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-        button class=WorkLink press=show aria-label=t("Open {name}", name=tile.from) title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`
+    if tile.figure == "count"
+      column class=Well gap="space.md" padding="space.xl" min-width=0 box-sizing="border-box" flex="1 1 12rem" testId=`figure-${tile.id}`
+        button class=WorkLink press=show width="100%" gap="space.md" color="ink.primary" title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`
+          column flex=1 min-width=0
+            text tile.title font="type.label" color="ink.primary" overflow-wrap="anywhere"
+            if tile.from != tile.title
+              text tile.from font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           RowChevron(dir=writing.dir)
-      match first(figures.filter(f => f.id == tile.id and f.state != "failed"))
-        case none
-          if loading and !unavailable
-            Skeleton(still=false, tid=`figure-loading-${tile.id}`)
-              if tile.figure == "status"
-                SkeletonChart(height="9rem")
-              else
-                SkeletonLine(size="figure", width="40%")
-          else
-            text t("Couldn’t read these records.") font="type.row" color="ink.muted" role="status"
-            button class=PillAction press=again align-self="flex-start"
-              text t("Try again")
-        case some(figure)
-          if figure.state != "ready"
-            text (figure.state == "gone" ? t("The filter this used no longer exists.") : t("Some records are unavailable, so no figure is shown.")) font="type.row" color="ink.muted" role="status" overflow-wrap="anywhere"
-          else
-            text figure.count font="type.figure" color="ink.primary" font-variant-numeric="tabular-nums" testId=`figure-count-${tile.id}`
-            if tile.figure == "status" and figure.count != "0"
-              Chart(chart=figure.chart, title=t("{name} by status", name=tile.title), captions=[t("Records")], across="", upward="", inspect=inspect, tid=`figure-chart-${tile.id}`)
+        ArtifactFigureState(tile=tile, figures=figures, loading=loading, unavailable=unavailable, again=again)
+          text count font="type.figure" color="ink.primary" font-variant-numeric="tabular-nums" testId=`figure-count-${tile.id}`
+    else
+      column gap="space.md" min-width=0 flex="1 1 100%" testId=`figure-${tile.id}`
+        button class=WorkLink press=show width="100%" gap="space.md" color="ink.primary" title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`
+          column flex=1 min-width=0
+            text (alone or tile.from == tile.title ? tile.from : tile.title) font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+            if count != ""
+              text t("{count} in all", count=count) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" testId=`figure-count-${tile.id}`
+          RowChevron(dir=writing.dir)
+        ArtifactFigureState(tile=tile, figures=figures, loading=loading, unavailable=unavailable, again=again)
+          match figure
+            case some(f)
+              if f.count != "0"
+                Chart(chart=f.chart, title=t("Records by status"), captions=[t("Records")], across="", upward="", inspect=inspect, tid=`figure-chart-${tile.id}`)
+            case none
+              view height=0
 
 component ArtifactPage
   props
