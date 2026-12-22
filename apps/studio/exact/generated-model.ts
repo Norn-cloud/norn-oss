@@ -1,4 +1,4 @@
-import { CounterSpecSchema, counterParts, projectCounter, ruleTexts, readableCounters, type GeneratedCounter } from "./counter-model.ts"
+import { CounterSpecSchema, counterParts, partsOf, projectCounter, ruleTexts, readableCounters, type GeneratedCounter } from "./counter-model.ts"
 import { AssignSpecSchema, projectAssign, readableAssigns, type GeneratedAssign } from "./assign-model.ts"
 import { BudgetSpecSchema, projectBudget, readableBudgets, type GeneratedBudget } from "./budget-model.ts"
 import * as Schema from "effect/Schema"
@@ -334,7 +334,7 @@ function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Re
     ...(item.decisions ?? []).map(decision => ["decision:" + decision.id, decision.label] as [string, typeof decision.label]),
     ...(item.budgets ?? []).map(budget => ["budget:" + budget.id, budget.label] as [string, typeof budget.label]),
     ...(item.schedules ?? []).map(schedule => ["schedule:" + schedule.id, schedule.label] as [string, typeof schedule.label]),
-    ...(item.counters ?? []).flatMap(counter => counterParts.map(part => ["counter:" + counter.id + "." + part, counter.labels[part]] as [string, typeof counter.labels.sale])),
+    ...(item.counters ?? []).flatMap(counter => counterParts.flatMap(part => counter.labels[part] === undefined ? [] : [["counter:" + counter.id + "." + part, counter.labels[part]] as [string, typeof counter.labels.sale]])),
   ])
 }
 
@@ -722,7 +722,7 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
     for (const decision of model.decisions) add("decision:" + decision.id)
     for (const budget of model.budgets) add("budget:" + budget.id)
     for (const schedule of model.schedules) add("schedule:" + schedule.id)
-    for (const counter of model.counters) for (const part of counterParts) add("counter:" + counter.id + "." + part)
+    for (const counter of model.counters) for (const { part } of partsOf(counter)) add("counter:" + counter.id + "." + part)
     return { format: "norn-member-labels/1", revision, area, locale, labels }
   }
   const objects = new Map(model.objects.map(object => [object.type, object]))
@@ -768,7 +768,7 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
     budgets: model.budgets.map(budget => ({ ...budget, label: word("budget:" + budget.id, budget.label) })),
     schedules: model.schedules.map(schedule => ({ ...schedule, label: word("schedule:" + schedule.id, schedule.label) })),
     counters: model.counters.map(counter => ({ ...counter, labels: { sale: word("counter:" + counter.id + ".sale", counter.labels.sale), held: word("counter:" + counter.id + ".held", counter.labels.held),
-      returns: word("counter:" + counter.id + ".returns", counter.labels.returns), today: word("counter:" + counter.id + ".today", counter.labels.today) } })),
+      returns: word("counter:" + counter.id + ".returns", counter.labels.returns), today: word("counter:" + counter.id + ".today", counter.labels.today), ...counter.labels.stock === undefined ? {} : { stock: word("counter:" + counter.id + ".stock", counter.labels.stock) } } })),
     objects: model.objects.map(object => ({ ...object,
       label: word("objectType:" + object.type, object.label),
       plural: word("plural:" + object.type, word("objectType:" + object.type, object.plural)),

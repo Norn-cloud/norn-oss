@@ -7,17 +7,17 @@ const Text = Schema.Union([Label, Schema.Record(Schema.String.check(Schema.isPat
 
 const steps = ["start", "add", "change", "discount", "ask", "withdraw", "hold", "resume", "pay", "giveBack"] as const
 export type CounterStep = typeof steps[number]
-export const counterParts = ["sale", "held", "returns", "today"] as const
+export const counterParts = ["sale", "held", "returns", "today", "stock"] as const
 export type CounterPart = typeof counterParts[number]
 
 export const CounterSpecSchema = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9]{0,23}$/)),
-  labels: Schema.Struct({ sale: Text, held: Text, returns: Text, today: Text }),
+  labels: Schema.Struct({ sale: Text, held: Text, returns: Text, today: Text, stock: Schema.optionalKey(Text) }),
   store: Name, member: Name, item: Name, shelf: Name, sale: Name, line: Name,
   actions: Schema.Struct({ start: Name, add: Name, change: Name, discount: Name, ask: Name, withdraw: Name, hold: Name, resume: Name, pay: Name, giveBack: Name }),
 })
 export type CounterSpec = typeof CounterSpecSchema.Type
-export type GeneratedCounter = Omit<CounterSpec, "labels"> & { labels: Record<CounterPart, string>; domain: string; can: CounterStep[]; scale: number }
+export type GeneratedCounter = Omit<CounterSpec, "labels"> & { labels: Record<Exclude<CounterPart, "stock">, string> & { stock?: string }; domain: string; can: CounterStep[]; scale: number }
 
 const shapes = {
   store: { code: "text", name: "text", name_ar: "text", currency: "currency", discount_limit: "int" },
@@ -32,8 +32,9 @@ const pins = { start: "member,sale,store", add: "item,line,sale,shelf", change: 
 const inputs = { start: "sale_ref", add: "line_ref,quantity", change: "quantity", discount: "percent", ask: "percent,reason", withdraw: "", hold: "", resume: "", pay: "method,received", giveBack: "quantity,reason,return_ref" } as const
 
 export const counterPage = (id: string, part: CounterPart) => part === "sale" ? id : id + "-" + part
+export const partsOf = (counter: GeneratedCounter) => counterParts.flatMap(part => counter.labels[part] === undefined ? [] : [{ id: counterPage(counter.id, part), part, label: counter.labels[part] }])
 export function counterOf(items: readonly GeneratedCounter[], page: string) {
-  for (const counter of items) for (const part of counterParts) if (counterPage(counter.id, part) === page) return { counter, part }
+  for (const counter of items) for (const { id, part } of partsOf(counter)) if (id === page) return { counter, part }
   return null
 }
 
@@ -72,7 +73,7 @@ export function projectCounter(spec: CounterSpec, objects: ReadonlyMap<string, G
     const action = actions.find(item => item.id === spec.actions[step])
     if (!action || action.bindings.map(binding => binding.name).sort().join() !== pins[step] || action.input.map(input => input.key).sort().join() !== inputs[step]) throw broken("an action for " + step)
   }
-  return { ...spec, labels: { sale: label("sale"), held: label("held"), returns: label("returns"), today: label("today") }, domain: spec.sale.split(".")[0]!, can: [...steps], scale: scaleOf(rules(spec.sale), rules(spec.line)) }
+  return { ...spec, labels: { sale: label("sale"), held: label("held"), returns: label("returns"), today: label("today"), ...spec.labels.stock === undefined ? {} : { stock: label("stock") } }, domain: spec.sale.split(".")[0]!, can: [...steps], scale: scaleOf(rules(spec.sale), rules(spec.line)) }
 }
 
 export const readableCounters = (items: readonly GeneratedCounter[], reads: (type: string) => boolean, actions: readonly GeneratedAction[]) =>

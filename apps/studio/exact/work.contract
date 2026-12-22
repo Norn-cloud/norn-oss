@@ -6,6 +6,7 @@ use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from ".
 use DecidePage from "./decide.contract"
 use SchedulePage from "./assign.contract"
 use CounterPage from "./counter.contract"
+use StockList from "./stock.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
@@ -702,6 +703,8 @@ component WorkSpace
                       SchedulePage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected)
                     else if app.view == "counter"
                       CounterPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit)
+                    else if app.view == "stock"
+                      StockPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, shelf=shelf, shelve=shelve)
                     else if app.view == "budget"
                       BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit)
                     else
@@ -1637,6 +1640,63 @@ component WorkSummary
               text t("View all") font="type.meta"
               image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
         RecordActivity(entries=eventEntries(record.history.slice(0, 3)), more=false)
+
+component StockPage
+  props
+    page: string
+    title: string
+    pin: string
+    compact: bool
+    record: string
+    visit: action
+    shelf: string
+    shelve: action
+  state detail = ""
+  state turn = 0
+  state notice = ""
+  state receipt = ""
+  state outcome = ""
+  state noticeAbout = ""
+  state noticeWas = ""
+  action choose(id: string)
+    notice = ""
+    visit(page, id)
+  action opened(id: string)
+    detail = id
+  action dismiss
+    notice = ""
+    receipt = ""
+    outcome = ""
+  action renew
+    dismiss()
+    turn = turn + 1
+  action leave
+    visit(page, "")
+  action move(id: string, position: number)
+    visit(page, id)
+  action done(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string, place: string)
+    notice = message
+    noticeWas = was
+    noticeAbout = about
+    receipt = hash
+    outcome = status
+    turn = turn + 1
+    focus("work-result")
+  view
+    column flex=1 min-width=0 min-height=0
+      if notice != ""
+        WorkNotice(message=aboutText(noticeAbout, noticeText(notice, noticeWas, noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=renew)
+      row flex=1 min-width=0 min-height=0
+        column width=(compact ? "100%" : "24rem") flex-shrink=0 min-width=0 min-height=0 display=(compact and record != "" ? "none" : "flex")
+          StockList(page=page, title=title, pin=pin, chosen=record, turn=turn, choose=choose, opened=opened)
+        if !compact
+          view class=WorkDivider aria-hidden=true
+        if record != "" and detail != ""
+          WorkRecord(page=detail, title=title, pin=pin, recordId=record, term="", start=0, filter="all", compact=compact, inbox=true, openRecord=move, back=leave, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=dismiss, shelf=shelf, shelve=shelve)
+        else if !compact
+          column flex=1 align-items="center" justify-content="center" padding="page.side" gap="space.md" min-width=0
+            image glyph("package") font-size="size.iconHero" color="ink.muted" aria-hidden=true
+            text t("Open an item, then choose a store.") font="type.row" color="ink.muted" text-align="center"
 
 component WorkRecord
   props

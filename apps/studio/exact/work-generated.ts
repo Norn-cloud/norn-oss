@@ -724,6 +724,11 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   }
 }
 
+function tally(field: GeneratedField, text: string, locale?: string) {
+  const plural = /^[A-Z][a-z]+s$/.test(field.label) && !locale?.startsWith("ar")
+  return plural ? { label: "", text: text + " " + (text === "1" ? field.label.slice(0, -1) : field.label).toLowerCase() } : { label: field.label, text }
+}
+
 function strange(action: GeneratedAction, held: Readonly<Record<string, CellRow["values"]>>, own: string | undefined, lookup: Lookup, actor: string) {
   return action.needs.some(({ you, binding }) => {
     const known = you && binding !== own ? lookup.get(action.bindings.find(item => item.name === binding)?.objectType ?? "") : undefined
@@ -807,7 +812,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const headed = new Set([...steps.steps ? ["revision"] : [], ...state ? [statusKey(object)] : [], ...amount ? [amountField!.key] : [],
     ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical).map(field => field.key)])
   return {
-    id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", ...lead ? { figure: { label: lead.label, text: cellText(lead, row.values[lead.key], row.values, context.locale) } } : {}, coded: unnamed(object, row.id),
+    id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", ...lead ? { figure: tally(lead, cellText(lead, row.values[lead.key], row.values, context.locale), context.locale) } : {}, coded: unnamed(object, row.id),
     status: state ? stateWord(object, state) : "", tone: toneOf(object, state, attention), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,

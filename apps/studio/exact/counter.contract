@@ -14,13 +14,19 @@ fn whyName(why: string): string = why == "changed_mind" ? t("Changed their mind"
 fn counterRule(rule: string, limit: number): string = rule == "over_discount_limit" ? t("You can give up to {limit}%. A manager must approve more.", limit=limit) : rule == "not_enough_stock" ? t("There are no more of this item on the shelf here.") : rule == "waiting_for_approval" ? t("This sale is waiting for a manager to decide on the discount.") : rule == "discount_approved" ? t("A manager approved the discount for these items. Remove the discount to change them.") : rule == "not_your_sale" ? t("Another person started this sale.") : rule == "not_your_store" ? t("You are not on this store’s team.") : rule == "not_enough_money" ? t("The amount received is less than the total.") : rule == "empty_basket" ? t("Add an item first.") : rule == "no_reason" ? t("Say why this discount is needed.") : rule == "within_limit" ? t("You can give this discount yourself.") : rule == "too_many_returned" ? t("All of these were already returned.") : rule == "not_open" or rule == "not_held" or rule == "not_paid" ? t("This sale already moved on.") : t("A rule does not allow this.")
 fn counterDone(step: string): string = step == "hold" ? t("The sale is on hold. Find it under Held sales.") : step == "ask" ? t("Sent to a manager. The sale waits until they decide.") : step == "withdraw" ? t("The request was taken back.") : step == "giveBack" ? t("The item was returned and the money is owed back.") : step == "discount" ? t("The discount was given.") : ""
 
+fn lockedText(approval: string): string = approval == "waiting" ? t("The items stay as they are until a manager decides.") : approval == "approved" ? t("The discount was approved for these items. Remove it to change them.") : t("Go back to the sale to change the items.")
+
+shape CounterAttention
+  visibilityState: string
+
 component CounterItem
   props
     good: CounterGood
     still: bool
+    locked: bool
     add: action
   view
-    button press=add(good.code) disabled=(still or !good.open) aria-label=`${good.name}, ${good.price}, ${stockText(good)}` testId=`counter-good-${good.id}`
+    button press=add(good.code) disabled=(still or locked or !good.open) aria-label=`${good.name}, ${good.price}, ${stockText(good)}` testId=`counter-good-${good.id}`
       display="flex" flex-direction="column" align-items="stretch" justify-content="space-between" gap="space.md" min-width=0 min-height="8.5rem" padding="space.lg" box-sizing="border-box" text-align="start" cursor="pointer"
       border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color=(good.taken > 0 ? "rail.focus" : "line.border") background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
       :hover
@@ -28,7 +34,7 @@ component CounterItem
       :focus-visible
         outline="focus.ring solid rail.focus" outline-offset="focus.ring"
       :disabled
-        background-color="action.inactive" box-shadow="none"
+        background-color=(locked ? "surface.island" : "action.inactive") box-shadow="none" cursor="default"
       row align-items="flex-start" justify-content="space-between" gap="space.sm" min-width=0
         Identity(mark=good.mark, size="card")
         if good.taken > 0
@@ -327,6 +333,7 @@ component CounterPage
     record: string
     visit: action
   resource writing = exactPage() as shape Writing
+  resource attention = exactPage() as shape CounterAttention
   state wants: CounterWant[] = []
   state later = ""
   state due = false
@@ -358,7 +365,9 @@ component CounterPage
   mutation saved as shape PlanningResult then settleSave
   derive ready = base.state == "ready" and view.state == "ready"
   derive busy = !ready or pending(acted)
-  derive still = busy or !current(base)
+  derive watching = ready and ((view.part == "sale" and view.sale.approval == "waiting") or (view.part == "held" and view.sales.filter(s => s.approval == "waiting").length > 0))
+  derive still = busy or (!current(base) and !watching)
+  derive locked = view.part == "sale" and (stage == "pay" or view.sale.approval == "waiting" or view.sale.approval == "approved")
   derive paid = view.part == "sale" and view.sale.stage == "paid"
   action clearOutcome
     outcome = ""
@@ -413,10 +422,12 @@ component CounterPage
   action saveRest
     due = false
     save()
+  task watch when watching and attention.visibilityState != "hidden" and !pending(acted) and !pending(saved)
+    every(2000, check)
   task rest when due and !pending(saved)
     after(1, saveRest)
   action set(item: string, now: number, by: number)
-    if !busy
+    if !busy and !locked
       clearOutcome()
       let open = wants.filter(w => w.item == item and w.version == 0)
       if open.length > 0
@@ -431,7 +442,12 @@ component CounterPage
       case none
         outcome = ""
   action scan
-    if view.scanned != "" and !busy
+    if view.scanned != "" and locked
+      place = page
+      outcome = "notice"
+      said = lockedText(view.sale.approval)
+      search = ""
+    else if view.scanned != "" and !busy
       add(view.scanned)
       search = ""
     else if view.goods.length == 0
@@ -580,11 +596,17 @@ component CounterPage
                 scroll flex=1 min-height=0 min-width=0 testId="counter-goods"
                   if view.goods.length == 0
                     text t("No item matches. Try another word or scan it.") font="type.row" color="ink.muted" padding="page.side" role="status"
-                  view display="grid" grid-template-columns="repeat(auto-fill, minmax(9.5rem, 1fr))" gap="space.lg" padding="space.xs page.side page.foot"
+                  if locked
+                    row align-items="center" gap="space.sm" padding="0 page.side space.md"
+                      @media (max-width: 819px)
+                        padding="0 space.xl space.md"
+                      image glyph("lock") class=IconControl color="ink.muted" aria-hidden=true
+                      text lockedText(view.sale.approval) font="type.meta" color="ink.muted" flex=1 min-width=0 role="status" testId="counter-locked"
+                  view opacity=(locked ? 0.55 : 1) transition="opacity 0.16s ease" display="grid" grid-template-columns="repeat(auto-fill, minmax(9.5rem, 1fr))" gap="space.lg" padding="space.xs page.side page.foot"
                     @media (max-width: 819px)
                       padding="space.xs space.xl page.foot"
                     for good in view.goods key=good.id
-                      CounterItem(good=good, still=(busy or view.sale.approval == "waiting" or view.sale.approval == "approved"), add=add)
+                      CounterItem(good=good, still=busy, locked=locked, add=add)
                   if view.found > view.goods.length
                     text t("{count} more. Search to narrow the list.", count=view.found - view.goods.length) font="type.meta" color="ink.muted" padding="0 page.side page.foot"
                 if compact
@@ -640,7 +662,7 @@ component CounterPage
             text said font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
             button class=PillAction min-height="segment.compact" press=clearOutcome testId="counter-notice-close"
               text t("OK")
-      else if view.unsaved > 0 and !pending(saved) and !due or (failed(base) and ready)
+      else if view.unsaved > 0 and !pending(saved) and !due or (failed(base) and ready and !watching)
         row position="absolute" bottom="space.xl" inset-inline="space.xl" z-index=1 justify-content="center" pointer-events="none"
           row class=Panel align-items="center" gap="space.lg" pointer-events="auto" max-width="page.aside" width="100%" min-width=0 role="alert" testId="counter-unsaved"
             text t("The last change is not saved yet. It stays here. Payment waits until it is saved.") font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"

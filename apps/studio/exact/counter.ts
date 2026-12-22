@@ -1,9 +1,10 @@
 import * as Schema from "effect/Schema"
-import { counterOf, type CounterPart, type CounterStep, type GeneratedCounter } from "./counter-model.ts"
+import { counterOf, counterParts, type CounterPart, type CounterStep, type GeneratedCounter } from "./counter-model.ts"
 import { apart, localeText, Missing, openWork, readsRight, type OpenWork } from "./decide.ts"
 import type { IdentityMark } from "./identity.ts"
 import { installedAction } from "./installed.ts"
 import { decodeStrict } from "./studio-schema.ts"
+import { generatedPageId } from "./generated-model.ts"
 import { currencyDigits, digest, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { readRows, type Send } from "./work-session.ts"
 
@@ -12,10 +13,12 @@ const Line = Schema.Struct({ id: Text, item: Text, name: Text, nameAr: Text, pri
 const Sale = Schema.Struct({ id: Text, ref: Text, version: Whole, stage: Schema.Literals(["open", "held", "paid"]), mine: Schema.Boolean, units: Whole, subtotal: Whole, discount: Whole, discountAmount: Whole, total: Whole,
   asked: Whole, approval: Schema.Literals(["none", "waiting", "approved", "declined"]), method: Schema.Literals(["none", "cash", "card"]), received: Whole, change: Whole, refunded: Whole, limit: Whole, opened: Text, paid: Text })
 const Book = Schema.Struct({
-  till: Text, part: Schema.Literals(["sale", "held", "returns", "today"]), can: Schema.Array(Text), currency: Text, limit: Whole,
+  till: Text, part: Schema.Literals(counterParts), can: Schema.Array(Text), currency: Text, limit: Whole,
   store: Text, storeCode: Text, storeName: Text, storeNameAr: Text, member: Text, shown: Text, asked: Text, full: Schema.Boolean, exact: Schema.Boolean,
   goods: Schema.Array(Schema.Struct({ id: Text, code: Text, barcode: Text, name: Text, nameAr: Text, category: Text, categoryAr: Text, look: Text, price: Whole, shelf: Text, place: Text, here: Whole, elsewhere: Whole })),
-  sales: Schema.Array(Sale), lines: Schema.Array(Line),
+  sales: Schema.Array(Sale), lines: Schema.Array(Line), detail: Text,
+  stock: Schema.Array(Schema.Struct({ code: Text, barcode: Text, name: Text, nameAr: Text, category: Text, categoryAr: Text, look: Text,
+    shelves: Schema.Array(Schema.Struct({ id: Text, name: Text, nameAr: Text, place: Text, units: Whole, own: Schema.Boolean })) })),
 })
 type Book = typeof Book.Type
 type Sale = typeof Sale.Type
@@ -34,16 +37,18 @@ type Ask = typeof AskSchema.Type
 export type CounterGood = { id: string; code: string; name: string; price: string; mark: IdentityMark; here: number; elsewhere: number; place: string; taken: number; open: boolean }
 export type CounterLine = { id: string; item: string; name: string; price: string; quantity: number; amount: string; returned: number; left: number; more: boolean; mark: IdentityMark }
 export type CounterSale = { id: string; ref: string; stage: string; units: number; subtotal: string; discount: number; discountAmount: string; total: string; asked: number; approval: string; method: string; received: string; change: string; refunded: string; when: string; mine: boolean }
+export type StockShelf = { id: string; store: string; place: string; units: number; own: boolean }
+export type StockItem = { id: string; name: string; mark: IdentityMark; total: number; shelves: StockShelf[] }
 export type CounterView = {
   state: "ready" | "missing"; part: CounterPart; store: string; goods: CounterGood[]; found: number; categories: { id: string; label: string }[]; scanned: string
   sale: CounterSale; lines: CounterLine[]; sales: CounterSale[]; full: boolean; limit: number; can: string[]; notes: { id: string; label: string }[]
-  due: string; back: string; enough: boolean; count: number; taken: string; refunded: string; percentOk: boolean; over: boolean; sought: string; missing: boolean; saving: boolean; unsaved: number; exact: boolean; short: string
+  due: string; back: string; enough: boolean; count: number; taken: string; refunded: string; percentOk: boolean; over: boolean; sought: string; missing: boolean; saving: boolean; unsaved: number; exact: boolean; short: string; detail: string; stock: StockItem[]
 }
 export type CounterResult = { status: string; step: string; receipt: string; code: string; reason: string; sale: string; limit: number; item: string; kept: Want[]; undone: string[] }
 export const noCounter = () => ({ reason: "", sale: "", limit: 0, item: "", kept: [], undone: [] })
 
 const blankSale = (): CounterSale => ({ id: "", ref: "", stage: "", units: 0, subtotal: "", discount: 0, discountAmount: "", total: "", asked: 0, approval: "none", method: "none", received: "", change: "", refunded: "", when: "", mine: true })
-export const blankCounter = (): CounterView => ({ state: "missing", part: "sale", store: "", goods: [], found: 0, categories: [], scanned: "", sale: blankSale(), lines: [], sales: [], full: false, limit: 0, can: [], notes: [], due: "", back: "", enough: false, count: 0, taken: "", refunded: "", percentOk: false, over: false, sought: "", missing: false, saving: false, unsaved: 0, exact: true, short: "" })
+export const blankCounter = (): CounterView => ({ state: "missing", part: "sale", store: "", goods: [], found: 0, categories: [], scanned: "", sale: blankSale(), lines: [], sales: [], full: false, limit: 0, can: [], notes: [], due: "", back: "", enough: false, count: 0, taken: "", refunded: "", percentOk: false, over: false, sought: "", missing: false, saving: false, unsaved: 0, exact: true, short: "", detail: "", stock: [] })
 
 const wordOf = (row: CellRow, key: string) => {
   const value = row.values[key] ?? ""
@@ -86,8 +91,8 @@ async function bookOf(open: OpenWork, key: string): Promise<{ counter: Generated
   const code = wordOf(member, "store_code"), store = (await rows(counter.store, { code })).rows[0]
   if (!store) throw new Missing("store")
   const currency = wordOf(store, "currency"), own = { store_code: code, seller: active.actor }
-  const [items, shelves, sales] = await Promise.all([part === "sale" ? rows(counter.item, {}) : null, part === "sale" ? rows(counter.shelf, {}) : null,
-    part === "sale" ? rows(counter.sale, { ...own, stage: "open" }) : part === "held" ? rows(counter.sale, { store_code: code, stage: "held" }) : part === "returns" && shown ? rows(counter.sale, { store_code: code, sale_ref: shown }) :
+  const [items, shelves, sales] = await Promise.all([part === "sale" || part === "stock" ? rows(counter.item, {}) : null, part === "sale" || part === "stock" ? rows(counter.shelf, {}) : null,
+    part === "stock" ? { rows: [], incomplete: false } : part === "sale" ? rows(counter.sale, { ...own, stage: "open" }) : part === "held" ? rows(counter.sale, { store_code: code, stage: "held" }) : part === "returns" && shown ? rows(counter.sale, { store_code: code, sale_ref: shown }) :
       rows(counter.sale, part === "today" ? { ...own, stage: "paid" } : { store_code: code, stage: "paid" }, "opened_at")])
   const listed = sales!.rows.map(row => saleOf(row, active.actor, currency)).filter(sale => part !== "returns" || sale.stage === "paid")
   const picked = part === "sale" ? shown ? (await rows(counter.sale, { store_code: code, sale_ref: shown })).rows.map(row => saleOf(row, active.actor, currency))[0] : [...listed].sort((a, b) => b.units - a.units || b.opened.localeCompare(a.opened))[0] : shown ? listed[0] : undefined
@@ -95,8 +100,11 @@ async function bookOf(open: OpenWork, key: string): Promise<{ counter: Generated
   const stock = new Map<string, CellRow[]>()
   for (const row of shelves?.rows ?? []) stock.set(wordOf(row, "item_code"), [...stock.get(wordOf(row, "item_code")) ?? [], row])
   return { counter, book: {
-    till: counter.id, part, can: counter.can, currency, limit: countOf(store, "discount_limit"), store: store.id, storeCode: code, storeName: wordOf(store, "name"), storeNameAr: wordOf(store, "name_ar"), member: member.id, shown: picked?.ref ?? "", asked: shown, full: sales!.incomplete, exact: counter.scale === currencyDigits(currency),
-    goods: (items?.rows ?? []).filter(row => row.values.active === true && row.values.currency === currency).flatMap(row => {
+    till: counter.id, part, can: counter.can, currency, limit: countOf(store, "discount_limit"), store: store.id, storeCode: code, storeName: wordOf(store, "name"), storeNameAr: wordOf(store, "name_ar"), member: member.id, shown: picked?.ref ?? "", asked: shown, full: sales!.incomplete || part === "stock" && (!!items?.incomplete || !!shelves?.incomplete), detail: generatedPageId(counter.shelf), exact: counter.scale === currencyDigits(currency),
+    stock: part !== "stock" ? [] : (items?.rows ?? []).filter(row => row.values.active === true).map(row => ({ code: wordOf(row, "code"), barcode: wordOf(row, "barcode"), name: wordOf(row, "name"), nameAr: wordOf(row, "name_ar"),
+      category: wordOf(row, "category"), categoryAr: wordOf(row, "category_ar"), look: wordOf(row, "look"), shelves: (stock.get(wordOf(row, "code")) ?? []).map(shelf => ({ id: shelf.id, name: wordOf(shelf, "store_name"), nameAr: wordOf(shelf, "store_name_ar"),
+        place: wordOf(shelf, "place"), units: countOf(shelf, "units"), own: shelf.values.store_code === code })).sort((a, b) => Number(b.own) - Number(a.own) || a.name.localeCompare(b.name)) })).sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name)),
+    goods: part !== "sale" ? [] : (items?.rows ?? []).filter(row => row.values.active === true && row.values.currency === currency).flatMap(row => {
       const placed = stock.get(wordOf(row, "code")) ?? [], here = placed.find(shelf => shelf.values.store_code === code)
       return here ? [{ id: row.id, code: wordOf(row, "code"), barcode: wordOf(row, "barcode"), name: wordOf(row, "name"), nameAr: wordOf(row, "name_ar"), category: wordOf(row, "category"), categoryAr: wordOf(row, "category_ar"), look: wordOf(row, "look"), price: cashOf(row, "price", currency),
         shelf: here.id, place: wordOf(here, "place"), here: countOf(here, "units"), elsewhere: placed.filter(shelf => shelf !== here).reduce((sum, shelf) => sum + countOf(shelf, "units"), 0) }] : []
@@ -154,20 +162,24 @@ export function previewCounter(text: string, raw: unknown): CounterView {
     method: sale.method, received: cash(sale.received), change: cash(sale.change), refunded: sale.refunded ? cash(sale.refunded) : "", when: atStore(sale.paid || sale.opened, ask.locale), mine: sale.mine })
   const chosen = book.sales.find(sale => sale.ref === book.shown), total = chosen?.total ?? 0, words = plain(ask.search).split(/\s+/).filter(Boolean)
   const inBasket = new Map(chosen?.stage === "open" ? book.lines.map(line => [line.item, line.quantity] as const) : [])
-  const shown = book.goods.filter(good => (!ask.category || good.category === ask.category) && words.every(word => plain([good.name, good.nameAr, good.barcode, good.code, good.category, good.categoryAr].join(" ")).includes(word)))
+  const asked = (good: Pick<Book["goods"][number], "name" | "nameAr" | "barcode" | "code" | "category" | "categoryAr">) => (!ask.category || good.category === ask.category) &&
+    words.every(word => plain([good.name, good.nameAr, good.barcode, good.code, good.category, good.categoryAr].join(" ")).includes(word))
+  const shown = book.goods.filter(asked), found = book.stock.filter(asked)
   const free = !chosen || chosen.stage === "open" && chosen.approval !== "waiting" && chosen.approval !== "approved", stock = new Map(book.goods.map(good => [good.code, good.here])), looked = new Map(book.goods.map(good => [good.code, good.look])), order = new Map(book.goods.map((good, at) => [good.code, at]))
   const given = ask.method === "card" ? total : ask.received.trim() ? minorUnits(ask.received.trim().replaceAll(",", ""), book.currency) : undefined, received = given === undefined || given === null ? null : Number(given)
   const percent = percentOf(ask.percent), listed = book.part === "today" ? book.sales.filter(sale => day(sale.paid) === today) : book.sales
   const unit = 10 ** currencyDigits(book.currency), rounds = total ? [...new Set([total, ...[5, 10, 20, 50, 100].map(step => Math.ceil(total / (step * unit)) * step * unit)])].slice(0, 4) : []
   return {
-    state: "ready", part: book.part, store: name(book.storeName, book.storeNameAr), found: shown.length, scanned: book.goods.find(good => good.barcode === ask.search.trim())?.code ?? "",
+    state: "ready", part: book.part, store: name(book.storeName, book.storeNameAr), found: book.part === "stock" ? found.length : shown.length, scanned: book.goods.find(good => good.barcode === ask.search.trim())?.code ?? "",
     goods: shown.slice(0, 120).map(good => ({ id: good.id, code: good.code, name: name(good.name, good.nameAr), price: cash(good.price), here: good.here, elsewhere: good.elsewhere, place: good.place, taken: inBasket.get(good.code) ?? 0, open: good.here > 0, mark: goodMark(good.look) })),
-    categories: [...new Map(book.goods.map(good => [good.category, { id: good.category, label: name(good.category, good.categoryAr) }])).values()],
+    categories: [...new Map((book.part === "stock" ? book.stock : book.goods).map(good => [good.category, { id: good.category, label: name(good.category, good.categoryAr) }])).values()],
     sale: chosen ? say(chosen) : { ...blankSale(), total: cash(0), subtotal: cash(0) }, sales: listed.map(say), full: book.full, limit: chosen?.limit ?? book.limit, can: [...book.can],
     lines: book.lines.filter(line => line.quantity > 0).sort((a, b) => (order.get(a.item) ?? 0) - (order.get(b.item) ?? 0) || a.item.localeCompare(b.item)).map(line => ({ id: line.id, item: line.item, name: name(line.name, line.nameAr), price: cash(line.price), quantity: line.quantity, amount: cash(line.amount), returned: line.returned, left: line.quantity - line.returned, more: free && line.quantity < 99 && (stock.get(line.item) ?? 0) > 0, mark: goodMark(looked.get(line.item) ?? "") })),
     notes: rounds.map(minor => ({ id: decimal(minor, book.currency), label: cash(minor) })), due: cash(total), back: received !== null && received > total ? cash(received - total) : "", enough: received !== null && received >= total,
     count: listed.length, taken: cash(listed.reduce((sum, sale) => sum + sale.total, 0)), refunded: cash(listed.reduce((sum, sale) => sum + sale.refunded, 0)),
     percentOk: percent !== null, over: percent !== null && percent > (chosen?.limit ?? book.limit), sought: book.asked, missing: book.asked !== "" && !chosen, saving: live.length > 0, unsaved: live.filter(want => want.version === 0).length, exact: book.exact || live.length === 0,
+    detail: book.detail, stock: found.slice(0, 120).map(item => ({ id: item.code, name: name(item.name, item.nameAr), mark: goodMark(item.look), total: item.shelves.reduce((sum, shelf) => sum + shelf.units, 0),
+      shelves: item.shelves.map(shelf => ({ id: shelf.id, store: name(shelf.name, shelf.nameAr), place: shelf.place, units: shelf.units, own: shelf.own })) })),
     short: ask.method === "cash" && received !== null && received < total ? cash(total - received) : "",
   }
 }

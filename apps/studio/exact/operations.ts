@@ -5,7 +5,7 @@ import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
 import { openWork } from "./decide.ts"
-import { counterPage, counterParts } from "./counter-model.ts"
+import { partsOf } from "./counter-model.ts"
 import { readSpaces, spaceTiles } from "./spaces.ts"
 import { deskIcon, record, withGenerated, workSession, type Send } from "./work-session.ts"
 
@@ -97,8 +97,8 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
   const plans = [...active.schedules.map(item => ({...item,view:"schedule"})),...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) => ({id,title:label,accent:"indigo",initialFilter:"",view,
     space:active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))?.space ?? label,icon:view === "schedule" ? "calendar" : view === "budget" ? "chart" : "flows"}))
-  const counters = active.counters.flatMap(counter => counterParts.map(part => ({id:counterPage(counter.id,part),title:counter.labels[part],accent:"emerald",initialFilter:"",view:"counter",space:counter.labels.sale,source:"",
-    icon:part === "sale" ? "purchasing" : part === "held" ? "timer" : part === "returns" ? "history" : "chart"})))
+  const counters = active.counters.flatMap(counter => partsOf(counter).map(({id,part,label}) => ({id,title:label,accent:"emerald",initialFilter:"",view:part === "stock" ? "stock" : "counter",space:counter.labels.sale,source:"",
+    icon:part === "sale" ? "purchasing" : part === "held" ? "timer" : part === "returns" ? "history" : part === "stock" ? "package" : "chart"})))
   const everything = [...counters,...plans.map(plan => ({...plan,source:""})),...active.pages.map(({id,title,accent,source}) => {
     const generated = active.generatedApps.find(app => app.id === id)
     if (generated) return {id,title,accent,source,view:"",initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}
@@ -109,7 +109,8 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const tiles = work ? spaceTiles(await readSpaces(work.get,active.org + "/" + active.env,active.spaces,active.roles),everything,locale) : []
   const placed = new Set(tiles.flatMap(tile => tile.workspace.pages.map(page => page.id)))
   const reach = (id: string) => active.installed.find(adapter => adapter.id === id)?.actions ?? []
-  const covered = new Set([...active.counters.flatMap(counter => Object.values(counter.actions)),...[...placed].flatMap(reach)])
+  const covered = new Set([...active.counters.flatMap(counter => Object.values(counter.actions)),...[...placed].flatMap(reach),
+    ...active.counters.flatMap(counter => partsOf(counter).some(({id,part}) => part === "stock" && placed.has(id)) ? active.pages.filter(page => page.source === counter.shelf).flatMap(page => reach(page.id)) : [])])
   const listed = everything.filter(app => placed.has(app.id) || (!tiles.length || !app.source || reach(app.id).some(action => !covered.has(action))) &&
     (app.source !== active.spaces || !app.source || reach(app.id).length > 0))
   const rest = workNavigation(listed.filter(app => !placed.has(app.id)),designer), only = tiles.length > 0 && !designer && placed.size === listed.length

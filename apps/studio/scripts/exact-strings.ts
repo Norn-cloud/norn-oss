@@ -9,6 +9,15 @@ function messageId(source: string) {
 }
 
 export const messages = {
+  "The items stay as they are until a manager decides.": "تبقى المنتجات كما هي حتى يقرر المدير.",
+  "The discount was approved for these items. Remove it to change them.": "تمت الموافقة على الخصم لهذه المنتجات. أزله لتغييرها.",
+  "Go back to the sale to change the items.": "ارجع إلى البيع لتغيير المنتجات.",
+  "1 unit": "وحدة واحدة",
+  "{count} units": "عدد الوحدات: {count}",
+  "Your store": "متجرك",
+  "Where {name} is": "أماكن {name}",
+  "There is more stock than this screen can load. The totals may be too low.": "المخزون أكثر مما يمكن لهذه الشاشة تحميله. قد تكون الإجماليات أقل من الواقع.",
+  "Open an item, then choose a store.": "افتح منتجًا، ثم اختر متجرًا.",
   "OK": "حسنًا",
   "The payment was not recorded. You can confirm it again.": "لم يُسجَّل الدفع. يمكنك تأكيده مرة أخرى.",
   "{money} more is needed to cover the total.": "ينقص {money} لتغطية الإجمالي.",

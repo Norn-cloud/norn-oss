@@ -109,6 +109,20 @@ shape CounterChoice
   id: string
   label: string
 
+shape StockShelf
+  id: string
+  store: string
+  place: string
+  units: number
+  own: bool
+
+shape StockItem
+  id: string
+  name: string
+  mark: IdentityMark
+  total: number
+  shelves: StockShelf[]
+
 shape CounterView
   state: string
   part: string
@@ -138,6 +152,8 @@ shape CounterView
   unsaved: number
   exact: bool
   short: string
+  detail: string
+  stock: StockItem[]
 
 shape PlanningAsk
   budget: BudgetAsk[]
