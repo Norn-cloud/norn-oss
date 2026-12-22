@@ -1740,6 +1740,15 @@
             }
           },
           {
+            "name": "totalPending",
+            "in": "query",
+            "description": "With `true`, an unsorted, unfiltered first page does not wait for the\ncollection to be counted; it answers `totalPending` instead.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "type",
             "in": "path",
             "description": "The object type (concept) name; percent-escapes are decoded.",
@@ -4343,7 +4352,6 @@
         "required": [
           "objectType",
           "records",
-          "quarantineCount",
           "query",
           "next",
           "total"
@@ -4361,9 +4369,12 @@
             "description": "The concept read; records may be of its subtypes."
           },
           "quarantineCount": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "Readable candidates held back by source disputes or open findings.",
+            "description": "Readable candidates held back by source disputes or open findings.\nAbsent while `totalPending` is true, when it is not known yet.",
             "minimum": 0
           },
           "query": {
@@ -4387,6 +4398,10 @@
                 "type": "null"
               }
             ]
+          },
+          "totalPending": {
+            "type": "boolean",
+            "description": "The rows are complete and the count is not finished yet: `total` is null\nand `quarantineCount` is absent until it is. Sent only to a caller that asked\nwith `totalPending=true`; absent otherwise."
           }
         }
       },

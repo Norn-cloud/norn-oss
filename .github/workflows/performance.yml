@@ -55,12 +55,18 @@ jobs:
           test -x /usr/bin/time || sudo apt-get install -y time
           cargo build --locked --release -p norn-cli --bin norn
           cargo build --locked --release -p norn-core -p norn-checker -p norn-tests-runtime -p norn-olap-datafusion \
-            --example core_measure --example checker_measure --example cell_measure --example olap_measure
+            --example core_measure --example checker_measure --example cell_measure --example olap_measure \
+            --example totals_measure
       - name: Sample the disposable cell
         run: |
           bin=target/release/norn
           if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
           bun benchmarks/performance/measure.mjs "$bin" 128 > loopback.json
+      - name: Read lists and totals over 30,000 records
+        run: |
+          bin=target/release/norn
+          if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
+          bun benchmarks/performance/reads.mjs "$bin" 30000 > reads.json
       - name: Read recent CI durations
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,5 +84,5 @@ jobs:
           path: performance.json
           if-no-files-found: error
           retention-days: 90
-      - name: Check response and SQLite sizes
+      - name: Check sizes, list pages and the cost of kept counts
         run: bun benchmarks/performance/report.mjs budget performance.json
