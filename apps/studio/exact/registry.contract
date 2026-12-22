@@ -307,7 +307,9 @@ component SwatchGroup
     row role="radiogroup" aria-label=label aria-describedby=hintId flex-wrap="wrap" gap="space.xs" min-width=0
       for o in items key=o.id
         button class=Swatch role="radio" aria-label=o.label title=o.label aria-checked=(selected == o.id) press=pick(o.id) disabled=busy border-color=(selected == o.id ? "ink.muted" : "line.hairline") background-color=(selected == o.id ? "surface.well" : "transparent")
-          if o.icon != ""
+          if o.icon.startsWith("app:")
+            AppMark(icon=o.icon, size="rail.tileIcon")
+          else if o.icon != ""
             image glyph(o.icon) class=IconAction color=(selected == o.id ? "ink.primary" : "ink.muted") aria-hidden=true
           else
             view width="space.lg" height="space.lg" border-radius="radius.pill" background-color=vizColor(o.tone) flex-shrink=0 aria-hidden=true
@@ -911,7 +913,7 @@ component MobileApplets
   action search(value: string)
     query = value
   derive term = query.trim().toLowerCase()
-  derive results = items.filter(item => navTerm(item.label, item.owner).toLowerCase().includes(term))
+  derive results = foundPages(pins, items).filter(item => navTerm(item.label, item.owner).toLowerCase().includes(term))
   derive apps = pins.filter(item => appName(item).toLowerCase().includes(term))
   derive tile = tileWidth(pins.map(item => appName(item)))
   derive open = openApp(pins, destination)
@@ -936,9 +938,11 @@ component MobileApplets
                 PageMark(page=tileOf(item))
                 text appName(item) font="type.strong" flex=1 min-width=0 text-align="start"
             for result in results key=result.id
-              button class=RailView press=pick(result.id) aria-label=t("Go to {name}", name=navTerm(result.label, result.owner))
+              button class=RailView press=pick(result.id) aria-label=t("Go to {name}", name=foundName(pins, result))
                 PageMark(page=result)
                 text navTerm(result.label, result.owner) font="type.row" flex=1 min-width=0 text-align="start"
+                if appOf(pins, result) != ""
+                  text appOf(pins, result) font="type.meta" color="space.caption" text-align="end" max-width="45%" min-width=0 overflow-wrap="anywhere"
       SpaceStrip(scope="open", spaces=spaces, space=space, pick=visit, panels="", narrow=false)
       row background-color="surface.island" border-radius="radius.pill" align-items="center" padding="0 14px" gap=8 height=50
         image glyph("search") class=IconControl color="ink.muted" aria-hidden=true
@@ -946,6 +950,10 @@ component MobileApplets
         if query != ""
           button class=RailAction press=search("") aria-label=t("Clear search") height=44 padding=0
             text t("Clear") font="type.row" color="ink.indigo"
+
+fn appOf(pins: Applet[], page: Choice): string = match first(pins.filter(pin => pin.id == page.owner)) { case some(pin) => appName(pin), case none => "" }
+fn foundName(pins: Applet[], page: Choice): string = navTerm(page.label, page.owner) + (appOf(pins, page) == "" ? "" : ", " + appOf(pins, page))
+fn foundPages(pins: Applet[], pages: Choice[]): Choice[] = pages.filter(page => pins.filter(pin => pin.id == page.owner and pin.pageIds.length == 1 and appName(pin) == navTerm(page.label, page.owner)).length == 0)
 
 fn navTerm(raw: string, owner: string): string = owner.startsWith("work-") ? raw : raw == "Access" ? t("Access") : raw == "Roles" ? t("Roles") : raw == "Apps" ? t("Apps") : raw == "Page" ? t("Page") : raw == "Page blocks" ? t("Page blocks") : raw == "Saved views" ? t("Saved views") : raw == "Shared pages" ? t("Shared pages") : raw == "Reuse app" ? t("Reuse app") : raw == "Model and rules" ? t("Model and rules") : raw == "Model" ? t("Model") : raw == "Rules" ? t("Rules") : raw == "Decision table" ? t("Decision table") : raw == "Vocabulary" ? t("Vocabulary") : raw == "Definitions" ? t("Definitions") : raw == "Data" ? t("Data") : raw == "Record source" ? t("Record source") : raw == "Workflow" ? t("Workflow") : raw == "Actions" ? t("Actions") : raw == "Scenarios" ? t("Scenarios") : raw == "Groups" ? t("Groups") : raw == "Test and publish" ? t("Test and publish") : raw == "Test as" ? t("Test as") : raw == "Releases" ? t("Releases") : raw == "Purchasing" ? t("Purchasing") : raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Collections" ? t("Collections") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Dashboards" ? t("Dashboards") : raw == "Views" ? t("Views") : raw == "Data lake" ? t("Data lake") : raw == "Datasets" ? t("Datasets") : raw == "Ontology" ? t("Ontology") : raw == "Mapper" ? t("Mapper") : raw == "Mappings" ? t("Mappings") : raw == "Lineage" ? t("Lineage") : raw == "Automations" ? t("Automations") : raw == "Connectors" ? t("Connectors") : raw == "My work" ? t("My work") : raw == "Home" ? t("Home") : raw == "Review" ? t("Review") : raw == "Due" ? t("Due") : raw == "Lake" ? t("Lake") : raw == "Map" ? t("Map") : raw
 
@@ -1164,7 +1172,7 @@ component SpaceRail
   derive destinations = pins.filter(app => appName(app).toLowerCase().includes(term))
   derive open = openApp(pins, destination)
   derive slots = tileSlots(pins, open, 8)
-  derive matches = query == "" ? [] : items.filter(item => navTerm(item.label, item.owner).toLowerCase().includes(term))
+  derive matches = query == "" ? [] : foundPages(pins, items).filter(item => navTerm(item.label, item.owner).toLowerCase().includes(term))
   derive tile = tileWidth(slots.map(app => appName(app)))
   action jump
     if narrow
@@ -1268,11 +1276,13 @@ component SpaceRail
             if destinations.length == 0 and choosing
               text t("No matches") font="type.meta" color="space.caption" padding=10
           for item in matches key=item.id
-            button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=navTerm(item.label, item.owner) aria-current=(selected == item.id ? "page" : "false")
+            button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=foundName(pins, item) aria-current=(selected == item.id ? "page" : "false")
               height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
               background-color=(selected == item.id ? "rail.current" : "transparent") box-shadow=(selected == item.id ? "shadow.control" : "none")
               PageMark(page=item)
               text navTerm(item.label, item.owner) font=(selected == item.id ? "type.strong" : "type.row") flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
+              if appOf(pins, item) != ""
+                text appOf(pins, item) font="type.meta" color="space.caption" text-align="end" max-width="45%" min-width=0 overflow-wrap="anywhere"
       SpaceStrip(scope=space, spaces=spaces, space=space, pick=visit, panels=panels, narrow=narrow)
       column gap=5
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" padding=(narrow ? "0" : "4px 5px") border-radius="rail.radius" background-color=(narrow ? "transparent" : "rail.current") box-shadow=(narrow ? "none" : "shadow.control")

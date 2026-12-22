@@ -1,3 +1,4 @@
+import type { AppMark } from "./navigation.ts"
 import type { AppDesign, CompanyObject } from "./studio-schema.ts"
 
 export type {
@@ -6,6 +7,12 @@ export type {
   RecordFeed, LegacyAppDesign, AppDesign, Assignment, Group, Blueprint,
   AppProjection, CompanyObject, CompanyDuty, LegacyBlueprint, SharedPage,
 } from "./studio-schema.ts"
+
+const templateMarks:Partial<Record<string,AppMark>> = {receivables:"collections","cash-count":"treasury"}
+
+export function appMark(app:Pick<AppDesign,"mark"|"kind">):AppMark {
+  return app.mark ?? templateMarks[app.kind] ?? "app"
+}
 
 export function appIcon(app:Pick<AppDesign,"icon"|"kind">) {
   return app.icon ?? (app.kind === "receivables" ? "timer" : app.kind === "cash-count" ? "chart" : "list")

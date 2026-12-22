@@ -66,13 +66,14 @@ component StudioOptions
     locale: string
     describedBy: string
   derive symbols = field.key == "icon"
+  derive marks = field.key == "mark"
   derive palette = field.key == "accent"
   action choose(id: string)
     changeValue(field.index, id)
   view
-    column gap=6 min-width=0 direction=(locale == "ar" ? "rtl" : "ltr")
-      if symbols or palette
-        SwatchGroup(items=field.options.map(o => PillItem(id=o.id, label=o.label, icon=(symbols ? o.id : ""), tone=(palette ? o.id : ""), tid="")), selected=value, label=field.label, busy=busy, hintId=describedBy, pick=choose)
+    column gap=6 min-width=0 direction=(locale == "" ? "inherit" : locale == "ar" ? "rtl" : "ltr")
+      if symbols or palette or marks
+        SwatchGroup(items=field.options.map(o => PillItem(id=o.id, label=o.label, icon=(marks ? `app:${o.id}` : symbols ? o.id : ""), tone=(palette ? o.id : ""), tid="")), selected=value, label=field.label, busy=busy, hintId=describedBy, pick=choose)
       else if field.options.length <= 3 or (direct and field.options.length <= 6)
         PillSwitch(items=field.options.map(o => pill(o.id, o.label)), selected=value, label=field.label, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`)
       else
@@ -132,7 +133,7 @@ component StudioField
       text field.label width=(aligned ? inspector ? 104 : 170 : "auto") flex-shrink=0 padding-top=(aligned ? 7 : 0) font="type.row" color="ink.primary" overflow-wrap="anywhere"
       column flex=(aligned ? "1" : "none") min-width=0 gap=6
         if field.options.length > 0
-          StudioOptions(field=field, value=field.value, changeValue=changeValue, busy=busy, direct=false, locale="en", describedBy=hintId)
+          StudioOptions(field=field, value=field.value, changeValue=changeValue, busy=busy, direct=false, locale="", describedBy=hintId)
         else if field.multiline
           textarea class=StudioText rows=7 value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId aria-invalid=wrong id=("studio-input-" + field.key) disabled=busy font="type.mono"
         else
