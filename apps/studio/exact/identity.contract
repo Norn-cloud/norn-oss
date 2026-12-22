@@ -1,0 +1,96 @@
+use glyph from "./controls.contract"
+
+shape IdentityMark
+  shape: string
+  picture: string
+  initials: string
+  icon: string
+  tone: string
+
+shape IdentityFact
+  label: string
+  value: string
+
+shape IdentityCard
+  id: string
+  name: string
+  kind: string
+  mark: IdentityMark
+  status: string
+  statusTone: string
+  facts: IdentityFact[]
+
+fn identityInk(tone: string): string = tone == "blue" ? "identity.blue.ink" : tone == "sky" ? "identity.sky.ink" : tone == "petrol" ? "identity.petrol.ink" : tone == "violet" ? "identity.violet.ink" : tone == "plum" ? "identity.plum.ink" : tone == "clay" ? "identity.clay.ink" : tone == "slate" ? "identity.slate.ink" : "ink.muted"
+fn identitySoft(tone: string): string = tone == "blue" ? "identity.blue.soft" : tone == "sky" ? "identity.sky.soft" : tone == "petrol" ? "identity.petrol.soft" : tone == "violet" ? "identity.violet.soft" : tone == "plum" ? "identity.plum.soft" : tone == "clay" ? "identity.clay.soft" : tone == "slate" ? "identity.slate.soft" : "viz.neutral.soft"
+fn identityFill(tone: string): string = tone == "blue" ? "identity.blue.fill" : tone == "sky" ? "identity.sky.fill" : tone == "petrol" ? "identity.petrol.fill" : tone == "violet" ? "identity.violet.fill" : tone == "plum" ? "identity.plum.fill" : tone == "clay" ? "identity.clay.fill" : tone == "slate" ? "identity.slate.fill" : "viz.neutral"
+fn identitySide(size: string): string = size == "small" ? "identity.small" : size == "card" ? "identity.card" : size == "header" ? "identity.header" : "identity.row"
+fn identityIcon(size: string): string = size == "small" ? "identity.icon.small" : size == "card" ? "identity.icon.card" : size == "header" ? "identity.icon.header" : "identity.icon.row"
+fn identityFont(size: string): string = size == "small" ? "type.initials.small" : size == "card" ? "type.initials.card" : size == "header" ? "type.initials.header" : "type.initials.row"
+fn identityRadius(shape: string, size: string): string = shape == "circle" ? "radius.pill" : size == "header" ? "radius.well" : size == "card" ? "radius.card" : "radius.row"
+fn statusInk(tone: string): string = tone == "emerald" ? "ink.emerald" : tone == "amber" ? "ink.amber" : tone == "rose" ? "ink.rose" : "ink.muted"
+
+component Identity
+  props
+    mark: IdentityMark
+    size: string
+  view
+    if mark.picture != ""
+      image mark.picture width=identitySide(size) height=identitySide(size) flex-shrink=0 box-sizing="border-box" border-radius=identityRadius(mark.shape, size) object-fit="cover" background-color="surface.well" border-width="space.hair" border-style="solid" border-color="line.border" aria-hidden=true
+    else
+      row width=identitySide(size) height=identitySide(size) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" overflow="hidden" border-radius=identityRadius(mark.shape, size) background-color=identitySoft(mark.tone) aria-hidden=true
+        if mark.initials != ""
+          text mark.initials font=identityFont(size) letter-spacing="0" color=identityInk(mark.tone) white-space="nowrap"
+        else
+          image glyph(mark.icon) width=identityIcon(size) height=identityIcon(size) color=identityInk(mark.tone)
+
+component IdentityPeek
+  props
+    card: IdentityCard
+  view
+    row gap="space.lg" align-items="center" min-width=0
+      Identity(mark=card.mark, size="card")
+      column flex=1 min-width=0
+        text card.name font="type.strong" color="ink.primary" text-align="start" overflow-wrap="anywhere"
+        text card.kind font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
+    if card.status != ""
+      row gap="space.sm" align-items="center" min-width=0
+        view width="space.md" height="space.md" flex-shrink=0 border-radius="radius.pill" background-color=statusInk(card.statusTone) aria-hidden=true
+        text card.status font="type.meta" color=statusInk(card.statusTone) overflow-wrap="anywhere"
+    for fact in card.facts.slice(0, 3) key=fact.label
+      row gap="space.lg" justify-content="space-between" min-width=0
+        text fact.label font="type.meta" color="ink.muted" flex-shrink=0 max-width="45%" overflow-wrap="anywhere"
+        text fact.value font="type.meta" color="ink.primary" text-align="end" min-width=0 overflow-wrap="anywhere"
+
+component IdentityLink
+  props
+    card: IdentityCard
+    size: string
+    open: action
+    tid: string
+  state near = false
+  action show
+    near = true
+    showPopover(`${tid}-peek`, source=tid)
+  action hide
+    near = false
+    hidePopover(`${tid}-peek`)
+  action hovered(on: bool)
+    if on
+      show()
+    else
+      hide()
+  action choose
+    hide()
+    open(card.id)
+  view
+    row min-width=0 max-width="100%"
+      button id=tid press=choose hover=hovered focus=show blur=hide testId=tid aria-describedby=`${tid}-peek` display="flex" align-items="center" gap="space.md" min-width=0 max-width="100%" min-height="segment.desktop" padding=0 border-width=0 border-radius="radius.row" background-color="transparent" color="ink.primary" cursor="pointer" text-align="start"
+        :focus-visible
+          outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+        @media (max-width: 819px)
+          min-height="segment.compact"
+        Identity(mark=card.mark, size=size)
+        text card.name font="type.row" min-width=0 overflow-wrap="anywhere"
+      column id=`${tid}-peek` popover="hint" role="tooltip" testId=`${tid}-peek` position-area="block-end span-inline-end" position-try-fallbacks="flip-block" width="identity.peek" max-width="90vw" margin="space.xs" margin-inline=0 padding="space.lg" gap="space.md" box-sizing="border-box" border-width="space.hair" border-style="solid" border-color="line.border" border-radius="radius.well" background-color="surface.raised" box-shadow="shadow.overlay"
+        if near
+          IdentityPeek(card=card)
