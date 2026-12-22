@@ -1786,6 +1786,7 @@ export const messages = {
   "over the": "فوق",
   "since": "منذ",
   "up": "ارتفع",
+  "from": "من",
   "within the allowed": "ضمن المسموح",
   "Waiting for your decision.": "بانتظار قرارك.",
   "Next step:": "الخطوة التالية:",

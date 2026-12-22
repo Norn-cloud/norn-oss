@@ -30,7 +30,7 @@ describe("record versions", () => {
       { name: "Mona", days: "9", note: "Family", stage: "Draft" },
     ])
     expect(built.stops.map(stop => [stop.version, stop.by, stop.step, stop.commit])).toEqual(
-      [[1, "Sam", "Created", 11], [2, "Sam", "Edited", 12], [3, "Sam", "Withdraw", 13], [4, "Sam", "Edited", 14]])
+      [[1, "Sam", "Created", 11], [2, "Sam", "Edited", 12], [3, "Sam", "Withdrawn", 13], [4, "Sam", "Edited", 14]])
     expect(built.stops[2]!.fields.map(field => field.touched)).toEqual([2, 2, 3, 1])
     expect(built.stops[0]!.fields.map(field => field.id)).toEqual(["days", "note", "stage", "name"])
     expect(built).toMatchObject({ complete: false, named: true, partial: false })

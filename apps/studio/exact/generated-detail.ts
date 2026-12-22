@@ -3,22 +3,22 @@ import { walked, type Measure, type Trace } from "./generated-measures.ts"
 import type { GeneratedAction, GeneratedField, GeneratedObject } from "./generated-model.ts"
 import { timelineData, type TimelineData, type TimelineInput } from "./timeline.ts"
 import { minorUnits, money, recordInitials, type CellRow } from "./work-items.ts"
-import { apart, formatNumber, localDate } from "./record-model.ts"
+import { apart, formatNumber, happened, localDate } from "./record-model.ts"
 
-export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, events: 3, lines: 5, more: 45 } as const
+export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, others: 3, notable: 10, events: 3, lines: 5, more: 45 } as const
 
 export type DetailStep = { id: string; label: string; state: "done" | "current" | "upcoming" | "stopped"; by: string; initials: string; at: string }
 export type DetailFact = { id: string; label: string; value: string; icon: string; initials: string; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
-  linkType: string; linkId: string; trend: TrendData }
+  linkType: string; linkId: string; trend: TrendData; rise: string; from: string; notable: boolean }
 export type DetailOnward = { id: string; label: string; page: string; record: string }
 export type DetailLine = { id: string; title: string; code: string; status: string; tone: string; note: string; amount: string }
 export type DetailLines = { label: string; page: string; count: number; open: number; next: string; items: DetailLine[]; more: DetailLine[] }
 export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailVisual = "" | "limit" | "part" | "pair" | "locked" | "dates" | "steps"
-export type DetailTurn = "" | "decide" | "mine" | "other" | "done"
+export type DetailTurn = "" | "decide" | "mine" | "other" | "done" | "told"
 export type DetailLayers = {
   icon: string; kind: string; turn: DetailTurn; step: string; lead: string; leadLabel: string; visual: DetailVisual; label: string; other: string
-  limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines
+  limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines; others: DetailLines
 }
 
 export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; made: string[]; stamped: string[] }
@@ -108,7 +108,7 @@ export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type:
     return held.flatMap((item): TraceEvent[] => {
       const by = trace.by ? item.values[trace.by] : "", at = trace.at ? item.values[trace.at] : ""
       if ((trace.only && item.values[trace.only.property] !== trace.only.value) || (!by && !at)) return []
-      return [{ id: index + ":" + item.id, title: trace.label, by: typeof by === "string" && by ? person(by, item) : "", at: typeof at === "string" ? at : "", to: trace.to }]
+      return [{ id: index + ":" + item.id, title: happened(trace.label), by: typeof by === "string" && by ? person(by, item) : "", at: typeof at === "string" ? at : "", to: trace.to }]
     })
   }).sort((a, b) => Date.parse(b.at || "1970-01-01") - Date.parse(a.at || "1970-01-01"))
 }
@@ -131,7 +131,10 @@ export function detailEvents(events: readonly TraceEvent[], now: number, locale:
     icon: "activity", tone: "neutral", refused: false, fold: "" })), { now, open: [], locale, foldTitle: () => "", grouped: false })
 }
 
-export function detailTrend(object: GeneratedObject, row: CellRow, rows: readonly CellRow[], currencyOf: (row: CellRow, field: GeneratedField) => string, locale: string): { field: string; data: TrendData } | null {
+export type DetailTrend = { field: string; data: TrendData; rise: string; from: string; notable: boolean }
+export const noTrend: Omit<DetailTrend, "field"> = { data: emptyFigures.trend, rise: "", from: "", notable: false }
+
+export function detailTrend(object: GeneratedObject, row: CellRow, rows: readonly CellRow[], currencyOf: (row: CellRow, field: GeneratedField) => string, locale: string): DetailTrend | null {
   const trend = object.detail.trend, field = object.fields.find(item => item.key === trend?.field), dated = object.dated[0] ?? object.fields.find(item => item.type.kind === "date" && !item.marking)?.key
   if (!trend || !field || field.marking || !dated) return null
   const group = row.values[trend.by], currency = currencyOf(row, field), kind = inner(field.type).kind
@@ -140,7 +143,9 @@ export function detailTrend(object: GeneratedObject, row: CellRow, rows: readonl
   const at = all.findIndex(item => item.id === row.id), start = Math.max(0, Math.min(at - 6, all.length - 12))
   if (at < 0 || all.length < 3) return null
   const { show } = figure(0, kind, currency, locale)
-  return { field: field.key, data: trendLine({ points: all.slice(start, start + 12).map(item => ({ id: item.id, label: localDate(day(item).slice(0, 10), locale), value: figure(item.values[field.key], kind, currency, locale).value })), current: row.id, show }) }
+  const drawn = all.slice(start, start + 12), then = figure(drawn[0]!.values[field.key], kind, currency, locale).value, now = figure(row.values[field.key], kind, currency, locale).value
+  const share = then && then > 0 && now !== null ? Math.round((now - then) / then * 100) : 0
+  return { field: field.key, rise: share ? apart(formatNumber(Math.abs(share)) + "%", locale) : "", from: share ? show(then!) : "", notable: share >= detailLimits.notable, data: trendLine({ points: drawn.map(item => ({ id: item.id, label: localDate(day(item).slice(0, 10), locale), value: figure(item.values[field.key], kind, currency, locale).value })), current: row.id, show }) }
 }
 
 export function detailDates(started: readonly DateInput[], dates: readonly DateInput[], now: string, locale: string): DatesData {

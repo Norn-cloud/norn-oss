@@ -3,6 +3,7 @@ use WorkLink from "./registry.contract"
 use vizColor, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
 use FigureSays, LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
+use ChartLine from "./chart.contract"
 use Timeline, TimelineData, TimelineEvent from "./timeline.contract"
 
 shape RecordValue
@@ -57,6 +58,9 @@ shape DetailFact
   linkType: string
   linkId: string
   trend: TrendData
+  rise: string
+  from: string
+  notable: bool
 
 shape DetailOnward
   id: string
@@ -107,6 +111,7 @@ shape DetailLayers
   events: TimelineData
   onward: DetailOnward[]
   lines: DetailLines
+  others: DetailLines
 
 shape WorkRow
   id: string
@@ -314,7 +319,7 @@ component RecordSteps
               if step.by != "" or step.at != ""
                 text [step.by, step.at].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
-fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "mine" ? t("Next step:") + " " + step : turn == "other" ? t("Waiting for someone else:") + " " + step + ". " + t("Needs a different person.") : turn == "done" ? t("Nothing left to do.") : ""
+fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "mine" ? t("Next step:") + " " + step : turn == "other" ? t("Waiting for someone else:") + " " + step + ". " + t("Needs a different person.") : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
 
 component RecordFigure
   props
@@ -356,6 +361,8 @@ component ObjectMark
       else
         image glyph(icon) class=(size == "header" ? IconLarge : IconControl) color="ink.muted"
 
+fn riseSays(fact: DetailFact): string = `${fact.trend.turn == "up" ? t("up") : t("down")} ${fact.rise == "" ? fact.trend.change : fact.rise + " " + t("from") + " " + fact.from} ${t("since")} ${fact.trend.since}`
+
 component RecordFact
   props
     fact: DetailFact
@@ -384,7 +391,13 @@ component RecordFact
               view class=Dot background-color=vizColor(fact.tone) aria-hidden=true
             text cellWord(fact.value) font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere" direction=(fact.ltr ? "ltr" : "inherit")
           if fact.trend.ready and fact.trend.change != ""
-            text `${fact.trend.turn == "up" ? t("up") : t("down")} ${fact.trend.change} ${t("since")} ${fact.trend.since}` font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`fact-trend-${fact.id}`
+            row gap="space.sm" align-items="center" min-width=0 testId=`fact-trend-${fact.id}`
+              if fact.notable
+                image glyph("warning") class=IconSmall color="ink.amber" aria-hidden=true
+              text riseSays(fact) font=(fact.notable ? "type.label" : "type.meta") color=(fact.notable ? "ink.amber" : "ink.muted") min-width=0 overflow-wrap="anywhere"
+            view position="relative" height="size.line" margin-top="space.xs" aria-hidden=true testId=`fact-line-${fact.id}`
+              view position="absolute" inset="space.xs 0px" scale=(dir == "rtl" ? "-1 1" : "1 1")
+                ChartLine(series=fact.trend.line)
 
 component RecordDetails
   props
@@ -491,6 +504,7 @@ component RecordOverview
               view height=0
           else
             RecordActivity(entries=entries.slice(0, 3), more=false)
+      RecordLines(lines=layers.others, openLink=openLink)
       RecordDetails(groups=rest, openLink=openLink, reveal=reveal, canReveal=canReveal)
         children
 

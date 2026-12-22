@@ -7,7 +7,7 @@ import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
   type RecordDates, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkList, type WorkOutcome, emptyList, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
-import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
+import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, noTrend, type DetailTrend, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
 import { periodOf } from "./cardinality.ts"
 import { roundOf, walked } from "./generated-measures.ts"
 import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
@@ -133,7 +133,7 @@ function toneOf(object: GeneratedObject, state: string): Tone {
   if (object.lifecycle?.terminal.includes(state)) return "emerald"
   if (!state) return "neutral"
   const onward = object.path?.moves.filter(move => move.from === state && !move.back) ?? []
-  if (object.path?.starts.includes(state)) return onward.length ? "neutral" : "indigo"
+  if (object.path?.starts.includes(state)) return onward.length ? "neutral" : "emerald"
   if (object.lifecycle || !object.path || onward.length === 1) return "indigo"
   if (onward.length) return "amber"
   return object.path.starts.some(start => walked(object.path, start).includes(state)) ? "emerald" : "rose"
@@ -379,12 +379,15 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const visual: DetailVisual = locked ? "locked" : figured ? shown.visual : dates.ready ? "dates" : incoming.lines.count ? "" : steps.length > 1 ? "steps" : ""
   const onward = onwardOf(model, object, row, held, context)
   const acts: { kind: DetailTurn; step: string } = turn.kind === "mine" || turn.kind === "decide" || !onward.length ? turn : { kind: "mine", step: onward[0]!.label }
-  return { icon: iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (settled && object.path && visual !== "dates" ? "done" : ""), step: acts.step, lead: leadText, leadLabel: lead?.label ?? "",
+  const last = settled && !acts.kind ? events.find(event => event.to === state && event.by) : undefined
+  const outcome = last ? stateWord(object, state) + (/^en(-|$)/i.test(locale) ? " by " : " · ") + last.by : ""
+  return { icon: iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || acts.step, lead: leadText, leadLabel: lead?.label ?? "",
     ...figured && !locked ? shown : detailFigure(undefined, label, read, () => null), visual, secrets: pair, steps: visual === "steps" ? steps : [],
     dates,
     lines: incoming.lines,
     facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
-      trend: trend?.field === key ? trend.data : emptyFigures.trend }))].slice(0, detailLimits.facts),
+      ...changeOf(trend?.field === key ? trend : null) }))].sort((a, b) => Number(b.notable) - Number(a.notable)).slice(0, detailLimits.facts),
+    others: incoming.lines.count ? noLines : othersOf(model, object, row, own, held, today, locale),
     events: detailEvents(events, Date.parse(context.clock?.asOf ?? new Date().toISOString()), locale), onward }
 }
 
@@ -420,27 +423,47 @@ const incomingOf = (model: MemberModel, object: GeneratedObject) => object.path 
 
 const noLines: DetailLines = { label: "", page: "", count: 0, open: -1, next: "", items: [], more: [] }
 
+const changeOf = (trend: DetailTrend | null) => {
+  const { data, rise, from, notable } = trend ?? noTrend
+  return { trend: data, rise, from, notable }
+}
+
+function lineOf(from: GeneratedObject, item: CellRow, today: string, locale: string): DetailLine {
+  const money = money_(from), status = statusKey(from)
+  const state = stateOf(from, item), dates = days(from, item, item.id, locale).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
+  const ahead = dates.filter(date => date.at > today)
+  const told = ahead.length ? ahead.slice(0, 1) : dates.slice(-2)
+  return { id: item.id, title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(from, state),
+    note: told.map(date => date.label + " " + date.shown).join(" · "), amount: money ? cellText(money, item.values[money.key], item.values, locale) : "" }
+}
+
+function othersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own: readonly CellRow[], held: (type: string) => readonly CellRow[], today: string, locale: string): DetailLines {
+  if (!object.path) return noLines
+  const dated = object.dated[0] ?? "", day = (item: CellRow) => String(item.values[dated] ?? "")
+  for (const link of object.links) {
+    const id = linkedIds(row, link.name)[0], target = model.objects.find(item => item.type === link.target), there = id && target ? held(link.target).find(item => item.id === id) : undefined
+    if (!target || !there || !pageOf(model, link.target)) continue
+    const rows = own.filter(item => item.id !== row.id && linkedIds(item, link.name)[0] === id).sort((a, b) => day(a) < day(b) ? 1 : day(a) > day(b) ? -1 : a.id < b.id ? -1 : 1)
+    if (rows.length) return { ...noLines, label: object.plural + " · " + titleOf(target, there), page: pageOf(model, object.type), count: rows.length, items: rows.slice(0, detailLimits.others).map(item => lineOf(object, item, today, locale)),
+      more: rows.slice(detailLimits.others, detailLimits.others + detailLimits.more).map(item => lineOf(object, item, today, locale)) }
+  }
+  return noLines
+}
+
 function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[], today: string, locale: string): { lines: DetailLines; trend: DetailFact | null } {
   const found = incomingOf(model, object).map(({ from, link }) => ({ from, rows: held(from.type).filter(item => linkedIds(item, link).includes(row.id)) })).find(item => item.rows.length)
   if (!found) return { lines: noLines, trend: null }
   const { from } = found, dated = from.dated[0] ?? from.fields.find(field => field.type.kind === "date" && !field.marking)?.key ?? "", day = (item: CellRow) => String(item.values[dated] ?? "")
   const open = (item: CellRow) => movesOn(from, item) || days(from, item, item.id, locale).some(date => date.at > today)
   const rows = [...found.rows].sort((a, b) => Number(open(b)) - Number(open(a)) || (day(a) < day(b) ? 1 : day(a) > day(b) ? -1 : a.id < b.id ? -1 : 1))
-  const money = money_(from), status = statusKey(from)
-  const items = rows.slice(0, detailLimits.lines + detailLimits.more).map((item): DetailLine => {
-    const state = stateOf(from, item), dates = days(from, item, item.id, locale).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
-    const ahead = dates.filter(date => date.at > today)
-    const told = ahead.length ? ahead.slice(0, 1) : dates.slice(-2)
-    return { id: item.id, title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(from, state),
-      note: told.map(date => date.label + " " + date.shown).join(" · "), amount: money ? cellText(money, item.values[money.key], item.values, locale) : "" }
-  })
+  const items = rows.slice(0, detailLimits.lines + detailLimits.more).map(item => lineOf(from, item, today, locale))
   const next = found.rows.flatMap(item => days(from, item, item.id, locale)).filter(date => date.at > today).sort((a, b) => a.at < b.at ? -1 : 1)[0]
   const by = from.detail.trend?.by, newest = [...found.rows].sort((a, b) => day(a) < day(b) ? 1 : -1)[0]!
   const same = !!by && new Set(found.rows.map(item => item.values[by])).size === 1
   const trend = same ? detailTrend(from, newest, found.rows, (item, field) => currencyIn(field, item.values), locale) : null
   const field = from.fields.find(item => item.key === trend?.field)
   return { lines: { label: from.plural, page: pageOf(model, from.type), count: rows.length, open: from.path ? rows.filter(open).length : -1, next: next ? next.label + " " + next.shown : "", items: items.slice(0, detailLimits.lines), more: items.slice(detailLimits.lines) },
-    trend: trend && field ? { id: from.type + ":" + field.key, label: field.label, value: cellText(field, newest.values[field.key], newest.values, locale), icon: fieldIcon(field, from.detail.icons), initials: "", kind: "text", tone: "", ltr: true, linkType: "", linkId: "", trend: trend.data } : null }
+    trend: trend && field ? { id: from.type + ":" + field.key, label: field.label, value: cellText(field, newest.values[field.key], newest.values, locale), icon: fieldIcon(field, from.detail.icons), initials: "", kind: "text", tone: "", ltr: true, linkType: "", linkId: "", ...changeOf(trend) } : null }
 }
 
 const days = (object: GeneratedObject | undefined, row: CellRow, id: string, locale: string) => (object?.fields ?? []).flatMap(field => {
