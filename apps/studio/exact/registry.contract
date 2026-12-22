@@ -333,7 +333,7 @@ component OptionPicker
           preventDefault()
           stopPropagation()
   view
-    column min-width=(entry ? 0 : 164) max-width="100%" resize=fit testId=tid
+    column min-width=(entry ? "0px" : "min(164px, 100%)") max-width="100%" resize=fit testId=tid
       button id=`${tid}-trigger` class=RailView popovertarget=`${tid}-list` key=openKey disabled=busy aria-label=(title == label ? label : label + ": " + title) aria-haspopup="listbox" aria-expanded=expanded aria-controls=`${tid}-list` aria-describedby=hintId testId=`${tid}-trigger` width="100%" box-sizing="border-box" height="auto" min-height="size.row" background-color=(entry ? "surface.island" : "surface.well") border-width=(entry ? "space.hair" : "0px") border-style="solid" border-color="line.input" border-radius=(entry ? "radius.card" : "rail.radius")
         text title flex=1 min-width=0 font="type.row" color=(entry and selected == "" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere" testId=`${tid}-chosen`
         image glyph("dropdown") class=IconMicro color="ink.muted" aria-hidden=true
