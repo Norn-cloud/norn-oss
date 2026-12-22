@@ -160,7 +160,7 @@ component Chart
     table = !table
     active = -1
   view
-    column class=Panel height=height gap="space.md" testId=tid
+    column class=Panel height=(height == 0 ? "chart.tall" : height) gap="space.md" testId=tid
       row gap="space.md" align-items="center" min-width=0
         text title font="type.strong" role="heading" aria-level=3 flex="1 1 auto" min-width=0 overflow-wrap="anywhere"
         button press=flip display="flex" align-items="center" justify-content="center" flex-shrink=0 cursor="pointer" width="segment.desktop" height="segment.desktop" padding=0 border-width=0 border-radius="radius.pill" background-color="transparent" color="ink.muted" aria-pressed=table aria-label=(table ? t("Show chart") : t("Show table")) title=(table ? t("Show chart") : t("Show table")) disabled=!ready testId=`${tid}-table-toggle`
@@ -184,7 +184,7 @@ component Chart
         row gap="space.md" align-items="center" flex-wrap="wrap" min-height="size.line" min-width=0 aria-live="polite" testId=`${tid}-readout`
           if ready
             for p in chart.points.slice(shown, shown + 1) key=p.id
-              text p.label direction=(scattered ? "inherit" : "ltr") font="type.meta" font-weight=500 color="ink.primary" overflow-wrap="anywhere"
+              text p.label direction=(scattered ? "inherit" : "ltr") font="type.label" color="ink.primary" overflow-wrap="anywhere"
               for v, i in (falling ? p.values.filter(v => v.present) : p.values) key=v.id
                 row gap="space.xs" align-items="center" min-width=0
                   if scattered
@@ -220,7 +220,7 @@ component Chart
               for p in chart.points key=p.id
                 tr
                   th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="start" scope="row"
-                    text p.label direction=(scattered ? "inherit" : "ltr") text-align=(rtl ? "right" : "left") color="ink.primary" font-weight=500
+                    text p.label direction=(scattered ? "inherit" : "ltr") text-align=(rtl ? "right" : "left") font="type.label" color="ink.primary"
                   for v, i in p.values key=v.id
                     td font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="end"
                       text v.shown color=(v.present ? "ink.primary" : "ink.muted") font-variant-numeric="tabular-nums" direction="ltr" text-align=(rtl ? "left" : "right")
@@ -288,7 +288,7 @@ component Chart
                   column position="absolute" inset=0 box-sizing="border-box" padding-top="space.md" padding-bottom="space.hair"
                     view flex=1 position="relative"
                       for m, i in chart.marks key=m.id
-                        view position="absolute" inset-inline-start=`${m.x}%` top=`${m.y}%` width="size.row" height="size.row" margin-inline-start="-20px" margin-top="-20px" border-radius="radius.pill" pointermove=pick(i) pointerup=choose(m.id) testId=`${tid}-mark-${m.id}`
+                        view position="absolute" inset-inline-start=`${m.x}%` top=`${m.y}%` width="size.row" height="size.row" translate=(rtl ? "50% -50%" : "-50% -50%") border-radius="radius.pill" pointermove=pick(i) pointerup=choose(m.id) testId=`${tid}-mark-${m.id}`
                 else if ready
                   row position="absolute" inset=0
                     for p, i in chart.points key=p.id
@@ -347,14 +347,14 @@ component ChartRange
         view position="relative" flex=1 min-width=0
           for b in chart.bands.slice(i, i + 1) key=b.id
             if b.present
-              view position="absolute" inset-inline="22%" top=`${b.y}%` height=`max(2px, ${b.h}%)` border-radius="radius.row" background-color=chartInk(match first(p.values) { case some(v) => v.tone, case none => "neutral" }) opacity=(active >= 0 and active != i ? 0.14 : 0.24)
+              view position="absolute" inset-inline="22%" top=`${b.y}%` height=`${b.h}%` min-height="focus.ring" border-radius="radius.row" background-color=chartInk(match first(p.values) { case some(v) => v.tone, case none => "neutral" }) opacity=(active >= 0 and active != i ? 0.14 : 0.24)
           for v, s in p.values key=v.id
             if v.present and s == 0
-              view position="absolute" inset-inline="22%" top=`calc(${v.y}% - 1px)` height="focus.ring" border-radius="radius.pill" background-color=chartInk(v.tone)
+              view position="absolute" inset-inline="22%" top=`${v.y}%` translate="0 -50%" height="focus.ring" border-radius="radius.pill" background-color=chartInk(v.tone)
             if v.present and s > 0
-              view position="absolute" inset-inline-start=0 width="calc(100% + 2px)" top=`calc(${v.y}% - 1px)` height="focus.ring" background-color=chartInk(v.tone)
+              view position="absolute" inset-inline-start=0 width="100%" top=`${v.y}%` translate="0 -50%" height="focus.ring" background-color=chartInk(v.tone)
               if v.drop > 0
-                view position="absolute" inset-inline-end="-2px" width="focus.ring" top=`${v.turn}%` height=`${v.drop}%` background-color=chartInk(v.tone)
+                view position="absolute" inset-inline-end=0 width="focus.ring" top=`${v.turn}%` height=`${v.drop}%` background-color=chartInk(v.tone)
 
 component ChartNib
   props

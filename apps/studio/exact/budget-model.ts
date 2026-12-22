@@ -29,12 +29,12 @@ const shapes = {
 } as const
 
 export function projectBudget(spec: BudgetSpec, objects: ReadonlyMap<string, GeneratedObject>, actions: readonly GeneratedAction[], label: string): GeneratedBudget {
-  const broken = (part: string): never => { throw Error("The plan " + spec.id + " needs " + part) }
+  const broken = (part: string) => Error("The plan " + spec.id + " needs " + part)
   for (const [part, shape] of Object.entries(shapes)) {
     const named: Readonly<Record<string, string>> = spec[part as keyof typeof shapes]
     for (const [key, kind] of Object.entries(shape)) {
       const field = objects.get(named.object!)?.fields.find(item => item.key === named[key])
-      if (!field || field.marking || field.type.kind !== kind) return broken(part + "." + key + " as " + kind)
+      if (!field || field.marking || field.type.kind !== kind) throw broken(part + "." + key + " as " + kind)
     }
   }
   let assumption = "", version = "", note = ""
@@ -44,11 +44,11 @@ export function projectBudget(spec: BudgetSpec, objects: ReadonlyMap<string, Gen
     const plan = pins.find(binding => binding.objectType === spec.versions.object), row = pins.find(binding => binding.objectType === spec.assumptions.object)
     const wanted = step === "set" ? [spec.assumptions.change, spec.assumptions.forecast] : step === "note" ? [spec.notes.text] : []
     if (!action || !plan || pins.length !== (step === "set" ? 2 : 1) || (step === "set" && !row) || action.input.map(input => input.key).sort().join() !== [...wanted].sort().join() ||
-      (version && plan.name !== version)) return broken("an action for " + step)
+      (version && plan.name !== version)) throw broken("an action for " + step)
     version = plan.name
     if (row) assumption = row.name
     const made = action.bindings.filter(binding => binding.mode === "produce")
-    if (made.length !== (step === "note" ? 1 : 0)) return broken("an action for " + step)
+    if (made.length !== (step === "note" ? 1 : 0)) throw broken("an action for " + step)
     if (step === "note") note = made[0]!.name
   }
   return { ...spec, label, domain: spec.lines.object.split(".")[0]!, can: [...steps], pins: { version, assumption, note } }

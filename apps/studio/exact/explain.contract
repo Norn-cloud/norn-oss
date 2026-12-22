@@ -129,7 +129,7 @@ component ExplainPanel
             if explainBasis(about) != ""
               text explainBasis(about) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-basis`
           if about.trend.points.length > 0
-            Chart(chart=about.trend, title=(about.kind == "day" ? t("The same day in past weeks") : about.kind == "covered" or about.kind == "worst" ? t("Missed visits by week") : t("Trend")), captions=(about.kind == "day" ? [t("Visits"), t("Expected visits")] : about.kind == "covered" or about.kind == "worst" ? [t("Current schedule"), t("This plan")] : captions), height=280, inspect=inspected, tid=`${tid}-trend`)
+            Chart(chart=about.trend, title=(about.kind == "day" ? t("The same day in past weeks") : about.kind == "covered" or about.kind == "worst" ? t("Missed visits by week") : t("Trend")), captions=(about.kind == "day" ? [t("Visits"), t("Expected visits")] : about.kind == "covered" or about.kind == "worst" ? [t("Current schedule"), t("This plan")] : captions), height=0, inspect=inspected, tid=`${tid}-trend`)
           if about.kind == "day"
             column class=Panel gap="space.xs" testId=`${tid}-range`
               text t("Expected range") font="type.strong" role="heading" aria-level=3

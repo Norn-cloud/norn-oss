@@ -126,7 +126,9 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
           domains.add(ns)
         }
         await edit(ui,ns+"/object/+","save",{name})
-        for (const anchor of construct.anchors ?? []) await edit(ui,base+"/implements/+","create",{interface:anchor})
+        const [first,...others]=construct.anchors ?? []
+        if (first) await edit(ui,base+"/implements/0","save",{interface:first})
+        for (const anchor of others) await edit(ui,base+"/implements/+","create",{interface:anchor})
       } else if (kind==="field" && type) {
         const field=await edit(ui,base+"/field/+","add",{name:key,kind:type.kind})
         if (marking) {

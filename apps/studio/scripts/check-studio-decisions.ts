@@ -9,7 +9,7 @@ import { decisions } from "./studio-decisions.ts"
 
 function panel(app:string,item:string):StudioPanel {
   return {app,section:"decisions",item,stamp:"decision-check",release:"",state:"Draft",stale:false,saved:false,
-    apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",decisions:[],matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[],
+    apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",decisions:[],graphs:[],layouts:[],terms:[],vocabulary:[],
     fields:[],controls:[],notes:[],review:"",testing:""}
 }
 

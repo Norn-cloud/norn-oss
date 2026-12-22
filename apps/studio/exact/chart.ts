@@ -249,7 +249,7 @@ function waterfallData(input: WaterfallInput): ChartData {
   uniquePoints(bars)
   if (!Number.isInteger(input.digits) || input.digits < 0 || input.digits > 6 || bars.some(bar => !Number.isSafeInteger(bar.value))) throw RangeError("A waterfall needs whole amounts in the smallest unit")
   if (input.steps.reduce((sum, step) => sum + step.value, input.start?.value ?? 0) !== input.end.value) throw RangeError("The steps must add up to the end")
-  const series = seriesOf([{ id: "up", label: "Adds", tone: "emerald" }, { id: "down", label: "Takes away", tone: "rose" }, { id: "total", label: "Total", tone: "indigo" }])
+  const series = seriesOf([{ id: "up", label: "Up", tone: "emerald" }, { id: "down", label: "Down", tone: "rose" }, { id: "total", label: "Total", tone: "indigo" }])
   const state = input.loading ? "loading" : input.steps.length ? "ready" : "empty", size = 10 ** input.digits
   let level = 0
   const spans = state !== "ready" ? [] : bars.map((bar, i) => {

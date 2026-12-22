@@ -23,7 +23,7 @@ async function check() {
     }
     await alex.run("apps","+records","create",{title:"Holiday hours",id:app,objectKey:app,workflow:"simple",firstField:"Special hours",space:"Stores"})
     await alex.run("roles","+","save",{label:"Reviewer",key:"reviewer"},app)
-    await alex.run("people","+","save",{user:"alex",duty},app)
+    await alex.run("access","person:alex","change",{duty},app)
     await alex.run("data","field/name","save",{column:"regular"},app)
     await alex.run("data","?","save-sample",{csv},app)
     await alex.run("data","outbound","save",{destination:"locations",out_name:"specialHours"},app)
@@ -44,7 +44,7 @@ async function check() {
     assert.match(group(first,"If run again"),/2 added/)
     await alex.submit(first,"publish")
     const jo=await login(host,"jo")
-    await jo.run("people","+","save",{user:"jo",duty},app)
+    await jo.run("access","person:jo","change",{duty},app)
     await jo.run("data","field/name","save",{column:"holiday"},app)
     const denied=await review(jo)
     assert.match(group(denied,"Replay inputs"),/Unavailable/)

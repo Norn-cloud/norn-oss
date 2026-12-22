@@ -83,7 +83,7 @@ const liveGhost = studioLayout(layoutPreview(app,"+list"),edits({label:"New list
 assert(liveGhost.blocks.some(block => block.id === "+list" && block.label === "New list" && block.value === "3 records"))
 const blankGhost = studioLayout(layoutPreview(app,"+"),edits({label:"",kind:"field",field:"name",stage:"",text:""}),"")
 assert(blankGhost.blocks.some(block => block.id === "+" && block.label === "Untitled block"))
-const panel = (item:string):StudioPanel => ({app:app.id,section:"blocks",item,stamp:"",release:"",state:"",stale:false,saved:true,apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[],fields:[],controls:[],notes:[],review:"",testing:""})
+const panel = (item:string):StudioPanel => ({app:app.id,section:"blocks",item,stamp:"",release:"",state:"",stale:false,saved:true,apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",graphs:[],layouts:[],terms:[],vocabulary:[],fields:[],controls:[],notes:[],review:"",testing:""})
 const context = {dir:"",project:projectOf([app]),people:[],editor:{id:"author",publish:true,assign:true},app}
 const currentPanel = panel("")
 blocks(form(currentPanel),context)

@@ -1,3 +1,4 @@
+import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
@@ -162,11 +163,9 @@ async function launchCell(options: OperationsHostOptions, workspace: OperationsW
   const root = resolve(options.home)
   const data = join(root, "cells", workspace.id)
   const sources = await bindWorkspace(data, workspace, options.identity.kind === "studio" ? options.identity.origin : "sample")
-  const child = Bun.spawn([binary, "serve", "--base", "foundation", "--org", workspace.id, "--env", workspace.environmentId, "--bind", "127.0.0.1:0",
+  const child = ownedProcess([binary, "serve", "--base", "foundation", "--org", workspace.id, "--env", workspace.environmentId, "--bind", "127.0.0.1:0",
     ...(workspace.studio ? [] : ["--source", sources]), "--data-dir", data, "--oidc-issuer", issuer], {
     env: { HOME: root, XDG_CACHE_HOME: join(root, "cache"), PATH: process.env.PATH ?? "/usr/bin:/bin", RUSTUP_TOOLCHAIN: "1.100.0" },
-    stdout: "pipe",
-    stderr: "pipe",
   })
   const ready = Promise.withResolvers<string>()
   const read = async (stream: ReadableStream<Uint8Array>) => {

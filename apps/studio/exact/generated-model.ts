@@ -538,24 +538,24 @@ function countView(rows: readonly Record<string, unknown>[], id: string) {
 
 function projectDecision(spec: DecisionSpec, rows: readonly Record<string, unknown>[], objects: ReadonlyMap<string, GeneratedObject>,
   actions: readonly GeneratedAction[], word: (key: string) => string | undefined): GeneratedDecision {
-  const broken = (part: string): never => { throw Error("The plan " + spec.id + " needs " + part) }
+  const broken = (part: string) => Error("The plan " + spec.id + " needs " + part)
   const view = countView(rows, spec.view)
   const counted = view?.select.find(column => column.name === spec.count)?.value
   if (!view || view.select.length !== 2 || view.groupBy.join() !== spec.period || !dict(counted) || counted.kind !== "aggregate" || counted.fun !== "count")
-    return broken("a view that counts records for each period")
+    throw broken("a view that counts records for each period")
   const kind = (type: string, key: string) => {
     const field = objects.get(type)?.fields.find(item => item.key === key)
     return field && !field.marking ? field.type.kind : ""
   }
   const { plan, rates } = spec
   if (kind(plan.object, plan.period) !== "int" || kind(plan.object, plan.date) !== "date" || kind(plan.object, plan.units) !== "int" || kind(plan.object, plan.most) !== "int")
-    return broken("a schedule with a day, a date and whole numbers")
+    throw broken("a schedule with a day, a date and whole numbers")
   if (kind(rates.object, rates.perUnit) !== "int" || kind(rates.object, rates.unitCost) !== "decimal" || kind(rates.object, rates.changeCost) !== "decimal" || kind(rates.object, rates.currency) !== "currency")
-    return broken("a rate with whole numbers, money and a currency")
+    throw broken("a rate with whole numbers, money and a currency")
   const action = actions.find(item => item.id === spec.action)
   const binding = action?.bindings.length === 1 ? action.bindings[0]! : undefined
   if (!action || binding?.mode !== "pin" || binding.objectType !== plan.object || action.input.length !== 1 || action.input[0]!.key !== spec.input || action.input[0]!.type.kind !== "int")
-    return broken("an action that sets one number on one day")
+    throw broken("an action that sets one number on one day")
   return { id: spec.id, label: word("decision:" + spec.id) ?? humanLabel(spec.id), domain: spec.view.split(".")[0]!, view: spec.view, count: spec.count, period: spec.period,
     population: view.from, plan: { ...plan }, action: spec.action, input: spec.input, binding: binding.name, canApply: true, rates: { ...rates },
     horizon: spec.horizon, history: spec.history }

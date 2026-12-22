@@ -216,7 +216,7 @@ component BudgetPage
     changes = []
     clearOutcome()
   action compare(id: string)
-    against = id == "budget" ? "" : id
+    against = id == "@budget" ? "" : id
   action look(id: string)
     line = id
   action change(id: string, text: string)
@@ -332,7 +332,7 @@ component BudgetPage
               ActionReceipt(status="confirmed", message=doneText(step, saved), who="", at="", version="", receipt=receipt, receiptTid="budget-receipt", linkLabel="", open=clearOutcome, dismiss=clearOutcome, tid="budget-done")
             else if outcome != ""
               ActionRefusal(status=outcome, reason=(saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="budget-refused")
-            view display="grid" grid-template-columns="304px minmax(0, 1fr)" grid-template-rows="auto 1fr" gap="space.lg" align-items="start" min-width=0
+            view display="grid" grid-template-columns="19rem minmax(0, 1fr)" grid-template-rows="auto 1fr" gap="space.lg" align-items="start" min-width=0
               @media (max-width: 1039px)
                 grid-template-columns="minmax(0, 1fr)" grid-template-rows="auto"
               column class=Panel gap="space.lg" grid-row="1 / span 2" grid-column="1" role="group" aria-label=t("What you expect")
@@ -360,17 +360,17 @@ component BudgetPage
               row class=Panel gap="space.lg" align-items="center" flex-wrap="wrap" grid-row="1" grid-column="2" testId="budget-answer"
                 @media (max-width: 1039px)
                   grid-column="1"
-                column gap="space.xs" min-width=0 flex="3 1 260px"
+                column gap="space.xs" min-width=0 flex="3 1 16rem"
                   text (plan.dirty > 0 ? t("Expected result this year, with changes not saved yet") : t("Expected result this year")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-status"
                   Figure(value=plan.year, label=t("Explain {figure}", figure=t("Expected result this year")), strong="type.hero", hint=plan.exact, tone="", tid="budget-year", about="", open=ask_year)
                   text gapLine(plan) font="type.row" color=toneInk(plan.gapSide > 0 ? "good" : plan.gapSide < 0 ? "bad" : "") overflow-wrap="anywhere" aria-live="polite" testId="budget-gap"
                   if plan.gapSide != 0 or plan.closedSide != 0
                     text `${closedLine(plan)} · ${openLine(plan)}` font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-reason"
-                text t("{closed} months are actual figures. {open} months are an estimate.", closed=plan.closed, open=plan.open) font="type.meta" color="ink.muted" flex="1 1 160px" min-width=0 overflow-wrap="anywhere"
+                text t("{closed} months are actual figures. {open} months are an estimate.", closed=plan.closed, open=plan.open) font="type.meta" color="ink.muted" flex="1 1 10rem" min-width=0 overflow-wrap="anywhere"
               column min-width=0 gap="space.lg" grid-row="2" grid-column="2"
                 @media (max-width: 1039px)
                   grid-row="3" grid-column="1"
-                Chart(chart=plan.chart, title=(plan.lineLabel == "" ? t("Result by month") : t("{line} by month", line=plan.lineLabel)), captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], height=320, inspect=ask_month, tid="budget-chart")
+                Chart(chart=plan.chart, title=(plan.lineLabel == "" ? t("Result by month") : t("{line} by month", line=plan.lineLabel)), captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], height=0, inspect=ask_month, tid="budget-chart")
                 column class=Panel padding=0 overflow-x="auto"
                   table width="100%" border-spacing=0 aria-label=t("The plan by line") testId="budget-table"
                     thead
@@ -402,8 +402,8 @@ component BudgetPage
                   column flex="3 1 0" min-width=0 gap="space.sm"
                     row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
                       text t("Compare with") font="type.meta" color="ink.muted"
-                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "budget" : against), label=t("Compare with"), pick=compare, tid="budget-against")
-                    Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result"), "", plan.currency], height=320, inspect=ask_step, tid="budget-steps")
+                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "@budget" : against), label=t("Compare with"), pick=compare, tid="budget-against")
+                    Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result"), "", plan.currency], height=0, inspect=ask_step, tid="budget-steps")
                   column class=Panel flex="2 1 0" gap="space.md" testId="budget-notes"
                     text t("Notes on this plan") font="type.section" role="heading" aria-level=2
                     if plan.notes.length == 0

@@ -19,7 +19,6 @@ export async function checkStudioTypedModel(withUnits=false) {
       const result=await run(ns+"/object/+","save",{name,consumption,...(withUnits?{title:name}:{})})
       const base=ns+"/object/"+name
       assert.equal(result.item,base)
-      await run(base+"/implements/+","create",{interface:"core.Process"})
       return base
     }
     const field=async(base:string,name:string,kind:string)=>(await run(base+"/field/+","add",{name,kind})).item
@@ -33,6 +32,11 @@ export async function checkStudioTypedModel(withUnits=false) {
     const parcel=await makeObject("inventory","Parcel","affine")
     const line=await makeObject("inventory","ParcelLine")
     const shipment=await makeObject("transport","Shipment","linear")
+    const kept=await run(parcel+"/implements/0","save",{interface:"core.Resource"})
+    assert.match(kept.message,/^Saved\. Parcel is missing what the kind “Resource” needs: .*Resource code/)
+    assert.doesNotMatch(kept.message,/NORN|interface '|\{/)
+    await run(parcel+"/implements/0","save",{interface:"core.Process"})
+    await assert.rejects(run(parcel+"/implements/0","remove"),/Every object needs a kind/)
     await run(parcel+"/implements/+","create",{interface:"inventory.Trackable"})
     await field(line,"row_key","text")
     await field(line,"position","int")

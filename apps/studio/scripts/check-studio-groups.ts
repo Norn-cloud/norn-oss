@@ -1,20 +1,21 @@
 import type { Blueprint, Group } from "../exact/blueprint.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
-import { accessMatrix } from "./studio-access.ts"
+import { personAccess } from "./studio-access-map.ts"
+import { createFinancePolicyReader } from "./studio-finance.ts"
 import { form, type Active } from "./studio-form.ts"
 import { groups } from "./studio-groups.ts"
 import { blank, checkBlueprint, makeDesign } from "./studio-project.ts"
 import { dutyOf, projectOf } from "./studio-ontology.ts"
 import { objectGrants } from "./studio-permissions.ts"
 function assert(value:unknown,message:string):asserts value { if(!value) throw Error(message) }
-function panel(app:string,item=""):StudioPanel { return {app,section:"groups",item,stamp:"test",release:"",state:"Draft",stale:false,saved:false,apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[],fields:[],controls:[],notes:[],review:"",testing:""} }
+function panel(app:string,item=""):StudioPanel { return {app,section:"groups",item,stamp:"test",release:"",state:"Draft",stale:false,saved:false,apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",graphs:[],layouts:[],terms:[],vocabulary:[],fields:[],controls:[],notes:[],review:"",testing:""} }
 const people=[{id:"u1",name:"Rae Kim"},{id:"u2",name:"Sam Lee"},{id:"u3",name:"Dana Park"}]
 const app=makeDesign("records","Requests","Operations","requests"),other=makeDesign("records","Reviews","Compliance","reviews")
 const blueprint:Blueprint=projectOf([app,other]);const ctx:Active={dir:"/tmp",project:blueprint,people,editor:{id:"u1",publish:true,assign:true},app}
 const shared=dutyOf(other,"reviewer"), team:Group={key:"service_team",label:"Service team",members:["u1","u2"],duties:[shared]};blueprint.groups=[team]
 checkBlueprint(blueprint,people)
 assert(objectGrants(blueprint).some(grant=>grant.source===other.source&&grant.user==="u2"&&grant.role==="reviewer"),"one group duty grants its bound capability across an object")
-const matrix=accessMatrix({...ctx,app:other},"people");assert(matrix.rows.find(row=>row.id==="user:u2")?.detail.includes("Service team"),"access matrix shows the inherited global duty source")
+const inherited=personAccess(blueprint,blueprint,people[1]!,createFinancePolicyReader("/tmp"));assert(inherited.objects.find(object=>object.id===other.source)?.actions.some(action=>action.sources.some(source=>source.group==="Service team")),"person access shows the inherited global duty source")
 const create=form(panel(app.id,"+"));groups(create,ctx);await create.submit({command:"save",digest:"",values:["Operations partners",""]})
 const created=blueprint.groups!.find(group=>group.label==="Operations partners")!;const add=form(panel(app.id,created.key));groups(add,ctx)
 const vals=add.panel.fields.map(field=>field.key==="member"?"u3":field.value);await add.submit({command:"add-member",digest:"",values:vals})

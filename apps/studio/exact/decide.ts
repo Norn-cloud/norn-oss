@@ -12,8 +12,9 @@ import { decodeStrict } from "./studio-schema.ts"
 
 export const localeText = Schema.String.check(Schema.isPattern(/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/))
 
+const goals = { "@cost": "cost", "@served": "served", "@changes": "changes" } as const satisfies Record<string, PlanGoal>
 const AskSchema = Schema.Struct({
-  goal: Schema.Literals(["cost", "served", "changes"]),
+  goal: Schema.Literals(["@cost", "@served", "@changes"]),
   budget: Schema.String.check(Schema.isMaxLength(24)),
   weeks: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8 })),
   change: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 60 })),
@@ -175,7 +176,7 @@ function prepare({ facts, forecast }: Basis, ask: Ask) {
   const problem: PlanProblem = { paths: forecast.paths, current, most: facts.schedule.map(day => day.most), locked, perUnit: facts.perUnit,
     unitCost: facts.unitCost, changeCost: facts.changeCost, maxChange: ask.change }
   const plans = planChoices(problem), allowed = bestPlans(plans, limits)
-  const chosen = allowed.find(plan => planKey(plan.units) === ask.chosen) ?? pickPlan(allowed, ask.goal)
+  const chosen = allowed.find(plan => planKey(plan.units) === ask.chosen) ?? pickPlan(allowed, goals[ask.goal])
   return { problem, limits, locked, plans, allowed, chosen, budgetBad, key: JSON.stringify([ask.budget.trim(), ask.weeks, ask.change, locked, ask.goal, chosen ? planKey(chosen.units) : ""]) }
 }
 type Prepared = ReturnType<typeof prepare>
@@ -214,7 +215,7 @@ function planDays({ facts, forecast }: Basis, units: readonly number[], ask: Ask
 
 function scheduleChart(days: readonly PlanDay[]) {
   return chartData({ kind: "range", format: { style: "number" },
-    series: [{ id: "expected", label: "Expected visits", tone: "amber" }, { id: "plan", label: "Visits this plan can serve", tone: "indigo", shape: "line" }],
+    series: [{ id: "expected", label: "Expected visits", tone: "amber" }, { id: "plan", label: "This plan can serve", tone: "indigo", shape: "line" }],
     points: days.map(day => ({ id: day.id, label: day.day, values: [day.mid, day.serves], low: day.low, high: day.high })) })
 }
 
@@ -248,7 +249,7 @@ export function previewPlan(text: string, raw: unknown): PlanView {
   const now = facts.schedule.map(day => day.units), nowKey = planKey(now)
   const current = made.plans.find(plan => planKey(plan.units) === nowKey) ?? scorePlan(made.problem, now)
   const chosen = made.chosen ?? nearestPlan(made.plans, made.limits) ?? current
-  const best = made.chosen ? (["cost", "served", "changes"] as const satisfies readonly PlanGoal[]).map(goal => [goal, pickPlan(made.allowed, goal)!] as const) : []
+  const best = made.chosen ? (Object.keys(goals) as (keyof typeof goals)[]).map(goal => [goal, pickPlan(made.allowed, goals[goal])!] as const) : []
   const cash = (value: number) => value > 0 ? apart(shortMoney(value, facts.currency), ask.locale) : ""
   const option = (plan: PlanScore): PlanOption => ({ id: planKey(plan.units), named: best.filter(([, item]) => item === plan).map(([goal]) => goal), cost: apart(shortMoney(plan.cost, facts.currency), ask.locale),
     covered: plan.covered, worst: plan.worst, changes: plan.changes, changeCost: cash(plan.changes * facts.changeCost), current: planKey(plan.units) === nowKey, chosen: plan === chosen, fits: fitsLimits(plan, made.limits),
