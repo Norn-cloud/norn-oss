@@ -195,6 +195,7 @@ export type WorkItem = {
   lifecycle?: RecordLifecycle
   lane?: string
   aside?: string
+  icon?: string
   moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string

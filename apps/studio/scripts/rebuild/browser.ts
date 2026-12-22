@@ -15,7 +15,6 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
   await installGeometrySources(page)
   await page.goto(url)
   await click("sample-alex")
-  await click("choose-company")
   await id("studio-editor").waitFor()
   const capture=async (stage:string)=>{
     const prefix=join(out,stage+"-"+page.viewportSize()!.width)

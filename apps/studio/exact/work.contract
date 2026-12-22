@@ -398,10 +398,13 @@ style WorkMuted
 component WorkMark
   props
     initials: string
+    icon: string
     large: bool
   view
     row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.hairline") border-width=1 border-style="solid" aria-hidden=true
-      if initials == ""
+      if icon != ""
+        image glyph(icon) class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
+      else if initials == ""
         image glyph("document") class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
       else
         text initials color="ink.muted" font=(large ? "type.strong" : "type.meta")
@@ -532,41 +535,50 @@ component WorkspacePicker
     choose: action
     switchOrganization: action
   resource options = accounts(pin) as shape Membership[] else empty()
+  derive alone = sample and current(options) and options.length == 1
+  derive sole = match first(options) { case some(option) => option.id, case none => "" }
   action enter(id: string)
     choose(pin, id)
+  action enterSole
+    choose(pin, sole)
+  task single when alone
+    after(1, enterSole)
   action again
     refresh options
   view
-    scroll flex=1 min-height=0 background-color="surface.ground"
-      column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
-        column class=WorkSection width=510 max-width="100%" padding=28 gap=23 box-shadow="shadow.island" flex-shrink=0
-          row align-items="center" gap="space.lg" flex-wrap="wrap"
-            image "assets/norn.png" height="segment.desktop" width="segment.desktop" aria-hidden=true
-            text "Norn Work" font="type.strong" flex=1
-            button class=WorkButton press=switchOrganization testId="workspaces-switch-organization"
-              text t("Switch organization")
-            button class=WorkButton press=choose(pin, "")
-              text (sample ? t("Change") : t("Sign out"))
-          column gap=7
-            text t("Choose a workspace") role="heading" aria-level=1 font="type.stat"
-            text (account != "" ? t("Continuing as {name}", name=account) : t("Choose an organization for this tab.")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
-          if failed(options)
-            column gap="space.lg" align-items="flex-start"
-              text t("Couldn’t load your workspaces. Check your connection and try again, or sign in again.") font="type.row" role="alert"
-              row gap=9 flex-wrap="wrap"
-                button class=WorkPrimary press=again testId="workspaces-retry"
-                  text t("Try again")
-                button class=WorkButton press=choose(pin, "") testId="workspaces-sign-in"
-                  text (sample ? t("Change account") : t("Sign in again"))
-          else if !current(options)
-            WorkLoadingRows(label=t("Loading workspaces"), lead="")
-          else if options.length == 0
-            column gap="space.lg" align-items="flex-start"
-              text t("No workspace is assigned to this account yet. Ask your administrator to assign one, then check again.") font="type.row" role="status"
-              button class=WorkButton press=again
-                text t("Check again")
-          else
-            EntryList(items=options.map(option => EntryItem(id=option.id, title=(!sample or option.managed or option.practice ? option.name : t("Start with an empty sample")), note=(!sample ? "" : option.managed ? t("Build apps in Studio or use the ones published for you.") : option.practice ? t("Try sample data") : t("Practice importing files into a separate workspace.")), mark="", icon=(option.managed ? glyph("layers") : option.practice ? glyph("document") : glyph("plus")), tid=`choose-${option.id}`)), label=t("Choose a workspace"), busy=false, choose=enter)
+    if alone or (sample and !current(options) and !failed(options))
+      column flex=1 min-height=0 background-color="surface.ground" role="status" aria-label=t("Loading workspaces")
+    else
+      scroll flex=1 min-height=0 background-color="surface.ground"
+        column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
+          column class=WorkSection width=510 max-width="100%" padding=28 gap=23 box-shadow="shadow.island" flex-shrink=0
+            row align-items="center" gap="space.lg" flex-wrap="wrap"
+              image "assets/norn.png" height="segment.desktop" width="segment.desktop" aria-hidden=true
+              text "Norn Work" font="type.strong" flex=1
+              button class=WorkButton press=switchOrganization testId="workspaces-switch-organization"
+                text t("Switch organization")
+              button class=WorkButton press=choose(pin, "")
+                text (sample ? t("Change") : t("Sign out"))
+            column gap=7
+              text t("Choose a workspace") role="heading" aria-level=1 font="type.stat"
+              text (account != "" ? t("Continuing as {name}", name=account) : t("Choose an organization for this tab.")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            if failed(options)
+              column gap="space.lg" align-items="flex-start"
+                text t("Couldn’t load your workspaces. Check your connection and try again, or sign in again.") font="type.row" role="alert"
+                row gap=9 flex-wrap="wrap"
+                  button class=WorkPrimary press=again testId="workspaces-retry"
+                    text t("Try again")
+                  button class=WorkButton press=choose(pin, "") testId="workspaces-sign-in"
+                    text (sample ? t("Change account") : t("Sign in again"))
+            else if !current(options)
+              WorkLoadingRows(label=t("Loading workspaces"), lead="")
+            else if options.length == 0
+              column gap="space.lg" align-items="flex-start"
+                text t("No workspace is assigned to this account yet. Ask your administrator to assign one, then check again.") font="type.row" role="status"
+                button class=WorkButton press=again
+                  text t("Check again")
+            else
+              EntryList(items=options.map(option => EntryItem(id=option.id, title=(!sample or option.managed or option.practice ? option.name : t("Start with an empty sample")), note=(!sample ? "" : option.managed ? t("Build apps in Studio or use the ones published for you.") : option.practice ? t("Try sample data") : t("Practice importing files into a separate workspace.")), mark="", icon=(option.managed ? glyph("layers") : option.practice ? glyph("document") : glyph("plus")), tid=`choose-${option.id}`)), label=t("Choose a workspace"), busy=false, choose=enter)
 
 component WorkSpace
   props
@@ -887,7 +899,7 @@ component AppInbox
       else
         for record in inbox.rows key=record.id
           button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
-            WorkListLabel(initials=record.initials, title=record.title, amount=record.amount, amountLabel="", status=(record.next == "" ? record.status : nextText(record)), tone=record.tone, reference=record.reference, aside=record.aside)
+            WorkListLabel(initials=record.initials, icon=record.icon, title=record.title, amount=record.amount, amountLabel="", status=(record.next == "" ? record.status : nextText(record)), tone=record.tone, reference=record.reference, aside=record.aside)
         if inbox.waiting > inbox.rows.length
           button class=WorkLink press=openQueue align-self="flex-start" margin="6px 6px 0"
             text (t("Open queue") + ` · ${inbox.waiting} ` + t("waiting for you")) font="type.meta"
@@ -1298,7 +1310,7 @@ component WorkBoard
                     button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
                       if activeId == item.id
                         view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius="radius.mark" background-color="ink.primary"
-                      WorkListLabel(initials=item.initials, title=item.title, amount=item.amount, amountLabel="", status=item.status, tone=item.tone, reference=item.reference, aside=item.aside)
+                      WorkListLabel(initials=item.initials, icon=item.icon, title=item.title, amount=item.amount, amountLabel="", status=item.status, tone=item.tone, reference=item.reference, aside=item.aside)
           if ready and board.count > board.size
             view class=Rule
             row align-items="center" gap=3 padding="9px 0" padding-inline="19 13"
@@ -1503,6 +1515,7 @@ component WorkStageSummary
 component WorkListLabel
   props
     initials: string
+    icon: string
     title: string
     amount: string
     amountLabel: string
@@ -1512,7 +1525,7 @@ component WorkListLabel
     aside: string
   view
     row flex=1 min-width=0 gap=11 align-items="center"
-      WorkMark(initials=initials, large=false)
+      WorkMark(initials=initials, icon=icon, large=false)
       column flex=1 min-width=0 gap=2
         row gap="space.md" align-items="baseline" min-width=0
           text title font="type.strong" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -1541,7 +1554,7 @@ component WorkRecordLabel
     sample: bool
   view
     row gap=13 align-items="center" flex=1 min-width=212
-      WorkMark(initials=initials, large=true)
+      WorkMark(initials=initials, icon="", large=true)
       column gap="space.xs" flex=1 min-width=0
         text title role="heading" aria-level=(sample ? 2 : 1) font="type.stat" overflow-wrap="anywhere"
         row align-items="center" flex-wrap="wrap" gap=7

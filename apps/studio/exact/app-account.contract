@@ -9,6 +9,7 @@ shape SamplePerson
   name: string
   note: string
   mark: string
+  opens: bool
 
 shape Profile
   workspacePin: string
@@ -195,6 +196,7 @@ component AccountEntry
     sample: bool
     people: SamplePerson[]
     url: string
+    direct: bool
   mutation started as shape SessionResult
   action choose(id: string)
     if sample and !pending(started)
@@ -207,26 +209,35 @@ component AccountEntry
   derive ready = match started { case some(result) => result.confirmed, case none => false }
   task enter when ready and !pending(started) and !failed(started)
     after(1, resume)
+  derive opener = match first(people.filter(person => person.opens)) { case some(person) => person.id, case none => "" }
+  derive opening = sample and direct and opener != "" and !failed(started)
+  action openDirectly
+    choose(opener)
+  task open when opening and !ready and !pending(started)
+    after(1, openDirectly)
   view
-    scroll flex=1 min-height=0 background-color="surface.ground"
-      column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
-        column class=NoticeCard width=510 max-width="100%" gap=23 padding=28 box-sizing="border-box" flex-shrink=0
-          @media (max-width: 499px)
-            padding=18 gap=16
-          row align-items="center" gap=12
-            image "assets/norn.png" height=32 width=32 aria-hidden=true
-            text (sample ? "Norn Work" : "Norn") font="type.strong" flex=1
-          if sample
-            column gap=8
-              text t("Choose a person") font="type.stat" role="heading" aria-level=1
-              text t("Switch people in Settings to try another part of the workflow.") font="type.row" color="ink.muted"
-            EntryList(items=people.map(person => EntryItem(id=person.id, title=person.name, note=personNote(person.note), mark=person.mark, icon="", tid=`sample-${person.id}`)), label=t("Choose a person"), busy=pending(started), choose=choose)
-            if failed(started)
-              text t("Couldn’t open the sample. Try again.") font="type.row" color="ink.rose" role="alert"
-          else
-            text t("Continue with your Norn account") font="type.stat" role="heading" aria-level=1
-            text t("Open Norn to sign in, then come back here to resume your work.") font="type.row" color="ink.muted"
-            button class=PrimaryAction press=signInHere align-self="stretch" testId="open-norn"
-              text t("Open Norn")
-            button class=PillAction press=resume testId="resume-work"
-              text t("I’ve signed in")
+    if opening
+      column flex=1 min-height=0 background-color="surface.ground" role="status" aria-label=t("Loading workspaces")
+    else
+      scroll flex=1 min-height=0 background-color="surface.ground"
+        column min-height="100%" align-items="center" justify-content="center" padding=18 box-sizing="border-box"
+          column class=NoticeCard width=510 max-width="100%" gap=23 padding=28 box-sizing="border-box" flex-shrink=0
+            @media (max-width: 499px)
+              padding=18 gap=16
+            row align-items="center" gap=12
+              image "assets/norn.png" height=32 width=32 aria-hidden=true
+              text (sample ? "Norn Work" : "Norn") font="type.strong" flex=1
+            if sample
+              column gap=8
+                text t("Choose a person") font="type.stat" role="heading" aria-level=1
+                text t("Switch people in Settings to try another part of the workflow.") font="type.row" color="ink.muted"
+              EntryList(items=people.map(person => EntryItem(id=person.id, title=person.name, note=personNote(person.note), mark=person.mark, icon="", tid=`sample-${person.id}`)), label=t("Choose a person"), busy=pending(started), choose=choose)
+              if failed(started)
+                text t("Couldn’t open the sample. Try again.") font="type.row" color="ink.rose" role="alert"
+            else
+              text t("Continue with your Norn account") font="type.stat" role="heading" aria-level=1
+              text t("Open Norn to sign in, then come back here to resume your work.") font="type.row" color="ink.muted"
+              button class=PrimaryAction press=signInHere align-self="stretch" testId="open-norn"
+                text t("Open Norn")
+              button class=PillAction press=resume testId="resume-work"
+                text t("I’ve signed in")
