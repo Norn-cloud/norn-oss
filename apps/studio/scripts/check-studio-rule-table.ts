@@ -84,10 +84,6 @@ for (const [typed, stored] of [["0", "0"], ["-0", "0"], ["-250", "-250"], ["40,0
   await open().run("cell", edit("too_large", "amount", "gt", typed, "need0"))
   assert.equal(app.model.rules.find(item => item.key === "too_large")!.value, stored, typed)
 }
-app.model.rules = [rule("small", "create", { operator: "ge", value: "100" }), rule("large", "create", { operator: "le", value: "1000" })]
-assert.deepEqual(open().sheet.gaps, [{ action: "create", field: "amount", from: "100", to: "1000", above: "small", below: "large" }])
-app.model.rules = [rule("small", "create", { operator: "ge", value: "1000" }), rule("large", "create", { operator: "le", value: "999" })]
-assert.deepEqual(open().sheet.gaps, [])
 app.model.rules = settled
 
 app.history = true

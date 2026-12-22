@@ -10,8 +10,7 @@ export type RulePeople = { creator: boolean; updater: boolean }
 export type RuleRecord = Record<string, string | number | boolean>
 export type RuleFinding = { key: string; kind: "never" | "covered" | "partial"; by: string[] }
 export type RuleExample = { action: string; record: RuleRecord; people: RulePeople }
-export type RuleGap = { action: string; field: string; from: string; to: string; above: string; below: string }
-export type RuleReport = { complete: boolean; gaps: RuleGap[]; findings: RuleFinding[]; blocked: string[]; refused: Record<string, RuleExample>; passed: Record<string, RuleExample> }
+export type RuleReport = { complete: boolean; findings: RuleFinding[]; blocked: string[]; refused: Record<string, RuleExample>; passed: Record<string, RuleExample> }
 
 const opposite: Record<CellOperator, CellOperator> = { eq: "ne", ne: "eq", gt: "le", le: "gt", ge: "lt", lt: "ge", present: "empty", empty: "present" }
 const needLimit = 8
@@ -202,39 +201,7 @@ export function boundaryValues(field: Measure, values: readonly string[]): (stri
   return [sample, ...known, ...(field.required ? [] : [""])]
 }
 
-type Span = { from: bigint; to: bigint; row: string }
-
-function spans(row: RuleRow, field: Measure): Span[] {
-  const { low, high } = limitsOf(field)
-  const own = row.parts.filter(part => part.field === field.key)
-  if (own.some(part => part.other)) return []
-  const ranges = own.map(({ operator, value: text }): [bigint, bigint][] => {
-    const exact = exactValue(text), value = exact && atScale(exact, field.scale)
-    if (value === undefined) return []
-    return operator === "eq" ? [[value, value]] : operator === "ne" ? [[low, value - 1n], [value + 1n, high]] : operator === "gt" ? [[value + 1n, high]]
-      : operator === "ge" ? [[value, high]] : operator === "lt" ? [[low, value - 1n]] : [[low, value]]
-  })
-  const later = (a: bigint, b: bigint) => a > b ? a : b, sooner = (a: bigint, b: bigint) => a < b ? a : b
-  const joined = row.either ? ranges.flat() : ranges.reduce<[bigint, bigint][]>((left, right) =>
-    left.flatMap(([from, to]) => right.map(([start, end]): [bigint, bigint] => [later(from, start), sooner(to, end)])), [[low, high]])
-  return joined.filter(([from, to]) => from <= to).map(([from, to]) => ({ from, to, row: row.key }))
-}
-
 export const usedMeasures = (rows: readonly RuleRow[]) => [...new Set(rows.flatMap(row => row.parts.flatMap(part => part.other ? [part.field, part.value] : [part.field])))]
-
-export function ruleGaps(rows: readonly RuleRow[], fields: readonly Measure[], actions: readonly string[]): RuleGap[] {
-  const gaps: RuleGap[] = [], bench = ruleBench(fields)
-  for (const field of usedMeasures(rows).map(bench.measure)) if (numeric(field.kind)) for (const action of actions) {
-    const covered = rows.filter(row => rowApplies(row, action) && row.parts.some(part => part.field === field.key)).flatMap(row => spans(row, field)).sort((left, right) => left.from < right.from ? -1 : left.from > right.from ? 1 : 0)
-    const text = (units: bigint) => exactText({ units, scale: field.scale })
-    let last = covered[0]
-    for (const next of covered.slice(1)) {
-      if (next.from > last!.to + 1n && next.row !== last!.row) gaps.push({ action, field: field.key, from: text(last!.to + 1n), to: text(next.from - 1n), above: last!.row, below: next.row })
-      if (next.to > last!.to) last = next
-    }
-  }
-  return gaps.filter((gap, at) => gaps.findIndex(other => other.field === gap.field && other.from === gap.from && other.to === gap.to && other.above === gap.above && other.below === gap.below) === at)
-}
 
 type Axis = { key: string; values: (string | number | boolean)[] }
 type Seen = (action: string, record: RuleRecord, people: RulePeople, hits: RuleRow[], active: RuleRow[]) => void
@@ -321,7 +288,7 @@ function related(rows: readonly RuleRow[], bench: RuleBench): RuleRow[][] {
 }
 
 export function reviewRows(table: readonly RuleRow[], fields: readonly Measure[], actions: readonly string[]): RuleReport {
-  const rows = table.filter(row => !row.off), bench = ruleBench(fields), gaps = ruleGaps(rows, fields, actions), groups = related(rows, bench)
+  const rows = table.filter(row => !row.off), bench = ruleBench(fields), groups = related(rows, bench)
   const matched = new Set<string>(), decided = new Set<string>(), loose = new Set(rows.filter(row => row.parts.some(part => part.other)).map(row => row.key))
   const before = new Map(rows.map(row => [row.key, new Set<string>()])), overlapped = new Map(rows.map(row => [row.key, new Set<string>()]))
   const own: RuleReport["refused"] = {}, blocked = new Set<string>(), easy = groups.map(() => new Map<string, RuleRecord>())
@@ -342,7 +309,7 @@ export function reviewRows(table: readonly RuleRow[], fields: readonly Measure[]
         else own[row.key] ??= { action, record, people }
       })
     })
-    if (!every || !some) return { complete: false, gaps, findings: [], blocked: [], refused: {}, passed: {} }
+    if (!every || !some) return { complete: false, findings: [], blocked: [], refused: {}, passed: {} }
     for (const action of actions) if (!reached.has(action) && !group.some(row => rowApplies(row, action) && loose.has(row.key))) blocked.add(action)
   }
   const joined = (action: string, but = -1): RuleRecord | undefined => {
@@ -363,7 +330,7 @@ export function reviewRows(table: readonly RuleRow[], fields: readonly Measure[]
     if (!loose.has(row.key) && !by.some(key => loose.has(key)) && !decided.has(row.key)) return [{ key: row.key, kind: "covered", by }]
     return shared.length ? [{ key: row.key, kind: "partial", by: shared }] : []
   })
-  return { complete: true, gaps, findings, blocked: [...blocked], refused, passed }
+  return { complete: true, findings, blocked: [...blocked], refused, passed }
 }
 
 export type RuleField = Measure
@@ -379,7 +346,6 @@ export type RuleSheet = {
   paths: { action: string; steps: string[] }[]
   complete: boolean
   findings: RuleFinding[]
-  gaps: RuleGap[]
   blocked: string[]
   samples: { row: string; refused: string[]; passed: string[] }[]
   saved: { id: string; values: string[] }[]
