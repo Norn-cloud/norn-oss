@@ -44,12 +44,12 @@ export function checkExceptions(root: string, requested?: string) {
   const before = (path: string) => git(["show", `${base}:${join(at, path)}`])
   const manifest = before("norn.json"), earlier = manifest === undefined ? undefined : exceptionsPath(manifest)
   const path = exceptionsPath(readFileSync(join(root, "norn.json"), "utf8"))
-  if (path === undefined) return { errors: earlier === undefined ? [] : ["norn.json no longer names uiCoverage, so no screen is checked"], left: 0 }
+  if (path === undefined) return { errors: earlier === undefined ? [] : ["norn.json no longer names uiCoverage, so no screen is checked"], left: [] }
   const current = readExceptions(readFileSync(join(root, path), "utf8"))
-  if (earlier === undefined) return { errors: [], left: current.length }
+  if (earlier === undefined) return { errors: [], left: current }
   const prior = before(earlier)
   if (prior === undefined) throw Error(`The merge base names ${earlier} but does not hold it`)
-  return { errors: exceptionErrors(current, readExceptions(prior)), left: current.length }
+  return { errors: exceptionErrors(current, readExceptions(prior)), left: current }
 }
 
 if (import.meta.main) {
@@ -59,5 +59,7 @@ if (import.meta.main) {
     for (const error of errors) console.error(error)
     process.exit(1)
   }
-  console.log(`screen exceptions: ${left} left`)
+  console.log(`screen exceptions: ${left.length} left`)
+  const idle = left.filter(entry => entry.subject.startsWith("module:")).map(entry => entry.subject.slice("module:".length))
+  if (idle.length) console.log(`engine modules no running host uses (${idle.length}): ${idle.join(", ")}`)
 }
