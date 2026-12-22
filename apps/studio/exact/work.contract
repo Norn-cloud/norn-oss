@@ -1293,7 +1293,7 @@ component WorkBoard
                     button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
                       if activeId == item.id
                         view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius="radius.mark" background-color="ink.primary"
-                      WorkListLabel(initials=item.initials, title=item.title, amount=item.amount, amountLabel="", status=item.status, tone=item.tone, reference=item.reference, aside=item.aside)
+                      WorkListLabel(initials=item.initials, title=item.title, amount=(item.open > 0 ? `${item.open} ${t("open")}` : item.amount), amountLabel="", status=item.status, tone=item.tone, reference=item.reference, aside=item.aside)
           if ready and board.count > board.size
             view class=Rule
             row align-items="center" gap=3 padding="9px 0" padding-inline="19 13"
@@ -1450,11 +1450,8 @@ component RecordActions
   action pick(id: string)
     hidePopover("record-more")
     choose(id)
-  action trying
-    hidePopover("record-more")
-    explore()
   view
-    row align-items="center" min-width=0 gap="space.md" testId="work-steps"
+    row align-items="center" flex-wrap="wrap" min-width=0 gap="space.md" testId="work-steps"
       for next in ahead key=next.id
         button class=WorkPrimary press=visit(next.page, next.record) testId=`onward-${next.id}`
           text next.label overflow-wrap="anywhere"
@@ -1468,7 +1465,10 @@ component RecordActions
         else
           button class=WorkButton press=choose(step.id) testId=`offer-${step.id}`
             text step.label overflow-wrap="anywhere"
-      if rest.length > 0 or tryable
+      if tryable
+        button class=WorkButton press=explore testId="record-try"
+          text t("Try a change") white-space="nowrap"
+      if rest.length > 0
         button class=WorkIcon popovertarget="record-more" aria-haspopup="menu" aria-expanded=open aria-label=t("More actions") title=t("More actions") testId="record-more-trigger"
           image glyph("more") class=IconControl aria-hidden=true
         column id="record-more" popover="auto" toggle=changed role="menu" aria-label=t("More actions") position-area="block-end span-inline-start" position-try-fallbacks="flip-block" margin="space.xs" margin-inline=0 padding="space.xs" min-width="rule.message" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.overlay"
@@ -1478,9 +1478,6 @@ component RecordActions
                 text step.label overflow-wrap="anywhere"
                 if step.blocked
                   text t("Needs a different person.") font="type.meta" color="ink.muted"
-          if tryable
-            button class=WorkLink role="menuitem" width="100%" color="ink.primary" press=trying testId="record-try"
-              text t("Try a change")
 
 component WorkStageSummary
   props

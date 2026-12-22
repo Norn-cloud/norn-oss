@@ -340,7 +340,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const events = traceEvents(row, object.traces, held, (id, from) => personName(id, from.values))
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
-  const leadText = lead ? cellText(lead, row.values[lead.key], row.values, locale) : ""
+  const leadText = lead && !idle(model, object, lead, row) ? cellText(lead, row.values[lead.key], row.values, locale) : ""
   const steps = detailSteps(object, state, events, value => stateWord(object, value), locale)
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at }))
   const settled = !movesOn(object, row), drawn = locked || ["pair", "part"].includes(shown.visual)
@@ -428,6 +428,11 @@ const changeOf = (trend: DetailTrend | null) => {
   return { trend: data, rise, from, notable }
 }
 
+const isOpen = (object: GeneratedObject, row: CellRow, today: string) => movesOn(object, row) || days(object, row, "", "en").some(date => date.at > today)
+const openLines = (model: MemberModel, object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[], today: string) => incomingOf(model, object).filter(({ from }) => from.path)
+  .reduce((sum, { from, link }) => sum + held(from.type).filter(item => linkedIds(item, link).includes(row.id) && isOpen(from, item, today)).length, 0)
+const idle = (model: MemberModel, object: GeneratedObject, field: GeneratedField | undefined, row: CellRow) => !!field && !!incomingOf(model, object).length && /^-?0+(\.0+)?$/.test(String(row.values[field.key] ?? ""))
+
 function lineOf(from: GeneratedObject, item: CellRow, today: string, locale: string): DetailLine {
   const money = money_(from), status = statusKey(from)
   const state = stateOf(from, item), dates = days(from, item, item.id, locale).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
@@ -443,7 +448,8 @@ function othersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own
   for (const link of object.links) {
     const id = linkedIds(row, link.name)[0], target = model.objects.find(item => item.type === link.target), there = id && target ? held(link.target).find(item => item.id === id) : undefined
     if (!target || !there || !pageOf(model, link.target)) continue
-    const rows = own.filter(item => item.id !== row.id && linkedIds(item, link.name)[0] === id).sort((a, b) => day(a) < day(b) ? 1 : day(a) > day(b) ? -1 : a.id < b.id ? -1 : 1)
+    const rows = own.filter(item => item.id !== row.id && linkedIds(item, link.name)[0] === id)
+      .sort((a, b) => Number(isOpen(object, b, today)) - Number(isOpen(object, a, today)) || (day(a) < day(b) ? 1 : day(a) > day(b) ? -1 : a.id < b.id ? -1 : 1))
     if (rows.length) return { ...noLines, label: object.plural + " · " + titleOf(target, there), page: pageOf(model, object.type), count: rows.length, items: rows.slice(0, detailLimits.others).map(item => lineOf(object, item, today, locale)),
       more: rows.slice(detailLimits.others, detailLimits.others + detailLimits.more).map(item => lineOf(object, item, today, locale)) }
   }
@@ -454,7 +460,7 @@ function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held
   const found = incomingOf(model, object).map(({ from, link }) => ({ from, rows: held(from.type).filter(item => linkedIds(item, link).includes(row.id)) })).find(item => item.rows.length)
   if (!found) return { lines: noLines, trend: null }
   const { from } = found, dated = from.dated[0] ?? from.fields.find(field => field.type.kind === "date" && !field.marking)?.key ?? "", day = (item: CellRow) => String(item.values[dated] ?? "")
-  const open = (item: CellRow) => movesOn(from, item) || days(from, item, item.id, locale).some(date => date.at > today)
+  const open = (item: CellRow) => isOpen(from, item, today)
   const rows = [...found.rows].sort((a, b) => Number(open(b)) - Number(open(a)) || (day(a) < day(b) ? 1 : day(a) > day(b) ? -1 : a.id < b.id ? -1 : 1))
   const items = rows.slice(0, detailLimits.lines + detailLimits.more).map(item => lineOf(from, item, today, locale))
   const next = found.rows.flatMap(item => days(from, item, item.id, locale)).filter(date => date.at > today).sort((a, b) => a.at < b.at ? -1 : 1)[0]
@@ -895,7 +901,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   }
   const attention = tasks.length > 0 && roundOf(object.path, state) !== "resting"
   const amountField = money_(object)
-  const amount = amountField ? cellText(amountField, row.values[amountField.key], row.values) : ""
+  const amount = amountField && !idle(model, object, amountField, row) ? cellText(amountField, row.values[amountField.key], row.values) : ""
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({
     id: field.key, label: field.label, ...field.technical ? { technical: true } : {},
     value: row.revealable?.includes(field.key) ? "Protected" : field.marking && !(field.key in row.values) ? "Not shared with you"
@@ -916,7 +922,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
     status: state ? stateWord(object, state) : "", tone: toneOf(object, state), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
-    attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
+    attention, open: openLines(model, object, row, rowsOf, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10)), contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale),
     ...shared.dated ? { when: whenOf(shared.dated, row, offers, context) } : {},
@@ -933,7 +939,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
   const referenced = [...new Set(used.flatMap(action => action.bindings.filter(b => b.mode !== "produce" && b.objectType !== object.type)
     .map(b => b.objectType)))].filter(type => model.objects.some(entry => entry.type === type))
   const types = [...new Set([...referenced, ...used.flatMap(action => action.input.flatMap(input => input.choice ? [input.choice.type] : [])),
-    ...object.fields.flatMap(field => field.money?.via ? [field.money.via.type] : []), ...object.measures.flatMap(measure => measure.kind === "pair" ? [measure.other] : [])])].filter(type => type !== object.type)
+    ...object.fields.flatMap(field => field.money?.via ? [field.money.via.type] : []), ...object.measures.flatMap(measure => measure.kind === "pair" ? [measure.other] : []), ...incomingOf(model, object).map(({ from }) => from.type)])].filter(type => type !== object.type)
   const bindingOf = (action: string, scope: WorkScope): WorkBinding => {
     const generated = used.find(item => item.id === action)
     if (!generated) throw Error("Unknown action or target")
@@ -981,7 +987,8 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const dated = datedOf(object, recordActions)
       const items = rows.map(row => item(model, object, row, recordActions, lookup, context, people, { ...shared, own: rows, dated }))
       const sort = object.sort ?? filledSort(object.dated, rows)
-      items.sort((a, b) => Number(b.attention) - Number(a.attention) || (sort
+      const ongoing = new Set(object.path ? rows.filter(row => isOpen(object, row, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10))).map(row => row.id) : [])
+      items.sort((a, b) => Number(b.attention) - Number(a.attention) || Number(ongoing.has(b.id)) - Number(ongoing.has(a.id)) || (sort
         ? compareValues(byId.get(a.id)![sort.field], byId.get(b.id)![sort.field], sort.descending)
         : a.title.localeCompare(b.title, undefined, { numeric: true })) || a.id.localeCompare(b.id))
       const states = object.lifecycle?.states ?? [...new Set(rows.map(row => stateOf(object, row)).filter(Boolean))]

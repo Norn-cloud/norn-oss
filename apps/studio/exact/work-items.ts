@@ -197,6 +197,7 @@ export type WorkItem = {
   lifecycle?: RecordLifecycle
   lane?: string
   aside?: string
+  open?: number
   when?: RecordDates
   apart?: string
   moves?: RecordTransition[]

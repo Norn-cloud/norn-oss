@@ -1793,6 +1793,7 @@ export const messages = {
   "Not possible at this stage.": "غير ممكن في هذه المرحلة.",
   "Waiting for someone else:": "بانتظار شخص آخر:",
   "Nothing still open": "لا شيء مفتوح",
+  "open": "مفتوح",
   "still open": "لا يزال مفتوحًا",
   "Nothing left to do.": "لا شيء متبقٍ لفعله.",
   "Not allowed": "غير مسموح",

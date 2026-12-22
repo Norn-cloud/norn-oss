@@ -379,3 +379,8 @@ export function happened(label: string): string {
   const name = rest.join(" ")
   return name[0]!.toUpperCase() + name.slice(1) + " created"
 }
+export function took(label: string, by: string): string {
+  const [first = "", ...rest] = label.split(" "), done = past[first.toLowerCase()]
+  if (first === "New" && rest.length) return by + " created the " + rest.join(" ").toLowerCase()
+  return done ? [by, done, ...["for", "to", "back", "in", "on"].includes(rest[0] ?? "") ? ["it"] : [], ...rest].join(" ") : ""
+}

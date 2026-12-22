@@ -3,7 +3,7 @@ import { walked, type Measure, type Trace } from "./generated-measures.ts"
 import type { GeneratedAction, GeneratedField, GeneratedObject } from "./generated-model.ts"
 import { timelineData, type TimelineData, type TimelineInput } from "./timeline.ts"
 import { minorUnits, money, recordInitials, type CellRow } from "./work-items.ts"
-import { apart, formatNumber, happened, localDate } from "./record-model.ts"
+import { apart, formatNumber, happened, localDate, took } from "./record-model.ts"
 
 export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, others: 3, notable: 10, events: 3, lines: 5, more: 45 } as const
 
@@ -100,7 +100,7 @@ export function chosenFacts(object: GeneratedObject, row: CellRow, reads: readon
   return declared.length ? found : found.map((fact, i) => ({ fact, i })).sort((a, b) => Number(at(a.fact) > 0) - Number(at(b.fact) > 0) || Number(a.fact.kind === "protected") - Number(b.fact.kind === "protected") || a.i - b.i).map(item => item.fact)
 }
 
-export type TraceEvent = { id: string; title: string; by: string; at: string; to: string }
+export type TraceEvent = { told: string; id: string; title: string; by: string; at: string; to: string }
 
 export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type: string) => readonly CellRow[], person: (id: string, held: CellRow) => string): TraceEvent[] {
   return traces.flatMap((trace, index) => {
@@ -108,7 +108,7 @@ export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type:
     return held.flatMap((item): TraceEvent[] => {
       const by = trace.by ? item.values[trace.by] : "", at = trace.at ? item.values[trace.at] : ""
       if ((trace.only && item.values[trace.only.property] !== trace.only.value) || (!by && !at)) return []
-      return [{ id: index + ":" + item.id, title: happened(trace.label), by: typeof by === "string" && by ? person(by, item) : "", at: typeof at === "string" ? at : "", to: trace.to }]
+      return [{ id: index + ":" + item.id, title: happened(trace.label), told: typeof by === "string" && by ? took(trace.label, person(by, item)) : "", by: typeof by === "string" && by ? person(by, item) : "", at: typeof at === "string" ? at : "", to: trace.to }]
     })
   }).sort((a, b) => Date.parse(b.at || "1970-01-01") - Date.parse(a.at || "1970-01-01"))
 }
@@ -127,7 +127,7 @@ export function detailSteps(object: GeneratedObject, state: string, events: read
 
 export function detailEvents(events: readonly TraceEvent[], now: number, locale: string): TimelineData {
   const shown = events.filter(event => event.at).slice(0, detailLimits.events)
-  return timelineData(shown.map((event): TimelineInput => ({ id: event.id, at: event.at.includes("T") ? Date.parse(event.at) : event.at, title: event.title, detail: event.by, initials: event.by ? recordInitials(event.by) : "",
+  return timelineData(shown.map((event): TimelineInput => ({ id: event.id, at: event.at.includes("T") ? Date.parse(event.at) : event.at, title: event.told || event.title, detail: event.told ? "" : event.by, initials: event.by ? recordInitials(event.by) : "",
     icon: "activity", tone: "neutral", refused: false, fold: "" })), { now, open: [], locale, foldTitle: () => "", grouped: false })
 }
 

@@ -129,6 +129,7 @@ shape WorkRow
   nextForm: string
   lane: string
   aside: string
+  open: number
 
 shape RecordTimer
   id: string
