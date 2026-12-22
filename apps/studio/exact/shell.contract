@@ -196,3 +196,10 @@ component ShellBoot
       scroll class=Workspace flex=1 min-width=0 min-height=0
         column class=PageCanvas
           SkeletonPage(kind="page", still=still, tid="shell-loading")
+
+component Identifier
+  props
+    value: string
+    tid: string
+  view
+    text value direction="ltr" font="type.meta" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" testId=tid

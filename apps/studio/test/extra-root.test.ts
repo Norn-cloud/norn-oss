@@ -7,7 +7,7 @@ import { emitOverview } from "../scripts/emit-overview.ts"
 import { uiPack } from "../scripts/screen-admission.ts"
 
 const studio = join(import.meta.dir, "..")
-const fixture = join(import.meta.dir, "fixtures/extra-root")
+const fixture = join(import.meta.dir, "fixtures/second-root")
 const strings = join(studio, "scripts/exact-strings.ts")
 
 function closure(entry: string) {

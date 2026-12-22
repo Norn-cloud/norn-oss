@@ -84,10 +84,10 @@ export function admitShell(dir:string,input=shellDefinition()) {
 export function renderRoutes(template:string, shell:ReturnType<typeof admitShell>["projection"]) {
   const used = new Set<string>()
   const labels = new Map(shell.spaces.map(space => [space.id,space]))
-  const scoped = template.replace(/"@space\.([a-z]+)\.(icon|label)"/g,(_,id:string,key:string) => {
+  const scoped = template.replace(/"@space\.([a-z]+)\.label"/g,(_,id:string) => {
     const space = labels.get(id)
     if (!space || !space.label || /[\x00-\x1f]/.test(space.label)) throw Error("Invalid space label")
-    return key === "icon" ? JSON.stringify(space.icon) : "t(" + JSON.stringify(space.label) + ")"
+    return "t(" + JSON.stringify(space.label) + ")"
   })
   if (scoped.includes("@space.")) throw Error("Invalid space slot")
   const rendered = scoped.replace(/"@route\.([a-z]+)"/g,(_,view:string) => {

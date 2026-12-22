@@ -1,7 +1,0 @@
-{
-  "root": "extra.contract",
-  "name": "Extra Root",
-  "id": "org.example.extra-root",
-  "grants": ["fs.read app:/tmp/picked"],
-  "strings": ["strings.json"]
-}

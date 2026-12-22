@@ -10,12 +10,18 @@ const declared = (file: string, kind: string) => [...read(file).matchAll(new Reg
 
 test("the shell exports the names other apps compose", () => {
   expect(declared("shell.contract", "component")).toEqual(["Skeleton", "SkeletonLine", "SkeletonBlock", "SkeletonHeader", "SkeletonRows",
-    "SkeletonTiles", "SkeletonTable", "SkeletonChart", "SkeletonPage", "PageHeader", "PageNotice", "ShellState", "ShellBoot"])
+    "SkeletonTiles", "SkeletonTable", "SkeletonChart", "SkeletonPage", "PageHeader", "PageNotice", "ShellState", "ShellBoot", "Identifier"])
   expect(declared("shell.contract", "style")).toEqual(["NoticeCard", "PageCanvas"])
   expect(declared("action.contract", "component")).toEqual(["ActionStatus", "ActionConfirm", "ActionReceipt", "ActionRefusal"])
   expect(declared("action.contract", "fn")).toEqual(["shortHash", "actionTone", "actionTitle", "actionNext", "actionRetry"])
-  for (const name of ["WorkspaceFrame", "FrameMain", "FrameRail", "FrameOverview", "RailDock", "SpaceRail", "MobileBar", "MobileApplets", "OrgTrigger"])
+  for (const name of ["WorkspaceFrame", "FrameMain", "FrameRail", "FrameOverview", "RailDock", "SpaceRail", "MobileBar", "MobileApplets", "OrgTrigger",
+    "RailSwitcher", "RailFind", "RailSection", "FrameSpaces", "EntryOption"])
     expect(declared("registry.contract", "component")).toContain(name)
+  expect(declared("registry.contract", "shape")).toContain("WorkApp")
+  expect(declared("registry.contract", "style")).toContain("WorkLink")
+  expect(declared("app-account.contract", "component")).toContain("Preferences")
+  expect(declared("app-account.contract", "shape")).toContain("MembershipOption")
+  expect(declared("app-ontology.contract", "component")).toEqual(expect.arrayContaining(["ObjectSpace", "ObjectRecords"]))
   expect(declared("work.contract", "component")).toContain("WorkInbox")
 })
 

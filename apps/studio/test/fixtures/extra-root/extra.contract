@@ -1,9 +1,0 @@
-use glyph from "./controls.contract"
-use ShellCard from "./registry.contract"
-use PageCanvas from "./shell.contract"
-
-component ExtraRoot
-  view
-    column class=PageCanvas
-      ShellCard(title=t("Second root"), icon=glyph("activity"), meta="", tid="extra-root", grow=1)
-        text t("Shared shell inside another app") font="type.row"

@@ -1,6 +1,5 @@
-use glyph, PillAction, PrimaryAction, Writing, glyphDir from "./controls.contract"
-use EntryOption, WorkApp from "./work.contract"
-use PublishedSpace, Segment, SegmentTrack, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection from "./registry.contract"
+use glyph, IconControl, PillAction, PrimaryAction, Writing, glyphDir from "./controls.contract"
+use EntryOption, WorkApp, PublishedSpace, Segment, SegmentTrack, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection from "./registry.contract"
 use Language, Tool from "./app-frame.contract"
 use NoticeCard from "./shell.contract"
 
@@ -32,6 +31,11 @@ shape Profile
   orgDirect: bool
   pin: string
 
+shape MembershipOption
+  id: string
+  name: string
+  active: bool
+
 shape SessionResult
   confirmed: bool
 
@@ -61,10 +65,17 @@ component Preferences
     orgName: string
     canSwitch: bool
     switchOrganization: action
+    memberships: MembershipOption[]
+    enter: action
+    canSignOut: bool
+    signOut: action
   resource writing = exactPage() as shape Writing
   resource language = exactPage() as shape Language
+  state leaving = false
   action useLanguage(tag: string)
     setLocale(tag)
+  action askSignOut
+    leaving = !leaving
   view
     scroll max-height="80vh"
       column padding=24 gap=22
@@ -84,6 +95,14 @@ component Preferences
             text orgName font="type.strong" flex=1 min-width=0 direction=labelDirection(orgName) text-align=(language.dir == "rtl" ? "right" : "left") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             text t("Switch organization") font="type.meta" color="ink.muted" flex-shrink=0
             image glyphDir("forward", writing.dir) font-size=13 color="ink.muted" aria-hidden=true
+        if memberships.length > 0
+          column gap=6 role="group" aria-label=t("Workspaces") testId="preferences-memberships"
+            text t("Workspaces") font="type.strong"
+            for item in memberships key=item.id
+              button class=SettingChoice press=enter(item.id) aria-current=(item.active ? "true" : "false") testId=`membership-${item.id}` flex="none" justify-content="flex-start" background-color=(item.active ? "surface.well" : "transparent")
+                text item.name font="type.row" flex=1 min-width=0 direction=labelDirection(item.name) text-align=(language.dir == "rtl" ? "right" : "left") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                if item.active
+                  image glyph("checkmark") class=IconControl color="ink.muted" aria-hidden=true
         if showHome
           button class=SettingChoice press=accountHome testId="workspace-home"
             text t("Back to workspace") font="type.strong"
@@ -110,6 +129,18 @@ component Preferences
             for tag in ["@panel.language.options"] key=tag
               button class=Segment press=useLanguage(tag) aria-pressed=(language.lang == tag) testId=`language-${tag}` flex=1 background-color=(language.lang == tag ? "segment.active" : "transparent") box-shadow=(language.lang == tag ? "shadow.island" : "none")
                 text "@panel.language.label" font="type.row" font-weight=(language.lang == tag ? 500 : 400) color=(language.lang == tag ? "ink.primary" : "ink.muted")
+        if canSignOut and leaving
+          column gap=10 testId="preferences-sign-out-confirm"
+            text t("Sign out across this browser?") role="alert" font="type.row" overflow-wrap="anywhere"
+            row gap=8 justify-content="flex-end" align-items="center" flex-wrap="wrap"
+              button class=PillAction press=askSignOut autofocus
+                text t("Cancel")
+              button class=PrimaryAction press=signOut testId="preferences-sign-out-now"
+                text t("Sign out")
+        else if canSignOut
+          button class=SettingChoice press=askSignOut testId="preferences-sign-out" flex="none" justify-content="flex-start"
+            image glyph("logout") class=IconControl color="ink.muted" aria-hidden=true
+            text t("Sign out")
 
 component OrganizationSwitcher
   props
