@@ -1,5 +1,5 @@
 use glyph, glyphDir, IconControl, IconHero, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
-use OptionControl, Options, Choice, StatusPill from "./registry.contract"
+use StatusPill from "./registry.contract"
 use ActionToast, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Identity, IdentityMark from "./identity.contract"
@@ -93,6 +93,24 @@ component CounterReceipt
       button class=PrimaryAction press=fresh align-self="stretch" min-height="segment.compact" testId="counter-new"
         text t("New sale")
 
+shape CounterChoice
+  id: string
+  label: string
+
+component CounterPick
+  props
+    items: CounterChoice[]
+    selected: string
+    label: string
+    wide: bool
+    pick: action
+    tid: string
+  view
+    row gap="space.sm" min-width=0 flex-wrap="wrap" role="group" aria-label=label testId=tid
+      for o in items key=o.id
+        button class=PillAction flex=(wide ? "1 1 0" : "0 1 auto") min-height="segment.compact" press=pick(o.id) aria-pressed=(selected == o.id) background-color=(selected == o.id ? "surface.selection" : "surface.island") testId=`${tid}-${o.id}`
+          text o.label
+
 component CounterPay
   props
     view: CounterView
@@ -108,12 +126,12 @@ component CounterPay
     column gap="space.lg" min-width=0 testId="counter-pay"
       row align-items="center" gap="space.md" min-width=0
         text t("Take payment") font="type.stat" role="heading" aria-level=2 flex=1 min-width=0
-        button class=PillAction press=leave disabled=paying testId="counter-pay-back"
+        button class=PillAction min-height="segment.compact" press=leave disabled=paying testId="counter-pay-back"
           text t("Back to the sale")
       CounterSums(sale=view.sale, exact=view.exact)
       if doubt
         text t("The payment was not recorded. You can confirm it again.") font="type.row" role="status" overflow-wrap="anywhere" testId="counter-not-recorded"
-      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="card", label=t("Card"), icon=""), Choice(owner="", short="", tone="", id="cash", label=t("Cash"), icon="")], pills=true), selected=ask.method, label=t("How they pay"), pick=method, tabs=false, tid="counter-method")
+      CounterPick(items=[CounterChoice(id="card", label=t("Card")), CounterChoice(id="cash", label=t("Cash"))], selected=ask.method, label=t("How they pay"), wide=true, pick=method, tid="counter-method")
       if ask.method == "cash"
         column gap="space.sm" min-width=0
           text t("Cash received") font="type.meta" color="ink.muted"
@@ -275,7 +293,7 @@ component CounterReturn
           text t("All sales")
       column gap="space.sm" min-width=0
         text t("Why it comes back") font="type.meta" color="ink.muted"
-        OptionControl(options=Options(items=["changed_mind", "wrong_size", "faulty", "other"].map(w => Choice(owner="", short="", tone="", id=w, label=whyName(w), icon="")), pills=true), selected=why, label=t("Why it comes back"), pick=explain, tabs=false, tid="counter-why")
+        CounterPick(items=["changed_mind", "wrong_size", "faulty", "other"].map(w => CounterChoice(id=w, label=whyName(w))), selected=why, label=t("Why it comes back"), wide=false, pick=explain, tid="counter-why")
         if why == "faulty"
           text t("Faulty items do not go back on the shelf.") font="type.meta" color="ink.muted"
       for line in view.lines key=line.id
