@@ -1,4 +1,4 @@
-use Writing from "./controls.contract"
+use Dot, Writing from "./controls.contract"
 use ChartLine, ChartSeries, ChartSwatch, chartInk from "./chart.contract"
 
 shape LimitData
@@ -52,6 +52,9 @@ shape MarksData
   to: number
   start: number
   span: number
+  allowed: string
+  broken: bool
+  room: number
 
 shape DateStop
   id: string
@@ -204,7 +207,7 @@ component TwoMarks
     tid: string
   view
     if data.ready
-      column gap="space.sm" min-width=0 role="group" aria-label=`${label}. ${expectedLabel} ${data.expected}. ${actualLabel} ${data.actual}. ${marksWord(data)} ${data.gap}` testId=tid
+      column gap="space.sm" min-width=0 role="group" aria-label=[label, `${expectedLabel} ${data.expected}`, `${actualLabel} ${data.actual}`, `${marksWord(data)} ${data.gap}`, data.allowed == "" ? "" : `${t("Allowed difference")} ${data.allowed}`, data.broken ? t("Outside what is allowed") : ""].filter(part => part != "").join(". ") testId=tid
         row gap="space.lg" justify-content="space-between" align-items="flex-end" flex-wrap="wrap" min-width=0
           row gap="space.sm" align-items="center" min-width=0
             view width="size.iconMicro" height="size.iconMicro" flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" border-style="solid" border-width="focus.ring" border-color="ink.muted" aria-hidden=true
@@ -214,14 +217,23 @@ component TwoMarks
             FigureValue(label=actualLabel, shown=data.actual, strong=true)
         view position="relative" height="size.line" margin-inline="space.md" aria-hidden=true testId=`${tid}-scale`
           view position="absolute" top="50%" inset-inline-start=0 width="100%" height="space.xs" translate="0px -50%" border-radius="radius.pill" background-color="viz.track"
+          if data.room > 0
+            view position="absolute" top=0 bottom=0 inset-inline-start=`${50 - data.room / 2}%` width=`${data.room}%` border-radius="radius.chip" background-color="viz.neutral.soft" testId=`${tid}-allowed`
           if data.span > 0
-            view position="absolute" top="50%" inset-inline-start=`${data.start}%` width=`${data.span}%` height="space.xs" translate="0px -50%" background-color="viz.amber"
+            view position="absolute" top="50%" inset-inline-start=`${data.start}%` width=`${data.span}%` height="space.xs" translate="0px -50%" background-color=(data.broken ? "viz.rose" : "viz.neutral") testId=`${tid}-gap`
           FigureMark(at=data.from, hollow=true)
           FigureMark(at=data.to, hollow=false)
         row gap="space.lg" justify-content="space-between" min-width=0 aria-hidden=true
           text data.low font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
           text data.high font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
-        FigureValue(label=marksWord(data), shown=data.gap, strong=false)
+        row row-gap="space.sm" column-gap="space.lg" justify-content="space-between" align-items="baseline" flex-wrap="wrap" min-width=0
+          FigureValue(label=marksWord(data), shown=data.gap, strong=false)
+          if data.allowed != ""
+            FigureValue(label=t("Allowed difference"), shown=data.allowed, strong=false)
+        if data.broken
+          row gap="space.sm" align-items="center" min-width=0
+            view class=Dot background-color="viz.rose" aria-hidden=true
+            text t("Outside what is allowed") font="type.meta" color="ink.primary"
 
 component DateLine
   props
