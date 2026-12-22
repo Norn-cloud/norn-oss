@@ -90,6 +90,7 @@ export const messages = {
   "Schedules to choose from": "جداول للاختيار منها",
   "Seconds": "الثواني",
   "Published by {name}, {when}": "نشره {name}، {when}",
+  "Mixed-integer linear program, branch and bound, one aim after another": "برمجة خطية بأعداد صحيحة، بطريقة التفريع والتحديد، هدفًا بعد هدف",
   "Published {when}": "نُشر {when}",
   "Sent by {name}, {when}. Publishing puts the whole week in place at once.": "أرسله {name}، {when}. يضع النشر الأسبوع كله قيد العمل دفعة واحدة.",
   "Sent {when}. Publishing puts the whole week in place at once.": "أُرسل {when}. يضع النشر الأسبوع كله قيد العمل دفعة واحدة.",

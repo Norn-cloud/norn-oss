@@ -156,6 +156,7 @@ shape ScheduleResult
   rule: ScheduleRule
 
 fn scheduleMissing(reason: string): string = reason == "site" ? t("Add one site with its shifts first.") : reason == "people" ? t("Add the people who work here first.") : reason == "weeks" ? t("Open a week first.") : t("Some records are hidden from you, so a complete schedule can’t be shown.")
+fn methodName(method: string): string = method == "Mixed-integer linear program, branch and bound, one aim after another" ? t("Mixed-integer linear program, branch and bound, one aim after another") : method
 fn weekStage(stage: string): string = stage == "published" ? t("Published") : stage == "sent" ? t("Waiting for approval") : t("Being planned")
 fn weekTone(stage: string): string = stage == "published" ? "emerald" : stage == "sent" ? "amber" : "neutral"
 fn wayName(id: string, paid: bool): string = id == "cheapest" ? (paid ? t("Lowest cost") : t("Least overtime")) : id == "calmest" ? t("Fewest changes") : id == "fairest" ? t("Fairest share") : id == "own" ? t("Your version") : id == "now" ? t("Schedule now") : t("Between cost and changes")
@@ -253,7 +254,7 @@ component ScheduleProof
       row gap="space.lg" align-items="flex-start" flex-wrap="wrap" min-width=0
         column gap="space.xs" min-width=0 flex="1 1 24rem"
           text t("How it was solved") font="type.section" role="heading" aria-level=2
-          text `${plan.method} · ${plan.engine}` font="type.meta" color="ink.muted" overflow-wrap="anywhere" direction="ltr" testId="schedule-method"
+          text `${methodName(plan.method)} · ${plan.engine}` font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-method"
           text t("Data used: {people} people, {places} places, their leave, limits and wishes as they are now, and the weeks before and after.", people=plan.people, places=plan.places) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
         row gap="space.lg" flex="1 1 24rem" min-width=0 flex-wrap="wrap"
           ScheduleFact(label=t("Time"), value=t("{seconds} s", seconds=plan.seconds), note=t("{count} solves", count=plan.solves), tid="schedule-seconds")
