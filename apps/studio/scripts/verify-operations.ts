@@ -4,6 +4,7 @@ import { existsSync } from "node:fs"
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { inflateRawSync } from "node:zlib"
 import { runOperationsHost } from "./operations-host.ts"
 import { copyDemo } from "./operations-copy.ts"
 import { openReleases } from "./operations-release.ts"
@@ -283,6 +284,59 @@ async function checkShift(host: string, cashier: Identity, supervisor: Identity)
     {counted_amount:"299.99",shift_number:1}, "treasury.stale_count")
 }
 
+async function follow(host: string, who: Identity, path: string, origin = host) {
+  const search = new URLSearchParams({ orgId: namespace, environmentId: environment, session: who.pin, revision: who.revision })
+  const socket = new WebSocket(host.replace("http:", "ws:") + "/api/host/v1/subscribe?" + search, {
+    headers: { cookie: who.cookie, origin }, protocols: ["norn.live.v2", "norn.live.v1"],
+  } as unknown as string[])
+  socket.binaryType = "arraybuffer"
+  const texts: string[] = []
+  let ended: number | null = null
+  let wake = () => {}
+  socket.onmessage = ({ data }) => {
+    texts.push(typeof data === "string" ? data : inflateRawSync(data as ArrayBuffer).toString())
+    wake()
+  }
+  socket.onclose = ({ code }) => { ended = code; wake() }
+  socket.onopen = () => socket.send(JSON.stringify({ type: "subscribe", id: "s1", path: path + "?" + query }))
+  const until = async (seen: () => boolean, detail: string) => {
+    const limit = Date.now() + 15_000
+    while (!seen()) {
+      assert(Date.now() < limit, detail)
+      await new Promise<void>(done => { wake = done; setTimeout(done, 100) })
+    }
+  }
+  return { texts, until, ended: () => ended, close: () => socket.close() }
+}
+
+async function checkLive(host: string, collector: Identity, reviewer: Identity, delegate: Identity, outsider: Identity) {
+  const order = "ORD-LIVE", path = "/v1/objects/receivables.Receivable/" + order
+  await open(host, collector, order, 1000000)
+  const [watcher, rotated, denied, unlisted, foreign] = await Promise.all([
+    follow(host, reviewer, path), follow(host, delegate, path), follow(host, outsider, path),
+    follow(host, reviewer, "/v1/history"), follow(host, reviewer, path, "http://elsewhere.test"),
+  ])
+  await watcher.until(() => watcher.texts.length > 0, "A reader received no first answer")
+  await rotated.until(() => rotated.texts.length > 0, "A second reader received no first answer")
+  await denied.until(() => denied.texts.length > 0, "An ungranted reader received no refusal")
+  await unlisted.until(() => unlisted.texts.length > 0, "An unlisted read was not refused")
+  await foreign.until(() => foreign.ended() !== null, "Another origin opened a live connection")
+  assert(denied.texts.every(text => text.includes('"status":403') && !text.includes('"values"')), "An ungranted reader received a record")
+  assert(unlisted.texts.every(text => text.includes('"live.not_subscribable"')), "The gateway followed an unlisted read")
+  assert(foreign.texts.length === 0, "Another origin received an answer")
+  const next = await fetch(host + "/api/workspaces/" + namespace + "/activate", {
+    method: "POST", headers: headers(host, { cookie: delegate.cookie, "content-type": "application/json", "x-norn-session": delegate.pin }), body: "{}",
+  })
+  assert(next.ok, "Could not rotate a followed session")
+  await new Promise(done => setTimeout(done, 1_100))
+  const seen = rotated.texts.length
+  await report(host, collector, order, "report-live-v1", 500000, "PO-7790 deposit")
+  await watcher.until(() => watcher.texts.some(text => text.includes("report-live-v1") || text.includes("500000")), "Another person's change did not arrive")
+  await rotated.until(() => rotated.ended() !== null, "A rotated session kept its live connection")
+  assert(rotated.ended() === 4401 && rotated.texts.length === seen, "A rotated session received another person's change")
+  for (const connection of [watcher, denied, unlisted]) connection.close()
+}
+
 async function checkAccess(host: string, outsider: Identity, member: Identity, order: string) {
   const send = (who: Identity): Send => (path, init) => fetch(host + path, {
     ...init, headers: { ...init.headers, cookie: who.cookie, origin: host },
@@ -312,7 +366,7 @@ async function checkAccess(host: string, outsider: Identity, member: Identity, o
     !late.offers.length, "A late response exposed state after changing the session")
   const old = await action(host, member, "request_evidence", { receivable:order, request:"stale" }, {request_code:"stale",reason:"Follow up"})
   assert(old.response.status === 409, "A stale session submitted an action")
-  for (const endpoint of ["inbox","decisions","runs","history","subscribe"]) {
+  for (const endpoint of ["inbox","decisions","runs","history"]) {
     const response = await signed("/api/host/v1/" + endpoint + "?" + query, {})
     assert(response.status === 404, "Unexpected gateway access to " + endpoint)
   }
@@ -459,7 +513,8 @@ async function verify() {
     await invalidCredits(host.url, collector, reviewer)
     await splitPayment(host.url, collector, reviewer)
     await checkShift(host.url, collector, reviewer)
-    await checkAccess(host.url, outsider, delegate, order)
+    await checkLive(host.url, collector, reviewer, delegate, outsider)
+    await checkAccess(host.url, outsider, await enterSample(host.url, "delegate"), order)
     await stopHost(host)
     host = await startHost()
     const recovered = await enterSample(host.url, "collector-one")
@@ -490,7 +545,7 @@ async function verify() {
     const preserved=await read(copied.url,person,"Receivable",order)
     assert(preserved.value.version===durable.value.version && object(preserved.value.values) &&
       preserved.value.values.received_minor===2000000,"The copied workspace lost the allocation")
-    process.stdout.write("Signed host journey passed for partial allocation, self-review refusal, request and response loss, receipt replay, split receipts, ineligible credit refusal, stale report refusal, explicit conflict selection, competing reviews, version rollback refusal, denied reads, session rotation, actor attribution, till and shift checks, and restart recovery.\n")
+    process.stdout.write("Signed host journey passed for partial allocation, self-review refusal, request and response loss, receipt replay, split receipts, ineligible credit refusal, stale report refusal, explicit conflict selection, competing reviews, version rollback refusal, denied reads, session rotation, live changes, actor attribution, till and shift checks, and restart recovery.\n")
   } finally {
     await Promise.all(activeHosts.splice(0).map(host => host.close()))
     await rm(run, { recursive: true, force: true })

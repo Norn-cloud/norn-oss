@@ -13,6 +13,7 @@ export type LiveChangesClientMessage =
   | LiveClientMessage
   | { readonly type: "subscribe"; readonly id: string; readonly path: string; readonly fields?: readonly string[]; readonly since?: string }
   | { readonly type: "renew"; readonly id: string; readonly token: string }
+  | { readonly type: "confirmed" }
 
 /** Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `seq`, `at`. */
 export interface LiveSnapshot {
@@ -380,6 +381,7 @@ export class LiveClient {
     const seq = typeof message.seq === "number" ? message.seq : undefined
     const at = typeof message.at === "number" ? message.at : undefined
     const point = seq === undefined || at === undefined ? undefined : { seq, at }
+    if (message.type === "confirm") return this.#send({ type: "confirmed" })
     if (message.type === "current") {
       this.#point = point
       if (point !== undefined) this.#options.onCurrent?.(point)

@@ -97,6 +97,7 @@ async function measure({ base, headers }) {
       sockets.push(socket)
       socket.onmessage = ({ data }) => {
         const arrived = now()
+        if (data === '{"type":"confirm"}') return socket.send('{"type":"confirmed"}')
         if (!shows(typeof data === "string" ? data : inflateRawSync(data).toString())) return
         arrivals.push(arrived)
         bytes.push(Buffer.byteLength(data))

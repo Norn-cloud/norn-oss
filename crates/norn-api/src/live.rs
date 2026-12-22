@@ -33,6 +33,8 @@ const MAX_LINE_BYTES: usize = 512 * 1_024;
 const MAX_HELD_BYTES: usize = 64 * 1_024 * 1_024;
 const MAX_CACHED_CHANGES: usize = 4;
 const MAX_RECENT_COMMITS: usize = 64;
+const UNCONFIRMED_BYTES: usize = 16 * 1_024;
+const CONFIRM: &str = r#"{"type":"confirm"}"#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
@@ -410,6 +412,8 @@ pub struct LiveSession {
     changes: bool,
     actor: Option<LocalActor>,
     glanced: u64,
+    unconfirmed: usize,
+    asked: bool,
     subscriptions: BTreeMap<String, Subscription>,
 }
 
@@ -476,8 +480,25 @@ impl LiveSession {
             changes: protocol == Some(CHANGES_PROTOCOL),
             actor,
             glanced: 0,
+            unconfirmed: 0,
+            asked: false,
             subscriptions: BTreeMap::new(),
         }
+    }
+
+    #[must_use]
+    pub const fn keeps_up(&self) -> bool {
+        !self.asked || self.unconfirmed < UNCONFIRMED_BYTES
+    }
+
+    pub const fn sent(&mut self, bytes: usize) -> Option<&'static str> {
+        self.unconfirmed = self.unconfirmed.saturating_add(bytes);
+        if !self.changes || self.asked || self.unconfirmed < UNCONFIRMED_BYTES {
+            return None;
+        }
+        self.asked = true;
+        self.unconfirmed = 0;
+        Some(CONFIRM)
     }
 
     pub fn receive(
@@ -492,6 +513,12 @@ impl LiveSession {
                 reason: "not JSON",
             }];
         };
+        let kind = message.get("type").and_then(Value::as_str);
+        if self.changes && kind == Some("confirmed") {
+            self.asked = false;
+            let ask = self.sent(0).map(str::to_owned);
+            return ask.map(Outgoing::Message).into_iter().collect();
+        }
         let Some(id) = message
             .get("id")
             .and_then(Value::as_str)
@@ -504,7 +531,7 @@ impl LiveSession {
                 "a subscription id is 1 to 64 letters, digits or _.:-",
             );
         };
-        match message.get("type").and_then(Value::as_str) {
+        match kind {
             Some("unsubscribe") => {
                 self.subscriptions.remove(&id);
                 Vec::new()

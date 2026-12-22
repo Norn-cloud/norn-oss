@@ -21,7 +21,6 @@ use super::dev_server::wall_clock_ms;
 use super::http_wire::{HttpRequest, HttpResponse, parse_query, single_header, synthetic_refusal};
 
 const COMPRESS_FROM: usize = 512;
-const UNCONFIRMED_BYTES: usize = 16 * 1_024;
 const MAX_LIVE_SOCKETS: usize = 64;
 const STOP_CHECK: Duration = Duration::from_millis(100);
 const SETTLE: Duration = Duration::from_millis(50);
@@ -354,8 +353,6 @@ pub(super) fn serve_live_socket(
                 session: LiveSession::new(protocol, caller.actor.clone()),
                 caller,
                 changes: protocol == Some(CHANGES_PROTOCOL),
-                unconfirmed: 0,
-                asked: false,
             };
             write_answers(&mut socket, &mut stream, &permit.mailbox);
         }
@@ -382,8 +379,6 @@ struct Socket<'a> {
     session: LiveSession,
     caller: LiveCaller,
     changes: bool,
-    unconfirmed: usize,
-    asked: bool,
 }
 
 impl Socket<'_> {
@@ -395,10 +390,6 @@ impl Socket<'_> {
         }
     }
 
-    const fn keeps_up(&self) -> bool {
-        !self.asked || self.unconfirmed < UNCONFIRMED_BYTES
-    }
-
     fn write_text(&mut self, stream: &mut TcpStream, text: &str) -> std::io::Result<()> {
         let packed = (self.changes && text.len() >= COMPRESS_FROM)
             .then(|| deflated(text.as_bytes()))
@@ -407,17 +398,9 @@ impl Socket<'_> {
             .as_deref()
             .map_or((0x1, text.as_bytes()), |packed| (0x2, packed));
         write_ws_frame(stream, opcode, payload)?;
-        self.unconfirmed = self.unconfirmed.saturating_add(payload.len());
-        self.ask_receipt(stream)
-    }
-
-    fn ask_receipt(&mut self, stream: &mut TcpStream) -> std::io::Result<()> {
-        if !self.changes || self.asked || self.unconfirmed < UNCONFIRMED_BYTES {
-            return Ok(());
-        }
-        self.asked = true;
-        self.unconfirmed = 0;
-        write_ws_frame(stream, 0x9, &[])
+        self.session
+            .sent(payload.len())
+            .map_or(Ok(()), |ask| write_ws_frame(stream, 0x1, ask.as_bytes()))
     }
 }
 
@@ -441,7 +424,7 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
         let now = Instant::now();
         let pulse = now.duration_since(pulsed) >= PULSE;
         let settled = settle.is_some_and(|at| at <= now);
-        if (current_epoch != seen_epoch || pulse || settled) && socket.keeps_up() {
+        if (current_epoch != seen_epoch || pulse || settled) && socket.session.keeps_up() {
             socket.advance_clock();
             let reads = &runtime.hub.reads;
             let out = if pulse {
@@ -463,7 +446,7 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
             }
         }
         let longest = settle
-            .filter(|_| socket.keeps_up())
+            .filter(|_| socket.session.keeps_up())
             .map_or(STOP_CHECK, |at| {
                 at.saturating_duration_since(Instant::now())
             });
@@ -517,10 +500,7 @@ fn handle_frame(
             false
         }
         0x9 => write_ws_frame(stream, 0xA, &payload).is_ok(),
-        0xA => {
-            socket.asked = false;
-            socket.ask_receipt(stream).is_ok()
-        }
+        0xA => true,
         0x2 => {
             let _closed = write_ws_close(stream, 1003, "text frames only");
             false
