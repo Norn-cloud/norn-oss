@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Command;
+use std::path::Path;
 
 use super::service_plan::Service;
 
@@ -112,9 +112,14 @@ impl<'a> EffectiveUnit<'a> {
         {
             return Err("loaded command drift");
         }
-        let actual = std::fs::read(format!("/proc/{main_pid}/cmdline"))
-            .map_err(|_error| "main process unavailable")?;
-        if actual.strip_suffix(&[0]).is_none_or(|bytes| {
+        let path = format!("/proc/{main_pid}/cmdline");
+        let actual = crate::cell::read_regular_file_bounded(
+            Path::new(&path),
+            1_048_576,
+            "1 MiB process arguments limit",
+        )
+        .map_err(|_error| "main process unavailable")?;
+        if actual.as_bytes().strip_suffix(&[0]).is_none_or(|bytes| {
             bytes
                 .split(|c| *c == 0)
                 .ne(s.command.iter().map(String::as_bytes))
@@ -182,33 +187,17 @@ impl<'a> EffectiveUnit<'a> {
     }
 }
 
-fn systemctl(unit: &str, fields: &[&str]) -> Result<String, String> {
-    let output = Command::new("systemctl")
-        .args([
-            "show",
-            "--no-pager",
-            "--all",
-            "--property",
-            &fields.join(","),
-            "--",
-            unit,
-        ])
-        .output()
-        .map_err(|e| format!("systemctl show failed for {unit}: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("could not read {unit}"));
-    }
-    String::from_utf8(output.stdout).map_err(|_error| format!("invalid properties for {unit}"))
-}
-
-pub(super) fn compare(services: &[Service]) -> Result<(), String> {
+pub(super) fn compare(
+    services: &[Service],
+    properties: impl Fn(&str, &[&str]) -> Result<String, String>,
+) -> Result<(), String> {
     let units = services
         .iter()
         .map(|s| s.unit.as_str())
         .collect::<BTreeSet<_>>();
     let mut stamps = Vec::new();
     for service in services {
-        let text = systemctl(&service.unit, SELECT)?;
+        let text = properties(&service.unit, SELECT)?;
         let observed = EffectiveUnit::parse(&text)
             .map_err(|problem| format!("{}: {problem}", service.unit))?;
         observed
@@ -218,7 +207,7 @@ pub(super) fn compare(services: &[Service]) -> Result<(), String> {
         stamps.push((&service.unit, text));
     }
     for (unit, old) in stamps {
-        if systemctl(unit, SELECT)? != old {
+        if properties(unit, SELECT)? != old {
             return Err(format!("{unit} changed during comparison"));
         }
     }

@@ -271,7 +271,7 @@ impl<'a> Graph<'a> {
         let mut next = Vec::new();
         for (&unit, service) in &self.nodes {
             if service.role.is_production() {
-                next.push(unit)
+                next.push(unit);
             }
         }
         if next.is_empty() {
@@ -313,7 +313,7 @@ pub(super) fn check(args: &CheckServicesArgs) -> Result<String, String> {
     let declared = Graph::build(&layout.services)?;
     declared.check()?;
     if args.running {
-        service_units::compare(&layout.services)?;
+        service_units::compare(&layout.services, crate::host_tools::unit_properties)?;
     }
     Ok(format!(
         "{}\n",

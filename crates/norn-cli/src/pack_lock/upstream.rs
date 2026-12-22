@@ -16,13 +16,8 @@ const HARDENING: [&str; 4] = [
 ];
 
 pub(super) fn git_command(dir: &Path, transport: &str, args: &[&str]) -> Command {
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "pack commands read upstream packs through git, isolated in a private cache"
-    )]
-    let mut command = Command::new("git");
+    let mut command = crate::host_tools::pack_git();
     command
-        .env_clear()
         .env(
             "PATH",
             std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
@@ -30,8 +25,7 @@ pub(super) fn git_command(dir: &Path, transport: &str, args: &[&str]) -> Command
         .env("HOME", dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C");
+        .env("GIT_TERMINAL_PROMPT", "0");
     for setting in HARDENING {
         command.arg("-c").arg(setting);
     }

@@ -11,6 +11,7 @@ mod check_render;
 mod cli_contract;
 mod explain;
 mod explain_support;
+mod host_tools;
 mod introspect;
 mod local;
 mod mcp;
