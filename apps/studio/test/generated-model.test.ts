@@ -373,6 +373,7 @@ describe("the resettable demo company", () => {
     const started = list.offers!.find(offer => offer.action === "supply.create")!
     expect(supplierOf(started)).toMatchObject({ kind: "reference", required: true, value: "", options: [{ id: "cedar-oils" }, { id: "mill-lane" }] })
     const typed = { reference: "PO-9", currency: "USD", product: "Oats", units: "5", unit_cost_minor: "1", unit_price_minor: "2", ordered_on: "2026-12-22", promised_on: "2026-12-29" }
+    expect(started.fields!.find(field => field.key === "reference")!.label).toBe("Order number")
     await expect(Promise.resolve().then(() => started.commandFields!(typed))).rejects.toThrow("Choose Supplier")
     expect((await started.commandFields!({ ...typed, x_ref_supplier: "mill-lane" })).ids.supplier).toBe("mill-lane")
     const own = pages.find(entry => entry.page.source === "supply.Supplier")!

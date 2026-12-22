@@ -500,7 +500,8 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
     const places = placesOf(key), exact = found?.exact.get(key), floor = found?.floor.get(key)
     const equal = exact && bindings.find(binding => binding.name === exact.binding)
     const named = inputProperty(objects, bindings, key)
-    const from = named ? { type: named.type, property: key } : places[0] ? { type: places[0].type, property: places[0].property }
+    const written = places.find(place => place.property === key)
+    const from = written ? { type: written.type, property: key } : named ? { type: named.type, property: key } : places[0] ? { type: places[0].type, property: places[0].property }
       : exact && equal && open(exact) ? { type: equal.objectType, property: exact.property } : null
     const person = !people.inputs.has(id + "." + key) ? "" : people.duties.has(id + "." + key) ? "member" as const : "account" as const
     const declared = places.map(place => suppliedBy(objects.get(place.type), place.property, overrides.get(place.type)))
