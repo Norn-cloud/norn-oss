@@ -1552,11 +1552,11 @@ component WorkListLabel
         row align-items="center" min-width=0 gap="space.sm"
           if status != ""
             view class=Dot background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
-            text status class=WorkMuted testId=`state-${reference}` flex=1
+            text status class=WorkMuted testId=`state-${reference}` flex=1 white-space="normal" overflow-wrap="anywhere"
           if reference != ""
-            text reference class=WorkMuted max-width=(status == "" ? "100%" : "46%") direction="ltr"
+            text reference class=WorkMuted max-width=(status == "" ? "100%" : "46%") white-space="normal" overflow-wrap="anywhere" direction="ltr"
           else if aside != ""
-            text aside class=WorkMuted max-width=(status == "" ? "100%" : "46%")
+            text aside class=WorkMuted max-width=(status == "" ? "100%" : "46%") white-space="normal" overflow-wrap="anywhere"
 
 component WorkRecordLabel
   props

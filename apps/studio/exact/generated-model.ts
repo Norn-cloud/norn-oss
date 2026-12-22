@@ -651,7 +651,6 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
     fields: object.fields.map(field => ({ ...field, revealable: !!field.marking &&
       [...full.access.reveals.get(field.marking) ?? []].some(role => held.has(role)) })),
   }))
-  const kept = new Set(objects.map(object => object.type))
   const reads = new Set(full.objects.filter(object => [...full.access.reads.get(object.type) ?? []].some(role => held.has(role))).map(object => object.type))
   for (const object of objects) for (const field of object.fields) if (field.money?.via && !reads.has(field.money.via.type)) field.money = null
   for (const object of objects) object.measures = object.measures.filter(measure => spotsIn(object.type, measure).every(spot => {
@@ -660,7 +659,7 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   }))
   for (const object of objects) object.traces = object.traces.filter(trace => trace.type === object.type || reads.has(trace.type))
   const actions = granted.map(action => ({ ...action, input: action.input.map(input => input.choice && !reads.has(input.choice.type) ? { ...input, choice: null } : input) }))
-  const domains = full.domains.map(domain => ({ ...domain, objects: domain.objects.filter(type => kept.has(type)) }))
+  const domains = full.domains.map(domain => ({ ...domain, objects: domain.objects.filter(type => readable.has(type) && (reads.has(type) || !full.access.reads.has(type))) }))
     .filter(domain => domain.objects.length)
   const decisions = full.decisions.filter(decision => [decision.population, decision.plan.object, decision.rates.object].every(type => reads.has(type)))
     .map(decision => ({ ...decision, canApply: actions.some(action => action.id === decision.action) }))
