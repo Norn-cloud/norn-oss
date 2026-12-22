@@ -79,12 +79,15 @@ export type GeneratedAction = {
 
 export type GeneratedDomain = { id: string; label: string; objects: string[] }
 
+export type NamedAction = { id: string; label: string; objects: string[] }
+
 export type MemberModel = {
   format: "norn-member-model/1"
   revision: string
   domains: GeneratedDomain[]
   objects: GeneratedObject[]
   actions: GeneratedAction[]
+  named: NamedAction[]
   currencies: string[]
   locales: string[]
 }
@@ -415,7 +418,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     own.sort((a, b) => (order.indexOf(a.type) + 1 || 1e6) - (order.indexOf(b.type) + 1 || 1e6) || a.label.localeCompare(b.label))
     return { id, label: word("domain:" + id) ?? domainLabel(id), objects: own.map(object => object.type) }
   })
-  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words) }
+  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, named: [], currencies, access, words, duties: people.duties, locales: wordLocales(words) }
 }
 
 type InputScope = {
@@ -519,7 +522,17 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   const actions = granted.map(action => ({ ...action, input: action.input.map(input => input.choice && !reads.has(input.choice.type) ? { ...input, choice: null } : input) }))
   const domains = full.domains.map(domain => ({ ...domain, objects: domain.objects.filter(type => kept.has(type)) }))
     .filter(domain => domain.objects.length)
-  return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales }
+  return { format: "norn-member-model/1", revision, domains, objects, actions, named: namedActions(full.actions, reads), currencies: full.currencies, locales: full.locales }
+}
+
+function namedActions(actions: readonly GeneratedAction[], reads: ReadonlySet<string>): NamedAction[] {
+  return actions.map(({ id, label, bindings }) => ({ id, label, objects: [...new Set(bindings.map(binding => binding.objectType).filter(type => reads.has(type)))] }))
+    .filter(action => action.objects.length)
+}
+
+export function missingDuties(artifacts: readonly unknown[], action: string, roles: readonly string[]): string[] {
+  const needed = projectModel(artifacts).actions.find(item => item.id === action)?.roles ?? []
+  return needed.some(role => roles.includes(role)) ? [] : needed
 }
 
 function inputProperty(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], key: string) {
@@ -562,6 +575,7 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
     for (const link of object.links) add("property:" + object.type + "." + link.name)
     for (const state of object.lifecycle?.states ?? []) add("enumValue:" + object.type + "." + object.lifecycle!.property + "=" + state)
   }
+  for (const action of model.named) if (action.id.startsWith(area + ".") || action.objects.some(type => type.startsWith(area + "."))) add("action:" + action.id)
   for (const action of actions) {
     add("action:" + action.id)
     for (const input of action.input) {
@@ -594,6 +608,7 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
       links: object.links.map(link => ({ ...link, label: word("property:" + object.type + "." + link.name, link.label) })),
       lifecycle: object.lifecycle && { ...object.lifecycle,
         labels: values("enumValue:" + object.type + "." + object.lifecycle.property, object.lifecycle.states, object.lifecycle.labels) } })),
+    named: model.named.map(action => ({ ...action, label: word("action:" + action.id, action.label) })),
     actions: model.actions.map(action => ({ ...action, label: word("action:" + action.id, action.label),
       input: action.input.map(input => ({ ...input, label: word("input:" + action.id + "." + input.key, input.label),
         values: values("input:" + action.id + "." + input.key, enumValues(input.type), input.values) })),

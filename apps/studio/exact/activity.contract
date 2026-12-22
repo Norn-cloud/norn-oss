@@ -1,4 +1,4 @@
-use glyph, glyphDir, Writing, IconSmall, IconControl, Dot, PillAction, Rule from "./controls.contract"
+use glyph, glyphDir, Writing, IconSmall, IconControl, Dot, PillAction, Rule, WorkListEntry from "./controls.contract"
 use OptionPicker, PickItem, StatusPill, WorkLink from "./registry.contract"
 use Skeleton, SkeletonBlock, SkeletonLine from "./shell.contract"
 use cellWord from "./record-surface.contract"
@@ -32,7 +32,10 @@ shape ActivityRow
   time: string
   partial: bool
   code: string
+  needs: string
   count: number
+  outcome: string
+  names: string
   label: string
   before: string
   after: string
@@ -85,25 +88,15 @@ shape ActivityDetail
 
 fn kindWord(kind: string): string = kind == "created" ? t("Created") : kind == "refused" ? t("Refused") : t("Changed")
 fn stepsWord(row: ActivityRow): string = row.count > 1 ? `${row.count} ` + t("actions") : row.action != "" ? row.action : kindWord(row.kind)
-fn rowTitle(row: ActivityRow): string = row.sentence != "" ? row.sentence : (row.by == "" ? "" : row.by + " · ") + stepsWord(row) + " · " + row.subject
+fn rowTitle(row: ActivityRow): string = row.kind == "refused" ? t("{name} tried to {action}", name=row.by, action=row.sentence) : row.sentence != "" ? row.sentence : (row.by == "" ? "" : row.by + " · ") + stepsWord(row) + " · " + row.subject
 fn fieldCount(count: number): string = count == 1 ? t("1 field") : `${count} ` + t("fields")
-fn refusedWhy(code: string): string = code == "" ? t("Some details are hidden from you") : code == "action.permission_denied" or code == "authz.denied" ? t("This person is not allowed to do this") : code.startsWith("action.") or code.startsWith("norn.") ? t("The request was not accepted") : t("A rule stopped it")
+fn refusedWhy(code: string, needs: string): string = needs != "" ? t("Needs the {name} role", name=needs) : code == "" ? t("The reason is not shown") : code == "action.permission_denied" or code == "authz.denied" ? t("This person is not allowed to do this") : code.startsWith("action.") or code.startsWith("norn.") ? t("The request was not accepted") : t("A rule stopped it")
 fn doubtWord(doubt: string): string = doubt == "unclear" ? t("More than one action wrote this change, so no person is shown.") : t("No action or person was recorded for this change.")
 fn valueWord(value: string): string = value == "" ? t("Not set") : cellWord(value)
 fn arrowWord(dir: string): string = dir == "rtl" ? " ← " : " → "
 fn dayWord(near: string, label: string): string = near == "today" ? t("Today") : near == "yesterday" ? t("Yesterday") : label
-fn rowNote(row: ActivityRow, dir: string): string = row.kind == "refused" ? refusedWhy(row.code) + (row.count > 1 ? " · " + `${row.count} ` + t("times") : "") : row.label != "" ? row.label + ": " + valueWord(row.before) + arrowWord(dir) + valueWord(row.after) : row.kind == "created" and row.fields > 0 ? t("Created") + " · " + fieldCount(row.fields) : row.partial ? t("Some details are hidden from you") : kindWord(row.kind)
+fn rowNote(row: ActivityRow, dir: string): string = row.kind == "refused" ? refusedWhy(row.code, row.needs) + (row.count > 1 ? " · " + `${row.count} ` + t("times") : "") : row.outcome != "" or row.label != "" ? row.outcome + (row.outcome != "" and row.label != "" ? " · " : "") + (row.label == "" ? "" : row.label + ": " + valueWord(row.before) + arrowWord(dir) + valueWord(row.after)) : row.kind == "created" and row.fields > 0 ? t("Created") + " · " + fieldCount(row.fields) : row.names != "" ? t("Changed") + ": " + row.names : kindWord(row.kind)
 fn feedGap(state: string): string = state == "denied" ? t("Your access doesn’t include this activity. Ask a workspace admin if you need it.") : state == "wide" ? t("There are too many changes to check at once. Choose one object or a shorter time.") : t("Couldn’t load activity. Try again.")
-
-style ActivityEntry
-  display="flex" flex-direction="row" gap="space.lg" align-items="center" width="100%" min-width=0 min-height="rail.tileHeight" flex-shrink=0 box-sizing="border-box" padding="space.sm space.xl"
-  border-width=0 cursor="pointer" text-align="start" color="ink.primary" background-color="transparent"
-  :hover
-    background-color="fill.hover"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=-2
-  @media (max-width: 819px)
-    min-height="rail.slim"
 
 component ActivityFact
   props
@@ -133,7 +126,7 @@ component ActivityItem
     open: action
   resource writing = exactPage() as shape Writing
   view
-    button id=`activity-${entry.id}` class=ActivityEntry press=open(entry.id) aria-current=(chosen ? "true" : "false") background-color=(chosen ? "surface.selection" : "transparent") testId="activity-entry"
+    button id=`activity-${entry.id}` class=WorkListEntry gap="space.lg" padding="space.sm space.xl" min-height="rail.tileHeight" border-bottom-width=0 width="100%" press=open(entry.id) aria-current=(chosen ? "true" : "false") background-color=(chosen ? "surface.selection" : "transparent") testId="activity-entry"
       ActivityMark(row=entry)
       column flex=1 min-width=0
         row gap="space.md" align-items="baseline" min-width=0
@@ -185,7 +178,7 @@ component ActivityLoading
   view
     Skeleton(still=false, tid="activity-loading")
       for line in [1, 2, 3, 4, 5, 6] key=line
-        row class=ActivityEntry cursor="default"
+        row class=WorkListEntry gap="space.lg" padding="space.sm space.xl" min-height="rail.tileHeight" border-bottom-width=0 cursor="default"
           SkeletonBlock(kind="avatar", width="")
           column flex=1 min-width=0 gap="space.xs"
             SkeletonLine(size="strong", width=(line % 2 == 0 ? "58%" : "70%"))
@@ -245,6 +238,9 @@ component ActivityPane
     busy: bool
     retry: action
     openRecord: action
+  state opened = false
+  action toggle
+    opened = !opened
   view
     column width="100%" max-width="48rem" box-sizing="border-box" min-width=0 gap="space.xl" padding="space.xl" testId="activity-detail"
       if detail.state == "gone"
@@ -262,12 +258,12 @@ component ActivityPane
               StatusPill(label=t("Refused"), tone="rose", tid="activity-refused")
           column min-width=0
             if detail.calls.length > 0
-              ActivityFact(label=t("Who"))
+              ActivityFact(label=t("Person"))
                 column flex=1 min-width=0 gap="space.xs"
                   for call in detail.calls key=call.id
                     text (detail.calls.length > 1 ? call.by + " · " + call.action : call.by) font="type.row" overflow-wrap="anywhere"
             else if detail.row.doubt != ""
-              ActivityFact(label=t("Who"))
+              ActivityFact(label=t("Person"))
                 text doubtWord(detail.row.doubt) font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
             ActivityFact(label=t("When"))
               column flex=1 min-width=0
@@ -279,10 +275,13 @@ component ActivityPane
                 text detail.row.action font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
             if detail.row.kind == "refused"
               ActivityFact(label=t("Why"))
-                column flex=1 min-width=0
-                  text refusedWhy(detail.row.code) font="type.row" overflow-wrap="anywhere"
+                column flex=1 min-width=0 gap="space.xs" align-items="flex-start"
+                  text refusedWhy(detail.row.code, detail.row.needs) font="type.row" overflow-wrap="anywhere"
                   if detail.row.code != ""
-                    text detail.row.code font="type.mono" color="ink.muted" direction="ltr" align-self="flex-start" overflow-wrap="anywhere"
+                    button class=WorkLink press=toggle aria-expanded=opened testId="activity-code"
+                      text t("Details") font="type.meta"
+                    if opened
+                      text detail.row.code font="type.mono" color="ink.muted" direction="ltr" overflow-wrap="anywhere"
               if detail.row.count > 1
                 ActivityFact(label=t("Attempts"))
                   text `${detail.row.count}` font="type.row" flex=1

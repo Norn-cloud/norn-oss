@@ -1,7 +1,7 @@
 use vizColor, ZenChip from "./registry.contract"
-use WorkPrimary, WorkButton, WorkListEntry, WorkListLabel, WorkRecordLabel, WorkHighlightBox, WorkProgress, WorkPhase, WorkDatum, WorkFacts from "./work.contract"
+use WorkPrimary, WorkButton, WorkListLabel, WorkRecordLabel, WorkHighlightBox, WorkProgress, WorkPhase, WorkDatum, WorkFacts from "./work.contract"
 use StudioInput from "./intent.contract"
-use PillAction, glyph, Writing, glyphDir from "./controls.contract"
+use PillAction, glyph, Writing, glyphDir, WorkListEntry from "./controls.contract"
 
 shape LayoutField
   id: string

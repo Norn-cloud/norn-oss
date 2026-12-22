@@ -1,4 +1,4 @@
-use glyph, iconSource, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, Track, TabAction from "./controls.contract"
+use glyph, iconSource, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, Track, TabAction, WorkListEntry from "./controls.contract"
 use OptionControl, OptionPicker, Options, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk, EntryOption, WorkApp, WorkLink, navTerm from "./registry.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
@@ -360,17 +360,6 @@ style WorkDivider
   width=1 flex-shrink=0 align-self="stretch" background-color="line.hairline"
   @media (max-width: 819px)
     display="none"
-
-style WorkListEntry
-  display="flex" flex-direction="row" gap=11 align-items="center" position="relative" cursor="pointer" text-align="start"
-  min-width=0 min-height=64 flex-shrink=0 box-sizing="border-box" padding="11px 17px" color="ink.primary"
-  border-width=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-  :hover
-    background-color="fill.hover"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=-2
-  @media (max-width: 819px)
-    min-height=70 padding="13px 17px"
 
 style WorkMuted
   font="type.meta" color="ink.muted" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"

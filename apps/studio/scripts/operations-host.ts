@@ -7,7 +7,7 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
-import { appletSpec, eligiblePeople, memberLabels, memberModel, type AppletSpec } from "../exact/generated-model.ts"
+import { appletSpec, eligiblePeople, memberLabels, memberModel, missingDuties, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
@@ -299,7 +299,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"
-      const modelRead = ["/api/work/model","/api/work/labels","/api/work/people"].includes(path) && request.method === "GET"
+      const modelRead = ["/api/work/model","/api/work/labels","/api/work/people","/api/work/duties"].includes(path) && request.method === "GET"
       if (path.startsWith("/api/") && !profile && !gateway && !authoring && !modelRead) return denied(404)
       const bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
       if (bodyBytes === null) return denied(413)
@@ -430,6 +430,23 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           const area=url.searchParams.get("area") ?? "", locale=url.searchParams.get("locale") ?? ""
           if (!/^(?:[a-z][a-z0-9_]{0,63})?$/.test(area) || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
           return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets))
+        }
+        if (path === "/api/work/duties") {
+          if (managed || !refusals) return denied(404)
+          const actions=url.searchParams.getAll("action"), actors=url.searchParams.getAll("actor")
+          if (!actions.length || actions.length>40 || actors.length !== actions.length || [...actions,...actors].some(text => text.length>256)) return denied(400)
+          const bearer=signJwt(privateKey,issuer,workspace,session,userRoles,30)
+          const audited=await fetch(origin+"/v1/activity/refused?limit=1&orgId="+encodeURIComponent(workspace.id)+"&environmentId="+encodeURIComponent(workspace.environmentId),
+            {headers:{authorization:"Bearer "+bearer},redirect:"error",signal:AbortSignal.timeout(5000)}).catch(() => null)
+          await audited?.body?.cancel()
+          if (!audited) return denied(503)
+          if (!audited.ok) return denied(audited.status === 403 ? 403 : 503)
+          const held=new Map(options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id)).map(user => [userSubject(user.id).principal as string,user.workspaceRoles[workspace.id]!]))
+          if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
+          return json({format:"norn-missing-duties/1",revision:currentRevision,missing:actions.flatMap((action,at) => {
+            const roles=held.has(actors[at]!) ? missingDuties(installed.artifacts,action,held.get(actors[at]!)!) : []
+            return roles.length ? [{action,actor:actors[at]!,roles}] : []
+          })})
         }
         if (path === "/api/work/people") {
           if (managed) return denied(404)

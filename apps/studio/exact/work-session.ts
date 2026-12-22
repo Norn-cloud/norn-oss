@@ -137,7 +137,7 @@ const labelTables = new Map<string, Promise<Record<string, string>>>()
 
 function memberModel(value: unknown, revision: string): MemberModel {
   if (!record(value) || value.format !== "norn-member-model/1" || value.revision !== revision || !Array.isArray(value.domains) ||
-      !Array.isArray(value.objects) || !Array.isArray(value.actions) || value.objects.length > 400 || value.actions.length > 2000)
+      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.named) || value.objects.length > 400 || value.actions.length > 2000)
     throw Error("Invalid member model")
   return value as MemberModel
 }
@@ -213,6 +213,22 @@ export function hostRequest(send: Send, active: Active): Send {
     ...init, ...readOptions, headers: { ...init.headers, "x-norn-session": active.session, "x-norn-revision": active.revision },
   })
 }
+
+export async function missingDuties(send: Send, active: Active, tries: readonly { action: string; actor: string }[]) {
+  const found = new Map<string, string[]>()
+  const wanted = [...new Map(tries.map(item => [dutyKey(item.action, item.actor), item])).values()]
+  await Promise.all(Array.from({ length: Math.ceil(wanted.length / 40) }, async (_, at) => {
+    const params = new URLSearchParams(wanted.slice(at * 40, at * 40 + 40).flatMap(item => [["action", item.action], ["actor", item.actor]]))
+    const response = await send("/api/work/duties?" + params, { ...readOptions, headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } })
+    const value: unknown = response.ok ? await response.json() : null
+    if (!record(value) || value.format !== "norn-missing-duties/1" || value.revision !== active.revision || !Array.isArray(value.missing)) return
+    for (const item of value.missing) if (record(item) && typeof item.action === "string" && typeof item.actor === "string" && Array.isArray(item.roles) &&
+        item.roles.every(role => typeof role === "string")) found.set(dutyKey(item.action, item.actor), item.roles as string[])
+  })).catch(() => {})
+  return found
+}
+
+export const dutyKey = (action: string, actor: string) => action + " " + actor
 
 export function nameBook(send: Send, active: Active) {
   const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }

@@ -202,7 +202,7 @@ component RoleGrid
       row gap="space.lg" align-items="center" flex-wrap="wrap"
         PanelControl(options=scopes, selected=scope, label=t("Roles to show"), pick=pickScope, tid="access-scope")
         if rest.length > 0
-          OptionPicker(items=(fit == 1 ? pool : rest).map(c => PickItem(id=c.id, label=c.label, note=peopleCount(c.people))), selected=(fit == 1 ? shown.join("") : ""), label=t("Compare a role"), empty=t("Compare a role"), entry=false, optional=false, typed=false, busy=false, hintId="", pick=compare, tid="access-compare")
+          OptionPicker(items=(fit == 1 ? pool : rest).map(c => PickItem(id=c.id, label=c.label, note=peopleCount(c.people))), selected=(fit == 1 ? shown.join("") : ""), label=t("Compare a role"), empty=t("Compare a role"), entry=false, optional=false, find=false, typed=false, busy=false, hintId="", pick=compare, tid="access-compare")
         if page.risks.length > 0
           button class=PillAction press=toggleRisks aria-expanded=risksOpen testId="access-risks"
             row gap="space.sm" align-items="center"

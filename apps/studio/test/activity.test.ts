@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { changeLines, currencyAt, leadingLine, loadActivity, loadActivityChange, pastAction, readActivity, readKey, readRefused, recordedType, type ActivityEntry, type ActivityQuery } from "../exact/activity.ts"
+import { changeLines, currencyAt, leadingLine, outcomeLine, loadActivity, loadActivityChange, pastAction, readActivity, readKey, readRefused, recordedType, type ActivityEntry, type ActivityQuery } from "../exact/activity.ts"
 import type { GeneratedObject } from "../exact/generated-model.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
 import { workSession, type Send } from "../exact/work-session.ts"
@@ -17,6 +17,7 @@ const field = (key: string, type: object, more = {}) => ({ key, label: key[0]!.t
 const order = { type: "shop.Order", label: "Order", fields: [field("amount", { kind: "int" }, { money: { currency: "currency", via: null } }),
   field("currency", { kind: "text" }), field("state", { kind: "enum" }, { values: { open: "Open", paid: "Paid" } }), field("owner", { kind: "text" })] } as unknown as GeneratedObject
 
+const opened = { ...order, fields: order.fields.map(item => ({ ...item, revealable: true })) }
 const lines = (value: unknown, currency = "USD") => changeLines(readActivity(page([row(value)]), all).entries[0]!, order, () => currency,
   new Map([["user:sam", "Sam"]]), "en")
 
@@ -36,7 +37,8 @@ test("values keep their exact digits, labels and names", () => {
 })
 
 test("a protected value or an amount with no known currency is never shown as a number", () => {
-  expect(lines(change(2, [{ property: "amount", masked: true }]))[0]).toMatchObject({ before: "", after: "", state: "protected" })
+  expect(changeLines(readActivity(page([row(change(2, [{ property: "amount", masked: true }]))]), all).entries[0]!, opened, () => "USD", new Map(), "en")[0]).toMatchObject({ before: "", after: "", state: "protected" })
+  expect(lines(change(2, [{ property: "amount", masked: true }]))).toEqual([])
   expect(lines(change(2, [{ property: "amount", masked: false, before: 1, after: 2 }]), "")[0]).toMatchObject({ before: "", after: "", state: "opaque" })
   expect(() => lines(change(2, [{ property: "amount", masked: true, after: 2 }]))).toThrow("Invalid change")
   expect(() => lines(change(2, [{ property: "amount", before: 1, after: 2 }]))).toThrow("Invalid change")
@@ -68,12 +70,13 @@ const me = { user: { id: "kim" }, principal: "user:kim", organization: { id: "co
   revision: "1", sessionPin: "current", operations: true, operationPages: [installed], activity: "all" }
 const query: ActivityQuery = { ...all, result: "", period: "", pages: 1, locale: "en" }
 
-function cell(answers: Response[], profile: Record<string, unknown> = me, attempts: Response[] = []) {
+function cell(answers: Response[], profile: Record<string, unknown> = me, attempts: Response[] = [], duties = new Response(null, { status: 404 })) {
   const asked: URLSearchParams[] = [], tried: URLSearchParams[] = []
   const send: Send = async path => {
     if (path === "/api/me") return Response.json(profile)
     if (path.startsWith("/api/work/people")) return Response.json({ format: "norn-member-names/1", revision: "1", names: { "user:kim": "Kim", "user:sam": "Sam" } })
     const url = new URL(path, "http://localhost")
+    if (url.pathname === "/api/work/duties") return duties
     if (url.pathname === "/api/host/v1/activity/refused") { tried.push(url.searchParams); return attempts.shift() ?? new Response(null, { status: 403 }) }
     if (url.pathname !== "/api/host/v1/activity") return new Response(null, { status: 404 })
     asked.push(url.searchParams)
@@ -110,7 +113,7 @@ test("refused attempts appear in order for an auditor only", async () => {
   const shown = cell([new Response(page([row(change(2, []))]))], auditor, [body()])
   const feed = await shown.load()
   expect(feed.refusals).toBe(true)
-  expect(feed.days[0]!.rows.map(item => [item.kind, item.sentence, item.count])).toEqual([["refused", "Sam tried to close O-1", 2], ["changed", "Kim approved O-1", 1]])
+  expect(feed.days[0]!.rows.map(item => [item.kind, item.sentence, item.count])).toEqual([["refused", "close O-1", 2], ["changed", "Kim approved O-1", 1]])
   const opened = await cell([], auditor, [body()]).open(feed.days[0]!.rows[0]!.id)
   expect(opened).toMatchObject({ state: "ready", exact: "1970-01-06 00:00:00 UTC", calls: [{ by: "Sam", action: "Close" }], records: [{ record: "O-1", lines: [] }] })
   const other = cell([new Response(page([]))], auditor)
@@ -131,10 +134,35 @@ test("one change opens with every record it wrote", async () => {
   const detail = await open("c" + (5 * day + 7) + "-40")
   expect([asked[0]!.get("from"), asked[0]!.get("to")]).toEqual([String(5 * day + 7), String(5 * day + 8)])
   expect(detail).toMatchObject({ state: "ready", receipt: "40", exact: "1970-01-06 00:00:00 UTC", calls: [{ by: "Kim" }],
-    records: [{ record: "O-1", lines: [{ before: "open", after: "paid" }] }, { record: "I-1", object: "Item", kind: "created", partial: true, lines: [{ state: "protected" }] }] })
+    records: [{ record: "O-1", lines: [{ before: "open", after: "paid" }] }, { record: "I-1", object: "Item", kind: "created", partial: true, lines: [] }] })
   expect((await cell([new Response(page([]))]).open("c5-1")).state).toBe("gone")
   expect((await cell([new Response(null, { status: 403 })]).open("c5-1")).state).toBe("denied")
   for (const key of ["", "x", "c1", "c99999999999999999-1", "h!!", "h" + btoa("[1,2,3]").replaceAll("=", "")]) expect(readKey(key)).toBeNull()
+})
+
+test("a hidden field that changed looks the same as one that did not", async () => {
+  const shown = async (fields: unknown[], partial: boolean, kind = 2) => {
+    const body = () => new Response(page([row(change(kind, [{ property: "state", masked: false, after: "paid" }, ...fields]), { partial })]))
+    const feed = await cell([body()]).load()
+    return [feed, await cell([body()]).open(feed.days[0]!.rows[0]!.id)]
+  }
+  for (const partial of [true, false]) for (const kind of [1, 2])
+    expect(await shown([{ property: "amount", masked: true }], partial, kind)).toEqual(await shown([], partial, kind))
+  expect(await cell([new Response(page([row(change(2, []), { partial: true })]))]).load()).toEqual(await cell([new Response(page([row(change(2, []))]))]).load())
+})
+
+test("a record with an outcome shows it", () => {
+  const review = { ...order, fields: [field("outcome", { kind: "enum" }, { values: { failed: "Failed" } }), field("result", { kind: "text" })] } as unknown as GeneratedObject
+  const found = (fields: unknown[]) => outcomeLine(changeLines(readActivity(page([row(change(1, fields))]), all).entries[0]!, review, () => "", new Map(), "en"), review)
+  expect(found([{ property: "result", masked: false, after: "x" }, { property: "outcome", masked: false, after: "failed" }])?.after).toBe("Failed")
+  expect(found([{ property: "result", masked: false, after: "x" }, { property: "outcome", masked: true }])).toBeUndefined()
+})
+
+test("a refusal names the missing duty only when the workspace gives it", async () => {
+  const read = (missing: Response) => cell([], auditor, [new Response(JSON.stringify({ entries: [attempt] }))], missing).load({ result: "refused" })
+  const answer = (more = {}) => Response.json({ format: "norn-missing-duties/1", revision: "1", missing: [{ action: "shop.close", actor: "user:sam", roles: ["supervisor"] }], ...more })
+  expect((await read(answer())).days[0]!.rows[0]).toMatchObject({ needs: "Supervisor", code: "action.permission_denied" })
+  for (const other of [new Response(null, { status: 403 }), answer({ revision: "2" }), answer({ missing: [] })]) expect((await read(other)).days[0]!.rows[0]!.needs).toBe("")
 })
 
 test("the row says the action in the past and the most important change", () => {

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { appletSpec, eligiblePeople, entryPoints, generatedCoverage, generatedPageId, localizeModel, memberLabels, memberModel, projectModel, withDesks, type AppletSpec,
+import { appletSpec, eligiblePeople, entryPoints, generatedCoverage, generatedPageId, localizeModel, memberLabels, memberModel, missingDuties, projectModel, withDesks, type AppletSpec,
   type DeskPage } from "../exact/generated-model.ts"
 import { actionShape, fieldShape, objectShape, periodOf, presentations, recordFile, relationShapes } from "../exact/cardinality.ts"
 import { completeDesk, filledSort, generatedAdapter, generatedPages, phrase } from "../exact/work-generated.ts"
@@ -295,6 +295,21 @@ describe("labels from the installed lexicon", () => {
     expect(memberLabels(labelled, ["clerk"], "r1", "billing", "ar", spec).labels).toEqual({})
     expect(memberLabels(labelled, ["clerk"], "r1", "shop", "fr", spec).labels).toEqual({})
   })
+})
+
+test("a reader gets the name of every action on what they read, in their language, and never one on another object", () => {
+  const source = [...artifacts, { kind: "policy", artifactId: "shop.look.policy", payload: { policyId: "shop.look", rules: [
+    { actions: ["norn.read"], resourceType: "shop.Voucher", allOf: [{ role: { anyOf: ["viewer"] } }] }] } }]
+  const model = memberModel(source, ["viewer"], "r1")
+  expect(model.actions).toEqual([])
+  expect(model.named).toEqual([{ id: "shop.redeem", label: "Redeem", objects: ["shop.Voucher"] }, { id: "shop.issue_voucher", label: "Issue voucher", objects: ["shop.Voucher"] }])
+  expect(localizeModel(model, { "action:shop.redeem": "استرداد" }).named[0]!.label).toBe("استرداد")
+})
+
+test("only a person who holds none of an action's duties is missing one", () => {
+  expect(missingDuties(artifacts, "shop.approve", ["clerk"])).toEqual(["lead"])
+  expect(missingDuties(artifacts, "shop.approve", ["lead"])).toEqual([])
+  expect(missingDuties(artifacts, "shop.unknown", [])).toEqual([])
 })
 
 describe("default order", () => {
