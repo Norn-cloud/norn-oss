@@ -434,6 +434,12 @@ impl LiveReads {
                 retries = retries.saturating_sub(1);
                 continue;
             }
+            if reply.status == 409
+                && cell.head() != seq
+                && let Some(latest) = held.answers.back()
+            {
+                return Arc::clone(latest);
+            }
             let answer = Arc::new(Answer::new(reply, &line.question, now));
             held.read = Some(Read {
                 epoch,
