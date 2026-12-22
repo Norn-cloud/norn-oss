@@ -200,14 +200,19 @@ gap = "Index, incremental maintenance, top-k, aggregate and mirror observations 
 [layers.delivery]
 requires = ["authority"]
 laws = ["protocol-fidelity", "complete-mediation", "scoped-discovery", "reconnect", "response-redaction", "diagnostic-redaction", "client-correspondence"]
-sources = ["crates/norn-cell-rivet/src/router.rs", "crates/norn-api/src/guest/routes.rs", "crates/norn-api/src/guest/contract.rs", "crates/norn-cell-rivet/src/actor.rs", "crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/index.ts", "tools/norn-ts/src/client/index.ts", "tools/norn-ts/src/client/http.ts", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/openapi/norn-api.openapi.json", "sdks/python/prepare.py", "crates/norn-api/src/runtime/drive.rs", "crates/norn-cell-rivet/src/thread.rs"]
-units = ["crates/norn-api/src/enterprise_delivery.rs", "crates/norn-cell-rivet/src/ignored_rule.rs"]
+sources = ["crates/norn-cell-rivet/src/router.rs", "crates/norn-api/src/guest/routes.rs", "crates/norn-api/src/guest/contract.rs", "crates/norn-cell-rivet/src/actor.rs", "crates/norn-cell-rivet/src/live.rs", "crates/norn-cell-rivet/src/live_route.rs", "crates/norn-api/src/route_table.rs", "crates/norn-api/src/http_server.rs", "crates/norn-api/src/mcp.rs", "crates/norn-cli/src/main.rs", "crates/norn-cli/src/mcp.rs", "crates/norn-cli/src/local/serve_live.rs", "packages/norn-sdk/src/index.ts", "tools/norn-ts/src/client/index.ts", "tools/norn-ts/src/client/http.ts", "packages/norn-sdk/src/client.ts", "packages/norn-sdk/src/live.ts", "packages/norn-sdk/src/generated/norn-api.ts", "sdks/openapi/norn-api.openapi.json", "sdks/python/prepare.py", "crates/norn-api/src/runtime/drive.rs", "crates/norn-cell-rivet/src/thread.rs"]
+units = ["crates/norn-api/src/enterprise_delivery.rs", "crates/norn-cell-rivet/src/ignored_rule.rs", "crates/norn-cell-rivet/src/live_delivery.rs"]
 gap = "Tenant environment selection, handler dispatch, dynamic MCP tools, generated clients, wire codecs, logs and post-revocation subscriptions"
 
 [layers.delivery.callers]
 "crates/norn-api/src/enterprise_delivery.rs#local_listener" = ["crates/norn-api/src/runtime/drive.rs::DriveHost::serve"]
 "crates/norn-api/src/enterprise_delivery.rs#pending_projection" = ["crates/norn-api/src/runtime/drive.rs::DriveHost::route"]
 "crates/norn-api/src/enterprise_delivery.rs#scoped_request" = ["crates/norn-api/src/runtime/drive.rs::DriveHost::route"]
+"crates/norn-cell-rivet/src/live_delivery.rs#failure" = ["crates/norn-cell-rivet/src/live.rs::follow"]
+"crates/norn-cell-rivet/src/live_delivery.rs#names_one_cell" = ["crates/norn-cell-rivet/src/live_route.rs::relay"]
+"crates/norn-cell-rivet/src/live_delivery.rs#passes" = ["crates/norn-cell-rivet/src/live_route.rs::pass"]
+"crates/norn-cell-rivet/src/live_delivery.rs#same_cell" = ["crates/norn-cell-rivet/src/live.rs::serve"]
+"crates/norn-cell-rivet/src/live_delivery.rs#same_reader" = ["crates/norn-cell-rivet/src/live.rs::Follower::deliver", "crates/norn-cell-rivet/src/live.rs::Follower::take_turn"]
 "crates/norn-cell-rivet/src/ignored_rule.rs#at_open" = ["crates/norn-cell-rivet/src/thread.rs::CellThread::call"]
 
 [layers.ui]
@@ -273,6 +278,42 @@ layer = "authority"
 unit = "crates/norn-api/src/guest/admission.rs"
 law = "default-denial"
 guard = "crate::guest::admission::permits"
+
+[mediation."crates/norn-cell-rivet/src/live.rs::Follower::deliver -> send"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "reconnect"
+guard = "crate::live_delivery::same_reader"
+
+[mediation."crates/norn-cell-rivet/src/live.rs::follow -> tracing::error!"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "diagnostic-redaction"
+guard = "crate::live_delivery::failure"
+
+[mediation."crates/norn-cell-rivet/src/live.rs::serve -> subscribe"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "reconnect"
+guard = "crate::live_delivery::same_cell"
+
+[mediation."crates/norn-cell-rivet/src/live_route.rs::pass -> send"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "protocol-fidelity"
+guard = "crate::live_delivery::passes"
+
+[mediation."crates/norn-cell-rivet/src/live_route.rs::relay -> send"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "reconnect"
+guard = "crate::live_delivery::names_one_cell"
+
+[mediation."crates/norn-cell-rivet/src/live_route.rs::relay -> serde_json::to_string"]
+layer = "delivery"
+unit = "crates/norn-cell-rivet/src/live_delivery.rs"
+law = "reconnect"
+guard = "crate::live_delivery::names_one_cell"
 
 [mediation."crates/norn-cell/src/history.rs::HostReader::load_snapshot_row -> query_optional"]
 layer = "durable"
@@ -756,7 +797,7 @@ success = "Recover committed work, service requests, and retain unfinished work 
 forbid = "Reusing stale authority, acknowledging unflushed work, or losing pending effects on handoff"
 profiles = ["hosted"]
 layers = ["external", "delivery", "derived", "durable"]
-entries = ["actor CellActor.create", "actor CellActor.on_start", "actor CellActor.on_sleep", "actor CellActor.on_fetch_response", "actor CellActor.handle", "actor AnalyticsActor.create", "actor AnalyticsActor.on_fetch_response", "actor SearchActor.create", "actor SearchActor.on_fetch_response", "actor GitRepoActor.create", "actor GitRepoActor.on_fetch_response"]
+entries = ["actor CellActor.create", "actor CellActor.on_start", "actor CellActor.on_sleep", "actor CellActor.on_fetch_response", "actor CellActor.on_websocket", "actor CellActor.handle", "actor AnalyticsActor.create", "actor AnalyticsActor.on_fetch_response", "actor SearchActor.create", "actor SearchActor.on_fetch_response", "actor GitRepoActor.create", "actor GitRepoActor.on_fetch_response"]
 
 [features.screen]
 role = "Authorized Studio operator"

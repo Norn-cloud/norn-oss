@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
 use crate::analytics_actor::ANALYTICS_ACTOR;
 use crate::git_actor::{GIT_REPO_ACTOR, git_repo_key};
+use crate::live_route::{Opening, opening, relay};
 use crate::search_actor::SEARCH_ACTOR;
 use crate::services::{ActorKind, StorageServices};
 use crate::thread::global_ingress_budget;
@@ -205,6 +206,10 @@ impl Router {
         ) {
             return json_refusal(StatusCode::BAD_REQUEST, &err.code, &err.message);
         }
+        if let Some(opening) = opening(request.method(), &path, request.headers()) {
+            let actor = (actor_name, actor_key);
+            return self.open_live(request, opening, actor, &scope).await;
+        }
         let (parts, body) = request.into_parts();
         let has_body = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
         let reserve_bytes = ingress_reservation(has_body, &parts.headers, limit);
@@ -230,11 +235,7 @@ impl Router {
             None
         };
         let headers = forward_headers(&parts.headers, &scope);
-        let forwarded = if query.is_empty() {
-            path
-        } else {
-            format!("{path}?{query}")
-        };
+        let forwarded = with_query(path, &query);
         let Ok(handle) =
             self.client
                 .get_or_create(actor_name, vec![actor_key], GetOrCreateOptions::default())
@@ -258,6 +259,35 @@ impl Router {
         *response.status_mut() = status;
         *response.headers_mut() = out;
         response
+    }
+
+    async fn open_live(
+        &self,
+        request: Request,
+        opening: Opening,
+        (name, key): (&str, String),
+        scope: &CellScope,
+    ) -> Response {
+        let path = request.uri().path().to_owned();
+        let headers = forward_headers(request.headers(), scope);
+        let options = GetOrCreateOptions::default();
+        let Ok(handle) = self.client.get_or_create(name, vec![key], options) else {
+            return actor_unavailable("the actor is unavailable");
+        };
+        let Ok(cell) = handle.web_socket(&path, None).await else {
+            return actor_unavailable("the actor did not answer");
+        };
+        relay(request, opening, cell, &headers, scope)
+            .await
+            .unwrap_or_else(|| actor_unavailable("the actor did not answer"))
+    }
+}
+
+fn with_query(path: String, query: &str) -> String {
+    if query.is_empty() {
+        path
+    } else {
+        format!("{path}?{query}")
     }
 }
 
@@ -367,6 +397,10 @@ fn validate_route_path(path: &str) -> Result<(), RouteError> {
     Ok(())
 }
 
+pub(crate) fn cell_name(scope: &CellScope) -> String {
+    json!([scope.org_id, scope.environment_id]).to_string()
+}
+
 fn forward_headers(incoming: &HeaderMap, scope: &CellScope) -> HeaderMap {
     let mut headers = HeaderMap::new();
     for (name, value) in incoming {
@@ -388,9 +422,7 @@ fn forward_headers(incoming: &HeaderMap, scope: &CellScope) -> HeaderMap {
             headers.append(name.clone(), value.clone());
         }
     }
-    if let Ok(value) =
-        HeaderValue::from_str(&json!([scope.org_id, scope.environment_id]).to_string())
-    {
+    if let Ok(value) = HeaderValue::from_str(&cell_name(scope)) {
         headers.insert(CELL_HEADER, value);
     }
     headers
