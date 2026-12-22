@@ -30,7 +30,9 @@ const MOVED_RETRIES: usize = 8;
 const MAX_LINES: usize = 1_024;
 const MAX_HELD_ANSWERS: usize = 64;
 const MAX_LINE_BYTES: usize = 512 * 1_024;
-const MAX_HELD_BYTES: usize = 64 * 1_024 * 1_024;
+const MAX_HELD_BYTES: usize = 16 * 1_024 * 1_024;
+const HELD_STEP: usize = 2 * 1_024 * 1_024;
+const SHARED_OVERHEAD: usize = 2 * size_of::<usize>();
 const MAX_CACHED_CHANGES: usize = 4;
 const MAX_RECENT_COMMITS: usize = 64;
 const UNCONFIRMED_BYTES: usize = 16 * 1_024;
@@ -109,6 +111,7 @@ impl Answer {
             body.clear();
             document.write(&mut body);
         }
+        body.shrink_to_fit();
         let records = question.pathname.starts_with("/v1/objects/");
         let keep = match document {
             _ if status != 200 => "none",
@@ -129,7 +132,12 @@ impl Answer {
     }
 
     fn size(&self) -> usize {
-        self.body.as_ref().map_or(0, String::len)
+        self.body
+            .as_ref()
+            .map_or(0, String::capacity)
+            .saturating_add(self.digest.capacity())
+            .saturating_add(size_of::<Self>())
+            .saturating_add(SHARED_OVERHEAD)
     }
 
     fn snapshot(&self, id: &str, changes: bool) -> String {
@@ -181,6 +189,16 @@ struct Difference {
     ops: Option<Arc<str>>,
 }
 
+impl Difference {
+    fn size(&self) -> usize {
+        self.ops
+            .as_ref()
+            .map_or(0, |ops| ops.len().saturating_add(SHARED_OVERHEAD))
+            .saturating_add(self.from.capacity())
+            .saturating_add(self.to.capacity())
+    }
+}
+
 #[derive(Default)]
 struct Held {
     read: Option<Read>,
@@ -190,7 +208,28 @@ struct Held {
 
 impl Held {
     fn size(&self) -> usize {
-        self.answers.iter().map(|answer| answer.size()).sum()
+        let answers: usize = self.answers.iter().map(|answer| answer.size()).sum();
+        let differences: usize = self.differences.iter().map(Difference::size).sum();
+        let places = self
+            .answers
+            .capacity()
+            .saturating_mul(size_of::<Arc<Answer>>())
+            .saturating_add(
+                self.differences
+                    .capacity()
+                    .saturating_mul(size_of::<Difference>()),
+            );
+        size_of::<Line>()
+            .saturating_add(SHARED_OVERHEAD)
+            .saturating_add(answers)
+            .saturating_add(differences)
+            .saturating_add(places)
+    }
+
+    fn keep_latest(&mut self) {
+        let latest = self.answers.pop_back();
+        self.answers = latest.into_iter().collect();
+        self.differences = VecDeque::new();
     }
 
     fn keep(&mut self, answer: &Arc<Answer>) {
@@ -222,12 +261,14 @@ impl Line {
             .find(|answer| answer.digest == digest)
             .map(Arc::clone)
     }
+}
 
-    fn difference(&self, from: &Answer, to: &Answer) -> Option<Arc<str>> {
+impl LiveReads {
+    fn difference(&self, line: &Line, from: &Answer, to: &Answer) -> Option<Arc<str>> {
         if from.status != 200 || to.status != 200 {
             return None;
         }
-        let mut held = self.held();
+        let mut held = line.held();
         if let Some(known) = held
             .differences
             .iter()
@@ -249,7 +290,62 @@ impl Line {
             to: to.digest.clone(),
             ops: ops.as_ref().map(Arc::clone),
         });
+        self.weigh(line, &held);
         ops
+    }
+
+    fn weigh(&self, line: &Line, held: &Held) {
+        let now = held.size();
+        self.bytes.fetch_add(now, Ordering::AcqRel);
+        let before = line.bytes.swap(now, Ordering::AcqRel);
+        self.bytes.fetch_sub(before, Ordering::AcqRel);
+    }
+
+    fn over_limit(&self) -> bool {
+        self.bytes.load(Ordering::Acquire) > MAX_HELD_BYTES
+    }
+
+    fn drop_unused(&self, lines: &mut Vec<Arc<Line>>) -> bool {
+        let oldest = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| Arc::strong_count(line) == 1)
+            .min_by_key(|(_, line)| line.used.load(Ordering::Acquire))
+            .map(|(index, _)| index);
+        let Some(oldest) = oldest else {
+            return false;
+        };
+        let dropped = lines.swap_remove(oldest);
+        self.bytes
+            .fetch_sub(dropped.bytes.load(Ordering::Acquire), Ordering::AcqRel);
+        true
+    }
+
+    fn stay_within_limit(&self) {
+        let trimmed = self.trimmed.load(Ordering::Acquire);
+        if !self.over_limit()
+            || self.bytes.load(Ordering::Acquire) <= trimmed.saturating_add(HELD_STEP)
+        {
+            return;
+        }
+        let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+        while self.over_limit() && self.drop_unused(&mut lines) {}
+        let mut oldest_first = lines.iter().collect::<Vec<_>>();
+        oldest_first.sort_by_key(|line| line.used.load(Ordering::Acquire));
+        for line in oldest_first {
+            if !self.over_limit() {
+                break;
+            }
+            if let Ok(mut held) = line.held.try_lock() {
+                held.keep_latest();
+                self.weigh(line, &held);
+            }
+        }
+        let left = self.bytes.load(Ordering::Acquire);
+        self.trimmed.store(
+            if left > MAX_HELD_BYTES { left } else { 0 },
+            Ordering::Release,
+        );
     }
 }
 
@@ -264,6 +360,8 @@ struct Recent {
 pub struct LiveReads {
     epoch: AtomicU64,
     lines: Mutex<Vec<Arc<Line>>>,
+    bytes: AtomicUsize,
+    trimmed: AtomicUsize,
     recent: Mutex<Recent>,
 }
 
@@ -306,23 +404,7 @@ impl LiveReads {
             known.used.store(now, Ordering::Release);
             return Arc::clone(known);
         }
-        let mut total: usize = lines
-            .iter()
-            .map(|line| line.bytes.load(Ordering::Acquire))
-            .sum();
-        while lines.len() >= MAX_LINES || total > MAX_HELD_BYTES {
-            let oldest = lines
-                .iter()
-                .enumerate()
-                .filter(|(_, line)| Arc::strong_count(line) == 1)
-                .min_by_key(|(_, line)| line.used.load(Ordering::Acquire))
-                .map(|(index, _)| index);
-            let Some(oldest) = oldest else {
-                break;
-            };
-            let dropped = lines.swap_remove(oldest);
-            total = total.saturating_sub(dropped.bytes.load(Ordering::Acquire));
-        }
+        while lines.len() >= MAX_LINES && self.drop_unused(&mut lines) {}
         let line = Arc::new(Line {
             question,
             used: AtomicU64::new(now),
@@ -334,6 +416,12 @@ impl LiveReads {
     }
 
     fn answer(&self, line: &Line, cell: &dyn LiveCell) -> Arc<Answer> {
+        let answer = self.read(line, cell);
+        self.stay_within_limit();
+        answer
+    }
+
+    fn read(&self, line: &Line, cell: &dyn LiveCell) -> Arc<Answer> {
         let mut held = line.held();
         let now = cell.now_ms();
         if let Some(read) = held.read
@@ -366,7 +454,7 @@ impl LiveReads {
                 return Arc::clone(latest);
             }
             held.keep(&answer);
-            line.bytes.store(held.size(), Ordering::Release);
+            self.weigh(line, &held);
             return answer;
         }
     }
@@ -716,9 +804,8 @@ impl LiveSession {
         let sent = subscription.sent.replace(Arc::clone(&answer));
         let ops = match &sent {
             Some(held) if held.digest == answer.digest => return Vec::new(),
-            Some(held) if self.changes => subscription
-                .line
-                .difference(held, &answer)
+            Some(held) if self.changes => reads
+                .difference(&subscription.line, held, &answer)
                 .map(|ops| answer.change(id, &held.digest, &ops)),
             Some(_) | None => None,
         };
