@@ -1,6 +1,7 @@
-import { readdirSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { StudioPanel } from "../exact/studio-view.ts"
+import { noWords } from "../exact/phrase.ts"
 import { messages as pageMessages } from "../exact/page-text-ar.ts"
 import { messages as pipelineMessages } from "../exact/pipeline-ar.ts"
 import { messages as workMessages } from "../exact/work-ar.ts"
@@ -29,6 +30,12 @@ none("An Arabic message is empty or does not keep the slots of its English text.
 const pack = readFileSync(join(import.meta.dir, "../packs/app-receivables/src/receivables.norn.ts"), "utf8")
 const labels = [pack, pack.replace(/Norn\.lexicon\(\w+, /, "Norn.lexicon(")].map((source, at) => sourceLabels([{ path: at + ".norn.ts", source }]))
 none("A pack's Arabic names are not read from both ways to write its word list.", Object.keys(labels[0]!).length < 20 ? ["No names"] : Object.keys({ ...labels[0], ...labels[1] }).filter(name => labels[0]![name] !== labels[1]![name]))
+
+const packs = join(import.meta.dir, "../packs")
+none("A starter offered in Studio has no Arabic name or summary.", readdirSync(packs).filter(pack => existsSync(join(packs, pack, "studio.json"))).flatMap(pack => {
+  const { summary, apps } = JSON.parse(readFileSync(join(packs, pack, "studio.json"), "utf8")) as { summary: string; apps: { title: string }[] }
+  return [summary, ...apps.map(app => app.title)].filter(text => arabicText(text, noWords) === text || !/^[^A-Za-z]*$/.test(arabicText(text, noWords)))
+}))
 
 const studio = await sampleStudio()
 try {

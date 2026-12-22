@@ -1982,7 +1982,7 @@ export const messages = {
   "Recent activity": "النشاط الأخير",
   "View all": "عرض الكل",
   "Back to": "العودة إلى",
-  "Next case": "الحالة التالية",
+  "Next case": "السجل التالي",
   "Loading record": "جارٍ تحميل السجل",
   "This record is unavailable. Return to the queue to see your current work.": "هذا السجل غير متاح. عد إلى قائمة العمل لعرض عملك الحالي.",
   "Return to queue": "العودة إلى قائمة العمل",

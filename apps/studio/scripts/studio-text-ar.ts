@@ -1,4 +1,11 @@
 export const messages = {
+  "Receivables": "المستحقات",
+  "Cash count": "جرد النقدية",
+  "Leave requests": "طلبات الإجازة",
+  "Leave decisions": "قرارات الإجازات",
+  "Reports, bank credits and allocation": "البلاغات والقيود البنكية الدائنة والتخصيص",
+  "Count, reconcile and close a till": "جرد درج النقدية ومطابقته وإغلاقه",
+  "Request leave and decide requests in Leave decisions": "اطلب الإجازة، وقرّر في الطلبات من «قرارات الإجازات»",
   "{count} objects": "الكائنات: {count}",
   "1 object": "كائن واحد",
   "{count} fields": "الحقول: {count}",
