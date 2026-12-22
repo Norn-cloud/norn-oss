@@ -130,7 +130,7 @@ function report(out:string, rows:Result[],errors:string[],timings:Timings) {
 <p>Click to first visible change and last geometry change, followed by 200 ms of stability.
 CLS excludes recent input. Stability excludes continuously animated decorations marked aria-hidden. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
 <p>Each screen shows the median and minimum–maximum over three passes. Findings and media are from pass one.
-The gate compares the median of three per-pass peaks with the limit plus the measured noise band. CLS has no band and the target is below 0.1. Receipt measures action to confirmation.</p>
+The gate compares the median of three per-pass peaks with the limit plus the measured noise band. CLS has no band and the target is below 0.1. Receipt measures action to confirmation; the work receipt is compared with the base on the same machine instead of a fixed limit.</p>
 <details><summary>Group medians (minimum–maximum) / limit + band</summary><table>${table}</table></details>
 <label>Filter <input id="query" type="search" placeholder="Route, role or width"></label>
 <label><input id="problems" type="checkbox"> Only screens with findings</label>
