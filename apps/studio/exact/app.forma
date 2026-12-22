@@ -119,19 +119,8 @@ theme
   type.entry = 400 1rem/1.4 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.tag = 500 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
   type.mono = 400 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
-  type.initials.small = 500 0.625rem/1 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.initials.row = 500 0.75rem/1 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
-  type.initials.card = 500 0.875rem/1 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
-  type.initials.header = 500 1.125rem/1 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
-  identity.small: length = 22px
   identity.row: length = 28px
-  identity.card: length = 36px
-  identity.header: length = 48px
-  identity.icon.small: length = 13px
-  identity.icon.row: length = 16px
-  identity.icon.card: length = 20px
-  identity.icon.header: length = 26px
-  identity.peek: length = 272px
   radius.island: length = 16px
   radius.panel: length = 18px
   radius.well: length = 13px
@@ -222,7 +211,6 @@ icons
   icon.globe = icon(svg "lucide-globe.svg")
   icon.grip = icon(svg "lucide-grip-vertical.svg")
   icon.help = icon(svg "lucide-life-buoy.svg")
-  icon.hidden = icon(svg "lucide-eye-off.svg")
   icon.history = icon(svg "lucide-history.svg")
   icon.image = icon(svg "lucide-image.svg")
   icon.inbox = icon(svg "lucide-inbox.svg")

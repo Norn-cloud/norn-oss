@@ -1,6 +1,6 @@
 use IconControl, IconMicro, IconSmall, PillAction, PrimaryAction, Writing, glyph, glyphDir from "./controls.contract"
 use Choice, Options, OptionControl, OptionPicker, PickItem from "./registry.contract"
-use Identity, IdentityMark, hasMark, identityFill, identityInk, identitySoft from "./identity.contract"
+use Identity, IdentityMark, identityFill, identityInk, identitySoft from "./identity.contract"
 use moveReason from "./record-surface.contract"
 use ActionStatus, ActionTool from "./action.contract"
 
@@ -155,7 +155,7 @@ fn dayName(days: ScheduleDay[], col: number): string = match first(days.slice(ma
 fn plainDay(days: ScheduleDay[], col: number): string = match first(days.slice(max(0, col), max(0, col) + 1)) { case some(d) => d.plain, case none => "" }
 fn spotCol(s: ScheduleSpot, schedule: ScheduleData): number = schedule.span == 1 ? 0 : floor((s.start - schedule.low) / 86400000)
 fn spotPlace(s: ScheduleSpot, schedule: ScheduleData): string = [s.row != s.block.row ? rowName(schedule.rows, s.row) : "", s.start == s.block.start ? "" : schedule.span == 1 ? clockText(s.start) : plainDay(schedule.days, spotCol(s, schedule))].filter(part => part != "").join(t(", "))
-fn personRow(rows: ScheduleRow[], row: number): bool = rows.slice(max(0, row), max(0, row) + 1).filter(r => r.mark.shape == "circle").length > 0
+fn personRow(rows: ScheduleRow[], row: number): bool = rows.slice(max(0, row), max(0, row) + 1).filter(r => r.mark.icon == "person").length > 0
 fn moveSaid(s: ScheduleSpot, schedule: ScheduleData): string = !personRow(schedule.rows, s.block.row) ? (s.other != "" ? t("Swap {block} on {day} in {from} with {other}", block=s.block.label, day=plainDay(schedule.days, s.block.col), from=rowName(schedule.rows, s.block.row), other=rowName(schedule.rows, s.row)) : t("Move {block} on {day} from {from} to {place}", block=s.block.label, day=plainDay(schedule.days, s.block.col), from=rowName(schedule.rows, s.block.row), place=spotPlace(s, schedule))) : s.other != "" ? t("Swap {person}’s {block} on {day} with {other}", person=rowName(schedule.rows, s.block.row), block=s.block.label, day=plainDay(schedule.days, s.block.col), other=rowName(schedule.rows, s.row)) : t("Move {person}’s {block} on {day} to {place}", person=rowName(schedule.rows, s.block.row), block=s.block.label, day=plainDay(schedule.days, s.block.col), place=spotPlace(s, schedule))
 
 component Schedule
@@ -662,8 +662,7 @@ component ScheduleName
     tid: string
   view
     row position="sticky" inset-inline-start=0 z-index=2 width="176px" flex-shrink=0 box-sizing="border-box" gap="space.md" align-items="center" padding="0 space.lg" min-width=0 background-color="surface.island"
-      if hasMark(person.mark)
-        Identity(mark=person.mark, size="row")
+      Identity(mark=person.mark)
       column flex=1 min-width=0
         text person.label font="type.row" color="ink.primary" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=[person.label, person.detail].filter(part => part != "").join(", ")
         text totalWord(person) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" testId=`${tid}-total-${person.id}`
@@ -783,8 +782,7 @@ component ScheduleDayRow
   view
     column role="listitem" gap="space.sm" padding="space.md space.lg" min-width=0 flex-shrink=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" testId=`${tid}-person-${person.id}`
       row gap="space.md" align-items="center" min-width=0
-        if hasMark(person.mark)
-          Identity(mark=person.mark, size="row")
+        Identity(mark=person.mark)
         column flex=1 min-width=0
           text person.label font="type.strong" color="ink.primary" overflow-wrap="anywhere"
           text [totalWord(person), overWord(person)].filter(part => part != "").join(" · ") font="type.meta" color=(overWord(person) != "" ? overInk(person) : "ink.muted") font-variant-numeric="tabular-nums"

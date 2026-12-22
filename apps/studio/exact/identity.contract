@@ -1,8 +1,6 @@
-use glyph from "./controls.contract"
+use glyph, IconAction from "./controls.contract"
 
 shape IdentityMark
-  shape: string
-  picture: string
   initials: string
   icon: string
   tone: string
@@ -10,18 +8,13 @@ shape IdentityMark
 fn identityInk(tone: string): string = tone == "blue" ? "identity.blue.ink" : tone == "sky" ? "identity.sky.ink" : tone == "petrol" ? "identity.petrol.ink" : tone == "violet" ? "identity.violet.ink" : tone == "plum" ? "identity.plum.ink" : tone == "clay" ? "identity.clay.ink" : tone == "slate" ? "identity.slate.ink" : "ink.muted"
 fn identitySoft(tone: string): string = tone == "blue" ? "identity.blue.soft" : tone == "sky" ? "identity.sky.soft" : tone == "petrol" ? "identity.petrol.soft" : tone == "violet" ? "identity.violet.soft" : tone == "plum" ? "identity.plum.soft" : tone == "clay" ? "identity.clay.soft" : tone == "slate" ? "identity.slate.soft" : "viz.neutral.soft"
 fn identityFill(tone: string): string = tone == "blue" ? "identity.blue.fill" : tone == "sky" ? "identity.sky.fill" : tone == "petrol" ? "identity.petrol.fill" : tone == "violet" ? "identity.violet.fill" : tone == "plum" ? "identity.plum.fill" : tone == "clay" ? "identity.clay.fill" : tone == "slate" ? "identity.slate.fill" : "viz.neutral"
-fn identitySide(size: string): string = size == "small" ? "identity.small" : size == "card" ? "identity.card" : size == "header" ? "identity.header" : "identity.row"
-fn identityIcon(size: string): string = size == "small" ? "identity.icon.small" : size == "card" ? "identity.icon.card" : size == "header" ? "identity.icon.header" : "identity.icon.row"
-fn identityRadius(shape: string, size: string): string = shape == "circle" ? "radius.pill" : size == "header" ? "radius.well" : size == "card" ? "radius.card" : "radius.row"
-fn hasMark(mark: IdentityMark): bool = mark.picture != "" or mark.initials != "" or mark.icon != ""
 
 component Identity
   props
     mark: IdentityMark
-    size: string
   view
-    row width=identitySide(size) height=identitySide(size) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" overflow="hidden" border-radius=identityRadius(mark.shape, size) background-color=identitySoft(mark.tone) aria-hidden=true
+    row width="identity.row" height="identity.row" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" overflow="hidden" border-radius=(mark.icon == "person" ? "radius.pill" : "radius.row") background-color=identitySoft(mark.tone) aria-hidden=true
       if mark.initials != ""
-        text mark.initials font=(size == "small" ? "type.initials.small" : size == "card" ? "type.initials.card" : size == "header" ? "type.initials.header" : "type.initials.row") letter-spacing="0" color=identityInk(mark.tone) white-space="nowrap"
+        text mark.initials font="type.initials.row" letter-spacing="0" color=identityInk(mark.tone) white-space="nowrap"
       else
-        image glyph(mark.icon) width=identityIcon(size) height=identityIcon(size) color=identityInk(mark.tone)
+        image glyph(mark.icon) class=IconAction color=identityInk(mark.tone)

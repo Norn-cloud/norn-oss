@@ -236,7 +236,7 @@ function drawSchedule(book: Book, week: Week, p: AssignProblem, cells: readonly 
   const shut = (from: number) => book.people.flatMap(person => weekDays.filter(day => (from ? book.site.away.some(item => item.person === person.number && item.day === week.firstDay + from + day) : p.away.some(item => item.person === person.number && item.day === day)) ||
     shifts.every(shift => p.offs.some(item => item.person === person.number && item.weekday === day && item.shift === shift))).map(day => ({ row: isRow(person.number), day: say.iso(from + day), label: ask.words.away })))
   return scheduleView({
-    rows: [{ id: openRow, label: ask.words.open, detail: "", mark: { shape: "square" as const, picture: "", initials: "", icon: "people", tone: "neutral" as const }, limit: null }, ...rows],
+    rows: [{ id: openRow, label: ask.words.open, detail: "", mark: { initials: "", icon: "people", tone: "neutral" as const }, limit: null }, ...rows],
     blocks: [...p.places.map((place, at) => {
       const person = held.get(at)
       return { id: "p" + at, row: person === undefined ? openRow : isRow(person), start: say.wall(place.starts), end: say.wall(place.ends), label: say.shift(place.shift) + " · " + say.skill(place.skill), tone: shiftTones[place.shift] ?? "neutral",

@@ -1,7 +1,7 @@
 import highs from "highs"
 import { breaks, placeGroup, score, type AssignCell, type AssignProblem } from "../exact/assign-plan.ts"
 import { previewSchedule } from "../exact/assign.ts"
-import { hiddenMark } from "../exact/identity.ts"
+import { personMark } from "../exact/identity.ts"
 import { scheduleView, type ScheduleBlockInput } from "../exact/schedule.ts"
 import { readProblem } from "./assign-service.ts"
 import { assignSolver } from "./assign-solver.ts"
@@ -118,7 +118,7 @@ function checkScreen(p: AssignProblem) {
 }
 
 function checkGrid() {
-  const day = (at: number) => "2026-12-" + (20 + at), clock = (hour: number) => String(hour).padStart(2, "0") + ":00", rows = ["a", "b", "c"].map(id => ({ id, label: id, detail: "", mark: hiddenMark, limit: 480 }))
+  const day = (at: number) => "2026-12-" + (20 + at), clock = (hour: number) => String(hour).padStart(2, "0") + ":00", rows = ["a", "b", "c"].map(id => ({ id, label: id, detail: "", mark: personMark({ id, name: id }), limit: 480 }))
   const blocks = Array.from({ length: pick(9) }, (_, at): ScheduleBlockInput => { const on = pick(7), from = pick(24), hours = 1 + pick(12), end = from + hours; return { id: "s" + at, row: rows[pick(3)]!.id, start: day(on) + "T" + clock(from), end: day(on + (end > 23 ? 1 : 0)) + "T" + clock(end % 24), label: "s", tone: "blue", problem: "", change: pick(5) ? "" : "was", move: null } })
   const needs = [0, 1, 2, 3, 4, 5, 6].flatMap(on => ["Early", "Night"].filter(() => pick(3)).map(shift => ({ day: day(on), shift, have: pick(5), need: pick(5) })))
   const input = { rows, blocks, needs, closed: [], from: day(0), days: 7 as const, today: day(2), locale: "en", adds: false }, view = scheduleView(input)
