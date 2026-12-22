@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -9,100 +9,26 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
 };
+use flate2::{Compress, Compression, FlushCompress, Status};
+pub(super) use norn_api::live::SUBSCRIBE_PATH;
+use norn_api::live::{
+    CHANGES_PROTOCOL, LiveReads, LiveSession, MAX_MESSAGE, Outgoing, PULSE_MS, SNAPSHOTS_PROTOCOL,
+};
 use norn_api::local_cell::{LocalActor, LocalCell};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use serde_json::value::RawValue;
+use serde::Deserialize;
 
-use super::dev_server::{route_request_outcome, wall_clock_ms};
+use super::dev_server::wall_clock_ms;
 use super::http_wire::{HttpRequest, HttpResponse, parse_query, single_header, synthetic_refusal};
 
-pub(super) const SUBSCRIBE_PATH: &str = "/v1/subscribe";
-const PROTOCOL: &str = "norn.live.v1";
-const MAX_SUBSCRIPTIONS: usize = 8;
-const MAX_MESSAGE: usize = 4096;
-const MAX_PATH: usize = 512;
+const COMPRESS_FROM: usize = 512;
 const MAX_LIVE_SOCKETS: usize = 64;
 const STOP_CHECK: Duration = Duration::from_millis(100);
 const MAX_WAITING_FRAMES: usize = 16;
 const SHUTDOWN_POLL_SLICE: Duration = Duration::from_millis(50);
 const FRAME_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const PULSE: Duration = Duration::from_millis(PULSE_MS);
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LiveRefusal {
-    InvalidId,
-    NotSubscribable,
-    TooManySubscriptions,
-    UnknownMessage,
-}
-
-impl LiveRefusal {
-    const fn code(self) -> &'static str {
-        match self {
-            Self::InvalidId => "live.invalid_id",
-            Self::NotSubscribable => "live.not_subscribable",
-            Self::TooManySubscriptions => "live.too_many_subscriptions",
-            Self::UnknownMessage => "live.unknown_message",
-        }
-    }
-
-    fn message(self) -> String {
-        match self {
-            Self::InvalidId => "a subscription id is 1 to 64 letters, digits or _.:-".to_owned(),
-            Self::NotSubscribable => {
-                "a subscription names one of this cell's GET routes".to_owned()
-            }
-            Self::TooManySubscriptions => {
-                format!("at most {MAX_SUBSCRIPTIONS} subscriptions per socket")
-            }
-            Self::UnknownMessage => "messages are subscribe or unsubscribe".to_owned(),
-        }
-    }
-
-    fn frame(self, id: Option<&str>) -> LiveServerMessage {
-        LiveServerMessage::refused(id, self.code(), self.message())
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum LiveServerMessage {
-    Snapshot {
-        id: String,
-        status: u16,
-        digest: String,
-        body: Option<Box<RawValue>>,
-    },
-    Refused {
-        id: Option<String>,
-        code: String,
-        message: String,
-    },
-}
-
-impl LiveServerMessage {
-    fn refused(id: Option<&str>, code: &str, message: impl Into<String>) -> Self {
-        Self::Refused {
-            id: id.map(str::to_owned),
-            code: code.to_owned(),
-            message: message.into(),
-        }
-    }
-
-    fn snapshot(id: &str, status: u16, digest: &str, body: String) -> Self {
-        Self::Snapshot {
-            id: id.to_owned(),
-            status,
-            digest: digest.to_owned(),
-            body: RawValue::from_string(body).ok(),
-        }
-    }
-
-    fn to_text(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(self)
-    }
-}
 
 fn jwt_expires_at_ms(authorization: &str) -> Option<u64> {
     #[derive(Deserialize)]
@@ -127,7 +53,8 @@ pub(super) struct LiveRuntime<'a> {
     pub(super) cell: &'a LocalCell,
     pub(super) hub: &'a LiveHub,
     pub(super) stop: &'a AtomicBool,
-    pub(super) on_commit: &'a dyn Fn(),
+    pub(super) live_clock: bool,
+    pub(super) authenticate: &'a dyn Fn(&str) -> Option<LiveCaller>,
 }
 
 pub(super) struct LiveCaller {
@@ -203,21 +130,17 @@ struct Sockets {
 
 #[derive(Default)]
 pub(super) struct LiveHub {
-    epoch: AtomicU64,
+    reads: LiveReads,
     sockets: Mutex<Sockets>,
 }
 
 impl LiveHub {
     pub(super) fn notify_commit(&self) {
-        self.epoch.fetch_add(1, Ordering::AcqRel);
+        self.reads.committed();
         let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
         for mailbox in sockets.open.values() {
             mailbox.wake();
         }
-    }
-
-    pub(super) fn epoch(&self) -> u64 {
-        self.epoch.load(Ordering::Acquire)
     }
 
     fn try_acquire(self: &Arc<Self>) -> Option<SocketPermit> {
@@ -262,7 +185,7 @@ pub(super) fn upgrade_required_response() -> HttpResponse {
         "live.upgrade_required",
         "invalid",
         "live reads are a WebSocket",
-        &format!("open a WebSocket with the {PROTOCOL} protocol"),
+        &format!("open a WebSocket with the {SNAPSHOTS_PROTOCOL} protocol"),
     )
 }
 
@@ -274,7 +197,7 @@ pub(super) fn is_websocket_upgrade(headers: &BTreeMap<String, Vec<String>>) -> b
 pub(super) fn prepare_upgrade(
     cell: &LocalCell,
     req: &HttpRequest,
-) -> Result<(String, bool), HttpResponse> {
+) -> Result<(String, Option<&'static str>), HttpResponse> {
     if !is_websocket_upgrade(&req.headers) {
         return Err(upgrade_required_response());
     }
@@ -296,14 +219,19 @@ pub(super) fn prepare_upgrade(
         return Err(upgrade_required_response());
     }
     check_optional_scope(cell, req)?;
-    let wants_protocol = req
-        .headers
-        .get("sec-websocket-protocol")
-        .is_some_and(|vals| {
-            vals.iter()
-                .any(|val| val.split(',').any(|p| p.trim() == PROTOCOL))
-        });
-    Ok((ws_accept_key(key), wants_protocol))
+    let offers = |protocol: &str| {
+        req.headers
+            .get("sec-websocket-protocol")
+            .is_some_and(|values| {
+                values
+                    .iter()
+                    .any(|value| value.split(',').any(|offered| offered.trim() == protocol))
+            })
+    };
+    let protocol = [CHANGES_PROTOCOL, SNAPSHOTS_PROTOCOL]
+        .into_iter()
+        .find(|protocol| offers(protocol));
+    Ok((ws_accept_key(key), protocol))
 }
 
 fn check_optional_scope(cell: &LocalCell, req: &HttpRequest) -> Result<(), HttpResponse> {
@@ -365,7 +293,7 @@ pub(super) fn complete_handshake(
     stream: &mut TcpStream,
     hub: &Arc<LiveHub>,
     accept: &str,
-    echo_protocol: bool,
+    protocol: Option<&str>,
 ) -> Result<SocketPermit, HttpResponse> {
     let Some(permit) = hub.try_acquire() else {
         return Err(synthetic_refusal(
@@ -376,11 +304,9 @@ pub(super) fn complete_handshake(
             "close an existing live socket before opening another",
         ));
     };
-    let proto_line = if echo_protocol {
-        format!("sec-websocket-protocol: {PROTOCOL}\r\n")
-    } else {
-        String::new()
-    };
+    let proto_line = protocol.map_or_else(String::new, |protocol| {
+        format!("sec-websocket-protocol: {protocol}\r\n")
+    });
     let head = format!(
         "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\n{proto_line}\r\n"
     );
@@ -400,10 +326,10 @@ pub(super) fn serve_live_socket(
     runtime: &LiveRuntime<'_>,
     stream: TcpStream,
     initial_bytes: Vec<u8>,
-    caller: &LiveCaller,
+    (caller, protocol): (LiveCaller, Option<&'static str>),
     permit: SocketPermit,
 ) {
-    let _write_timeout = stream.set_write_timeout(Some(FRAME_IO_TIMEOUT));
+    let _write_timeout = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let _nodelay = stream.set_nodelay(true);
     let Ok(incoming) = stream.try_clone() else {
         return;
@@ -421,7 +347,13 @@ pub(super) fn serve_live_socket(
             .name("norn-live-read".to_owned())
             .spawn_scoped(scope, move || read_frames(&mut conn, stop, &mailbox));
         if reader.is_ok() {
-            write_answers(runtime, caller, &mut stream, &permit.mailbox);
+            let mut socket = Socket {
+                runtime,
+                session: LiveSession::new(protocol, caller.actor.clone()),
+                caller,
+                compress: protocol == Some(CHANGES_PROTOCOL),
+            };
+            write_answers(&mut socket, &mut stream, &permit.mailbox);
         }
         let _closed = stream.shutdown(Shutdown::Both);
         drop(permit);
@@ -441,14 +373,27 @@ fn read_frames(conn: &mut BufferedStream, stop: &AtomicBool, mailbox: &Mailbox) 
     }
 }
 
-fn write_answers(
-    runtime: &LiveRuntime<'_>,
-    caller: &LiveCaller,
-    stream: &mut TcpStream,
-    mailbox: &Mailbox,
-) {
-    let mut subs: BTreeMap<String, Subscription> = BTreeMap::new();
-    let mut seen_epoch = runtime.hub.epoch();
+struct Socket<'a> {
+    runtime: &'a LiveRuntime<'a>,
+    session: LiveSession,
+    caller: LiveCaller,
+    compress: bool,
+}
+
+impl Socket<'_> {
+    fn advance_clock(&self) {
+        if self.runtime.live_clock
+            && let Some(now_ms) = wall_clock_ms()
+        {
+            let _advanced = self.runtime.cell.advance_clock_to(now_ms);
+        }
+    }
+}
+
+fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mailbox) {
+    let runtime = socket.runtime;
+    let mut seen_epoch = runtime.hub.reads.epoch();
+    let mut pulsed = Instant::now();
     let mut fragmented: Option<Vec<u8>> = None;
 
     loop {
@@ -456,14 +401,22 @@ fn write_answers(
             let _closed = write_ws_close(stream, 1001, "server shutting down");
             break;
         }
-        if caller_expired(caller) {
+        if caller_expired(&socket.caller) {
             let _closed = write_ws_close(stream, 4401, "token expired");
             break;
         }
-        let current_epoch = runtime.hub.epoch();
-        if current_epoch != seen_epoch {
+        let current_epoch = runtime.hub.reads.epoch();
+        let pulse = pulsed.elapsed() >= PULSE;
+        if current_epoch != seen_epoch || pulse {
             seen_epoch = current_epoch;
-            if !evaluate_all(runtime, caller, &mut subs, stream) {
+            socket.advance_clock();
+            let out = if pulse {
+                pulsed = Instant::now();
+                socket.session.pulse(&runtime.hub.reads, runtime.cell)
+            } else {
+                socket.session.refresh(&runtime.hub.reads, runtime.cell)
+            };
+            if !send_live_messages(socket, stream, out) {
                 break;
             }
         }
@@ -490,25 +443,12 @@ fn write_answers(
                 opcode,
                 payload,
             } => {
-                if !handle_frame(
-                    runtime,
-                    caller,
-                    &mut subs,
-                    &mut fragmented,
-                    stream,
-                    (fin, opcode, payload),
-                ) {
+                if !handle_frame(socket, &mut fragmented, stream, (fin, opcode, payload)) {
                     break;
                 }
             }
         }
     }
-}
-
-struct Subscription {
-    pathname: String,
-    query: String,
-    digest: String,
 }
 
 fn caller_expired(caller: &LiveCaller) -> bool {
@@ -519,9 +459,7 @@ fn caller_expired(caller: &LiveCaller) -> bool {
 }
 
 fn handle_frame(
-    runtime: &LiveRuntime<'_>,
-    caller: &LiveCaller,
-    subs: &mut BTreeMap<String, Subscription>,
+    socket: &mut Socket<'_>,
     fragmented: &mut Option<Vec<u8>>,
     stream: &mut TcpStream,
     (fin, opcode, payload): (bool, u8, Vec<u8>),
@@ -543,7 +481,7 @@ fn handle_frame(
                 return false;
             }
             if fin {
-                handle_text_message(runtime, caller, subs, stream, &payload)
+                handle_text_message(socket, stream, &payload)
             } else {
                 *fragmented = Some(payload);
                 true
@@ -561,7 +499,7 @@ fn handle_frame(
             buf.extend_from_slice(&payload);
             if fin {
                 let complete = fragmented.take().unwrap_or_default();
-                handle_text_message(runtime, caller, subs, stream, &complete)
+                handle_text_message(socket, stream, &complete)
             } else {
                 true
             }
@@ -573,171 +511,78 @@ fn handle_frame(
     }
 }
 
-fn handle_text_message(
-    runtime: &LiveRuntime<'_>,
-    caller: &LiveCaller,
-    subs: &mut BTreeMap<String, Subscription>,
-    stream: &mut TcpStream,
-    payload: &[u8],
-) -> bool {
+fn handle_text_message(socket: &mut Socket<'_>, stream: &mut TcpStream, payload: &[u8]) -> bool {
     if payload.len() > MAX_MESSAGE {
         let _closed = write_ws_close(stream, 1009, "message too large");
         return false;
     }
-    let Ok(raw) = std::str::from_utf8(payload) else {
+    let Ok(message) = std::str::from_utf8(payload) else {
         let _closed = write_ws_close(stream, 1007, "not JSON");
         return false;
     };
-    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
-        let _closed = write_ws_close(stream, 1007, "not JSON");
+    if caller_expired(&socket.caller) {
+        let _closed = write_ws_close(stream, 4401, "token expired");
         return false;
-    };
-    let id = parsed
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|id| is_valid_subscription_id(id))
-        .map(str::to_owned);
-    let Some(id) = id else {
-        return send_live_message(stream, &LiveRefusal::InvalidId.frame(None));
-    };
-    match parsed.get("type").and_then(Value::as_str) {
-        Some("unsubscribe") => {
-            subs.remove(&id);
-            true
-        }
-        Some("subscribe") => {
-            let Some((pathname, query)) = parsed
-                .get("path")
-                .and_then(Value::as_str)
-                .and_then(subscribable)
-            else {
-                return send_live_message(stream, &LiveRefusal::NotSubscribable.frame(Some(&id)));
-            };
-            if !subs.contains_key(&id) && subs.len() >= MAX_SUBSCRIPTIONS {
-                return send_live_message(
-                    stream,
-                    &LiveRefusal::TooManySubscriptions.frame(Some(&id)),
-                );
+    }
+    socket.advance_clock();
+    let runtime = socket.runtime;
+    let out = socket
+        .session
+        .receive(&runtime.hub.reads, runtime.cell, message);
+    send_live_messages(socket, stream, out)
+}
+
+fn send_live_messages(socket: &mut Socket<'_>, stream: &mut TcpStream, out: Vec<Outgoing>) -> bool {
+    for outgoing in out {
+        let sent = match outgoing {
+            Outgoing::Message(text) => write_message(stream, &text, socket.compress).is_ok(),
+            Outgoing::Close { code, reason } => {
+                let _closed = write_ws_close(stream, code, reason);
+                false
             }
-            subs.insert(
-                id.clone(),
-                Subscription {
-                    pathname,
-                    query,
-                    digest: String::new(),
-                },
-            );
-            evaluate_one(runtime, caller, &id, subs, stream)
-        }
-        Some(_) | None => send_live_message(stream, &LiveRefusal::UnknownMessage.frame(Some(&id))),
-    }
-}
-
-fn is_valid_subscription_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
-}
-
-fn subscribable(path: &str) -> Option<(String, String)> {
-    if path.len() > MAX_PATH || !path.starts_with("/v1/") || path.starts_with(SUBSCRIBE_PATH) {
-        return None;
-    }
-    let (pathname, query) = path.split_once('?').unwrap_or((path, ""));
-    let pathname = pathname
-        .split_once('#')
-        .map_or(pathname, |(before, _)| before);
-    if pathname.contains("..") {
-        return None;
-    }
-    Some((
-        pathname.to_owned(),
-        query
-            .split_once('#')
-            .map_or(query, |(before, _)| before)
-            .to_owned(),
-    ))
-}
-
-fn evaluate_one(
-    runtime: &LiveRuntime<'_>,
-    caller: &LiveCaller,
-    id: &str,
-    subs: &mut BTreeMap<String, Subscription>,
-    stream: &mut TcpStream,
-) -> bool {
-    if caller_expired(caller) {
-        let _closed = write_ws_close(stream, 4401, "token expired");
-        return false;
-    }
-    let Some(sub) = subs.get_mut(id) else {
-        return true;
-    };
-    evaluate_subscription(runtime, caller, id, sub, stream)
-}
-
-fn evaluate_all(
-    runtime: &LiveRuntime<'_>,
-    caller: &LiveCaller,
-    subs: &mut BTreeMap<String, Subscription>,
-    stream: &mut TcpStream,
-) -> bool {
-    if caller_expired(caller) {
-        let _closed = write_ws_close(stream, 4401, "token expired");
-        return false;
-    }
-    for (id, sub) in subs {
-        if !evaluate_subscription(runtime, caller, id, sub, stream) {
+            Outgoing::Renew { token, .. } => renew(socket, stream, &token),
+        };
+        if !sent {
             return false;
         }
     }
     true
 }
 
-fn evaluate_subscription(
-    runtime: &LiveRuntime<'_>,
-    caller: &LiveCaller,
-    id: &str,
-    sub: &mut Subscription,
-    stream: &mut TcpStream,
-) -> bool {
-    let req = HttpRequest {
-        method: "GET".to_owned(),
-        path: sub.pathname.clone(),
-        query: sub.query.clone(),
-        headers: BTreeMap::new(),
-        body: String::new(),
+fn renew(socket: &mut Socket<'_>, stream: &mut TcpStream, token: &str) -> bool {
+    let runtime = socket.runtime;
+    let same_person = |caller: &LiveCaller| {
+        let held = socket.caller.actor.as_ref().map(|actor| &actor.user_id);
+        caller.actor.as_ref().map(|actor| &actor.user_id) == held
     };
-    let routed = route_request_outcome(runtime.cell, &req, caller.actor.as_ref());
-    if routed.committed {
-        (runtime.on_commit)();
-    }
-    let reply = routed.response;
-    if reply.status == 401 || caller_expired(caller) {
+    let Some(caller) = (runtime.authenticate)(token).filter(same_person) else {
         let _closed = write_ws_close(stream, 4401, "token expired");
         return false;
-    }
-    let next_digest = snapshot_digest(reply.status, &reply.body);
-    if sub.digest == next_digest {
-        return true;
-    }
-    sub.digest.clone_from(&next_digest);
-    send_live_message(
-        stream,
-        &LiveServerMessage::snapshot(id, reply.status, &next_digest, reply.body),
-    )
+    };
+    let actor = caller.actor.clone();
+    socket.caller = caller;
+    let out = socket
+        .session
+        .renew(&runtime.hub.reads, runtime.cell, actor);
+    send_live_messages(socket, stream, out)
 }
 
-fn snapshot_digest(status: u16, body: &str) -> String {
-    let full = norn_api::uploads::sha256_hex(format!("{status}\n{body}").as_bytes());
-    full.get(..24).unwrap_or(&full).to_owned()
+fn write_message(stream: &mut TcpStream, text: &str, compress: bool) -> std::io::Result<()> {
+    let packed = (compress && text.len() >= COMPRESS_FROM)
+        .then(|| deflated(text.as_bytes()))
+        .flatten();
+    match packed {
+        Some(packed) => write_ws_frame(stream, 0x2, &packed),
+        None => write_ws_frame(stream, 0x1, text.as_bytes()),
+    }
 }
 
-fn send_live_message(stream: &mut TcpStream, msg: &LiveServerMessage) -> bool {
-    msg.to_text()
-        .is_ok_and(|text| write_ws_frame(stream, 0x1, text.as_bytes()).is_ok())
+fn deflated(text: &[u8]) -> Option<Vec<u8>> {
+    let mut packed = Vec::with_capacity(text.len());
+    let status = Compress::new(Compression::fast(), false)
+        .compress_vec(text, &mut packed, FlushCompress::Finish)
+        .ok()?;
+    (status == Status::StreamEnd).then_some(packed)
 }
 
 struct BufferedStream {
@@ -934,22 +779,22 @@ fn read_ws_frame(
 }
 
 fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
-    let mut header = Vec::with_capacity(10);
-    header.push(0x80 | (opcode & 0x0f));
+    let mut frame = Vec::with_capacity(payload.len().saturating_add(10));
+    frame.push(0x80 | (opcode & 0x0f));
     if let Ok(len) = u8::try_from(payload.len())
         && len <= 125
     {
-        header.push(len);
+        frame.push(len);
     } else if let Ok(len) = u16::try_from(payload.len()) {
-        header.push(126);
-        header.extend_from_slice(&len.to_be_bytes());
+        frame.push(126);
+        frame.extend_from_slice(&len.to_be_bytes());
     } else {
         let len = u64::try_from(payload.len()).unwrap_or(u64::MAX);
-        header.push(127);
-        header.extend_from_slice(&len.to_be_bytes());
+        frame.push(127);
+        frame.extend_from_slice(&len.to_be_bytes());
     }
-    stream.write_all(&header)?;
-    stream.write_all(payload)?;
+    frame.extend_from_slice(payload);
+    stream.write_all(&frame)?;
     stream.flush()
 }
 

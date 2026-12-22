@@ -1,0 +1,566 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use norn_cell::engine::SqlEngine;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use serde_json::{Value, json};
+
+use crate::policy::LocalActor;
+use crate::route_table::{self, RouteEffect};
+use crate::runtime::{CellRuntime, HttpRequest, HttpResponse};
+use crate::uploads::sha256_hex;
+
+mod changes;
+
+use changes::{Document, between, quoted};
+
+pub const SUBSCRIBE_PATH: &str = "/v1/subscribe";
+pub const CHANGES_PROTOCOL: &str = "norn.live.v2";
+pub const SNAPSHOTS_PROTOCOL: &str = "norn.live.v1";
+pub const MAX_MESSAGE: usize = 4096;
+pub const MAX_SUBSCRIPTIONS: usize = 64;
+pub const PULSE_MS: u64 = 10_000;
+
+const MAX_PATH: usize = 512;
+const MAX_FIELDS: usize = 128;
+const SHARED_FOR_MS: u64 = 250;
+const MOVED_RETRIES: usize = 8;
+const MAX_LINES: usize = 1_024;
+const MAX_HELD_ANSWERS: usize = 64;
+const MAX_LINE_BYTES: usize = 512 * 1_024;
+const MAX_HELD_BYTES: usize = 64 * 1_024 * 1_024;
+const MAX_CACHED_CHANGES: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub pathname: String,
+    pub query: String,
+    pub fields: Option<BTreeSet<String>>,
+    pub actor: Option<LocalActor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    pub body: String,
+}
+
+pub trait LiveCell {
+    fn now_ms(&self) -> u64;
+    fn head(&self) -> u64;
+    fn ask(&self, question: &Question) -> Reply;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outgoing {
+    Message(String),
+    Renew { id: String, token: String },
+    Close { code: u16, reason: &'static str },
+}
+
+const EXPIRED: Outgoing = Outgoing::Close {
+    code: 4401,
+    reason: "token expired",
+};
+
+struct Answer {
+    status: u16,
+    digest: String,
+    seq: u64,
+    at: u64,
+    body: Option<String>,
+}
+
+impl Answer {
+    fn new(reply: Reply, fields: Option<&BTreeSet<String>>, seq: u64, at: u64) -> Self {
+        let Reply { status, mut body } = reply;
+        if let Some(fields) = fields
+            && let Some(mut document) = Document::parse(&body)
+        {
+            document.keep_fields(fields);
+            body.clear();
+            document.write(&mut body);
+        }
+        let full = sha256_hex(format!("{status}\n{body}").as_bytes());
+        Self {
+            status,
+            digest: full.get(..24).unwrap_or(&full).to_owned(),
+            seq,
+            at,
+            body: serde_json::from_str::<&RawValue>(&body)
+                .is_ok()
+                .then_some(body),
+        }
+    }
+
+    fn size(&self) -> usize {
+        self.body.as_ref().map_or(0, String::len)
+    }
+
+    fn snapshot(&self, id: &str, changes: bool) -> String {
+        let Self {
+            status,
+            digest,
+            seq,
+            at,
+            body,
+        } = self;
+        let id = quoted(id);
+        let body = body.as_deref().unwrap_or("null");
+        let version = if changes {
+            format!(r#""seq":{seq},"at":{at},"#)
+        } else {
+            String::new()
+        };
+        format!(
+            r#"{{"type":"snapshot","id":{id},"status":{status},"digest":"{digest}",{version}"body":{body}}}"#
+        )
+    }
+
+    fn change(&self, id: &str, from: &str, ops: &str) -> String {
+        let Self {
+            digest, seq, at, ..
+        } = self;
+        let id = quoted(id);
+        format!(
+            r#"{{"type":"change","id":{id},"from":"{from}","digest":"{digest}","seq":{seq},"at":{at},"ops":{ops}}}"#
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Read {
+    epoch: u64,
+    seq: u64,
+    at: u64,
+}
+
+struct Difference {
+    from: String,
+    to: String,
+    ops: Option<Arc<str>>,
+}
+
+#[derive(Default)]
+struct Held {
+    read: Option<Read>,
+    answers: VecDeque<Arc<Answer>>,
+    differences: VecDeque<Difference>,
+}
+
+impl Held {
+    fn size(&self) -> usize {
+        self.answers.iter().map(|answer| answer.size()).sum()
+    }
+
+    fn keep(&mut self, answer: &Arc<Answer>) {
+        self.answers.push_back(Arc::clone(answer));
+        while self.answers.len() > 1
+            && (self.answers.len() > MAX_HELD_ANSWERS || self.size() > MAX_LINE_BYTES)
+        {
+            self.answers.pop_front();
+        }
+    }
+}
+
+struct Line {
+    question: Question,
+    used: AtomicU64,
+    bytes: AtomicUsize,
+    held: Mutex<Held>,
+}
+
+impl Line {
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn since(&self, digest: &str) -> Option<Arc<Answer>> {
+        self.held()
+            .answers
+            .iter()
+            .find(|answer| answer.digest == digest)
+            .map(Arc::clone)
+    }
+
+    fn difference(&self, from: &Answer, to: &Answer) -> Option<Arc<str>> {
+        if from.status != 200 || to.status != 200 {
+            return None;
+        }
+        let mut held = self.held();
+        if let Some(known) = held
+            .differences
+            .iter()
+            .find(|known| known.from == from.digest && known.to == to.digest)
+        {
+            return known.ops.as_ref().map(Arc::clone);
+        }
+        let ops = from
+            .body
+            .as_deref()
+            .zip(to.body.as_deref())
+            .and_then(|(before, after)| between(before, after))
+            .map(Arc::from);
+        if held.differences.len() >= MAX_CACHED_CHANGES {
+            held.differences.pop_front();
+        }
+        held.differences.push_back(Difference {
+            from: from.digest.clone(),
+            to: to.digest.clone(),
+            ops: ops.as_ref().map(Arc::clone),
+        });
+        ops
+    }
+}
+
+#[derive(Default)]
+pub struct LiveReads {
+    epoch: AtomicU64,
+    lines: Mutex<Vec<Arc<Line>>>,
+}
+
+impl LiveReads {
+    pub fn committed(&self) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    fn line(&self, question: Question, now: u64) -> Arc<Line> {
+        let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = lines.iter().find(|line| line.question == question) {
+            known.used.store(now, Ordering::Release);
+            return Arc::clone(known);
+        }
+        let mut total: usize = lines
+            .iter()
+            .map(|line| line.bytes.load(Ordering::Acquire))
+            .sum();
+        while lines.len() >= MAX_LINES || total > MAX_HELD_BYTES {
+            let oldest = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| Arc::strong_count(line) == 1)
+                .min_by_key(|(_, line)| line.used.load(Ordering::Acquire))
+                .map(|(index, _)| index);
+            let Some(oldest) = oldest else {
+                break;
+            };
+            let dropped = lines.swap_remove(oldest);
+            total = total.saturating_sub(dropped.bytes.load(Ordering::Acquire));
+        }
+        let line = Arc::new(Line {
+            question,
+            used: AtomicU64::new(now),
+            bytes: AtomicUsize::new(0),
+            held: Mutex::default(),
+        });
+        lines.push(Arc::clone(&line));
+        line
+    }
+
+    fn answer(&self, line: &Line, cell: &dyn LiveCell) -> Arc<Answer> {
+        let mut held = line.held();
+        let now = cell.now_ms();
+        if let Some(read) = held.read
+            && read.epoch == self.epoch()
+            && read.seq == cell.head()
+            && now.saturating_sub(read.at) < SHARED_FOR_MS
+            && let Some(latest) = held.answers.back()
+        {
+            return Arc::clone(latest);
+        }
+        let mut retries = MOVED_RETRIES;
+        loop {
+            let epoch = self.epoch();
+            let seq = cell.head();
+            let reply = cell.ask(&line.question);
+            if reply.status == 409 && retries > 0 && cell.head() != seq {
+                retries = retries.saturating_sub(1);
+                continue;
+            }
+            let answer = Arc::new(Answer::new(reply, line.question.fields.as_ref(), seq, now));
+            held.read = Some(Read {
+                epoch,
+                seq,
+                at: now,
+            });
+            line.used.store(now, Ordering::Release);
+            if let Some(latest) = held.answers.back()
+                && latest.digest == answer.digest
+            {
+                return Arc::clone(latest);
+            }
+            held.keep(&answer);
+            line.bytes.store(held.size(), Ordering::Release);
+            return answer;
+        }
+    }
+}
+
+impl<E: SqlEngine> LiveCell for CellRuntime<E> {
+    fn now_ms(&self) -> u64 {
+        self.clock_ms()
+    }
+
+    fn head(&self) -> u64 {
+        self.head_commit_seq().unwrap_or(0)
+    }
+
+    fn ask(&self, question: &Question) -> Reply {
+        let request = HttpRequest {
+            method: "GET".to_owned(),
+            path: question.pathname.clone(),
+            query: question.query.clone(),
+            headers: BTreeMap::new(),
+            body: String::new(),
+        };
+        let HttpResponse { status, body, .. } = self.dispatch(&request, question.actor.as_ref());
+        Reply { status, body }
+    }
+}
+
+struct Subscription {
+    line: Arc<Line>,
+    sent: Option<Arc<Answer>>,
+}
+
+pub struct LiveSession {
+    changes: bool,
+    actor: Option<LocalActor>,
+    subscriptions: BTreeMap<String, Subscription>,
+}
+
+#[derive(Deserialize)]
+struct Subscribe {
+    path: String,
+    #[serde(default)]
+    fields: Option<BTreeSet<String>>,
+    #[serde(default)]
+    since: Option<String>,
+}
+
+fn refused(id: Option<&str>, code: &str, message: &str) -> Vec<Outgoing> {
+    vec![Outgoing::Message(
+        json!({ "type": "refused", "id": id, "code": code, "message": message }).to_string(),
+    )]
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
+}
+
+fn before_fragment(text: &str) -> &str {
+    text.split_once('#').map_or(text, |(before, _)| before)
+}
+
+fn subscribable(path: &str) -> Option<(String, String)> {
+    if path.len() > MAX_PATH || !path.starts_with("/v1/") || path.starts_with(SUBSCRIBE_PATH) {
+        return None;
+    }
+    let (pathname, query) = path.split_once('?').unwrap_or((path, ""));
+    let pathname = before_fragment(pathname);
+    let commits = route_table::effect("GET", pathname) == Some(RouteEffect::Commits);
+    (!pathname.contains("..") && !commits)
+        .then(|| (pathname.to_owned(), before_fragment(query).to_owned()))
+}
+
+impl LiveSession {
+    #[must_use]
+    pub fn new(protocol: Option<&str>, actor: Option<LocalActor>) -> Self {
+        Self {
+            changes: protocol == Some(CHANGES_PROTOCOL),
+            actor,
+            subscriptions: BTreeMap::new(),
+        }
+    }
+
+    pub fn receive(
+        &mut self,
+        reads: &LiveReads,
+        cell: &dyn LiveCell,
+        message: &str,
+    ) -> Vec<Outgoing> {
+        let Ok(message) = serde_json::from_str::<Value>(message) else {
+            return vec![Outgoing::Close {
+                code: 1007,
+                reason: "not JSON",
+            }];
+        };
+        let Some(id) = message
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| valid_id(id))
+            .map(str::to_owned)
+        else {
+            return refused(
+                None,
+                "live.invalid_id",
+                "a subscription id is 1 to 64 letters, digits or _.:-",
+            );
+        };
+        match message.get("type").and_then(Value::as_str) {
+            Some("unsubscribe") => {
+                self.subscriptions.remove(&id);
+                Vec::new()
+            }
+            Some("subscribe") => self.open(reads, cell, id, message),
+            Some("renew") if self.changes => {
+                let token = message.get("token").and_then(Value::as_str);
+                token.map_or_else(
+                    || {
+                        refused(
+                            Some(&id),
+                            "live.unknown_message",
+                            "renew carries a fresh token",
+                        )
+                    },
+                    |token| {
+                        vec![Outgoing::Renew {
+                            id: id.clone(),
+                            token: token.to_owned(),
+                        }]
+                    },
+                )
+            }
+            Some(_) | None => refused(
+                Some(&id),
+                "live.unknown_message",
+                "messages are subscribe or unsubscribe",
+            ),
+        }
+    }
+
+    fn open(
+        &mut self,
+        reads: &LiveReads,
+        cell: &dyn LiveCell,
+        id: String,
+        message: Value,
+    ) -> Vec<Outgoing> {
+        let request = serde_json::from_value::<Subscribe>(message)
+            .ok()
+            .filter(|request| {
+                request
+                    .fields
+                    .as_ref()
+                    .is_none_or(|fields| fields.len() <= MAX_FIELDS)
+            });
+        let Some((request, (pathname, query))) = request.and_then(|request| {
+            let route = subscribable(&request.path)?;
+            Some((request, route))
+        }) else {
+            return refused(
+                Some(&id),
+                "live.not_subscribable",
+                "a subscription names one of this cell's GET routes",
+            );
+        };
+        if !self.subscriptions.contains_key(&id) && self.subscriptions.len() >= MAX_SUBSCRIPTIONS {
+            return refused(
+                Some(&id),
+                "live.too_many_subscriptions",
+                &format!("at most {MAX_SUBSCRIPTIONS} subscriptions per socket"),
+            );
+        }
+        let question = Question {
+            pathname,
+            query,
+            fields: request.fields.filter(|_| self.changes),
+            actor: self.actor.clone(),
+        };
+        let line = reads.line(question, cell.now_ms());
+        let sent = request
+            .since
+            .filter(|_| self.changes)
+            .and_then(|digest| line.since(&digest));
+        let mut subscription = Subscription { line, sent };
+        let resumed = subscription.sent.is_some();
+        let mut out = self.update(reads, cell, &id, &mut subscription);
+        if resumed
+            && out.is_empty()
+            && let Some(held) = &subscription.sent
+        {
+            out.push(Outgoing::Message(held.change(&id, &held.digest, "[]")));
+        }
+        self.subscriptions.insert(id, subscription);
+        out
+    }
+
+    fn update(
+        &self,
+        reads: &LiveReads,
+        cell: &dyn LiveCell,
+        id: &str,
+        subscription: &mut Subscription,
+    ) -> Vec<Outgoing> {
+        let answer = reads.answer(&subscription.line, cell);
+        if answer.status == 401 {
+            return vec![EXPIRED];
+        }
+        let sent = subscription.sent.replace(Arc::clone(&answer));
+        let ops = match &sent {
+            Some(held) if held.digest == answer.digest => return Vec::new(),
+            Some(held) if self.changes => subscription
+                .line
+                .difference(held, &answer)
+                .map(|ops| answer.change(id, &held.digest, &ops)),
+            Some(_) | None => None,
+        };
+        vec![Outgoing::Message(
+            ops.unwrap_or_else(|| answer.snapshot(id, self.changes)),
+        )]
+    }
+
+    pub fn refresh(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
+        let mut subscriptions = std::mem::take(&mut self.subscriptions);
+        let mut out = Vec::new();
+        for (id, subscription) in &mut subscriptions {
+            out.extend(self.update(reads, cell, id, subscription));
+            if out.last() == Some(&EXPIRED) {
+                break;
+            }
+        }
+        self.subscriptions = subscriptions;
+        out
+    }
+
+    pub fn pulse(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
+        let (seq, at) = (cell.head(), cell.now_ms());
+        let mut out = self.refresh(reads, cell);
+        if self.changes && out.last() != Some(&EXPIRED) {
+            out.push(Outgoing::Message(format!(
+                r#"{{"type":"current","seq":{seq},"at":{at}}}"#
+            )));
+        }
+        out
+    }
+
+    pub fn renew(
+        &mut self,
+        reads: &LiveReads,
+        cell: &dyn LiveCell,
+        actor: Option<LocalActor>,
+    ) -> Vec<Outgoing> {
+        if self.actor != actor {
+            for subscription in self.subscriptions.values_mut() {
+                let question = Question {
+                    actor: actor.clone(),
+                    ..subscription.line.question.clone()
+                };
+                subscription.line = reads.line(question, cell.now_ms());
+            }
+            self.actor = actor;
+        }
+        self.pulse(reads, cell)
+    }
+}
