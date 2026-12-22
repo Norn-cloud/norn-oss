@@ -49,6 +49,8 @@ shape GridRow
 
 shape GridData
   state: string
+  text: string
+  retry: bool
   columns: GridColumn[]
   rows: GridRow[]
   foot: GridRow[]
@@ -78,7 +80,7 @@ shape GridPage
   dir: string
 
 fn gridRow(key: string, label: string, cells: GridCell[]): GridRow = GridRow(key=key, kind="data", label=label, note="", tag="", cells=cells, level=0, fold="", lit=false, movable=false)
-fn gridTable(columns: GridColumn[], rows: GridRow[], total: number, hasMore: bool, sortBy: string, sortDir: string, width: number): GridData = GridData(state=(total == 0 ? "empty" : "ready"), columns=columns, rows=rows, foot=[], total=total, shown=rows.length, start=0, extent=rows.length, hasMore=hasMore, sortBy=sortBy, sortDir=sortDir, width=width, fit="row", pin=true, tree=false, movable=false, row="", column="")
+fn gridTable(columns: GridColumn[], rows: GridRow[], total: number, hasMore: bool, sortBy: string, sortDir: string, width: number): GridData = GridData(state=(total == 0 ? "empty" : "ready"), text="", retry=false, columns=columns, rows=rows, foot=[], total=total, shown=rows.length, start=0, extent=rows.length, hasMore=hasMore, sortBy=sortBy, sortDir=sortDir, width=width, fit="row", pin=true, tree=false, movable=false, row="", column="")
 fn cellSoft(tone: string): string = tone == "indigo" ? "viz.indigo.soft" : tone == "emerald" ? "viz.emerald.soft" : tone == "amber" ? "viz.amber.soft" : tone == "violet" ? "viz.violet.soft" : tone == "sky" ? "viz.sky.soft" : tone == "rose" ? "viz.rose.soft" : tone == "gold" ? "viz.gold.soft" : "viz.neutral.soft"
 fn cellInk(tone: string): string = tone == "indigo" ? "ink.indigo" : tone == "emerald" ? "ink.emerald" : tone == "amber" ? "ink.amber" : tone == "violet" ? "ink.violet" : tone == "sky" ? "ink.sky" : tone == "rose" ? "ink.rose" : tone == "gold" ? "ink.gold" : "ink.primary"
 fn plainCell(c: GridCell): bool = c.tone == "" and c.ref == "" and c.editor == "" and c.kind != "action" and c.note == ""
@@ -181,6 +183,8 @@ component GridValue
             text cell.text max-width="100%" min-width=0 font="type.row" color=(cell.ref != "" ? "ink.indigo" : cell.tone != "" ? cellInk(cell.tone) : cell.full == "" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric="tabular-nums" direction=(cell.numeric or cell.kind == "date" ? "ltr" : "inherit")
           if cell.note != ""
             text cell.note font="type.meta" color=(cell.tone == "rose" and cell.kind != "action" ? "ink.rose" : "ink.muted") padding=(cell.kind == "action" ? "0 space.md" : "0") white-space="normal" overflow-wrap="anywhere"
+          if cell.reason != "" and active
+            text cell.reason font="type.meta" color="ink.primary" padding=(cell.kind == "action" ? "0 space.md" : "0") white-space="normal" overflow-wrap="anywhere"
       else
         view flex=1 min-width=0 display="flex" align-items="center" gap="space.sm" padding="space.sm space.lg" border-radius="radius.row" box-shadow=(active ? "inset 0 0 0 2px rail.focus" : "none")
           if cell.tone != ""
@@ -338,6 +342,8 @@ component Grid
     picked = []
   action more
     act(GridEvent(kind="rows", row="", column="", value="", at=grid.rows.length))
+  action retry
+    act(GridEvent(kind="retry", row="", column="", value="", at=0))
   action moved(x: number, y: number, e: ScrollEvent)
     offset = y
     port = e.clientHeight
@@ -547,7 +553,7 @@ component Grid
       place = begin + fixedBefore + inPort.length
   action release(done: bool)
     if done and lifted != "" and place != liftedAt and place != liftedAt + 1
-      act(GridEvent(kind="move", row=lifted, column="", value=(match first(rowAt(grid.rows, place - grid.start)) { case some(r) => r.key, case none => "" }), at=place))
+      act(GridEvent(kind="move", row=lifted, column="", value=(match first(rowAt(grid.rows, place - grid.start)) { case some(r) => r.key, case none => "" }), at=(place > liftedAt ? place - 1 : place)))
       row = place > liftedAt ? place - 1 : place
     lifted = ""
     place = -1
@@ -598,8 +604,11 @@ component Grid
                 for r, i in grid.foot key=r.key
                   GridLine(row=r, at=(grid.extent + i), active=(marked and row == grid.extent + i ? col : -1), wrap=tall, foot=true, lead=lead, selectable=selectable, chosen=false, column=(grid.row == r.key ? grid.column : ""), editing=(editRow == r.key ? editColumn : ""), rtl=rtl, pin=grid.pin, edge=(drifted and grid.pin), tree=grid.tree, movable=grid.movable, drop="", lifted=false, top="", choose=toggle, touch=touch, act=act, edit=edit, commit=commit, cancel=cancel, grab=grab, carry=carry, release=release, tid=tid)
         if !ready and grid.state != "loading"
-          view position="sticky" inset-inline-start=0 padding="space.xl space.lg" display="flex" justify-content="center"
-            text emptyLabel font="type.row" color="ink.muted" text-align="center" role="status" testId=`${tid}-empty`
+          view position="sticky" inset-inline-start=0 padding="space.xl space.lg" display="flex" flex-direction="column" align-items="center" gap="space.lg"
+            text (grid.text == "" ? emptyLabel : grid.text) font="type.row" color=(grid.state == "empty" ? "ink.muted" : "ink.primary") text-align="center" overflow-wrap="anywhere" role=(grid.state == "error" ? "alert" : "status") testId=`${tid}-${grid.state}`
+            if grid.retry
+              button class=PillAction press=retry testId=`${tid}-retry`
+                text t("Try again")
       if !tall and (ready or grid.state == "loading")
         row flex-shrink=0 min-height="segment.desktop" align-items="center" gap="space.md" padding="0 space.lg" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" position="relative" background-color="surface.island" testId=`${tid}-count`
           text (!ready ? "" : grid.extent > grid.rows.length ? formatNumber(grid.total, "decimal") : `${formatNumber(grid.shown, "decimal")} / ${formatNumber(grid.total, "decimal")}`) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" direction="ltr" role="status"

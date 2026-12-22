@@ -241,3 +241,19 @@ test("a window of a long table says where it starts and how long the table is", 
   expect(gridData(source, { start: 49_999, limit: 160 })).toMatchObject({ start: 49_840, shown: 160, hasMore: false })
   expect(() => gridData(source, { limit: 1000, fit: "content" })).toThrow("stop at 500")
 })
+
+test("a grid without rows says why, and only an error offers another try", () => {
+  const source = orders(5)
+  expect(gridData(source, { limit: 5, part: { kind: "error", text: "Orders could not be read", retry: true } })).toMatchObject({ state: "error", text: "Orders could not be read", retry: true, rows: [], hasMore: false })
+  for (const kind of ["empty", "refused", "no-access"] as const)
+    expect(gridData(source, { limit: 5, part: { kind, text: "Nothing to show" } })).toMatchObject({ state: kind, text: "Nothing to show", retry: false, rows: [] })
+  expect(() => gridData(source, { limit: 5, part: { kind: "refused", text: " " } })).toThrow("says why")
+})
+
+test("a row whose children are not loaded yet stays closed until they arrive", () => {
+  const source: GridSource = { columns: [{ id: "name", label: "Name", kind: "text" }], rows: [{ key: "a", unloaded: true, values: { name: "A" } }] }
+  const before = gridData(source, { limit: 5 })
+  expect([before.tree, before.rows[0]!.fold]).toEqual([true, "closed"])
+  const after = gridData({ ...source, rows: [...source.rows, { key: "b", parent: "a", values: { name: "B" } }] }, { limit: 5 })
+  expect(after.rows.map(r => [r.key, r.fold])).toEqual([["a", "open"], ["b", ""]])
+})
