@@ -53,6 +53,8 @@ jobs:
           cargo build --locked --release -p norn-cli --bin norn
           mkdir -p "$RUNNER_TEMP/engines"
           mv target/release/norn "$RUNNER_TEMP/engines/after"
+          git diff --no-index before/crates/norn-cell/src/migration/v2_laws.rs crates/norn-cell/src/migration/v2_laws.rs || true
+          cp crates/norn-cell/src/migration/v2_laws.rs before/crates/norn-cell/src/migration/v2_laws.rs
           (cd before && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --locked --release -p norn-cli --bin norn)
           mv target/release/norn "$RUNNER_TEMP/engines/before"
           rm -rf target
