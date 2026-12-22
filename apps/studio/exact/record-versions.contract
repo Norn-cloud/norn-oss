@@ -135,13 +135,14 @@ component VersionSlider
       case some(stop)
         column gap="space.xl" min-width=0 role="group" aria-label=t("Record versions") testId="record-versions"
           column gap="space.sm" min-width=0
-            row gap="space.lg" align-items="center" min-width=0
-              button class=PillAction press=older disabled=(at == 1) aria-label=t("Previous version") title=t("Previous version") testId="version-older"
-                image glyphDir("back", dir) class=IconControl aria-hidden=true
-              for end in [last] key=`${end}`
-                input type="range" class=RangeControl flex=1 min=1 max=end step=1 value=at input=move disabled=(end == 1) aria-label=t("Version") aria-valuetext=(stopTitle(stop) + ", " + stop.at) testId="version-range"
-              button class=PillAction press=newer disabled=(at == last) aria-label=t("Next version") title=t("Next version") testId="version-newer"
-                image glyphDir("forward", dir) class=IconControl aria-hidden=true
+            if last > 1
+              row gap="space.lg" align-items="center" min-width=0
+                button class=PillAction press=older disabled=(at == 1) aria-label=t("Previous version") title=t("Previous version") testId="version-older"
+                  image glyphDir("back", dir) class=IconControl aria-hidden=true
+                for end in [last] key=`${end}`
+                  input type="range" class=RangeControl flex=1 min=1 max=end step=1 value=at input=move aria-label=t("Version") aria-valuetext=(stopTitle(stop) + ", " + stop.at) testId="version-range"
+                button class=PillAction press=newer disabled=(at == last) aria-label=t("Next version") title=t("Next version") testId="version-newer"
+                  image glyphDir("forward", dir) class=IconControl aria-hidden=true
             row gap="space.lg" align-items="baseline" flex-wrap="wrap" min-width=0
               text stop.at font="type.strong" font-variant-numeric="tabular-nums" testId="version-position"
               text (at == last ? t("Current") : t("Earlier version, for reading only")) font="type.meta" color="ink.muted"
@@ -151,7 +152,6 @@ component VersionSlider
               if stop.to != ""
                 text (stop.from != "" ? stop.from + (dir == "rtl" ? " ← " : " → ") + stop.to : stop.to) font="type.row" color="ink.muted" overflow-wrap="anywhere"
             text stopWho(stop) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="version-who"
-            text (t("Receipt") + " · " + t("Commit") + ` ${stop.commit}`) font="type.meta" color="ink.muted" testId="version-receipt"
           if at > 1
             row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
               text t("Compare with") font="type.row" color="ink.muted"

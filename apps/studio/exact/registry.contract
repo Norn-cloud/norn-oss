@@ -1376,7 +1376,7 @@ component OrganizationPicker
           if signedIn and sample
             button class=RailAction press=signOut padding="0 10px" testId="org-change-person"
               image glyph("people") class=IconControl color="ink.muted" aria-hidden=true
-              text t("Change sample person") font="type.row"
+              text t("Change person") font="type.row"
           else if signedIn
             button class=RailAction press=askSignOut padding="0 10px" testId="org-sign-out"
               image glyph("logout") class=IconControl color="ink.muted" aria-hidden=true

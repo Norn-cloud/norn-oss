@@ -21,6 +21,13 @@ export function scriptSources(hashes: string[]) {
   return ["'self'","'wasm-unsafe-eval'",...hashes.map(hash => "'" + hash + "'")].join(" ")
 }
 
+export function signedInManifest(html: string) {
+  const plain = '<link rel="manifest" href="./manifest.json">'
+  const parts = html.split(plain)
+  if (parts.length !== 2) throw Error("Expected one app manifest link")
+  return parts.join('<link rel="manifest" href="./manifest.json" crossorigin="use-credentials">')
+}
+
 export function builtScripts(dist: string) {
   const path = join(dist,policyFile)
   try { return existsSync(path) ? admitScripts(JSON.parse(readFileSync(path,"utf8"))) : [] }
@@ -30,6 +37,10 @@ export function builtScripts(dist: string) {
 if (import.meta.main) {
   const dist = process.argv[2]
   if (!dist) throw Error("Pass the built client directory")
+  for (const name of ["index.html","shell.html"]) {
+    const page = join(dist,name)
+    writeFileSync(page,signedInManifest(readFileSync(page,"utf8")))
+  }
   const hashes = admitScripts(inlineScripts(readFileSync(join(dist,"index.html"),"utf8")))
   writeFileSync(join(dist,policyFile),JSON.stringify(hashes) + "\n")
 }

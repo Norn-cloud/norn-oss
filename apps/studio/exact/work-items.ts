@@ -251,6 +251,7 @@ export type WorkAdapter = {
   namespace: string
   roles: readonly string[]
   actions: readonly string[]
+  reads?: readonly string[]
   stepNames?: readonly { id: string; label: string }[]
   origins?: { readonly imports?: readonly string[]; readonly setup?: readonly string[] }
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
