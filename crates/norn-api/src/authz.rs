@@ -156,6 +156,10 @@ pub trait Authorizer: Send + Sync {
         false
     }
 
+    fn audits(&self, _actor: &str) -> bool {
+        false
+    }
+
     fn disclose_refusal_detail(&self, _request: &RefusalDetailRequest<'_>) -> bool {
         false
     }

@@ -1356,6 +1356,8 @@ mod confidential_outcome {
         assert_ne!(body["refusal"]["message"], "Interpolated {band}");
     }
 
+    use norn_api::object_routes::activity::{ActivityParams, get_activity};
+
     const DAY_MS: u64 = 86_400_000;
 
     type Revision = (u64, &'static str, i64, i64);
@@ -1423,6 +1425,15 @@ mod confidential_outcome {
     }
 
     fn revised(guarded: bool, revisions: &[Revision]) -> DevHost<NativeEngine> {
+        dev_host(
+            revised_store(guarded, revisions),
+            demo_scope(),
+            TreasuryAuthz,
+        )
+        .unwrap()
+    }
+
+    fn revised_store(guarded: bool, revisions: &[Revision]) -> HostStore<NativeEngine> {
         let ((_, _, label, balance), later) = revisions.split_first().unwrap();
         let vault = |key: &str| {
             put_row(
@@ -1449,7 +1460,46 @@ mod confidential_outcome {
                 "{outcome:?}"
             );
         }
-        dev_host(f.cell.into_store(), demo_scope(), TreasuryAuthz).unwrap()
+        f.cell.into_store()
+    }
+
+    struct AuditedTreasury;
+    impl Authorizer for AuditedTreasury {
+        fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
+            TreasuryAuthz.authorize(request)
+        }
+        fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+            TreasuryAuthz.read(request)
+        }
+        fn reveal(&self, actor: &str, marking: &str) -> bool {
+            TreasuryAuthz.reveal(actor, marking)
+        }
+        fn audits(&self, actor: &str) -> bool {
+            actor == "supervisor"
+        }
+    }
+
+    fn activity(
+        host: &DevHost<NativeEngine>,
+        actor: &str,
+        params: ActivityParams,
+    ) -> Result<Value, Refusal> {
+        get_activity(
+            host,
+            &super::super::cell_fixture::demo_query(),
+            Some(actor),
+            &params,
+            &super::super::hosted_read::Mapping,
+        )
+        .map(|page| serde_json::to_value(page).unwrap())
+    }
+
+    fn till() -> ActivityParams {
+        ActivityParams {
+            object_type: Some("treasury.Vault".into()),
+            id: Some("till".into()),
+            ..ActivityParams::default()
+        }
     }
 
     fn history(host: &DevHost<NativeEngine>, actor: &str) -> Value {
@@ -1577,6 +1627,196 @@ mod confidential_outcome {
             partial(&[], false),
             "an update that reads nothing marks every property it changes"
         );
+    }
+
+    const TILL: &[Revision] = &[
+        (0, "till", 1, 70),
+        (2, "till", 2, 70),
+        (5, "till", 3, 71),
+        (5, "till", 4, 71),
+    ];
+
+    #[test]
+    fn activity_names_the_person_action_and_values_only_to_a_full_reader() {
+        let host = revised(true, TILL);
+        let full = activity(&host, "auditor", till()).unwrap();
+        let entries = full["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0]["day"], "1970-01-06");
+        assert_eq!(entries[0]["partial"], false);
+        let newest = &entries[0]["change"];
+        assert_eq!(newest["version"], 4);
+        assert_eq!(newest["at"], 5 * DAY_MS + 5);
+        assert_eq!(newest["actor"], "operator");
+        assert_eq!(newest["actionId"], "treasury.disburse");
+        assert_eq!(
+            newest["fields"],
+            json!([{"property": "label", "before": 3, "after": 4}])
+        );
+        assert_eq!(
+            (&newest["kind"], &newest["attribution"]),
+            (&json!("changed"), &json!("recorded"))
+        );
+        assert_eq!(entries[3]["change"]["kind"], "created");
+        assert_eq!(entries[3]["change"]["attribution"], "none");
+        assert!(entries[3]["change"].get("actor").is_none());
+
+        let reduced = |day: &str| {
+            json!({"objectType": "treasury.Vault", "id": "till", "day": day,
+                "partial": true, "changedProperties": ["label"]})
+        };
+        let shown = json!({"entries": ["1970-01-06", "1970-01-03", "1970-01-01"].map(reduced)});
+        assert_eq!(activity(&host, "operator", till()).unwrap(), shown);
+        let hidden_changes: [&[Revision]; 3] = [
+            &[
+                (0, "till", 1, 90),
+                (2, "till", 2, 91),
+                (5, "till", 3, 91),
+                (5, "till", 4, 91),
+            ],
+            &[
+                (0, "till", 1, 70),
+                (2, "till", 2, 70),
+                (3, "till", 2, 71),
+                (5, "till", 4, 71),
+                (9, "till", 4, 72),
+            ],
+            &[
+                (0, "till", 1, 70),
+                (1, "other", 5, 80),
+                (2, "till", 2, 70),
+                (5, "till", 4, 70),
+            ],
+        ];
+        for revisions in hidden_changes {
+            let host = revised(true, revisions);
+            assert_eq!(activity(&host, "operator", till()).unwrap(), shown);
+        }
+    }
+
+    #[test]
+    fn activity_filters_never_place_a_reduced_record_inside_a_day() {
+        let host = revised(true, TILL);
+        let days = |params| {
+            let page = activity(&host, "operator", params).unwrap();
+            let entries = page["entries"].as_array().unwrap();
+            entries
+                .iter()
+                .map(|entry| entry["day"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let from = |time: u64| ActivityParams {
+            from: Some(time.to_string()),
+            object_type: Some("treasury.Vault".into()),
+            ..ActivityParams::default()
+        };
+        assert_eq!(days(from(5 * DAY_MS)), ["1970-01-06"]);
+        assert!(days(from(5 * DAY_MS + 1)).is_empty());
+        for (actor, action_id) in [
+            (Some("operator"), None),
+            (None, Some("treasury.disburse")),
+            (Some("auditor"), None),
+        ] {
+            let params = ActivityParams {
+                actor: actor.map(Into::into),
+                action_id: action_id.map(Into::into),
+                ..ActivityParams::default()
+            };
+            assert!(days(params).is_empty());
+        }
+        let until = ActivityParams {
+            to: Some((5 * DAY_MS + 5).to_string()),
+            ..till()
+        };
+        let page = activity(&host, "auditor", until).unwrap();
+        assert_eq!(page["entries"][0]["change"]["version"], 3);
+        assert_eq!(
+            activity(
+                &host,
+                "operator",
+                ActivityParams {
+                    id: Some("absent".into()),
+                    ..till()
+                }
+            )
+            .unwrap_err()
+            .status,
+            404
+        );
+    }
+
+    #[test]
+    fn activity_pages_join_into_the_same_list() {
+        let host = revised(
+            true,
+            &[
+                (0, "till", 1, 70),
+                (1, "other", 5, 80),
+                (2, "till", 2, 70),
+                (2, "other", 6, 80),
+                (5, "till", 3, 71),
+                (5, "other", 7, 81),
+                (5, "till", 4, 71),
+            ],
+        );
+        for reader in ["auditor", "operator"] {
+            let whole = activity(&host, reader, ActivityParams::default()).unwrap();
+            assert!(whole.get("nextCursor").is_none());
+            let whole = whole["entries"].as_array().unwrap().clone();
+            for limit in 1..=3 {
+                let mut joined = Vec::new();
+                let mut cursor = None;
+                loop {
+                    let page = activity(
+                        &host,
+                        reader,
+                        ActivityParams {
+                            limit: Some(limit.to_string()),
+                            cursor: cursor.take(),
+                            ..ActivityParams::default()
+                        },
+                    )
+                    .unwrap();
+                    joined.extend(page["entries"].as_array().unwrap().iter().cloned());
+                    cursor = page["nextCursor"].as_str().map(str::to_owned);
+                    if cursor.is_none() || joined.len() > whole.len() {
+                        break;
+                    }
+                }
+                assert_eq!(joined, whole, "{reader} {limit}");
+            }
+            let first = activity(
+                &host,
+                reader,
+                ActivityParams {
+                    limit: Some("1".into()),
+                    ..ActivityParams::default()
+                },
+            )
+            .unwrap();
+            let reused = ActivityParams {
+                cursor: first["nextCursor"].as_str().map(str::to_owned),
+                ..till()
+            };
+            assert_eq!(activity(&host, reader, reused).unwrap_err().status, 400);
+        }
+    }
+
+    #[test]
+    fn the_audit_permission_adds_who_and_when_but_no_protected_value() {
+        let host = dev_host(revised_store(true, TILL), demo_scope(), AuditedTreasury).unwrap();
+        let page = activity(&host, "supervisor", till()).unwrap();
+        let entries = page["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 4);
+        for entry in entries {
+            assert_eq!(entry["partial"], true);
+            assert_eq!(entry["changedProperties"], json!(["label"]));
+        }
+        assert_eq!(entries[1]["change"]["actor"], "operator");
+        assert_eq!(entries[1]["change"]["at"], 5 * DAY_MS + 4);
+        assert!(!page.to_string().contains("balance"));
+        let other = activity(&host, "operator", till()).unwrap();
+        assert!(other["entries"][0].get("change").is_none());
     }
 
     #[hegel::test(crate::hegel_cases(24))]

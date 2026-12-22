@@ -9,8 +9,8 @@ use utoipa::ToSchema;
 
 const LIMIT: u64 = 32;
 const MAX_DAYS: usize = 32;
-const MAX_PARTIAL_VERSIONS: u64 = 1024;
-const DAY_MS: u64 = 86_400_000;
+pub(super) const MAX_PARTIAL_VERSIONS: u64 = 1024;
+pub(super) const DAY_MS: u64 = 86_400_000;
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -68,12 +68,11 @@ fn identifier(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.:@-".contains(&c))
 }
 
-fn reported_source<E: SqlEngine>(
+pub(super) fn recorded_call<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     receipt: &norn_cell::Receipt,
-    revealed: &BTreeSet<String>,
-) -> Result<Option<ReportedSource>, Refusal> {
+) -> Result<Option<ObjectRecord>, Refusal> {
     let ty = norn_kernel::ACTION_CALL_TYPE;
     let mut writes = receipt.body.written.iter().filter(|w| w.object_type == ty);
     let Some(write) = writes.next() else {
@@ -88,15 +87,53 @@ fn reported_source<E: SqlEngine>(
     else {
         return Ok(None);
     };
-    if call.scope != row.scope
-        || call.object_type != ty
-        || call.id != write.key
-        || reader
+    let proven = call.scope == row.scope
+        && call.object_type == ty
+        && call.id == write.key
+        && call.version == write.version
+        && reader
             .receipt_for_fact_version(MAIN_WORLD, ty, &write.key, write.version)
             .map_err(|_error| not_found())?
             .hash
-            != receipt.hash
-        || !is_clear(reader, &call, Some(write.version), revealed)?
+            == receipt.hash;
+    Ok(proven.then_some(call))
+}
+
+pub(super) fn read_version<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    current: &ObjectRecord,
+    version: u64,
+    revealed: &BTreeSet<String>,
+) -> Result<(ObjectRecord, norn_cell::Receipt, BTreeSet<String>), Refusal> {
+    let (object_type, id) = (current.object_type.as_str(), current.id.as_str());
+    let row = reader
+        .object_at_version(MAIN_WORLD, object_type, id, version)
+        .map_err(|_error| not_found())?
+        .ok_or_else(not_found)?;
+    if row.object_type != object_type
+        || row.id != id
+        || row.version != version
+        || (version == current.version && row != *current)
+    {
+        return Err(not_found());
+    }
+    let hidden = withheld_fields(reader, &row, Some(version), revealed)?.ok_or_else(not_found)?;
+    let receipt = reader
+        .receipt_for_fact_version(MAIN_WORLD, object_type, id, version)
+        .map_err(|_error| not_found())?;
+    Ok((row, receipt, hidden))
+}
+
+fn reported_source<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    row: &ObjectRecord,
+    receipt: &norn_cell::Receipt,
+    revealed: &BTreeSet<String>,
+) -> Result<Option<ReportedSource>, Refusal> {
+    let Some(call) = recorded_call(reader, row, receipt)? else {
+        return Ok(None);
+    };
+    if !is_clear(reader, &call, Some(call.version), revealed)?
         || !is_clear(reader, &call, None, revealed)?
     {
         return Ok(None);
@@ -132,7 +169,7 @@ fn parse_source(row: &ObjectRecord, call: &ObjectRecord) -> Option<ReportedSourc
     Some(source)
 }
 
-fn revealed_markings<E: SqlEngine>(
+pub(super) fn revealed_markings<E: SqlEngine>(
     host: &DevHost<E>,
     actor: &str,
     catalog: &MarkingCatalog,
@@ -146,7 +183,7 @@ fn revealed_markings<E: SqlEngine>(
         .collect()
 }
 
-fn withheld_fields<E: SqlEngine>(
+pub(super) fn withheld_fields<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     version: Option<u64>,
@@ -206,7 +243,7 @@ fn too_long() -> Refusal {
     )
 }
 
-fn calendar_day(day: u64) -> Result<String, Refusal> {
+pub(super) fn calendar_day(day: u64) -> Result<String, Refusal> {
     let (year, month, date) = i64::try_from(day)
         .ok()
         .and_then(norn_ir::calendar::civil_from_days)
@@ -274,28 +311,12 @@ impl<E: SqlEngine> History<'_, E> {
         sources: bool,
     ) -> Result<(Vec<FieldChanges>, BTreeSet<String>), Refusal> {
         let current = self.current;
-        let (object_type, id) = (current.object_type.as_str(), current.id.as_str());
         let mut withheld = BTreeSet::new();
         let mut previous = None::<ObjectRecord>;
         let mut versions = Vec::new();
         for version in baseline.max(1)..=current.version {
             let (row, body, source, hidden) = locked(self.host, self.access, start, |reader| {
-                let row = reader
-                    .object_at_version(MAIN_WORLD, object_type, id, version)
-                    .map_err(|_error| not_found())?
-                    .ok_or_else(not_found)?;
-                if row.object_type != object_type
-                    || row.id != id
-                    || row.version != version
-                    || (version == current.version && row != *current)
-                {
-                    return Err(not_found());
-                }
-                let hidden = withheld_fields(reader, &row, Some(version), self.revealed)?
-                    .ok_or_else(not_found)?;
-                let receipt = reader
-                    .receipt_for_fact_version(MAIN_WORLD, object_type, id, version)
-                    .map_err(|_error| not_found())?;
+                let (row, receipt, hidden) = read_version(reader, current, version, self.revealed)?;
                 let source = if sources {
                     reported_source(reader, &row, &receipt, self.revealed)?
                 } else {

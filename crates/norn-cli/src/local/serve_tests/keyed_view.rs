@@ -379,3 +379,73 @@ fn built_in_records_are_refused_on_every_public_read() -> Test {
         Ok(())
     })
 }
+
+#[test]
+fn activity_lists_signed_changes_and_never_a_built_in_record() -> Test {
+    run(|call| {
+        let page = call("clerk", "/v1/activity", "", 200)?;
+        let entries = page
+            .get("entries")
+            .and_then(Value::as_array)
+            .ok_or("no entries")?;
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries
+                .first()
+                .and_then(|entry| entry.pointer("/change/actor")),
+            Some(&json!("clerk"))
+        );
+        assert_eq!(
+            entries
+                .first()
+                .and_then(|entry| entry.pointer("/change/actionId")),
+            Some(&json!("archive.insert"))
+        );
+        assert!(entries.iter().all(|entry| {
+            entry.get("objectType") == Some(&json!("archive.Record"))
+                && entry.get("partial") == Some(&json!(false))
+        }));
+        for role in ["assistant", "guest", "viewer", "admin", "owner"] {
+            let other = call(role, "/v1/activity", "", 200)?;
+            assert!(!other.to_string().contains("secret-"), "{role}");
+            assert!(!other.to_string().contains("archive.insert"), "{role}");
+        }
+        Ok(())
+    })?;
+    serve(ARCHIVE, &json!({}), |call| {
+        for query in [
+            "objectType=norn.ActionCall",
+            "objectType=norn.ActionCall&id=archive.insert%2Finsert-1",
+            "objectType=norn.NeverDeclared",
+        ] {
+            let query = format!("{Q_DEV}&{query}");
+            for role in ["clerk", "admin", "owner"] {
+                call(role, "/v1/activity", &query, "", 403)?;
+            }
+        }
+        for query in [
+            "limit=0",
+            "limit=101",
+            "id=entry-1",
+            "from=now",
+            "unknown=1",
+            "cursor=x",
+        ] {
+            call(
+                "clerk",
+                "/v1/activity",
+                &format!("{Q_DEV}&{query}"),
+                "",
+                400,
+            )?;
+        }
+        call(
+            "clerk",
+            "/v1/activity",
+            "orgId=other&environmentId=dev",
+            "",
+            403,
+        )?;
+        Ok(())
+    })
+}

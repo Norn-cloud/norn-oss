@@ -41,7 +41,7 @@ mod tests {
     use super::{BUILT_IN_TARGET, CellRuntime};
     use crate::authz::Authorizer;
     use crate::object_query::ObjectQueryParams;
-    use crate::policy::with_actor;
+    use crate::policy::{LocalActor, with_actor};
     use crate::runtime::LocalCellPacks;
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
@@ -238,6 +238,41 @@ mod tests {
         for startup in [pack("1.0.0", &good), Vec::new()] {
             let repaired = open(&startup)?.map_err(|refusal| refusal.explanation)?;
             assert!(repaired.ignored_read_rules().is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_declared_role_audits_and_admin_alone_does_not() -> Test {
+        let mut audit = rule("audit", "norn.Activity");
+        *audit.pointer_mut("/actions").ok_or("no actions")? = json!(["norn.audit"]);
+        *audit.pointer_mut("/allOf").ok_or("no conditions")? =
+            json!([{"role": {"anyOf": ["records_auditor"]}}]);
+        let app_artifacts = raw(&pack("1.0.0", &[rule("item", "demo.Item"), audit]))?;
+        let packs = LocalCellPacks {
+            app_artifacts: &app_artifacts,
+            ..LocalCellPacks::default()
+        };
+        let directory = tempfile::tempdir()?;
+        let scope = CellScope {
+            org_id: "org_demo".into(),
+            environment_id: "dev".into(),
+        };
+        let runtime =
+            CellRuntime::open_file(&directory.path().join("cell.db"), scope, 1_000, &packs)
+                .map_err(|refusal| refusal.explanation)?;
+        for (role, audits) in [
+            ("records_auditor", true),
+            ("admin", false),
+            ("owner", false),
+            ("viewer", false),
+        ] {
+            let caller = LocalActor::new("casey", vec![role.to_owned()]);
+            let allowed = with_actor(Some(&caller), || runtime.policy.audits("casey"));
+            assert_eq!(allowed, audits, "{role}");
+            assert!(!with_actor(Some(&caller), || runtime
+                .policy
+                .audits("robin")));
         }
         Ok(())
     }

@@ -5,8 +5,8 @@ use std::sync::{Arc, RwLock};
 use norn_cell::{HostStore, ObjectRecord, engine::SqlEngine};
 use norn_ir::ArtifactKind;
 use norn_ir::access::{
-    AccessCondition, AccessRule, DECLASSIFY_ACTION, MARKING_RESOURCE_TYPE, PolicyRoot,
-    REVEAL_ACTION, ScopeDimension,
+    AUDIT_ACTION, AUDIT_RESOURCE, AccessCondition, AccessRule, DECLASSIFY_ACTION,
+    MARKING_RESOURCE_TYPE, PolicyRoot, REVEAL_ACTION, ScopeDimension,
 };
 use norn_kernel::authz::{ActorKind, Binding, ResourceInput, UnboundProfile, VerifiedPrincipal};
 use norn_kernel::{
@@ -343,6 +343,25 @@ fn permits_marking(rules: &[AccessRule], actor_id: &str, marking_id: &str) -> bo
     false
 }
 
+fn permits_audit(rules: &[AccessRule], actor_id: &str) -> bool {
+    let Some(actor) = current_actor(actor_id) else {
+        return false;
+    };
+    rules.iter().any(|rule| {
+        let dimensions = &rule.scope.dimensions;
+        dimensions.contains(&ScopeDimension::Org)
+            && dimensions
+                .iter()
+                .all(|d| matches!(d, ScopeDimension::Org | ScopeDimension::Environment))
+            && !rule.all_of.is_empty()
+            && rule.all_of.iter().all(|condition| {
+                matches!(condition, AccessCondition::Role(role) if actor.roles.iter().any(|held| {
+                    role.any_of.iter().any(|named| named.as_str() == held.as_str())
+                }))
+            })
+    })
+}
+
 fn ignored_reads(artifacts: &[norn_ir::ArtifactEnvelope]) -> Vec<String> {
     norn_checker::built_in_read_targets(artifacts)
         .into_iter()
@@ -361,6 +380,7 @@ pub struct PolicySnapshot {
     declared_actions: actions::DeclaredActions,
     pub reveal_rules: Vec<AccessRule>,
     declassify_rules: Vec<AccessRule>,
+    audit_rules: Vec<AccessRule>,
     ignored_reads: Vec<String>,
     pub fail_closed: bool,
     failure: Option<String>,
@@ -373,6 +393,7 @@ impl Default for PolicySnapshot {
             declared_actions: actions::DeclaredActions::default(),
             reveal_rules: Vec::new(),
             declassify_rules: Vec::new(),
+            audit_rules: Vec::new(),
             ignored_reads: Vec::new(),
             fail_closed: false,
             failure: None,
@@ -393,6 +414,7 @@ impl PolicySnapshot {
         let declared_actions = actions::DeclaredActions::compile_model(model, artifacts);
         let mut reveal_rules = Vec::new();
         let mut declassify_rules = Vec::new();
+        let mut audit_rules = Vec::new();
         for artifact in artifacts {
             if artifact.kind() != ArtifactKind::Policy {
                 continue;
@@ -409,6 +431,11 @@ impl PolicySnapshot {
                     {
                         declassify_rules.push(rule.clone());
                     }
+                    if rule.resource_type.as_str() == AUDIT_RESOURCE
+                        && rule.actions.iter().any(|action| action == AUDIT_ACTION)
+                    {
+                        audit_rules.push(rule.clone());
+                    }
                     if rule.actions.iter().any(|action| action == REVEAL_ACTION) {
                         reveal_rules.push(rule);
                     }
@@ -420,6 +447,7 @@ impl PolicySnapshot {
             declared_actions,
             reveal_rules,
             declassify_rules,
+            audit_rules,
             ignored_reads: ignored_reads(artifacts),
             fail_closed: false,
             failure: None,
@@ -734,6 +762,11 @@ impl Authorizer for PolicyEngine {
     fn reveal(&self, actor_id: &str, marking_id: &str) -> bool {
         let snapshot = self.snapshot();
         !snapshot.fail_closed && permits_marking(&snapshot.reveal_rules, actor_id, marking_id)
+    }
+
+    fn audits(&self, actor_id: &str) -> bool {
+        let snapshot = self.snapshot();
+        !snapshot.fail_closed && permits_audit(&snapshot.audit_rules, actor_id)
     }
 
     fn declassify(&self, actor_id: &str, marking_id: &str) -> bool {

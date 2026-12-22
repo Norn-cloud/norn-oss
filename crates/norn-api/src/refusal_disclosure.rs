@@ -84,6 +84,9 @@ where
     fn declassify(&self, actor: &str, marking_id: &str) -> bool {
         self.inner.declassify(actor, marking_id)
     }
+    fn audits(&self, actor: &str) -> bool {
+        self.inner.audits(actor)
+    }
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
         (self.build_request)(request)
             .is_some_and(|access| pdp_discloses(&self.pdp, request, &access))

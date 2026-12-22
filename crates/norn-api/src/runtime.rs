@@ -1,3 +1,4 @@
+mod activity;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
@@ -981,6 +982,9 @@ impl<E: SqlEngine> CellRuntime<E> {
             } else {
                 HttpResponse::method_not_allowed("GET")
             };
+        }
+        if path == crate::object_routes::activity::ACTIVITY_PATH {
+            return self.dispatch_activity(req, scope, params, actor);
         }
         if let Some(rest) = path.strip_prefix("/v1/objects/") {
             return self.dispatch_objects(req, rest, scope, params, actor);
