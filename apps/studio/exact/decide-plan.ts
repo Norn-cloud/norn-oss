@@ -11,7 +11,7 @@ export type PlanProblem = {
 }
 export type PlanScore = { units: readonly number[]; cost: number; changes: number; uncovered: number; worst: number; covered: number }
 export type PlanLimits = { maxCost: number; minCovered: number }
-export type PlanFix = { kind: "budget" | "weeks" | "change"; value: number }
+export type PlanFix = { kind: "budget" | "weeks" | "change" | "unlock"; value: number }
 
 export const planLimit = 256
 export const planKey = (units: readonly number[]) => units.join("-")
@@ -30,7 +30,7 @@ export function scorePlan(problem: PlanProblem, units: readonly number[]): PlanS
   return { units, cost, changes, uncovered, worst, covered }
 }
 
-const beats = (a: PlanScore, b: PlanScore) => a.cost <= b.cost && a.changes <= b.changes && a.uncovered <= b.uncovered && a.worst <= b.worst && a.covered >= b.covered &&
+export const beats = (a: PlanScore, b: PlanScore) => a.cost <= b.cost && a.changes <= b.changes && a.uncovered <= b.uncovered && a.worst <= b.worst && a.covered >= b.covered &&
   (a.cost < b.cost || a.changes < b.changes || a.uncovered < b.uncovered || a.worst < b.worst || a.covered > b.covered)
 
 export function planChoices(problem: PlanProblem): PlanScore[] {
@@ -71,6 +71,16 @@ export function pickPlan<P extends PlanScore>(plans: readonly P[], goal: PlanGoa
 
 export const fitsLimits = (plan: PlanScore, limits: PlanLimits) => plan.cost <= limits.maxCost && plan.covered >= limits.minCovered
 
+export const bestPlans = (plans: readonly PlanScore[], limits: PlanLimits) => {
+  const fitting = plans.filter(plan => fitsLimits(plan, limits))
+  return fitting.filter(plan => !fitting.some(other => beats(other, plan)))
+}
+
+export function nearestPlan(plans: readonly PlanScore[], limits: PlanLimits): PlanScore | undefined {
+  const paid = plans.filter(plan => plan.cost <= limits.maxCost)
+  return paid.length ? pickPlan(paid, "served") : pickPlan(plans, "cost")
+}
+
 export function planFixes(problem: PlanProblem, limits: PlanLimits, reach: number): PlanFix[] {
   const plans = planChoices(problem)
   const least = (values: number[]) => values.length ? Math.min(...values) : undefined
@@ -81,7 +91,8 @@ export function planFixes(problem: PlanProblem, limits: PlanLimits, reach: numbe
     if (planChoices({ ...problem, maxChange: step }).some(plan => fitsLimits(plan, limits))) change = step
   return [
     ...budget === undefined ? [] : [{ kind: "budget" as const, value: budget }],
-    ...weeks < 0 ? [] : [{ kind: "weeks" as const, value: weeks }],
+    ...weeks < 1 ? [] : [{ kind: "weeks" as const, value: weeks }],
+    ...problem.locked.some(Boolean) && planChoices({ ...problem, locked: problem.locked.map(() => false) }).some(plan => fitsLimits(plan, limits)) ? [{ kind: "unlock" as const, value: 0 }] : [],
     ...change === undefined ? [] : [{ kind: "change" as const, value: change }],
   ]
 }

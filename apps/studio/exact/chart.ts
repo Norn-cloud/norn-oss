@@ -1,5 +1,5 @@
 export type ChartKind = "bar" | "grouped" | "stacked" | "line" | "area"
-export type PlotKind = "scatter" | "range"
+export type PlotKind = "scatter" | "range" | "waterfall"
 export type ValueStyle = "number" | "currency" | "quantity" | "percent"
 export type ValueFormat = { style: ValueStyle; currency?: string; unit?: string; digits?: number }
 export type ChartInput = {
@@ -10,7 +10,8 @@ export type ChartInput = {
   loading?: boolean
   formatter?: (value: number) => string
 }
-type PlotSeries = { id: string; label: string; tone?: string; hollow?: boolean }
+export type MarkShape = "dot" | "square" | "diamond"
+type PlotSeries = { id: string; label: string; tone?: string; hollow?: boolean; shape?: MarkShape }
 export type ScatterInput = {
   kind: "scatter"
   series: readonly PlotSeries[]
@@ -26,7 +27,17 @@ export type RangeInput = {
   points: readonly { id: string; label: string; values: readonly (number | null)[]; low: number | null; high: number | null }[]
   loading?: boolean
 }
-export type ChartMark = { id: string; label: string; tone: string; hollow: boolean; picked: boolean; x: number; y: number }
+type WaterfallBar = { id: string; label: string; value: number }
+export type WaterfallInput = {
+  kind: "waterfall"
+  format: ValueFormat
+  digits: number
+  start?: WaterfallBar
+  steps: readonly WaterfallBar[]
+  end: WaterfallBar
+  loading?: boolean
+}
+export type ChartMark = { id: string; label: string; tone: string; hollow: boolean; shape: MarkShape; series: number; picked: boolean; x: number; y: number }
 export type ChartColumn = { value: number; label: string; x: number }
 export type ChartBand = { id: string; present: boolean; y: number; h: number; shown: string }
 export type ChartValue = {
@@ -35,7 +46,7 @@ export type ChartValue = {
 }
 export type ChartPoint = { id: string; label: string; total: string; values: ChartValue[] }
 export type ChartTick = { value: number; label: string; y: number; zero: boolean }
-export type ChartSeries = { id: string; label: string; tone: string; hollow: boolean; under: string; steep: string; over: string; area: string }
+export type ChartSeries = { id: string; label: string; tone: string; hollow: boolean; shape: MarkShape; under: string; steep: string; over: string; area: string }
 export type ChartData = {
   kind: ChartKind | PlotKind; state: "ready" | "loading" | "empty"; unit: string; summary: string
   low: number; high: number; gutter: number; everyWide: number; everyMid: number; everyNarrow: number; lined: boolean; group: string
@@ -148,7 +159,7 @@ function seriesOf(input: readonly PlotSeries[]): ChartSeries[] {
     ids.add(s.id)
     const tone = s.tone ?? chartTones[i % chartTones.length]!
     if (!(chartTones as readonly string[]).includes(tone)) throw TypeError("Unknown chart tone " + tone)
-    return { id: s.id, label: s.label, tone, hollow: s.hollow === true, under: "", steep: "", over: "", area: "" }
+    return { id: s.id, label: s.label, tone, hollow: s.hollow === true, shape: s.shape ?? "dot", under: "", steep: "", over: "", area: "" }
   })
 }
 
@@ -193,7 +204,7 @@ function scatterData(input: ScatterInput): ChartData {
     axes: input.axes.map((axis, i) => ({ id: String(i), label: axis.label })),
     columns: across.values.map(value => ({ value, x: part(value, across), label: tick(value, across, 0) })),
     marks: sorted.map(p => ({ id: p.id, label: [p.label, ...input.axes.map((axis, i) => axis.label + " " + shown(p, i as 0 | 1))].join(", "), tone: tone(p.series).tone,
-      hollow: tone(p.series).hollow, picked: p.picked === true, x: part(p.at[0], across), y: exact(100 - part(p.at[1], up)) })),
+      hollow: tone(p.series).hollow, shape: tone(p.series).shape, series: series.findIndex(s => s.id === p.series), picked: p.picked === true, x: part(p.at[0], across), y: exact(100 - part(p.at[1], up)) })),
   }
 }
 
@@ -230,8 +241,39 @@ function rangeData(input: RangeInput): ChartData {
   }
 }
 
-export function chartData(input: ChartInput | ScatterInput | RangeInput): ChartData {
-  return input.kind === "scatter" ? scatterData(input) : input.kind === "range" ? rangeData(input) : barData(input)
+function waterfallData(input: WaterfallInput): ChartData {
+  checkFormat(input.format)
+  const bars = [...input.start ? [input.start] : [], ...input.steps, input.end]
+  uniquePoints(bars)
+  if (!Number.isInteger(input.digits) || input.digits < 0 || input.digits > 6 || bars.some(bar => !Number.isSafeInteger(bar.value))) throw RangeError("A waterfall needs whole amounts in the smallest unit")
+  if (input.steps.reduce((sum, step) => sum + step.value, input.start?.value ?? 0) !== input.end.value) throw RangeError("The steps must add up to the end")
+  const series = seriesOf([{ id: "up", label: "Adds", tone: "emerald" }, { id: "down", label: "Takes away", tone: "rose" }, { id: "total", label: "Total", tone: "indigo" }])
+  const state = input.loading ? "loading" : input.steps.length ? "ready" : "empty", size = 10 ** input.digits
+  let level = 0
+  const spans = state !== "ready" ? [] : bars.map((bar, i) => {
+    const total = i === bars.length - 1 || (i === 0 && !!input.start), from = total ? 0 : level
+    level = from + bar.value
+    return { bar, total, from: from / size, to: level / size }
+  })
+  const all = spans.flatMap(span => [span.from, span.to])
+  const scale = state === "ready" ? niceScale(least(all), most(all), 5, true) : niceScale(0, 1, 5)
+  const at = (value: number) => exact((scale.high - value) / (scale.high - scale.low) * 100)
+  const show = (value: number, signed: boolean) => (signed && value > 0 ? "+" : "") + formatValue(value, input.format)
+  const points = spans.map(({ bar, total, from, to }) => ({ id: bar.id, label: bar.label, total: "", values: series.map(s => {
+    const own = s.id === (total ? "total" : bar.value < 0 ? "down" : "up"), y = Math.min(at(from), at(to))
+    return { ...flatShape, id: s.id, series: s.label, tone: s.tone, hollow: false, value: own ? bar.value / size : 0, base: own ? from : 0, present: own, y: own ? y : 0,
+      h: own ? exact(Math.abs(at(from) - at(to))) : 0, cap: to >= from ? 3 : 0, foot: to >= from ? 0 : 3, shown: own ? show(bar.value / size, !total || !input.start) : "—" }
+  }) }))
+  const ticks = scale.values.map(value => ({ value, y: at(value), zero: value === 0, label: state === "ready" ? formatTick(value, scale.step, input.format, Math.max(Math.abs(scale.low), Math.abs(scale.high))) : "" }))
+  return {
+    kind: "waterfall", state, unit: unitLabel(input.format), lined: false, group: "56px", series, points, ticks, marks: [], columns: [], bands: [], axes: series.map(({ id, label }) => ({ id, label })),
+    summary: spans.map(({ bar, total }) => bar.label + " " + show(bar.value / size, !total || !input.start)).join(", "), low: scale.low, high: scale.high,
+    gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10), ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
+  }
+}
+
+export function chartData(input: ChartInput | ScatterInput | RangeInput | WaterfallInput): ChartData {
+  return input.kind === "waterfall" ? waterfallData(input) : input.kind === "scatter" ? scatterData(input) : input.kind === "range" ? rangeData(input) : barData(input)
 }
 
 function barData(input: ChartInput): ChartData {

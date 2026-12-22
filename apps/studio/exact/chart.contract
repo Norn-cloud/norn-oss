@@ -1,10 +1,11 @@
-use IconControl, glyph from "./controls.contract"
+use IconControl, Panel, glyph from "./controls.contract"
 
 shape ChartSeries
   id: string
   label: string
   tone: string
   hollow: bool
+  shape: string
   under: string
   steep: string
   over: string
@@ -52,6 +53,8 @@ shape ChartMark
   label: string
   tone: string
   hollow: bool
+  shape: string
+  series: number
   picked: bool
   x: number
   y: number
@@ -113,8 +116,9 @@ component Chart
   derive ready = chart.state == "ready" and count > 0
   derive scattered = chart.kind == "scatter"
   derive ranged = chart.kind == "range"
+  derive falling = chart.kind == "waterfall"
   derive picked = match first(chart.marks.filter(m => m.picked)) { case some(m) => chart.marks.map(k => k.id).indexOf(m.id), case none => count - 1 }
-  derive described = ready ? `${title}. ${scattered ? t("Trade-off chart") : ranged ? t("Range chart") : chart.lined ? t("Line chart") : t("Bar chart")}. ${chart.summary}` : title
+  derive described = ready ? `${title}. ${scattered ? t("Trade-off chart") : ranged ? t("Range chart") : falling ? t("Step chart") : chart.lined ? t("Line chart") : t("Bar chart")}. ${chart.summary}` : title
   derive shown = active >= 0 and active < count ? active : picked
   action pick(i: number)
     if ready
@@ -153,7 +157,7 @@ component Chart
     table = !table
     active = -1
   view
-    column height=height min-width=0 box-sizing="border-box" gap="space.md" padding="space.lg" border-radius="radius.panel" box-shadow="shadow.panel" background-color="surface.ground" border-width="space.hair" border-style="solid" border-color="line.border" testId=tid
+    column class=Panel height=height gap="space.md" testId=tid
       row gap="space.md" align-items="center" min-width=0
         text title font="type.strong" role="heading" aria-level=3 flex="1 1 auto" min-width=0 overflow-wrap="anywhere"
         button press=flip display="flex" align-items="center" justify-content="center" flex-shrink=0 cursor="pointer" width="segment.desktop" height="segment.desktop" padding=0 border-width=0 border-radius="radius.pill" background-color="transparent" color="ink.muted" aria-pressed=table aria-label=(table ? t("Show chart") : t("Show table")) title=(table ? t("Show chart") : t("Show table")) disabled=!ready testId=`${tid}-table-toggle`
@@ -169,7 +173,7 @@ component Chart
       row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
         for s, i in chart.series key=s.id
           row gap="space.sm" align-items="center" min-width=0
-            ChartSwatch(tone=s.tone, hollow=s.hollow)
+            ChartSwatch(tone=s.tone, hollow=s.hollow, shape=s.shape)
             text chartCaption(captions, i, s.label) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
         if chart.unit != ""
           text chart.unit font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" testId=`${tid}-unit`
@@ -177,14 +181,19 @@ component Chart
         row gap="space.md" align-items="center" flex-wrap="wrap" min-height="size.line" min-width=0 aria-live="polite" testId=`${tid}-readout`
           if ready
             for p in chart.points.slice(shown, shown + 1) key=p.id
-              text p.label direction="ltr" font="type.meta" font-weight=500 color="ink.primary" overflow-wrap="anywhere"
-              for v, i in p.values key=v.id
+              text p.label direction=(scattered ? "inherit" : "ltr") font="type.meta" font-weight=500 color="ink.primary" overflow-wrap="anywhere"
+              for v, i in (falling ? p.values.filter(v => v.present) : p.values) key=v.id
                 row gap="space.xs" align-items="center" min-width=0
                   if scattered
-                    text v.series font="type.meta" color="ink.muted" white-space="nowrap"
+                    text chartCaption(captions, chart.series.length + i, v.series) font="type.meta" color="ink.muted" white-space="nowrap"
                   else
-                    ChartSwatch(tone=v.tone, hollow=v.hollow)
-                  text v.shown font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" aria-label=`${scattered ? v.series : chartCaption(captions, i, v.series)} ${v.shown}`
+                    ChartSwatch(tone=v.tone, hollow=v.hollow, shape="dot")
+                  text v.shown font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" aria-label=`${falling ? "" : chartCaption(captions, scattered ? chart.series.length + i : i, v.series)} ${v.shown}`
+              if scattered
+                for m in chart.marks.slice(shown, shown + 1) key=m.id
+                  row gap="space.xs" align-items="center" min-width=0
+                    ChartSwatch(tone=m.tone, hollow=m.hollow, shape=m.shape)
+                    text chartCaption(captions, m.series, "") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if ranged
                 for b in chart.bands.filter(b => b.id == p.id and b.present) key=b.id
                   row gap="space.xs" align-items="baseline" min-width=0
@@ -203,16 +212,18 @@ component Chart
                   text t("Point") color="ink.muted"
                 for s, i in chart.axes key=s.id
                   th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="end" scope="col"
-                    text (scattered ? s.label : chartCaption(captions, i, s.label)) color="ink.muted"
+                    text chartCaption(captions, scattered ? chart.series.length + i : i, s.label) color="ink.muted"
             tbody
               for p in chart.points key=p.id
                 tr
                   th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="start" scope="row"
-                    text p.label direction="ltr" text-align=(rtl ? "right" : "left") color="ink.primary" font-weight=500
+                    text p.label direction=(scattered ? "inherit" : "ltr") text-align=(rtl ? "right" : "left") color="ink.primary" font-weight=500
                   for v, i in p.values key=v.id
                     td font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="end"
                       text v.shown color=(v.present ? "ink.primary" : "ink.muted") font-variant-numeric="tabular-nums" direction="ltr" text-align=(rtl ? "left" : "right")
       else
+        if chartCaption(captions, chart.series.length + 1, "") != ""
+          text chartCaption(captions, chart.series.length + 1, "") font="type.meta" font-weight=500 color="ink.muted" overflow-wrap="anywhere" aria-hidden=true testId=`${tid}-up`
         row flex=1 min-height=0 min-width=0 gap="space.md"
           column width=chart.gutter flex-shrink=0 gap="space.sm" aria-hidden=true
             column flex=1 min-height="size.row" box-sizing="border-box" padding-top="space.md" padding-bottom="space.hair"
@@ -294,6 +305,8 @@ component Chart
                 @media (max-width: 819px)
                   display="flex"
                 ChartLabels(points=chart.points, every=chart.everyNarrow)
+        if chartCaption(captions, chart.series.length, "") != ""
+          text chartCaption(captions, chart.series.length, "") font="type.meta" font-weight=500 color="ink.muted" text-align="end" overflow-wrap="anywhere" aria-hidden=true testId=`${tid}-across`
 
 component ChartScatter
   props
@@ -304,7 +317,7 @@ component ChartScatter
       for m, i in chart.marks key=m.id
         row position="absolute" inset-inline-start=`${m.x}%` top=`${m.y}%` width=0 height=0 align-items="center" justify-content="center"
           row flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" padding=2 border-style="solid" border-width="size.stroke" border-color=(m.picked or i == active ? "ink.primary" : "transparent")
-            view box-sizing="border-box" border-radius="radius.pill" width=(m.picked ? 14 : 10) height=(m.picked ? 14 : 10) border-style="solid" border-width="size.stroke" border-color=chartInk(m.tone) background-color=(m.hollow ? "surface.ground" : chartInk(m.tone))
+            view box-sizing="border-box" border-radius=(m.shape == "dot" ? "radius.pill" : 0) rotate=(m.shape == "diamond" ? "45deg" : "0deg") width=(m.picked ? 14 : 10) height=(m.picked ? 14 : 10) border-style="solid" border-width="size.stroke" border-color=chartInk(m.tone) background-color=(m.hollow ? "surface.ground" : chartInk(m.tone))
 
 component ChartRange
   props
@@ -384,7 +397,8 @@ component ChartSwatch
   props
     tone: string
     hollow: bool
+    shape: string
   view
-    view position="relative" width="space.md" height="space.md" flex-shrink=0 box-sizing="border-box" overflow="hidden" border-radius="radius.pill" border-style="solid" border-width="size.stroke" border-color=chartInk(tone) background-color=(hollow ? "transparent" : chartInk(tone)) aria-hidden=true
+    view position="relative" width="space.md" height="space.md" flex-shrink=0 box-sizing="border-box" overflow="hidden" border-radius=(shape == "dot" ? "radius.pill" : 0) rotate=(shape == "diamond" ? "45deg" : "0deg") border-style="solid" border-width="size.stroke" border-color=chartInk(tone) background-color=(hollow ? "transparent" : chartInk(tone)) aria-hidden=true
       if hollow
         view position="absolute" inset=0 background-color=chartInk(tone) opacity=0.18

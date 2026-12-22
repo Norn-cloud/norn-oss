@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { fitsLimits, pickPlan, planChoices, planFixes, planKey, planLimit, scorePlan, type PlanProblem } from "../exact/decide-plan.ts"
+import { bestPlans, fitsLimits, nearestPlan, pickPlan, planChoices, planFixes, planKey, planLimit, scorePlan, type PlanProblem } from "../exact/decide-plan.ts"
 
 const problem: PlanProblem = {
   paths: [[10, 22, 8], [12, 18, 9], [16, 30, 4]], current: [2, 2, 2], most: [5, 5, 5], locked: [false, false, false],
@@ -53,4 +53,18 @@ test("each suggested change gives a plan by itself", () => {
 test("history that does not match the schedule is refused", () => {
   expect(() => planChoices({ ...problem, paths: [[1, 2]] })).toThrow()
   expect(() => planChoices({ ...problem, paths: [] })).toThrow()
+})
+
+test("when nothing fits, the nearest plan stays inside the budget and serves the most", () => {
+  const all = every(problem), limits = { maxCost: 700, minCovered: 3 }, near = nearestPlan(planChoices(problem), limits)!
+  expect(bestPlans(planChoices(problem), limits)).toEqual([])
+  expect(near.cost).toBeLessThanOrEqual(700)
+  expect(near.covered).toBe(Math.max(...all.filter(plan => plan.cost <= 700).map(plan => plan.covered)))
+  expect(nearestPlan(planChoices(problem), { maxCost: 0, minCovered: 0 })!.cost).toBe(Math.min(...planChoices(problem).map(plan => plan.cost)))
+})
+
+test("a kept day that blocks every plan is offered for release", () => {
+  const kept = { ...problem, locked: [false, true, false] }, limits = { maxCost: 10000, minCovered: 3 }
+  expect(planFixes(kept, limits, 5).map(fix => fix.kind)).toContain("unlock")
+  expect(planFixes(problem, { maxCost: 700, minCovered: 3 }, 5).map(fix => fix.kind)).not.toContain("unlock")
 })

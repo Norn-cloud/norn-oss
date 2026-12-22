@@ -35,15 +35,21 @@ export const BindingCatalog = Norn.object(studio, {
         : true)),
     signed_in_reads: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
       ok && (op.name === "studioAppFile" || op.name === "studioView" || op.name === "workInbox" ||
-        op.name === "workQueue" || op.name === "checkStep" || op.name === "inspectImport" || op.name === "loadPlan"
+        op.name === "workQueue" || op.name === "checkStep" || op.name === "inspectImport"
         ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
           op.effect === "read"
         : true)),
     signed_in_writes: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
       ok && (op.name === "studioEdit" || op.name === "trySample" || op.name === "recordImport" ||
-        op.name === "submitStep" || op.name === "showProtected" || op.name === "applyPlan"
+        op.name === "submitStep" || op.name === "showProtected"
         ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
           op.effect === "action"
+        : true)),
+    planning_screens: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
+      ok && (op.name === "loadPlan" || op.name === "previewPlan" || op.name === "checkPlan" || op.name === "applyPlan" ||
+        op.name === "loadBudget" || op.name === "previewBudget" || op.name === "actBudget"
+        ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
+          (op.name === "applyPlan" || op.name === "actBudget" ? op.effect === "action" : op.effect === "read")
         : true)),
     signed_in_views: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
       ok && (op.name === "studioAccess" || op.name === "installedViews" || op.name === "reportEvidence" ||
