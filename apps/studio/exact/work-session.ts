@@ -477,7 +477,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
       }))
     },
     read: async type => {
-      if (!type.startsWith(adapter.namespace + ".")) throw Error("Wrong application")
+      if (!type.startsWith(adapter.namespace + ".") && !adapter.reads?.includes(type)) throw Error("Wrong application")
       const pages = shared?.get(type) ?? readRows(read, active.org + "/" + active.env, type)
       shared?.set(type,pages)
       reading++
