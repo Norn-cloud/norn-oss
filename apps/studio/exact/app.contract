@@ -919,6 +919,6 @@ component App
                                       else if data == "@route.connectors"
                                         Connectors(expected=identity.workspacePin)
                                       else if inspectingData and (e.name == "studio" or e.params.page == data)
-                                        Studio(inventory=(c.work.local ? c.datasets : access.datasets), page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
+                                        Studio(inventory=(c.work.local ? c.datasets : access.datasets), connect=studioPages.map(p => p.id).includes("@route.connectors"), page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
           FrameOverview()
             FrameSpaces(panels="panel-")

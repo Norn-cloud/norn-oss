@@ -7,19 +7,36 @@ const event = (id: string, at: number | string, more: Partial<TimelineInput> = {
 const base = { locale: "en", now: time(22, 18), open: [] as string[], foldTitle: (events: readonly TimelineInput[]) => "Changed " + events.length }
 const outline = (events: TimelineInput[], more = {}) => timelineData(events, { ...base, ...more }).rows.map(row => row.kind + ":" + (row.title || row.time || row.count))
 
+test("a plain event is no stop and never folds, and equal minutes show seconds in an ungrouped line", () => {
+  const events = [event("a", time(22, 9) + 9000), event("b", time(22, 9)), event("c", time(22, 8)), event("d", "2026-12-20", { plain: true, fold: "x" })]
+  const { rows, count } = timelineData(events, { ...base, grouped: false })
+  expect(rows.map(row => [row.stop, row.plain, row.time])).toEqual([[0, false, "09:00:09"], [1, false, "09:00:00"], [2, false, "08:00"], [-1, true, ""]])
+  expect(count).toBe(3)
+  expect(outline(["e", "f", "g"].map(id => event(id, "2026-12-20", { plain: true, fold: "x" })))).toEqual(["day:3", "event:e", "event:f", "event:g"])
+})
+
 test("events are newest first under their day, with today and yesterday named", () => {
   const { rows } = timelineData([event("b", time(21)), event("a", time(22)), event("c", "2026-12-21")], base)
   expect(rows.map(row => [row.kind, row.near, row.title])).toEqual([["day", "today", ""], ["event", "today", "a"], ["day", "yesterday", ""], ["event", "yesterday", "b"], ["event", "yesterday", "c"]])
   expect(rows.map(row => row.time)).toEqual(["", "09:00", "", "09:00", ""])
 })
 
-test("neighbours with the same key fold in one hour, and a refusal is never folded away", () => {
-  const same = [1, 2, 3, 4].map(i => event("s" + i, time(22, 9, 50 - i), { fold: "sam" }))
+test("events with one key fold while each is within an hour of the next, whatever happens between them", () => {
+  const same = [1, 2, 3, 4].map(i => event("s" + i, time(22, 9, 50 - i), { fold: "till" }))
   expect(outline(same)).toEqual(["day:4", "fold:Changed 4"])
-  expect(outline(same, { open: ["fold:s1"] })).toEqual(["day:4", "fold:Changed 4", "event:s1", "event:s2", "event:s3", "event:s4"])
-  expect(outline(same.slice(0, 2))).toEqual(["day:2", "event:s1", "event:s2"])
-  expect(outline(same.map((item, i) => i === 1 ? { ...item, refused: true } : item))).toEqual(["day:4", "event:s1", "event:s2", "event:s3", "event:s4"])
-  expect(outline([...same, event("t", time(22, 8, 59), { fold: "sam" })])).toEqual(["day:5", "fold:Changed 4", "event:t"])
+  expect(outline(same, { open: ["fold:s4"] })).toEqual(["day:4", "fold:Changed 4", "event:s1", "event:s2", "event:s3", "event:s4"])
+  expect(outline(same.map((item, i) => i === 1 ? { ...item, refused: true } : item))).toEqual(["day:4", "fold:Changed 3", "event:s2"])
+  const mixed = [event("a", time(22, 11, 2), { fold: "till", initials: "MA", tone: "violet" }), event("x", time(22, 11), { fold: "other" }), event("b", time(22, 10, 2), { fold: "till", initials: "SR", tone: "sky" }), event("c", time(22, 9, 1), { fold: "till" })]
+  expect(outline(mixed)).toEqual(["day:4", "fold:Changed 2", "event:x", "event:c"])
+  const fold = timelineData(mixed, base).rows[1]!
+  expect([fold.time, fold.count, fold.initials, fold.tone]).toEqual(["11:02", 2, "", "neutral"])
+})
+
+test("a quiet gap counts from the oldest event above it, and an hour heading counts what stands under it", () => {
+  const gaps = [event("a", time(22, 12), { fold: "k" }), event("x", time(22, 11, 50)), event("b", time(22, 11, 10), { fold: "k" }), event("c", time(22, 9, 5))]
+  expect(outline(gaps)).toEqual(["day:4", "fold:Changed 2", "event:x", "quiet:2", "event:c"])
+  const busy = Array.from({ length: 12 }, (_, i) => event("e" + i, time(22, 11, 5) - i * 600000, { fold: i < 4 ? "k" : "" }))
+  expect(timelineData(busy, base).rows.filter(row => row.kind === "hour").map(row => [row.time, row.count])).toEqual([["11:00", 4], ["10:00", 3], ["09:00", 5]])
 })
 
 test("quiet hours and days are stated only when the caller knows the record is whole", () => {

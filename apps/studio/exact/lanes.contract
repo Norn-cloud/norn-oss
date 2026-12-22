@@ -1,0 +1,201 @@
+use Dot, IconSmall, Writing, counted, glyph from "./controls.contract"
+use chartInk from "./chart.contract"
+use softColor, tagInk from "./registry.contract"
+use countWord, refusedWord from "./timeline.contract"
+
+shape LaneStop
+  key: string
+  lane: number
+  at: number
+  id: string
+  kind: string
+  x: number
+  width: number
+  from: number
+  to: number
+  ids: string[]
+  title: string
+  detail: string
+  when: string
+  count: number
+  hours: number
+  minutes: number
+  initials: string
+  icon: string
+  tone: string
+  refused: number
+  unknown: bool
+  running: bool
+  before: bool
+  after: bool
+
+shape Lane
+  id: string
+  label: string
+  initials: string
+  icon: string
+  stops: LaneStop[]
+
+shape LanesData
+  ready: bool
+  more: number
+  now: number
+  first: string
+  last: string
+  lanes: Lane[]
+
+shape LaneEvent
+  kind: string
+  id: string
+  from: number
+  to: number
+
+fn hoursWord(n: number, lang: string): string = counted(n, lang, t("1 hour"), t("2 hours"), t("hours (few)"), t("hours (many)"), t("hours"))
+fn daysWord(n: number, lang: string): string = counted(n, lang, t("1 day"), t("2 days"), t("days (few)"), t("days (many)"), t("days"))
+fn minutesWord(n: number, lang: string): string = counted(n, lang, t("1 minute"), t("2 minutes"), t("minutes (few)"), t("minutes (many)"), t("minutes"))
+fn lasted(s: LaneStop, lang: string): string = s.kind != "bar" or s.unknown ? "" : t("For") + " " + [s.hours >= 24 ? daysWord(floor(s.hours / 24), lang) : "", s.hours % 24 > 0 ? hoursWord(s.hours % 24, lang) : "", s.hours < 24 and (s.minutes > 0 or s.hours == 0) ? minutesWord(s.minutes, lang) : ""].filter(part => part != "").join(" " + t("and") + " ")
+fn stopTitle(s: LaneStop, lang: string): string = s.kind == "group" ? countWord(s.count, lang) : s.title
+fn stopFacts(s: LaneStop, lang: string): string = [s.unknown ? t("Start not known") : "", s.unknown and s.when != "" ? t("Until") + " " + s.when : s.when, lasted(s, lang), s.running ? t("Still running") : "", s.detail].filter(part => part != "").join(" · ")
+fn stopRefused(s: LaneStop, lang: string): string = s.refused == 0 ? "" : s.kind == "group" ? refusedWord(s.refused, lang) : t("Refused")
+fn stopSpoken(s: LaneStop, lang: string): string = [stopTitle(s, lang), stopRefused(s, lang), stopFacts(s, lang)].filter(part => part != "").join(", ")
+fn fade(left: bool, right: bool): string = left and right ? "linear-gradient(to right, transparent, black 15%, black 85%, transparent)" : left ? "linear-gradient(to right, transparent, black 15%)" : right ? "linear-gradient(to right, black 85%, transparent)" : "none"
+
+component Lanes
+  props
+    data: LanesData
+    label: string
+    selected: string
+    act: action
+    tid: string
+  resource page = exactPage() as shape Writing
+  state active = ""
+  state held = false
+  derive rtl = page.dir == "rtl"
+  derive all = data.lanes.map(l => l.stops).flat()
+  derive here = all.filter(s => s.key == active)
+  derive chosen = all.filter(s => selected != "" and s.ids.includes(selected))
+  derive told = here.length > 0 ? here : chosen.slice(0, 1)
+  action pick(key: string)
+    active = key
+  action hovered(on: bool)
+    if !on and !held
+      active = ""
+  action settle
+    match first(chosen.concat(all))
+      case some(s)
+        active = s.key
+      case none
+        active = ""
+  action enter
+    held = true
+    if here.length == 0
+      settle()
+  action leave
+    held = false
+    active = ""
+  action open(s: LaneStop)
+    active = s.key
+    act(LaneEvent(kind=(s.kind == "group" ? "range" : "open"), id=s.id, from=s.from, to=s.to))
+  action go(stops: LaneStop[], at: number)
+    match first(stops.slice(max(0, min(stops.length - 1, at)), max(0, min(stops.length - 1, at)) + 1))
+      case some(s)
+        active = s.key
+      case none
+        held = true
+  action pressed(k: string)
+    match first(told)
+      case some(s)
+        let row = all.filter(o => o.lane == s.lane)
+        if k == "ArrowRight" or k == "ArrowLeft"
+          preventDefault()
+          go(row, s.at + ((k == "ArrowRight") == rtl ? -1 : 1))
+        else if k == "Home" or k == "End"
+          preventDefault()
+          go(row, k == "Home" ? 0 : row.length - 1)
+        else if k == "ArrowDown" or k == "ArrowUp"
+          preventDefault()
+          let next = k == "ArrowDown" ? first(all.filter(o => o.lane > s.lane)) : all.filter(o => o.lane < s.lane).at(-1)
+          match next
+            case some(n)
+              let line = all.filter(o => o.lane == n.lane)
+              go(line, line.filter(o => o.x < s.x).length)
+            case none
+              held = true
+        else if k == "Enter" or k == " "
+          preventDefault()
+          open(s)
+      case none
+        settle()
+  view
+    if data.ready
+      column gap="space.sm" min-width=0 testId=tid
+        column gap="space.hair" min-height="rail.tileHeight" justify-content="flex-end" min-width=0 aria-live="polite" testId=`${tid}-readout`
+          match first(told)
+            case some(s)
+              row gap="space.sm" align-items="center" min-width=0
+                for l in data.lanes.slice(s.lane, s.lane + 1) key=l.id
+                  text `${l.label} · ${stopTitle(s, page.lang)}` font="type.strong" color="ink.primary" min-width=0 overflow-wrap="anywhere"
+                if s.refused > 0
+                  view class=Dot background-color="viz.rose" aria-hidden=true
+                  text stopRefused(s, page.lang) font="type.meta" color="ink.primary" flex-shrink=0
+              text stopFacts(s, page.lang) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            case none
+              text `${data.first} – ${data.last}` font="type.meta" color="ink.muted"
+        column id=`${tid}-plot` role="listbox" tabindex=0 aria-label=label aria-activedescendant=(here.length == 0 ? "" : `${tid}-at-${active}`) min-width=0 border-radius="radius.row" hover=hovered focus=enter blur=leave key=pressed testId=`${tid}-plot`
+          :focus-visible
+            outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+          for l, i in data.lanes key=l.id
+            row role="group" aria-label=l.label height="segment.compact" align-items="center" gap="space.lg" min-width=0 border-top-width=(i == 0 ? "0px" : "space.hair") border-top-style="solid" border-top-color="line.hairline" testId=`${tid}-lane-${l.id}`
+              row flex="0 0 30%" max-width="rail.wide" min-width=0 gap="space.sm" align-items="center" aria-hidden=true
+                if l.initials != ""
+                  text l.initials font="type.meta" color="ink.muted" flex-shrink=0
+                else if l.icon != ""
+                  image glyph(l.icon) class=IconSmall color="ink.muted" flex-shrink=0
+                text l.label font="type.row" color="ink.primary" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=l.label
+              view position="relative" flex=1 min-width=0 height="100%"
+                view position="absolute" top="50%" inset-inline-start=0 width="100%" height="space.hair" background-color="line.hairline" aria-hidden=true
+                if data.now >= 0
+                  view position="absolute" top=0 bottom=0 inset-inline-start=`${data.now}%` width="space.hair" background-color="ink.faint" aria-hidden=true
+                for s in l.stops key=s.key
+                  if s.kind == "bar"
+                    LaneBar(stop=s, chosen=(selected != "" and s.ids.includes(selected)), active=(active == s.key), rtl=rtl, lang=page.lang, pick=pick, press=open, tid=tid)
+                  else
+                    LaneMark(stop=s, chosen=(selected != "" and s.ids.includes(selected)), active=(active == s.key), lang=page.lang, pick=pick, press=open, tid=tid)
+        row gap="space.lg" min-width=0 aria-hidden=true
+          view flex="0 0 30%" max-width="rail.wide" min-width=0
+          row flex=1 min-width=0 justify-content="space-between" gap="space.sm"
+            text data.first font="type.meta" color="ink.muted" white-space="nowrap"
+            text data.last font="type.meta" color="ink.muted" white-space="nowrap"
+        if data.more > 0
+          text counted(data.more, page.lang, t("1 more is not shown"), t("2 more are not shown"), t("more are not shown (few)"), t("more are not shown (many)"), t("more are not shown")) font="type.meta" color="ink.muted" testId=`${tid}-more`
+
+component LaneBar
+  props
+    stop: LaneStop
+    chosen: bool
+    active: bool
+    rtl: bool
+    lang: string
+    pick: action
+    press: action
+    tid: string
+  view
+    row id=`${tid}-at-${stop.key}` role="option" aria-selected=chosen aria-label=stopSpoken(stop, lang) press=press(stop) tabindex=-1 pointermove=pick(stop.key) position="absolute" top=0 bottom=0 inset-inline-start=`${stop.x}%` width=`${stop.width}%` min-width="space.md" align-items="center" cursor="pointer" testId=`${tid}-${stop.key}`
+      view position="relative" flex=1 height=(chosen or active ? "size.iconMicro" : "space.md") border-radius="radius.pill" background-color=chartInk(stop.tone) mask-image=fade(rtl ? stop.after : stop.before, rtl ? stop.before : stop.after)
+
+component LaneMark
+  props
+    stop: LaneStop
+    chosen: bool
+    active: bool
+    lang: string
+    pick: action
+    press: action
+    tid: string
+  derive tall = stop.kind == "group" or stop.initials != ""
+  view
+    row id=`${tid}-at-${stop.key}` role="option" aria-selected=chosen aria-label=stopSpoken(stop, lang) press=press(stop) tabindex=-1 pointermove=pick(stop.key) position="absolute" top=0 bottom=0 inset-inline-start=`${stop.x}%` width=0 z-index=1 align-items="center" justify-content="center" cursor="pointer" testId=`${tid}-${stop.key}`
+      row flex-shrink=0 width="size.iconHero" height="100%" align-items="center" justify-content="center"
+        row flex-shrink=0 min-width=(tall ? "size.line" : "size.iconSmall") height=(tall ? "size.line" : "size.iconSmall") padding-inline=(tall ? "focus.ring" : "0px") box-sizing="border-box" align-items="center" justify-content="center" border-radius=(stop.refused > 0 and !tall ? "radius.mark" : "radius.pill") border-style="solid" border-width="focus.ring" border-color=(chosen or active ? "ink.primary" : stop.refused > 0 ? "viz.rose" : "surface.island") background-color=(tall ? softColor(stop.tone) : stop.refused > 0 ? "surface.island" : chartInk(stop.tone))
+          if tall
+            text (stop.kind == "group" ? formatNumber(stop.count, "decimal") : stop.initials) font="type.meta" color=tagInk(stop.tone) white-space="nowrap" font-variant-numeric="tabular-nums"

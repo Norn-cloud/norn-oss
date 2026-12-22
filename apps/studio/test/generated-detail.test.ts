@@ -132,7 +132,7 @@ test("the next step on a linked record is offered to the person who may take it,
   const asked = await see("user:kim", "pending")
   expect(asked.onward).toEqual([{ id: "receivables.decide_allocation", label: "Decide allocation", page: "g-receivables-allocation-proposal", record: "P-1" }])
   expect([asked.visual, asked.parts.total]).toEqual(["part", "$1,250.50"])
-  expect(asked.dates.stops.map(stop => [stop.shown, stop.place])).toEqual([["20 Dec 2026", "past"], ["31 Dec 2026", "ahead"]])
+  expect(asked.dates.stops.map(stop => [stop.shown, stop.place])).toEqual([["20 Dec 2026, 09:00 UTC", "past"], ["31 Dec 2026", "ahead"]])
   expect((await see("user:sam", "pending")).onward).toEqual([])
   const settled = await see("user:kim", "applied")
   expect([settled.onward, settled.dates.ready]).toEqual([[], false])

@@ -25,7 +25,8 @@ const actor = {
 const pin = JSON.stringify(workspaceScope(actor))
 const entityArtifact = {
   kind: "entity",
-  payload: { objectType: { name: "ops.Order", properties: [{ id: "id", type: { kind: "text" } }] } },
+  payload: { objectType: { name: "ops.Order", properties: [{ id: "id", type: { kind: "text" } }] },
+    extensions: { "norn.v2/1.0.0": { object: { name: "ops.Order", properties: { id: { type: { kind: "text", maxBytes: 64 } } } } } } },
 }
 const mappingArtifact = {
   kind: "mapping",
@@ -37,11 +38,14 @@ const mappingArtifact = {
   },
 }
 const flowArtifact = { kind: "flow", artifactId: "ops.daily", payload: { flow: { id: "ops.daily" } } }
+const policyArtifact = { kind: "policy", artifactId: "ops.policy", payload: { rules: [
+  { id: "ops.read", actions: ["norn.read"], resourceType: "ops.Order", allOf: [{ role: { anyOf: ["ops_reader"] } }] },
+] } }
 const catalog = {
   version: 1,
   admitted: true,
   receiptSha256: "b".repeat(64),
-  artifacts: [entityArtifact, mappingArtifact, flowArtifact],
+  artifacts: [entityArtifact, mappingArtifact, flowArtifact, policyArtifact],
 }
 
 test("shellReads requires valid OpenAPI paths and defaults unsupported for signed runtimes", () => {
@@ -277,6 +281,7 @@ test("installedStudio skips unsupported flow reads by default while preserving c
     expect(ontology.home).toBe("Ontology")
     expect(ontology.pages.map(page => page.id)).toEqual(["Data lake", "Ontology", "Mappings", "Lineage", "Connectors"])
     expect(ontology.types.map(type => type.id)).toEqual(["ops.Order"])
+  expect(ontology.types[0]?.facts?.roles).toEqual([{ id: "ops_reader", label: "Ops reader", reads: "all", actions: "", limited: "" }])
     expect(ontology.datasets).toEqual([])
     expect(requested.some(path => path.includes("definitions:list"))).toBe(false)
 

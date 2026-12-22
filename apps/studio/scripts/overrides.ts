@@ -36,7 +36,6 @@ const declared: readonly Declaration[] = [
   custom({ screen: "DashboardsEmpty", reason: "First step for saved dashboards, shown until one exists; it lists no records" }),
   custom({ screen: "Operations", reason: "Sample overview, kept until the generated dashboard covers its figures" }),
   custom({ screen: "CashDesk", reason: "Sample till page, kept until the generated cash count covers it" }),
-  override({ screen: "grid.contract", part: "GridLight", option: "box-shadow", value: '(active ? "inset 0 0 0 2px rail.focus" : "none")', reason: "Ring on the current cell; the grid holds focus, so no focus style reaches the cell" }),
 ]
 export default declared
 
@@ -51,8 +50,16 @@ export const offered = {
   Timeline: "Shared time line; Activity and record history take it next",
   TimelineHead: "Shared time line; Activity and record history take it next",
   TimelineItem: "Shared time line; Activity and record history take it next",
+  TimelineBody: "Shared time line; Activity and record history take it next",
+  TimelinePlain: "Shared time line; Activity and record history take it next",
   TimelineNode: "Shared time line; Activity and record history take it next",
   ActivityStrip: "Shared time line; Activity and record history take it next",
+  Lanes: "Shared lanes; Activity and Process take it next",
+  LaneBar: "Shared lanes; Activity and Process take it next",
+  LaneMark: "Shared lanes; Activity and Process take it next",
+  Calendar: "Shared month calendar; collections with dates take it next",
+  CalendarCell: "Shared month calendar; collections with dates take it next",
+  CalendarBar: "Shared month calendar; collections with dates take it next",
   RailSwitcher: "Shell part for another app's own root, used by the second-root fixture",
   RailSection: "Shell part for another app's own root, used by the second-root fixture",
 } as const satisfies Readonly<Record<string, string>>
