@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert"
 import { randomBytes } from "node:crypto"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 import { inflateRawSync } from "node:zlib"
@@ -25,6 +25,10 @@ function summary(samples) {
   const values = [...samples].sort((a, b) => a - b)
   const q = (p) => round(values[Math.ceil(values.length * p) - 1])
   return { n: values.length, p50: q(0.5), p95: q(0.95), p99: q(0.99), max: q(1) }
+}
+function heldKiB(pid) {
+  const held = readFileSync("/proc/" + pid + "/smaps_rollup", "utf8").match(/^Private_Dirty:\s+(\d+) kB$/m)
+  return Number(held[1])
 }
 async function start(scratch) {
   const secret = randomBytes(32).toString("hex")
@@ -52,7 +56,7 @@ async function start(scratch) {
   const headers = { "x-norn-dev-token": secret, "x-norn-actor": "clerk-1", "x-norn-roles": "member,clerk" }
   return { child, base, headers }
 }
-async function measure({ base, headers }) {
+async function measure({ child, base, headers }) {
   let sent = 0
   const act = async (name, bin, qty) => {
     const response = await fetch(base + "/v2/actions/inventory." + name + query, {
@@ -69,6 +73,7 @@ async function measure({ base, headers }) {
   let quantity = 20000
   const fanout = async (subscriptions, path) => {
     const sockets = []
+    const heldBefore = heldKiB(child.pid)
     let waiting = 0
     let shows = (text) => text.includes('"type":"snapshot"')
     let settle
@@ -109,6 +114,7 @@ async function measure({ base, headers }) {
       }
     }
     await ready
+    const heldOpen = heldKiB(child.pid)
     const confirmed = []
     const first = []
     const last = []
@@ -125,11 +131,14 @@ async function measure({ base, headers }) {
       first.push(Math.min(...arrivals) - began)
       last.push(Math.max(...arrivals) - began)
     }
+    const heldAfter = heldKiB(child.pid)
     for (const socket of sockets) socket.close()
     return {
       subscriptions,
       updated: interested,
+      sockets: sockets.length,
       frameBytes: Math.max(...bytes),
+      heldKiB: { before: heldBefore, open: heldOpen, afterWrites: heldAfter },
       confirmedMs: summary(confirmed),
       firstUpdateMs: summary(first),
       lastUpdateMs: summary(last),
