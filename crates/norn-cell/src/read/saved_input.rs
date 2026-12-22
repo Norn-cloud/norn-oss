@@ -331,36 +331,43 @@ impl<E: SqlEngine> HostReader<'_, E> {
             return Ok(unknown());
         };
         let mut labels = found.confidential;
+        let mut current = Vec::with_capacity(written.len());
         for (row, marks) in business_rows(receipt).zip(&written) {
-            if row.version != 1 {
-                continue;
-            }
-            let Some(identity) = proven(self.identity_properties(&row.object_type).map(Some))?
-            else {
-                return Ok(unknown());
-            };
-            for property in identity {
-                labels.extend(
-                    marks
-                        .properties
-                        .get(&property)
-                        .into_iter()
-                        .flatten()
-                        .cloned(),
-                );
-                labels.extend(self.declared_labels(saved, &row.object_type, &property)?.1);
-            }
-        }
-        for row in business_rows(receipt) {
             let world = row.fork_world.as_deref().unwrap_or(saved.world);
-            let current = proven(self.root_row(world, &row.object_type, &row.key))?;
-            if let Some((concrete, _, _)) = current {
-                let Some(marks) = self.row_marks(world, &concrete, &row.key, None)? else {
-                    return Ok(unknown());
-                };
-                written.push(marks);
+            let latest = match proven(self.root_row(world, &row.object_type, &row.key))? {
+                Some((concrete, _, _)) => {
+                    let Some(latest) = self.row_marks(world, &concrete, &row.key, None)? else {
+                        return Ok(unknown());
+                    };
+                    Some(latest)
+                }
+                None => None,
+            };
+            if row.version == 1 {
+                for marks in std::iter::once(marks).chain(&latest) {
+                    let identity = self.identity_properties(&marks.object_type).map(Some);
+                    let Some(identity) = proven(identity)? else {
+                        return Ok(unknown());
+                    };
+                    for property in identity {
+                        labels.extend(
+                            marks
+                                .properties
+                                .get(&property)
+                                .into_iter()
+                                .flatten()
+                                .cloned(),
+                        );
+                        labels.extend(
+                            self.declared_labels(saved, &marks.object_type, &property)?
+                                .1,
+                        );
+                    }
+                }
             }
+            current.extend(latest);
         }
+        written.extend(current);
         if found.sources.types.is_empty() {
             written.retain(|row| {
                 found
