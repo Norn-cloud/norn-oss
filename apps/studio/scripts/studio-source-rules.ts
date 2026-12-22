@@ -1,5 +1,5 @@
 import type { SourceRule, SourceTest } from "../exact/studio-schema.ts"
-import { atScale, exactValue, numeric, type Measure } from "../exact/formula.ts"
+import { amountText, atScale, exactValue, numeric, type Measure } from "../exact/formula.ts"
 import { isRecordDate } from "../exact/record-model.ts"
 import { checkedPart, reviewRows, rowApplies, ruleBench, usedMeasures, type PastRecord, type PastReport, type RuleExample, type RuleRow } from "../exact/rule-table.ts"
 import type { CellRow } from "../exact/work-items.ts"
@@ -112,6 +112,7 @@ export async function tryPast(object: SourceObject, live: SourceObject, source: 
   }
 }
 
+const typedText = (field: Measure, value: string) => numeric(field.kind) ? amountText({ kind: field.kind, scale: field.scale, currency: "" }, value) : value
 const samples: Record<Measure["kind"], string> = { text: "Sample", int: "1", bool: "false", date: "2026-01-15", money: "1", decimal: "1" }
 
 export function sourceRuleTable(f: Form, { project, people, editor }: Context, { object: id, modules, waiting, live, readPast }: SourceTable) {
@@ -142,16 +143,19 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   for (const field of inputsOf) {
     if (field.kind === "bool") f.select("try.value." + field.key, field.label, yesNo.map(({ id, label }) => choice(id === "yes" ? "true" : "false", label)), String(allowed[field.key] ?? "false"))
     else if (field.values?.length) f.select("try.value." + field.key, field.label, field.values.map(({ id, label }) => choice(id, label)), String(allowed[field.key] ?? field.values[0]!.id))
-    else f.field("try.value." + field.key, field.label, String(allowed[field.key] ?? samples[field.kind]))
+    else f.field("try.value." + field.key, field.label, typedText(field, String(allowed[field.key] ?? samples[field.kind])))
   }
   const inputs = (changes: Record<string, string>) => f.panel.fields.map(field => changes[field.key] ?? field.value)
-  const fill = (action: string, values: Record<string, string>) => inputs({ "try.action": action, ...Object.fromEntries(Object.entries(values).map(([key, value]) => ["try.value." + key, value])) })
+  const fill = (action: string, values: Record<string, string>) => inputs({ "try.action": action, ...Object.fromEntries(Object.entries(values).map(([key, value]) => {
+    const field = inputsOf.find(item => item.key === key)
+    return ["try.value." + key, field ? typedText(field, value) : value]
+  })) })
   const sample = (example: RuleExample | undefined) => example ? fill(example.action, Object.fromEntries(Object.entries(example.record).map(([key, value]) => [key, String(value)]))) : []
   const bench = ruleBench(fields), partsOf = (test: SourceTest | undefined | null) => test ? editedRow({ object: id, key: "", label: "", by: "", at: "", ...test }).parts : []
   const written = [...rows, ...rows.map(row => ({ ...row, parts: [...partsOf(sourceOf(row)), ...partsOf(editOf(row.key)?.source)] }))]
   f.panel.sheet = {
     rows: rows.map(({ source: _, edited: __, clash: ___, ...row }) => row), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
-    paths: actions.map(action => ({ action: action.id, steps: [action.id] })), complete: report.complete, findings: report.findings, gaps: report.gaps, blocked: report.blocked,
+    paths: actions.map(action => ({ action: action.id, steps: [action.id] })), complete: report.complete, findings: report.findings, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })), saved: [],
     origins: rows.map(row => {
       const edit = editOf(row.key)
@@ -214,7 +218,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
     for (let next = 2; taken.has(key); next++) key = base.slice(0, 21) + "_" + next
     return { item: key, ...save({ key, label, on, person: "", either: false, off: false, parts: [{ id: "new", need: true, ...condition(v) }] }, null) }
   })
-  f.action("restore", "Use the source rule", v => {
+  f.action("restore", "Go back to the original rule", v => {
     const row = target(v)
     store(others(row.key))
     return { item: row.source ? row.key : "", message: "" }

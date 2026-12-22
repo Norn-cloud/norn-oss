@@ -1,6 +1,7 @@
 import { behaviorText } from "./behavior-locale.ts"
 import { gridData, type GridColumnInput, type GridData, type GridInputValue, type GridOption, type GridSourceRow, type GridValueInput } from "./grid.ts"
 import { amountText, recordCurrency } from "./formula.ts"
+import { localDate } from "./record-model.ts"
 import { ordered, ruleBench, trialRow, typedRecord, usedMeasures, type CellOperator, type RuleField, type PastRecord, type PastReport, type RuleFinding, type RuleInput, type RulePart, type RuleProof, type RuleRow, type RuleSheet } from "./rule-table.ts"
 
 export type RulePlace = { row: string; column: string }
@@ -36,7 +37,7 @@ export function ruleWords(locale: string, measures: readonly RuleField[]) {
     behaviorText(text, locale).replace(/\{(\w+)\}/g, (_, key: string) => "\u2068" + String(values[key] ?? "") + "\u2069")
   const amount = (value: number) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
   const bench = ruleBench(measures), measured = (key: string) => bench.measure(key)
-  const shownValue = (field: RuleField, value: string) => field.kind === "bool" ? behaviorText(value === "true" ? "Yes" : "No", locale) : valueName(field, value) ?? amountText(field, value)
+  const shownValue = (field: RuleField, value: string) => field.kind === "bool" ? behaviorText(value === "true" ? "Yes" : "No", locale) : valueName(field, value) ?? (field.kind === "date" ? localDate(value, locale) : amountText(field, value))
   const valueName = (field: RuleField, id: string) => {
     const value = field.values?.find(item => item.id === id)
     return value && (locale.startsWith("ar") && value.arabic || value.label)
@@ -46,6 +47,10 @@ export function ruleWords(locale: string, measures: readonly RuleField[]) {
   const spoken = (parts: RulePart[], either: boolean) => parts.map(part => measured(part.field).label + " · " + written(measured(part.field), part)).join(either ? " " + say("or") + " " : ", ")
   const allowed = (part: RulePart) => say((measured(part.field).kind === "date" && dateAllows[part.operator]) || allows[part.operator], { name: measured(part.field).label, value: against(measured(part.field), part) })
   const stated = (parts: RulePart[], either: boolean) => parts.length === 1 ? allowed(parts[0]!).replace(/\.$/, "") : spoken(parts, either)
+  const firstly = (parts: RulePart[], either: boolean, field: string) => {
+    const text = parts.length === 1 && parts[0]!.field === field ? written(measured(field), parts[0]!) : spoken(parts, either)
+    return parts.length === 1 && parts[0]!.field === field ? text[0]!.toLowerCase() + text.slice(1) : text
+  }
   const only = (entries: [number, string][]) => entries.filter(([count]) => count > 0).map(([count, text]) => say(text, { count: amount(count) }))
   const missed = (past: PastReport) => only([
     [past.missing, "{count} could not be checked: you cannot see a value these rules need, or it was never filled in."],
@@ -53,11 +58,11 @@ export function ruleWords(locale: string, measures: readonly RuleField[]) {
     [past.silent, "{count} could not be checked: the engine gave no answer."],
     [past.skipped, "{count} older ones left out: one run checks the newest records."],
   ])
-  return { say, amount, bench, measured, shownValue, against, written, spoken, allowed, stated, only, missed }
+  return { say, amount, bench, measured, shownValue, against, written, spoken, allowed, stated, firstly, only, missed }
 }
 
 export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[], proof: RuleProof, at: RulePlace, narrow: boolean): RuleGrid {
-  const { say, amount, bench, measured, shownValue, written, allowed, stated, only, missed } = ruleWords(locale, sheet.measures)
+  const { say, amount, bench, measured, shownValue, written, allowed, stated, firstly, only, missed } = ruleWords(locale, sheet.measures)
   const place = new Map(sheet.rows.map((row, i) => [row.key, i + 1]))
   const actionName = (id: string) => behaviorText(sheet.actions.find(item => item.id === id)?.label ?? id, locale)
   const listed = (rows: string[]) => rows.map(key => place.get(key)).filter(Boolean).join(", ")
@@ -71,10 +76,6 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const notices: RuleNotice[] = [
     ...sheet.blocked.map(action => ({ row: "", wrong: true, text: say("Nothing can pass {action}. Together these rules refuse every record.", { action: actionName(action) }) })),
     ...[...sheet.findings].sort((left, right) => Number(left.kind === "partial") - Number(right.kind === "partial")).map(item => ({ row: item.key, wrong: item.kind !== "partial", text: say("Row {row}", { row: place.get(item.key)! }) + " · " + finding(item) })),
-    ...sheet.gaps.map(gap => ({ row: gap.above, wrong: false, text: say("Between rows {above} and {below}, {field} {range} is in neither.", {
-      above: place.get(gap.above)!, below: place.get(gap.below)!, field: measured(gap.field).label,
-      range: gap.from === gap.to ? amountText(measured(gap.field), gap.from) : say("{from} to {to}", { from: amountText(measured(gap.field), gap.from), to: amountText(measured(gap.field), gap.to) }),
-    }) + (gap.action === "create" ? "" : " · " + actionName(gap.action)) })),
     ...(sheet.complete ? [] : [{ row: "", wrong: false, text: say("There are too many combinations to look for overlaps here. Test the records you care about.") }]),
   ]
   const answer = proof.outcome ? {
@@ -123,12 +124,13 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const origins = new Map(sheet.origins.map(item => [item.row, item]))
   const words = sheet.rows.map((row): RuleWords => {
     const origin = origins.get(row.key), [only] = row.parts, sole = row.parts.length === 1 && !row.person && only
-    const who = origin && { name: origin.person, date: origin.at }
-    const source = origin?.source.length ? stated(origin.source, row.either) : "", before = origin?.before.length ? stated(origin.before, row.either) : ""
+    const who = origin && { name: origin.person, date: localDate(origin.at, locale) }
+    const source = origin?.source.length ? stated(origin.source, row.either) : "", field = row.parts[0]?.field ?? ""
+    const first = origin?.source.length ? firstly(origin.source, row.either, field) : "", before = origin?.before.length ? firstly(origin.before, row.either, field) : ""
     return {
       row: row.key, state: origin?.state ?? "", needs: sole ? allowed(only) : "",
       story: !origin || origin.state === "source" ? "" : origin.state === "clash" ? source ? say("The source changed this rule too. It now says: {rule}. Publishing waits until you choose.", { rule: source }) : say("The source no longer has this rule. Publishing waits until you choose.")
-        : say(origin.state === "added" ? "Added by {name} on {date}." : "Changed by {name} on {date}.", who!) + (source ? " " + say("The source says: {rule}.", { rule: source }) : "") + (before && before !== source ? " " + say("Before this change: {rule}.", { rule: before }) : ""),
+        : say(origin.state === "added" ? "Added by {name} on {date}." : "Changed by {name} on {date}.", who!) + (first ? " " + say("Originally: {rule}.", { rule: first }) : "") + (before && before !== first ? " " + say("Before this change: {rule}.", { rule: before }) : ""),
       money: row.parts.some(part => !part.other && measured(part.field).currency === recordCurrency) ? say("Each record keeps its own currency, so this amount is in whichever currency the record uses. Add a rule that refuses other currencies to fix it to one.") : "",
     }
   })
