@@ -5,6 +5,7 @@ use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.cont
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordFields, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
+use ActivityScreen, RecordChanges from "./activity.contract"
 
 shape Membership
   id: string
@@ -85,6 +86,7 @@ shape WorkDetail
   activity: ActivityEntry[]
   activityState: string
   activityMore: bool
+  activityType: string
 
 shape WorkFieldOption
   id: string
@@ -639,6 +641,8 @@ component WorkSpace
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
                 WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve)
+              else if page == "@activity" and group.pages.filter(p => p.id == page).length > 0
+                ActivityScreen(pin=pin, visit=visit)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -1712,6 +1716,8 @@ component WorkRecord
                       view height=0
                 else if tab == "history"
                   RecordActivity(entries=eventEntries(record.history), more=false)
+                else if tab == "activity" and record.activityType != ""
+                  RecordChanges(pin=pin, type=record.activityType, record=record.id)
                 else if tab == "activity" and record.activityState == "ready"
                   RecordActivity(entries=record.activity, more=record.activityMore)
                 else if tab == "activity"

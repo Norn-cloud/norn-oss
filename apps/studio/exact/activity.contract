@@ -1,0 +1,238 @@
+use glyph, Writing, IconSmall, IconControl, Dot, PillAction, Rule from "./controls.contract"
+use OptionPicker, PickItem, WorkLink from "./registry.contract"
+use Skeleton, SkeletonLine from "./shell.contract"
+use cellWord from "./record-surface.contract"
+
+shape ActivityQuery
+  type: string
+  id: string
+  person: string
+  action: string
+  period: string
+  pages: number
+  locale: string
+
+shape ActivityLine
+  id: string
+  label: string
+  before: string
+  after: string
+  state: string
+
+shape ActivityRow
+  id: string
+  kind: string
+  title: string
+  object: string
+  type: string
+  record: string
+  page: string
+  by: string
+  person: string
+  doubt: string
+  time: string
+  partial: bool
+  names: string
+  lines: ActivityLine[]
+
+shape ActivityDay
+  id: string
+  label: string
+  rows: ActivityRow[]
+
+shape ActivityFeed
+  state: string
+  days: ActivityDay[]
+  more: bool
+  stopped: string
+  type: string
+  whole: bool
+  objects: PickItem[]
+  actions: PickItem[]
+  people: PickItem[]
+
+fn kindWord(row: ActivityRow): string = row.title != "" ? row.title : row.kind == "created" ? t("Created") : t("Changed")
+fn doubtWord(doubt: string): string = doubt == "unclear" ? t("More than one action wrote this change, so no person is shown.") : t("No action or person was recorded for this change.")
+fn valueWord(value: string): string = value == "" ? t("Not set") : cellWord(value)
+fn feedGap(state: string): string = state == "denied" ? t("Your access doesn’t include this activity. Ask a workspace admin if you need it.") : state == "wide" ? t("There are too many changes to check at once. Choose one object or a shorter time.") : t("Couldn’t load activity. Try again.")
+
+component ActivityChange
+  props
+    line: ActivityLine
+  view
+    row gap="space.sm" align-items="baseline" flex-wrap="wrap" min-width=0 role="listitem" testId=`change-${line.id}`
+      text line.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      if line.state == "opaque"
+        text t("Changed") font="type.row" color="ink.primary"
+      else if line.state == "protected"
+        text t("Protected value changed") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      else
+        if line.state == "changed"
+          text valueWord(line.before) font="type.row" color="ink.muted" text-decoration="line-through" overflow-wrap="anywhere" aria-label=(t("Before") + ": " + valueWord(line.before))
+        text valueWord(line.after) font="type.row" color="ink.primary" overflow-wrap="anywhere" aria-label=((line.state == "changed" ? t("After") : line.label) + ": " + valueWord(line.after))
+
+component ActivityItem
+  props
+    entry: ActivityRow
+    named: bool
+    openRecord: action
+    pickPerson: action
+  state open = false
+  derive shown = open ? entry.lines : entry.lines.slice(0, 3)
+  action toggle
+    open = !open
+  view
+    row gap="space.lg" align-items="flex-start" min-width=0 padding-block="space.lg" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" role="listitem" testId=`activity-${entry.id}`
+      column flex=1 min-width=0 gap="space.sm"
+        row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
+          text kindWord(entry) font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+          if named
+            if entry.page != ""
+              button class=WorkLink press=openRecord(entry.page, entry.record) testId=`activity-open-${entry.id}` aria-label=(t("Open") + " " + entry.object + " " + entry.record)
+                text (entry.object + " · " + entry.record) font="type.row" color="ink.primary" overflow-wrap="anywhere" text-align="start"
+            else
+              text (entry.object + " · " + entry.record) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+        row gap="space.sm" align-items="baseline" flex-wrap="wrap" min-width=0
+          if entry.by != ""
+            if named
+              button class=WorkLink press=pickPerson(entry.person) testId=`activity-person-${entry.id}` aria-label=(t("Show changes by") + " " + entry.by)
+                text entry.by font="type.meta" color="ink.muted" overflow-wrap="anywhere" text-align="start"
+            else
+              text entry.by font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            text "·" font="type.meta" color="ink.faint" aria-hidden=true
+          if entry.time != ""
+            text entry.time font="type.meta" color="ink.muted" white-space="nowrap" direction="ltr"
+        if entry.doubt != ""
+          text doubtWord(entry.doubt) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        if entry.names != ""
+          text entry.names font="type.row" color="ink.primary" overflow-wrap="anywhere"
+        if entry.lines.length > 0
+          column gap="space.sm" min-width=0 role="list" aria-label=t("What changed")
+            for line in shown key=line.id
+              ActivityChange(line=line)
+        if entry.lines.length > 3
+          button class=WorkLink press=toggle aria-expanded=open align-self="flex-start" testId=`activity-more-${entry.id}`
+            text (open ? t("Show fewer fields") : t("Show all fields") + ` · ${entry.lines.length}`) font="type.meta"
+        if entry.partial
+          row gap="space.sm" align-items="center" min-width=0
+            image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
+            text t("Some details are hidden from you") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
+component ActivityList
+  props
+    feed: ActivityFeed
+    named: bool
+    busy: bool
+    openRecord: action
+    pickPerson: action
+    older: action
+    retry: action
+  view
+    if feed.state != "ready"
+      column gap="space.lg" align-items="flex-start" min-width=0 testId="activity-unavailable"
+        text feedGap(feed.state) font="type.row" color="ink.muted" role="status" overflow-wrap="anywhere"
+        if feed.state != "denied" and feed.state != "wide"
+          button class=PillAction press=retry disabled=busy testId="activity-retry"
+            text t("Try again")
+    else if feed.days.length == 0
+      text t("No changes to show.") font="type.row" color="ink.muted" role="status" testId="activity-empty"
+    else
+      column gap="space.xl" min-width=0 aria-busy=busy testId="activity-list"
+        for day in feed.days key=day.id
+          column min-width=0 gap="space.sm"
+            text day.label font="type.meta" color="ink.muted" role="heading" aria-level=2
+            column min-width=0 role="list" aria-label=day.label
+              for entry in day.rows key=entry.id
+                ActivityItem(entry=entry, named=named, openRecord=openRecord, pickPerson=pickPerson)
+        if feed.more
+          button class=PillAction press=older disabled=busy align-self="flex-start" testId="activity-older"
+            text t("Show older changes")
+        else if feed.stopped == "pages"
+          text t("Older changes are not shown. Choose a filter to narrow the list.") font="type.meta" color="ink.muted" role="status" overflow-wrap="anywhere"
+        else if feed.stopped != ""
+          text (t("Older changes are not shown.") + " " + feedGap(feed.stopped)) font="type.meta" color="ink.muted" role="status" overflow-wrap="anywhere"
+
+component ActivityLoading
+  view
+    Skeleton(still=false, tid="activity-loading")
+      for line in [1, 2, 3, 4] key=line
+        column gap="space.sm" padding-block="space.lg"
+          SkeletonLine(size="strong", width="42%")
+          SkeletonLine(size="meta", width="28%")
+          SkeletonLine(size="row", width="64%")
+
+component RecordChanges
+  props
+    pin: string
+    type: string
+    record: string
+  state pages = 1
+  resource writing = exactPage() as shape Writing
+  resource feed = workActivity(pin, ActivityQuery(type=type, id=record, person="", action="", period="", pages=pages, locale=writing.lang)) as shape ActivityFeed else empty()
+  action older
+    pages = pages + 1
+  action retry
+    refresh feed
+  action ignore(page: string, id: string)
+    pages = pages
+  action ignorePerson(id: string)
+    pages = pages
+  view
+    if failed(feed)
+      ActivityList(feed=ActivityFeed(state="unavailable", days=[], more=false, stopped="", type="", whole=false, objects=[], actions=[], people=[]), named=false, busy=pending(feed), openRecord=ignore, pickPerson=ignorePerson, older=older, retry=retry)
+    else if feed.state == ""
+      ActivityLoading()
+    else
+      ActivityList(feed=feed, named=false, busy=pending(feed), openRecord=ignore, pickPerson=ignorePerson, older=older, retry=retry)
+
+component ActivityScreen
+  props
+    pin: string
+    visit: action
+  state type = ""
+  state person = ""
+  state act = ""
+  state period = ""
+  state pages = 1
+  resource writing = exactPage() as shape Writing
+  resource feed = workActivity(pin, ActivityQuery(type=type, id="", person=person, action=act, period=period, pages=pages, locale=writing.lang)) as shape ActivityFeed else empty()
+  action pickType(id: string)
+    type = id
+    act = ""
+    pages = 1
+  action pickPerson(id: string)
+    person = id
+    pages = 1
+  action pickAction(id: string)
+    act = id
+    pages = 1
+  action pickPeriod(id: string)
+    period = id
+    pages = 1
+  action older
+    pages = pages + 1
+  action retry
+    refresh feed
+  action openRecord(page: string, id: string)
+    visit(page, id)
+  view
+    scroll flex=1 min-height=0 min-width=0
+      column width="100%" max-width="72rem" margin-inline="auto" box-sizing="border-box" min-width=0 gap="space.xl" padding="space.xl" testId="activity-screen"
+        row gap="space.lg" align-items="center" min-width=0
+          text t("Activity") font="type.stat" role="heading" aria-level=1 flex=1
+          button class=PillAction press=retry disabled=pending(feed) aria-label=t("Refresh") title=t("Refresh") testId="activity-refresh"
+            image glyph("refresh") class=IconControl aria-hidden=true
+        if feed.state != ""
+          row gap="space.md" flex-wrap="wrap" align-items="center" min-width=0 role="group" aria-label=t("Filter activity")
+            OptionPicker(items=feed.objects, selected=(feed.whole ? type : feed.type), label=t("Object"), empty=t("Any object"), entry=false, optional=feed.whole, typed=false, busy=false, hintId="", pick=pickType, tid="activity-object")
+            OptionPicker(items=feed.people, selected=person, label=t("Person"), empty=t("Any person"), entry=false, optional=true, typed=false, busy=false, hintId="", pick=pickPerson, tid="activity-person")
+            OptionPicker(items=feed.actions, selected=act, label=t("Action"), empty=t("Any action"), entry=false, optional=true, typed=false, busy=false, hintId="", pick=pickAction, tid="activity-action")
+            OptionPicker(items=[PickItem(id="", label=t("Any time"), note=""), PickItem(id="today", label=t("Today"), note=""), PickItem(id="week", label=t("Last 7 days"), note=""), PickItem(id="month", label=t("Last 30 days"), note="")], selected=period, label=t("Time"), empty=t("Any time"), entry=false, optional=false, typed=false, busy=false, hintId="", pick=pickPeriod, tid="activity-period")
+        if person != "" or act != ""
+          text t("Changes with hidden details are left out while you filter by person or action.") font="type.meta" color="ink.muted" role="status" overflow-wrap="anywhere"
+        if failed(feed)
+          ActivityList(feed=ActivityFeed(state="unavailable", days=[], more=false, stopped="", type="", whole=false, objects=[], actions=[], people=[]), named=true, busy=pending(feed), openRecord=openRecord, pickPerson=pickPerson, older=older, retry=retry)
+        else if feed.state == ""
+          ActivityLoading()
+        else
+          ActivityList(feed=feed, named=true, busy=pending(feed), openRecord=openRecord, pickPerson=pickPerson, older=older, retry=retry)

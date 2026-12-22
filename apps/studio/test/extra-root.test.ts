@@ -31,8 +31,8 @@ test("workNavigation loads without the designer closure", () => {
 
 test("another app passes its own navigation labels", () => {
   const apps = [{ id: "claims", title: "Claims", accent: "indigo", space: "Finance", icon: "list" }]
-  expect(workNavigation(apps, true, { work: "My work", studio: "Studio" })).toEqual(workNavigation(apps, true))
-  const local = workNavigation(apps, true, { work: "عملي", studio: "الاستوديو" })
+  expect(workNavigation(apps, true, { work: "My work", studio: "Studio", activity: "Activity" })).toEqual(workNavigation(apps, true))
+  const local = workNavigation(apps, true, { work: "عملي", studio: "الاستوديو", activity: "النشاط" })
   expect(local.spaces.map(space => [space.id, space.label])).toEqual([["inbox", "عملي"], ["group-claims", "Finance"], ["studio", "الاستوديو"]])
   expect(local.workspaces[0]).toMatchObject({ id: "inbox", title: "عملي", home: "@inbox" })
   expect(local.workspaces[0]!.pages.map(page => page.id)).toEqual(["@inbox", "claims"])

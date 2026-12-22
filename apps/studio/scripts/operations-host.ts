@@ -1,6 +1,6 @@
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
-import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
+import { nativeReads, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
@@ -132,7 +132,7 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
 }
 
 function allowedNativeRoute(method: string, path: string) {
-  if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
+  if (method === "GET") return /^\/v1\/(?:activity|definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
   if (method !== "POST") return false
   return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||
     /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
@@ -252,7 +252,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   let issuer = ""
   const tokenLifetime = Math.min(300, Math.max(30, options.tokenLifetimeSeconds ?? 240))
   const binary = options.binary ?? Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
-  const versionedReveal = canRevealVersion(binary)
+  const {versionedReveal,activity} = nativeReads(binary)
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
   const installedModels=new Map<string,Promise<{artifacts:unknown[];applets:AppletSpec[]}>>()
@@ -392,6 +392,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           practice: managed?.testing || (workspace?.practice ?? false),
           operations: true,
           versionedReveal,
+          ...(activity ? {activity:runtime ? "object" : "all"} : {}),
           revision: currentRevision,
           sessionPin: session.pin,
           ...(activeUser && workspace && userRoles.length ? {
@@ -481,6 +482,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             if (!pages) return denied(503)
             if (!pages.some(page=>page.widgets.some(links))) return denied(403)
           }
+        } else if (endpoint === "/v1/activity") {
+          if (!activity) return denied(404)
+          const types=url.searchParams.getAll("objectType")
+          if (runtime && (types.length !== 1 || !managed?.allowed("/v1/objects/" + types[0]))) return denied(403)
         } else if (runtime && !managed?.allowed(endpoint)) return denied(403)
         const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
         const headers = forwardHeaders(request)

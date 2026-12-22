@@ -124,12 +124,13 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
     ids.add(page.id)
     viewPages.push(page)
   }
-  return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
+  const activity: "" | "all" | "object" = me.activity === "all" || me.activity === "object" ? me.activity : ""
+  return { pin, org, env, actor, roles, revision, session, versionedReveal, activity, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
     memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], say:(text: string) => text }
 }
 
-type Active = ReturnType<typeof workSession>
+export type Active = ReturnType<typeof workSession>
 const models = new Map<string, Promise<MemberModel | null>>()
 const labelTables = new Map<string, Promise<Record<string, string>>>()
 
@@ -196,6 +197,42 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
     generatedApps: built.map(entry => entry.app), say }
+}
+
+export async function labelledModel(send: Send, active: Active, areas: readonly string[], locale: string): Promise<MemberModel | null> {
+  const model = await models.get(active.pin) ?? null
+  if (!model || sameLanguage(locale, "en") || !hasLocale(model, locale)) return model
+  const tables = await Promise.all(["", ...new Set(areas)].map(area => areaLabels(send, active, area, locale).catch(() => ({}))))
+  return tables.reduce<MemberModel>((shown, labels) => localizeModel(shown, labels), model)
+}
+
+export function hostRequest(send: Send, active: Active): Send {
+  const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
+  return (path, init) => send("/api/host" + scopedPath(path, query), {
+    ...init, ...readOptions, headers: { ...init.headers, "x-norn-session": active.session, "x-norn-revision": active.revision },
+  })
+}
+
+export function nameBook(send: Send, active: Active) {
+  const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
+  const names = new Map<string, string>(), asked = new Map<string, Promise<void>>()
+  async function resolve(values: readonly unknown[]) {
+    const ids = [...new Set(values.filter((value): value is string => typeof value === "string" && /^user:[^\s]{1,250}$/.test(value)))]
+    const fresh = ids.filter(id => !asked.has(id))
+    for (let start = 0; start < fresh.length; start += 40) {
+      const part = fresh.slice(start, start + 40)
+      const answer = (async () => {
+        const response = await send("/api/work/people?" + part.map(id => "id=" + encodeURIComponent(id)).join("&"), { ...readOptions, headers })
+        if (!response.ok) return
+        const value: unknown = await response.json()
+        if (!record(value) || value.format !== "norn-member-names/1" || value.revision !== active.revision || !record(value.names)) return
+        for (const id of part) if (Object.hasOwn(value.names, id) && typeof value.names[id] === "string" && value.names[id]) names.set(id, value.names[id])
+      })().catch(() => {})
+      for (const id of part) asked.set(id, answer)
+    }
+    await Promise.all(ids.map(id => asked.get(id)))
+  }
+  return { names, resolve }
 }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false) {
@@ -370,34 +407,16 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   const adapter = active.installed.find(a => a.id === id)
   const page = active.pages.find(p => p.id === id)
   if (!adapter || !page) throw Error("Application unavailable")
-  const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
   const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
-  const request: Send = (path, init) => send("/api/host" + scopedPath(path, query), {
-    ...init, ...readOptions, headers: { ...init.headers, ...headers },
-  })
+  const request = hostRequest(send, active)
   async function read(path: string) {
     const response = await request(path, {})
     if (!response.ok) throw Error("Read unavailable")
     return response.text()
   }
   let incomplete = false, hideAt = 0
-  const names = new Map<string, string>(), asked = new Map<string, Promise<void>>()
-  async function resolveNames(rows: readonly { values: Record<string, unknown> }[]) {
-    const ids = [...new Set(rows.flatMap(row => Object.values(row.values).filter((value): value is string => typeof value === "string" && /^user:[^\s]{1,250}$/.test(value))))]
-    const fresh = ids.filter(id => !asked.has(id))
-    for (let start = 0; start < fresh.length; start += 40) {
-      const part = fresh.slice(start, start + 40)
-      const answer = (async () => {
-        const response = await send("/api/work/people?" + part.map(id => "id=" + encodeURIComponent(id)).join("&"), { ...readOptions, headers })
-        if (!response.ok) return
-        const value: unknown = await response.json()
-        if (!record(value) || value.format !== "norn-member-names/1" || value.revision !== active.revision || !record(value.names)) return
-        for (const id of part) if (Object.hasOwn(value.names, id) && typeof value.names[id] === "string" && value.names[id]) names.set(id, value.names[id])
-      })().catch(() => {})
-      for (const id of part) asked.set(id, answer)
-    }
-    await Promise.all(ids.map(id => asked.get(id)))
-  }
+  const { names, resolve } = nameBook(send, active)
+  const resolveNames = (rows: readonly { values: Record<string, unknown> }[]) => resolve(rows.flatMap(row => Object.values(row.values)))
   const context: WorkContext = {
     names,
     actor: active.actor, roles: active.roles, practice: active.practice, locale,
