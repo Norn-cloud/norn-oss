@@ -19,6 +19,9 @@ import { captureImpact } from "./studio-impact.ts"
 import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
+import { sourceObject } from "./studio-source-rules.ts"
+import { outcomeText, panelText, panelWords, refusalText } from "./studio-text.ts"
+import { isArabic } from "../exact/area-text.ts"
 import { openStudioStore, type PageProblems } from "./studio-store.ts"
 import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
@@ -332,13 +335,26 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
-    const view = studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut:body ? [] : await store.leftOut()},
-      {app:param("app"),section:param("section"),item:param("item")})
-    if (!body) return view.panel
+    const speak = isArabic(param("locale")), words = () => {
+      const {project}=store.draft(editor.id)
+      return panelWords(project,dir,store.sources(project),sourceObject(param("app")))
+    }
+    const attempt = async <T>(work: () => T | Promise<T>) => {
+      try { return await work() }
+      catch (error) {
+        if (speak && error instanceof Error) error.message = refusalText(error.message,words())
+        throw error
+      }
+    }
+    const leftOut = body ? [] : await store.leftOut()
+    const view = await attempt(() => studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut},
+      {app:param("app"),section:param("section"),item:param("item")}))
+    if (!body) return speak ? panelText(view.panel,words()) : view.panel
     let command
     try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
     catch { throw Error("Invalid Studio action.") }
-    return view.submit(command.stamp,command.input)
+    const outcome = await attempt(() => view.submit(command.stamp,command.input))
+    return speak ? outcomeText(outcome,words()) : outcome
   }
   async function close() {
     closing = true

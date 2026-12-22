@@ -111,6 +111,7 @@ shape StudioPanel
   testing: string
 
 shape StudioCommand
+  locale: string
   command: string
   values: string[]
   digest: string
@@ -139,11 +140,12 @@ component TestBar
     page: string
     leave: action
     manage: action
-  resource panel = studioView(pin, page, "test", "") as shape StudioPanel else empty()
+  resource writing = exactPage() as shape Writing
+  resource panel = studioView(pin, page, "test", "", writing.lang) as shape StudioPanel else empty()
   mutation stopped as shape StudioResult then settle
   derive failing = failed(panel) or failed(stopped) or (match stopped { case some(r) => !r.ok, case none => false })
   action stop
-    send stopped = studioEdit(pin, page, "test", panel.item, panel.stamp, StudioCommand(command="stop", values=[], digest=panel.review))
+    send stopped = studioEdit(pin, page, "test", panel.item, panel.stamp, StudioCommand(command="stop", values=[], digest=panel.review, locale=writing.lang))
   action settle
     match stopped
       case some(r)
@@ -262,7 +264,7 @@ component Designer
   derive item = holding ? heldItem : atItem
   derive strayed = holding and (atApp != heldApp or atSection != heldSection or atItem != heldItem)
   derive tool = section != "" ? section : testing != "" ? "test" : ""
-  resource panel = studioView(pin, app, tool, item) as shape StudioPanel else empty()
+  resource panel = studioView(pin, app, tool, item, locale) as shape StudioPanel else empty()
   derive elsewhere = !holding and current(panel) and atSection != "" and (panel.section != atSection or (atApp != "" and panel.app != atApp))
   mutation answer as shape StudioResult then applyAnswer
   derive busy = pending(answer)
@@ -283,7 +285,7 @@ component Designer
   action lookBack(inputs: string[])
     if current(panel)
       pastProblem = ""
-      send searched = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="past", values=inputs, digest=""))
+      send searched = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="past", values=inputs, digest="", locale=locale))
   action acceptPast
     match searched
       case some(result)
@@ -303,7 +305,7 @@ component Designer
     proofStamp = panel.stamp + inputs.join("\u0001")
     proof = noProof()
     proofProblem = ""
-    send trialled = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="try", values=inputs, digest=""))
+    send trialled = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="try", values=inputs, digest="", locale=locale))
   action acceptProof
     match trialled
       case some(result)
@@ -319,7 +321,7 @@ component Designer
       command = id
       checks = []
       notice = ""
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=inputs, digest=""))
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=inputs, digest="", locale=locale))
   derive relating = modelling and !listing
   derive canvas = (panel.graphs.length > 0 and (!lifecycle or diagram)) or panel.layouts.length > 0 or flowing or piping or relating
   state modelForm = false
@@ -529,7 +531,7 @@ component Designer
     after(600, checkDraftValue)
   action checkDraftValue
     sentRevision = expressionRevision
-    send admission = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="validate", values=values.map(v => v.value), digest=""))
+    send admission = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(locale=locale, command="validate", values=values.map(v => v.value), digest=""))
   action acceptAdmission
     match admission
       case some(result)
@@ -653,14 +655,14 @@ component Designer
       notice = ""
       output = []
       leaving = false
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review)))
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(locale=locale, command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review)))
   action sendAccess(id: string, value: string)
     if !busy and current(panel)
       hold()
       sending = true
       command = id
       notice = ""
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=panel.fields.map(f => value), digest=panel.review))
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(locale=locale, command=id, values=panel.fields.map(f => value), digest=panel.review))
   action changeAccess(value: string)
     sendAccess("change", value)
   action undoAccess
@@ -1063,7 +1065,7 @@ component Designer
                               text (editingModel and panel.item.includes("/field/") ? kindName(panel.notes.join("\n")) : panel.notes.join("\n")) font=(panel.section == "source" ? "type.mono" : "type.row") overflow-wrap="anywhere" white-space="pre-wrap" color="ink.primary"
                           match first(displayed.filter(v => v.key == "importText"))
                             case some(pickedField)
-                              ImportApp(field=pickedField, changeValue=changeValue, busy=busy)
+                              ImportApp(field=pickedField, changeValue=changeValue, busy=busy, locale=locale)
                             case none
                               view display="none"
                           for field in displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or v.key != "discard")) key=field.key
@@ -1080,7 +1082,7 @@ component Designer
                               for rule in ruled.rules.filter(r => r.key == field.key) key=rule.key
                                 RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=busy, locale=locale)
                             else
-                              StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : field), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)))
+                              StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : field), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)), locale=locale)
                           row flex-wrap="wrap" gap=9 align-items="center"
                             for ctl in actions.filter(c => !discarding and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or c.id != "discard")) key=ctl.id
                               button class=StudioPress press=run(ctl.id) disabled=(busy or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
@@ -1265,6 +1267,7 @@ component ImportApp
     field: StudioInput
     changeValue: action
     busy: bool
+    locale: string
   mutation file as shape AppFile then loaded
   action pick(files: Picked[])
     match files.at(0)
@@ -1284,7 +1287,7 @@ component ImportApp
       input type="file" id="design-file" change=pick disabled=(busy or pending(file)) aria-label=t("Choose a Studio app file") min-width=0 max-width="100%"
       if failed(file)
         text t("Choose a UTF-8 Studio app file up to 128 KB or paste the design.") color="ink.rose" role="alert" font="type.row"
-      StudioField(field=field, changeValue=changeValue, busy=(busy or pending(file)), inspector=false, inline=false)
+      StudioField(field=field, changeValue=changeValue, busy=(busy or pending(file)), inspector=false, inline=false, locale=locale)
 
 component ExportApp
   props
@@ -1523,4 +1526,4 @@ component ModelField
         if wrong
           FieldProblem(name=field.key, hint=control.hint)
       else
-        StudioField(field=control, changeValue=changeValue, busy=busy, inspector=true, inline=false)
+        StudioField(field=control, changeValue=changeValue, busy=busy, inspector=true, inline=false, locale=locale)

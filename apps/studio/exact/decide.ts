@@ -313,7 +313,7 @@ export async function applyPlan(send: Send, adapters: readonly WorkAdapter[], pa
     if (result.kind === "unknown") return answered("unknown")
     if (/snapshot_moved|decision\.stale/.test(result.code)) return answered("stale")
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied")
-    const refusal = open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)).find(Boolean)
+    const refusal = (await Promise.all(open.active.installed.map(adapter => adapter.refusalMessage?.(result.code)))).find(Boolean)
     return answered("refused", { code: result.code, message: refusal ?? (result.message || result.explanation) })
   } catch {
     return answered(started ? "unknown" : "failed")

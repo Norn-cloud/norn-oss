@@ -1,6 +1,11 @@
 import { businessDay, currencyDigits, dayLabel, digest, isCurrency, minorUnits, money } from "./work-items.ts"
 import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
 import type { ReviewDataType } from "./review.ts"
+import { areaText, joined, type Say } from "./area-text.ts"
+import type { messages } from "./receivables-ar.ts"
+
+type Message = keyof typeof messages
+type Speak = Say<Message>
 
 export const receivableColumns: readonly { key: string; label: string; dataType?: ReviewDataType; example: string }[] = [
   { key: "record", label: "Record type", dataType: "Text", example: "order" },
@@ -21,7 +26,7 @@ export const sampleControl = "order,ORD-1046,Hill Market,Operating,USD,1200.00,,
 export const sampleReport = "report,ORD-1045,,,USD,20000.00,DEP-8841,,,,"
 export const sampleCredit = "credit,ORD-1045,Beacon Foods,Operating,USD,20000.00,DEP-8841,Statement,1,2026-01-06,2026-01-06T09:00:00Z"
 
-function csvRow(line: string) {
+function csvRow(say: Speak, line: string) {
   const values: string[] = []
   let field = "", quoted = false, closed = false
   for (let i = 0; i < line.length; i++) {
@@ -32,46 +37,48 @@ function csvRow(line: string) {
       else { quoted = false; closed = true }
     } else if (c === ",") { values.push(field.trim()); field = ""; closed = false }
     else if (!closed && c === '"' && !field) quoted = true
-    else if (closed || c === '"') throw Error("Check the quotation marks.")
+    else if (closed || c === '"') throw Error(say("Check the quotation marks."))
     else field += c
   }
   values.push(field.trim())
   if (quoted || values.length !== receivableColumns.length)
-    throw Error("Use all " + receivableColumns.length + " columns in the template, in this order: " + csvHeader + ".")
+    throw Error(say("Use all {count} columns in the template, in this order: {columns}.", { count: String(receivableColumns.length), columns: csvHeader }))
   if (values.some(v => /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(v) || new TextEncoder().encode(v).length > 120))
-    throw Error("Use short, single-line values.")
+    throw Error(say("Use short, single-line values."))
   return values
 }
 
-function minor(value: string, currency: string) {
+function minor(say: Speak, value: string, currency: string) {
   const digits = currencyDigits(currency)
   const amount = /^(0|[1-9]\d{0,10})(\.\d{1,4})?$/.test(value) ? minorUnits(value, currency) : undefined
-  if (amount === undefined) throw Error("Use a positive " + currency + " amount with " +
-    (digits ? "up to " + digits + " decimal" + (digits === 1 ? "" : "s") + "." : "no decimals."))
-  if (amount <= 0n || amount > 10000000000n) throw Error("Amount outside the supported range.")
+  if (amount === undefined) throw Error(digits
+    ? say("Use a positive {currency} amount with up to {digits} decimals.", { currency, digits: String(digits) })
+    : say("Use a positive {currency} amount with no decimals.", { currency }))
+  if (amount <= 0n || amount > 10000000000n) throw Error(say("Amount outside the supported range."))
   return Number(amount)
 }
 
-function instant(date: string, time: string, clock: WorkContext["clock"]) {
-  if (!clock) throw Error("Refresh to check the business date before recording a credit.")
+function instant(say: Speak, date: string, time: string, clock: WorkContext["clock"]) {
+  if (!clock) throw Error(say("Refresh to check the business date before recording a credit."))
   if (!/^\d{4}-\d\d-\d\d$/.test(date) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(time) ||
       !Number.isFinite(Date.parse(date)) || !Number.isFinite(Date.parse(time)) ||
       new Date(date).toISOString().slice(0,10) !== date || new Date(time).toISOString().replace(".000Z","Z") !== time ||
-      date > businessDay(clock.timezone,new Date(time)) || date > clock.date || Date.parse(time) > Date.parse(clock.asOf)) throw Error("Check the booking date and UTC observation time.")
+      date > businessDay(clock.timezone,new Date(time)) || date > clock.date || Date.parse(time) > Date.parse(clock.asOf)) throw Error(say("Check the booking date and UTC observation time."))
   return time
 }
 
-const kinds: Readonly<Record<string, string>> = {
+const kinds: Readonly<Record<string, Message>> = {
   order: "Order", report: "Buyer report", credit: "Statement credit", debit: "Statement debit",
 }
-const facts = (...pairs: readonly (readonly [string, string])[]) =>
-  pairs.filter(([, value]) => value).map(([label, value]) => label + " · " + value).join("\n")
+const facts = (language: string | undefined, ...pairs: readonly (readonly [string, string])[]) =>
+  pairs.filter(([, value]) => value).map(([label, value]) => joined(language, label, value)).join("\n")
 
 const matches = (row: CellRow, fields: Command["input"]) =>
   Object.entries(fields).every(([key, value]) => row.values[key] === value)
 const read = (rows: CellRow[], key: string) => new Map(rows.map(row => [String(row.values[key]),row]))
 
 export async function planReceivables(context: WorkContext, source: string, sample: boolean): Promise<ImportRow[]> {
+  const say = await areaText<Message>(context.locale ?? "en", () => import("./receivables-ar.ts"))
   const collector = context.roles.includes("collector"), reviewer = context.roles.includes("reviewer")
   if (sample) {
     if (!context.practice || (!collector && !reviewer)) throw Error("Sample unavailable")
@@ -92,90 +99,92 @@ export async function planReceivables(context: WorkContext, source: string, samp
   const planned = new Set<string>()
   const entries: ImportRow[] = []
   for (const [i, line] of lines.slice(1).entries()) {
-    const entry: ImportRow = { line: String(i+2), label: "Row " + (i+2), status: "Held", reason: "" }
+    const entry: ImportRow = { line: String(i+2), label: say("Row {line}", { line: String(i+2) }), status: "Held", reason: "" }
     entries.push(entry)
     const ready = (action: string, ids: Command["ids"], input: Command["input"], reason: string) => {
       entry.status = "Ready"
       entry.reason = reason
       entry.command = { action: "receivables." + action, ids, input }
     }
-    const duplicate = () => { entry.status = "Unchanged"; entry.reason = "Already recorded." }
+    const duplicate = () => { entry.status = "Unchanged"; entry.reason = say("Already recorded.") }
     try {
       const [kind,order,customer,account,currency,raw,reference,system,version,booked,observed] =
-        csvRow(line!) as [string,string,string,string,string,string,string,string,string,string,string]
+        csvRow(say, line!) as [string,string,string,string,string,string,string,string,string,string,string]
       if ((!collector || !["order","report"].includes(kind)) && (!reviewer || !["credit","debit"].includes(kind)))
-        throw Error(collector === reviewer ? "Use order, report, credit or debit as the record type."
-          : collector ? "Use order or report as the record type. A reviewer imports statement credits and debits."
-            : "Use credit or debit as the record type. A collector imports orders and buyer reports.")
-      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(order)) throw Error("Check the order reference.")
-      entry.label = order + " · " + kinds[kind]
-      entry.detail = facts(["Customer",customer],["Account",account],["Reference",reference],["Source",system],
-        ["Version",/^[1-9]\d{0,8}$/.test(version) ? "v" + version : version],["Booked",dayLabel(booked)])
-      if (!isCurrency(currency)) throw Error("Use a three-letter currency code such as USD or EGP.")
-      const amount = minor(raw, currency)
-      entry.label += " · " + money(amount, currency)
+        throw Error(collector === reviewer ? say("Use order, report, credit or debit as the record type.")
+          : collector ? say("Use order or report as the record type. A reviewer imports statement credits and debits.")
+            : say("Use credit or debit as the record type. A collector imports orders and buyer reports."))
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(order)) throw Error(say("Check the order reference."))
+      const title = [order, say(kinds[kind]!)]
+      entry.label = joined(context.locale, ...title)
+      entry.detail = facts(context.locale, [say("Customer"),customer],[say("Account"),account],[say("Reference"),reference],[say("Source"),system],
+        [say("Version"),/^[1-9]\d{0,8}$/.test(version) ? "v" + version : version],[say("Booked"),dayLabel(booked,context.locale)])
+      if (!isCurrency(currency)) throw Error(say("Use a three-letter currency code such as USD or EGP."))
+      const amount = minor(say, raw, currency)
+      entry.label = joined(context.locale, ...title, money(amount, currency))
       const current = byOrder.get(order)
       if (kind === "order") {
-        if (!customer || !account || reference || system || version || booked || observed) throw Error("Check the customer and account columns.")
+        if (!customer || !account || reference || system || version || booked || observed) throw Error(say("Check the customer and account columns."))
         const input = { order_ref: order, customer, account_ref: account, currency, amount_minor: amount }
         if (current) {
-          if (!matches(current,input)) throw Error("This order already has different details.")
+          if (!matches(current,input)) throw Error(say("This order already has different details."))
           duplicate()
         } else {
-          ready("open_receivable", { receivable: order }, input, "Open order for " + customer + ".")
+          ready("open_receivable", { receivable: order }, input, say("Open order for {customer}.", { customer }))
           planned.add(order)
           byOrder.set(order,{ id: order, version: 1, state: "open", values: input })
         }
         continue
       }
       if (planned.has(order)) entry.afterOrder = order
-      if (!current) throw Error("Order not found. Correct the order reference or import the order first.")
-      if (!reference) throw Error("Enter the original reference.")
+      if (!current) throw Error(say("Order not found. Correct the order reference or import the order first."))
+      if (!reference) throw Error(say("Enter the original reference."))
       if (kind === "report") {
-        if (customer || account || system || version || booked || observed) throw Error("Only the order, currency, amount and report reference are needed.")
-        if (current.values.currency !== currency) throw Error("The currency does not match this order.")
+        if (customer || account || system || version || booked || observed) throw Error(say("Only the order, currency, amount and report reference are needed."))
+        if (current.values.currency !== currency) throw Error(say("The currency does not match this order."))
         const code = "report-" + (await digest([order,reference])).slice(0,40)
         const input = { report_code: code, reported_minor: amount, report_reference: reference }
         const report = byReport.get(code)
         if (report) {
-          if (!matches(report,{ ...input, order_ref: order })) throw Error("This report already has a different amount.")
+          if (!matches(report,{ ...input, order_ref: order })) throw Error(say("This report already has a different amount."))
           duplicate()
-        } else if (seen.has(code)) throw Error("Repeated report in this file.")
+        } else if (seen.has(code)) throw Error(say("Repeated report in this file."))
         else {
           seen.add(code)
-          ready("record_report", { receivable: current.id, report: code }, input, "Record the buyer’s claim. The balance stays unchanged.")
+          ready("record_report", { receivable: current.id, report: code }, input, say("Record the buyer’s claim. The balance stays unchanged."))
         }
         continue
       }
-      if (!matches(current,{customer,account_ref:account,currency})) throw Error("The customer, account or currency does not match this order.")
-      if (!system || !/^[1-9]\d{0,8}$/.test(version)) throw Error("Check the source and its positive version number.")
+      if (!matches(current,{customer,account_ref:account,currency})) throw Error(say("The customer, account or currency does not match this order."))
+      if (!system || !/^[1-9]\d{0,8}$/.test(version)) throw Error(say("Check the source and its positive version number."))
       const key = JSON.stringify([system,reference])
       const code = "credit-" + (await digest([system,reference,version])).slice(0,40)
       const source = bySource.get(key)
       const fixed = { source_system: system, source_ref: reference, order_ref: order, customer, account_ref: account, currency }
       const fields = { credit_code: code, source_version: Number(version), direction: kind, amount_minor: amount,
-        booking_date: booked, observed_at: instant(booked,observed,context.clock) }
+        booking_date: booked, observed_at: instant(say, booked,observed,context.clock) }
       const input = { ...fields, digest: await digest([fixed,fields]), entry_method: "statement_import" }
       const existing = byCredit.get(code)
       if (existing) {
-        if (existing.values.digest !== input.digest) throw Error("This statement version has different data. Use a new version for a correction.")
+        if (existing.values.digest !== input.digest) throw Error(say("This statement version has different data. Use a new version for a correction."))
         duplicate()
         continue
-      } else if (seen.has(key)) throw Error("Import only one version of a statement entry at a time.")
+      } else if (seen.has(key)) throw Error(say("Import only one version of a statement entry at a time."))
       else if (source) {
         const previous = byCredit.get(String(source.values.current_credit_code))
-        if (!previous || previous.state !== "current" || !matches(previous,fixed)) throw Error("This entry is allocated or belongs to a different order.")
-        if (Number(version) <= Number(source.values.current_version)) throw Error("Use a newer statement version.")
+        if (!previous || previous.state !== "current" || !matches(previous,fixed)) throw Error(say("This entry is allocated or belongs to a different order."))
+        if (Number(version) <= Number(source.values.current_version)) throw Error(say("Use a newer statement version."))
         ready("correct_credit", { receivable: current.id, source: source.id, credit: previous.id, corrected: code },
-          input, "Replace v" + source.values.current_version + " with v" + version + " and invalidate its pending review.")
+          input, say("Replace v{current} with v{next} and invalidate its pending review.", { current: String(source.values.current_version), next: version }))
       } else {
         const sourceId = "source-" + (await digest([system,reference])).slice(0,40)
         ready("record_credit", { source: sourceId, credit: code }, { ...input, ...fixed },
-          "Record this statement " + kind + " as evidence. The balance stays unchanged.")
+          kind === "credit" ? say("Record this statement credit as evidence. The balance stays unchanged.")
+            : say("Record this statement debit as evidence. The balance stays unchanged."))
       }
       seen.add(key)
     } catch (error) {
-      entry.reason = error instanceof Error ? error.message : "Check the row."
+      entry.reason = error instanceof Error ? error.message : say("Check the row.")
     }
   }
   return entries

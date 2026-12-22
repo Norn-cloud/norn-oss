@@ -154,7 +154,7 @@ describe("directional glyphs", () => {
 
 describe("locale lint", () => {
   const locale: LocalePolicy = {
-    messages: "scripts/strings.ts", table: "messages", identical: ["SHA-256"],
+    messages: "scripts/strings.ts", areas: {}, table: "messages", identical: ["SHA-256"],
     textTags: ["text", "option"], textProps: ["aria-label", "placeholder", "title"], typescript: ["exact"], skipTypescript: [".test.ts"],
   }
   const strings = "const messages = {\n  \"Save\": \"حفظ\",\n  \"Same\": \"Same\",\n  \"SHA-256\": \"SHA-256\",\n  \"Empty\": \"\",\n  \"Payment was refused\": \"رُفض الدفع\",\n  \"Unused\": \"غير مستخدم\",\n}\n"
@@ -258,7 +258,7 @@ describe("rendered text origins", () => {
 describe("diagnostic text", () => {
   test("strings that only reach an error are not counted as interface text", () => {
     const locale = JSON.parse(readFileSync(join(import.meta.dir, "../ui-policy.json"), "utf8")).locale as LocalePolicy
-    const run = (code: string) => lintLocale({ ...policy, locale: { ...locale, messages: "messages.ts" } },
+    const run = (code: string) => lintLocale({ ...policy, locale: { ...locale, messages: "messages.ts", areas: {} } },
       fixture(clean, { "messages.ts": "const messages = {\n  \"a\": \"b\"\n}\n", "exact/rows.ts": code })).findings.filter(f => f.category === "tsText").map(f => f.value)
     expect(run("const why = { a: \"with only that\" }\nexport class Bad extends Error { constructor() { super(why.a) } }\n")).toEqual([])
     expect(run("const why = { a: \"with only that\" }\nexport const shown = why.a\nexport class Bad extends Error { constructor() { super(why.a) } }\n")).toEqual(["with only that"])
