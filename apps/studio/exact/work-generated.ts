@@ -648,8 +648,31 @@ function bindingsFor(model: MemberModel, adapter: ReturnType<typeof generatedAda
     points.find(point => point.action === action && point.object === type)!.scope === "record" ? "record" : "setup"))
 }
 
-export function generatedPages(model: MemberModel) {
+const icons = ["purchasing", "package", "document", "people", "chart", "calendar", "collections", "review", "timer", "book", "requests", "mapper", "mail", "list", "activity", "history"]
+const meant: readonly [RegExp, string][] = [[/event|history|log$/i, "history"], [/person|people|employee|member|customer|supplier|vendor/i, "people"], [/order|purchase/i, "purchasing"],
+  [/product|item|stock|parcel|shipment/i, "package"], [/invoice|bill|payment|receipt|contract/i, "document"], [/shift|leave|booking|schedule/i, "calendar"], [/request|ticket/i, "requests"]]
+
+function distinctIcons(model: MemberModel, types: readonly string[], used: readonly string[]) {
+  const chosen = new Map<string, string>(), taken = new Set(used)
+  const put = (type: string, icon: string) => { chosen.set(type, icon); taken.add(icon) }
+  const icon = (type: string) => model.objects.find(object => object.type === type)!.icon
+  const sorted = [...types].sort()
+  for (const type of sorted) if (icon(type)) put(type, icon(type))
+  for (const type of sorted) {
+    const natural = meant.find(([pattern]) => pattern.test(type.slice(type.indexOf(".") + 1)))?.[1]
+    if (!chosen.has(type) && natural && !taken.has(natural)) put(type, natural)
+  }
+  for (const type of sorted) if (!chosen.has(type)) {
+    const start = [...type].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)!) % 65521, 7) % icons.length
+    const order = [...icons.slice(start), ...icons.slice(0, start)]
+    put(type, order.find(name => !taken.has(name)) ?? order[0]!)
+  }
+  return chosen
+}
+
+export function generatedPages(model: MemberModel, used: readonly string[] = []) {
   const shown = model.domains.flatMap((domain, index) => domain.objects.map(type => ({ domain, type, accent: accents[index % accents.length]! })))
+  const marks = distinctIcons(model, shown.map(item => item.type).filter(type => !model.objects.find(object => object.type === type)!.desk), used)
   return shown.flatMap(({ domain, type, accent }) => {
     const object = model.objects.find(item => item.type === type)!
     if (object.desk) return []
@@ -657,7 +680,7 @@ export function generatedPages(model: MemberModel) {
     const bindings = bindingsFor(model, adapter, type)
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
       bindings }
-    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: object.icon || (object.lifecycle ? "activity" : "list"),
+    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: marks.get(type)!,
       initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all" }
     return [{ adapter, page, app }]
   })

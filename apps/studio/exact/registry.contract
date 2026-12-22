@@ -1,4 +1,4 @@
-use IconAction, IconControl, IconMicro, IconRail, IconSmall, IconTile, PillAction, PrimaryAction, RowChevron, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
+use IconAction, IconControl, IconMicro, IconRail, IconSmall, IconTile, PillAction, PrimaryAction, RowChevron, Rule, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
 
 shape PreviewBlock
   id: string
@@ -459,7 +459,7 @@ style RailAction
     min-height=44 min-width=44
 
 style Favorite
-  display="flex" flex-direction="column" flex-shrink=0 min-width=0 height="rail.tileHeight" align-items="center" justify-content="center"
+  display="flex" flex-direction="column" flex-shrink=0 min-width=0 min-height="rail.tileHeight" align-items="center" justify-content="center" gap="space.xs"
   cursor="pointer" border-width=0 border-radius="rail.radius"
   transition="background-color 120ms ease, box-shadow 120ms ease"
   :hover
@@ -928,6 +928,9 @@ fn recentKey(area: string, page: string): string = `${area.length}:${area}${page
 
 fn namesItself(pin: Applet, items: Choice[]): bool = items.filter(item => pin.pageIds.includes(item.id) and navTerm(item.label, item.owner).trim().toLowerCase() == navTerm(pin.label, pin.id).trim().toLowerCase()).length > 0
 
+fn wideWord(word: string): bool = word.length + word.toLowerCase().split("m").length + word.toLowerCase().split("w").length > 13
+fn tileWidth(names: string[]): string = names.filter(name => name.split(" ").filter(word => wideWord(word)).length > 0).length > 0 ? "48%" : "31%"
+
 component SpaceRail
   props
     orgName: string
@@ -974,6 +977,7 @@ component SpaceRail
   derive shortcuts = recent.map(saved => items.filter(item => item.owner != owner and recentKey(space, item.id) == saved)).flat().slice(0, 3)
   derive matches = items.filter(item => query != "" ? navTerm(item.label, item.owner).toLowerCase().includes(term) : pins.length == 0 or (item.owner == owner and !single.includes(owner)))
   derive rows = narrow and matches.length < 2 ? [] : matches
+  derive tile = tileWidth(pins.map(pin => navTerm(pin.label, pin.id)))
   action jump
     if narrow
       toggleRail()
@@ -1041,11 +1045,13 @@ component SpaceRail
       scroll flex=1 min-height=0
         column gap=2 padding="1px 2px 6px"
           if !choosing and query == ""
-            row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap=(narrow ? 4 : 8) padding="0 0 8px"
+            row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap="space.xs" padding="0 0 8px"
               for pin in pins key=pin.id
                 button class=Favorite position="relative" press=openPage(pin.home) aria-current=(!pin.pageIds.includes(destination) ? "false" : pin.pageIds.length == 1 ? "page" : "true") testId=`pin-${space}-${pin.id}` aria-label=t("Open {name}", name=navTerm(pin.label, pin.id)) aria-describedby=(pin.badge != "" ? `badge-${space}-${pin.id}` : "") title=navTerm(pin.label, pin.id)
-                  width=(narrow ? "100%" : "rail.tile") height=(narrow ? 44 : "rail.tileHeight") padding=0 background-color=(pin.pageIds.includes(destination) ? "rail.current" : "rail.wash") box-shadow=(pin.pageIds.includes(destination) ? "shadow.control" : "none")
+                  width=(narrow ? "100%" : tile) min-height=(narrow ? "segment.compact" : "rail.tileHeight") justify-content=(narrow ? "center" : "flex-start") padding=(narrow ? "0px" : "space.sm") padding-inline="space.hair" background-color=(pin.pageIds.includes(destination) ? "rail.current" : "rail.wash") box-shadow=(pin.pageIds.includes(destination) ? "shadow.control" : "none")
                   PinMark(pin=pin)
+                  if !narrow
+                    text navTerm(pin.label, pin.id) font="type.meta" color=(pin.pageIds.includes(destination) ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0 line-clamp=2 overflow-wrap="anywhere" hyphens="auto"
                   if pin.badge != ""
                     row position="absolute" top=(narrow ? 0 : 5) inset-inline-end=(narrow ? 0 : 5) padding="0 5px" background-color="action.fill" border-radius="radius.pill"
                       text pin.badge id=`badge-${space}-${pin.id}` aria-label=t("{count} open", count=pin.badge) font="type.meta" color="action.text"
@@ -1397,10 +1403,12 @@ component EntryOption
     item: string
     tid: string
     busy: bool
+    lead: bool
     choose: action
+    keyed: action
   resource writing = exactPage() as shape Writing
   view
-    button class=WorkLink padding="13px 10px" gap=14 press=choose(item) disabled=busy testId=tid min-height=68 border-radius="radius.well"
+    button id=`${tid}-entry` class=WorkLink padding="13px 10px" gap=14 press=choose(item) key=keyed(tid) autofocus=lead aria-disabled=busy opacity=(busy ? 0.5 : 1) testId=tid min-height=68 position="relative" border-radius="radius.well"
       row width=38 height=38 border-radius="radius.pill" background-color="surface.well" flex-shrink=0 justify-content="center" align-items="center" aria-hidden=true
         if mark != ""
           text mark color="ink.primary" font="type.strong"
@@ -1411,6 +1419,52 @@ component EntryOption
         if note != ""
           text note font="type.row" color="ink.muted" overflow-wrap="anywhere"
       RowChevron(dir=writing.dir)
+
+shape EntryItem
+  id: string
+  title: string
+  note: string
+  mark: string
+  icon: string
+  tid: string
+
+component EntryList
+  props
+    items: EntryItem[]
+    label: string
+    busy: bool
+    choose: action
+  state typed = ""
+  action enter(id: string)
+    if !busy
+      choose(id)
+  action keyed(from: string, k: string, e: KeyboardEvent)
+    let at = items.map(o => o.tid).indexOf(from)
+    if !e.isComposing and !e.ctrlKey and !e.metaKey and !e.altKey
+      if k == "ArrowDown" or k == "ArrowUp" or k == "Home" or k == "End" or k == "Escape"
+        preventDefault()
+        typed = ""
+        let next = k == "End" ? items.length - 1 : k == "ArrowDown" ? min(at + 1, items.length - 1) : k == "ArrowUp" ? max(at - 1, 0) : 0
+        match items.at(next)
+          case some(o)
+            focus(`${o.tid}-entry`)
+          case none
+            typed = ""
+      else if k.length == 1 and k != " "
+        let word = foldAccents((typed + k).toLowerCase())
+        let whole = items.filter(o => foldAccents(o.title.toLowerCase()).startsWith(word))
+        let fresh = items.slice(at + 1).concat(items.slice(0, at + 1)).filter(o => foldAccents(o.title.toLowerCase()).startsWith(foldAccents(k.toLowerCase())))
+        typed = whole.length > 0 ? word : k.toLowerCase()
+        match first(whole.length > 0 and word.length > 1 ? whole : fresh)
+          case some(o)
+            focus(`${o.tid}-entry`)
+          case none
+            typed = ""
+  view
+    column role="group" aria-label=label
+      for o in items key=o.id
+        view class=Rule
+        EntryOption(title=o.title, note=o.note, mark=o.mark, icon=o.icon, item=o.id, tid=o.tid, busy=busy, lead=(items.map(x => x.id).indexOf(o.id) == 0), choose=enter, keyed=keyed)
 
 component HairlineTable
   slot

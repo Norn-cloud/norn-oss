@@ -80,7 +80,7 @@ test("Studio uses the same extension points with its built-in content", () => {
 test("the account dialog does not reach into the Work app", () => {
   const account = read("app-account.contract")
   expect(imports(account)).not.toContain("work.contract")
-  expect(account).toMatch(/^use EntryOption, WorkApp, .* from "\.\/registry\.contract"$/m)
+  expect(account).toMatch(/^use EntryList, EntryItem, WorkApp, .* from "\.\/registry\.contract"$/m)
   expect(read("work.contract")).not.toMatch(/^(?:component EntryOption|shape WorkApp|style WorkLink)$/m)
   const preferences = block(account, "component", "Preferences")
   expect(preferences).toContain("if memberships.length > 0\n")

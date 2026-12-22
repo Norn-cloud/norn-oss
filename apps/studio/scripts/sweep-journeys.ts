@@ -18,9 +18,11 @@ type Person = "sam" | "kim" | "alex"
 type Place = "practice" | "team"
 
 async function choosePerson(page: Page, actor: Person, workspace: Place) {
+  const entry = page.getByTestId("sample-" + actor)
+  await page.locator('[data-testid^="sample-"]:focus').press(actor.slice(0,1))
   const [response] = await Promise.all([
     page.waitForResponse(r => r.url() === sample+"/api/demo/actors/"+actor && r.request().method() === "POST"),
-    page.getByTestId("sample-" + actor).click(),
+    entry.and(page.locator(":focus")).press("Enter"),
   ])
   if (!response.ok()) throw Error("Sample sign-in failed: "+response.status())
   await page.getByTestId("choose-" + workspace).filter({visible:true}).click({timeout:15000})

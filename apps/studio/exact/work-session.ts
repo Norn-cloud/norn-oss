@@ -1,6 +1,6 @@
 import { WorkCatalogSchema } from "./studio-boundary.ts"
 import { decodeStrict, WorkClockSchema } from "./studio-schema.ts"
-import { modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
+import { appIcon, modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
 import { boundFinanceAdapter } from "./finance-adapter.ts"
 import { viewMetrics } from "./record-views.ts"
 import { recordsAdapter } from "./records.ts"
@@ -162,6 +162,10 @@ async function areaLabels(send: Send, active: Active, area: string, locale: stri
   return pending
 }
 
+export function deskIcon(designs: readonly Pick<AppDesign, "id" | "icon" | "kind">[], id: string) {
+  return appIcon(designs.find(design => design.id === id) ?? { kind: id === "receivables" || id === "cash-count" ? id : "records" })
+}
+
 export async function withGenerated(send: Send, active: Active, view: LabelView = { locale: "en" }): Promise<Active> {
   if (!active.memberModel) return active
   let pending = models.get(active.pin)
@@ -176,7 +180,7 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   if (!model) return active
   const taken = new Set(active.pages.map(page => page.id))
   const desks = active.pages.map(page => ({ id: page.id, source: page.source, actions: page.bindings.map(binding => binding.action) }))
-  const build = (source: MemberModel) => generatedPages(withDesks(source, desks)).filter(entry => !taken.has(entry.page.id))
+  const build = (source: MemberModel) => generatedPages(withDesks(source, desks), active.pages.map(page => deskIcon(active.designs, page.id))).filter(entry => !taken.has(entry.page.id))
   let shown = model, built = build(model)
   const area = view.page === undefined ? "" : [...active.pages, ...built.map(entry => entry.page)].find(page => page.id === view.page)?.source.split(".")[0]
   const english = sameLanguage(view.locale, "en")

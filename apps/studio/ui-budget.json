@@ -1,8 +1,8 @@
 {
-  "total": {"px":2698,"styles":64,"text":614,"missingArabic":0,"identicalArabic":0,"tsText":932},
+  "total": {"px":2695,"styles":64,"text":608,"missingArabic":0,"identicalArabic":0,"tsText":932},
   "files": {
     "action.contract": {"px":26,"styles":1,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
-    "app-account.contract": {"px":44,"styles":1,"text":8,"missingArabic":0,"identicalArabic":0,"tsText":0},
+    "app-account.contract": {"px":41,"styles":1,"text":2,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "app-automation.contract": {"px":98,"styles":1,"text":59,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "app-connectors.contract": {"px":23,"styles":0,"text":20,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "app-dashboards.contract": {"px":59,"styles":0,"text":52,"missingArabic":0,"identicalArabic":0,"tsText":0},

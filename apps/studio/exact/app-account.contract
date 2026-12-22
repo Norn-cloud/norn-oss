@@ -1,5 +1,5 @@
 use glyph, IconControl, PillAction, PrimaryAction, Writing, glyphDir from "./controls.contract"
-use EntryOption, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection, PillSwitch, pill from "./registry.contract"
+use EntryList, EntryItem, WorkApp, PublishedSpace, Choice, OrganizationDirectory, OrganizationPicker, OrgMark, labelDirection, PillSwitch, pill from "./registry.contract"
 use Language, Tool from "./app-frame.contract"
 use NoticeCard from "./shell.contract"
 
@@ -210,13 +210,7 @@ component AccountEntry
             column gap=8
               text t("Choose a sample person") font="type.stat" role="heading" aria-level=1
               text t("Use sample records only. Switch people in Settings to try another part of the workflow.") font="type.row" color="ink.muted"
-            column
-              view height=1 background-color="line.hairline"
-              EntryOption(title="Alex", note=t("Build apps and workflows in Studio"), mark="A", icon="", item="alex", tid="sample-alex", busy=pending(started), choose=choose)
-              view height=1 background-color="line.hairline"
-              EntryOption(title="Sam", note=t("Enter records and submit work for review"), mark="S", icon="", item="sam", tid="sample-sam", busy=pending(started), choose=choose)
-              view height=1 background-color="line.hairline"
-              EntryOption(title="Kim", note=t("Review requests and confirm payments"), mark="K", icon="", item="kim", tid="sample-kim", busy=pending(started), choose=choose)
+            EntryList(items=[EntryItem(id="alex", title="Alex", note=t("Build apps and workflows in Studio"), mark="A", icon="", tid="sample-alex"), EntryItem(id="sam", title="Sam", note=t("Enter records and submit work for review"), mark="S", icon="", tid="sample-sam"), EntryItem(id="kim", title="Kim", note=t("Review requests and confirm payments"), mark="K", icon="", tid="sample-kim")], label=t("Choose a sample person"), busy=pending(started), choose=choose)
             if failed(started)
               text t("Couldn’t open the sample. Try again.") font="type.row" color="ink.rose" role="alert"
           else

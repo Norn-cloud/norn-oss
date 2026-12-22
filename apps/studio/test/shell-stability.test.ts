@@ -214,3 +214,9 @@ test("on a phone, tabs that do not fit scroll on one track and hold the chosen o
   expect(pills).toContain('scroll-snap-align=(held and selected == o.id ? "center" : "none")')
   expect(pills).not.toContain("flex-wrap")
 })
+
+test("a sidebar tile shows its name, in two lines at most, three across unless a word is too long", () => {
+  const registry = read("registry.contract")
+  expect(registry).toContain("derive tile = tileWidth(pins.map(pin => navTerm(pin.label, pin.id)))")
+  expect(registry).toMatch(/PinMark\(pin=pin\)\n\s+if !narrow\n\s+text navTerm\(pin\.label, pin\.id\).* line-clamp=2 /)
+})
