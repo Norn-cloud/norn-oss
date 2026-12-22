@@ -17,7 +17,7 @@ test.skipIf(!checkout)("the chart, grid and schedule compile with every chart ki
   try {
     const app = join(root, "catalog")
     run(["bun", join(checkout!, "scripts/exact.mjs"), "new", app, "--name", "Catalog"], root)
-    for (const file of ["app.forma", "controls.contract", "chart.contract", "chart.ts", "grid.contract", "grid.ts", "days.ts", "schedule.contract", "schedule.ts", "cardinality.ts", "registry.contract", "identity.contract", "identity.ts", "intent.contract"])
+    for (const file of ["app.forma", "controls.contract", "chart.contract", "chart.ts", "grid.contract", "grid.ts", "days.ts", "schedule.contract", "schedule.ts", "cardinality.ts", "registry.contract", "action.contract", "identity.contract", "identity.ts", "intent.contract"])
       copyFileSync(join(studio, "exact", file), join(app, file))
     for (const file of ["app.contract", "app.ts"]) copyFileSync(join(import.meta.dir, "fixtures/catalog", file), join(app, file))
     writeFileSync(join(app, "record-surface.contract"), readFileSync(join(studio, "exact/record-surface.contract"), "utf8").split("\n").filter(line => line.startsWith("fn moveReason(")).join("\n") + "\n")
@@ -25,7 +25,7 @@ test.skipIf(!checkout)("the chart, grid and schedule compile with every chart ki
     writeFileSync(join(app, "work-items.ts"), items.slice(start, items.indexOf("\n}\n", start) + 3))
     mkdirSync(join(app, "assets"))
     run(["bun", join(studio, "scripts/stage-icons.ts"), join(app, "assets")], studio)
-    const keys = ["chart.contract", "grid.contract", "schedule.contract", "registry.contract", "record-surface.contract", "identity.contract", "intent.contract"].flatMap(f =>
+    const keys = ["chart.contract", "grid.contract", "schedule.contract", "registry.contract", "record-surface.contract", "action.contract", "identity.contract", "intent.contract"].flatMap(f =>
       [...readFileSync(join(app, f), "utf8").matchAll(/\bt\("([^"]+)"[,)]/g)].map(m => m[1]!))
     mkdirSync(join(app, "strings"))
     for (const locale of ["en", "ar"]) writeFileSync(join(app, "strings", locale + ".json"), JSON.stringify(Object.fromEntries(keys.map(k => [k, k]))))

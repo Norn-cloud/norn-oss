@@ -102,7 +102,6 @@ async function bookOf(open: OpenWork, key: string): Promise<{ counter: Generated
   } }
 }
 
-export const isCounter = (facts: unknown) => typeof facts === "string" && facts.startsWith('{"till":')
 export const counterFacts = async (open: OpenWork, page: string) => JSON.stringify((await bookOf(open, page)).book)
 const readBook = (text: string): Book => decodeStrict(Book, JSON.parse(text))
 export const isCounterPage = (open: OpenWork, page: string) => counterOf(open.active.counters, pageKey(page).page) !== null

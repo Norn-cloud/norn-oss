@@ -36,7 +36,7 @@ export function assignService() {
       try { problem = readProblem(bytes) } catch { return { ok: false, status: "invalid", code: 400 } }
       if (running.has(user) || running.size >= most) return { ok: false, status: "busy", code: 429 }
       running.add(user)
-      const worker = new Worker(new URL("./assign-worker.ts", import.meta.url).href)
+      const worker = new Worker(new URL(import.meta.path.endsWith(".ts") ? "./assign-worker.ts" : "./assign-worker.js", import.meta.url).href)
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
         return await new Promise<Answer>(done => {

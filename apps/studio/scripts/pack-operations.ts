@@ -62,6 +62,13 @@ try {
   if ((await build.outputs[0]!.text()).includes(repo + "/")) throw Error("The launcher contains a build checkout path")
   await Bun.write(join(stage,"work.js"),build.outputs[0]!)
   files.push("work.js")
+  const solver = await Bun.build({ entrypoints:[join(import.meta.dir,"assign-worker.ts")], target:"bun", minify:true,
+    define: { __dirname:"import.meta.dir", __filename:"import.meta.path" } })
+  if (!solver.success || solver.outputs.length !== 1) throw Error("The schedule solver failed to bundle. " + solver.logs.join("\n"))
+  await Bun.write(join(stage,"assign-worker.js"),solver.outputs[0]!)
+  files.push("assign-worker.js")
+  copy(join(app,"node_modules/highs/build/highs.wasm"),"highs.wasm")
+  copy(join(app,"node_modules/highs/LICENSE"),"licenses/highs-LICENSE")
   copy(nativeCli(),"bin/norn")
   chmodSync(join(stage,"bin/norn"),0o755)
   copy(join(repo,"LICENSE"),"LICENSE")

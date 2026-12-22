@@ -19,7 +19,7 @@ export const BindingCatalog = Norn.object(studio, {
       min_arity: T.int({ lo: 0, hi: 6 }),
       arguments: T.list(T.enum(["text", "number", "boolean", "unknown"]), { maxLen: 6 }),
       surfaces: T.list(T.enum(["preview", "web", "native"]), { maxLen: 3 }),
-    }), { maxLen: 64 }),
+    }), { maxLen: 68 }),
   },
   invariants: {
     argument_arity: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>
@@ -47,9 +47,10 @@ export const BindingCatalog = Norn.object(studio, {
         : true)),
     planning_screens: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
       ok && (op.name === "loadPlan" || op.name === "previewPlan" || op.name === "checkPlan" || op.name === "applyPlan" ||
-        op.name === "previewBudget" || op.name === "actPlan"
+        op.name === "previewBudget" || op.name === "actBudget" || op.name === "previewSchedule" || op.name === "actSchedule" ||
+        op.name === "previewCounter" || op.name === "actCounter"
         ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
-          (op.name === "applyPlan" || op.name === "actPlan" ? op.effect === "action" : op.effect === "read")
+          (op.name === "applyPlan" || op.name === "actBudget" || op.name === "actSchedule" || op.name === "actCounter" ? op.effect === "action" : op.effect === "read")
         : true)),
     signed_in_views: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
       ok && (op.name === "studioAccess" || op.name === "installedViews" || op.name === "reportEvidence" ||

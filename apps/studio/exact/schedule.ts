@@ -11,7 +11,7 @@ export type ScheduleStop = { row: string; day: string; reason: string }
 export type ScheduleInput = {
   rows: readonly ScheduleRowInput[]; blocks: readonly ScheduleBlockInput[]; needs: readonly ScheduleNeed[]; closed: readonly ScheduleClosed[]
   from: string; days: 1 | 7 | 14; today: string; locale: string; adds: boolean
-  swaps?: boolean; locks?: boolean; stops?: readonly ScheduleStop[]; weekend?: readonly number[]
+  counts?: string; swaps?: boolean; locks?: boolean; stops?: readonly ScheduleStop[]; weekend?: readonly number[]
 }
 export type ScheduleBlock = {
   id: string; row: number; col: number; line: number; label: string; hours: string; minutes: number; tone: string; problem: string; change: string; locked: boolean
@@ -19,14 +19,14 @@ export type ScheduleBlock = {
 }
 export type ScheduleCell = { col: number; at: number; closed: string; stop: string; weekend: boolean; blocks: ScheduleBlock[] }
 export type ScheduleRow = { id: string; at: number; label: string; detail: string; mark: IdentityMark; minutes: number; limit: number; near: boolean; y: number; h: number; cells: ScheduleCell[] }
-export type ScheduleDay = { col: number; at: number; day: string; name: string; label: string; full: string; today: boolean; weekend: boolean; counted: boolean; have: number; need: number; short: number }
+export type ScheduleDay = { col: number; at: number; day: string; name: string; label: string; full: string; plain: string; today: boolean; weekend: boolean; counted: boolean; have: number; need: number; short: number }
 export type ScheduleSeat = { col: number; counted: boolean; have: number; need: number; short: number }
 export type ScheduleShift = { id: string; label: string; seats: ScheduleSeat[] }
 export type ScheduleChoice = { id: string; label: string; owner: string; short: string; tone: string; icon: string }
 export type ScheduleOptions = { items: ScheduleChoice[]; pills: boolean }
 export type ScheduleTick = { x: number; label: string }
 export type ScheduleData = {
-  ready: boolean; from: string; span: number; title: string; before: string; after: string; today: string; todayCol: number; adds: boolean; swaps: boolean; locks: boolean; low: number; high: number
+  ready: boolean; from: string; span: number; title: string; before: string; after: string; today: string; todayCol: number; adds: boolean; counts: string; moves: boolean; swaps: boolean; locks: boolean; low: number; high: number
   height: number; days: ScheduleDay[]; ticks: ScheduleTick[]; rows: ScheduleRow[]; shifts: ScheduleShift[]; spans: ScheduleOptions; dayChoices: ScheduleOptions; rowChoices: ScheduleOptions
 }
 
@@ -97,12 +97,12 @@ export function scheduleView(input: ScheduleInput): ScheduleData {
     ends.set(key, free)
     if (a >= start && block.change !== "was") planned[row]! += minutes
   }
-  const name = dayWords(input.locale, { weekday: "short" }), number = dayWords(input.locale, { day: "numeric" }), full = dayWords(input.locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" })
+  const name = dayWords(input.locale, { weekday: "short" }), number = dayWords(input.locale, { day: "numeric" }), full = dayWords(input.locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" }), plain = dayWords(input.locale, { weekday: "long", day: "numeric", month: "long" })
   const days = Array.from({ length: input.days }, (_, col): ScheduleDay => {
     const date = new Date(start + col * dayMs), parts = [...shifts].map(shift => seat(col, needs.get(shift + ":" + col))).filter(part => part.counted), whole = needs.get(":" + col)
     const sum = (key: "have" | "need" | "short") => parts.reduce((total, part) => total + part[key], 0)
     const own = whole || !parts.length ? seat(col, whole) : { col, counted: true, have: sum("have"), need: sum("need"), short: sum("short") }
-    return { ...own, at: start + col * dayMs, day: dayText(first + col), name: name.format(date), label: number.format(date), full: full.format(date), today: first + col === today, weekend: (input.weekend ?? []).includes(date.getUTCDay()) }
+    return { ...own, at: start + col * dayMs, day: dayText(first + col), name: name.format(date), label: number.format(date), full: full.format(date), plain: plain.format(date), today: first + col === today, weekend: (input.weekend ?? []).includes(date.getUTCDay()) }
   })
   let y = 0
   const rows = input.rows.map((row, i): ScheduleRow => {
@@ -116,6 +116,6 @@ export function scheduleView(input: ScheduleInput): ScheduleData {
   const range = dayWords(input.locale, { day: "numeric", month: "short", year: "numeric" }), step = (high - low) / 3600000 > 16 ? 4 : 2
   const ticks = single ? Array.from({ length: Math.floor((high - low) / 3600000 / step) + 1 }, (_, i) => low + i * step * 3600000).filter(value => value < high).map(value => ({ x: place(value), label: clock(value) })) : []
   return { ready: true, from: input.from, span: input.days, title: single ? full.format(new Date(start)) : range.formatRange(new Date(start), new Date(end - dayMs)), before: dayText(first - input.days), after: dayText(first + input.days),
-    today: input.today, todayCol: days.findIndex(day => day.today), adds: input.adds, swaps: input.swaps ?? false, locks: input.locks ?? false, low, high, height: y, days, ticks, rows, shifts: [...shifts].map(shift => ({ id: shift, label: shift, seats: days.map(day => seat(day.col, needs.get(shift + ":" + day.col))) })),
+    today: input.today, todayCol: days.findIndex(day => day.today), adds: input.adds, counts: input.counts ?? "", moves: placed.some(({ block }) => block.change !== "was" && block.move?.available === true), swaps: input.swaps ?? false, locks: input.locks ?? false, low, high, height: y, days, ticks, rows, shifts: [...shifts].map(shift => ({ id: shift, label: shift, seats: days.map(day => seat(day.col, needs.get(shift + ":" + day.col))) })),
     spans: fixedOptions(uiLimits(), choice("1", ""), choice("7", ""), choice("14", "")), dayChoices: collectionOptions(days.map(day => choice(String(day.col), day.full)), uiLimits()), rowChoices: collectionOptions(rows.map(row => choice(String(row.at), row.label)), uiLimits()) }
 }

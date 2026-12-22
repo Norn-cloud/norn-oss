@@ -408,7 +408,7 @@ component CounterPage
   derive ask = CounterAsk(search=search, category=category, percent=percent, reason=reason, method=method, received=received, why=why, locale=writing.lang)
   derive key = shown == "" ? page : `${page}@${shown}`
   resource base = loadPlan(key, pin, writing.lang) as shape PlanBase else empty()
-  resource view = previewPlan(base.facts, ask) as shape CounterView else empty()
+  resource view = previewCounter(base.facts, ask) as shape CounterView else empty()
   mutation acted as shape CounterResult then settleAct
   derive ready = base.state == "ready" and view.state == "ready"
   derive still = !ready or !current(base) or pending(acted)
@@ -450,7 +450,7 @@ component CounterPage
   action perform(kind: string, target: string)
     if !still
       clearOutcome()
-      send acted = actPlan(key, pin, base.facts, ask, kind, target)
+      send acted = actCounter(key, pin, base.facts, ask, kind, target)
   action add(id: string)
     perform("add", id)
   action scan
