@@ -1,6 +1,6 @@
-use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule from "./controls.contract"
-use OptionControl, OptionPicker, Options, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
-use PageHead, HeadButton, HeadMenu, HeadOption, HeadSection from "./page-head.contract"
+use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted from "./controls.contract"
+use OptionControl, OptionPicker, Options, PickItem, PickerScreen, Workspace, WorkspaceFrame, PublishedSpace, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
+use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
@@ -292,7 +292,7 @@ fn stepConsequence(step: WorkStep): string = step.reveal ? t("This opens the pro
 fn nextText(row: WorkRow): string = row.nextForm == "reveal" ? t("Reveal") + " " + row.next : row.nextForm == "count" ? row.next + " " + t("actions available") : row.next
 
 fn viewFor(remembered: string, key: string, options: Choice[]): string = match first(options.filter(o => remembered.split("|").includes(key + "=" + o.id))) { case some(o) => o.id, case none => match first(options) { case some(o) => o.id, case none => match first(remembered.split("|").filter(entry => entry.startsWith(key + "="))) { case some(entry) => entry.slice(key.length + 1), case none => "list-detail" } } }
-fn countText(count: number): string = count == 1 ? t("1 record") : `${count} ` + t("records")
+fn countText(count: number, lang: string): string = counted(count, lang, t("1 record"), t("2 records"), t("records (few)"), t("records (many)"), t("records"))
 fn waitingFor(groups: InboxGroup[], id: string): string = groups.filter(g => g.id == id and g.waiting + g.incoming > 0).map(g => `${g.waiting + g.incoming}`).join("")
 fn filterTerm(id: string, partial: bool, waiting: number, all: number): string = (id == "attention" ? t("Needs attention") : t("All records")) + (partial ? "" : ` · ${id == "attention" ? waiting : all}`)
 fn viewTerm(id: string): string = id == "table" ? t("Table") : id == "board" ? t("Board") : id == "calendar" ? t("Calendar") : id == "timeline" ? t("Timeline") : id == "gallery" ? t("Gallery") : id == "map" ? t("Places") : t("List")
@@ -977,6 +977,8 @@ component WorkBoard
     recount: action
   mutation kept as shape HeldDraft then store
   resource writing = exactPage() as shape Writing
+  resource viewport = exactViewport() as shape PickerScreen
+  derive wide = viewport.width >= 1280
   state query = ""
   state term = ""
   state start = 0
@@ -1210,7 +1212,9 @@ component WorkBoard
   derive switchable = ready and board.available and board.rows.length > 0 and board.views.items.length > 1
   derive viewChoices = Options(board.views, items=board.views.items.map(o => Choice(o, label=viewTerm(o.id))), pills=(board.views.items.length <= 4))
   derive sorted = app.initialFilter == "attention" or board.waiting > 0 or filter == "attention" or board.incomplete
-  derive note = !ready or !board.available or (board.all == 0 and !board.incomplete) ? "" : term != "" ? countText(board.count) : activeMetric != "" ? activeMetric + " · " + countText(board.count) : sorted ? filterTerm(filter, board.incomplete, board.waiting, board.all) : countText(board.all)
+  derive asked = ready and board.available and (board.all > 0 or board.incomplete) and (board.waiting > 0 or filter == "attention")
+  derive filterChoices = Options(board.filters, items=board.filters.items.map(o => Choice(o, label=filterTerm(o.id, board.incomplete, board.waiting, board.all))), pills=true)
+  derive note = !ready or !board.available or (board.all == 0 and !board.incomplete) ? "" : term != "" ? countText(board.count, writing.lang) : activeMetric != "" ? activeMetric + " · " + countText(board.count, writing.lang) : asked ? "" : sorted ? filterTerm(filter, board.incomplete, board.waiting, board.all) : countText(board.all, writing.lang)
   view
     if !compact or !showPane
       PageHead(title=app.title, note=(compact and searching ? "" : note), level=(!compact and activeId != "" ? 2 : 1), testing=(searching and compact ? "" : testing), manageTest=manageTest)
@@ -1224,23 +1228,34 @@ component WorkBoard
                 font-size=16
             HeadButton(icon="close", label=t("Close search"), on=false, busy=false, press=closeSearch, tid="work-search-close")
         else
+          if asked and wide
+            OptionControl(options=filterChoices, selected=filter, label=t("Filter records"), pick=chooseFilter, tabs=false, tid="work-filter")
           view flex=1
           if switchable and !compact
             OptionControl(options=viewChoices, selected=shownView, label=t("View"), pick=chooseView, tabs=true, tid="work-view")
+          if switchable and compact
+            HeadMenu(icon="", title=viewTerm(shownView == "list-detail" ? "list" : shownView), note="", label=(t("View") + ": " + viewTerm(shownView)), on=false, tid="work-view")
+              for option in viewChoices.items key=option.id
+                HeadOption(menu="work-view", id=option.id, icon="", label=option.label, note="", chosen=(shownView == option.id), busy=false, pick=chooseView, tid=`work-view-${option.id}`)
           if ready and board.available and (board.all > 0 or board.incomplete)
             button id="work-find" class=WorkIcon press=openSearch aria-label=t("Search records") title=t("Search records") testId="work-find"
               image glyph("search") class=IconAction aria-hidden=true
-        if ready and board.available and (board.all > 0 or board.incomplete) and (sorted or board.metrics.length > 0)
-          HeadMenu(icon="filter", title="", note="", label=t("Filter records"), on=(filter != "all" and filter != app.initialFilter), tid="work-views")
-            if sorted
+        if ready and board.available and (board.all > 0 or board.incomplete) and ((sorted and !asked) or board.metrics.length > 0)
+          HeadMenu(icon="filter", title="", note="", label=t("Filter records"), on=(filter != "all" and filter != "attention"), tid="work-views")
+            if sorted and !asked
               for option in board.filters.items key=option.id
                 HeadOption(menu="work-views", id=option.id, icon="", label=(option.id == "attention" ? t("Needs attention") : t("All records")), note=(board.incomplete ? "" : `${option.id == "attention" ? board.waiting : board.all}`), chosen=(filter == option.id), busy=false, pick=chooseFilter, tid=`work-filter-${option.id}`)
-            else
+            else if !asked
               HeadOption(menu="work-views", id="all", icon="", label=t("All records"), note=`${board.all}`, chosen=(filter == "all"), busy=false, pick=chooseFilter, tid="work-filter-all")
             for metric in board.metrics key=metric.id
               HeadOption(menu="work-views", id=metric.id, icon="", label=metric.label, note=metric.value, chosen=(filter == metric.id), busy=false, pick=chooseFilter, tid=((metric.id.startsWith("view:") ? "saved-" : "metric-") + metric.id))
         if ready and board.available and !startHere
-          if board.offers.length == 1
+          if wide
+            for offer in board.offers.slice(0, 1) key=offer.id
+              button class=WorkButton press=create(offer.id) flex-shrink=0 margin-inline="space.xs" testId=`offer-${offer.id}`
+                image glyph("plus") class=IconControl aria-hidden=true
+                text stepLabel(offer) white-space="nowrap"
+          else if board.offers.length == 1
             for offer in board.offers key=offer.id
               button class=WorkIcon press=create(offer.id) aria-label=offer.label title=offer.label testId=`offer-${offer.id}`
                 image glyph("plus") class=IconAction aria-hidden=true
@@ -1249,11 +1264,9 @@ component WorkBoard
               for offer in board.offers key=offer.id
                 HeadOption(menu="work-add", id=offer.id, icon="", label=stepLabel(offer), note="", chosen=false, busy=false, pick=create, tid=`offer-${offer.id}`)
         HeadMenu(icon="more", title="", note="", label=t("More"), on=false, tid="work-more")
-          if switchable and compact
-            HeadSection(label=t("View"))
-            for option in viewChoices.items key=option.id
-              HeadOption(menu="work-more", id=option.id, icon="", label=option.label, note="", chosen=(shownView == option.id), busy=false, pick=chooseView, tid=`work-view-${option.id}`)
-            view class=Rule margin="4px 0"
+          if ready and board.available and !startHere and wide
+            for offer in board.offers.slice(1) key=offer.id
+              HeadOption(menu="work-more", id=offer.id, icon="plus", label=stepLabel(offer), note="", chosen=false, busy=false, pick=create, tid=`offer-${offer.id}`)
           if ready and board.available and (board.all > 0 or board.incomplete)
             HeadOption(menu="work-more", id="overview", icon="chart", label=t("Queue overview"), note="", chosen=(mode == "overview"), busy=false, pick=pane, tid="queue-overview")
           if ready and board.available and board.imports and !autoImport
@@ -1277,6 +1290,10 @@ component WorkBoard
               WorkLoadingRows(label=t("Loading records"), lead="")
             else if board.available
               column min-width=0
+                if asked and !wide
+                  row padding="space.md space.lg" min-width=0
+                    OptionControl(options=filterChoices, selected=filter, label=t("Filter records"), pick=chooseFilter, tabs=false, tid="work-filter")
+                  view class=Rule
                 if board.blocks.filter(b => b.kind == "count" or b.kind == "total" or b.kind == "list").length > 0
                   button class=WorkLink padding="13px 18px" border-radius=0 gap=14 press=pane("overview") aria-label=(board.blocks.filter(b => b.kind == "count" or b.kind == "total" or b.kind == "list").slice(0, 2).map(b => b.label + " " + b.value).join(", ") + ". " + t("Open queue overview")) title=t("Open queue overview") testId="work-summary"
                     for block in board.blocks.filter(b => b.kind == "count" or b.kind == "total" or b.kind == "list").slice(0, 2) key=block.id

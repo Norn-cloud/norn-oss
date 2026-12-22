@@ -82,12 +82,6 @@ component HeadOption
       if chosen
         image glyph("checkmark") class=IconSmall aria-hidden=true
 
-component HeadSection
-  props
-    label: string
-  view
-    text label font="type.meta" color="ink.muted" padding="8px 11px 4px"
-
 component PageHead
   props
     title: string
