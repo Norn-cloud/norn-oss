@@ -118,10 +118,15 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   const object = readSourceRules(modules, own).find(item => item.id === id), published = readSourceRules(modules, live).find(item => item.id === id)
   if (!object || !published) throw Error("The source of this object is not installed in this workspace.")
   const later = waiting.length ? readSourceRules(waiting, own).find(item => item.id === id) : undefined
+  const editOf = (key: string) => own.find(edit => edit.object === id && edit.key === key)
+  const offered = new Map<string, SourceTest | null>()
   for (const row of later ? object.rows : []) {
-    const edit = own.find(entry => entry.object === id && entry.key === row.key), next = later!.rows.find(entry => entry.key === row.key)
-    if (edit?.source && !row.clash && next?.clash) Object.assign(row, { clash: true, source: next.source })
+    const next = later!.rows.find(entry => entry.key === row.key)
+    if (!editOf(row.key)?.source || row.clash || !next) continue
+    offered.set(row.key, next.source)
+    if (next.clash) Object.assign(row, { clash: true, source: next.source })
   }
+  const sourceOf = (row: SourceRow) => offered.has(row.key) ? offered.get(row.key) : row.source
   const { rows, fields } = object, actions = object.actions.map(action => choice(action.id, action.label)), inputsOf = asked(object)
   const item = rows.find(row => row.key === f.panel.item)?.key ?? ""
   f.list("Rules", "", "Rules", rows.map(row => ({ id: row.key, label: row.label, detail: "", tag: "" })))
@@ -141,15 +146,15 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   const fill = (action: string, values: Record<string, string>) => inputs({ "try.action": action, ...Object.fromEntries(Object.entries(values).map(([key, value]) => ["try.value." + key, value])) })
   const sample = (example: RuleExample | undefined) => example ? fill(example.action, Object.fromEntries(Object.entries(example.record).map(([key, value]) => [key, String(value)]))) : []
   const bench = ruleBench(fields), partsOf = (test: SourceTest | undefined | null) => test ? editedRow({ object: id, key: "", label: "", by: "", at: "", ...test }).parts : []
-  const written = [...rows, ...rows.map(row => ({ ...row, parts: [...partsOf(row.source), ...partsOf(own.find(edit => edit.object === id && edit.key === row.key)?.source)] }))]
+  const written = [...rows, ...rows.map(row => ({ ...row, parts: [...partsOf(sourceOf(row)), ...partsOf(editOf(row.key)?.source)] }))]
   f.panel.sheet = {
     rows: rows.map(({ source: _, edited: __, clash: ___, ...row }) => row), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
     paths: actions.map(action => ({ action: action.id, steps: [action.id] })), complete: report.complete, findings: report.findings, gaps: report.gaps, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })), saved: [],
     origins: rows.map(row => {
-      const edit = own.find(item => item.object === id && item.key === row.key)
+      const edit = editOf(row.key)
       return { row: row.key, state: row.clash ? "clash" : !edit ? "source" : edit.source ? "changed" : "added", person: edit ? people.find(person => person.id === edit.by)?.name ?? "Former member" : "", at: edit?.at.slice(0, 10) ?? "",
-        source: partsOf(row.source), before: partsOf(edit?.before) }
+        source: partsOf(sourceOf(row)), before: partsOf(edit?.before) }
     }),
   }
 
@@ -164,10 +169,10 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   }
   const others = (key: string) => own.filter(edit => edit.object !== id || edit.key !== key)
   const save = (row: RuleRow, source: SourceTest | null, message = "") => {
-    const test = rowTest(row), before = published.rows.find(entry => entry.key === row.key)
+    const test = rowTest(row), next = editOf(row.key)?.next, before = published.rows.find(entry => entry.key === row.key)
     const untouched = source && sameTest(test, source) && readSourceRules(modules).find(entry => entry.id === id)?.rows.find(entry => entry.key === row.key)?.label === row.label
     if (!untouched) {
-      const edit: SourceRule = { object: id, key: row.key, label: row.label, ...test, ...(source ? { source } : {}), ...(before ? { before: rowTest(before) } : {}), by: editor.id, at: new Date().toISOString() }
+      const edit: SourceRule = { object: id, key: row.key, label: row.label, ...test, ...(source ? { source } : {}), ...(source && next && !sameTest(next, source) ? { next } : {}), ...(before ? { before: rowTest(before) } : {}), by: editor.id, at: new Date().toISOString() }
       applySourceRules(modules, [...others(row.key).filter(entry => entry.object === id && !rows.find(item => item.key === entry.key)?.clash), edit])
       store([...others(row.key), edit])
     } else store(others(row.key))
@@ -214,7 +219,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   }, "quiet")
   f.action("hold", "Keep my change", v => {
     const row = target(v)
-    const edit = own.find(entry => entry.object === id && entry.key === row.key)
+    const edit = editOf(row.key)
     if (!edit || !row.source) return save(row, row.source)
     store([...others(row.key), { ...edit, next: row.source, by: editor.id, at: new Date().toISOString() }])
     return { message: "" }
