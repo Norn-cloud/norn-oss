@@ -159,7 +159,7 @@ async fn prove_records(owner: Weak<Mutex<Slot>>, proving: Proving, wake: Arc<Not
         })
         .await;
         let pause = match step {
-            Ok(Some(ProofStep::More)) => {
+            Ok(Some(ProofStep::More | ProofStep::Counted)) => {
                 tokio::task::yield_now().await;
                 continue;
             }

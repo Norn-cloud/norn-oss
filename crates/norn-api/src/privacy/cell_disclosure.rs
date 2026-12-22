@@ -60,8 +60,8 @@ pub(crate) fn kept_total<E: SqlEngine>(
     store: &HostStore<E>,
     (actor, object_type): (&str, &str),
     catalog: &MarkingCatalog,
-    reads: impl FnMut(&str, &str) -> Option<(bool, bool)>,
-) -> Result<Option<norn_cell::disclosure::KeptTotal>, Refusal> {
+    reads: impl FnMut(&str, &str) -> (bool, bool),
+) -> Result<norn_cell::disclosure::TotalState, Refusal> {
     let scope_key = host.scope().key();
     if actor.trim().is_empty() || scope_key.trim().is_empty() {
         return Err(crate::authz::read_denied());

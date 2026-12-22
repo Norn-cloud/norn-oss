@@ -180,6 +180,12 @@ pub struct NornObjectQueryPage {
     #[doc = " continuation pages of an unsorted, unfiltered listing."]
     #[schema(required = true, nullable = true)]
     pub total: Option<NornQueryTotal>,
+    #[doc = " The rows are complete and the count is not finished yet: `total` is null"]
+    #[doc = " and `quarantineCount` is 0 until it is. Sent only to a caller that asked"]
+    #[doc = " with `totalPending=true`; absent otherwise."]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub total_pending: bool,
 }
 
 #[doc = " One live link touching the requested object."]

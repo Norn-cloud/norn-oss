@@ -1,8 +1,8 @@
 use std::ops::Deref;
 use std::path::Path;
 
-pub use norn_cell::WalCheckpoint;
 pub use norn_cell::engine::NativeEngine;
+pub use norn_cell::{ProofStep, WalCheckpoint};
 use norn_ir::RuntimeValue;
 use serde_json::{Value, json};
 

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use clap::Args;
-use norn_api::local_cell::{LocalActor, LocalCell};
+use norn_api::local_cell::{LocalActor, LocalCell, ProofStep};
 use norn_api::route_table::RouteEffect;
 
 use crate::authoring::CommandOutput;
@@ -26,6 +26,8 @@ use super::serve_wal::WalCheckpointer;
 pub(super) use norn_api::http_server::wall_clock_ms;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const PROVE_PACE: Duration = Duration::from_secs(1);
+const COUNT_POLL: Duration = Duration::from_millis(250);
 const MAINT_POLL_CAP: Duration = Duration::from_secs(1);
 const DEV_WORKERS: usize = 8;
 const MAX_PENDING_CONNECTIONS: usize = 128;
@@ -160,6 +162,23 @@ fn run_maintenance_loop(
     }
 }
 
+fn run_count_loop(cell: &LocalCell, live_hub: &LiveHub, ended: &mpsc::Receiver<()>) {
+    loop {
+        let pause = match cell.prove_next_records() {
+            Ok(ProofStep::Counted) => {
+                live_hub.notify_commit();
+                Duration::ZERO
+            }
+            Ok(ProofStep::More) => Duration::ZERO,
+            Ok(ProofStep::Paced) => PROVE_PACE,
+            Ok(ProofStep::Rested) | Err(_) => COUNT_POLL,
+        };
+        if ended.recv_timeout(pause) != Err(mpsc::RecvTimeoutError::Timeout) {
+            break;
+        }
+    }
+}
+
 pub(super) fn serve_listener(
     listener: &TcpListener,
     cell: &LocalCell,
@@ -181,6 +200,16 @@ pub(super) fn serve_listener(
             && hooks.wal.is_some()
         {
             return Err(format!("failed to start WAL maintenance thread: {err}"));
+        }
+        let (count_sender, count_ended) = mpsc::channel::<()>();
+        let count_hub = Arc::clone(&live_hub);
+        let counting = std::thread::Builder::new()
+            .name("norn-serve-count".to_owned())
+            .spawn_scoped(scope, move || {
+                run_count_loop(cell, &count_hub, &count_ended);
+            });
+        if let Err(err) = counting {
+            return Err(format!("failed to start the record count thread: {err}"));
         }
         let mut spawned = 0_usize;
         for idx in 0..DEV_WORKERS {
@@ -236,6 +265,7 @@ pub(super) fn serve_listener(
         drop(inline_ctx);
         let _stopped = maint_sender.try_send(MaintenanceEvent::Stop);
         drop(maint_sender);
+        drop(count_sender);
         Ok(())
     })
 }

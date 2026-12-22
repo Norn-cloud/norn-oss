@@ -21,6 +21,7 @@ const PROVE_AGAIN_MS: u64 = 86_400_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProofStep {
     More,
+    Counted,
     Paced,
     Rested,
 }
@@ -297,8 +298,8 @@ impl<E: SqlEngine> HostStore<E> {
     }
 
     pub fn prove_next_records(&self, now_ms: u64) -> Result<ProofStep, CellError> {
-        if self.count_next_records(now_ms)? {
-            return Ok(ProofStep::More);
+        if let Some(step) = self.count_next_records(now_ms)? {
+            return Ok(step);
         }
         let receipts = RefCell::default();
         let reader = self

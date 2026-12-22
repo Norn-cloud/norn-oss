@@ -811,6 +811,7 @@ fn walk_grid(
                 sort: sort.map(str::to_owned),
                 filter: filter.map(str::to_owned),
                 after: after.clone(),
+                total_pending: None,
             },
             &Mapping,
         )
@@ -859,6 +860,7 @@ fn assert_grid_bounds_snapshot_and_evidence(
                 sort: sort.map(str::to_owned),
                 filter: filter.map(str::to_owned),
                 after: None,
+                total_pending: None,
             },
             &Mapping,
             0,

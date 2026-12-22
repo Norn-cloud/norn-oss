@@ -1070,6 +1070,7 @@ impl<E: SqlEngine> CellRuntime<E> {
                         .get("after")
                         .or_else(|| params.get("cursor"))
                         .cloned(),
+                    total_pending: params.get("totalPending").cloned(),
                 };
                 match self.query_objects(scope, actor, &object_type, &query) {
                     Ok(page) => HttpResponse::disclosed(&page),

@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::classification::ClassificationLabel;
 use crate::engine::{DefaultEngine, SqlEngine};
+use crate::kept_count::KeptGroups;
 use crate::read::ClassifiedRecord;
 use crate::{CellError, HostReader, HostStore, MAIN_WORLD, MarkingDeclassification, ObjectRecord};
 
@@ -42,6 +43,8 @@ disclosure_types! {
     pub struct DisclosedExportBatch { rows: Vec<DisclosedRow> }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct KeptTotal { pub listed: u64, pub held: u64 }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TotalState { Counted(KeptTotal), Counting, NotKept }
     #[derive(Debug, Clone)]
     pub(crate) struct CachedCatalog { identity: Option<(u64, String)>, external_version: u64, catalog: Arc<MarkingCatalog> }
     pub struct GovernedReadView<'a, E: SqlEngine = DefaultEngine> { store: &'a HostStore<E>, authority: &'a CallerAuthority }
@@ -74,16 +77,18 @@ impl<E: SqlEngine> HostStore<E> {
         authority: &CallerAuthority,
         reveals: &[String],
         object_type: &str,
-        mut reads: impl FnMut(&str, &str) -> Option<(bool, bool)>,
-    ) -> Result<Option<KeptTotal>, CellError> {
+        mut reads: impl FnMut(&str, &str) -> (bool, bool),
+    ) -> Result<TotalState, CellError> {
         authority
             .check(self, DisclosureRole::Read)
             .map_err(|DisclosureError::Unavailable| {
                 CellError::ComputeRefused("disclosure.unavailable")
             })?;
         self.conn.read_snapshot(|| {
-            let Some(groups) = self.kept_groups(object_type)? else {
-                return Ok(None);
+            let groups = match self.kept_groups(object_type)? {
+                KeptGroups::Ready(groups) => groups,
+                KeptGroups::Counting => return Ok(TotalState::Counting),
+                KeptGroups::NotKept => return Ok(TotalState::NotKept),
             };
             let reader = self.read();
             let held = reader.quarantined_object_types(object_type)?;
@@ -97,9 +102,7 @@ impl<E: SqlEngine> HostStore<E> {
             };
             let mut decided = Vec::with_capacity(groups.len());
             for (group, records) in groups {
-                let Some((counted, values)) = reads(&group.object_type, &group.scope) else {
-                    return Ok(None);
-                };
+                let (counted, values) = reads(&group.object_type, &group.scope);
                 let known = projection.permits_group(&group)?;
                 let held = held.contains(&group.object_type);
                 decided.push((records, known && counted && !held, known && values && held));
@@ -111,7 +114,9 @@ impl<E: SqlEngine> HostStore<E> {
             };
             Ok(total(|group| group.1)
                 .zip(total(|group| group.2))
-                .map(|(listed, held)| KeptTotal { listed, held }))
+                .map_or(TotalState::NotKept, |(listed, held)| {
+                    TotalState::Counted(KeptTotal { listed, held })
+                }))
         })
     }
     pub fn classified_for_read<'r>(

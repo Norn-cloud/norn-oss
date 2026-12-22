@@ -971,7 +971,7 @@ fn run_timer_wake_loop<E: SqlEngine>(state: &ServerState<E>) {
         if wait.is_zero()
             || matches!(
                 state.runtime.prove_next_records(),
-                Ok(norn_cell::ProofStep::More)
+                Ok(norn_cell::ProofStep::More | norn_cell::ProofStep::Counted)
             )
         {
             continue;

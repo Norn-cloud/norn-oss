@@ -272,15 +272,25 @@ async function measure(count) {
           await add()
           after.push((await good(path)).wall)
         }
+        const together = []
+        if (["page", "region"].includes(name)) {
+          await Promise.all(
+            Array.from({ length: 8 }, async () => {
+              for (let turn = 0; turn < Math.ceil(repeats / 4); turn++) together.push((await good(path)).wall)
+            }),
+          )
+        }
         kept[name] = {
           firstMs: round(probe.wall),
           warmMs: summary(warm),
           afterCommitMs: summary(after),
+          ...(together.length && { eightReadersMs: summary(together) }),
           cpuMs: round(cpu),
           cpuUsPerRecord: round((cpu * 1000) / count),
         }
       }
     }
+    out.caughtUp = await settle(child.pid)
     await phase("fresh")
     const page = (await good("/v1/objects/ledger.Entry" + query + "&limit=200")).value
     await stop(child)
@@ -308,6 +318,9 @@ async function measure(count) {
     const writes = []
     for (let turn = 0; turn < 200; turn++) writes.push((await add()).wall)
     out.writeMs = summary(writes)
+    const many = []
+    for (let turn = 0; turn < 40; turn++) many.push((await write("add_many", slots, commits + 1000 + turn)).wall)
+    out.write25Ms = summary(many)
     return out
   } catch (error) {
     return { ...out, stopped: String(error) }

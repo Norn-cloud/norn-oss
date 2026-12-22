@@ -16,19 +16,20 @@ use crate::read::{HEADER_COLUMNS, HostReader, active_definition_version, marking
 use crate::store::{CommitBatch, FactWriteRow};
 use crate::system::{FACT_VALUES, MARKING_SNAPSHOT, META, VERSIONS};
 use crate::write::Writer;
-use crate::{HostStore, MAIN_WORLD};
+use crate::{HostStore, MAIN_WORLD, ProofStep};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, SCOPE_COLUMN, TYPE_COLUMN, VERSION_COLUMN, WORLD_COLUMN, quote_identifier,
 };
 
 const COUNT_WINDOW: usize = 256;
 const GROUPS_PER_TYPE: usize = 1_024;
-const SAVED_BYTES: usize = 16_384;
+const SAVED_GROUPS: usize = 64;
 const SAVED_PER_COMMIT: usize = 32;
 const COUNT_AGAIN_MS: u64 = 86_400_000;
 const FORMAT: &str = "norn.kept.counts/1";
 const HEAD: &str = "count:head";
 const TYPE_PREFIX: &str = "count:type:";
+const EMPTY: &str = "count:empty";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -95,6 +96,12 @@ pub(crate) struct After {
     at: CountedAt,
 }
 
+pub(crate) enum KeptGroups {
+    Ready(Vec<(RecordGroup, u64)>),
+    Counting,
+    NotKept,
+}
+
 enum Which<'a> {
     After(&'a str),
     These(&'a BTreeSet<String>),
@@ -151,6 +158,12 @@ fn moved(groups: &mut Groups, before: Option<&RecordGroup>, after: Option<&Recor
 }
 
 impl Root {
+    fn saveable(&self) -> Option<&Groups> {
+        self.ready
+            .as_ref()
+            .filter(|groups| (1..=SAVED_GROUPS).contains(&groups.len()))
+    }
+
     fn covers(&self, id: &str) -> bool {
         self.ready.is_some()
             || self
@@ -195,12 +208,15 @@ impl KeptCounts {
             && self.at.is_some_and(|kept| counted_now(kept, now))
     }
 
+    fn uncounted(&self, name: &str) -> bool {
+        self.roots
+            .get(name)
+            .is_none_or(|root| !root.given_up && root.ready.is_none())
+    }
+
     fn next_root(&self, roots: &BTreeSet<String>, now_ms: u64) -> Option<String> {
-        let state = |name: &&String| self.roots.get(*name);
-        let unfinished =
-            |name: &&String| state(name).is_none_or(|root| !root.given_up && root.ready.is_none());
         let due = |name: &&String| {
-            state(name).is_some_and(|root| {
+            self.roots.get(*name).is_some_and(|root| {
                 !root.given_up
                     && (root.walk.is_some()
                         || root
@@ -210,7 +226,7 @@ impl KeptCounts {
         };
         roots
             .iter()
-            .find(unfinished)
+            .find(|name| self.uncounted(name))
             .or_else(|| roots.iter().find(due))
             .cloned()
     }
@@ -360,14 +376,20 @@ impl<E: SqlEngine> HostStore<E> {
             .untouched(external, self.model.model_hash(), now);
         if !untouched {
             let (roots, saved) = self.saved_counts(now)?.unwrap_or_default();
-            self.kept_counts.replace(KeptCounts {
+            let mut fresh = KeptCounts {
                 external,
                 model_hash: self.model.model_hash().to_owned(),
                 at: Some(now),
                 roots,
                 saved,
                 finished: false,
-            });
+            };
+            fresh.finished = !self
+                .served_reader()
+                .counted_roots()
+                .iter()
+                .any(|name| fresh.uncounted(name));
+            self.kept_counts.replace(fresh);
         }
         Ok(now)
     }
@@ -409,6 +431,21 @@ impl<E: SqlEngine> HostStore<E> {
         }
         let mut roots = BTreeMap::new();
         let mut saved = Seals::new();
+        if let Some(text) = rows.remove(EMPTY) {
+            let Some((names, tag)) = unseal(key, &text).and_then(|(payload, tag)| {
+                Some((serde_json::from_str::<Vec<String>>(&payload).ok()?, tag))
+            }) else {
+                return Ok(None);
+            };
+            for name in names {
+                let state = Root {
+                    ready: Some(Groups::new()),
+                    ..Root::default()
+                };
+                roots.insert(name, state);
+            }
+            saved.insert(EMPTY.to_owned(), tag);
+        }
         for (slot, text) in rows {
             let read = unseal(key, &text).and_then(|(payload, tag)| {
                 Some((serde_json::from_str::<SavedRoot>(&payload).ok()?, tag))
@@ -533,7 +570,7 @@ impl<E: SqlEngine> HostStore<E> {
             .roots
             .iter()
             .filter(|(name, _)| !saved.contains_key(*name) && !written.contains_key(*name))
-            .filter(|(_, root)| root.ready.as_ref().is_some_and(|groups| !groups.is_empty()))
+            .filter(|(_, root)| root.saveable().is_some())
             .take(SAVED_PER_COMMIT);
         let put = format!("INSERT OR REPLACE INTO \"{META}\" (\"key\",\"value\") VALUES (?1,?2)");
         let drop_one = format!("DELETE FROM \"{META}\" WHERE \"key\" = ?1");
@@ -541,20 +578,31 @@ impl<E: SqlEngine> HostStore<E> {
         for (name, root) in written.iter().chain(unsaved) {
             let slot = format!("{TYPE_PREFIX}{name}");
             let payload = root
-                .ready
-                .as_ref()
-                .filter(|groups| !groups.is_empty())
+                .saveable()
                 .map(|groups| {
                     canonical_json(&(name, root.checked, groups.iter().collect::<Vec<_>>()))
                 })
-                .transpose()?
-                .filter(|payload| payload.len() <= SAVED_BYTES);
+                .transpose()?;
             if let Some(payload) = payload {
                 let (sealed, tag) = seal(key, payload)?;
                 saved.insert(name.clone(), tag);
                 changes.push((&put, vec![slot.into(), sealed.into()]));
             } else if saved.remove(name).is_some() {
                 changes.push((&drop_one, vec![slot.into()]));
+            }
+        }
+        let empty = kept
+            .roots
+            .iter()
+            .map(|(name, root)| (name, written.get(name).unwrap_or(root)))
+            .filter(|(_, root)| root.ready.as_ref().is_some_and(Groups::is_empty))
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        if !empty.is_empty() || saved.contains_key(EMPTY) {
+            let (sealed, tag) = seal(key, canonical_json(&empty)?)?;
+            if saved.get(EMPTY) != Some(&tag) {
+                saved.insert(EMPTY.to_owned(), tag);
+                changes.push((&put, vec![EMPTY.into(), sealed.into()]));
             }
         }
         if saved.is_empty() && kept.saved.is_empty() {
@@ -609,18 +657,19 @@ impl<E: SqlEngine> HostStore<E> {
         self.fork.is_none() && !(kept.finished && kept.model_hash == self.model.model_hash())
     }
 
-    pub(crate) fn count_next_records(&self, now_ms: u64) -> Result<bool, CellError> {
+    pub(crate) fn count_next_records(&self, now_ms: u64) -> Result<Option<ProofStep>, CellError> {
         let reader = self.served_reader();
         reader.check_live()?;
         if self.fork.is_some() || self.conn.external_data_version()?.is_none() {
-            return Ok(false);
+            return Ok(None);
         }
         self.conn.read_snapshot(|| {
             let _now = self.refresh_kept_counts(reader.head_commit_seq()?)?;
             let roots = reader.counted_roots();
             let Some(name) = self.kept_counts.borrow().next_root(&roots, now_ms) else {
-                self.kept_counts.borrow_mut().finished = true;
-                return Ok(false);
+                let mut kept = self.kept_counts.borrow_mut();
+                let counted = !std::mem::replace(&mut kept.finished, true);
+                return Ok(counted.then_some(ProofStep::Counted));
             };
             let mut state = self
                 .kept_counts
@@ -638,7 +687,7 @@ impl<E: SqlEngine> HostStore<E> {
                         ..Root::default()
                     };
                     self.kept_counts.borrow_mut().roots.insert(name, given_up);
-                    return Ok(true);
+                    return Ok(Some(ProofStep::More));
                 }
             };
             let ended = found.len() < COUNT_WINDOW;
@@ -669,39 +718,40 @@ impl<E: SqlEngine> HostStore<E> {
             }
             state.limit();
             self.kept_counts.borrow_mut().roots.insert(name, state);
-            Ok(true)
+            Ok(Some(ProofStep::More))
         })
     }
 
-    pub(crate) fn kept_groups(
-        &self,
-        object_type: &str,
-    ) -> Result<Option<Vec<(RecordGroup, u64)>>, CellError> {
+    pub(crate) fn kept_groups(&self, object_type: &str) -> Result<KeptGroups, CellError> {
         let reader = self.served_reader();
         reader.check_live()?;
         if self.fork.is_some()
             || !counted_type(object_type)
             || self.conn.external_data_version()?.is_none()
         {
-            return Ok(None);
+            return Ok(KeptGroups::NotKept);
         }
         let Ok(root) = reader.root_type(object_type) else {
-            return Ok(None);
+            return Ok(KeptGroups::NotKept);
         };
         let _now = self.refresh_kept_counts(reader.head_commit_seq()?)?;
-        Ok(self
-            .kept_counts
-            .borrow()
-            .roots
-            .get(root)
-            .and_then(|state| state.ready.as_ref())
-            .map(|groups| {
+        let kept = self.kept_counts.borrow();
+        let state = kept.roots.get(root);
+        if state.is_some_and(|state| state.given_up) {
+            return Ok(KeptGroups::NotKept);
+        }
+        let ready = state
+            .filter(|_| kept.finished)
+            .and_then(|state| state.ready.as_ref());
+        Ok(ready.map_or(KeptGroups::Counting, |groups| {
+            KeptGroups::Ready(
                 groups
                     .iter()
                     .filter(|(group, _)| self.model.is_a(&group.object_type, object_type))
                     .map(|(group, count)| (group.clone(), *count))
-                    .collect()
-            }))
+                    .collect(),
+            )
+        }))
     }
 }
 
