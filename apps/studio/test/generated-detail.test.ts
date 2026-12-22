@@ -45,7 +45,7 @@ const within = (layers: DetailLayers) => {
   expect(layers.lines.items.length).toBeLessThanOrEqual(detailLimits.lines)
   expect([layers.visual, layers.lines.items.length ? "lines" : ""].filter(Boolean).length).toBeLessThanOrEqual(detailLimits.visuals)
   expect(layers.onward.length).toBeLessThanOrEqual(detailLimits.primary)
-  expect([layers.limit.ready, layers.parts.ready, layers.marks.ready].filter(Boolean).length).toBeLessThanOrEqual(detailLimits.visuals)
+  expect([layers.limit.ready, layers.parts.ready, layers.marks.ready, layers.dates.ready, layers.steps.length > 0].filter(Boolean).length).toBeLessThanOrEqual(detailLimits.visuals)
   expect(new Set(layers.facts.map(fact => fact.id)).size).toBe(layers.facts.length)
   expect(layers.facts.every(fact => fact.icon && fact.label && (fact.value || fact.kind === "protected"))).toBe(true)
 }
@@ -83,7 +83,7 @@ test("a purchase order shows its cost against the limit, the price trend and who
   expect([layers.visual, layers.limit.value, layers.limit.limit]).toEqual(["limit", "$5,460.00", "$40,000.00"])
   expect(layers.facts.find(fact => fact.trend.ready)!.trend.stops.map(stop => stop.shown)).toEqual(["$4.20", "$4.80", "$5.46"])
   expect(layers.facts.find(fact => fact.kind === "record")).toMatchObject({ label: "Supplier", value: "Cedar Oils", linkId: "cedar" })
-  expect(layers.steps.map(step => [step.id, step.state])).toEqual([["draft", "done"], ["pending", "current"], ["approved", "upcoming"]])
+  expect([layers.kind, layers.turn, layers.steps]).toEqual(["Purchase order", "decide", []])
   expect(record.offers.filter(offer => offer.primary).map(offer => offer.action)).toEqual(["supply.approve"])
 })
 
@@ -139,7 +139,7 @@ test("the next step on a linked record is offered to the person who may take it,
   const asked = await see("user:kim", "pending")
   expect(asked.onward).toEqual([{ id: "receivables.decide_allocation", label: "Decide allocation", page: "g-receivables-allocation-proposal", record: "P-1" }])
   expect([asked.visual, asked.parts.total]).toEqual(["part", "$1,250.50"])
-  expect(asked.dates.stops.map(stop => [stop.shown, stop.place])).toEqual([["20 Dec 2026", "past"], ["31 Dec 2026", "ahead"]])
+  expect(asked.dates.ready).toBe(false)
   expect((await see("user:sam", "pending")).onward).toEqual([])
   const settled = await see("user:kim", "applied")
   expect([settled.onward, settled.dates.ready]).toEqual([[], false])

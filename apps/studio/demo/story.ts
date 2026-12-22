@@ -48,7 +48,8 @@ export const steps: { story: number, title: string, clicks: Click[] }[] = [
     { as: "sam", click: "work-PO-104", expect: "Cost per unit $5.46, margin $0.54, received seven days after the promised day" } ] },
   { story: 6, title: "Try a change without saving it", clicks: [
     { as: "sam", click: "work-PO-107", expect: "The next olive oil order, still a draft" },
-    { as: "sam", click: "work-whatif", expect: "This would be allowed." },
+    { as: "sam", click: "record-more-trigger", expect: "Try a change" },
+    { as: "sam", click: "record-try", expect: "This would be allowed." },
     { as: "sam", click: "step-units-trigger", type: String(answers.mostUnitsAllowed + 1), expect: "This would be refused. Order cost would be $40,005.42. The limit is $40,000.00. To pass, Units can be at most 7,326." },
     { as: "sam", click: "step-units-trigger", type: String(answers.mostUnitsAllowed), expect: "This would be allowed. Units would become 7,326. Order cost and Margin per unit are named as calculated when saved." },
     { as: "sam", click: "work-overview", expect: "Units still 1,200" } ] },
@@ -56,7 +57,8 @@ export const steps: { story: number, title: string, clicks: Click[] }[] = [
     { as: "sam", click: "offer-supply-submit", expect: "Send for approval. Moves this record to Pending." },
     { as: "sam", click: "work-check", expect: "Ready to confirm" },
     { as: "sam", click: "work-confirm", expect: "Stage Pending, Approval asked filled in with today, Approve shown but disabled: Needs a different person" },
-    { as: "sam", click: "work-whatif", expect: "Withdraw is checked first" },
+    { as: "sam", click: "record-more-trigger", expect: "Try a change" },
+    { as: "sam", click: "record-try", expect: "Withdraw is checked first" },
     { as: "sam", click: "what-if-action-trigger", type: "Approve", expect: "This would be refused. A different person must take this step." } ] },
   { story: 6, title: "Approve as someone else", clicks: [
     { as: "sam", click: "org-group-g-supply-step-event", expect: "Change sample person" },
@@ -67,7 +69,7 @@ export const steps: { story: number, title: string, clicks: Click[] }[] = [
     { as: "kim", click: "work-check", expect: "Ready to confirm" },
     { as: "kim", click: "work-confirm", expect: "Stage Approved, Approval asked and Approval given both filled in" } ] },
   { story: 7, title: "Move back through the order's versions", clicks: [
-    { as: "kim", click: "work-activity", expect: "Current, Approve, Kim. Approval given and Stage changed; Show everything opens the rest" },
+    { as: "kim", click: "record-see-all", expect: "Current, Approve, Kim. Approval given and Stage changed; Show everything opens the rest" },
     { as: "kim", click: "version-older", expect: "Earlier version, Send for approval, Sam" },
     { as: "kim", click: "version-older", expect: "Earlier version, Created, Sam" } ] },
   { story: 7, title: "See what the approval changed", clicks: [

@@ -5,7 +5,7 @@ use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.cont
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
-use ObjectMark, RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
+use turnSays, ObjectMark, RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 use Board, BoardView, BoardEvent from "./board.contract"
 
 shape Membership
@@ -1380,6 +1380,7 @@ component WorkOffers
 component RecordHeading
   props
     icon: string
+    says: string
     title: string
     reference: string
     status: string
@@ -1387,16 +1388,18 @@ component RecordHeading
     lead: string
     leadLabel: string
   view
-    row gap="space.lg" align-items="center" flex=1 min-width=212
+    row gap="space.lg" align-items="flex-start" flex=1 min-width=212
       ObjectMark(initials="", icon=icon, size="header")
       column gap="space.xs" flex=1 min-width=0
-        text title role="heading" aria-level=1 font="type.stat" overflow-wrap="anywhere"
+        text title role="heading" aria-level=1 font="type.hero" overflow-wrap="anywhere"
         row align-items="center" flex-wrap="wrap" gap="space.sm"
           if status != ""
             view class=Dot background-color=vizColor(tone) aria-hidden=true
             text status font="type.row" color="ink.primary" testId="work-status"
           if reference != ""
-            text reference font="type.meta" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
+            text reference font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        if says != ""
+          text says font="type.stat" color="ink.primary" padding-top="space.sm" overflow-wrap="anywhere" testId="record-says"
       if lead != ""
         column align-items="flex-end" flex-shrink=0 max-width="50%" testId="record-lead"
           text lead font="type.stat" font-variant-numeric="tabular-nums" direction="ltr" white-space="nowrap"
@@ -1406,8 +1409,10 @@ component RecordActions
   props
     steps: WorkStep[]
     onward: DetailOnward[]
+    tryable: bool
     choose: action
     visit: action
+    explore: action
   state open = false
   derive ahead = steps.map(s => s.primary).includes(true) ? [] : onward
   derive ready = steps.filter(s => s.primary).concat(steps.filter(s => !s.primary and !s.blocked)).concat(steps.filter(s => !s.primary and s.blocked))
@@ -1418,6 +1423,9 @@ component RecordActions
   action pick(id: string)
     hidePopover("record-more")
     choose(id)
+  action trying
+    hidePopover("record-more")
+    explore()
   view
     row align-items="center" min-width=0 gap="space.md" testId="work-steps"
       for next in ahead key=next.id
@@ -1430,7 +1438,7 @@ component RecordActions
         else
           button class=WorkButton press=choose(step.id) testId=`offer-${step.id}`
             text step.label overflow-wrap="anywhere"
-      if rest.length > 0
+      if rest.length > 0 or tryable
         button class=WorkIcon popovertarget="record-more" aria-haspopup="menu" aria-expanded=open aria-label=t("More actions") title=t("More actions") testId="record-more-trigger"
           image glyph("more") class=IconControl aria-hidden=true
         column id="record-more" popover="auto" toggle=changed role="menu" aria-label=t("More actions") position-area="block-end span-inline-start" position-try-fallbacks="flip-block" margin="space.xs" margin-inline=0 padding="space.xs" min-width="rule.message" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.overlay"
@@ -1440,6 +1448,9 @@ component RecordActions
                 text step.label overflow-wrap="anywhere"
                 if step.blocked
                   text t("Needs a different person.") font="type.meta" color="ink.muted"
+          if tryable
+            button class=WorkLink role="menuitem" width="100%" color="ink.primary" press=trying testId="record-try"
+              text t("Try a change")
 
 component WorkStageSummary
   props
@@ -1639,6 +1650,7 @@ component WorkRecord
   resource info = workQueue(page, pin, recordId, WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) when recordId != "" as shape WorkQueue else empty()
   resource past = workQueue(page, pin, recordId, WorkWindow(term="", start=0, filter="all", locale=writing.lang, versions=true)) when recordId != "" and (tab == "history" or tab == "activity") as shape WorkQueue else empty()
   derive offline = failed(info) or (current(info) and !info.available)
+  derive quiet = tab == "overview" and current(info) and info.detail.map(d => d.layers.length > 0).includes(true)
   derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "") : []
   action resumeForm
     chosenAt = info.stamp
@@ -1758,7 +1770,7 @@ component WorkRecord
               row gap=14 align-items="center" min-width=0 flex-wrap="wrap"
                 match first(record.layers)
                   case some(l)
-                    RecordHeading(icon=l.icon, title=record.title, reference=record.reference, status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel)
+                    RecordHeading(icon=l.icon, says=turnSays(l.turn, l.step), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel)
                   case none
                     WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, tone=record.tone, status=record.status, owner=record.owner, sample=false)
                 row gap=9 align-items="center" flex-wrap="wrap" min-width=0
@@ -1768,7 +1780,7 @@ component WorkRecord
                         text record.intake
                     match first(record.layers)
                       case some(l)
-                        RecordActions(steps=info.offers.filter(o => !o.reveal), onward=l.onward, choose=choose, visit=visit)
+                        RecordActions(steps=info.offers.filter(o => !o.reveal), onward=l.onward, tryable=(tryable.length > 0), choose=choose, visit=visit, explore=nextTab("whatif"))
                       case none
                         WorkOffers(steps=info.offers, choose=choose)
                   if !compact
@@ -1803,24 +1815,25 @@ component WorkRecord
                       text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
                       button class=WorkButton press=cancel
                         text t("Close")
-              row gap=24 align-items="center" flex-wrap="wrap" role="tablist" aria-label=t("Record sections") background-color="transparent" border-top-width=0
-                @media (max-width: 819px)
-                  gap="space.xl"
-                button class=TabAction role="tab" id="work-tab-overview" aria-controls="work-panel" press=nextTab("overview") aria-selected=(tab == "overview") color=(tab == "overview" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "overview" ? "ink.primary" : "transparent") testId="work-overview"
-                  text t("Overview")
-                if record.evidence.length > 0
-                  button class=TabAction role="tab" id="work-tab-evidence" aria-controls="work-panel" press=nextTab("evidence") aria-selected=(tab == "evidence") color=(tab == "evidence" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "evidence" ? "ink.primary" : "transparent") testId="work-evidence"
-                    text t("Evidence")
-                if record.activityState == ""
-                  button class=TabAction role="tab" id="work-tab-history" aria-controls="work-panel" press=nextTab("history") aria-selected=(tab == "history") color=(tab == "history" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "history" ? "ink.primary" : "transparent") testId="work-history"
-                    text t("History")
-                else
-                  button class=TabAction role="tab" id="work-tab-activity" aria-controls="work-panel" press=nextTab("activity") aria-selected=(tab == "activity") color=(tab == "activity" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "activity" ? "ink.primary" : "transparent") testId="work-activity"
-                    text t("Activity")
-                if tryable.length > 0
-                  button class=TabAction role="tab" id="work-tab-whatif" aria-controls="work-panel" press=nextTab("whatif") aria-selected=(tab == "whatif") color=(tab == "whatif" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "whatif" ? "ink.primary" : "transparent") testId="work-whatif"
-                    text t("Try a change")
-              column role="tabpanel" id="work-panel" aria-labelledby=("work-tab-" + ((tab == "evidence" and record.evidence.length == 0) or (tab == "whatif" and tryable.length == 0) ? "overview" : tab)) gap=22 min-width=0
+              if !quiet
+                row gap=24 align-items="center" flex-wrap="wrap" role="tablist" aria-label=t("Record sections") background-color="transparent" border-top-width=0
+                  @media (max-width: 819px)
+                    gap="space.xl"
+                  button class=TabAction role="tab" id="work-tab-overview" aria-controls="work-panel" press=nextTab("overview") aria-selected=(tab == "overview") color=(tab == "overview" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "overview" ? "ink.primary" : "transparent") testId="work-overview"
+                    text t("Overview")
+                  if record.evidence.length > 0
+                    button class=TabAction role="tab" id="work-tab-evidence" aria-controls="work-panel" press=nextTab("evidence") aria-selected=(tab == "evidence") color=(tab == "evidence" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "evidence" ? "ink.primary" : "transparent") testId="work-evidence"
+                      text t("Evidence")
+                  if record.activityState == ""
+                    button class=TabAction role="tab" id="work-tab-history" aria-controls="work-panel" press=nextTab("history") aria-selected=(tab == "history") color=(tab == "history" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "history" ? "ink.primary" : "transparent") testId="work-history"
+                      text t("History")
+                  else
+                    button class=TabAction role="tab" id="work-tab-activity" aria-controls="work-panel" press=nextTab("activity") aria-selected=(tab == "activity") color=(tab == "activity" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "activity" ? "ink.primary" : "transparent") testId="work-activity"
+                      text t("Activity")
+                  if tryable.length > 0
+                    button class=TabAction role="tab" id="work-tab-whatif" aria-controls="work-panel" press=nextTab("whatif") aria-selected=(tab == "whatif") color=(tab == "whatif" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "whatif" ? "ink.primary" : "transparent") testId="work-whatif"
+                      text t("Try a change")
+              column role="tabpanel" id="work-panel" aria-label=(quiet ? t("Overview") : "") aria-labelledby=(quiet ? "" : "work-tab-" + ((tab == "evidence" and record.evidence.length == 0) or (tab == "whatif" and tryable.length == 0) ? "overview" : tab)) gap=22 min-width=0
                 @media (max-width: 819px)
                   gap=18
                 if tab == "evidence" and record.evidence.length > 0
@@ -1844,7 +1857,7 @@ component WorkRecord
                 else
                   match first(record.layers)
                     case some(l)
-                      RecordOverview(layers=l, groups=record.groups, entries=(record.activityState == "ready" ? record.activity : []), waiting=record.waiting, openLink=visit, reveal=reveal, canReveal=record.reveals.map(r => r.id), seeAll=nextTab("activity"), dir=writing.dir)
+                      RecordOverview(layers=l, groups=record.groups, entries=(record.activityState == "ready" ? record.activity : []), openLink=visit, reveal=reveal, canReveal=record.reveals.map(r => r.id), seeAll=nextTab("activity"), dir=writing.dir)
                         RecordLifecycle(transitions=record.transitions, timers=record.timers, claims=record.claims)
                         RelatedRecords(groups=record.related, openLink=visit)
                     case none

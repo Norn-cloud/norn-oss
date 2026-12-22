@@ -5,7 +5,7 @@ import { timelineData, type TimelineData, type TimelineInput } from "./timeline.
 import { minorUnits, money, recordInitials, type CellRow } from "./work-items.ts"
 import { formatNumber, localDate } from "./record-model.ts"
 
-export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 6, events: 3, lines: 5, more: 45 } as const
+export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, events: 3, lines: 5, more: 45 } as const
 
 export type DetailStep = { id: string; label: string; state: "done" | "current" | "upcoming" | "stopped"; by: string; initials: string; at: string }
 export type DetailFact = { id: string; label: string; value: string; icon: string; initials: string; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
@@ -14,8 +14,10 @@ export type DetailOnward = { id: string; label: string; page: string; record: st
 export type DetailLine = { id: string; title: string; code: string; status: string; tone: string; note: string; amount: string }
 export type DetailLines = { label: string; page: string; count: number; items: DetailLine[]; more: DetailLine[] }
 export type DetailSecret = { id: string; label: string; held: boolean }
+export type DetailVisual = "" | "limit" | "part" | "pair" | "locked" | "dates" | "steps"
+export type DetailTurn = "" | "decide" | "mine" | "other" | "done"
 export type DetailLayers = {
-  icon: string; lead: string; leadLabel: string; visual: "" | "limit" | "part" | "pair" | "locked"; label: string; other: string
+  icon: string; kind: string; turn: DetailTurn; step: string; lead: string; leadLabel: string; visual: DetailVisual; label: string; other: string
   limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines
 }
 
@@ -56,7 +58,7 @@ const single = (field: GeneratedField) => { const type = inner(field.type); retu
 
 export const emptyFigures = {
   limit: limitBar({ value: null, limit: null, show: plainNumber }), parts: partsBar({ total: null, parts: [{ id: "none", label: "", value: null }], show: plainNumber }),
-  marks: twoMarks({ expected: null, actual: null, show: plainNumber }), dates: dateLine({ dates: [], now: "2000-01-01", nowShown: "" }), trend: trendLine({ points: [], current: "", show: plainNumber }),
+  marks: twoMarks({ expected: null, actual: null, show: plainNumber }), dates: dateLine({ dates: [], now: "2000-01-01", locale: "en" }), trend: trendLine({ points: [], current: "", show: plainNumber }),
 }
 
 const routine = /^(id|code|revision|version|created_by|updated_by|updated_at|created_at)$/
@@ -143,9 +145,11 @@ export function detailTrend(object: GeneratedObject, row: CellRow, rows: readonl
 
 export function detailDates(started: readonly DateInput[], dates: readonly DateInput[], now: string, locale: string): DatesData {
   const today = now.slice(0, 10)
-  const ahead = dates.filter(date => date.at && date.at.slice(0, 10) >= today).sort((a, b) => a.at! < b.at! ? -1 : 1)[0]
-  const begun = started.filter(date => date.at && date.at.slice(0, 10) <= today).sort((a, b) => a.at! < b.at! ? -1 : 1).slice(0, 1)
-  return ahead ? dateLine({ dates: [...begun, ...dates], now, nowShown: localDate(today, locale), focus: ahead.id }) : emptyFigures.dates
+  const opened = started.map(event => event.at?.slice(0, 10) ?? "").filter(Boolean).sort()[0]
+  const later = dates.some(date => date.at && date.at.slice(0, 10) > today)
+  const ahead = dates.filter(date => date.at && (opened === today && later ? date.at.slice(0, 10) > today : date.at.slice(0, 10) >= today)).sort((a, b) => a.at! < b.at! ? -1 : 1)[0]
+  const past = (list: readonly DateInput[]) => list.filter(date => date.at && date.at.slice(0, 10) <= today && date.id !== ahead?.id).sort((a, b) => a.at! < b.at! ? -1 : 1)
+  return ahead ? dateLine({ dates: [...[...past(dates), ...past(started)].slice(0, 1), ahead], now, locale, focus: ahead.id }) : emptyFigures.dates
 }
 
 export function detailFigure(measure: Measure | undefined, labels: (type: string, property: string) => string, read: (type: string, property: string) => Figure | null, most: (value: number) => string) {

@@ -7,7 +7,7 @@ import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
   type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkList, type WorkOutcome, emptyList, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
-import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
+import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
 import { walked } from "./generated-measures.ts"
 import { brokenLimit, type ChangeText, type LimitText } from "./rule-limits.ts"
 
@@ -299,7 +299,7 @@ function secretsOf(model: MemberModel, object: GeneratedObject, row: CellRow, ro
 
 type Typed = (type: string) => GeneratedObject | undefined
 
-async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own: readonly CellRow[], next: GeneratedAction | undefined, state: string, context: WorkContext, rows: (type: string) => readonly CellRow[]): Promise<DetailLayers> {
+async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own: readonly CellRow[], next: GeneratedAction | undefined, turn: { kind: DetailTurn; step: string }, state: string, context: WorkContext, rows: (type: string) => readonly CellRow[]): Promise<DetailLayers> {
   const typed: Typed = type => model.objects.find(item => item.type === type), locale = context.locale ?? "en"
   const targets = object.fields.flatMap(field => { const link = linkOf(object, field.key); return link && pageOf(model, link.target) ? [link.target] : [] })
   const wanted = [...new Set([...object.traces.map(trace => trace.type), ...targets, ...incomingOf(model, object).map(item => item.from.type)])].filter(type => type !== object.type && type.startsWith(object.domain + "."))
@@ -321,10 +321,19 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
   const leadText = lead ? cellText(lead, row.values[lead.key], row.values, locale) : ""
   const steps = detailSteps(object, state, events, value => stateWord(object, value), locale)
-  const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at, shown: localDate(event.at.slice(0, 10), locale) }))
-  const dates = steps.length ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
-  const used = new Set([...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && (shown.visual || locked) ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : [],
+  const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at }))
+  const settled = !movesOn(object, row), drawn = locked || ["pair", "part"].includes(shown.visual)
+  const figured = drawn || (shown.visual === "limit" && !settled)
+  const dates = figured ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
+  const used = new Set([...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && figured ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : [],
     ...object.traces.flatMap(trace => trace.type !== object.type || trace.join.length || !events.length || model.actions.find(action => action.id === trace.action)?.bindings.some(binding => binding.mode === "produce" && binding.objectType === object.type) ? [] : [trace.at, trace.by])])
+  const today = (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), dated = days(object, row, "own", locale)
+  if (dated.some(day => day.at > today && !used.has(day.id.slice(4)))) for (const day of dated) if (day.at <= today) used.add(day.id.slice(4))
+  const told = new Set(events.slice(0, detailLimits.events).map(event => event.by).filter(Boolean))
+  if (!object.detail.facts.length) for (const field of object.fields) if (field.person && told.has(placeText(object, model.actions, field, row.values[field.key], row.values, locale))) used.add(field.key)
+  const whole = measure?.kind === "part" && figured && !locked ? fieldOf("", measure.of) : undefined, wholeText = whole ? cellText(whole, row.values[whole.key], row.values, locale) : ""
+  if (wholeText && !object.detail.facts.length) for (const field of object.fields) if (cellText(field, row.values[field.key], row.values, locale) === wholeText) used.add(field.key)
+  if (events.length && !object.detail.facts.length) for (const key of object.detail.stamped) used.add(key)
   const copies = new Map<string, GeneratedField>()
   const source = (field: GeneratedField): FactSource | null => {
     const raw = row.values[field.key], icon = fieldIcon(field, object.detail.icons), base = { key: field.key, label: field.label, linkType: "", linkId: "", tone: "", ltr: false, icon }
@@ -345,12 +354,16 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key)
   const facts = chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], used, titleOf(object, row), source)
   const incoming = linesOf(model, object, row, held, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), locale)
-  return { icon: iconOf(model, object), lead: leadText, leadLabel: lead?.label ?? "", ...shown, visual: locked ? "locked" : shown.visual, secrets: pair, steps,
+  const visual: DetailVisual = locked ? "locked" : figured ? shown.visual : dates.ready ? "dates" : incoming.lines.count ? "" : steps.length > 1 ? "steps" : ""
+  const onward = onwardOf(model, object, row, held, context)
+  const acts: { kind: DetailTurn; step: string } = turn.kind === "mine" || turn.kind === "decide" || !onward.length ? turn : { kind: "mine", step: onward[0]!.label }
+  return { icon: iconOf(model, object), kind: row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (settled && object.path && visual !== "dates" ? "done" : ""), step: acts.step, lead: leadText, leadLabel: lead?.label ?? "",
+    ...figured && !locked ? shown : detailFigure(undefined, label, read, () => ""), visual, secrets: pair, steps: visual === "steps" ? steps : [],
     dates,
     lines: incoming.lines,
     facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
       trend: trend?.field === key ? trend.data : emptyFigures.trend }))].slice(0, detailLimits.facts),
-    events: detailEvents(events, Date.parse(context.clock?.asOf ?? new Date().toISOString()), locale), onward: onwardOf(model, object, row, held, context) }
+    events: detailEvents(events, Date.parse(context.clock?.asOf ?? new Date().toISOString()), locale), onward }
 }
 
 function joinedRows(object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[]) {
@@ -411,12 +424,13 @@ const days = (object: GeneratedObject | undefined, row: CellRow, id: string, loc
   const at = row.values[field.key]
   return inner(field.type).kind === "date" && !field.marking && typeof at === "string" && at ? [{ id: id + ":" + field.key, label: field.label, at, shown: localDate(at, locale) }] : []
 })
+const awaited = (object: GeneratedObject | undefined, row: CellRow, id: string, locale: string) => days(object, row, id, locale).filter(day => !object?.detail.stamped.includes(day.id.slice(id.length + 1)))
 
 function deadlines(typed: Typed, object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[], locale: string) {
   return joinedRows(object, row, held).flatMap(({ type, item }) => {
     const target = typed(type)
-    return !target?.path || target.path.starts.includes(stageOf(target, item)) || movesOn(target, item) ? days(target, item, type + ":" + item.id, locale).map(day => ({ ...day, label: target!.label + " · " + day.label })) : []
-  }).concat(days(object, row, "own", locale))
+    return !target?.path || target.path.starts.includes(stageOf(target, item)) || movesOn(target, item) ? awaited(target, item, type + ":" + item.id, locale).map(day => ({ ...day, label: target!.label + " · " + day.label })) : []
+  }).concat(awaited(object, row, "own", locale))
 }
 
 type Rows = ReadonlyMap<string, readonly CellRow[]>
@@ -752,6 +766,11 @@ export function toldApart(object: GeneratedObject, items: readonly WorkItem[], r
   return !best ? [...items] : items.map(entry => best.told.has(entry.id) ? { ...entry, apart: best.told.get(entry.id)! } : entry)
 }
 
+function turnOf(object: GeneratedObject, state: string, tasks: readonly Offer[], waiting: readonly string[]): { kind: DetailTurn; step: string } {
+  if (!tasks.length) return { kind: waiting.length ? "other" : "", step: waiting[0] ?? "" }
+  return { kind: tasks.length > 1 && !!object.path && !object.path.starts.includes(state) ? "decide" : "mine", step: (tasks.find(offer => offer.primary) ?? tasks[0]!).label }
+}
+
 function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
   context: WorkContext, people: People, shared: Pick<OfferScope, "rows" | "currencies"> & { own: readonly CellRow[] }): WorkItem {
   const object = worded(given, row)
@@ -807,7 +826,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale),
-    layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks[0] ?? offers[0])?.action), state, context, rowsOf),
+    layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks.find(offer => offer.primary) ?? tasks[0] ?? offers[0])?.action), turnOf(object, state, tasks, waiting), state, context, rowsOf),
     activity: object.type, ...steps, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }

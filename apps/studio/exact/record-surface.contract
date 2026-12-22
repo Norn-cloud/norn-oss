@@ -2,7 +2,7 @@ use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, TextFiel
 use WorkLink from "./registry.contract"
 use vizColor, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
-use LimitBar, PartsBar, TwoMarks, TrendLine, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
+use LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
 use Timeline, TimelineData, TimelineEvent from "./timeline.contract"
 
 shape RecordValue
@@ -87,6 +87,9 @@ shape DetailSecret
 
 shape DetailLayers
   icon: string
+  kind: string
+  turn: string
+  step: string
   lead: string
   leadLabel: string
   visual: string
@@ -309,6 +312,8 @@ component RecordSteps
               if step.by != "" or step.at != ""
                 text [step.by, step.at].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
+fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "mine" ? t("Next step:") + " " + step : turn == "other" ? t("Waiting for someone else:") + " " + step : turn == "done" ? t("Nothing left to do.") : ""
+
 component RecordFigure
   props
     layers: DetailLayers
@@ -332,8 +337,10 @@ component RecordFigure
                 text t("Reveal")
             else
               text (secret.held ? t("Protected") : t("Shown to you")) font="type.meta" color="ink.muted"
-    if layers.dates.ready
+    else if layers.visual == "dates"
       DateLine(data=layers.dates, label=t("Dates"), tid="record-dates")
+    else if layers.visual == "steps"
+      RecordSteps(steps=layers.steps)
 
 component ObjectMark
   props
@@ -354,16 +361,11 @@ component RecordFact
     reveal: action
     dir: string
   view
-    row gap="space.lg" align-items="flex-start" min-width=0 grid-column=(fact.trend.ready ? "1 / -1" : "auto") testId=`fact-${fact.id}`
+    row gap="space.lg" align-items="flex-start" min-width=0 testId=`fact-${fact.id}`
       ObjectMark(initials=fact.initials, icon=fact.icon, size="row")
       column flex=1 min-width=0
-        if fact.trend.ready
-          TrendLine(data=fact.trend, label=fact.label, tid=`fact-trend-${fact.id}`)
-        else
-          text fact.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-        if fact.trend.ready
-          view height=0
-        else if fact.kind == "protected"
+        text fact.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        if fact.kind == "protected"
           button class=WorkLink margin="-5px -7px" align-self="flex-start" color="ink.primary" press=reveal(fact.id) aria-label=(t("Reveal") + " " + fact.label) testId=`reveal-${fact.id}`
             @media (max-width: 819px)
               margin="-13px -7px"
@@ -379,6 +381,8 @@ component RecordFact
             if fact.tone != ""
               view class=Dot background-color=vizColor(fact.tone) aria-hidden=true
             text cellWord(fact.value) font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere" direction=(fact.ltr ? "ltr" : "inherit")
+          if fact.trend.ready and fact.trend.change != ""
+            text `${fact.trend.turn == "up" ? t("up") : t("down")} ${fact.trend.change} ${t("since")} ${fact.trend.since}` font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`fact-trend-${fact.id}`
 
 component RecordDetails
   props
@@ -450,7 +454,6 @@ component RecordOverview
     layers: DetailLayers
     groups: RecordGroup[]
     entries: ActivityEntry[]
-    waiting: string
     openLink: action
     reveal: action
     canReveal: string[]
@@ -463,20 +466,11 @@ component RecordOverview
     seeAll()
   view
     view display="grid" grid-template-columns="minmax(0, 1fr)" gap=22 min-width=0 testId="record-overview"
-      @media (min-width: 1190px)
-        grid-template-columns="minmax(0, 1fr) 264px" grid-template-rows="auto auto 1fr" column-gap=36
       column gap=22 min-width=0
-        RecordSteps(steps=layers.steps)
-        if waiting != ""
-          row gap="space.md" align-items="center" min-width=0 role="status"
-            image glyph("timer") class=IconControl color="ink.muted" aria-hidden=true
-            text (waiting + " · " + t("Needs a different person.")) font="type.row" color="ink.primary" min-width=0 overflow-wrap="anywhere"
         RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
         RecordLines(lines=layers.lines, openLink=openLink)
       if layers.facts.length > 0
-        view display="grid" grid-template-columns="repeat(auto-fill, minmax(148px, 1fr))" gap="16px 14px" grid-auto-flow="dense" align-content="start" min-width=0 testId="record-facts"
-          @media (min-width: 1190px)
-            grid-template-columns="minmax(0, 1fr)" grid-column=2 grid-row="1 / span 3"
+        view display="grid" grid-template-columns="repeat(2, minmax(0, 1fr))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
           for fact in layers.facts key=fact.id
             RecordFact(fact=fact, openLink=openLink, reveal=reveal, dir=dir)
       if layers.events.count > 0 or entries.length > 0
