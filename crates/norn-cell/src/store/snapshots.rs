@@ -7,6 +7,25 @@ use crate::{CellError, Model};
 
 pub type DefinitionsIdentity = Option<(u64, String)>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StoreVersion {
+    opened: u64,
+    changes: u64,
+    commit: u64,
+}
+
+impl StoreVersion {
+    #[must_use]
+    pub fn is_newer_than(self, other: Self) -> bool {
+        self.opened == other.opened && (self.changes, self.commit) > (other.changes, other.commit)
+    }
+
+    #[must_use]
+    pub const fn commit(self) -> u64 {
+        self.commit
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Served {
     model: Model,
@@ -49,6 +68,18 @@ impl<E: SqlEngine> HostStore<E> {
                 identity,
             });
         *self.served.lock().unwrap_or_else(PoisonError::into_inner) = served;
+    }
+
+    pub fn version(&self) -> Result<Option<StoreVersion>, CellError> {
+        let reader = self.read();
+        let commit = reader.head_commit_seq()?;
+        Ok(reader
+            .database_revision()?
+            .map(|(changes, opened)| StoreVersion {
+                opened,
+                changes,
+                commit,
+            }))
     }
 
     #[must_use]

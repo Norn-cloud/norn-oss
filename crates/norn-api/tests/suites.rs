@@ -52,6 +52,8 @@ mod catalog_counts;
 mod host_perimeter;
 #[cfg(not(target_arch = "wasm32"))]
 mod issues;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+mod parallel_reads;
 mod read_authority;
 #[cfg(not(target_arch = "wasm32"))]
 mod reveal_expected_version;

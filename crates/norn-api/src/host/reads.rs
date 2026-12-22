@@ -5,7 +5,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use norn_cell::engine::SqlEngine;
-use norn_cell::store::snapshots::{DefinitionsIdentity, SnapshotSource};
+use norn_cell::store::snapshots::{DefinitionsIdentity, SnapshotSource, StoreVersion};
 use norn_cell::{CellError, HostStore};
 
 use super::DevHost;
@@ -211,6 +211,18 @@ impl<E: SqlEngine> DevHost<E> {
 }
 
 impl<E: SqlEngine> Reads<'_, E> {
+    pub fn version(&self) -> Result<(Option<StoreVersion>, DefinitionsIdentity), Refusal> {
+        self.with_store(|store| {
+            Ok((
+                store.version().map_err(Refusal::host)?,
+                store
+                    .read()
+                    .active_definitions_identity()
+                    .map_err(Refusal::host)?,
+            ))
+        })
+    }
+
     pub(crate) fn with_store<T>(
         &self,
         read: impl FnOnce(&HostStore<E>) -> Result<T, Refusal>,

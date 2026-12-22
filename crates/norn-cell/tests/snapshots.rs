@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use norn_cell::engine::NativeEngine;
-use norn_cell::store::snapshots::SnapshotSource;
+use norn_cell::store::snapshots::{SnapshotSource, StoreVersion};
 use norn_cell::store::{JournalMode, StoreOptions};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellError, CommitBatch, HostStore, MAIN_WORLD, Model};
@@ -75,7 +75,8 @@ fn a_snapshot_keeps_its_state_and_its_version_names_it(tc: TestCase) {
     let source = ours.snapshots().unwrap();
     let mut readers: Vec<_> = (0..READERS).map(|_| (reader(&source), None)).collect();
     let mut committed = 0;
-    let mut named = BTreeMap::new();
+    let mut named: std::collections::HashMap<StoreVersion, usize> =
+        std::collections::HashMap::new();
     for (step, at) in steps {
         let (store, held) = &mut readers[at];
         match step {
@@ -100,12 +101,15 @@ fn a_snapshot_keeps_its_state_and_its_version_names_it(tc: TestCase) {
         for (store, held) in &readers {
             let Some(held) = held else { continue };
             assert_eq!(stored(store, committed).unwrap(), *held);
-            let version = (
-                store.read().database_revision().unwrap(),
-                store.read().head_commit_seq().unwrap(),
-            );
+            let version = store.version().unwrap().unwrap();
             let state = *named.entry(version).or_insert(*held);
             assert_eq!(state, *held, "one version names two states");
+            for (older, state) in &named {
+                assert!(
+                    !older.is_newer_than(version) || *state >= *held,
+                    "a newer version names an older state"
+                );
+            }
         }
     }
 }
