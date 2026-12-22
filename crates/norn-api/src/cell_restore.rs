@@ -143,7 +143,7 @@ pub fn restore_cell(
     }))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum ExportSights<'a> {
     Unstated,
     Companion {

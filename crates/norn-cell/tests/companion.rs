@@ -94,12 +94,12 @@ fn key(byte: u8) -> Checked<CompanionKey> {
     Ok(CompanionKey::read([byte; 32].as_slice())?)
 }
 
-fn varied(bytes: &mut [u8]) -> Result<(), CellError> {
+const VARIED: fn(&mut [u8]) -> Result<(), CellError> = |bytes| {
     for (byte, value) in bytes.iter_mut().zip(1_u8..) {
         *byte = value;
     }
     Ok(())
-}
+};
 
 fn exported(dir: &Path) -> Checked<BTreeMap<PathBuf, Vec<u8>>> {
     let mut files = BTreeMap::new();
@@ -117,8 +117,8 @@ fn exported(dir: &Path) -> Checked<BTreeMap<PathBuf, Vec<u8>>> {
     Ok(files)
 }
 
-const fn sealed<'a>(file: &'a [u8], key: &'a CompanionKey) -> Option<RestoreSights<'a>> {
-    Some(RestoreSights::Companion { file, key })
+const fn sealed<'a>(file: &'a [u8], key: &'a CompanionKey) -> RestoreSights<'a> {
+    RestoreSights::Companion { file, key }
 }
 
 struct Place(tempfile::TempDir);
@@ -134,7 +134,7 @@ impl Place {
             &self.at(source),
             &self.at(out),
             Some((&file, key)),
-            varied,
+            VARIED,
         )?;
         Ok(std::fs::read(file)?)
     }
@@ -154,7 +154,7 @@ impl Place {
     }
 
     fn refused(&self, export: &str, file: &[u8], key: &CompanionKey, case: &str) -> Checked {
-        let answer = self.restore(export, "refused", sealed(file, key));
+        let answer = self.restore(export, "refused", Some(sealed(file, key)));
         ensure(matches!(answer, Err(RestoreError::CompanionRefused)), case)?;
         ensure(!self.at("refused").exists(), "a refusal leaves no store")
     }
@@ -171,13 +171,13 @@ fn round_trip(steps: &[Step], later: &[Step], flip: usize, bit: u8) -> Checked {
         &place.at("source"),
         &place.at("plain"),
         None,
-        varied,
+        VARIED,
     )?;
     ensure(
         exported(&place.at("export"))? == exported(&place.at("plain"))?,
         "the export is the same with and without a companion",
     )?;
-    let whole = place.restore("export", "restored", sealed(&companion, &right))?;
+    let whole = place.restore("export", "restored", Some(sealed(&companion, &right)))?;
     ensure(whole.sight_gaps.is_empty(), "nothing is missing")?;
     ensure(
         sights(&place.at("restored"))? == sights(&place.at("source"))?,
@@ -224,7 +224,7 @@ fn round_trip(steps: &[Step], later: &[Step], flip: usize, bit: u8) -> Checked {
     )?;
     append(&place.at("without"), later, next)?;
     let again = place.backup("without", "again", &right)?;
-    let kept = place.restore("again", "kept", sealed(&again, &right))?;
+    let kept = place.restore("again", "kept", Some(sealed(&again, &right)))?;
     ensure(
         kept.sight_gaps == without.sight_gaps
             && HostStore::recorded_sight_gaps(&place.at("kept"))? == without.sight_gaps

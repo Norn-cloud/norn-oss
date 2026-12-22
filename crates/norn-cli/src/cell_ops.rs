@@ -241,7 +241,8 @@ fn missing_lines(report: &serde_json::Value, at: &str) -> String {
                 commit("throughCommit")
             )
         })
-        .collect()
+        .collect::<Vec<_>>()
+        .concat()
 }
 
 fn restore_directory(args: &RestoreArgs, target: &Path) -> Result<serde_json::Value, String> {
