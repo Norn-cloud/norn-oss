@@ -287,7 +287,9 @@ fn handle_live_upgrade(
         Ok(pair) => pair,
         Err(resp) => return write_http_response(&stream, &resp),
     };
-    let permit = match complete_handshake(&mut stream, &ctx.live_hub, &accept, protocol) {
+    let person = caller.actor.as_ref().map(|actor| actor.user_id.clone());
+    let answer = (accept.as_str(), protocol);
+    let permit = match complete_handshake(&mut stream, &ctx.live_hub, answer, person) {
         Ok(permit) => permit,
         Err(resp) => return write_http_response(&stream, &resp),
     };
