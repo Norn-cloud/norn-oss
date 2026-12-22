@@ -194,7 +194,13 @@ fn admit_with(
     is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
 ) -> Result<AdmittedSet, KernelRefusal> {
     let (checked, all_values) = check_partition(artifacts, is_base)?;
+    if let Some(reason) = scope_conflict(artifacts) {
+        return Err(KernelRefusal::Invalid(reason));
+    }
     let model = kernel_model(artifacts)?;
+    if let Some(reason) = crate::policy::unapplied_read(&model, artifacts) {
+        return Err(KernelRefusal::Invalid(reason));
+    }
     check_principal_catalog(artifacts, &model)?;
     let receipt = checked
         .receipt
@@ -213,6 +219,95 @@ fn admit_with(
             .map_err(|e| invalid("receipt digest")(&e))?,
         receipt: String::from_utf8(receipt).map_err(|e| invalid("receipt")(&e))?,
     })
+}
+
+fn project_views<'a>(
+    artifacts: &'a [ArtifactEnvelope],
+    base: &'a [ArtifactEnvelope],
+    kinds: &'static [ArtifactKind],
+) -> impl Iterator<Item = Vec<ArtifactEnvelope>> + 'a {
+    let named: BTreeSet<_> = artifacts.iter().map(|own| &own.artifact_id).collect();
+    let held: Vec<_> = base
+        .iter()
+        .filter(|held| !named.contains(&held.artifact_id))
+        .chain(artifacts)
+        .filter(|artifact| kinds.contains(&artifact.kind()))
+        .collect();
+    let mut scopes: Vec<&norn_ir::ScopeRef> = Vec::new();
+    for policy in &held {
+        if policy.kind() == ArtifactKind::Policy && !scopes.contains(&&policy.scope) {
+            scopes.push(&policy.scope);
+        }
+    }
+    scopes.into_iter().map(move |scope| {
+        held.iter()
+            .filter(|artifact| norn_checker::scope_conflict(scope, &artifact.scope).is_none())
+            .map(|artifact| (*artifact).clone())
+            .collect()
+    })
+}
+
+#[must_use]
+pub fn project_scope_conflict(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Option<String> {
+    project_views(artifacts, base, &[ArtifactKind::Policy]).find_map(|view| scope_conflict(&view))
+}
+
+const MODEL_KINDS: &[ArtifactKind] = &[
+    ArtifactKind::Policy,
+    ArtifactKind::Entity,
+    ArtifactKind::Action,
+    ArtifactKind::Law,
+    ArtifactKind::Setting,
+];
+
+#[must_use]
+pub fn project_unapplied_read(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Option<String> {
+    project_views(artifacts, base, MODEL_KINDS)
+        .filter(|view| crate::policy::scopes_reads(view))
+        .find_map(|view| crate::policy::unapplied_read(&kernel_model(&view).ok()?, &view))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AccessFinding {
+    UnusableGrant,
+    ReadsEveryRecord,
+    UncheckedLink,
+}
+
+pub fn project_access_report(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Result<BTreeSet<(AccessFinding, String)>, String> {
+    let mut found = BTreeSet::new();
+    for view in project_views(artifacts, base, MODEL_KINDS) {
+        if !crate::policy::scopes_reads(&view) {
+            continue;
+        }
+        let model = kernel_model(&view).map_err(|error| format!("{error:?}"))?;
+        found.extend(crate::policy::access_report(&model, &view)?);
+    }
+    Ok(found)
+}
+
+pub(crate) fn scope_conflict(artifacts: &[ArtifactEnvelope]) -> Option<String> {
+    let policies: Vec<_> = artifacts
+        .iter()
+        .filter(|artifact| artifact.kind() == ArtifactKind::Policy)
+        .filter_map(|artifact| {
+            let payload = artifact.payload.to_json_value();
+            let Ok(norn_ir::access::PolicyRoot::Access(access)) = payload.decode() else {
+                return None;
+            };
+            Some(access)
+        })
+        .collect();
+    norn_ir::access_scope::scope_conflict(&policies)
 }
 
 pub fn check_principal_catalog(

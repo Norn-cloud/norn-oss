@@ -10,11 +10,11 @@ import { installedStudio } from "../exact/studio-access.ts"
 import { workspaceScope } from "../exact/dashboard.ts"
 import { admitInteraction, admitSegments } from "../scripts/control-admission.ts"
 import { admitShell, renderRoutes, shellDefinition } from "../scripts/shell-admission.ts"
-import { admitInterface } from "../scripts/interface-admission.ts"
+import { admitInterface, appContracts, readAppTemplate, splitAppTemplate } from "../scripts/interface-admission.ts"
 import { admission, load, uiPack } from "../scripts/screen-admission.ts"
 
 const dir = join(import.meta.dir,"../exact")
-const template = readFileSync(join(dir,"app.contract"),"utf8")
+const template = readAppTemplate(dir)
 
 test("the native pack rejects clipped and mismatched segments before a theme is applied", () => {
   const theme = readFileSync(join(dir,"app.forma"),"utf8")
@@ -61,7 +61,10 @@ test("the complete pack admits together and the renderer covers every mounted pa
   expect(ui.contract).toContain('derive bookReady = watchingOrders and current(b) and !pending(b) and !failed(b)')
   expect(ui.contract).toContain('b.pin == identity.workspacePin and b.details == orderDetails')
   expect(ui.contract).toContain('agentReady and bookReady and b.connected')
-  expect(ui.contract).toContain('if !compact and e.name == "work" and bookReady and b.connected')
+  expect(ui.contract).toContain('derive identityShown = current(identity) and !failed(identity) and mountedPin == identity.workspacePin')
+  expect(ui.contract).toContain('derive bookShown = watchingOrders and current(b) and !failed(b) and (b.local or (b.pin == identity.workspacePin and b.details == orderDetails))')
+  expect(ui.contract).toContain('derive accessKnown = !c.work.local and !failed(access) and access.pin != "" and access.pin == identity.workspacePin')
+  expect(ui.contract).toContain('if !compact and e.name == "work" and bookShown and b.connected')
   expect(ui.contract).toContain('if name == "studio" and accessReady and (!scoped or pending(access))')
   expect(ui.contract).toMatch(/derive studioActive = .*nav.tab == "studio"/)
   expect(ui.contract).toContain('derive inspectingData = studioActive and')
@@ -241,4 +244,17 @@ test("a packed preview keeps its generated limits and refuses a different policy
     writeFileSync(file,changed)
     expect(() => admission(bundle)).toThrow("Preview pack changed")
   } finally { rmSync(bundle,{recursive:true,force:true}) }
+},15000)
+
+test("the split app contracts render as one template and return file by file", () => {
+  const files = appContracts(dir)
+  expect(files[0]).toBe("app.contract")
+  expect(files.length).toBeGreaterThan(1)
+  const {contracts} = admitInterface(dir)
+  expect(Object.keys(contracts)).toEqual(files)
+  for (const file of files) {
+    expect(contracts[file]).not.toMatch(/@(route|space|panel)\./)
+    expect(contracts[file]).not.toContain("\0")
+  }
+  expect(() => splitAppTemplate(dir,template.replace("\n\0\n","\n"))).toThrow("App contract set changed")
 },15000)

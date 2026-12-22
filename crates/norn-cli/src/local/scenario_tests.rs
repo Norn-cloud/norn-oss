@@ -5,8 +5,10 @@ use norn_testkit::hegel::generators as gs;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
+use norn_api::{local_cell::LocalActor, principal::AttrValue};
 use serde_json::{Value, json};
 
+use super::pack::PackInput;
 use super::scenario::{TestArgs, execute_test, execute_test_confined};
 
 fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
@@ -270,6 +272,265 @@ fn live_count_pins_scopes_and_records_once() {
     assert_eq!(run.exit_code, 0, "{run:?}");
 }
 
+fn installed_policy(name: &str, rules: &[Value]) -> String {
+    json!([{
+        "irVersion": "0.1", "artifactId": format!("floor.{name}.policy"), "kind": "policy",
+        "namespace": "floor", "name": name, "version": "1.0.0", "lifecycle": "active",
+        "scope": {"orgId": "org_demo", "environmentId": "dev"}, "provenance": {"source": "system"},
+        "dependencies": [{"artifactId": "floor.Expense.entity", "kind": "entity", "version": "1.0.0", "required": true}],
+        "payload": {"accessVersion": "0.1", "policyId": format!("floor.{name}"), "rules": rules}
+    }])
+    .to_string()
+}
+
+fn slice_policy() -> String {
+    let own = |name: &str| json!({"resource": {"name": name, "op": "eq", "value": {"principalAttribute": name}}});
+    let slice = |role: &str, conditions: &[Value]| {
+        let mut all_of = vec![json!({"role": {"anyOf": [role]}})];
+        all_of.extend_from_slice(conditions);
+        json!({"ruleId": role, "actions": ["norn.read.slice"], "resourceType": "floor.Expense",
+            "scope": {"dimensions": ["org", "environment"]}, "allOf": all_of})
+    };
+    installed_policy(
+        "slices",
+        &[
+            slice("teller", &[own("company"), own("branch")]),
+            slice("clerk", &[]),
+        ],
+    )
+}
+
+fn approval(
+    roles: &[&str],
+    attributes: &Value,
+    record: &str,
+    (key, preflight): (&str, bool),
+    expect: &Value,
+) -> Value {
+    json!({"op":"action","actionId":"floor.approve","preflight":preflight,"idempotencyKey":key,
+        "actor":{"userId":"probe","roles":roles,"attributes":attributes},
+        "input":{"ids":{"expense":record},"input":{}},"expect":expect})
+}
+
+fn approval_probes(
+    records: &[(&str, &str, &str)],
+    (company, branch): (Option<&str>, Option<&str>),
+    attributes: &serde_json::Map<String, Value>,
+) -> Vec<Value> {
+    let attributes = json!(attributes);
+    let (admitted, missing, denied) = (
+        json!({"ok":true}),
+        json!({"refusalCode":"action.target_not_found"}),
+        json!({"refusalCode":"action.permission_denied"}),
+    );
+    let mut steps = Vec::new();
+    for &(id, of, at) in records.iter().chain([&("e-absent", "", "")]) {
+        let granted = if of == "north" { &admitted } else { &denied };
+        let own = company == Some(of) && branch == Some(at);
+        let (manages, reads) = if own {
+            (&admitted, granted)
+        } else {
+            (&missing, &missing)
+        };
+        let every = if of.is_empty() { &missing } else { granted };
+        for (roles, expect) in [
+            (&["manager"][..], manages),
+            (&["courier"], manages),
+            (&["approver"], &missing),
+            (&["approver", "cashier"], reads),
+            (&["approver", "teller"], reads),
+            (&["approver", "clerk"], every),
+            (&["auditor"], &denied),
+        ] {
+            let key = format!("probe-{company:?}-{branch:?}-{id}-{}", roles.join("+"));
+            for preflight in [true, false] {
+                if preflight || expect != &admitted {
+                    steps.push(approval(roles, &attributes, id, (&key, preflight), expect));
+                }
+            }
+        }
+    }
+    steps
+}
+
+fn approval_retries() -> Vec<Value> {
+    let west = json!({"company":"north","branch":"west"});
+    [
+        (
+            &["approver", "cashier"][..],
+            json!({"assertReceipt":true,"replayed":false}),
+        ),
+        (
+            &["approver"],
+            json!({"refusalCode":"action.target_not_found"}),
+        ),
+        (&["approver", "cashier"], json!({"replayed":true})),
+    ]
+    .iter()
+    .map(|(roles, expect)| approval(roles, &west, "e-nw", ("retry", false), expect))
+    .collect()
+}
+
+#[test]
+fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("scoped-access")?;
+    ws.write(
+        "scoped.ts",
+        include_str!("../../tests/fixtures/v2/scoped.ts"),
+    )?;
+    let mut doc: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/v2/scoped.scenario.json"))?;
+    let records = [
+        ("e-ne", "north", "east"),
+        ("e-nw", "north", "west"),
+        ("e-se", "south", "east"),
+        ("e-sw", "south", "west"),
+        ("e-c1", "north", "east"),
+        ("e-m1", "north", "east"),
+    ];
+    ws.write("slices.artifacts.json", &slice_policy())?;
+    let steps = doc["steps"].as_array_mut().ok_or("steps")?;
+    steps.push(json!({"op":"apply","artifacts":"slices.artifacts.json",
+        "actor":{"userId":"o1","roles":["owner"]},"expect":{"ok":true}}));
+    for company in [Some("north"), Some("south"), None] {
+        for branch in [Some("east"), Some("west"), None] {
+            let attributes: serde_json::Map<String, Value> =
+                [("company", company), ("branch", branch)]
+                    .into_iter()
+                    .filter_map(|(name, value)| Some((name.to_owned(), json!(value?))))
+                    .collect();
+            let actor = json!({"userId":"probe","roles":["manager"],"attributes":attributes});
+            let in_scope =
+                |record: &(&str, &str, &str)| company == Some(record.1) && branch == Some(record.2);
+            for record in &records {
+                let expect = if in_scope(record) {
+                    json!({"fields":{"company":record.1,"branch":record.2}})
+                } else {
+                    json!({"ok":false,"refusalCode":"object.not_found"})
+                };
+                steps.push(
+                    json!({"op":"get_object","type":"floor.Expense","id":record.0,
+                    "actor":actor,"expect":expect}),
+                );
+            }
+            steps.extend(approval_probes(&records, (company, branch), &attributes));
+            let admitted = records.iter().filter(|record| in_scope(record)).count();
+            steps.push(
+                json!({"op":"list_objects","type":"floor.Expense","actor":actor,
+                "expect":{"count":admitted}}),
+            );
+        }
+    }
+    for (id, free) in [("e-se", false), ("e-ne", false), ("e-free", true)] {
+        for (role, expect) in [
+            (
+                "manager",
+                if free {
+                    json!({"ok":true})
+                } else {
+                    json!({"refusalCode":"action.id_unavailable"})
+                },
+            ),
+            ("auditor", json!({"refusalCode":"action.permission_denied"})),
+        ] {
+            steps.push(
+                json!({"op":"action","actionId":"floor.file","preflight":true,
+                "idempotencyKey":format!("reuse-{id}-{role}"),
+                "actor":{"userId":"probe","roles":[role],"attributes":{"company":"north","branch":"east"}},
+                "input":{"ids":{"expense":id},"input":{"company":"north","branch":"east"}},"expect":expect}),
+            );
+        }
+    }
+    steps.extend(approval_retries());
+    let path = ws.write("scoped.scenario.json", &doc.to_string())?;
+    let mut args = args_for(vec![path]);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
+fn a_snapshot_returns_only_what_the_caller_can_read() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("snapshot-reads")?;
+    let source = include_str!("../../tests/fixtures/v2/scoped.ts");
+    let base = ["foundation".into(), ws.write("scoped.ts", source)?];
+    let slices = PackInput::Artifacts(ws.write("slices.artifacts.json", &slice_policy())?);
+    let cell = super::boot_local_cell("org_demo", "dev", None, None, &base, Some(&slices))
+        .map_err(|failure| format!("{:?}", failure.into_output()))?;
+    let call = |roles: &[&str], path: &str, body: &Value| -> Result<Value, Box<dyn Error>> {
+        let roles = roles.iter().map(|role| (*role).to_owned()).collect();
+        let actor = LocalActor::new("probe", roles).attested().with_attributes(
+            [("company", "north"), ("branch", "east")]
+                .map(|(name, value)| (name.to_owned(), AttrValue::String(value.to_owned())))
+                .into(),
+        );
+        let request = norn_api::HttpRequest {
+            method: "POST".to_owned(),
+            path: format!("/v2/actions/floor.{path}"),
+            query: "orgId=org_demo&environmentId=dev".to_owned(),
+            headers: std::collections::BTreeMap::new(),
+            body: body.to_string(),
+        };
+        let response = cell.dispatch(&request, Some(&actor));
+        assert_eq!(response.status, 200, "{path}: {}", response.body);
+        Ok(serde_json::from_str(&response.body)?)
+    };
+    let filed = json!({"ids":{"expense":"e1"},"input":{"company":"north","branch":"east"},"idempotencyKey":"file"});
+    call(&["manager"], "file", &filed)?;
+    let approve = json!({"ids":{"expense":"e1"},"input":{},"idempotencyKey":"approve"});
+    for roles in [&["manager"][..], &["approver", "cashier"]] {
+        let full = call(roles, "approve/snapshot", &approve)?;
+        assert_eq!(full.pointer("/rows/0/values/branch"), Some(&json!("east")));
+        assert_eq!(full.get("unpredictable"), None);
+    }
+    for roles in [
+        &["approver", "teller"][..],
+        &["approver", "clerk"],
+        &["courier"],
+    ] {
+        let partial = call(roles, "approve/snapshot", &approve)?;
+        assert_eq!(partial.get("rows"), Some(&json!([])), "{roles:?}");
+        assert_eq!(partial.get("unpredictable"), Some(&json!(true)));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_installed_policy_cannot_widen_a_scoped_role() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("scoped-overlap")?;
+    ws.write(
+        "scoped.ts",
+        include_str!("../../tests/fixtures/v2/scoped.ts"),
+    )?;
+    let owner = json!({"userId": "o1", "roles": ["owner"]});
+    let mut steps = Vec::new();
+    for (role, expect) in [
+        ("inspector", json!({"ok": true})),
+        (
+            "manager",
+            json!({"ok": false, "refusalCode": "defs.refused"}),
+        ),
+    ] {
+        let rule = json!({
+            "ruleId": "read_all", "actions": ["norn.read"], "resourceType": "floor.Expense",
+            "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": [role]}}]
+        });
+        let name = format!("{role}.artifacts.json");
+        ws.write(&name, &installed_policy("wide", &[rule]))?;
+        steps.push(json!({"op": "plan", "artifacts": name, "actor": owner, "expect": expect}));
+    }
+    let path = ws.write(
+        "overlap.scenario.json",
+        &json!({"name": "overlap", "org": "org_demo", "env": "dev", "pack": {"source": "scoped.ts"}, "steps": steps}).to_string(),
+    )?;
+    let mut args = args_for(vec![path]);
+    args.pack.foundation.foundation = true;
+    let run = execute_test(&args);
+    assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
 #[test]
 fn an_active_grant_issued_by_the_counter_does_not_authorize_a_count() -> Result<(), Box<dyn Error>>
 {
@@ -298,6 +559,54 @@ fn an_active_grant_issued_by_the_counter_does_not_authorize_a_count() -> Result<
     let path = ws.write("self-issued.json", &doc.to_string())?;
     let run = execute_test(&args_for(vec![path]));
     assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
+fn a_repeat_returns_the_recorded_result_only_while_its_authority_holds()
+-> Result<(), Box<dyn Error>> {
+    let declared = crate::test_support::authorized_visit()?;
+    let undeclared = declared.replace("  authority: \"auth\",\n", "");
+    assert_ne!(declared, undeclared);
+    let ended = json!({"refusalCode":"action.recorded_access_ended"});
+    for (source, after) in [(declared, ended), (undeclared, json!({"replayed":true}))] {
+        let ws = TempWorkspace::new("ended-authority")?;
+        ws.write("survey.ts", &source)?;
+        let action = |id: &str, key: &str, user: &str, ids: Value, input: Value, expect: Value| {
+            json!({"op":"action","actionId":format!("survey.{id}"),"idempotencyKey":key,
+                "actor":{"userId":user,"roles":["owner"]},
+                "input":{"ids":ids,"input":input},"expect":expect})
+        };
+        let open = |key: &str, user: &str, visit: &str, expect: Value| {
+            action(
+                "open_visit",
+                key,
+                user,
+                json!({"site":"north","auth":"one","visit":visit}),
+                json!({"visit_ref":visit}),
+                expect,
+            )
+        };
+        let doc = json!({
+            "name":"ended authority","org":"org_demo","env":"dev",
+            "pack":{"source":"survey.ts"},"basePacks":["foundation"],
+            "steps":[
+                action("register_site", "site", "admin", json!({"site":"north"}), json!({"code":"north","label":"North","company":"one"}), json!({"assertReceipt":true})),
+                action("grant_authority", "grant", "admin", json!({"auth":"one"}), json!({"principal":"lead","site":"north","company":"one"}), json!({"assertReceipt":true})),
+                open("first", "lead", "v", json!({"assertReceipt":true})),
+                open("first", "lead", "v", json!({"replayed":true})),
+                open("first", "other", "v", json!({"refusalCode":"action.idempotency_conflict"})),
+                action("suspend_authority", "suspend", "admin", json!({"auth":"one"}), json!({}), json!({"assertReceipt":true})),
+                open("first", "lead", "v", after),
+                open("first", "other", "v", json!({"refusalCode":"action.idempotency_conflict"})),
+                open("second", "lead", "w", json!({"refusalCode":"survey.invalid"})),
+                {"op":"get_object","type":"survey.Visit","id":"v","actor":{"userId":"lead","roles":["owner"]},"expect":{"version":1,"fields":{"status":"open"}}}
+            ]
+        });
+        let path = ws.write("ended.json", &doc.to_string())?;
+        let run = execute_test(&args_for(vec![path]));
+        assert_eq!(run.exit_code, 0, "{run:?}");
+    }
     Ok(())
 }
 

@@ -174,6 +174,13 @@ impl CellThread {
                     CellGone::Panicked
                 });
             if opening && let Some(runtime) = &slot.runtime {
+                for rule in runtime.ignored_read_rules() {
+                    tracing::warn!(
+                        cell = %runtime.scope().key(),
+                        rule,
+                        "ignored an installed rule on a built-in type; remove it from the policy and install the policy again"
+                    );
+                }
                 local_slots()
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

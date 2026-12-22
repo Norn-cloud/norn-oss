@@ -747,8 +747,10 @@ fn assert_restart_durability(
     expect: &PersistedExpect,
 ) -> Result<(), String> {
     let reveal_route = format!("{object}:reveal");
-    for &path in paths {
+    for (index, &path) in paths.iter().enumerate() {
         let reopened = reopen(path)?;
+        let ignored = reopened.ignored_read_rules();
+        assert!(ignored.is_empty(), "{ignored:?}");
         let ready_ver = s.json(&reopened, "GET", "/readyz", &[], "")?["definitionsVersion"].clone();
         let obj = s.json(&reopened, "GET", object, &actors.cleared, "")?;
         let viewer_status = s.call(&reopened, "GET", object, &actors.viewer, "").status;
@@ -786,6 +788,30 @@ fn assert_restart_durability(
                 expect.revealed.pointer("/receipt/receiptHash"),
             ),
             "{path:?}"
+        );
+        let first_after_restart = json!({
+            "property": "secret", "purpose": "audit", "expectedVersion": 1,
+            "idempotencyKey": format!("restarted-{index}"),
+        })
+        .to_string();
+        let refused = s.call(
+            &reopened,
+            "POST",
+            &reveal_route,
+            &actors.member,
+            &first_after_restart,
+        );
+        assert_eq!(refused.status, 403);
+        let shown = s.json(
+            &reopened,
+            "POST",
+            &reveal_route,
+            &actors.cleared,
+            &first_after_restart,
+        )?;
+        assert_eq!(
+            (&shown["value"], shown.pointer("/receipt/replayed")),
+            (&json!(secret_text), Some(&json!(false)))
         );
     }
     Ok(())

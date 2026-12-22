@@ -25,6 +25,8 @@
         "input": {
           "reference": "leave-1",
           "name": "Sam Example",
+          "start_date": "2026-09-07",
+          "end_date": "2026-09-09",
           "days": 3
         }
       },
@@ -118,6 +120,244 @@
         },
         "input": {
           "previous": 3
+        }
+      },
+      "expect": {
+        "refusalCode": "company_leave.wrong_stage"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "company_leave_editor"
+        ]
+      },
+      "actionId": "company_leave.create",
+      "idempotencyKey": "create-long-leave",
+      "input": {
+        "ids": {
+          "record": "leave-0",
+          "event": "event-create-long"
+        },
+        "input": {
+          "reference": "leave-0",
+          "name": "Sam Example",
+          "start_date": "2026-01-01",
+          "end_date": "2027-01-01",
+          "days": 366
+        }
+      },
+      "expect": {
+        "refusalCode": "company_leave.within_year"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "company_leave_editor"
+        ]
+      },
+      "actionId": "company_leave.create",
+      "idempotencyKey": "create-second-leave",
+      "input": {
+        "ids": {
+          "record": "leave-2",
+          "event": "event-create-second"
+        },
+        "input": {
+          "reference": "leave-2",
+          "name": "Sam Example",
+          "start_date": "2026-10-05",
+          "end_date": "2026-10-06",
+          "days": 2
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "company_leave_editor"
+        ]
+      },
+      "actionId": "company_leave.submit",
+      "idempotencyKey": "submit-second-leave",
+      "input": {
+        "ids": {
+          "record": "leave-2",
+          "event": "event-submit-second"
+        },
+        "input": {
+          "previous": 1
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "company_leave_editor"
+        ]
+      },
+      "actionId": "company_leave.withdraw",
+      "idempotencyKey": "withdraw-second-leave",
+      "input": {
+        "ids": {
+          "record": "leave-2",
+          "event": "event-withdraw-second"
+        },
+        "input": {
+          "previous": 2
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "company_leave_editor"
+        ]
+      },
+      "actionId": "company_leave.withdraw",
+      "idempotencyKey": "withdraw-draft-leave",
+      "input": {
+        "ids": {
+          "record": "leave-2",
+          "event": "event-withdraw-draft"
+        },
+        "input": {
+          "previous": 3
+        }
+      },
+      "expect": {
+        "refusalCode": "company_leave.wrong_stage"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "company_leave_editor"
+        ]
+      },
+      "actionId": "company_leave.submit",
+      "idempotencyKey": "resubmit-second-leave",
+      "input": {
+        "ids": {
+          "record": "leave-2",
+          "event": "event-resubmit-second"
+        },
+        "input": {
+          "previous": 3
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "company_leave_reviewer"
+        ]
+      },
+      "actionId": "company_leave.decline",
+      "idempotencyKey": "self-decline",
+      "input": {
+        "ids": {
+          "record": "leave-2",
+          "event": "event-self-decline"
+        },
+        "input": {
+          "previous": 4
+        }
+      },
+      "expect": {
+        "refusalCode": "company_leave.independent_step"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "kim",
+        "roles": [
+          "company_leave_reviewer"
+        ]
+      },
+      "actionId": "company_leave.decline",
+      "idempotencyKey": "independent-decline",
+      "input": {
+        "ids": {
+          "record": "leave-2",
+          "event": "event-decline"
+        },
+        "input": {
+          "previous": 4
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "kim",
+        "roles": [
+          "company_leave_reviewer"
+        ]
+      },
+      "actionId": "company_leave.approve",
+      "idempotencyKey": "approve-declined",
+      "input": {
+        "ids": {
+          "record": "leave-2",
+          "event": "event-approve-declined"
+        },
+        "input": {
+          "previous": 5
+        }
+      },
+      "expect": {
+        "refusalCode": "company_leave.wrong_stage"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "company_leave_editor"
+        ]
+      },
+      "actionId": "company_leave.withdraw",
+      "idempotencyKey": "withdraw-declined",
+      "input": {
+        "ids": {
+          "record": "leave-2",
+          "event": "event-withdraw-declined"
+        },
+        "input": {
+          "previous": 5
         }
       },
       "expect": {

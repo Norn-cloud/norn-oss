@@ -13,7 +13,7 @@ import { interaction, workQueue, type WorkPage } from "../exact/work-pages.ts"
 import { applyTemplateRules, templateCondition } from "./studio-template-limits.ts"
 import { bindFinanceAccess } from "./studio-finance.ts"
 import { boundFinanceAdapter } from "../exact/finance-adapter.ts"
-import { modelProgram, modelSource } from "./model-source.ts"
+import { domainProgram, modelProgram, modelSource } from "./model-source.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage } from "./work-admission.ts"
@@ -111,6 +111,16 @@ const inheritedInterface=Schema.is(Schema.Struct({
   }),
 }))
 
+function diagnosticText(text:string) {
+  try {
+    const report=JSON.parse(text)
+    const issue=report.failures?.[0]?.diagnostics?.[0] ?? report.diagnostics?.diagnostics?.[0]
+    if (typeof issue?.message==="string") return [issue.artifactId,issue.span?.pointer,issue.code,issue.message,
+      issue.construct?.slice(0,120)].filter(Boolean).join(" · ").slice(0,640)
+  } catch {}
+  return text.slice(0,480)
+}
+
 const duplicateReport = Schema.is(Schema.Struct({
   admitted:Schema.Literal(false),
   diagnostics:Schema.Struct({diagnostics:Schema.Array(Schema.Struct({severity:Schema.String,code:Schema.String}))}),
@@ -173,6 +183,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
       write(file,source)
       imports.push(`import { ${name} } from "./${file}.norn.ts"`)
     }
+    if (project.domains?.length) module("domains","domain0",domainProgram(project.domains))
     if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records))
     for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))
     if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))
@@ -192,15 +203,16 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
               " NORN-STRUCTURAL-DUPLICATE ("+first.kind+") "+first.leftId+" and "+first.rightId+".")
           }
         }
-        const cause = (result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"draft").slice(0,480)
-        throw Error("Check the draft definitions. " + cause)
+        const cause = (result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"draft")
+        throw Error("Check the draft definitions. " + diagnosticText(cause))
       }
       return result.stdout.toString().trim()
     }
     const compiled = run("compile",staging)
     const all: ReturnType<typeof load>["artifacts"] = JSON.parse(compiled)
     if (!Array.isArray(all) || !all.length) throw Error("The draft has no compiled definitions.")
-    const definitions = all.filter(definition=>!inheritedInterface(definition))
+    const interfaces = new Set((project.domains ?? []).flatMap(domain=>domain.interfaces.map(item=>domain.namespace+"."+item.name+".entity")))
+    const definitions = all.filter(definition=>!inheritedInterface(definition) || interfaces.has(definition.artifactId))
     if (definitions.length!==all.length && JSON.stringify(all)!==compiled)
       throw Error("The compiled definitions cannot be submitted without changing values.")
     const artifacts = definitions.length===all.length ? compiled : JSON.stringify(definitions)
@@ -209,6 +221,14 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     const check = JSON.parse(run("check","--artifacts",file,"--foundation","--strict-anchoring","--forbid-structural-duplicates","--json"))
     if (check.admitted !== true || !/^[a-f0-9]{64}$/.test(check.receiptSha256))
       throw Error("The native checker refused this definition set.")
+    if (project.domains?.length) {
+      const targets = new Set(definitions.flatMap(def=>def.payload.objectType ? [def.payload.objectType.name] : []))
+      for (const {artifactId} of check.receipt.artifactSet.base)
+        if (artifactId.endsWith(".entity")) targets.add(artifactId.slice(0,-7))
+      for (const domain of project.domains) for (const object of domain.objects)
+        for (const link of object.links) if (!targets.has(link.target))
+          throw Error(domain.namespace+"."+object.name+"."+link.name+" · Dangling link to "+link.target+".")
+    }
     const receipt = String(check.receiptSha256)
     const local=scoped(target,definitions)
     if (local.length!==definitions.length) throw Error("The definitions must belong to this workspace.")

@@ -580,6 +580,15 @@ profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable", "derived", "external"]
 entries = ["GET /v1/objects/{type}/{id}/lineage CellAuthz Reads", "sdk get_object_lineage"]
 
+[features.activity]
+role = "Authorized reader of object changes and sources"
+when = "The current object is readable with its sources; each listed revision has a matching receipt and complete marking evidence"
+success = "Compare each revision only with the 256 before it, whatever they hold. For one named object, look at no more than its latest 4,096 revisions and say when it has older ones. Return recorded changes to current fields, latest day first, with the person, action, time and values before and after when no current property is withheld, leaving out revisions the reader may not see. When a current property is withheld, return only the UTC days on which visible properties changed, unless the reader holds the declared audit permission, which adds person, action and time but never withheld properties"
+forbid = "Listing an object the reader cannot read with its sources, disclosing that or when a withheld property changed without the audit permission, disclosing a withheld value or name to anyone, returning the value of a marked property, or reporting how much hidden activity was skipped"
+profiles = ["cell", "hosted"]
+layers = ["delivery", "authority", "durable", "derived"]
+entries = ["GET /v1/activity CellAuthz Reads", "sdk get_activity"]
+
 [features.view]
 role = "Authorized view consumer"
 when = "The view is admitted and every required row and field is visible at one revision"

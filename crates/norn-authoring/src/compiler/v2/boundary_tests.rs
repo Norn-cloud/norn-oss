@@ -1351,3 +1351,148 @@ fn refusal_rejects_malformed_copy() {
         );
     }
 }
+
+const SET_MATCHED_DEPOT: &str = r#"import { Norn, T } from "@norn/authoring/v2"
+export const depot = Norn.domain({ namespace: "depot", version: "1.0.0", scope: ["org", "environment"], access: "depot.yard" })
+export const Crate = Norn.object(depot, {
+  name: "Crate",
+  implements: ["core.Process"],
+  properties: { branch: T.text({ maxBytes: 64 }) },
+})
+export const yard = Norn.access(depot, {
+  id: "yard",
+  abac: { rules: [{ roles: ["keeper"], reads: Crate, resource: { branch: { principal: "branch", match: "in" } } }] },
+})
+"#;
+
+const SCOPED_REFUSALS: &[(&str, &str, &str)] = &[
+    (
+        "actions: [approve, quote]",
+        "actions: [file]",
+        "creates its primary record",
+    ),
+    (
+        "id: \"approve\",",
+        "id: \"approve\", global: true,",
+        "principal-relative rule",
+    ),
+    (
+        "{ principal: \"subject_id\" }",
+        "{ principal: \"subject_id\", match: \"in\" }",
+        "match is",
+    ),
+    (
+        "branch: { principal: \"branch\" }",
+        "approved: { principal: \"branch\" }",
+        "not a text or enum property",
+    ),
+    ("reads: Expense", "reads: Mandate", "reads names"),
+    (
+        "resource: { holder: { principal: \"subject_id\" } }",
+        "resource: {}",
+        "at least one resource condition",
+    ),
+    (
+        "company: { principal: \"company\" }",
+        "company: { principal: \"roles\" }",
+        "reserved principal attribute",
+    ),
+    (
+        "branch: { principal: \"branch\" }",
+        "branch: { principal: \"branch\", match: \"in\" }",
+        "as a single value and as a set",
+    ),
+    (
+        "id: \"open\",",
+        "id: \"open\", timers: [{ id: \"shut\", after: \"PT1H\", action: \"floor.close\" }],",
+        "timer cannot fire",
+    ),
+    (
+        "id: \"approve\",",
+        "id: \"approve\", timers: [{ id: \"later\", after: \"PT1H\", action: \"floor.quote\" }],",
+        "timer cannot fire",
+    ),
+    (
+        "roles: [\"auditor\"] }",
+        "roles: [\"auditor\"], grants: { auditor: [approve] } }",
+        "a grant in floor.audit has no effect",
+    ),
+    (
+        "id: \"approve\",",
+        "id: \"approve\", confidentialOutcome: [\"floor.nope\"],",
+        "which no object or property carries",
+    ),
+    (
+        "manager: [close, file]",
+        "manager: [close, file, approve]",
+        "grants of floor.desk permits it on every record",
+    ),
+    (
+        "roles: [\"owner\"],",
+        "roles: [\"owner\", \"manager\"],",
+        "roles of floor.desk permits it on every record",
+    ),
+    (
+        "    rules: [",
+        "    rules: [{ roles: [\"owner\"], actions: [approve], resource: { company: \"north\" } },",
+        "roles of floor.desk permits it on every record",
+    ),
+    (
+        "export const approve =",
+        "export const early = Norn.access(floor, { id: \"early\", grants: { contractor: [\"floor.approve\"] } })\nexport const approve =",
+        "a grant in floor.early has no effect",
+    ),
+    (
+        "roles: [\"auditor\"] }",
+        "roles: [\"auditor\"], abac: { rules: [{ roles: [\"auditor\"], actions: [approve], resource: { company: { principal: \"company\" } } }] } }",
+        "an abac rule in floor.audit has no effect",
+    ),
+    (
+        "company: { principal: \"company\" }",
+        "company: { principal: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" }",
+        "is not a principal attribute name",
+    ),
+];
+
+#[test]
+fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
+    let source = include_str!("../../../../norn-cli/tests/fixtures/v2/scoped.ts");
+    let output = expect_ok(&[("/scoped.ts", source)], &Options::default());
+    let docs = envelopes(&output, &EnvelopeOptions::default()).unwrap();
+    let close = &find_artifact(&docs, "floor.close.action")["payload"]["extensions"]["norn.v2/1.0.0"]
+        ["action"];
+    assert_eq!(close["contract"]["global"], true);
+    assert_eq!(close.get("global"), None);
+    let desk = find_artifact(&docs, "floor.desk.policy").to_string();
+    assert!(desk.contains("norn.subject") && !desk.contains("verified_subject"));
+    let mut cases = vec![(
+        vec![
+            ("/scoped.ts", source.to_owned()),
+            ("/depot.ts", SET_MATCHED_DEPOT.to_owned()),
+        ],
+        "as a single value and as a set",
+    )];
+    for &(old, new, reason) in SCOPED_REFUSALS {
+        let mutant = source.replacen(old, new, 1);
+        assert_ne!(mutant, source, "{old}");
+        cases.push((vec![("/scoped.ts", mutant)], reason));
+    }
+    let mut missed = Vec::new();
+    for (files, reason) in &cases {
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
+        let found = match compile_files(&files, &Options::default()) {
+            Outcome::Ok(_) => Vec::new(),
+            Outcome::Err { diagnostics } => diagnostics,
+        };
+        if !found
+            .iter()
+            .any(|diag| diag.code == "NORN-V2-ACCESS" && diag.message.contains(reason))
+        {
+            missed.push((*reason, found));
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}

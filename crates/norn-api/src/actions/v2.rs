@@ -14,12 +14,13 @@ use norn_cell_wasm::{
     ActionMsg, Authorize, CapabilityToken, Ctx, Decision, Definitions, Grant, Policies, Principal,
     REFUSAL_FORMAT, RefusalV2, Snapshot, decide_with_catalog,
 };
-use norn_ir::RuntimeObject;
-use norn_ir::access::AccessIr;
+use norn_ir::access::{AccessIr, PolicyRoot};
+use norn_ir::v2::claims::BindingMode;
+use norn_ir::{MarkingId, RuntimeObject};
 use norn_kernel::authz::ScopeKey;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellCommit, CellHost, CommitError, FactEvent, FactKey,
-    RefusalCategory,
+    FactVersion, RefusalCategory,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +33,29 @@ use crate::scope::CellScope;
 
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
 const TOKEN_TTL_MS: u64 = 60_000;
+const PERMIT_ATTEMPTS: u8 = 4;
+const RESUBMITTED: &[&str] = &["input", "object", "claimDeltaDigest"];
+
+fn resubmits(call: &ActionCallRecord, msg: &ActionMsg) -> bool {
+    let mut fields = call.input.clone();
+    let same_ids = match fields.remove("ids") {
+        None => true,
+        Some(ids) => ids.as_object().is_some_and(|ids| {
+            ids.len() == msg.ids.len()
+                && ids
+                    .iter()
+                    .all(|(name, id)| id.as_str() == msg.ids.get(name).map(String::as_str))
+        }),
+    };
+    let same_input = match fields
+        .get("input")
+        .and_then(norn_ir::RuntimeValue::as_object)
+    {
+        Some(input) if fields.len() == 1 => *input == msg.input,
+        Some(_) | None => fields == msg.input,
+    };
+    same_ids && (same_input || call.input == msg.input)
+}
 
 fn original_receipt<E: SqlEngine>(
     store: &norn_cell::HostStore<E>,
@@ -248,20 +272,43 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         return Some((StatusCode::OK, rendered));
     }
     let subject = principal.subject.clone();
+    let Some((permitted, mut cell)) = permitted_cell(host, || {
+        message(action, verb, body.as_bytes())
+            .is_ok_and(|msg| hosted.permits(host, (actor, &subject), (&msg, body), now_ms))
+    }) else {
+        return Some(refused(&internal()));
+    };
     let readable = |cell: &Cell<E>, key: &FactKey| key_readable(host, access, &subject, cell, key);
     let caller = Caller {
         principal,
         now_ms,
+        permitted,
         readable: &readable,
-    };
-    let Ok(mut cell) = host.cell() else {
-        return Some(refused(&internal()));
     };
     Some(
         hosted.dispatch_json(&mut *cell, &caller, path, body.as_bytes(), || {
             may_disclose(host, &subject, action)
         }),
     )
+}
+
+fn head<E: SqlEngine>(cell: &Cell<E>) -> Option<u64> {
+    cell.owner().read().head_commit_seq().ok()
+}
+
+fn permitted_cell<E: SqlEngine>(
+    host: &DevHost<E>,
+    permits: impl Fn() -> bool,
+) -> Option<(bool, crate::host::CellGuard<'_, E>)> {
+    for _ in 0..PERMIT_ATTEMPTS {
+        let before = head(&host.cell().ok()?)?;
+        let permitted = permits();
+        let cell = host.cell().ok()?;
+        if !permitted || head(&cell)? == before {
+            return Some((permitted, cell));
+        }
+    }
+    Some((false, host.cell().ok()?))
 }
 
 fn may_disclose<E: SqlEngine>(host: &DevHost<E>, actor: &str, action_id: &str) -> bool {
@@ -323,6 +370,41 @@ impl DefinitionsTemplate {
 
 const UNKNOWN_LINEAGE: &str = "norn.unknown-lineage";
 
+fn marks<E: SqlEngine>(
+    reader: &norn_cell::HostReader<'_, E>,
+    key: &FactKey,
+    version: FactVersion,
+    properties: &[&str],
+) -> Result<BTreeMap<String, BTreeSet<String>>, norn_cell::CellError> {
+    let unknown = || UNKNOWN_LINEAGE.to_owned();
+    let (object_type, id) = (key.object_type.as_str(), key.key.as_str());
+    let occurrence =
+        reader.fact_occurrence_markings(MAIN_WORLD, object_type, id, Some(version.0))?;
+    let snapshot = match occurrence {
+        Some(_) => reader.effective_markings(MAIN_WORLD, object_type, id, Some(version.0))?,
+        None => None,
+    };
+    let mut row = occurrence.unwrap_or_default();
+    if snapshot.is_none() {
+        row.insert(unknown());
+    }
+    let mut out = BTreeMap::from([(String::new(), row.clone())]);
+    for &property in properties {
+        let mut labels = row.clone();
+        match snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.get(property))
+        {
+            Some(marks) => labels.extend(marks.iter().cloned()),
+            None => {
+                labels.insert(unknown());
+            }
+        }
+        out.insert(property.to_owned(), labels);
+    }
+    Ok(out)
+}
+
 pub(crate) struct SharedV2Pack {
     defs: Definitions,
     policies: Policies,
@@ -337,7 +419,8 @@ impl SharedV2Pack {
     ) -> Result<Option<Self>, String> {
         let envelopes: Vec<Value> =
             serde_json::from_str(canonical_set).map_err(|error| error.to_string())?;
-        let (mut definitions, mut markings, mut access) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut definitions, mut markings) = (Vec::new(), Vec::new());
+        let (mut access, mut unserved) = (Vec::new(), Vec::new());
         let (mut refusals, mut namespaces) = (BTreeMap::new(), BTreeSet::new());
         for envelope in &envelopes {
             let Some(payload) = envelope.get("payload") else {
@@ -346,12 +429,19 @@ impl SharedV2Pack {
             if let Some(catalog) = payload.get("markings").and_then(Value::as_array) {
                 markings.extend(catalog.iter().cloned());
             }
+            let is_policy = envelope.get("kind").and_then(Value::as_str) == Some("policy");
             let Some(extension) = payload.get("extensions").and_then(|extensions| {
                 extensions.get(norn_kernel::action_commit::v2_exec::V2_EXTENSION)
             }) else {
+                if is_policy
+                    && let PolicyRoot::Access(policy) = serde_json::from_value(payload.clone())
+                        .map_err(|error| error.to_string())?
+                {
+                    unserved.push(policy);
+                }
                 continue;
             };
-            if envelope.get("kind").and_then(Value::as_str) == Some("policy") {
+            if is_policy {
                 let mut policy = payload.clone();
                 if let Some(fields) = policy.as_object_mut() {
                     fields.remove("extensions");
@@ -404,12 +494,33 @@ impl SharedV2Pack {
             "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"authz\":{{\"key\":\"\",\"policies\":{{}}}},\"scope\":{{\"org\":\"__pack__\"}},\"checkerReceipt\":{receipt_json}}}"
         );
         let mut defs = Definitions::from_json(&parse_wire).map_err(|error| error.0)?;
-        let policies = Policies::for_definitions(&defs, &access).map_err(|error| error.0)?;
+        let policies = Policies::for_definitions(&defs, &access)
+            .map_err(|error| error.0)?
+            .scoping(&unserved);
         defs.authz.policies = policies.hashes();
-        let policies_json =
-            serde_json::to_string(&defs.authz.policies).map_err(|e| e.to_string())?;
+        let model = if policies.scopes_reads() {
+            let artifacts = crate::kernel_set::retained_artifacts(canonical_set)?;
+            crate::kernel_set::kernel_model(&artifacts).ok()
+        } else {
+            None
+        };
+        defs.authz.scoped = policies.scoped_by(&defs, |object_type, ancestor| {
+            model
+                .as_ref()
+                .filter(|model| model.has_type(object_type))
+                .map(|model| model.is_a(object_type, ancestor))
+        });
+        let mut authz = serde_json::Map::new();
+        authz.insert("policies".to_owned(), json!(defs.authz.policies));
+        if !defs.authz.scoped.is_empty() {
+            authz.insert("scoped".to_owned(), json!(defs.authz.scoped));
+        }
+        let authz_json = serde_json::to_string(&authz).map_err(|e| e.to_string())?;
+        let authz_open = authz_json
+            .strip_suffix('}')
+            .ok_or("the access policies did not encode as an object")?;
         let prefix = format!(
-            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"checkerReceipt\":{receipt_json},\"authz\":{{\"policies\":{policies_json},\"key\":"
+            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"checkerReceipt\":{receipt_json},\"authz\":{authz_open},\"key\":"
         );
         let template = DefinitionsTemplate {
             prefix: Arc::from(prefix),
@@ -472,6 +583,7 @@ pub type Cell<S> = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, S>;
 pub struct Caller<'r, S: SqlEngine> {
     pub principal: Principal,
     pub now_ms: u64,
+    pub permitted: bool,
     pub readable: &'r dyn Fn(&Cell<S>, &FactKey) -> bool,
 }
 
@@ -514,8 +626,10 @@ fn scope_wire_from_cell(scope: &CellScope) -> BTreeMap<String, String> {
 
 impl HostedCell {
     #[must_use]
-    pub fn new(defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
+    pub fn new(mut defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
         let handle = handle_key(&key);
+        let scoped = policies.scoped(&defs);
+        defs.authz.scoped.extend(scoped);
         let scope_wire = defs.scope.clone();
         let scope_key = scope_key_from_wire(&scope_wire);
         let shared = Arc::new(SharedV2Pack {
@@ -619,12 +733,12 @@ impl HostedCell {
         };
         self.shared
             .policies
-            .issue_in_scope(
+            .issue_decided(
                 &self.shared.defs,
                 &caller.principal,
                 msg,
                 &self.scope_wire,
-                &self.scope_key,
+                caller.permitted,
                 grant,
             )
             .map_err(|error| refusal("action.invalid", RefusalCategory::Invalid, &error.0))
@@ -646,9 +760,13 @@ impl HostedCell {
         caller: &Caller<'_, S>,
         msg: &ActionMsg,
     ) -> Result<(Committed, norn_cell::Receipt, super::ActionCallOutcome), Box<RefusalV2>> {
+        let declared = self.shared.defs.actions.get(&msg.action_id);
+        if let Some(refused) = declared.and_then(norn_cell_wasm::commit_refusal) {
+            return Err(Box::new(refused));
+        }
         let decided = self.decide(cell, caller, msg)?;
         if let Some(recorded) = decided.replayed {
-            return self.replayed(cell, &recorded, msg);
+            return self.replayed(cell, caller, &recorded, msg);
         }
         let (Some(commit), Some(preview)) = (decided.commit, decided.preflight.optimistic_preview)
         else {
@@ -703,6 +821,7 @@ impl HostedCell {
     fn replayed<S: SqlEngine>(
         &self,
         cell: &Cell<S>,
+        caller: &Caller<'_, S>,
         recorded: &ActionCallRecord,
         msg: &ActionMsg,
     ) -> Result<(Committed, norn_cell::Receipt, super::ActionCallOutcome), Box<RefusalV2>> {
@@ -712,10 +831,16 @@ impl HostedCell {
         for derived in &recorded.derived_values {
             let field = derived.field.trim_start_matches('/');
             if let Some((binding, property)) = field.split_once('/') {
+                let value = if self.still_visible(cell, caller, &receipt, msg, (binding, property))
+                {
+                    derived.value.clone()
+                } else {
+                    norn_ir::RuntimeValue::Null
+                };
                 output
                     .entry(binding.to_owned())
                     .or_default()
-                    .insert(property.to_owned(), derived.value.clone());
+                    .insert(property.to_owned(), value);
             }
         }
         Ok((
@@ -725,6 +850,82 @@ impl HostedCell {
             },
             receipt,
             super::ActionCallOutcome::Replayed,
+        ))
+    }
+
+    fn still_visible<S: SqlEngine>(
+        &self,
+        cell: &Cell<S>,
+        caller: &Caller<'_, S>,
+        receipt: &norn_cell::Receipt,
+        msg: &ActionMsg,
+        (binding, property): (&str, &str),
+    ) -> bool {
+        let defs = &self.shared.defs;
+        let Some(key) = defs.actions.get(&msg.action_id).and_then(|action| {
+            Some(FactKey::new(
+                action.binding_type(binding)?.0.clone(),
+                msg.ids.get(binding)?.clone(),
+            ))
+        }) else {
+            return false;
+        };
+        let Some(written) = receipt.body.written.iter().find(|row| {
+            row.fork_world.is_none()
+                && row.object_type == key.object_type.as_str()
+                && row.key == key.key
+        }) else {
+            return false;
+        };
+        let (Ok(state), Ok(clearance)) = (
+            cell.load(&key),
+            defs.catalog.label(&caller.principal.clearance),
+        ) else {
+            return false;
+        };
+        let reader = cell.owner().read();
+        let cleared = |version: FactVersion| {
+            marks(&reader, &key, version, &[property])
+                .ok()
+                .and_then(|mut labels| labels.remove(property))
+                .is_some_and(|labels| {
+                    let ids: Vec<MarkingId> = labels.into_iter().map(MarkingId).collect();
+                    defs.catalog
+                        .label(&ids)
+                        .is_ok_and(|label| defs.catalog.flows_to(&label, &clearance))
+                })
+        };
+        state.exists()
+            && (caller.readable)(cell, &key)
+            && defs
+                .catalog
+                .flows_to(&defs.label(&key.object_type, property), &clearance)
+            && cleared(FactVersion(written.version))
+            && cleared(state.version)
+    }
+
+    fn permits<E: SqlEngine>(
+        &self,
+        host: &DevHost<E>,
+        (actor, subject): (Option<&str>, &str),
+        (msg, body): (&ActionMsg, &str),
+        now_ms: u64,
+    ) -> bool {
+        if self.shared.defs.server_decides(&msg.action_id) {
+            return native::run(host, actor, &msg.action_id, body, now_ms, true, None).is_ok();
+        }
+        self.primary(msg)
+            .and_then(|target| native::authorizes(host, subject, msg, &target))
+            .unwrap_or(false)
+    }
+
+    fn primary(&self, msg: &ActionMsg) -> Option<FactKey> {
+        let action = self.shared.defs.actions.get(&msg.action_id)?;
+        let name = action.trigger()?;
+        let object_type = action.binding_type(name)?;
+        Some(FactKey::new(
+            object_type.0.clone(),
+            msg.ids.get(name)?.clone(),
         ))
     }
 
@@ -740,6 +941,26 @@ impl HostedCell {
                 Some(FactKey::new(binding.object_type.0.clone(), id.clone()))
             })
             .collect()
+    }
+
+    fn has_every_input(&self, rows: &[norn_cell_wasm::Row], msg: &ActionMsg) -> bool {
+        self.shared
+            .defs
+            .actions
+            .get(&msg.action_id)
+            .is_some_and(|action| {
+                action
+                    .def
+                    .contract
+                    .bindings
+                    .iter()
+                    .filter(|binding| binding.mode != BindingMode::Produce)
+                    .filter_map(|binding| Some((&binding.object_type, msg.ids.get(&binding.name)?)))
+                    .all(|(object_type, id)| {
+                        rows.iter()
+                            .any(|row| row.object_type == *object_type && row.key == *id)
+                    })
+            })
     }
 
     pub fn preflight<S: SqlEngine>(
@@ -767,15 +988,11 @@ impl HostedCell {
         {
             return None;
         }
-        let action = self.shared.defs.actions.get(&msg.action_id)?;
-        let trigger = action
-            .trigger()
-            .and_then(|name| msg.ids.get(name).map(|id| (action.binding_type(name), id)));
         let readable = |key: &FactKey| (caller.readable)(cell, key);
         let mut keys: Vec<FactKey> = self
             .bound(msg)
             .into_iter()
-            .filter(|key| trigger == Some((Some(&key.object_type), &key.key)) || readable(key))
+            .filter(|key| readable(key))
             .collect();
         let consumed = cell.consumed_claims(&keys).ok()?;
         let record = FactKey::new(
@@ -783,66 +1000,41 @@ impl HostedCell {
             format!("{}/{}", msg.action_id, msg.idempotency_key),
         );
         let recorded = cell.load(&record).ok()?.values;
-        let actor = recorded
+        let own = recorded
             .as_ref()
             .and_then(ActionCallRecord::from_values)
-            .map(|call| call.actor);
-        if actor.as_ref() == Some(&caller.principal.subject)
-            || (recorded.is_some() && readable(&record))
-        {
+            .filter(|call| call.actor == caller.principal.subject);
+        let echoed = own
+            .as_ref()
+            .filter(|call| resubmits(call, msg))
+            .map(|_| record.clone());
+        if own.is_some() || (recorded.is_some() && readable(&record)) {
             keys.push(record);
         }
         let reader = cell.owner().read();
-        Snapshot::capture_with(
+        let mut snapshot = Snapshot::capture_with(
             cell,
             caller.principal.clone(),
             &keys,
             consumed,
             caller.now_ms,
             |key, version, properties| {
-                let unknown = || UNKNOWN_LINEAGE.to_owned();
-                let Some(mut occurrence) = reader.fact_occurrence_markings(
-                    MAIN_WORLD,
-                    key.object_type.as_str(),
-                    &key.key,
-                    Some(version.0),
-                )?
-                else {
-                    let mut out = BTreeMap::from([(String::new(), BTreeSet::from([unknown()]))]);
-                    for &prop in properties {
-                        out.insert(prop.to_owned(), BTreeSet::from([unknown()]));
-                    }
-                    return Ok(Some(out));
-                };
-                let snap = reader.effective_markings(
-                    MAIN_WORLD,
-                    key.object_type.as_str(),
-                    &key.key,
-                    Some(version.0),
-                )?;
-                let Some(snap) = snap else {
-                    occurrence.insert(unknown());
-                    let mut out = BTreeMap::from([(String::new(), occurrence.clone())]);
-                    for &prop in properties {
-                        out.insert(prop.to_owned(), occurrence.clone());
-                    }
-                    return Ok(Some(out));
-                };
-                let mut out = BTreeMap::from([(String::new(), occurrence.clone())]);
-                for &prop in properties {
-                    let mut labels = occurrence.clone();
-                    match snap.get(prop) {
-                        Some(m) => labels.extend(m.iter().cloned()),
-                        None => {
-                            labels.insert(unknown());
+                let mut labels = marks(&reader, key, version, properties)?;
+                if echoed.as_ref() == Some(key)
+                    && let Some(occurrence) = labels.get("").cloned()
+                {
+                    for &property in properties {
+                        if RESUBMITTED.contains(&property) {
+                            labels.insert(property.to_owned(), occurrence.clone());
                         }
                     }
-                    out.insert(prop.to_owned(), labels);
                 }
-                Ok(Some(out))
+                Ok(Some(labels))
             },
         )
-        .ok()
+        .ok()?;
+        snapshot.unpredictable = !self.has_every_input(&snapshot.rows, msg);
+        Some(snapshot)
     }
 
     fn decide<S: SqlEngine>(

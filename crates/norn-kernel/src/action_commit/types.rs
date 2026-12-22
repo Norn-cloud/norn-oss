@@ -157,6 +157,18 @@ pub trait ActionAuthorizer {
 
     fn authorize(&self, request: &ActionAuthzRequest<'_>) -> Result<(), ActionDenial>;
 
+    fn refuses_caller(&self, _request: &ActionAuthzRequest<'_>) -> bool {
+        false
+    }
+
+    fn hides_target(&self, _request: &ActionAuthzRequest<'_>) -> bool {
+        false
+    }
+
+    fn conceals_ids(&self, _object_type: &norn_ir::ObjectTypeName) -> bool {
+        false
+    }
+
     fn can_inspect_naming_series(&self, _request: &NamingSeriesInspectionRequest<'_>) -> bool {
         false
     }
