@@ -108,7 +108,7 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
       purchases:{preview:{caption:snapshot ? money(total) + " ordered" : "",values:[...orders].reverse().map(o => o.amount)}},
       balance:{badge:snapshot ? String(unpaid) : "",preview:{caption:snapshot ? money(total - received) + " due" : "",values:open.map(o => o.amount-o.received)}},
     }),
-    chart: chartData({ kind: "stacked", format: /^[A-Z]{3}$/.test(currency) ? { style: "currency", currency } : { style: "number" },
+    chart: chartData({ kind: "area", format: /^[A-Z]{3}$/.test(currency) ? { style: "currency", currency } : { style: "number" },
       formatter: money,
       series: [{ id: "received", label: "Received", tone: metrics.received.tone }, { id: "due", label: "Outstanding", tone: metrics.due.tone, hollow: true }],
       points: [...orders].reverse().map(o => ({ id: o.id, label: dateLabel(o.placed).slice(0, -5), values: [o.received, o.amount - o.received] })) }),
