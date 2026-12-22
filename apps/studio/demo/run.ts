@@ -5,7 +5,7 @@ import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
 import type { Send } from "../exact/work-session.ts"
 import { adapters, studioIdentity } from "../exact/operations.ts"
 import { runOperationsHost } from "../scripts/operations-host.ts"
-import { answers, company, nextOrder, orders, people, priceRise } from "./story.ts"
+import { answers, company, nextOrder, orders, people, priceRise, suppliers } from "./story.ts"
 
 const [scratch, assets, port = "8791"] = process.argv.slice(2)
 if (!scratch || !assets) throw Error("Usage: bun demo/run.ts <scratch directory> <built Studio> [port]")
@@ -34,15 +34,16 @@ async function member(id: string): Promise<Send> {
 
 const buyer = await member("sam")
 const pin = (await studioIdentity(buyer)).workPin!
-async function perform(offer: string, record: string, values: Record<string, string>) {
+async function perform(offer: string, record: string, values: Record<string, string>, on = page) {
   const form = (entries: Record<string, string>) => ({ value: "", answers: Object.entries(entries).map(([key, value]) => ({ key, value })) })
-  const before = await loadQueue(buyer, adapters, page, pin, record, "", 0, "all")
-  const ready = await prepareStep(buyer, adapters, page, pin, record, offer, form(values), before.stamp)
+  const before = await loadQueue(buyer, adapters, on, pin, record, "", 0, "all")
+  const ready = await prepareStep(buyer, adapters, on, pin, record, offer, form(values), before.stamp)
   assert.equal(ready.status, "ready", `${offer}: ${ready.message}`)
-  const done = await submitStep(buyer, adapters, page, pin, record, offer, form({ ...values, ...Object.fromEntries(ready.filled.map(field => [field.key, field.value])) }), ready.proof)
+  const done = await submitStep(buyer, adapters, on, pin, record, offer, form({ ...values, ...Object.fromEntries(ready.filled.map(field => [field.key, field.value])) }), ready.proof)
   assert.equal(done.status, "confirmed", `${offer}: ${done.message}`)
 }
 const money = (minor: number) => (minor / 100).toFixed(2)
+for (const supplier of suppliers) await perform("supply-add_supplier", "", { ...supplier, currency: company.currency }, "g-supply-supplier")
 for (const order of orders) await perform("supply-bring_in", "", { reference: order.reference, currency: company.currency, supplier: order.supplier,
   product: order.product, units: String(order.units), unit_cost_minor: money(order.cost), unit_price_minor: money(order.price), ordered_on: order.ordered,
   promised_on: order.promised, received_on: order.received, approval_asked_on: order.asked, approval_given_on: order.approved })

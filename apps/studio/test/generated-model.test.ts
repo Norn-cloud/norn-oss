@@ -326,6 +326,8 @@ describe("the resettable demo company", () => {
     unit_price_minor: 900, ordered_on: "2026-12-01", promised_on: "2026-12-09", currency: "USD", order_total_minor: 3_822_000, unit_margin_minor: 354, stage: "draft", revision: 3, created_by: "user:sam", updated_by: "user:sam", updated_at: "2026-12-01T09:00:00Z" } }
   const rows: CellRow[] = [order, { ...order, id: "PO-2", values: { ...order.values, id: "PO-2", code: "PO-2", reference: "PO-2", stage: "pending" } },
     ...["Cedar Oils", "Mill Lane"].map((supplier, at): CellRow => ({ ...order, id: "PO-" + (at + 3), values: { ...order.values, id: "PO-" + (at + 3), code: "PO-" + (at + 3), reference: "PO-" + (at + 3), supplier, stage: "received" } }))]
+  const suppliers: CellRow[] = ["Cedar Oils", "Mill Lane"].map(display_name => ({ id: display_name.toLowerCase().replace(" ", "-"), version: 1, state: "",
+    values: { display_name, reference: display_name, kind: "organization", currency: "USD", on_order_minor: 0 } }))
   let artifacts: unknown[] = []
   beforeAll(() => {
     const run = Bun.spawnSync([nativeCli(), "compile", "--no-cache", resolve(studio, "demo/supply.norn.ts"), "--org", "local", "--env", "dev"], { cwd: studio, timeout: 30_000 })
@@ -336,7 +338,7 @@ describe("the resettable demo company", () => {
     const model = memberModel(artifacts, [role], "r1")
     const pages = generatedPages(model)
     const page = pages.find(entry => entry.page.source === "supply.Record")!
-    return { pages, list: await page.adapter.load({ actor, roles: [role], practice: true, clock, ...locale ? { locale } : {}, read: async type => type === "supply.Record" ? rows : [] }) }
+    return { pages, list: await page.adapter.load({ actor, roles: [role], practice: true, clock, ...locale ? { locale } : {}, read: async type => type === "supply.Record" ? rows : type === "supply.Supplier" ? suppliers : [] }) }
   }
 
   test("a refusal over the limit says what was tried, the limit and what passes", async () => {
@@ -362,6 +364,19 @@ describe("the resettable demo company", () => {
     const own = (await opened("supply_buyer", "user:sam")).list.rows.find(row => row.id === "PO-2")!
     expect(own.facts.find(fact => fact.id === "stage")!.value).toBe("Pending")
     expect([own.waiting, own.offers.some(offer => offer.action === "supply.approve")]).toEqual(["Approve", true])
+  })
+
+  test("a step says where the record goes, and one the person can't take is blocked", async () => {
+    const own = (await opened("supply_buyer", "user:sam")).list.rows
+    const said = (id: string, action: string) => own.find(row => row.id === id)!.offers.find(offer => offer.action === "supply." + action)!
+    expect(said("PO-1", "submit").outcomes).toEqual([{ kind: "moves", value: "Pending", detail: "" }])
+    expect(said("PO-1", "edit").outcomes).toEqual([{ kind: "updates", value: "", detail: "" }])
+    expect([said("PO-2", "approve").blocked, said("PO-2", "withdraw").blocked]).toEqual([true, undefined])
+    const shown = own.find(row => row.id === "PO-2")!.groups!.flatMap(group => group.values).find(value => value.id === "stage")
+    expect(shown?.value).toBe("Pending")
+    const approve = (await opened("supply_approver", "user:kim")).list.rows.find(row => row.id === "PO-2")!.offers.find(offer => offer.action === "supply.approve")!
+    expect(approve.blocked).toBeUndefined()
+    expect(approve.fields!.find(field => field.key === "x_ref_supplier")!.options!.map(option => option.id)).toEqual(["cedar-oils"])
   })
 
   test("each tile has its own icon, and adding a type leaves the others alone", () => {

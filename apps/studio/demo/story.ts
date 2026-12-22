@@ -19,6 +19,8 @@ const lines = [
 const placed = ["2026-08-03", "2026-09-07", "2026-10-05", "2026-11-02", "2026-11-16", "2026-12-01"]
 export const priceRise = "2026-11-02"
 
+export const suppliers = lines.map((line, row) => ({ reference: `SUP-${row + 1}`, display_name: line.supplier }))
+
 export const orders: Order[] = lines.flatMap((line, row) => placed.map((ordered, column) => {
   const risen = ordered >= priceRise, promised = day(ordered, 10)
   return { reference: `PO-${row + 1}0${column + 1}`, supplier: line.supplier, product: line.product, units: line.units,
@@ -35,6 +37,7 @@ export const answers = {
   marginAfterRise: olive.filter(order => order.ordered >= priceRise).map(order => order.price - order.cost),
   late: orders.filter(order => order.received > order.promised).map(order => order.reference),
   waited: orders.filter(order => gap(order.asked, order.approved) === 2).map(order => order.reference),
+  onOrderAfterApproval: 1200 * 546,
   mostUnitsAllowed: Math.floor(4_000_000 / 546),
 }
 
@@ -50,22 +53,27 @@ export const steps: { story: number, title: string, clicks: Click[] }[] = [
     { as: "sam", click: "step-units-trigger", type: String(answers.mostUnitsAllowed), expect: "This would be allowed. Units would become 7,326. Order cost and Margin per unit are named as calculated when saved." },
     { as: "sam", click: "work-overview", expect: "Units still 1,200" } ] },
   { story: 6, title: "Send it for approval", clicks: [
-    { as: "sam", click: "offer-supply-submit", expect: "Send for approval" },
+    { as: "sam", click: "offer-supply-submit", expect: "Send for approval. Moves this record to Pending." },
     { as: "sam", click: "work-check", expect: "Ready to confirm" },
-    { as: "sam", click: "work-confirm", expect: "Stage: pending" },
-    { as: "sam", click: "offer-supply-approve", expect: "Approve" },
-    { as: "sam", click: "work-check", expect: "Not accepted. A different person must take this step." } ] },
+    { as: "sam", click: "work-confirm", expect: "Stage Pending, Approval asked filled in with today, Approve shown but disabled: Needs a different person" },
+    { as: "sam", click: "work-whatif", expect: "Withdraw is checked first" },
+    { as: "sam", click: "what-if-action-trigger", type: "Approve", expect: "This would be refused. A different person must take this step." } ] },
   { story: 6, title: "Approve as someone else", clicks: [
-    { as: "sam", click: "org-inbox", expect: "Change sample person" },
+    { as: "sam", click: "org-group-g-supply-step-event", expect: "Change sample person" },
+    { as: "sam", click: "org-change-person", expect: "Choose who to be" },
     { as: "sam", click: "sample-kim", expect: "Choose Juniper Foods" },
     { as: "kim", click: "choose-practice", expect: "My work: PO-107 waits for Kim, Approve · Decline" },
-    { as: "kim", click: "offer-supply-approve", expect: "Approve" },
+    { as: "kim", click: "offer-supply-approve", expect: "Approve. Moves this record to Approved. Supplier: Cedar Oils" },
     { as: "kim", click: "work-check", expect: "Ready to confirm" },
-    { as: "kim", click: "work-confirm", expect: "Stage: approved" } ] },
+    { as: "kim", click: "work-confirm", expect: "Stage Approved, Approval asked and Approval given both filled in" } ] },
   { story: 7, title: "Move back through the order's versions", clicks: [
-    { as: "kim", click: "work-activity", expect: "Version 3 of 3, Approve, Kim" },
-    { as: "kim", click: "version-older", expect: "Version 2 of 3, Send for approval, Sam" },
-    { as: "kim", click: "version-older", expect: "Version 1 of 3, Created, Sam" } ] },
+    { as: "kim", click: "work-activity", expect: "Current, Approve, Kim" },
+    { as: "kim", click: "version-older", expect: "Earlier version, Send for approval, Sam" },
+    { as: "kim", click: "version-older", expect: "Earlier version, Created, Sam" } ] },
+  { story: 7, title: "See what the approval changed", clicks: [
+    { as: "kim", click: "work-overview", expect: "PO-107 is Approved, Order cost $6,552.00" },
+    { as: "kim", click: "work-page-g-supply-supplier", expect: "Three suppliers" },
+    { as: "kim", click: "work-SUP-1", expect: "Approved and on order $6,552.00. It was $0.00 before the approval." } ] },
 ]
 
 export const missing = [

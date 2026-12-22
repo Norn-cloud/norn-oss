@@ -4,10 +4,11 @@ import { stageLabel } from "./record-model.ts"
 import type { CellRow, WorkItem, WorkList } from "./work-items.ts"
 import { modelNamespace } from "./blueprint.ts"
 import { openWork, record } from "./work-session.ts"
+import { descending, utcDay } from "./record-history.ts"
 
 export type VersionField = { id: string; label: string; kind: string; value: string; state: "value" | "empty" | "unknown" | "hidden"; touched: number }
 export type VersionStop = {
-  version: number; at: string; by: string; step: string; from: string; to: string; source: string; commit: number
+  position: number; version: number; at: string; by: string; step: string; from: string; to: string; source: string; commit: number
   fields: VersionField[]
 }
 export type VersionDay = { id: string; day: string; changed: string }
@@ -18,24 +19,25 @@ export type VersionStep = { version: number; at: number; by: string; label: stri
 
 const stepLimit = 40
 const bookkeeping = new Set(["id", "code", "label", "reference", "revision", "created_by", "updated_by", "updated_at"])
-const dayMs = 86_400_000
 
 export function buildVersions(doc: unknown, type: string, id: string, version: number, current: readonly CurrentField[],
   steps: readonly VersionStep[], locale: string): RecordVersions {
   const rows = historyRows(doc, type, id)
   const { truncated, partial, days } = doc as { truncated?: unknown; partial?: unknown; days?: unknown }
+  if (typeof truncated !== "boolean") throw Error("Invalid history")
   if (partial === true) {
     if (rows.length || !Array.isArray(days) || days.length > 32) throw Error("Invalid partial history")
     const labels = new Map(current.map(field => [field.id, field.label]))
-    return { stops: [], partial: true, truncated: truncated === true, named: false, complete: false, days: days.map((entry): VersionDay => {
-      if (!record(entry) || !Number.isSafeInteger(entry.day) || !Array.isArray(entry.changedProperties) ||
-          !entry.changedProperties.every(key => typeof key === "string")) throw Error("Invalid partial history")
+    if (!days.every(entry => record(entry) && utcDay(entry.day)) || !descending(days.map(entry => entry.day))) throw Error("Invalid partial history")
+    return { stops: [], partial: true, truncated, named: false, complete: false, days: days.map((entry): VersionDay => {
+      if (!Array.isArray(entry.changedProperties) ||
+          !entry.changedProperties.every((key: unknown) => typeof key === "string")) throw Error("Invalid partial history")
       const keys = entry.changedProperties as string[]
-      return { id: String(entry.day), day: displayText("date", new Date(Number(entry.day) * dayMs).toISOString().slice(0, 10), [], locale),
+      return { id: entry.day, day: displayText("date", entry.day, [], locale),
         changed: keys.flatMap(key => labels.get(key) ?? []).join(", ") }
     }) }
   }
-  if (!rows.length || rows[0]!.version !== version || rows.some((row, index) => row.version !== version - index)) throw Error("Record history changed")
+  if (partial !== undefined || days !== undefined || rows.length > 32 || rows.some(row => row.version > version) || !descending(rows.map(row => row.version))) throw Error("Record history changed")
   const changes = (doc as { versions: { changedProperties?: unknown }[] }).versions.map(({ changedProperties }) => {
     if (!Array.isArray(changedProperties) || !changedProperties.every(key => typeof key === "string")) throw Error("Invalid history")
     return new Set<string>(changedProperties)
@@ -45,27 +47,30 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
     const step = byVersion.get(row.version)
     return { row, changed: changes[index]!, step: step && step.at === Date.parse(row.recordedAt) ? step : undefined }
   })
-  const whole = truncated !== true && ascending[0]!.row.version === 1
+  const joined = (from: number, to: number) => ascending[to]!.row.version - ascending[from]!.row.version === to - from
+  const lasting = (index: number) => index === ascending.length - 1 || (joined(index, ascending.length - 1) && ascending.at(-1)!.row.version === version)
   const edited = new Set(ascending.slice(1).flatMap(({ changed }) => [...changed]))
   const ordered = [...current.filter(field => edited.has(field.id)), ...current.filter(field => !edited.has(field.id))]
   const valued = ordered.map(field => {
     const touched = ascending.flatMap(({ changed }, index) => changed.has(field.id) ? [index] : [])
     return ascending.map((_, index): VersionField => {
       const last = touched.filter(at => at <= index).pop()
-      const base = { id: field.id, label: field.label, kind: field.kind, touched: last === undefined ? 0 : ascending[last]!.row.version }
+      const base = { id: field.id, label: field.label, kind: field.kind, touched: last === undefined ? 0 : last + 1 }
       if (field.state === "hidden") return { ...base, value: "", state: "hidden" }
-      if (!touched.some(at => at > index)) return { ...base, value: field.value, state: field.state }
-      if (last === undefined) return { ...base, value: "", state: whole ? "empty" : "unknown" }
-      const known = field.id === "stage" ? ascending[last]!.step?.stage : undefined
+      if (lasting(index) && !touched.some(at => at > index)) return { ...base, value: field.value, state: field.state }
+      if (last === undefined) return { ...base, value: "", state: ascending[index]!.row.version === index + 1 && touched.length ? "empty" : "unknown" }
+      const known = field.id === "stage" && joined(last, index) ? ascending[last]!.step?.stage : undefined
       return known === undefined ? { ...base, value: "", state: "unknown" } : { ...base, value: known, state: known ? "value" : "empty" }
     })
   })
+  const times = ascending.map(({ row }) => displayText("instant", row.recordedAt, [], locale))
   const stops = ascending.map(({ row, step }, index): VersionStop => ({
-    version: row.version, at: displayText("instant", row.recordedAt, [], locale), by: step?.by ?? "", step: step?.label ?? "",
+    position: index + 1, version: row.version,
+    at: times.indexOf(times[index]!) === times.lastIndexOf(times[index]!) ? times[index]! : times[index]!.replace(/\d\d:\d\d/, "$&" + row.recordedAt.slice(16, 19)), by: step?.by ?? "", step: step?.label ?? "",
     from: step && step.from !== step.to ? step.from : "", to: step?.to ?? "", source: row.source, commit: row.commit,
     fields: valued.map(field => field[index]!),
   }))
-  return { stops, days: [], partial: false, truncated: truncated === true, named: stops.every(stop => stop.by !== ""),
+  return { stops, days: [], partial: false, truncated, named: stops.every(stop => stop.by !== ""),
     complete: stops.every(stop => stop.fields.every(field => field.state !== "unknown")) }
 }
 

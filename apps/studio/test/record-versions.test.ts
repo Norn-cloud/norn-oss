@@ -68,16 +68,45 @@ describe("record versions", () => {
   })
 
   test("shows only days to a reader with partial history", () => {
-    const partial = { ...doc([]), partial: true, days: [{ day: 20574, changedProperties: ["days", "secret"], withheldProperties: ["secret"] }] }
+    const partial = { ...doc([]), partial: true, days: [{ day: "2026-05-01", changedProperties: ["days", "secret"], withheldProperties: ["secret"] }] }
     const built = buildVersions(partial, type, id, 4, now, appSteps(events, id, 4, 4, names), "en")
     expect(built.stops).toEqual([])
-    expect(built.days).toEqual([{ id: "20574", day: "1 May 2026", changed: "Days" }])
+    expect(built.days).toEqual([{ id: "2026-05-01", day: "1 May 2026", changed: "Days" }])
     expect(() => buildVersions({ ...partial, versions: history }, type, id, 4, now, [], "en")).toThrow()
   })
 
-  test("refuses history that does not end at the open version or has a gap", () => {
-    expect(() => buildVersions(doc(history), type, id, 5, now, [], "en")).toThrow("Record history changed")
-    expect(() => buildVersions(doc([history[0], history[2]]), type, id, 4, now, [], "en")).toThrow("Record history changed")
+  test("gives one stop to each returned row and never guesses an earlier value", () => {
+    const built = buildVersions(doc([history[0], history[2], history[3]]), type, id, 4, now, appSteps(events, id, 4, 4, names), "en")
+    expect(built.stops.map(stop => [stop.position, stop.step])).toEqual([[1, "Created"], [2, "Edited"], [3, "Edited"]])
+    expect(built.stops.map(values)).toEqual([
+      { name: "unknown", days: "unknown", note: "empty", stage: "Draft" },
+      { name: "unknown", days: "unknown", note: "unknown", stage: "Draft" },
+      { name: "Mona", days: "9", note: "Family", stage: "Draft" },
+    ])
+    expect(built.stops[2]!.fields.map(field => field.touched)).toEqual([3, 2, 1, 1])
+  })
+
+  test("shows current values at the newest row when the record has moved on", () => {
+    const built = buildVersions(doc(history.slice(2)), type, id, 6, now, [], "en")
+    expect(built.stops).toHaveLength(2)
+    expect(values(built.stops[1])).toEqual({ name: "Mona", days: "9", note: "Family", stage: "Draft" })
+    expect(values(built.stops[0])).toEqual({ name: "unknown", days: "unknown", note: "empty", stage: "unknown" })
+  })
+
+  test("accepts a record with no changes to show", () => {
+    expect(buildVersions(doc([], true), type, id, 4, now, [], "en")).toMatchObject({ stops: [], days: [], partial: false, truncated: true })
+  })
+
+  test("adds seconds only to versions recorded in the same minute", () => {
+    const built = buildVersions(doc([{ ...history[2], logicalTime: start + 90_000 }, { ...history[3], logicalTime: start + 80_000 }]), type, id, 2, now, [], "en")
+    expect(built.stops.map(stop => stop.at)).toEqual(["1 May 2026, 09:01:20 UTC", "1 May 2026, 09:01:30 UTC"])
+    expect(buildVersions(doc([{ ...history[2], logicalTime: start + 90_000 }, history[3]]), type, id, 2, now, [], "en").stops.map(stop => stop.at))
+      .toEqual(["1 May 2026, 09:00 UTC", "1 May 2026, 09:01 UTC"])
+  })
+
+  test("refuses rows out of order or newer than the open version", () => {
+    for (const rows of [history, [history[1], history[0]], [history[2], history[2]]])
+      expect(() => buildVersions(doc(rows), type, id, 3, now, [], "en")).toThrow("Record history changed")
   })
 
   test("keeps protected and technical fields out of every version", () => {
