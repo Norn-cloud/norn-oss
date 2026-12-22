@@ -72,13 +72,25 @@ pub(crate) fn verify_receipt_fork_binding(
         if body.commit_seq <= pin.main_horizon {
             return Err(corrupt("main-horizon receipt carries a fork pin"));
         }
-        if body.commit_seq > pin.base.commits && (commit_pin != pin || body.world != pin.world) {
+        if commit_pin.main_horizon != pin.main_horizon {
+            return Err(corrupt("fork receipt left main at another commit"));
+        }
+        if body.world != MAIN_WORLD {
+            return Err(corrupt("fork receipt names a world other than main"));
+        }
+        if body.commit_seq > pin.base.commits && commit_pin != pin {
             return Err(corrupt("fork receipt does not match store fork pin"));
         }
-    } else if let Some(pin) = store_pin
-        && body.commit_seq > pin.base.commits
-    {
+    } else if store_pin.is_some_and(|pin| body.commit_seq > pin.main_horizon) {
         return Err(corrupt("fork receipt is missing its fork pin"));
+    }
+    let fork = body.fork_pin.as_ref().map(|pin| &pin.world);
+    if body
+        .written
+        .iter()
+        .any(|row| row.fork_world.as_ref() != fork)
+    {
+        return Err(corrupt("receipt row names another fork"));
     }
     Ok(())
 }
