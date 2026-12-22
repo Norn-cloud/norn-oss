@@ -26,13 +26,17 @@ on:
         description: Loopback port the Studio build answers on
         type: string
         default: ""
+      key:
+        description: Short hash of the arguments, so only a run of the same request is replaced
+        type: string
+        default: ""
       ticket:
         description: Caller mark used to find this run
         type: string
         default: ""
 permissions: {}
 concurrency:
-  group: branch-run-${{ inputs.task || 'warm' }}-${{ inputs.branch || github.ref_name }}-${{ inputs.args }}
+  group: branch-run-${{ inputs.task || 'warm' }}-${{ inputs.branch || github.ref_name }}-${{ inputs.key }}
   cancel-in-progress: true
 jobs:
   run:
