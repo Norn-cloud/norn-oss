@@ -15,6 +15,7 @@ export const cashOffice = Norn.access(treasury, {
 
 const CashPrincipal = T.text({ maxBytes: 256 })
 const Amount = T.decimal({ scale: 2, lo: "0", hi: "1000000.00" })
+const HeldAmount = T.decimal({ scale: 2, lo: "0", hi: "1000000.00", currencySource: { property: "currency" } })
 const Variance = T.decimal({ scale: 2, lo: "-1000000.00", hi: "1000000.00" })
 const blindCount = "treasury.blind_count"
 
@@ -25,7 +26,7 @@ export const CashAccount = Norn.object(treasury, {
     id: T.text({ maxBytes: 64 }),
     code: T.text({ maxBytes: 64 }),
     label: T.text({ maxBytes: 120 }),
-    expected_balance: T.protected(blindCount, Amount),
+    expected_balance: T.protected(blindCount, HeldAmount),
     resource_code: T.text({ maxBytes: 64 }),
     account_kind: T.enum(["cash_till", "petty_cash", "vault"]),
     currency: T.enum(["USD", "EGP"]),
@@ -45,7 +46,7 @@ export const CashCount = Norn.object(treasury, {
     shift_number: T.int({ lo: 1, hi: 1000000000 }),
     assigned_cashier_id: CashPrincipal,
     inspector_principal: CashPrincipal,
-    counted_amount: T.protected(blindCount, Amount),
+    counted_amount: T.protected(blindCount, HeldAmount),
     currency: T.enum(["USD", "EGP"]),
   },
   links: { account: T.link(CashAccount, "one") },
@@ -283,7 +284,7 @@ export const arabicLabels = Norn.lexicon(treasury, {
     { target: { kind: "enumValue", objectType: "treasury.CashAccount", property: "account_kind", value: "petty_cash" }, label: { ar: "عهدة نثرية" } },
     { target: { kind: "enumValue", objectType: "treasury.CashAccount", property: "account_kind", value: "vault" }, label: { ar: "خزنة" } },
     { target: { kind: "property", objectType: "treasury.CashAccount", property: "assigned_cashier_id" }, label: { ar: "أمين الصندوق المسؤول" } },
-    { target: { kind: "property", objectType: "treasury.CashAccount", property: "closed_by" }, label: { ar: "أغلقها" } },
+    { target: { kind: "property", objectType: "treasury.CashAccount", property: "closed_by" }, label: { ar: "أُغلقت بواسطة" } },
     { target: { kind: "property", objectType: "treasury.CashAccount", property: "code" }, label: { ar: "الرمز" } },
     { target: { kind: "property", objectType: "treasury.CashAccount", property: "currency" }, label: { ar: "العملة" } },
     { target: { kind: "enumValue", objectType: "treasury.CashAccount", property: "currency", value: "USD" }, label: { ar: "دولار أمريكي" } },

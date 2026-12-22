@@ -3,8 +3,15 @@ import { decodeStrict } from "./studio-schema.ts"
 import type { WorkEffect } from "./work-items.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
+import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
 
 export type CoreType = import("./work-form.ts").IrType
+
+export type FieldMoney = { currency: string; via: { field: string; type: string; key: string } | null }
+export type InputSupply = "" | "identity" | "version" | "digest" | "now" | "exact" | "source"
+export type InputMoney = { input: string; binding: string; property: string }
+export type InputChoice = { type: string; property: string; unique: boolean }
+export type KeyPart = { binding: string; property: string; input: string; from: Place | null }
 
 export type GeneratedField = {
   key: string
@@ -15,6 +22,8 @@ export type GeneratedField = {
   tones: Record<string, string>
   values: Record<string, string>
   person: boolean
+  technical: boolean
+  money: FieldMoney | null
 }
 
 export type GeneratedLink = { name: string; label: string; target: string; many: boolean }
@@ -29,6 +38,7 @@ export type GeneratedObject = {
   plural: string
   fields: GeneratedField[]
   key: string[]
+  keys: string[][]
   title: string
   columns: string[]
   sort: { field: string; descending: boolean } | null
@@ -43,7 +53,8 @@ export type GeneratedObject = {
 }
 
 export type GeneratedBinding = { name: string; mode: "pin" | "consume" | "produce"; objectType: string }
-export type GeneratedInput = { key: string; label: string; type: CoreType; person: "" | "member" | "account"; values: Record<string, string> }
+export type GeneratedInput = { key: string; label: string; type: CoreType; person: "" | "member" | "account"; values: Record<string, string>
+  from: { type: string; property: string } | null; supply: InputSupply; follow: (Place & { above: boolean }) | null; money: InputMoney | null; choice: InputChoice | null }
 export type GeneratedTimer = { id: string; action: string; after: string; daily: boolean }
 
 export type GeneratedAction = {
@@ -52,6 +63,8 @@ export type GeneratedAction = {
   label: string
   bindings: GeneratedBinding[]
   input: GeneratedInput[]
+  parts: KeyPart[]
+  needs: Need[]
   refusals: { code: string; message: string }[]
   effects: WorkEffect[]
   effectSummary: string
@@ -69,6 +82,7 @@ export type MemberModel = {
   domains: GeneratedDomain[]
   objects: GeneratedObject[]
   actions: GeneratedAction[]
+  currencies: string[]
   locales: string[]
 }
 
@@ -94,6 +108,8 @@ export const AppletSpecSchema = Schema.Struct({
     primary: Schema.optionalKey(Name),
     icon: Schema.optionalKey(Icon),
     hidden: Schema.optionalKey(Schema.Boolean),
+    technical: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(64))),
+    supplied: Schema.optionalKey(Schema.Record(Field, Schema.Literals(["identity", "version", "digest", "now"]))),
     desk: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,39}$/))),
   }))),
   actions: Schema.optionalKey(Schema.Record(Name, Schema.Struct({ label: Text }))),
@@ -139,7 +155,7 @@ const titleKeys = ["display_name", "name", "title", "label", "customer", "subjec
 
 function titleField(fields: GeneratedField[], key: string[], hint: string) {
   if (hint && fields.some(field => field.key === hint)) return hint
-  const textual = fields.filter(field => field.type.kind === "text" && !field.marking)
+  const textual = fields.filter(field => field.type.kind === "text" && !field.marking && !field.technical)
   return titleKeys.find(name => textual.some(field => field.key === name)) ?? key.find(name => textual.some(field => field.key === name)) ??
     textual.find(field => /(_ref|_code|reference|code)$/.test(field.key))?.key ?? textual[0]?.key ?? ""
 }
@@ -158,7 +174,7 @@ function defaultColumns(fields: GeneratedField[], title: string, lifecycle: Gene
   const chosen = hinted.filter(name => known.has(name))
   const status = lifecycle?.property ?? fields.find(field => field.key === "status" && field.type.kind === "enum")?.key ?? ""
   if (chosen.length) return (completed && known.has(status) && !chosen.includes(status) ? [chosen[0]!, status, ...chosen.slice(1)] : chosen).slice(0, 6)
-  const visible = fields.filter(field => !field.marking && field.key !== title && field.key !== status &&
+  const visible = fields.filter(field => !field.marking && !field.technical && field.key !== title && field.key !== status &&
     !/_(by|digest|version)$|^(id|definition_version|revision)$/.test(field.key))
   const signed = (key: string) => known.has(key.replace(/_(at|on|date)$/, "_by")) && /_(at|on|date)$/.test(key)
   const rank = (field: GeneratedField) => /^(amount|total|balance)(_minor)?$/.test(field.key) ? 0
@@ -253,6 +269,37 @@ function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Re
   ])
 }
 
+const plain = (type: CoreType): CoreType => type.kind === "option" ? plain(type.inner) : type
+
+function moneyOf(objects: ReadonlyMap<string, GeneratedObject>, evidence: InputEvidence, object: GeneratedObject, field: GeneratedField, declared: string): FieldMoney | null {
+  const kind = plain(field.type).kind
+  const coded = (owner: GeneratedObject, key: string) => owner.fields.some(item => item.key === key && !item.marking &&
+    (plain(item.type).kind === "currency" || (key === declared && plain(item.type).kind === "enum")))
+  if (kind === "decimal") return declared && coded(object, declared) ? { currency: declared, via: null } : null
+  if (kind !== "int" || !/_minor$/.test(field.key)) return null
+  const own = object.fields.find(item => plain(item.type).kind === "currency" && !item.marking)
+  if (own) return { currency: own.key, via: null }
+  for (const { key } of object.fields) {
+    const target = uniqueTarget(objects, evidence, object.type + "." + key)
+    const currency = target && objects.get(target.type)!.fields.find(item => plain(item.type).kind === "currency" && !item.marking)
+    if (target && currency) return { currency: currency.key, via: { field: key, type: target.type, key: target.property } }
+  }
+  return null
+}
+
+function uniqueTarget(objects: ReadonlyMap<string, GeneratedObject>, evidence: InputEvidence, place: string, except: ReadonlySet<string> = new Set()) {
+  for (const other of [...evidence.same.get(place) ?? []].sort()) {
+    const at = other.lastIndexOf("."), type = other.slice(0, at), property = other.slice(at + 1)
+    if (!except.has(type) && objects.get(type)?.keys.some(key => key.length === 1 && key[0] === property)) return { type, property }
+  }
+  return undefined
+}
+
+function suppliedBy(object: GeneratedObject | undefined, property: string, override: { readonly supplied?: Readonly<Record<string, InputSupply>> } | undefined): InputSupply {
+  if (override?.supplied && Object.hasOwn(override.supplied, property)) return override.supplied[property]!
+  return object?.fields.find(field => field.key === property)?.technical ? "source" : ""
+}
+
 export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[]): MemberModel & { access: Policy; words: Words; duties: Map<string, string[]> } {
   const rows = artifacts.flatMap(raw => {
     if (!dict(raw)) return []
@@ -263,6 +310,9 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   const words = labelWords(rows, appletWords(spec ?? []))
   const word = (key: string) => pickText(words.get(key), "en")
   const people = personEvidence(rows)
+  const evidence = inputEvidence(rows)
+  const declaredCurrency = new Map<string, string>()
+  let currencies: string[] = []
   for (const artifact of rows) {
     if (artifact.kind !== "entity") continue
     const { payload, ext } = v2(artifact)
@@ -272,10 +322,20 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const presentation = dict(object.presentation) ? object.presentation : {}
     const shown = dict(presentation.fields) ? presentation.fields : {}
     const properties = dict(object.properties) ? object.properties : {}
+    const override = overrides.get(type)
+    const canonical = dict(payload.objectType) && Array.isArray(payload.objectType.properties) ? payload.objectType.properties.filter(dict) : []
+    for (const property of canonical) {
+      if (!dict(property.type)) continue
+      const source = dict(property.type.currencySource) ? property.type.currencySource : undefined
+      if (source && !strings(source.links).length && text(source.property)) declaredCurrency.set(type + "." + text(property.id), text(source.property))
+      const own = properties[text(property.id)]
+      if (!currencies.length && dict(own) && dict(own.type) && own.type.kind === "currency" && Array.isArray(property.type.values))
+        currencies = property.type.values.flatMap(item => dict(item) && text(item.value) ? [text(item.value)] : [])
+    }
     const fields = Object.entries(properties).flatMap(([key, value]): GeneratedField[] => {
       if (!dict(value) || !dict(value.type) || typeof value.type.kind !== "string") return []
       const hint = dict(shown[key]) ? shown[key] : {}
-      if (hint.hidden === true || hint.technical === true) return []
+      if (hint.hidden === true) return []
       const tones: Record<string, string> = {}
       if (dict(hint.values)) for (const [option, info] of Object.entries(hint.values)) if (dict(info) && text(info.tone)) tones[option] = text(info.tone)
       const values: Record<string, string> = {}
@@ -285,27 +345,30 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
         if (name) values[option] = name
       }
       return [{ key, label: word("property:" + type + "." + key) || text(hint.label) || fieldLabel(key), type: value.type as CoreType,
-        marking: strings(value.markings)[0] ?? "", revealable: false, tones, values, person: people.fields.has(type + "." + key) }]
+        marking: strings(value.markings)[0] ?? "", revealable: false, tones, values, person: people.fields.has(type + "." + key), money: null,
+        technical: hint.technical === true || !!override?.technical?.includes(key) || Object.hasOwn(override?.supplied ?? {}, key) }]
     })
-    const key = Array.isArray(object.unique) && Array.isArray(object.unique[0]) ? strings(object.unique[0]) : []
+    const keys = (Array.isArray(object.unique) ? object.unique : []).map(strings).filter(parts => parts.length)
+    const key = keys[0] ?? []
     const lifecycle = lifecycleOf(payload, object)
     for (const state of lifecycle?.states ?? []) {
       const name = word("enumValue:" + type + "." + lifecycle!.property + "=" + state) ?? fields.find(field => field.key === lifecycle!.property)?.values[state]
       if (name) lifecycle!.labels[state] = name
     }
-    const override = overrides.get(type)
     const title = titleField(fields, key, text(presentation.titleProperty))
     const columns = defaultColumns(fields, title, lifecycle, [...override?.columns ?? strings(presentation.summaryColumns)], !override?.columns)
     const label = word("objectType:" + type) || text(presentation.title) || typeLabel(type)
     const links = dict(object.links) ? Object.entries(object.links).flatMap(([name, link]) => dict(link) && text(link.target)
       ? [{ name, label: word("property:" + type + "." + name) || fieldLabel(name), target: text(link.target), many: dict(link.cardinality) && link.cardinality.to === "many" }] : []) : []
     objects.set(type, {
-      type, domain: type.split(".")[0]!, label, plural: word("plural:" + type) ?? pluralLabel(label), fields, key, title,
+      type, domain: type.split(".")[0]!, label, plural: word("plural:" + type) ?? pluralLabel(label), fields, key, keys, title,
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", icon: override?.icon ?? "", desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption), lifecycle, links,
     })
   }
+  for (const object of objects.values()) for (const field of object.fields)
+    field.money = moneyOf(objects, evidence, object, field, declaredCurrency.get(object.type + "." + field.key) ?? "")
   const actionAccess = new Map<string, string>()
   const parsed = rows.flatMap(artifact => {
     if (artifact.kind !== "action") return []
@@ -323,13 +386,11 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       dict(binding) && ["pin", "consume", "produce"].includes(text(binding.mode)) && text(binding.name) && objects.has(text(binding.objectType))
         ? [{ name: text(binding.name), mode: text(binding.mode) as GeneratedBinding["mode"], objectType: text(binding.objectType) }] : [])
     const schema = dict(action.inputSchema) ? action.inputSchema : {}
-    const input = Object.entries(schema).flatMap(([key, type]): GeneratedInput[] => dict(type) && typeof type.kind === "string"
-      ? [{ key, label: inputProperty(objects, bindings, key)?.label ?? fieldLabel(key), type: type as CoreType,
-        values: inputProperty(objects, bindings, key)?.values ?? {},
-        person: !people.inputs.has(id + "." + key) ? "" : people.duties.has(id + "." + key) ? "member" : "account" }] : [])
+    const input = inputsOf({ id, schema, bindings, objects, overrides, evidence, people })
     const refusals = (Array.isArray(ext.refusals) ? ext.refusals : []).flatMap(item =>
       dict(item) && text(item.code) ? [{ code: text(item.code), message: word("refusal:" + text(item.code)) ?? text(item.message) }] : [])
-    return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, refusals,
+    return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
+      needs: (evidence.actions.get(id)?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other))), refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
@@ -345,7 +406,84 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     own.sort((a, b) => (order.indexOf(a.type) + 1 || 1e6) - (order.indexOf(b.type) + 1 || 1e6) || a.label.localeCompare(b.label))
     return { id, label: word("domain:" + id) ?? domainLabel(id), objects: own.map(object => object.type) }
   })
-  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, access, words, duties: people.duties, locales: wordLocales(words) }
+  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words) }
+}
+
+type InputScope = {
+  id: string; schema: Record<string, unknown>; bindings: readonly GeneratedBinding[]; objects: ReadonlyMap<string, GeneratedObject>
+  overrides: ReadonlyMap<string, { readonly supplied?: Readonly<Record<string, InputSupply>> }>; evidence: InputEvidence; people: ReturnType<typeof personEvidence>
+}
+
+function shownPlace(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], place: Place) {
+  const type = bindings.find(binding => binding.name === place.binding && binding.mode !== "produce")?.objectType
+  return !!type && objects.get(type)!.fields.some(field => field.key === place.property && !field.marking)
+}
+
+function inputsOf({ id, schema, bindings, objects, overrides, evidence, people }: InputScope): GeneratedInput[] {
+  const found = evidence.actions.get(id)
+  const open = (place: Place | undefined) => !!place && shownPlace(objects, bindings, place)
+  const produced = new Set(bindings.filter(binding => binding.mode === "produce").map(binding => binding.objectType))
+  const placesOf = (key: string) => (found?.writes ?? []).filter(write => write.slot?.kind === "input" && write.slot.key === key && objects.has(write.type))
+  const keys = Object.keys(schema)
+  const targets = new Map(keys.map(key => [key, placesOf(key).map(place => uniqueTarget(objects, evidence, place.type + "." + place.property, produced)).find(Boolean)]))
+  const inputs = Object.entries(schema).flatMap(([key, type]): GeneratedInput[] => {
+    if (!dict(type) || typeof type.kind !== "string") return []
+    const places = placesOf(key), exact = found?.exact.get(key), floor = found?.floor.get(key)
+    const equal = exact && bindings.find(binding => binding.name === exact.binding)
+    const named = inputProperty(objects, bindings, key)
+    const from = named ? { type: named.type, property: key } : places[0] ? { type: places[0].type, property: places[0].property }
+      : exact && equal && open(exact) ? { type: equal.objectType, property: exact.property } : null
+    const person = !people.inputs.has(id + "." + key) ? "" : people.duties.has(id + "." + key) ? "member" as const : "account" as const
+    const declared = places.map(place => suppliedBy(objects.get(place.type), place.property, overrides.get(place.type)))
+    const supply = person ? "" : exact && open(exact) ? "exact" as const : declared.find(kind => kind && kind !== "source") ?? (declared.length && declared.every(Boolean) ? "source" as const : "")
+    const own = from && objects.get(from.type)!.fields.find(field => field.key === from.property)
+    return [{ key, label: own ? own.label : fieldLabel(key), type: type as CoreType, values: own ? own.values : {}, person, from, supply,
+      follow: supply === "exact" ? { ...exact!, above: false } : supply === "version" && floor && open(floor) ? floor : null,
+      money: inputMoney(objects, bindings, found?.writes ?? [], places, from, schema),
+      choice: !person && !supply ? inputChoice(objects, evidence, places, targets, key) : null }]
+  })
+  return inputs
+}
+
+function inputMoney(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], writes: readonly Written[],
+  places: readonly (Place & { type: string })[], from: { type: string; property: string } | null, schema: Record<string, unknown>): InputMoney | null {
+  const named = bindings.find(binding => binding.objectType === from?.type)
+  const all = places.length || !from || !named ? places : [{ binding: named.name, type: from.type, property: from.property }]
+  for (const place of all) {
+    const money = objects.get(place.type)!.fields.find(field => field.key === place.property)?.money
+    if (!money || money.via) continue
+    const slot = writes.find(write => write.binding === place.binding && write.property === money.currency)?.slot
+    if (slot?.kind === "input") return { input: slot.key, binding: "", property: "" }
+    if (slot?.kind === "field") return { input: "", binding: slot.binding, property: slot.property }
+    const binding = bindings.find(item => item.name === place.binding)!
+    if (binding.mode !== "produce") return { input: "", binding: binding.name, property: money.currency }
+    if (dict(schema[money.currency])) return { input: money.currency, binding: "", property: "" }
+  }
+  return null
+}
+
+function inputChoice(objects: ReadonlyMap<string, GeneratedObject>, evidence: InputEvidence, places: readonly (Place & { type: string })[],
+  targets: ReadonlyMap<string, { type: string; property: string } | undefined>, key: string): InputChoice | null {
+  const own = targets.get(key)
+  if (own) return { ...own, unique: true }
+  for (const place of places) for (const target of targets.values()) {
+    if (!target) continue
+    const other = [...evidence.same.get(place.type + "." + place.property) ?? []].find(item => item.slice(0, item.lastIndexOf(".")) === target.type)
+    const property = other?.slice(other.lastIndexOf(".") + 1) ?? ""
+    if (property && objects.get(target.type)!.fields.some(field => field.key === property && !field.marking)) return { type: target.type, property, unique: false }
+  }
+  return null
+}
+
+function keyParts(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], found: { writes: readonly Written[] } | undefined): KeyPart[] {
+  return bindings.filter(binding => binding.mode === "produce").flatMap(binding => {
+    const wanted = new Set(objects.get(binding.objectType)!.keys.flat())
+    return (found?.writes ?? []).filter(write => write.binding === binding.name && wanted.has(write.property)).flatMap((write): KeyPart[] => {
+      const { slot } = write
+      if (slot?.kind === "input") return [{ binding: binding.name, property: write.property, input: slot.key, from: null }]
+      return slot?.kind === "field" ? [{ binding: binding.name, property: write.property, input: "", from: { binding: slot.binding, property: slot.property } }] : []
+    })
+  })
 }
 
 export function memberModel(artifacts: readonly unknown[], roles: readonly string[], revision: string, spec?: AppletSpec[]): MemberModel {
@@ -362,9 +500,12 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
       [...full.access.reveals.get(field.marking) ?? []].some(role => held.has(role)) })),
   }))
   const kept = new Set(objects.map(object => object.type))
+  const reads = new Set(full.objects.filter(object => [...full.access.reads.get(object.type) ?? []].some(role => held.has(role))).map(object => object.type))
+  for (const object of objects) for (const field of object.fields) if (field.money?.via && !reads.has(field.money.via.type)) field.money = null
+  const actions = granted.map(action => ({ ...action, input: action.input.map(input => input.choice && !reads.has(input.choice.type) ? { ...input, choice: null } : input) }))
   const domains = full.domains.map(domain => ({ ...domain, objects: domain.objects.filter(type => kept.has(type)) }))
     .filter(domain => domain.objects.length)
-  return { format: "norn-member-model/1", revision, domains, objects, actions: granted, locales: full.locales }
+  return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales }
 }
 
 function inputProperty(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], key: string) {
@@ -410,10 +551,10 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
     add("action:" + action.id)
     for (const input of action.input) {
       const key = "input:" + action.id + "." + input.key
-      const from = inputProperty(objects, action.bindings, input.key)
+      const from = input.from
       if (from) {
-        add(key, "property:" + from.type + "." + input.key)
-        for (const option of enumValues(input.type)) add(key + "=" + option, "enumValue:" + from.type + "." + input.key + "=" + option)
+        add(key, "property:" + from.type + "." + from.property)
+        for (const option of enumValues(input.type)) add(key + "=" + option, "enumValue:" + from.type + "." + from.property + "=" + option)
       }
     }
     for (const refusal of action.refusals) add("refusal:" + refusal.code)
@@ -467,6 +608,14 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
       const object = full.objects.find(entry => entry.type === type)
       if (!object || !types.has(type)) throw Error("The applet names an object that is not installed: " + type)
       const fields = new Set(object.fields.map(field => field.key))
+      if (item.technical?.some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
+      for (const [name, how] of Object.entries(item.supplied ?? {})) {
+        const kind = object.fields.find(field => field.key === name)
+        const value = kind && plain(kind.type)
+        const fits = !value ? false : how === "now" ? value.kind === "instant" : how === "version" ? value.kind === "int"
+          : value.kind === "text" && (how === "digest" ? (value.maxBytes ?? 64) >= 64 : object.keys.some(parts => parts.includes(name)))
+        if (!fits) throw Error("The applet cannot supply " + type + "." + name + " as " + how)
+      }
       if ([...item.columns ?? [], ...item.sort ? [item.sort.field] : []].some(field => !fields.has(field)))
         throw Error("The applet names a field that " + type + " does not have")
       if (item.primary && !full.actions.some(action => action.id === item.primary && action.bindings.some(b => b.objectType === type)))

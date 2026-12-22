@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { localDate, localInstant } from "../exact/record-model.ts"
 import { activityFrom, fieldCategory, fieldGroups, historyRows, lifecycleStates, tableColumns, tableRows, type SurfaceField } from "../exact/record-surface.ts"
 
 const fields: SurfaceField[] = [
@@ -133,4 +134,11 @@ test("object lineage becomes activity rows and rejects another record's lineage"
     ["edit", "", "", "status, amount", 2], ["created", "", "erp · o/1", "", 1]])
   expect(() => historyRows(doc, "shop.Order", "O-2")).toThrow("Invalid history")
   expect(() => historyRows({ ...doc, versions: [{ version: 0, commit: 1, logicalTime: 1 }] }, "shop.Order", "O-1")).toThrow("Invalid history")
+})
+
+test("dates follow the page language and keep their order inside other text", () => {
+  expect([localDate("2026-12-03"), localInstant("2026-12-03T09:05:00Z")]).toEqual(["3 Dec 2026", "3 Dec 2026, 09:05 UTC"])
+  expect(localDate("2026-12-03", "ar")).toBe("\u20673 ديسمبر 2026\u2069")
+  expect(localInstant("2026-12-03T09:05:00Z", "ar")).toBe("\u20673 ديسمبر 2026 · 09:05 UTC\u2069")
+  expect([localDate("soon", "ar"), localInstant("soon", "ar")]).toEqual(["soon", "soon"])
 })

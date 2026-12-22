@@ -53,7 +53,8 @@ async function step(send: Send, pin: string, page: string, record: string, offer
     " (has " + board.offers.map(item => item.id).join(", ") + ")")
   const check = await prepareStep(send, adapters, page, pin, record, offer, form(answers), board.stamp)
   if (!["ready", "replay"].includes(check.status)) return { check, outcome: null }
-  return { check, outcome: await submitStep(send, adapters, page, pin, record, offer, form(answers), check.proof) }
+  const all = { ...answers, ...Object.fromEntries(check.filled.map(item => [item.key, item.value])) }
+  return { check, outcome: await submitStep(send, adapters, page, pin, record, offer, form(all), check.proof) }
 }
 
 async function verify() {
@@ -80,7 +81,7 @@ async function verify() {
     journey.push("navigation: " + identity.workApps.length + " generated areas under Receivables, " + points.length + "/" + owned.actions.length + " actions reachable")
 
     const page = "g-receivables-receivable", pin = identity.workPin, order = "ORD-2001"
-    const opened = { order_ref: order, customer: "Harbor Supplies", account_ref: "account-usd-1", currency: "USD", amount_minor: "250000" }
+    const opened = { order_ref: order, customer: "Harbor Supplies", account_ref: "account-usd-1", currency: "USD", amount_minor: "2,500.00" }
     const refused = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, order_ref: "ORD-2000", customer: "   " })
     assert(refused.check.status === "invalid" && refused.check.message === "Enter Customer", "A blank required field reached the engine: " + JSON.stringify(refused))
     journey.push("form: blank customer stopped before submit (" + refused.check.message + ")")
@@ -91,8 +92,8 @@ async function verify() {
     assert(again.check.status === "ready" && again.outcome?.status === "confirmed" && again.outcome.receipt === first.outcome.receipt,
       "Repeating the same request did not replay the original receipt: " + JSON.stringify(again))
     journey.push("repeat: the engine returned the original receipt; the response carries no replay outcome, so no \"Already recorded\" is shown")
-    const conflict = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, amount_minor: "260000" })
-    assert(conflict.check.status === "refused" && conflict.check.message, "Reopening a recorded receivable with other values was not refused by the engine: " + JSON.stringify(conflict))
+    const conflict = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, amount_minor: "2,600.00" })
+    assert(conflict.check.status === "withheld" && conflict.check.message, "Reopening a recorded receivable with other values was not refused by the engine: " + JSON.stringify(conflict))
     assert(!/declared precondition|disclosure authority|conflicts with current state/i.test(conflict.check.message), "The refusal shows engine wording: " + conflict.check.message)
     journey.push("refusal: " + conflict.check.message)
 
@@ -101,7 +102,7 @@ async function verify() {
     assert(detail && detail.title === "Harbor Supplies" && detail.amount.includes("2,500.00") &&
       detail.facts.some(fact => fact.label === "Order reference" && fact.value === order), "The record page does not show the recorded values")
     const evidence = await step(collector, pin, page, order, "receivables-record_report",
-      { report_code: "report-2001", report_reference: "Deposit 2001", reported_minor: "100000" })
+      { report_reference: "Deposit 2001", reported_minor: "1,000.00" })
     assert(evidence.outcome?.status === "confirmed", "Recording evidence on the record failed: " + JSON.stringify(evidence))
     journey.push("record -> evidence: buyer report recorded with receipt " + evidence.outcome.receipt.slice(0, 19))
     const history = (await loadQueue(collector, adapters, page, pin, order, "", 0, "all")).detail[0]
@@ -119,6 +120,22 @@ async function verify() {
     assert(!forced.ok && denial.refusal?.code, "A second actor without the grant could commit the action")
     journey.push("second actor without grant: not offered; forced request refused with " + denial.refusal.code)
 
+    const credits = generatedPageId("receivables.BankCredit"), creditPin = reviewing.workPin
+    const blank = await loadQueue(reviewer, adapters, credits, creditPin, "", "", 0, "all")
+    const recording = blank.offers.find(offer => offer.id === "receivables-record_credit")
+    const known = recording?.inputs.find(input => input.key === "order_ref")?.options.find(option => option.id === order)
+    assert(recording && known && !recording.inputs.some(input => ["credit_code", "digest", "observed_at", "source_version", "x_new_source"].includes(input.key)),
+      "Recording a credit asks a person for a system value: " + JSON.stringify(recording?.inputs.map(input => input.key)))
+    const credited = await step(reviewer, creditPin, credits, "", "receivables-record_credit", { order_ref: order, ...Object.fromEntries(known.fills.map(fill => [fill.key, fill.value])),
+      amount_minor: "1,000.00", direction: "credit", booking_date: "2026-12-01", source_system: "bank", source_ref: "statement-2001" })
+    assert(credited.check.status === "ready" && credited.check.filled.length === 4 && credited.outcome?.status === "confirmed" && credited.outcome.receipt,
+      "Recording a credit without system values did not return a receipt: " + JSON.stringify(credited))
+    const entry = (await loadQueue(reviewer, adapters, credits, creditPin, "", "", 0, "all")).rows[0]
+    const shown = entry && (await loadQueue(reviewer, adapters, credits, creditPin, entry.id, "", 0, "all")).detail[0]
+    assert(shown?.amount === "$1,000.00" && shown.groups.find(group => group.code === "unset")?.values.some(value => value.id === "allocated_at"),
+      "An unallocated credit shows an allocation time: " + JSON.stringify(shown?.groups))
+    journey.push("credit: order picked, amount typed as 1,000.00, " + credited.check.filled.map(item => item.label.toLowerCase()).join(", ") + " filled in; receipt " + credited.outcome.receipt.slice(0, 19))
+
     const supervisor = await member(host.url, "supervisor-four")
     const treasury = await model(supervisor)
     const tills = entryPoints(withDesks(treasury, []))
@@ -133,7 +150,7 @@ async function verify() {
     const till = generatedPageId("treasury.CashAccount"), tillPin = desk.workPin
     const setup = await loadQueue(supervisor, adapters, till, tillPin, "", "", 0, "all")
     const cashier = setup.offers.find(offer => offer.id === "treasury-register_account")?.inputs.find(input => input.key === "assigned_cashier_id")
-    assert(cashier?.kind === "reference" && JSON.stringify(cashier.options) === JSON.stringify([{ id: "user:cashier-five", label: "Cashier" }]),
+    assert(cashier?.kind === "reference" && cashier.options.map(option => option.id + "=" + option.label).join() === "user:cashier-five=Cashier",
       "Registering a till did not offer the workspace's cashiers: " + JSON.stringify(cashier))
     const wrong = await step(supervisor, tillPin, till, "", "treasury-register_account",
       { resource_code: "till-8", account_kind: "cash_till", currency: "USD", assigned_cashier_id: "user:observer-three" })
@@ -144,10 +161,10 @@ async function verify() {
     assert(registered.check.status === "ready" && registered.outcome?.status === "confirmed" && registered.outcome.receipt,
       "Registering a till did not return a receipt: " + JSON.stringify(registered))
     journey.push("treasury queue -> confirm -> receipt: " + registered.outcome.receipt.slice(0, 19))
-    const stale = await step(supervisor, tillPin, till, "till-9", "treasury-open_shift", { expected_balance: "100.00", previous_shift: "4" })
-    assert(stale.check.status === "refused" && stale.check.message && !stale.outcome, "Opening a shift with a stale count was not refused by the engine: " + JSON.stringify(stale))
-    assert(!/declared precondition|disclosure authority|conflicts with current state/i.test(stale.check.message), "The refusal shows engine wording: " + stale.check.message)
-    journey.push("treasury refusal: " + stale.check.message)
+    const opening = await step(supervisor, tillPin, till, "till-9", "treasury-open_shift", { expected_balance: "100.00" })
+    assert(opening.outcome?.status === "confirmed" && opening.check.filled.some(item => item.key === "previous_shift" && item.value === "0"),
+      "Opening a shift did not take the shift number from the till: " + JSON.stringify(opening))
+    journey.push("treasury shift: opened with the till's own shift number " + opening.check.filled[0]!.value)
 
     const requests: string[] = []
     const reading: Send = (path, init) => { requests.push(path); return supervisor(path, init) }
@@ -160,7 +177,7 @@ async function verify() {
     const board = await loadQueue(reading, adapters, till, tillPin, "till-9", "", 0, "all", "ar")
     assert(board.available && JSON.stringify(tables()) === JSON.stringify(["", "treasury"]), "The page did not load only its own area's labels: " + JSON.stringify(tables()))
     assert([...board.columns.map(column => column.label), ...board.offers.map(offer => offer.label), ...board.detail.flatMap(detail => detail.facts.map(fact => fact.label))]
-      .every(label => arabic.test(label) || label === "ID") && arabic.test(board.title) && board.detail[0]?.status === "مغلقة", "The till page still shows English labels: " + JSON.stringify(board))
+      .every(label => arabic.test(label) || label === "ID") && arabic.test(board.title) && board.detail[0]?.status === "مفتوحة", "The till page still shows English labels: " + JSON.stringify(board))
     journey.push("arabic: navigation, columns, actions, fields and status come from the installed lexicon; only the open area's labels load")
 
     const outsider = await model(observer)

@@ -2,7 +2,7 @@ use glyph, iconSource, Writing, glyphDir, IconSmall, IconMicro, IconControl, Ico
 use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk from "./registry.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
-use ActionConfirm, ActionReceipt, ActionRefusal, shortHash from "./action.contract"
+use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordFields, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 
@@ -51,6 +51,7 @@ shape WorkRow
   id: string
   initials: string
   title: string
+  reference: string
   amount: string
   amountLabel: string
   status: string
@@ -59,6 +60,7 @@ shape WorkRow
   reason: string
   attention: bool
   next: string
+  nextForm: string
 
 shape WorkDetail
   id: string
@@ -66,6 +68,7 @@ shape WorkDetail
   highlights: WorkHighlight[]
   progress: WorkPhase[]
   title: string
+  reference: string
   amount: string
   amountLabel: string
   status: string
@@ -75,6 +78,7 @@ shape WorkDetail
   waiting: string
   attention: bool
   next: string
+  nextForm: string
   facts: WorkDatum[]
   intake: string
   evidence: ReviewSource[]
@@ -92,6 +96,8 @@ shape WorkDetail
 shape WorkFieldOption
   id: string
   label: string
+  unit: string
+  fills: WorkFormAnswer[]
 
 shape WorkFormField
   key: string
@@ -100,6 +106,7 @@ shape WorkFormField
   required: bool
   value: string
   unit: string
+  unitFrom: string
   hint: string
   code: string
   detail: string
@@ -133,6 +140,18 @@ shape WorkStep
   effectSummary: string
   outcomes: WorkOutcome[]
   subject: string
+  supplied: string
+
+shape FilledValue
+  key: string
+  label: string
+  shown: string
+  value: string
+
+shape DayEntry
+  picker: bool
+  today: string
+  yesterday: string
 
 shape FieldProblem
   code: string
@@ -148,6 +167,8 @@ shape WorkResult
   after: string
   receipt: string
   problem: FieldProblem
+  checked: WorkFormAnswer[]
+  filled: FilledValue[]
 
 shape WorkBlock
   id: string
@@ -190,6 +211,7 @@ shape WorkQueue
   imports: bool
   linkedSource: string
   importHint: string
+  days: DayEntry
 
 shape FileRow
   detail: string
@@ -227,21 +249,25 @@ style WorkButton
     min-height=44
 
 fn answerOf(answers: WorkFormAnswer[], key: string, fallback: string): string = answers.filter(item => item.key == key).length > 0 ? answers.filter(item => item.key == key).map(item => item.value).join("") : fallback
+fn pickedOption(inputs: WorkFormField[], key: string, id: string): WorkFieldOption[] = match first(inputs.filter(f => f.key == key)) { case some(f) => f.options.filter(o => o.id == id), case none => [] }
+fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] = match first(pickedOption(inputs, key, id)) { case some(o) => o.fills, case none => [] }
+fn unitOf(field: WorkFormField, inputs: WorkFormField[], answers: WorkFormAnswer[]): string = field.unit != "" or field.unitFrom == "" ? field.unit : match first(pickedOption(inputs, field.unitFrom, answerOf(answers, field.unitFrom, ""))) { case some(o) => o.unit, case none => "" }
 fn answerText(kind: string, value: string): string = kind == "bool" ? value == "true" ? t("Yes") : value == "false" ? t("No") : t("Not answered") : value == "" ? t("Not entered") : value
 fn optionLabel(options: WorkFieldOption[], value: string): string = options.filter(o => o.id == value).length > 0 ? options.filter(o => o.id == value).map(o => o.label).join("") : value
-fn checkedText(field: WorkFormField, value: string): string = field.kind == "bool" or value == "" ? answerText(field.kind, value) : field.unit != "" ? optionLabel(field.options, value) + " " + field.unit : field.code == "minor" ? value + " · " + t("smallest currency unit") : field.kind == "currency" ? value.toUpperCase() : optionLabel(field.options, value)
+fn checkedText(field: WorkFormField, value: string): string = field.kind == "bool" or value == "" ? answerText(field.kind, value) : field.unit != "" ? optionLabel(field.options, value) + " " + field.unit : field.kind == "currency" ? value.toUpperCase() : optionLabel(field.options, value)
 fn effectTone(effect: string): string = effect == "irreversible" or effect == "destructive" ? "rose" : "amber"
 fn effectText(effect: string, summary: string): string = effect == "irreversible" ? t("Can’t be undone") : effect == "destructive" ? t("Removes or replaces recorded data") : effect == "money" ? summary == "" ? t("Moves money") : t("Moves money") + " · " + summary : effect == "external" ? t("Sends to an outside system") : effect == "async" ? t("Finishes later. You’ll see Accepted, then the result.") : effect
 fn listed(value: string): string = value.split(", ").join(t(", "))
 fn outcomeText(item: WorkOutcome): string = item.kind == "moves" ? t("Moves this record to") + " " + item.value + "." : item.kind == "records" ? t("Records a new") + " " + listed(item.value) + "." : item.kind == "uses" ? t("Uses up") + " " + listed(item.value) + "." : item.kind == "starts" ? t("Starts") + " " + item.value + " " + (item.detail == "day-start" ? t("at the next local day start") : t("after") + " " + item.detail) + "." : item.kind == "updates" ? t("Updates this record.") : item.kind == "change" ? t("Records the change.") : item.value
-fn stepConsequence(step: WorkStep): string = step.outcomes.length > 0 ? step.outcomes.map(item => outcomeText(item)).join(" ") : step.consequence
+fn stepConsequence(step: WorkStep): string = step.reveal ? t("This opens the protected value for this review. Access is recorded.") : step.outcomes.length > 0 ? step.outcomes.map(item => outcomeText(item)).join(" ") : step.consequence
+fn nextText(row: WorkRow): string = row.nextForm == "reveal" ? t("Reveal") + " " + row.next : row.nextForm == "count" ? row.next + " " + t("actions available") : row.next
+
 fn stepLabel(step: WorkStep): string = step.subject != "" ? t("Reveal") + " " + step.subject : step.label
-fn inputLabel(field: WorkFormField): string = field.code == "new-ref" ? field.label + " · " + t("new reference") : field.label
-fn inputHint(field: WorkFormField): string = field.hint != "" ? field.hint : field.code == "account" ? t("Enter the person’s account ID, for example user:name.") : field.code == "person" ? t("Only people whose role lets them do this work are listed.") : field.code == "no-person" ? t("Nobody in this workspace has the role this needs. Ask an administrator to add someone.") : field.code == "new-ref" ? t("A short unique reference using letters, numbers, dots, dashes or underscores.") : field.code == "minor" ? t("In the currency’s smallest unit. For 12.50 USD, enter 1250.") : field.code == "duration" ? t("Hours, minutes and seconds, for example 1h 30m") : field.code == "instant" ? t("Date and time in UTC") : field.code == "list" ? (field.detail == "" ? t("A JSON list") : t("A JSON list of up to") + " " + field.detail + " " + t("items")) : field.code == "record" ? t("A JSON object with") + " " + field.detail : field.code == "json" ? "JSON" : ""
+fn inputHint(field: WorkFormField): string = field.hint != "" ? field.hint : field.code == "account" ? t("Enter the person’s account ID, for example user:name.") : field.code == "person" ? t("Only people whose role lets them do this work are listed.") : field.code == "no-person" ? t("Nobody in this workspace has the role this needs. Ask an administrator to add someone.") : field.code == "source" ? t("This comes from the source system. It can’t be typed here.") : field.code == "duration" ? t("Hours, minutes and seconds, for example 1h 30m") : field.code == "instant" ? t("Date and time in UTC") : field.code == "list" ? (field.detail == "" ? t("A JSON list") : t("A JSON list of up to") + " " + field.detail + " " + t("items")) : field.code == "record" ? t("A JSON object with") + " " + field.detail : field.code == "json" ? "JSON" : ""
 fn problemVerb(code: string): string = code == "choose" ? t("Choose") : code == "shorten" ? t("Shorten") : t("Enter")
-fn problemRule(p: FieldProblem): string = p.rule == "number" ? t("as a number") : p.rule == "whole" ? t("as a whole number") : p.rule == "decimals" ? (p.low == "1" ? t("with at most 1 decimal place") : t("with at most") + " " + p.low + " " + t("decimal places")) : p.rule == "between" ? t("between") + " " + p.low + " " + t("and") + " " + p.high : p.rule == "min" ? t("of at least") + " " + p.low : p.rule == "max" ? t("of at most") + " " + p.low : p.rule == "instant" ? t("as a date and time") : p.rule == "duration" ? t("as a duration, for example 1h 30m") : p.rule == "currency" ? t("as a three-letter currency code") : p.rule == "date" ? t("as a date") : p.rule == "json" ? t("as valid JSON") : p.rule == "list" ? t("as a JSON list") : p.rule == "object" ? t("as a JSON object") : p.rule == "only" ? t("with only") + " " + p.low : p.rule == "null" ? t("(use null when empty)") : p.rule == "bytes" ? t("to fit") + " " + p.low + " " + t("bytes") : p.rule == "items" ? (p.low == "1" ? t("to at most 1 item") : t("to at most") + " " + p.low + " " + t("items")) : ""
+fn problemRule(p: FieldProblem): string = p.rule == "number" ? t("as a number") : p.rule == "whole" ? t("as a whole number") : p.rule == "decimals" ? (p.low == "1" ? t("with at most 1 decimal place") : t("with at most") + " " + p.low + " " + t("decimal places")) : p.rule == "between" ? t("between") + " " + p.low + " " + t("and") + " " + p.high : p.rule == "min" ? t("of at least") + " " + p.low : p.rule == "max" ? t("of at most") + " " + p.low : p.rule == "instant" ? t("as a date and time") : p.rule == "duration" ? t("as a duration, for example 1h 30m") : p.rule == "currency" ? t("as a three-letter currency code") : p.rule == "date" ? t("as a date") : p.rule == "json" ? t("as valid JSON") : p.rule == "list" ? t("as a JSON list") : p.rule == "object" ? t("as a JSON object") : p.rule == "only" ? t("with only") + " " + p.low : p.rule == "source" ? "· " + t("This comes from the source system. It can’t be typed here.") : p.rule == "null" ? t("(use null when empty)") : p.rule == "bytes" ? t("to fit") + " " + p.low + " " + t("bytes") : p.rule == "items" ? (p.low == "1" ? t("to at most 1 item") : t("to at most") + " " + p.low + " " + t("items")) : ""
 fn problemText(p: FieldProblem): string = p.rule == "reference" ? t("Enter a reference using letters, numbers, dots, dashes or underscores") : [problemVerb(p.code), p.field, problemRule(p)].filter(part => part != "").join(" ")
-fn settledText(m: string): string = m == "This change breaks one of the record’s rules. Your access doesn’t show which one." ? t("This change breaks one of the record’s rules. Your access doesn’t show which one.") : m == "This step needs a different authorized person. The record shows who can act." ? t("This step needs a different authorized person. The record shows who can act.") : m == "The record changed. Refresh and review the current details." ? t("The record changed. Refresh and review the current details.") : m == "The record or your access changed. Refresh and review the current details." ? t("The record or your access changed. Refresh and review the current details.") : m == "The current record does not permit that change. Refresh and check the evidence." ? t("The current record does not permit that change. Refresh and check the evidence.") : m == "No receipt was confirmed. Refresh the record and check its history before retrying the same step." ? t("No receipt was confirmed. Refresh the record and check its history before retrying the same step.") : m == "Couldn’t check this change, so nothing was submitted. Try again." ? t("Couldn’t check this change, so nothing was submitted. Try again.") : m == "Couldn’t reach the workspace. Check your connection, then try again." ? t("Couldn’t reach the workspace. Check your connection, then try again.") : m == "Couldn’t confirm your session. Reload the workspace; you may need to sign in again." ? t("Couldn’t confirm your session. Reload the workspace; you may need to sign in again.") : m == "Check the values and try again." ? t("Check the values and try again.") : m == "Something went wrong before anything was submitted. Refresh and try again." ? t("Something went wrong before anything was submitted. Refresh and try again.") : m == "Original receipt confirmed." ? t("Original receipt confirmed.") : m.split(" · ").map(part => part == "Confirmed" ? t("Confirmed") : part).join(" · ")
+fn settledText(m: string): string = m == "Access recorded. The value is available for this review." ? t("Access recorded. The value is available for this review.") : m == "One of the records you chose can’t be used here. Choose another one." ? t("One of the records you chose can’t be used here. Choose another one.") : m == "This change breaks one of the record’s rules. Your access doesn’t show which one." ? t("This change breaks one of the record’s rules. Your access doesn’t show which one.") : m == "This step needs a different authorized person. The record shows who can act." ? t("This step needs a different authorized person. The record shows who can act.") : m == "The record changed. Refresh and review the current details." ? t("The record changed. Refresh and review the current details.") : m == "The record or your access changed. Refresh and review the current details." ? t("The record or your access changed. Refresh and review the current details.") : m == "The current record does not permit that change. Refresh and check the evidence." ? t("The current record does not permit that change. Refresh and check the evidence.") : m == "No receipt was confirmed. Refresh the record and check its history before retrying the same step." ? t("No receipt was confirmed. Refresh the record and check its history before retrying the same step.") : m == "Couldn’t check this change, so nothing was submitted. Try again." ? t("Couldn’t check this change, so nothing was submitted. Try again.") : m == "Couldn’t reach the workspace. Check your connection, then try again." ? t("Couldn’t reach the workspace. Check your connection, then try again.") : m == "Couldn’t confirm your session. Reload the workspace; you may need to sign in again." ? t("Couldn’t confirm your session. Reload the workspace; you may need to sign in again.") : m == "Check the values and try again." ? t("Check the values and try again.") : m == "Something went wrong before anything was submitted. Refresh and try again." ? t("Something went wrong before anything was submitted. Refresh and try again.") : m == "Original receipt confirmed." ? t("Original receipt confirmed.") : m.split(" · ").map(part => part == "Confirmed" ? t("Confirmed") : part).join(" · ")
 fn resultText(r: WorkResult): string = r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
 fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("No records yet. Record the first one.") : code == "none" ? t("No records yet.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
@@ -394,7 +420,13 @@ component WorkProblem
     else
       again()
   view
-    ActionRefusal(status=status, reason=message, code="", busy=busy, again=retry, tid="work-problem")
+    if status == "withheld"
+      column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="alert" testId="work-problem"
+        ActionStatus(status="refused", label="", tid="work-problem-status")
+        text message font="type.row" color="ink.primary" overflow-wrap="anywhere" testId="work-problem-reason"
+        text t("Check the values you entered. If they are right, ask a workspace admin which rule applies.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="work-problem-next"
+    else
+      ActionRefusal(status=status, reason=message, code="", busy=busy, again=retry, tid="work-problem")
 
 component WorkNotice
   props
@@ -447,30 +479,30 @@ component WorkspacePicker
             button class=WorkButton press=switchOrganization testId="workspaces-switch-organization"
               text t("Switch organization")
             button class=WorkButton press=choose(pin, "")
-              text (sample ? "Change" : "Sign out")
+              text (sample ? t("Change") : t("Sign out"))
           column gap=7
-            text "Choose a workspace" role="heading" aria-level=1 font="type.stat"
+            text t("Choose a workspace") role="heading" aria-level=1 font="type.stat"
             text (account != "" ? "Continuing as " + account : t("Choose an organization for this tab.")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
           if failed(options)
             column gap=12 align-items="flex-start"
-              text "Couldn’t load your workspaces. Check your connection and try again, or sign in again." font="type.row" role="alert"
+              text t("Couldn’t load your workspaces. Check your connection and try again, or sign in again.") font="type.row" role="alert"
               row gap=9 flex-wrap="wrap"
                 button class=WorkPrimary press=again testId="workspaces-retry"
-                  text "Try again"
+                  text t("Try again")
                 button class=WorkButton press=choose(pin, "") testId="workspaces-sign-in"
-                  text (sample ? "Change account" : "Sign in again")
+                  text (sample ? t("Change account") : t("Sign in again"))
           else if !current(options)
-            WorkLoadingRows(label="Loading workspaces")
+            WorkLoadingRows(label=t("Loading workspaces"))
           else if options.length == 0
             column gap=12 align-items="flex-start"
-              text "No workspace is assigned to this account yet. Ask your administrator to assign one, then check again." font="type.row" role="status"
+              text t("No workspace is assigned to this account yet. Ask your administrator to assign one, then check again.") font="type.row" role="status"
               button class=WorkButton press=again
-                text "Check again"
+                text t("Check again")
           else
             column
               for option in options key=option.id
                 view class=Rule
-                EntryOption(title=(sample ? option.managed ? option.name : option.practice ? "Try sample data" : "Start with an empty sample" : option.name), note=(!sample ? "" : option.managed ? "Build apps in Studio or use the ones published for you." : option.practice ? "Investigate a reported deposit for Beacon Foods." : "Practice importing files into a separate workspace."), mark="", icon=(option.managed ? glyph("layers") : option.practice ? glyph("document") : glyph("plus")), item=option.id, tid=`choose-${option.id}`, busy=false, choose=enter)
+                EntryOption(title=(sample ? option.managed ? option.name : option.practice ? t("Try sample data") : t("Start with an empty sample") : option.name), note=(!sample ? "" : option.managed ? t("Build apps in Studio or use the ones published for you.") : option.practice ? t("Investigate a reported deposit for Beacon Foods.") : t("Practice importing files into a separate workspace.")), mark="", icon=(option.managed ? glyph("layers") : option.practice ? glyph("document") : glyph("plus")), item=option.id, tid=`choose-${option.id}`, busy=false, choose=enter)
 
 component WorkSpace
   props
@@ -511,12 +543,12 @@ component WorkSpace
     match first(groups.filter(g => g.id == spaceId))
       case none
         column flex=1 align-items="center" justify-content="center" gap=12 padding=28
-          text "This space is unavailable" font="type.stat" role="heading" aria-level=1 text-align="center"
-          text "It may have been unpublished, or your access changed." font="type.row" color="ink.muted" text-align="center"
+          text t("This space is unavailable") font="type.stat" role="heading" aria-level=1 text-align="center"
+          text t("It may have been unpublished, or your access changed.") font="type.row" color="ink.muted" text-align="center"
           row gap=9 flex-wrap="wrap" justify-content="center"
             if page != "@inbox" and apps.length > 0
               button class=WorkPrimary press=pick("@inbox")
-                text "Open My work"
+                text t("Open My work")
             if orgCanSwitch
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
@@ -531,7 +563,7 @@ component WorkSpace
               else
                 text group.title color="ink.primary" font="type.strong" padding="0 6px" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
             if !compact and group.id != "inbox" and group.pages.length > 1 and group.pages.length <= 4
-              row role="group" aria-label="Apps in this space" gap=2 padding=3 border-radius=12 min-width=0 max-width="45%"
+              row role="group" aria-label=t("Apps in this space") gap=2 padding=3 border-radius=12 min-width=0 max-width="45%"
                 for tab in group.pages key=tab.id
                   button class=QuietAction press=pick(tab.id) testId=("app-link-" + tab.id) min-width=0 padding="7px 14px" border-radius=18 aria-current=(tab.id == page ? "page" : "false") background-color=(tab.id == page ? "surface.island" : "transparent") box-shadow=(tab.id == page ? "shadow.control" : "none") color=(tab.id == page ? "ink.primary" : "ink.muted")
                     text tab.label font="type.meta" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
@@ -539,10 +571,10 @@ component WorkSpace
               if testing != ""
                 button class=QuietAction press=switchSpace("studio") testId="manage-test" title=t("Manage test") min-width=0
                   view class=Dot background-color="viz.gold" aria-hidden=true
-                  text ("Testing as " + testing + " · Separate data") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  text (t("Testing as") + " " + testing + " · " + t("Separate data")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               else if sample or practice
                 view class=Dot background-color="viz.gold" aria-hidden=true
-                text (sample ? "Local sample" : "Practice workspace") color="ink.muted" font="type.meta"
+                text (sample ? t("Local sample") : t("Practice workspace")) color="ink.muted" font="type.meta"
               if !compact
                 view width=1 height=15 background-color="line.hairline" margin="0 5px"
                 button class=QuietAction press=settings aria-label=(t("Account") + " · " + account) min-width=0
@@ -557,20 +589,20 @@ component WorkSpace
                   column class=WorkCanvas align-items="center" justify-content="center"
                     if apps.length == 0
                       image glyph("layers") font-size=30 color="ink.muted" aria-hidden=true
-                      text "No apps assigned" font="type.stat" role="heading" aria-level=1
-                      text "An app will appear here when someone assigns you a duty in it." font="type.row" color="ink.muted" text-align="center"
+                      text t("No apps assigned") font="type.stat" role="heading" aria-level=1
+                      text t("An app will appear here when someone assigns you a duty in it.") font="type.row" color="ink.muted" text-align="center"
                       if spaces.map(s => s.id).includes("studio")
                         button class=WorkPrimary press=switchSpace("studio")
-                          text "Open Studio"
+                          text t("Open Studio")
                       if orgCanSwitch
                         button class=WorkButton press=openOrganizations
                           text t("Switch organization")
                     else
-                      text "Page unavailable" font="type.stat" role="heading" aria-level=1
-                      text "Choose an available app or check your workspace permissions." font="type.row" color="ink.muted" text-align="center"
+                      text t("Page unavailable") font="type.stat" role="heading" aria-level=1
+                      text t("Choose an available app or check your workspace permissions.") font="type.row" color="ink.muted" text-align="center"
                       row gap=9 flex-wrap="wrap" justify-content="center"
                         button class=WorkPrimary press=pick("@inbox")
-                          text "Open My work"
+                          text t("Open My work")
                         if orgCanSwitch
                           button class=WorkButton press=openOrganizations
                             text t("Switch organization")
@@ -654,14 +686,14 @@ component WorkInbox
     if failed(inboxes)
       WorkOffline(reloadApp=refreshInbox)
     else if !current(inboxes)
-      WorkLoadingRows(label="Checking your work")
+      WorkLoadingRows(label=t("Checking your work"))
     else
       row flex=1 min-width=0 min-height=0
         if !compact or reviewing == ""
           column class=WorkDirectory
             row gap=8 padding="11px 0" padding-inline="20 15" align-items="center"
-              text "My work" font="type.strong" role="heading" aria-level=(!compact and reviewing == "" and active != "" ? 2 : 1) flex=1
-              button class=WorkIcon press=retry disabled=pending(inboxes) testId="inbox-refresh" title="Refresh" aria-label="Refresh"
+              text t("My work") font="type.strong" role="heading" aria-level=(!compact and reviewing == "" and active != "" ? 2 : 1) flex=1
+              button class=WorkIcon press=retry disabled=pending(inboxes) testId="inbox-refresh" title=t("Refresh") aria-label=t("Refresh")
                 image glyph("refresh") class=IconControl aria-hidden=true
             view class=Rule
             scroll flex=1 min-height=0
@@ -684,18 +716,18 @@ component WorkInbox
                   column flex=1 align-items="center" justify-content="center" padding=28 gap=12
                     if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
                       image glyph("refresh") font-size=26 color="ink.muted" aria-hidden=true
-                      text "Some apps are unavailable" font="type.stat" role="status" text-align="center"
+                      text t("Some apps are unavailable") font="type.stat" role="status" text-align="center"
                       button class=WorkButton press=retry
-                        text "Check again"
+                        text t("Check again")
                     else if inboxes.filter(g => g.incoming > 0).length > 0
                       image glyph("link") font-size=26 color="ink.muted" aria-hidden=true
-                      text "New source records" font="type.stat" role="status" text-align="center"
-                      text "Choose a source to review the records before importing them." font="type.row" color="ink.muted" text-align="center"
+                      text t("New source records") font="type.stat" role="status" text-align="center"
+                      text t("Choose a source to review the records before importing them.") font="type.row" color="ink.muted" text-align="center"
                     else
                       row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.pill"
                         image glyph("checkmark") class=IconLarge color="ink.emerald" aria-hidden=true
-                      text "You’re caught up" font="type.stat" role="status" text-align="center"
-                      text "Open an app to create a record or check previous work." font="type.row" color="ink.muted" text-align="center"
+                      text t("You’re caught up") font="type.stat" role="status" text-align="center"
+                      text t("Open an app to create a record or check previous work.") font="type.row" color="ink.muted" text-align="center"
 
 component InboxNotice
   props
@@ -739,21 +771,21 @@ component AppInbox
           image glyph("link") class=IconAction color="ink.muted" aria-hidden=true
           column gap=3 flex=1 min-width=0
             text inbox.sourceTitle font="type.strong" color="ink.primary" overflow-wrap="anywhere"
-            text (inbox.incoming == 1 ? "1 new record to review" : `${inbox.incoming} new records to review`) font="type.meta" color="ink.muted"
+            text (inbox.incoming == 1 ? t("1 new record to review") : `${inbox.incoming} ` + t("new records to review")) font="type.meta" color="ink.muted"
       if !inbox.available
         InboxNotice(message=t("Couldn’t load this queue."), label=t("Try again"), tid=`inbox-retry-${inbox.id}`, retry=retry)
       else if inbox.incomplete
         InboxNotice(message=t("Some records are unavailable."), label=t("Refresh"), tid=`inbox-partial-retry-${inbox.id}`, retry=retry)
       else if inbox.waiting == 0
         if inbox.incoming == 0 and !inbox.sourceUnavailable
-          text (inbox.all == 0 ? "No records yet." : "Nothing needs your attention.") font="type.meta" color="ink.muted" padding="3px 9px 8px"
+          text (inbox.all == 0 ? t("No records yet.") : t("Nothing needs your attention.")) font="type.meta" color="ink.muted" padding="3px 9px 8px"
       else
         for record in inbox.rows key=record.id
           button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius=10 border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
-            WorkListLabel(initials=record.initials, title=record.title, amount=record.amount, amountLabel=record.amountLabel, status=(record.next == "" ? record.status : record.next), tone=record.tone, reference=record.id)
+            WorkListLabel(initials=record.initials, title=record.title, amount=record.amount, amountLabel="", status=(record.next == "" ? record.status : nextText(record)), tone=record.tone, reference=record.reference)
         if inbox.waiting > inbox.rows.length
           button class=QuietAction press=visit(inbox.id, "") align-self="flex-start" margin="6px 6px 0"
-            text `Open queue · ${inbox.waiting} waiting for you` font="type.meta"
+            text (t("Open queue") + ` · ${inbox.waiting} ` + t("waiting for you")) font="type.meta"
             image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
 
 component SourceReview
@@ -786,17 +818,17 @@ component SourceReview
           text ("Import into " + inbox.title) font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
           text inbox.sourceTitle font="type.row" color="ink.muted" overflow-wrap="anywhere"
       if busy
-        text (pending(incomingResult) ? "Recording rows…" : "Checking source records…") font="type.row" role="status"
+        text (pending(incomingResult) ? t("Recording rows…") : t("Checking source records…")) font="type.row" role="status"
       else if failed(incomingPlan) or failed(incomingResult)
-        text "Couldn’t confirm the import. Refresh and check the destination before retrying." role="alert" font="type.row" color="ink.rose"
+        text t("Couldn’t confirm the import. Refresh and check the destination before retrying.") role="alert" font="type.row" color="ink.rose"
         button class=WorkButton press=finish align-self="flex-start"
-          text "Refresh My work"
+          text t("Refresh My work")
       else
         match incomingResult
           case some(done)
             ImportResults(result=done, retry=reviewSource)
             button class=WorkButton press=finish align-self="flex-start"
-              text "Done"
+              text t("Done")
           case none
             match incomingPlan
               case some(plan)
@@ -804,9 +836,9 @@ component SourceReview
                 row gap=10 flex-wrap="wrap"
                   if plan.ready > 0 and !plan.failed
                     button class=WorkPrimary press=approveRows
-                      text `Import ready rows · ${plan.ready}`
+                      text (t("Import ready rows") + ` · ${plan.ready}`)
                   button class=WorkButton press=finish
-                    text "Close review"
+                    text t("Close review")
               case none
                 view height=0
 
@@ -1057,7 +1089,7 @@ component WorkBoard
                     button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
                       if activeId == item.id
                         view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius=2 background-color="ink.primary"
-                      WorkListLabel(initials=item.initials, title=item.title, amount=item.amount, amountLabel=item.amountLabel, status=item.status, tone=item.tone, reference=item.id)
+                      WorkListLabel(initials=item.initials, title=item.title, amount=item.amount, amountLabel="", status=item.status, tone=item.tone, reference=item.reference)
           if current(board) and board.count > board.size
             view class=Rule
             row align-items="center" gap=3 padding="9px 0" padding-inline="19 13"
@@ -1089,7 +1121,7 @@ component WorkBoard
                 else if mode == "create"
                   match first(board.offers.filter(o => o.id == setup))
                     case some(step)
-                      WorkSteps(page=app.id, pin=pin, recordId="", stamp=board.stamp, step=step, done=done, close=clearMode, again=reread)
+                      WorkSteps(page=app.id, pin=pin, recordId="", stamp=board.stamp, step=step, days=board.days, done=done, close=clearMode, again=reread)
                     case none
                       text t("This action is no longer available.") font="type.row" role="alert"
                       button class=WorkButton press=clearMode align-self="flex-start"
@@ -1183,11 +1215,11 @@ component WorkStageSummary
       button class=QuietAction press=expand aria-expanded=expanded aria-label=t("Workflow stages") align-self="flex-start" gap=7 padding=0
         if complete
           image glyph("checkmark") class=IconSmall color="ink.muted" aria-hidden=true
-          text "Complete" color="ink.primary" font="type.meta" testId="work-progress-complete"
+          text t("Complete") color="ink.primary" font="type.meta" testId="work-progress-complete"
           text (progress.length == 1 ? "1 step done" : `All ${progress.length} steps done`) color="ink.muted" font="type.meta"
         else
           text progressLabel color="ink.primary" font="type.meta" overflow-wrap="anywhere"
-          text `Step ${finished + 1 > progress.length ? progress.length : finished + 1} of ${progress.length}` color="ink.muted" font="type.meta"
+          text (t("Step") + ` ${finished + 1 > progress.length ? progress.length : finished + 1} ` + t("of") + ` ${progress.length}`) color="ink.muted" font="type.meta"
         image glyph("dropdown") class=IconMicro rotate=(expanded ? "180deg" : "0deg") aria-hidden=true
       if expanded
         for phase in progress key=phase.id
@@ -1219,7 +1251,8 @@ component WorkListLabel
           if status != ""
             view class=Dot background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
             text status class=WorkMuted testId=`state-${reference}` flex=1
-          text reference class=WorkMuted max-width="46%" direction="ltr"
+          if reference != ""
+            text reference class=WorkMuted max-width="46%" direction="ltr"
 
 component WorkRecordLabel
   props
@@ -1236,7 +1269,8 @@ component WorkRecordLabel
       column gap=4 flex=1 min-width=0
         text title role="heading" aria-level=(sample ? 2 : 1) font="type.stat" overflow-wrap="anywhere"
         row align-items="center" flex-wrap="wrap" gap=7
-          text reference font="type.meta" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
+          if reference != ""
+            text reference font="type.meta" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
           if status != ""
             view class=Dot background-color=vizColor(tone) aria-hidden=true
             text status font="type.meta" color="ink.muted" testId=(sample ? "layout-record-status" : "work-status")
@@ -1255,7 +1289,7 @@ component WorkProgress
   derive complete = progress.length > 0 and progress.filter(p => p.state != "done").length == 0
   view
     if progress.length > 0
-      column gap=7 min-width=0 aria-label="Progress" testId="work-progress"
+      column gap=7 min-width=0 aria-label=t("Progress") testId="work-progress"
         row gap=7 min-width=0
           for phase in progress key=phase.id
             view flex=1 min-width=0 height=5 border-radius=4 aria-current=(phase.state == "current" ? "step" : "false") aria-label=phase.label background-color=(phase.state == "upcoming" ? "line.border" : phase.state == "current" ? "ink.primary" : "ink.muted")
@@ -1409,7 +1443,7 @@ component WorkRecord
     scrollIntoView("work-evidence-target-" + id, block="nearest", behavior="instant")
   action complete(message: string, hash: string, after: string, status: string)
     cancel()
-    done(recordId + " · " + message, hash, after, status)
+    done((match first(info.detail) { case some(r) => r.reference == "" ? r.title : recordId, case none => recordId }) + " · " + message, hash, after, status)
     refresh info
   action reloadApp
     reload()
@@ -1438,7 +1472,7 @@ component WorkRecord
                 text t("Return to queue")
             case some(record)
               row gap=14 align-items="center" min-width=0 flex-wrap="wrap"
-                WorkRecordLabel(initials=record.initials, title=record.title, reference=record.id, tone=record.tone, status=record.status, owner=record.owner, sample=false)
+                WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, tone=record.tone, status=record.status, owner=record.owner, sample=false)
                 row gap=9 align-items="center" flex-wrap="wrap" min-width=0
                   if !importing and (offer == "" or chosenAt != info.stamp)
                     if record.intake != ""
@@ -1465,14 +1499,14 @@ component WorkRecord
                     text t("Refresh")
               if importing
                 row align-items="center"
-                  text "Statement" font="type.strong" flex=1
+                  text t("Statement") font="type.strong" flex=1
                   button class=QuietAction press=finishIntake
-                    text "Close import"
+                    text t("Close import")
                 ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel="Return to record")
               else if offer != "" and chosenAt == info.stamp
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
-                    WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, step=step, done=complete, close=cancel, again=reread)
+                    WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, step=step, days=info.days, done=complete, close=cancel, again=reread)
                   case none
                     row gap=10 align-items="center" flex-wrap="wrap"
                       text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
@@ -1518,6 +1552,7 @@ component WorkSteps
     recordId: string
     stamp: string
     step: WorkStep
+    days: DayEntry
     done: action
     close: action
     again: action
@@ -1532,6 +1567,8 @@ component WorkSteps
   derive busy = checking or submitting
   derive proof = match prepared { case some(r) => r.proof, case none => "" }
   derive ready = proof != "" and !failed(prepared)
+  derive checked = match prepared { case some(r) => r.checked, case none => [] }
+  derive filled = match prepared { case some(r) => r.filled, case none => [] }
   derive replay = match prepared { case some(r) => r.status == "replay", case none => false }
   derive final = finalStep(step.effects)
   derive summarized = ready and !step.reveal and (step.inputs.length > 0 or step.field != "")
@@ -1549,7 +1586,7 @@ component WorkSteps
     entry = value
     prepared = none
   action editField(key: string, value: string)
-    answers = answers.map(item => item.key == key ? WorkFormAnswer(item, value=value) : item)
+    answers = answers.map(item => WorkFormAnswer(item, value=(item.key == key ? value : answerOf(fillsFor(step.inputs, key, value), item.key, item.value))))
     prepared = none
   action revise
     if !busy
@@ -1559,7 +1596,7 @@ component WorkSteps
       send prepared = checkStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers, locale=writing.lang), stamp)
   action confirm
     if !busy and ready and chosenAt == stamp
-      send applied = submitStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers, locale=writing.lang), proof)
+      send applied = submitStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat(filled.map(item => WorkFormAnswer(key=item.key, value=item.value))), locale=writing.lang), proof)
   action disclose
     if !busy and chosenAt == stamp
       send applied = showProtected(page, pin, recordId, step.id, stamp, writing.lang)
@@ -1587,12 +1624,19 @@ component WorkSteps
               if step.inputs.length > 0
                 for arg in step.inputs key=arg.key
                   row gap=12 min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
-                    text inputLabel(arg) font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
-                    text checkedText(arg, answerOf(answers, arg.key, arg.value)) font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId=`step-${arg.key}-checked`
+                    text arg.label font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
+                    text answerOf(checked, arg.key, checkedText(arg, answerOf(answers, arg.key, arg.value))) font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId=`step-${arg.key}-checked`
               else
                 row gap=12 min-width=0 align-items="baseline" padding="9px 0" flex-wrap="wrap"
                   text step.field font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
                   text chosen font="type.row" color="ink.primary" flex=1 min-width=112 overflow-wrap="anywhere" testId="step-entry-checked"
+          if filled.length > 0
+            column min-width=0 role="group" aria-label=t("Filled in for you") testId="work-filled-values"
+              text t("Filled in for you") font="type.strong" color="ink.primary" padding="6px 0"
+              for item in filled key=item.key
+                row gap=12 min-width=0 align-items="baseline" padding="6px 0" flex-wrap="wrap"
+                  text item.label font="type.meta" color="ink.muted" width="31%" min-width=112 max-width=195 overflow-wrap="anywhere"
+                  text shortHash(item.shown) font="type.meta" color="ink.muted" flex=1 min-width=112 overflow-wrap="anywhere" direction="ltr" text-align=(writing.dir == "rtl" ? "right" : "left") title=item.value testId=`step-${item.key}-filled`
           if step.effects.length > 0
             column gap=6 min-width=0 role="list" aria-label=t("What confirming does") testId="work-effects"
               for effect in step.effects key=effect
@@ -1604,13 +1648,15 @@ component WorkSteps
           row min-width=0 align-items="flex-start" gap=12 max-width=737
             @media (max-width: 1039px)
               flex-direction="column" gap=7 align-items="stretch"
-            text (arg.required ? inputLabel(arg) : inputLabel(arg) + " " + t("(optional)")) font="type.row" color="ink.primary" width="31%" max-width=195 padding-top=11 overflow-wrap="anywhere"
+            text (arg.required ? arg.label : arg.label + " " + t("(optional)")) font="type.row" color="ink.primary" width="31%" max-width=195 padding-top=11 overflow-wrap="anywhere"
               @media (max-width: 1039px)
                 padding-top=0 width="100%" max-width="none"
             column flex=1 min-width=0
               @media (max-width: 1039px)
                 flex="none"
-              WorkField(field=arg, value=answerOf(answers, arg.key, arg.value), busy=busy, edit=editField)
+              WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), busy=busy, edit=editField)
+        if step.supplied != ""
+          text (t("Filled in for you when you check:") + " " + listed(step.supplied) + ".") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="work-supplied"
       else if step.field != ""
         text step.field font="type.strong"
         if step.choices.items.length > 0
@@ -1744,30 +1790,30 @@ component ImportRecords
             image glyph("link") class=IconLarge color="ink.violet" aria-hidden=true
             text linkedSource font="type.strong" flex=1 min-width=134 overflow-wrap="anywhere"
             button class=WorkButton press=useSource disabled=waiting testId="review-source"
-              text "Review source records"
-          text "Copy records you can read. Existing references are checked for changes and never overwritten." font="type.row" color="ink.muted"
-        text "Import a file" font="type.strong"
+              text t("Review source records")
+          text t("Copy records you can read. Existing references are checked for changes and never overwritten.") font="type.row" color="ink.muted"
+        text t("Import a file") font="type.strong"
       if hint != ""
         text hint font="type.row" overflow-wrap="anywhere"
       row align-items="center" flex-wrap="wrap" gap=9
         if practice
           button class=WorkButton press=useSample disabled=waiting testId="try-sample" aria-pressed=(sourceKind == "sample") background-color=(sourceKind == "sample" ? "surface.well" : "surface.island")
             image glyph("layers") class=IconControl aria-hidden=true
-            text "Try sample data"
+            text t("Try sample data")
         button class=WorkButton press=changeMode(false) disabled=waiting aria-pressed=(upload or (!practice and !pasteMode and sourceKind == "file")) testId="work-source-file" background-color=(upload or (!practice and !pasteMode and sourceKind == "file") ? "surface.well" : "surface.island")
           image glyph("document") class=IconControl aria-hidden=true
-          text "CSV file"
+          text t("CSV file")
         button class=WorkButton press=changeMode(true) disabled=waiting aria-pressed=pasteMode testId="work-source-paste" background-color=(pasteMode ? "surface.well" : "surface.island")
           image glyph("list") class=IconControl aria-hidden=true
-          text "Paste CSV"
+          text t("Paste CSV")
       if sourceKind == "file"
-        text "Include the header row. Up to 250 rows and 256 KB per import. You can review each record before importing." font="type.meta" color="ink.muted"
+        text t("Include the header row. Up to 250 rows and 256 KB per import. You can review each record before importing.") font="type.meta" color="ink.muted"
         if !pasteMode and (upload or !practice)
-          input type="file" id="source-file" change=picked disabled=waiting aria-label="Choose a CSV file" testId="upload-records" min-width=0 max-width="100%"
+          input type="file" id="source-file" change=picked disabled=waiting aria-label=t("Choose a CSV file") testId="upload-records" min-width=0 max-width="100%"
       if pasteMode
-        textarea class=WorkInput value=pasted input=edit aria-label="CSV rows" rows=4 disabled=waiting font="type.mono" testId="paste-rows"
+        textarea class=WorkInput value=pasted input=edit aria-label=t("CSV rows") rows=4 disabled=waiting font="type.mono" testId="paste-rows"
         button class=WorkButton press=inspectRows disabled=(waiting or pasted.trim() == "") align-self="flex-start"
-          text "Review rows"
+          text t("Review rows")
       if waiting
         text (pending(saved) ? "Recording rows…" : sourceKind == "records" ? "Checking source records…" : "Checking the file…") role="status" font="type.row"
       else if failed(plan) or failed(saved)
@@ -1776,7 +1822,7 @@ component ImportRecords
           text (failed(saved) ? "Couldn’t confirm the import. Check the queue for new records before importing again." : "Couldn’t check these rows, so nothing was imported. Try again.") font="type.row" color="ink.primary" flex=1 min-width=160
           button class=WorkButton press=retryPlan testId="work-import-retry"
             image glyph("refresh") class=IconControl aria-hidden=true
-            text "Check again"
+            text t("Check again")
       else
         if fileName != ""
           text fileName font="type.strong" overflow-wrap="anywhere"
@@ -1798,7 +1844,7 @@ component ImportRecords
                   if !result.failed and (result.held > 0 or result.unconfirmed > 0)
                     button class=WorkButton press=retryPlan testId="work-import-review-again"
                       image glyph("refresh") class=IconControl aria-hidden=true
-                      text "Review rows again"
+                      text t("Review rows again")
               case none
                 view height=0
 
@@ -1824,22 +1870,22 @@ component ImportResults
           text result.message font="type.row" color="ink.primary" flex=1 min-width=160 overflow-wrap="anywhere"
           button class=WorkButton press=retry testId="work-import-retry"
             image glyph("refresh") class=IconControl aria-hidden=true
-            text "Try again"
+            text t("Try again")
       row align-items="center" gap=9 flex-wrap="wrap"
         if !result.failed
           row gap=8 align-items="center" flex=1 min-width=160 role="status" testId=`work-import-outcome-${result.outcome}`
             if result.outcome != ""
               view class=Dot background-color=(caution ? "viz.amber" : result.outcome == "recorded" ? "viz.emerald" : "viz.neutral") aria-hidden=true
             if result.outcome == "recorded"
-              text "Recorded" font="type.strong" color="ink.primary"
+              text t("Recorded") font="type.strong" color="ink.primary"
             else if result.outcome == "partial"
-              text "Partly recorded" font="type.strong" color="ink.primary"
+              text t("Partly recorded") font="type.strong" color="ink.primary"
             else if result.outcome == "unconfirmed"
-              text "Not confirmed" font="type.strong" color="ink.primary"
+              text t("Not confirmed") font="type.strong" color="ink.primary"
             else if result.outcome == "unchanged"
-              text "No changes" font="type.strong" color="ink.primary"
+              text t("No changes") font="type.strong" color="ink.primary"
             else if result.outcome == "held"
-              text "Nothing recorded" font="type.strong" color="ink.primary"
+              text t("Nothing recorded") font="type.strong" color="ink.primary"
             text result.message font="type.row" color="ink.primary" flex=1 min-width=128 overflow-wrap="anywhere"
         if issues.length > 0 and result.rows.length > issues.length
           button class=QuietAction press=toggleIssues aria-pressed=issuesOnly testId="work-held-filter" color="ink.amber"
@@ -1862,7 +1908,7 @@ component ImportResults
                     text line.detail font="type.row" white-space="pre-wrap" color="ink.primary" overflow-wrap="anywhere"
                   if line.receipt != ""
                     row gap=8 align-items="center" flex-wrap="wrap" min-width=0
-                      text "Receipt" font="type.meta" color="ink.muted"
+                      text t("Receipt") font="type.meta" color="ink.muted"
                       text shortHash(line.receipt) font="type.mono" color="ink.primary" direction="ltr" title=line.receipt aria-label=line.receipt
                       button class=QuietAction press=copy(line.receipt) aria-label=(t("Copy receipt for row") + " " + line.line) color="ink.primary" testId=`copy-row-receipt-${line.line}`
                         text (copied == line.receipt ? "Copied" : "Copy") font="type.meta" aria-live="polite"
@@ -1879,6 +1925,8 @@ component WorkLookup
     pick: action
   state query = ""
   derive needle = query.trim().toLowerCase()
+  derive open = field.code == "known"
+  derive plain = field.code == "person" or field.code == "opaque"
   derive matches = needle == "" ? field.options : field.options.filter(o => o.label.toLowerCase().includes(needle) or o.id.toLowerCase().includes(needle))
   action search(next: string)
     query = next
@@ -1892,38 +1940,74 @@ component WorkLookup
           row class=Well gap=10 align-items="center" min-width=0 padding="7px 6px" padding-inline-start=12
             column flex=1 min-width=0 gap=1
               text option.label font="type.strong" color="ink.primary" overflow-wrap="anywhere" testId=`step-${field.key}-chosen`
-              if !option.label.includes(option.id) and field.code != "person"
+              if !option.label.includes(option.id) and !plain
                 text option.id font="type.mono" color="ink.muted" direction="ltr" overflow-wrap="anywhere"
             button class=QuietAction press=choose("") disabled=busy aria-label=(t("Change") + " " + field.label) testId=`step-${field.key}-change`
               text t("Change")
         case none
-          if field.options.length > 6
+          if open and value != ""
+            row class=Well gap=10 align-items="center" min-width=0 padding="7px 6px" padding-inline-start=12
+              text value font="type.strong" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere" testId=`step-${field.key}-chosen`
+              button class=QuietAction press=choose("") disabled=busy aria-label=(t("Change") + " " + field.label) testId=`step-${field.key}-change`
+                text t("Change")
+          else if open or field.options.length > 6
             row align-items="center" position="relative" min-width=0
               input class=WorkInput width="100%" padding-inline-start=34 value=query input=search placeholder=t("Search by name or reference") aria-label=(t("Find") + " " + field.label) aria-required=field.required disabled=busy testId=`step-${field.key}`
               image glyph("search") class=IconSmall position="absolute" inset-inline-start=12 color="ink.muted" aria-hidden=true pointer-events="none"
-          if matches.length == 0
+          if open and value != ""
+            view height=0
+          else if matches.length == 0 and !open
             text t("No matches. Try another name or reference.") font="type.meta" color="ink.muted" role="status" overflow-wrap="anywhere"
-          else
+          else if matches.length > 0 or needle != ""
             column class=Well gap=0 min-width=0 padding=4 role="group" aria-label=(field.options.length > 6 ? field.label + " · " + t("Matches") : field.label)
               for option in matches.slice(0, 6) key=option.id
                 button class=QuietAction press=choose(option.id) disabled=busy min-width=0 padding="8px 10px" testId=`step-${field.key}-${option.id}`
                   text option.label color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
-                  if !option.label.includes(option.id) and field.code != "person"
+                  if !option.label.includes(option.id) and !plain
                     text option.id class=WorkMuted font="type.mono" direction="ltr" max-width="45%"
+              if open and needle != "" and matches.filter(o => o.id.toLowerCase() == needle).length == 0
+                button class=QuietAction press=choose(query.trim()) disabled=busy min-width=0 padding="8px 10px" testId=`step-${field.key}-typed`
+                  text (t("Use") + " “" + query.trim() + "”") color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
               if matches.length > 6
-                text (`${matches.length - 6} ` + t("more. Refine the search to see them.")) font="type.meta" color="ink.muted" padding-inline=10 overflow-wrap="anywhere"
+                text (t("More results") + ": " + `${matches.length - 6}` + ". " + t("Refine the search to see them.")) font="type.meta" color="ink.muted" padding-inline=10 overflow-wrap="anywhere"
 
-component WorkField
+component WorkDay
   props
     field: WorkFormField
     value: string
     busy: bool
+    hintId: string
+    entry: DayEntry
+    put: action
+  derive instant = field.kind == "instant"
+  view
+    column gap=6 min-width=0
+      if entry.picker and instant
+        input class=WorkDateInput type="datetime-local" value=value input=put aria-label=field.label aria-required=field.required aria-describedby=hintId disabled=busy testId=`step-${field.key}`
+      else if entry.picker
+        input class=WorkDateInput type="date" value=value input=put aria-label=field.label aria-required=field.required aria-describedby=hintId disabled=busy testId=`step-${field.key}`
+      else
+        input class=WorkInput value=value input=put placeholder=(instant ? t("day/month/year hour:minute") : t("day/month/year")) autocomplete="off" aria-label=field.label aria-required=field.required aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" testId=`step-${field.key}`
+        if !instant and value == ""
+          row gap=6 flex-wrap="wrap" min-width=0
+            button class=WorkButton press=put(entry.today) disabled=busy testId=`step-${field.key}-today`
+              text t("Today")
+            button class=WorkButton press=put(entry.yesterday) disabled=busy testId=`step-${field.key}-yesterday`
+              text t("Yesterday")
+
+component WorkField
+  props
+    field: WorkFormField
+    unit: string
+    entry: DayEntry
+    value: string
+    busy: bool
     edit: action
   resource writing = exactPage() as shape Writing
-  derive name = inputLabel(field)
+  derive name = field.label
   derive hint = inputHint(field)
   derive hintId = hint == "" ? "" : `work-hint-${field.key}`
-  derive numeric = field.kind == "int" or field.kind == "decimal" or field.kind == "quantity"
+  derive numeric = field.kind == "int" or field.kind == "decimal" or field.kind == "quantity" or field.kind == "money"
   action put(next: string)
     edit(field.key, next)
   view
@@ -1947,17 +2031,17 @@ component WorkField
               text option.label overflow-wrap="anywhere"
       else if field.kind == "enum" or field.kind == "reference"
         WorkLookup(field=field, value=value, busy=busy, pick=put)
-      else if field.kind == "date"
-        input class=WorkDateInput type="date" value=value input=put aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy testId=`step-${field.key}`
-      else if field.kind == "instant"
-        input class=WorkDateInput type="datetime-local" value=value input=put aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy testId=`step-${field.key}`
+      else if field.kind == "date" or field.kind == "instant"
+        WorkDay(field=field, value=value, busy=busy, hintId=hintId, entry=entry, put=put)
+      else if field.code == "source"
+        text t("Not entered") font="type.row" color="ink.muted" padding-top=11 testId=`step-${field.key}`
       else if field.kind == "json"
         textarea class=WorkInput rows=4 value=value input=put aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy font="type.mono" direction="ltr" spellcheck=false testId=`step-${field.key}`
       else if numeric
         row position="relative" align-items="center" min-width=0 direction="ltr"
-          input class=WorkInput width="100%" inputmode=(field.kind == "int" ? "numeric" : "decimal") placeholder=(field.kind == "int" ? t("Whole number") : t("Amount")) value=value input=put aria-label=(field.unit == "" ? name : name + " · " + field.unit) aria-required=field.required aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" text-align=(writing.dir == "rtl" ? "right" : "left") padding-inline-end=(field.unit == "" ? 12 : 24 + field.unit.length * 8) testId=`step-${field.key}`
-          if field.unit != ""
-            text field.unit position="absolute" inset-inline-end=12 max-width="45%" font="type.meta" color="ink.muted" pointer-events="none" overflow="hidden" white-space="nowrap" text-overflow="ellipsis" aria-hidden=true
+          input class=WorkInput width="100%" inputmode=(field.kind == "int" ? "numeric" : "decimal") placeholder=(field.kind == "int" ? t("Whole number") : field.kind == "money" ? "0.00" : t("Amount")) value=value input=put aria-label=(unit == "" ? name : name + " · " + unit) aria-required=field.required aria-describedby=hintId disabled=busy font-variant-numeric="tabular-nums" text-align=(writing.dir == "rtl" ? "right" : "left") padding-inline-end=(unit == "" ? 12 : 24 + unit.length * 8) testId=`step-${field.key}`
+          if unit != ""
+            text unit position="absolute" inset-inline-end=12 max-width="45%" font="type.meta" color="ink.muted" pointer-events="none" overflow="hidden" white-space="nowrap" text-overflow="ellipsis" aria-hidden=true
       else if field.kind == "currency"
         input class=WorkInput value=value input=put placeholder="USD" maxlength=3 autocapitalize="characters" autocorrect="off" spellcheck=false aria-label=name aria-required=field.required aria-describedby=hintId disabled=busy font="type.mono" direction="ltr" text-align=(writing.dir == "rtl" ? "right" : "left") testId=`step-${field.key}`
       else if field.kind == "duration"

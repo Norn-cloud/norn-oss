@@ -3,10 +3,10 @@ const dict = (value: unknown): value is Record<string, unknown> => !!value && ty
 const text = (value: unknown) => typeof value === "string" ? value : ""
 const list = (value: unknown) => (Array.isArray(value) ? value : []).filter(dict)
 
-type Slot = { kind: "actor" } | { kind: "input"; key: string } | { kind: "field"; key: string } | null
-type Program = { result: number; ops: Map<number, Record<string, unknown>>; slot: (id: unknown) => Slot }
+export type Slot = { kind: "actor" } | { kind: "input"; key: string } | { kind: "field"; key: string; binding: string; type: string; property: string } | null
+export type Program = { result: number; ops: Map<number, Record<string, unknown>>; slot: (id: unknown) => Slot }
 
-function programOf(rule: unknown, types: ReadonlyMap<string, string>): Program | null {
+export function programOf(rule: unknown, types: ReadonlyMap<string, string>): Program | null {
   const program = dict(rule) && dict(rule.program) ? rule.program : undefined
   if (!program || !dict(program.body) || typeof program.body.result !== "number") return null
   const params = list(program.params).map(param => text(param.name))
@@ -28,7 +28,9 @@ function programOf(rule: unknown, types: ReadonlyMap<string, string>): Program |
     }
     if (op?.kind === "read" && dict(op.path)) {
       const type = types.get(text(op.path.alias))
-      return type && text(op.path.property) ? { kind: "field", key: type + "." + text(op.path.property) } : null
+      const binding = text(op.path.alias), property = text(op.path.property)
+      if (Array.isArray(op.path.hops) && op.path.hops.length) return null
+      return type && property ? { kind: "field", key: type + "." + property, binding, type, property } : null
     }
     return null
   } }

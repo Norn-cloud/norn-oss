@@ -4,7 +4,7 @@ import { resolve } from "node:path"
 import { appletSpec, eligiblePeople, entryPoints, generatedCoverage, generatedPageId, localizeModel, memberLabels, memberModel, projectModel, withDesks, type AppletSpec,
   type DeskPage } from "../exact/generated-model.ts"
 import { filledSort, generatedAdapter, generatedPages } from "../exact/work-generated.ts"
-import type { CellRow } from "../exact/work-items.ts"
+import { digest, type CellRow, type Offer } from "../exact/work-items.ts"
 import { nativeCli } from "../scripts/native-cli.ts"
 import { admitWorkPage } from "../scripts/work-admission.ts"
 import { installedAdapters } from "../scripts/work-sources.ts"
@@ -159,8 +159,7 @@ describe("generated record surfaces", () => {
     expect([draft.amount, draft.status]).toEqual(["$2,500.00", "Draft"])
     expect(draft.groups!.map(group => group.id)).toEqual(["details"])
     expect(values.some(value => ["amount_minor", "status"].includes(value.id) || value.value === draft.id)).toBe(false)
-    const blanks = values.map(value => value.state === "empty")
-    expect(blanks).toEqual([...blanks].sort((a, b) => Number(a) - Number(b)))
+    expect(values.every(value => value.state !== "empty")).toBe(true)
     expect(values.find(value => value.id === "note")).toMatchObject({ state: "withheld", value: "" })
     expect(values.find(value => value.id === "weight")).toMatchObject({ kind: "number", value: "1.5 kg" })
     expect(values.some(value => value.id === "customer")).toBe(false)
@@ -337,13 +336,129 @@ describe("bundled demo domains", () => {
     expect(generatedPages(receivables).map(({ page }) => page.source)).not.toContain("receivables.Receivable")
   })
 
-  test("an amount stored in minor units says so on the form", async () => {
+  const orders: CellRow[] = [["ORD-1", "Harbor Supplies", "USD"], ["ORD-2", "Beacon Bakery", "KWD"]].map(([id, customer, currency]) => ({ id: id!, version: 1, state: "open",
+    values: { id, order_ref: id, customer, account_ref: "account-" + id, currency, amount_minor: 125050, received_minor: 0, status: "open" } }))
+  const clock = { date: "2026-12-22", timezone: "UTC", asOf: "2026-12-22T08:00:00.000Z" }
+  const receivables = (roles: string[]) => {
+    const { artifacts, specs } = demo.get("receivables")!
+    return memberModel(artifacts, roles, "r1", specs)
+  }
+  const offerOn = async (roles: string[], type: string, action: string, rows: Record<string, CellRow[]>, record = "") => {
+    const model = receivables(roles)
+    const list = await generatedAdapter(model, model.objects.find(item => item.type === type)!).load({ actor: "user:kim", roles, practice: false, clock,
+      read: async name => rows[name] ?? [] })
+    return (record ? list.rows.find(row => row.id === record)!.offers : list.offers!).find(offer => offer.action === action)!
+  }
+  const command = async (offer: Offer, answers: Record<string, string>) => {
+    const all = { ...answers, ...await offer.supply?.(answers) }
+    return { ...await offer.commandFields!(all), review: offer.review!(all) }
+  }
+
+  test("recording a credit asks only for what a person knows", async () => {
+    const offer = await offerOn(["reviewer"], "receivables.BankCredit", "receivables.record_credit", { "receivables.Receivable": orders })
+    expect(offer.fields!.map(field => [field.key, field.kind, field.code ?? ""])).toEqual([["order_ref", "reference", "known"], ["account_ref", "reference", "known"],
+      ["customer", "reference", "known"], ["currency", "reference", "currency"], ["amount_minor", "money", ""], ["direction", "enum", ""], ["booking_date", "date", ""],
+      ["source_ref", "text", ""], ["source_system", "text", ""]])
+    expect(offer.supplied).toEqual(["Credit code", "Digest", "Observed at", "Source version"])
+    const order = offer.fields![0]!.options!.find(option => option.id === "ORD-2")!
+    expect(order.fills).toEqual([{ key: "account_ref", value: "account-ORD-2" }, { key: "currency", value: "KWD" }, { key: "customer", value: "Beacon Bakery" }])
+    const currencies = offer.fields!.find(field => field.key === "currency")!.options!
+    expect([currencies.slice(0, 2).map(option => option.id), currencies.length > 150, currencies.find(option => option.id === "USD")]).toEqual([["KWD", "USD"], true,
+      { id: "USD", label: "USD · US Dollar", unit: "USD" }])
+    const answers = { ...Object.fromEntries(order.fills!.map(fill => [fill.key, fill.value])), order_ref: "ORD-2", amount_minor: "1,250.505", direction: "credit",
+      booking_date: "2026-12-21", source_ref: "stmt-9", source_system: "bank" }
+    const made = await command(offer, answers)
+    expect(made.input).toMatchObject({ amount_minor: 1250505, currency: "KWD", source_version: 1, observed_at: clock.asOf, booking_date: "2026-12-21" })
+    expect(made.ids).toEqual({ credit: "credit-" + (await digest(["bank", "stmt-9", "1"])).slice(0, 40), source: "source-" + (await digest(["bank", "stmt-9"])).slice(0, 40) })
+    expect(made.input.credit_code).toBe(made.ids.credit!)
+    expect(made.input.digest).toMatch(/^[0-9a-f]{64}$/)
+    expect(made.review.checked).toEqual(expect.arrayContaining([{ key: "amount_minor", value: "KWD\u00a01,250.505" }, { key: "booking_date", value: "21 Dec 2026" }]))
+    expect(made.review.filled.map(item => item.key)).toEqual(["credit_code", "digest", "observed_at", "source_version"])
+    expect((await command(offer, answers)).input).toEqual(made.input)
+    expect((await command(offer, { ...answers, amount_minor: "1,250.504" })).input.digest).not.toBe(made.input.digest!)
+    for (const [change, message] of [[{ amount_minor: "1250.5055" }, "at most 3 decimal places"], [{ amount_minor: "0" }, "between 0.001 and 10,000,000 KWD"],
+      [{ currency: "" }, "Choose Currency"], [{ currency: "ZZZ" }, "Choose Currency"]] as const)
+      await expect(command(offer, { ...answers, ...change })).rejects.toThrow(message)
+    const unlisted = await command(offer, { ...answers, order_ref: "ORD-77", customer: "New Buyer", currency: "JPY", amount_minor: "1250" })
+    expect(unlisted.input).toMatchObject({ order_ref: "ORD-77", customer: "New Buyer", amount_minor: 1250 })
+  })
+
+  test("a correction takes the next source version from the source it corrects", async () => {
+    const source: CellRow = { id: "S-1", version: 3, state: "", values: { id: "stmt-1", source_system: "bank", source_ref: "stmt-1", current_credit_code: "C-1", current_version: 4 } }
+    const credit: CellRow = { id: "C-1", version: 1, state: "current", values: { credit_code: "C-1", source_system: "bank", source_ref: "stmt-1", customer: "Harbor Supplies", currency: "USD", amount_minor: 100, status: "current" } }
+    const offer = await offerOn(["reviewer"], "receivables.Receivable", "receivables.correct_credit",
+      { "receivables.Receivable": orders, "receivables.CreditSource": [source], "receivables.BankCredit": [credit] }, "ORD-1")
+    const amount = offer.fields!.find(field => field.key === "amount_minor")!
+    expect([amount.kind, amount.unitFrom, offer.fields!.find(field => field.key === amount.unitFrom)!.options![0]!.unit]).toEqual(["money", "x_ref_credit", "USD"])
+    const made = await command(offer, { x_ref_source: "S-1", x_ref_credit: "C-1", amount_minor: "12.50", direction: "credit", booking_date: "21/12/2026" })
+    expect(made.input).toMatchObject({ source_version: 5, amount_minor: 1250, booking_date: "2026-12-21" })
+    expect(made.ids.corrected).toBe("corrected-" + (await digest(["bank", "stmt-1", "5"])).slice(0, 40))
+    await expect(command(offer, { x_ref_credit: "C-1", amount_minor: "1", direction: "credit", booking_date: "2026-12-21" })).rejects.toThrow("Choose Credit source")
+  })
+
+  test("the record gives an amount its currency, and a linked order prices a report", async () => {
+    const offer = await offerOn(["collector"], "receivables.Receivable", "receivables.record_report", { "receivables.Receivable": orders }, "ORD-2")
+    expect(offer.fields!.map(field => [field.key, field.kind, field.unit ?? "", field.value])).toEqual([["reported_minor", "money", "KWD", ""], ["report_reference", "text", "", ""]])
+    const model = receivables(["collector"])
+    const reports = await generatedAdapter(model, model.objects.find(item => item.type === "receivables.BuyerReport")!).load({ actor: "user:sam", roles: ["collector"], practice: false,
+      read: async type => type === "receivables.Receivable" ? orders : type === "receivables.BuyerReport"
+        ? [{ id: "R-1", version: 1, state: "", values: { report_code: "R-1", order_ref: "ORD-2", reported_minor: 1500, report_reference: "Slip", recorded_by: "user:sam" } }] : [] })
+    expect(reports.rows[0]!.amount).toBe("KWD\u00a01.500")
+  })
+
+  test("a decision is offered only while its rules allow it, and picks the records the rules already name", async () => {
+    const hash = "c".repeat(40)
+    const proposal = (id: string, status: string): CellRow => ({ id, version: 1, state: status, values: { proposal_id: id, status, order_ref: "ORD-1", credit_code: "credit-1", source_system: "bank", source_ref: "s-1",
+      definition_version: "1.0.0", requested_by: "user:sam" } })
+    const rows = {
+      "receivables.AllocationProposal": [proposal("proposal-" + hash, "pending"), proposal("proposal-done", "approved")], "receivables.Receivable": orders,
+      "receivables.BankCredit": ["credit-1", "credit-2"].map((id): CellRow => ({ id, version: 1, state: "current", values: { credit_code: id, status: "current", source_system: "bank", source_ref: "s-1" } })),
+      "receivables.CreditSource": ["s-1", "s-2"].map((ref): CellRow => ({ id: "source-" + ref, version: 1, state: "", values: { source_system: "bank", source_ref: ref } })),
+    }
+    const offer = await offerOn(["reviewer"], "receivables.AllocationProposal", "receivables.decide_allocation", rows, "proposal-" + hash)
+    expect(Object.fromEntries(offer.fields!.filter(field => field.key.startsWith("x_ref_")).map(field => [field.key, [field.value, field.options.length]])))
+      .toEqual({ x_ref_receivable: ["ORD-1", 1], x_ref_source: ["source-s-1", 1], x_ref_credit: ["credit-1", 1] })
+    expect(await offerOn(["reviewer"], "receivables.AllocationProposal", "receivables.decide_allocation", rows, "proposal-done")).toBeUndefined()
+  })
+
+  test("events that have not happened have no time, and unset and technical fields leave the main list", async () => {
     const { artifacts } = demo.get("receivables")!
-    const model = memberModel(artifacts, ["reviewer"], "r1")
-    const adapter = generatedAdapter(model, model.objects.find(item => item.type === "receivables.BankCredit")!)
-    const page = await adapter.load({ actor: "user:kim", roles: ["reviewer"], practice: false, read: async () => [] })
-    const fields = page.offers!.find(offer => offer.action === "receivables.record_credit")!.fields!
-    expect(fields.filter(field => field.code === "minor").map(field => field.key)).toEqual(["amount_minor"])
+    const shape = projectModel(artifacts)
+    for (const [type, key] of [["Receivable", "selected_credit_at"], ["EvidenceRequest", "resolved_at"], ["BankCredit", "allocated_at"], ["AllocationProposal", "decided_at"]])
+      expect(shape.objects.find(item => item.type === "receivables." + type)!.fields.find(field => field.key === key)!.type.kind).toBe("option")
+    const model = receivables(["reviewer"])
+    const list = await generatedAdapter(model, model.objects.find(item => item.type === "receivables.BankCredit")!).load({ actor: "user:kim", roles: ["reviewer"], practice: false,
+      read: async type => type === "receivables.BankCredit" ? [{ id: "C-1", version: 1, state: "current", values: { credit_code: "C-1", customer: "Harbor Supplies", currency: "USD", amount_minor: 100,
+        allocated_amount_minor: 0, digest: "a".repeat(64), source_version: 1, status: "current", allocated_at: null, allocated_by: "", direction: "credit" } }] : [] })
+    const groups = Object.fromEntries(list.rows[0]!.groups!.map(group => [group.code || group.id, group.values.map(value => value.id)]))
+    expect(groups.technical!.sort()).toEqual(["credit_code", "digest", "source_version"])
+    expect(groups.unset).toEqual(expect.arrayContaining(["allocated_at", "allocated_by"]))
+    expect(groups.details!.every(id => !groups.unset!.includes(id) && !groups.technical!.includes(id))).toBe(true)
+    expect(list.table!.columns.map(column => column.id)).not.toContain("digest")
+  })
+
+  test("a shift number is taken from the till, and a rule on a protected amount is never sent to the member", async () => {
+    const { artifacts, specs } = demo.get("treasury")!
+    const model = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), [])
+    const shift = model.actions.find(action => action.id === "treasury.open_shift")!
+    expect(shift.input.map(input => [input.key, input.supply, input.follow])).toEqual([["expected_balance", "", null],
+      ["previous_shift", "exact", { binding: "account", property: "shift_number", above: false }]])
+    const till: CellRow = { id: "till-1", version: 1, state: "closed", values: { resource_code: "till-1", currency: "EGP", shift_number: 7, status: "closed" } }
+    const list = await generatedAdapter(model, model.objects.find(item => item.type === "treasury.CashAccount")!).load({ actor: "user:kim", roles: ["supervisor"], practice: false, read: async () => [till] })
+    const offer = list.rows[0]!.offers.find(item => item.action === "treasury.open_shift")!
+    expect(offer.fields!.map(field => [field.key, field.kind, field.unit])).toEqual([["expected_balance", "money", "EGP"]])
+    const made = await command(offer, { expected_balance: "1,300.5" })
+    expect([made.input, made.review.checked]).toEqual([{ expected_balance: "1300.50", previous_shift: 7 }, [{ key: "expected_balance", value: "EGP\u00a01,300.50" }]])
+    const guarded = artifacts.map(raw => JSON.parse(JSON.stringify(raw).replaceAll('"property":"shift_number"', '"property":"expected_balance"')))
+    expect(memberModel(guarded, ["supervisor"], "r1").actions.find(action => action.id === "treasury.open_shift")!.input.every(input => !input.follow)).toBe(true)
+  })
+
+  test("an applet can only supply a value its type can hold", () => {
+    const { artifacts } = demo.get("receivables")!
+    const spec = (supplied: Record<string, string>) => () => appletSpec({ format: "norn-applet/1", objects: { "receivables.BankCredit": { supplied } } }, artifacts)
+    expect(spec({ digest: "digest", observed_at: "now" })).not.toThrow()
+    for (const wrong of [{ customer: "identity" }, { observed_at: "version" }, { missing: "now" }, { amount_minor: "digest" }]) expect(spec(wrong)).toThrow("cannot supply")
+    expect(spec({ digest: "guess" })).toThrow()
   })
 
   test("registering a till offers the people who can count it, by name", async () => {
@@ -364,8 +479,8 @@ describe("bundled demo domains", () => {
     expect(await field(null)).toMatchObject({ kind: "text", code: "account" })
     const offer = await offered({ assigned_cashier_id: [{ id: "user:sam", name: "Sam" }] })
     const answers = { resource_code: "till-1", account_kind: "cash_till", currency: "USD", assigned_cashier_id: "user:kim" }
-    expect(() => offer.commandFields!(answers)).toThrow("Choose Assigned cashier")
-    expect(offer.commandFields!({ ...answers, assigned_cashier_id: "user:sam" }).input.assigned_cashier_id).toBe("user:sam")
+    await expect(Promise.resolve(offer.commandFields!(answers))).rejects.toThrow("Choose Assigned cashier")
+    expect((await offer.commandFields!({ ...answers, assigned_cashier_id: "user:sam" })).input.assigned_cashier_id).toBe("user:sam")
   })
 
   test("every readable label of the bundled areas has Arabic", () => {

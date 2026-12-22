@@ -91,6 +91,7 @@ export type WorkContext = {
   roles: readonly string[]
   practice: boolean
   clock?: WorkClock
+  locale?: string
   assignees?: readonly { id: string; name: string }[]
   read: (objectType: string) => Promise<CellRow[]>
   people?: (action: string) => Promise<Record<string, { id: string; name: string }[]> | null>
@@ -99,8 +100,8 @@ export type WorkContext = {
 export type Command = WorkCommand
 
 export type WorkFieldKind = "text" | "int" | "decimal" | "bool" | "date" | "instant" | "duration" | "enum" |
-  "currency" | "quantity" | "reference" | "json"
-export type WorkFieldOption = { id: string; label: string }
+  "currency" | "quantity" | "reference" | "json" | "money"
+export type WorkFieldOption = { id: string; label: string; unit?: string; fills?: WorkFormAnswer[] }
 
 export type WorkFormField = {
   key: string
@@ -109,6 +110,7 @@ export type WorkFormField = {
   required: boolean
   value: string
   unit?: string
+  unitFrom?: string
   hint?: string
   code?: string
   detail?: string
@@ -118,6 +120,7 @@ export type WorkFormField = {
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
 export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
 
+export type FilledValue = { key: string; label: string; shown: string; value: string }
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
 
@@ -135,8 +138,11 @@ export type Offer = {
   effects?: WorkEffect[]
   effectSummary?: string
   outcomes?: WorkOutcome[]
+  supplied?: string[]
   command: (value: string) => Command
-  commandFields?: (values: Record<string, string>) => Command
+  commandFields?: (values: Record<string, string>) => Command | Promise<Command>
+  supply?: (values: Record<string, string>) => Promise<Record<string, string>>
+  review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
 }
 
 export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"
@@ -153,6 +159,7 @@ export type WorkItem = {
   title: string
   amount: string
   amountLabel?: string
+  coded?: boolean
   amountDetailOnly?: boolean
   status: string
   tone: Tone
