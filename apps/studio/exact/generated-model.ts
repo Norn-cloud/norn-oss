@@ -351,6 +351,9 @@ export function appPlaces(spec: readonly AppletSpec[], domains: readonly Generat
         space: claimed(app.id) ?? claimed(domain.id) ?? (known.has(hint) ? hint : spaces[0]?.id ?? firstSpace.id) }
     })
   })
+  const claims = declared.flatMap(space => space.apps ?? [])
+  const place = (app: { id: string; domain: string }) => claims.indexOf(app.id) + 1 || claims.indexOf(app.domain) + 1 || claims.length + 1
+  apps.sort((a, b) => place(a) - place(b))
   return { apps, spaces: spaces.length ? spaces.map(({ id, icon }) => ({ id, icon: icon ?? "" })) : [{ id: firstSpace.id, icon: firstSpace.icon }] }
 }
 
