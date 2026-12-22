@@ -1,5 +1,5 @@
 use IconControl, IconSmall, Writing, glyph from "./controls.contract"
-use OptionPicker, PickItem from "./registry.contract"
+use OptionPicker, PickItem, labelDirection from "./registry.contract"
 use StudioInput, StudioLink, StudioPress, StudioText, StudioChoice from "./intent.contract"
 use Grid, GridData, GridEvent from "./grid.contract"
 use FlowField, FlowCase from "./flow-panel.contract"
@@ -381,7 +381,7 @@ component RuleEditor
       column gap="space.xl" flex-shrink=0 width=(compact ? "100%" : 300) box-sizing="border-box" min-height=0 overflow=(compact ? "visible" : "auto") padding=(compact ? "space.xl 0px 0px" : "size.line") testId="rule-side"
         column id="rule-card" tabindex=-1 outline="none" gap="space.md" min-width=0 display=(open == "" ? "none" : "flex") padding-bottom="space.xl" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" testId="rule-card"
           row align-items="center" gap="space.md" min-width=0
-            text (open == "+" ? t("New rule") : open == "@past" ? t("Past records these rules affect") : match opened { case some(r) => r.label, case none => "" }) font="type.strong" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
+            text (open == "+" ? t("New rule") : open == "@past" ? t("Past records these rules affect") : match opened { case some(r) => "\u2068" + r.label + "\u2069", case none => "" }) font="type.strong" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
             match opened
               case some(r)
                 RuleMenu(rule=r, source=sheet.source, state=(match first(sheet.origins.filter(o => o.row == r.key)) { case some(o) => o.state, case none => "" }), busy=busy, command=command)
@@ -466,7 +466,7 @@ component RuleName
     column gap="space.xs" min-width=0
       text t("Refuse and say") font="type.row" color="ink.muted"
       row gap="space.sm" align-items="center" min-width=0
-        input id="rule-name" class=StudioText value=label input=saying key=entered aria-label=t("Refuse and say") placeholder=t("What to change, or who can help") disabled=busy flex=1 min-width=0 testId="rule-name"
+        input id="rule-name" class=StudioText direction=labelDirection(label) value=label input=saying key=entered aria-label=t("Refuse and say") placeholder=t("What to change, or who can help") disabled=busy flex=1 min-width=0 testId="rule-name"
         if label.trim() != rule.label
           button class=StudioPress press=save disabled=busy border-radius="radius.pill" flex-shrink=0 testId="rule-name-save"
             text t("Save")
