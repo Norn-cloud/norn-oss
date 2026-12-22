@@ -19,7 +19,7 @@ const round = (value: number) => Number(value.toFixed(3))
 const minus = (a: number, b: number) => Number((a - b).toPrecision(15))
 const known = (values: readonly Reading[]): values is readonly number[] => values.every(value => value !== null && Number.isFinite(value))
 
-function tone(value: string | undefined, fallback: string) {
+function knownTone(value: string | undefined, fallback: string) {
   if (value !== undefined && !(chartTones as readonly string[]).includes(value)) throw TypeError("Unknown figure tone " + value)
   return value ?? fallback
 }
@@ -39,7 +39,7 @@ export function limitBar(input: { value: Reading; limit: Reading; show: Show }):
 export function partsBar(input: { total: Reading; parts: readonly PartInput[]; show: Show }): PartsData {
   distinct(input.parts.map(part => part.id))
   if (input.parts.length > seriesTones.length) throw RangeError("A parts bar shows at most " + seriesTones.length + " parts")
-  const tones = input.parts.map((part, i) => tone(part.tone, seriesTones[i]!))
+  const tones = input.parts.map((part, i) => knownTone(part.tone, seriesTones[i]!))
   const values = [input.total, ...input.parts.map(part => part.value)]
   if (!input.parts.length || !known(values) || values[0]! <= 0 || values.some(value => value! < 0))
     return { ready: false, total: "", rest: "", over: "", mark: 0, parts: [] }
@@ -86,7 +86,7 @@ function instant(at: string) {
 export function dateLine(input: { dates: readonly DateInput[]; now: string; locale: string; focus?: string }): DatesData {
   distinct(input.dates.map(date => date.id))
   const dated = input.dates.filter((date): date is DateInput & { at: string } => date.at !== null)
-    .map(date => ({ ...date, tone: tone(date.tone, "indigo"), time: instant(date.at) })).sort((a, b) => a.time - b.time)
+    .map(date => ({ ...date, tone: knownTone(date.tone, "indigo"), time: instant(date.at) })).sort((a, b) => a.time - b.time)
   const today = input.now.slice(0, 10), moment = dated.every(date => dayOnly.test(date.at)) ? today : input.now, now = instant(moment)
   const shown = (at: string) => dayOnly.test(at) ? localDate(at, input.locale) : localInstant(at, input.locale)
   if (dated.length < 2) return { ready: false, now: "", nowAt: 0, next: 0, days: 0, stops: [] }

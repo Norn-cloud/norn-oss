@@ -206,9 +206,9 @@ function scatterData(input: ScatterInput): ChartData {
   const tick = (value: number, scale: Scale, axis: 0 | 1) => state !== "ready" ? "" : formatTick(value, scale.step, input.axes[axis].format, Math.max(Math.abs(scale.low), Math.abs(scale.high)))
   const ticks = up.values.map(value => ({ value, y: exact(100 - part(value, up)), zero: value === up.low, label: tick(value, up, 1) }))
   const shown = (p: ScatterInput["points"][number], axis: 0 | 1) => p.shown?.[axis] ?? formatValue(p.at[axis], input.axes[axis].format)
-  const tone = (id: string) => series.find(s => s.id === id)!
+  const ownSeries = (id: string) => series.find(s => s.id === id)!
   const points = sorted.map(p => ({ id: p.id, label: p.label, total: "", values: input.axes.map((axis, i) => ({
-    ...flatShape, id: String(i), series: axis.label, tone: tone(p.series).tone, hollow: tone(p.series).hollow, value: p.at[i as 0 | 1], shown: shown(p, i as 0 | 1), present: true,
+    ...flatShape, id: String(i), series: axis.label, tone: ownSeries(p.series).tone, hollow: ownSeries(p.series).hollow, value: p.at[i as 0 | 1], shown: shown(p, i as 0 | 1), present: true,
     y: exact(100 - part(p.at[1], up)) })) }))
   return {
     kind: "scatter", state, unit: "", lined: false, group: "", series, points, ticks, bands: [], now: -1, at: -1, cut: "",
@@ -216,8 +216,8 @@ function scatterData(input: ScatterInput): ChartData {
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10), everyWide: 1, everyMid: 1, everyNarrow: 1,
     axes: input.axes.map((axis, i) => ({ id: String(i), label: axis.label })),
     columns: across.values.map(value => ({ value, x: part(value, across), label: tick(value, across, 0) })),
-    marks: sorted.map(p => ({ id: p.id, tone: tone(p.series).tone,
-      hollow: tone(p.series).hollow, shape: tone(p.series).shape, series: series.findIndex(s => s.id === p.series), picked: p.picked === true, x: part(p.at[0], across), y: exact(100 - part(p.at[1], up)) })),
+    marks: sorted.map(p => ({ id: p.id, tone: ownSeries(p.series).tone,
+      hollow: ownSeries(p.series).hollow, shape: ownSeries(p.series).shape, series: series.findIndex(s => s.id === p.series), picked: p.picked === true, x: part(p.at[0], across), y: exact(100 - part(p.at[1], up)) })),
   }
 }
 

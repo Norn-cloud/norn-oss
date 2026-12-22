@@ -56,7 +56,7 @@ export function laneData(input: { lanes: readonly LaneInput[]; marks: readonly L
   unique(input.bars, "bars")
   const rows = new Map(input.lanes.map(({ id, label, mark }) => [id, { lane: { id, label, mark }, marks: [] as LaneMarkInput[], bars: [] as LaneStop[] }]))
   const row = (id: string) => rows.get(id) ?? (() => { throw TypeError("Unknown lane " + id) })()
-  const tone = (value: string) => { if (!(chartTones as readonly string[]).includes(value)) throw TypeError("Unknown lane tone " + value); return value }
+  const knownTone = (value: string) => { if (!(chartTones as readonly string[]).includes(value)) throw TypeError("Unknown lane tone " + value); return value }
   const day = (at: number) => { const date = new Date(at); return localDate(`${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`, locale) }
   const clock = (at: number) => two(new Date(at).getHours()) + ":" + two(new Date(at).getMinutes())
   const moment = (at: number) => `${day(at)}, ${clock(at)}`
@@ -69,7 +69,7 @@ export function laneData(input: { lanes: readonly LaneInput[]; marks: readonly L
     const x = place(start ?? from), minutes = start === null ? 0 : Math.round((end - start) / 60000)
     own.bars.push({ key: "bar:" + bar.id, lane: 0, at: 0, id: bar.id, kind: "bar", x, width: round(place(end) - x), from: start ?? from, to: end, ids: [bar.id], title: bar.label, detail: "",
       when: start === null ? bar.end === null ? "" : moment(end) : bar.end === null ? moment(start) : between(start, end),
-      count: 1, hours: Math.floor(minutes / 60), minutes: minutes % 60, mark: noMark, tone: tone(bar.tone), refused: 0, approved: 0,
+      count: 1, hours: Math.floor(minutes / 60), minutes: minutes % 60, mark: noMark, tone: knownTone(bar.tone), refused: 0, approved: 0,
       unknown: start === null, running: bar.end === null, before: start === null || start < from, after: bar.end === null || end > to })
   }
   for (const mark of input.marks) {
