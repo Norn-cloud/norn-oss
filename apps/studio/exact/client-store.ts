@@ -1,9 +1,9 @@
 export type Send = (path: string, init: RequestInit) => Promise<Response>
 type Channel = { postMessage(message: unknown): void; onmessage: ((event: never) => unknown) | null }
 type Answer = { ok: boolean; status: number; tag: string; response(): Response }
-type Account = { answer: Answer; at: number; order: number; same: string; tag: string }
-type Entry = { value: unknown; at: number; order: number }
-type Run = { promise: Promise<unknown>; order: number; mark: string; shown: boolean; settled: number; value?: unknown }
+type Account = { answer: Answer; at: number; order: number; done: number; same: string; tag: string }
+type Entry = { value: unknown; at: number }
+type Run = { promise: Promise<unknown>; mark: string; shown: boolean; settled: number; value?: unknown }
 export type Ask<T> = {
   key: readonly unknown[]
   owner: string
@@ -66,7 +66,7 @@ export function createClientStore(options: StoreOptions = {}) {
   const harmless = options.harmless ?? (path => /\/preflight(?:\?|$)|\/questions:evaluate(?:\?|$)/.test(path))
   const accounts = new Map<string, Account>()
   const asking = new Map<string, Promise<Answer>>()
-  const flying = new Map<string, Promise<Answer>>()
+  const flying = new Map<string, { answer: Promise<Answer>; started: number }>()
   const entries = new Map<string, Entry>()
   const running = new Map<string, Run>()
   const owed = new Map<string, Run>()
@@ -110,12 +110,12 @@ export function createClientStore(options: StoreOptions = {}) {
   }
 
   function noted(key: string, started: number, at: string, answer: Answer & { body: string }) {
-    const prior = accounts.get(key)
-    if (!answer.ok || at !== mark() || (prior && prior.order > started)) return answer
-    const same = comparable(answer.body)
+    if (!answer.ok) return answer
+    const prior = accounts.get(key), same = comparable(answer.body), late = at !== mark() || (!!prior && prior.order > started)
     if (prior && prior.same !== same) drop(true)
+    if (late) return answer
     const tag = parsed(answer.body).accountTag
-    accounts.set(key, { answer, at: now(), order: started, same, tag: typeof tag === "string" ? tag : "" })
+    accounts.set(key, { answer, at: now(), order: started, done: ++order, same, tag: typeof tag === "string" ? tag : "" })
     return answer
   }
 
@@ -132,18 +132,17 @@ export function createClientStore(options: StoreOptions = {}) {
     return pending
   }
 
-  function joined(send: Send, key: string, path: string, init: RequestInit) {
-    let pending = flying.get(key)
-    if (!pending) {
-      pending = send(path, init).then(answerOf).finally(() => { if (flying.get(key) === pending) flying.delete(key) })
-      flying.set(key, pending)
-    }
-    return pending
+  function joined(send: Send, key: string, path: string, init: RequestInit, since: number) {
+    const pending = flying.get(key)
+    if (pending && pending.started > since) return pending.answer
+    const own = { started: ++order, answer: send(path, init).then(answerOf).finally(() => { if (flying.get(key) === own) flying.delete(key) }) }
+    flying.set(key, own)
+    return own.answer
   }
 
   function reader(send: Send, fresh = false): Send {
     const leads = new Map<string, { answer: Answer; tag: string; at: number }>()
-    let answers = 0
+    let answers = 0, since = ++order
     const tags = new Set<string>()
     return async (path, init) => {
       if (!reading(init) || "exactStream" in init) {
@@ -154,8 +153,8 @@ export function createClientStore(options: StoreOptions = {}) {
       }
       const key = JSON.stringify([path, [...new Headers(init.headers)]])
       if (!isAccount(path)) {
-        const at = generation, answer = await joined(send, key, path, init)
-        if (at === generation && answer.tag && [...accounts.values()].some(held => held.tag && held.tag !== answer.tag)) drop(true)
+        const answer = await joined(send, key, path, init, since)
+        if (answer.tag && [...accounts.values()].some(held => held.tag && held.tag !== answer.tag)) drop(true)
         answers++
         tags.add(answer.tag)
         return answer.response()
@@ -164,11 +163,13 @@ export function createClientStore(options: StoreOptions = {}) {
       if (lead && !fresh && lead.at === generation && lead.tag && answers && tags.size === 1 && tags.has(lead.tag)) return lead.answer.response()
       if (!lead && !fresh && held && now() - held.at < accountLifetime) {
         leads.set(key, { answer: held.answer, tag: held.tag, at: generation })
+        since = held.done
         return held.answer.response()
       }
       const answer = await account(send, key, path, init)
       if (!lead) {
         const current = accounts.get(key)
+        since = ++order
         leads.set(key, { answer, tag: current?.answer === answer ? current.tag : "", at: generation })
       }
       return answer.response()
@@ -189,14 +190,14 @@ export function createClientStore(options: StoreOptions = {}) {
   function begin<T>(key: string, ask: Ask<T>): Run {
     const active = running.get(key)
     if (active?.mark === mark()) return active
-    const run: Run = { order: ++order, mark: mark(), shown: false, settled: 0, promise: Promise.resolve() }
+    const run: Run = { mark: mark(), shown: false, settled: 0, promise: Promise.resolve() }
     run.promise = ask.load().then(value => {
-      if (run.mark !== mark()) return value
+      if (run.mark !== mark()) return begin(key, ask).promise as Promise<T>
       const prior = entries.get(key)
-      if (prior && (prior.order > run.order || older(ask, value, prior.value as T))) return prior.value
+      if (prior && older(ask, value, prior.value as T)) return prior.value
       if (!ask.keeps || ask.keeps(value)) {
         entries.delete(key)
-        entries.set(key, { value, at: now(), order: run.order })
+        entries.set(key, { value, at: now() })
         if (entries.size > limit) entries.delete(entries.keys().next().value!)
       } else entries.delete(key)
       return value

@@ -29,6 +29,7 @@ import { AutomationStartError, automationCatalog, readAutomationRun, startAutoma
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createClientStore, openChannel, type Ask } from "./client-store.ts"
+import { joins, keptRead } from "./kept-reads.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
@@ -283,14 +284,6 @@ const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example
 const store = createClientStore({ channel: openChannel("norn.client-store"), dropped: hideProtected })
 const tab = createWorkspaceTab(store.watch((path, init) => fetch(studioOrigin + sampleRoot + path, init)), studioOrigin,
   path => studioPath(operationsOrigin, path), () => store.drop())
-const keptReads = {
-  workInbox: { owner: 0, purpose: true }, workQueue: { owner: 1, purpose: true }, studioView: { owner: 0, purpose: true },
-  studioAccess: { owner: 0, purpose: false }, objects: { owner: 1, purpose: false },
-  installedViews: { owner: 2, purpose: true }, saved: { owner: 1, purpose: true },
-} as const
-const keptRead = (name: string) => Object.hasOwn(keptReads, name) ? keptReads[name as keyof typeof keptReads] : undefined
-const sharedReads = new Set([...Object.keys(keptReads), "orderBook", "ontology", "objectLinks", "objectTimeline", "evidence", "fieldLineage",
-  "automationCatalog", "connectorCatalog"])
 type Kept = Record<string, unknown> & { held?: boolean }
 
 function shown<T>(value: T, held: boolean): T {
@@ -383,7 +376,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
 function respond(name: string, args: readonly unknown[], storage: Storage) {
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
-  const send = store.reader(tab.capture(), !sharedReads.has(name))
+  const send = store.reader(tab.capture(), !joins(name))
   const workSend = operationsOrigin || preview ? send : mountedWork(send)
   if (name === "reviewLookup") return reviewLookup(args[0],args[1])
   if (name === "ontology" && typeof args[0] === "string") {
