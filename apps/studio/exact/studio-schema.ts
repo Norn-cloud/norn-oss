@@ -215,7 +215,7 @@ const sourceTest = {on:Schema.Array(Text).check(Schema.isMinLength(1)),condition
 export const SourceTestSchema = Schema.Struct(sourceTest)
 export type SourceTest = Mutable<typeof SourceTestSchema.Type>
 export const SourceRuleSchema = Schema.Struct({object:Text,key:Text,label:Label,...sourceTest,
-  source:Schema.optional(SourceTestSchema),before:Schema.optional(SourceTestSchema),by:Text,at:Text})
+  source:Schema.optional(SourceTestSchema),next:Schema.optional(SourceTestSchema),before:Schema.optional(SourceTestSchema),by:Text,at:Text})
 export type SourceRule = Mutable<typeof SourceRuleSchema.Type>
 
 export const InstalledModuleSchema = Schema.Struct({

@@ -4,7 +4,7 @@ import { projectFile, workModule } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
 import { nativeCli } from "./native-cli.ts"
-import { applySourceRules } from "./source-rules.ts"
+import { applySourceRules, sourceRuleChanges } from "./source-rules.ts"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -257,6 +257,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       after.filter(item => ids.has(item.key)).map(item => item.key).join("/")
   }
   const add = (value: string) => { if (changes.length < 100) changes.push(value); else if (changes.length === 100) changes[99] = "Additional release changes omitted." }
+  for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [])) add(line)
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
   for (const object of draft.objects) {
     const before=live.objects.find(o=>o.source===object.source)

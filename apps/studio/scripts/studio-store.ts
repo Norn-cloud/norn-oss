@@ -156,7 +156,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     })
     for (const object of current.objects) if (!objects.some(item=>item.source===object.source)) objects.push(object)
     const duties = [...current.duties,...prior.duties.filter(duty=>!current.duties.some(item=>item.id===duty.id))]
-    return {...current,domains:prior.domains ?? [],apps:prior.apps,objects,duties}
+    const {sourceRules:_,...rest}=current
+    return {...rest,...prior.sourceRules ? {sourceRules:prior.sourceRules} : {},domains:prior.domains ?? [],apps:prior.apps,objects,duties}
   }
   function assertCurrent(editor: Editor, stamp: string, discard = false) {
     const current = draft(editor.id)
@@ -433,7 +434,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
     active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
-    rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, install, sources, refusedInstall:()=>refused, recover, beginWrite,
+    rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite,
     previousAccess,saveAccess,reviewed:activeReview,revalidate,
     blocked:() => busy || !!pending.get(), save:(actor: Editor,stamp:string,project:Blueprint|null) => save.immediate(actor,stamp,project),
     close:() => db.close() }

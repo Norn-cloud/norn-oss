@@ -10,7 +10,7 @@ import { emptyMessage, FormRefusal } from "./studio-form-errors.ts"
 import { observeRules, type RuleProbe } from "./studio-trace.ts"
 
 export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number }
-export type SourceTable = { object: string; modules: readonly SourceModule[]; live: readonly SourceRule[]; readPast: (type: string) => Promise<SourcePast> }
+export type SourceTable = { object: string; modules: readonly SourceModule[]; waiting: readonly SourceModule[]; live: readonly SourceRule[]; readPast: (type: string) => Promise<SourcePast> }
 
 const listed = 50
 const workload = 3000
@@ -113,10 +113,15 @@ async function tryPast(object: SourceObject, live: SourceObject, source: SourceP
 
 const samples: Record<Measure["kind"], string> = { text: "Sample", int: "1", bool: "false", date: "2026-01-15", money: "1", decimal: "1" }
 
-export function sourceRuleTable(f: Form, { project, people, editor }: Context, { object: id, modules, live, readPast }: SourceTable) {
+export function sourceRuleTable(f: Form, { project, people, editor }: Context, { object: id, modules, waiting, live, readPast }: SourceTable) {
   const own = project.sourceRules ?? []
   const object = readSourceRules(modules, own).find(item => item.id === id), published = readSourceRules(modules, live).find(item => item.id === id)
   if (!object || !published) throw Error("The source of this object is not installed in this workspace.")
+  const later = waiting.length ? readSourceRules(waiting, own).find(item => item.id === id) : undefined
+  for (const row of later ? object.rows : []) {
+    const edit = own.find(entry => entry.object === id && entry.key === row.key), next = later!.rows.find(entry => entry.key === row.key)
+    if (edit?.source && !row.clash && next?.clash) Object.assign(row, { clash: true, source: next.source })
+  }
   const { rows, fields } = object, actions = object.actions.map(action => choice(action.id, action.label)), inputsOf = asked(object)
   const item = rows.find(row => row.key === f.panel.item)?.key ?? ""
   f.list("Rules", "", "Rules", rows.map(row => ({ id: row.key, label: row.label, detail: "", tag: "" })))
@@ -209,7 +214,10 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   }, "quiet")
   f.action("hold", "Keep my change", v => {
     const row = target(v)
-    return save(row, row.source)
+    const edit = own.find(entry => entry.object === id && entry.key === row.key)
+    if (!edit || !row.source) return save(row, row.source)
+    store([...others(row.key), { ...edit, next: row.source, by: editor.id, at: new Date().toISOString() }])
+    return { message: "" }
   }, "quiet")
   f.action("remove", "Remove rule", v => {
     const row = target(v)

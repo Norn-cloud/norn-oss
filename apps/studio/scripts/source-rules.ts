@@ -1,7 +1,8 @@
 import ts from "typescript"
 import type { SourceRule, SourceTest } from "../exact/studio-schema.ts"
 import { isCurrency } from "../exact/work-items.ts"
-import { formulaKeys, formulaText, measureOf, comparableMeasures, numeric, parseFormula, recordCurrency, sameFormula, type Formula, type FormulaOp, type Measure } from "../exact/formula.ts"
+import { formatNumber } from "../exact/record-model.ts"
+import { formulaKeys, formulaText, formulaWords, measureOf, comparableMeasures, numeric, parseFormula, recordCurrency, sameFormula, type Formula, type FormulaOp, type Measure } from "../exact/formula.ts"
 import type { CellOperator, RuleRow } from "../exact/rule-table.ts"
 import type { SourceModule } from "./source-modules.ts"
 
@@ -224,6 +225,41 @@ const canonical = (test: Test) => (test.either ? "any" : "all") + " " + test.con
 
 export const sameTest = (left: SourceTest, right: SourceTest) => canonical(left) === canonical(right) && [...left.on].sort().join() === [...right.on].sort().join() && !left.off === !right.off
 
+const settledWith = (edit: SourceRule, source: SourceTest) => [edit.source, edit.next].some(known => known && sameTest(known, source))
+
+const signs = { gt: "is above", ge: "is at least", lt: "is below", le: "is at most", eq: "is", ne: "is not", present: "has a value", empty: "is empty" } as const
+export function testWords(test: SourceTest) {
+  const named = (key: string) => formulaWords(parseFormula(key), words)
+  return test.off ? "off" : test.conditions.map(item => [named(item.field), signs[item.operator], item.operator === "present" || item.operator === "empty" ? "" : item.other ? named(item.value).toLowerCase() : /^-?\d+(\.\d+)?$/.test(item.value) ? formatNumber(item.value) : item.value].filter(Boolean).join(" ")).join(test.either ? " or " : " and ")
+}
+
+export function sourceRuleChanges(before: readonly SourceRule[], after: readonly SourceRule[]): string[] {
+  const same = (rule: SourceRule) => (item: SourceRule) => item.object === rule.object && item.key === rule.key
+  const title = (rule: SourceRule) => "rule " + rule.label + " in " + words(rule.object.slice(rule.object.indexOf(".") + 1))
+  return [
+    ...after.flatMap(rule => {
+      const old = before.find(same(rule)), was = old ?? rule.source
+      if (!was) return ["Add " + title(rule) + " (refuses when " + testWords(rule) + ")."]
+      if (old && sameTest(old, rule) && old.label === rule.label) return []
+      return ["Change " + title(rule) + ": refuses when " + testWords(was) + " → " + testWords(rule) + "."]
+    }),
+    ...before.filter(rule => !after.some(same(rule))).map(rule => rule.source ? "Use the source again for " + title(rule) + ": refuses when " + testWords(rule) + " → " + testWords(rule.source) + "." : "Remove " + title(rule) + " (refuses when " + testWords(rule) + ")."),
+  ]
+}
+
+export function mergeSourceRules(base: readonly SourceRule[], live: readonly SourceRule[], draft: readonly SourceRule[]): { rules: SourceRule[]; conflicts: string[] } {
+  const id = (rule: SourceRule) => rule.object + "/" + rule.key, find = (list: readonly SourceRule[], key: string) => list.find(rule => id(rule) === key)
+  const same = (left: SourceRule | undefined, right: SourceRule | undefined) => !left || !right ? left === right : sameTest(left, right) && left.label === right.label && JSON.stringify([left.source, left.next]) === JSON.stringify([right.source, right.next])
+  const conflicts: string[] = []
+  const rules = [...new Set([...live, ...draft, ...base].map(id))].flatMap(key => {
+    const before = find(base, key), current = find(live, key), proposal = find(draft, key)
+    if (same(current, before)) return proposal ?? []
+    if (!same(proposal, before) && !same(current, proposal)) conflicts.push("The rule “" + (proposal ?? current ?? before)!.label + "” changed differently in the published release and this draft")
+    return current ?? []
+  })
+  return { rules, conflicts }
+}
+
 type Found = { was: string; row: SourceRow; places: { action: Action; place: Place }[]; refusal: Refusal }
 
 function objectRules(reading: Reading, type: string) {
@@ -289,7 +325,7 @@ export function readSourceRules(modules: readonly SourceModule[], edits: readonl
       const { id, actions, found, locked, fields } = objectRules(reading, object.name)
       const own = edits.filter(edit => edit.object === id), rows = found.map(({ row }) => {
         const edit = own.find(item => item.key === row.key)
-        return edit ? { ...editedRow(edit), source: row.source, clash: !edit.source || !sameTest(edit.source, row.source!) } : row
+        return edit ? { ...editedRow(edit), source: row.source, clash: !settledWith(edit, row.source!) } : row
       })
       const all = [...rows, ...own.filter(edit => !found.some(({ row }) => row.key === edit.key)).map(edit => ({ ...editedRow(edit), source: null, clash: !!edit.source }))]
       return { id, label: reading.words.get("objectType/" + id) ?? words(object.name), path: module.path, fields: settled(fields, all, creatingOf(actions)), rows: all, locked,
@@ -382,7 +418,7 @@ export function applySourceRules(modules: readonly SourceModule[], edits: readon
       if (edit.source) {
         const match = found.find(item => item.row.key === edit.key)
         if (!match) throw Error("The source no longer has the rule “" + edit.label + "” that was changed here. Remove the change first.")
-        if (!sameTest(match.row.source!, edit.source)) throw Error("The source has changed the rule “" + edit.label + "” since it was edited here. Open Rules and choose which one to keep.")
+        if (!settledWith(edit, match.row.source!)) throw Error("The source has changed the rule “" + edit.label + "” since it was edited here. Open Rules and choose which one to keep.")
         if (edit.label !== match.row.label && !edit.off) named.push({ code: match.refusal.code, label: edit.label })
         if (sameTest(edit, match.row.source!)) continue
         for (const { action, place } of match.places) {

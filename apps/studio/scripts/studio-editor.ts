@@ -254,7 +254,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
   else if (section === "transfer") reuse(f,ctx,app,store)
-  else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,live:active.blueprint.sourceRules ?? [],readPast:test.pastOf})
+  else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,waiting:store.waiting(),live:active.blueprint.sourceRules ?? [],readPast:test.pastOf})
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
