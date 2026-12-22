@@ -13,6 +13,7 @@ export type LiveChangesClientMessage =
   | LiveClientMessage
   | { readonly type: "subscribe"; readonly id: string; readonly path: string; readonly fields?: readonly string[]; readonly since?: string }
   | { readonly type: "renew"; readonly id: string; readonly token: string }
+  | { readonly type: "catchUp"; readonly id: string }
   | { readonly type: "confirmed" }
 
 /** Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `at`, `keep`. */
@@ -133,6 +134,7 @@ export class LiveClient {
   #point: LivePoint | undefined
   #access: LiveAccess | undefined
   #reading: Promise<void> | null = null
+  readonly #waiting = new Map<string, (caughtUp: boolean) => void>()
 
   constructor(options: LiveOptions) {
     this.#options = options
@@ -160,6 +162,23 @@ export class LiveClient {
 
   renew(token: string): void {
     if (this.#speaksChanges()) this.#send({ type: "renew", id: "renew", token })
+  }
+
+  caughtUp(): Promise<boolean> {
+    if (this.#entries.size === 0) return Promise.resolve(true)
+    const open = this.#state === "open"
+    if (this.#state === "unavailable" || open && !this.#speaksChanges()) return Promise.resolve(false)
+    const id = `c${++this.#next}`
+    return new Promise((resolve) => {
+      this.#waiting.set(id, resolve)
+      if (open) this.#send({ type: "catchUp", id })
+    })
+  }
+
+  #stopWaiting() {
+    const waiting = [...this.#waiting.values()]
+    this.#waiting.clear()
+    for (const resolve of waiting) resolve(false)
   }
 
   retry(): void {
@@ -226,6 +245,7 @@ export class LiveClient {
     socket?.close(1000, "done")
     this.#forgetSnapshots()
     for (const entry of this.#entries.values()) entry.held = undefined
+    this.#stopWaiting()
     this.#setState("idle")
   }
 
@@ -273,6 +293,7 @@ export class LiveClient {
     this.#state = state
     this.#options.onState?.(state)
     if (state !== "unavailable") return
+    this.#stopWaiting()
     for (const entry of this.#entries.values()) {
       if (entry.refused !== undefined) continue
       for (const subscriber of entry.subscribers) subscriber.onRefused?.(LIVE_UNAVAILABLE)
@@ -347,6 +368,8 @@ export class LiveClient {
       if (this.#speaksChanges()) this.#watchSilence(socket)
       this.#setState("open")
       for (const entry of this.#entries.values()) this.#sendSubscribe(entry)
+      if (!this.#speaksChanges()) return this.#stopWaiting()
+      for (const id of this.#waiting.keys()) this.#send({ type: "catchUp", id })
     })
     socket.addEventListener("message", () => {
       if (this.#socket === socket) {
@@ -396,6 +419,11 @@ export class LiveClient {
       }
       this.#options.onAccess?.(access)
       return
+    }
+    const waiting = typeof message.id === "string" ? this.#waiting.get(message.id) : undefined
+    if (waiting !== undefined && typeof message.id === "string") {
+      this.#waiting.delete(message.id)
+      return waiting(message.type === "caughtUp")
     }
     if (message.type === "current") {
       this.#point = point

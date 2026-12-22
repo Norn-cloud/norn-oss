@@ -700,6 +700,17 @@ impl LiveSession {
                 Vec::new()
             }
             Some("subscribe") => self.open(reads, cell, id, message),
+            Some("catchUp") if self.changes => {
+                let at = cell.now_ms();
+                let mut out = self.refresh(reads, cell);
+                if out.last() != Some(&EXPIRED) {
+                    let id = quoted(&id);
+                    out.push(Outgoing::Message(format!(
+                        r#"{{"type":"caughtUp","id":{id},"at":{at}}}"#
+                    )));
+                }
+                out
+            }
             Some("renew") if self.changes => {
                 let token = message.get("token").and_then(Value::as_str);
                 token.map_or_else(

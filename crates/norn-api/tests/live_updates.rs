@@ -254,7 +254,7 @@ impl Screen {
                     }
                     *held = digest();
                 }
-                "current" => {}
+                "current" | "caughtUp" => {}
                 other => panic!("unknown message {other}"),
             }
         }
@@ -272,7 +272,7 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
     let steps = tc.draw(crate::ints(1_usize, 24));
     let mut created = 0_u8;
     for _ in 0..steps {
-        let action = tc.draw(crate::ints(0_u8, 10));
+        let action = tc.draw(crate::ints(0_u8, 11));
         let slot = tc.draw(crate::ints(0_usize, 3));
         let who = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
         let pick = tc.draw(crate::ints(0_usize, 15));
@@ -350,6 +350,17 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
                     screen.person = who;
                     let actor = Some(LocalActor::new(PEOPLE[who], vec![]));
                     let out = screen.session.renew(&reads, &cell, actor);
+                    screen.settle(&cell, out);
+                }
+            }
+            11 => {
+                if let Some(screen) = screens.get_mut(&slot) {
+                    let ask = r#"{"type":"catchUp","id":"mine"}"#;
+                    let out = screen.session.receive(&reads, &cell, ask);
+                    let Some(Outgoing::Message(last)) = out.last() else {
+                        panic!("no answer to {ask}")
+                    };
+                    assert!(last.contains(r#""type":"caughtUp","id":"mine""#), "{last}");
                     screen.settle(&cell, out);
                 }
             }
