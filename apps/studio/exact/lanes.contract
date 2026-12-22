@@ -1,8 +1,8 @@
 use Dot, IconSmall, Writing, counted, glyph from "./controls.contract"
 use chartInk from "./chart.contract"
 use softColor, tagInk from "./registry.contract"
-use Identity, IdentityMark, identityFill, identityRadius from "./identity.contract"
-use countWord, hasMark, refusedWord from "./timeline.contract"
+use Identity, IdentityMark, hasMark, identityFill, identityRadius from "./identity.contract"
+use countWord, refusedWord from "./timeline.contract"
 
 shape LaneStop
   key: string

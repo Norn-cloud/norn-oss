@@ -1,8 +1,7 @@
 use IconControl, IconSmall, PillAction, PrimaryAction, Writing, glyph, glyphDir from "./controls.contract"
 use Choice, Options, OptionControl from "./registry.contract"
-use Identity, IdentityMark, identityFill, identityInk, identitySoft from "./identity.contract"
+use Identity, IdentityMark, hasMark, identityFill, identityInk, identitySoft from "./identity.contract"
 use moveReason from "./record-surface.contract"
-use hasMark from "./timeline.contract"
 
 shape ScheduleMove
   step: string

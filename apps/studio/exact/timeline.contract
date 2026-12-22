@@ -1,5 +1,5 @@
 use Dot, IconControl, IconSmall, PillAction, Writing, counted, glyph, glyphDir from "./controls.contract"
-use Identity, IdentityMark, identityRadius from "./identity.contract"
+use Identity, IdentityMark, hasMark, identityRadius from "./identity.contract"
 
 shape TimelineRow
   id: string
@@ -80,7 +80,6 @@ fn reach(a: StripBar, b: StripBar): string = a.id == b.id and a.until == a.label
 fn stripSpan(bars: StripBar[]): string = match first(bars) { case some(a) => (match bars.at(-1) { case some(b) => reach(a, b), case none => "" }), case none => "" }
 fn barAt(x: number, left: number, width: number, count: number, rtl: bool): number = max(0, min(count - 1, floor((rtl ? left + width - x : x - left) / max(1, width) * count)))
 
-fn hasMark(mark: IdentityMark): bool = mark.picture != "" or mark.initials != "" or mark.icon != ""
 
 component TimelineNode
   props

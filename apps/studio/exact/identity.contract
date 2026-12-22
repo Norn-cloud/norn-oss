@@ -27,6 +27,7 @@ fn identityFill(tone: string): string = tone == "blue" ? "identity.blue.fill" : 
 fn identitySide(size: string): string = size == "small" ? "identity.small" : size == "card" ? "identity.card" : size == "header" ? "identity.header" : "identity.row"
 fn identityIcon(size: string): string = size == "small" ? "identity.icon.small" : size == "card" ? "identity.icon.card" : size == "header" ? "identity.icon.header" : "identity.icon.row"
 fn identityRadius(shape: string, size: string): string = shape == "circle" ? "radius.pill" : size == "header" ? "radius.well" : size == "card" ? "radius.card" : "radius.row"
+fn hasMark(mark: IdentityMark): bool = mark.picture != "" or mark.initials != "" or mark.icon != ""
 fn statusInk(tone: string): string = tone == "emerald" ? "ink.emerald" : tone == "amber" ? "ink.amber" : tone == "rose" ? "ink.rose" : "ink.muted"
 
 component Identity
