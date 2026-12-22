@@ -6,6 +6,12 @@ const exact = join(import.meta.dir, "../exact")
 const read = (file: string) => readFileSync(join(exact, file), "utf8")
 const root = readFileSync(join(import.meta.dir, "fixtures/second-root/root.contract"), "utf8")
 const imports = (source: string) => [...source.matchAll(/^use .* from "\.\/([\w-]+\.contract)"$/gm)].map(m => m[1]!)
+const reached = (file: string) => {
+  const found = new Set<string>()
+  const visit = (name: string) => { for (const next of imports(read(name))) if (!found.has(next)) { found.add(next); visit(next) } }
+  visit(file)
+  return [...found].sort()
+}
 const block = (source: string, kind: string, name: string) => {
   const match = new RegExp(`^${kind} ${name}\\n((?:(?:  .*)?\\n)+?)(?=\\S|$)`, "m").exec(source + "\n")
   if (!match) throw Error(`Missing ${kind} ${name}`)
@@ -46,7 +52,7 @@ test("the second root reaches the account, records and identifier extension poin
 
 test("the frame places a root's rail parts without importing them", () => {
   const registry = read("registry.contract")
-  expect(imports(registry)).toEqual(["controls.contract"])
+  expect(reached("registry.contract")).toEqual(["controls.contract", "identity-mark.contract"])
   const rail = block(registry, "component", "FrameRail")
   for (const name of ["railQuery = query", "closeRailSearch = closeMatches", "railNarrow = narrow", "railHead = `rail-head-${space}`",
     "railFind = `rail-find-${space}`", "railHome = `rail-home-${space}`"])
