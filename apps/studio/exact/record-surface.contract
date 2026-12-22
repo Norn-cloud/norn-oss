@@ -596,10 +596,11 @@ component RecordOverview
     seeAll()
   view
     view display="grid" grid-template-columns="minmax(0, 1fr)" gap=22 min-width=0 testId="record-overview"
-      column gap=22 min-width=0
-        if !worked or layers.visual != "steps"
-          RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
-        RecordLines(lines=layers.lines, openLink=openLink)
+      if layers.lines.count > 0 or (layers.visual != "" and !(worked and layers.visual == "steps"))
+        column gap=22 min-width=0
+          if !worked or layers.visual != "steps"
+            RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
+          RecordLines(lines=layers.lines, openLink=openLink)
       if layers.facts.length > 0
         view display="grid" grid-template-columns="repeat(2, minmax(0, 1fr))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
           for fact in layers.facts key=fact.id
