@@ -9,6 +9,13 @@ export SOURCE=$PWD/neutral.ts ARTIFACTS=$PWD/neutral.json ROLES=member,owner,adm
 export LOAD='{"act":"depot.receive0","ids":{"bin":"b$i"},"input":{"qty":7},"n":400,"read":"/v1/objects/depot.Bin0?limit=50"}'
 nproc
 case $1 in
+decisions)
+  bun gen3.ts; bun decisions.ts "$old" old | tee old.log; bun decisions.ts "$exe" new | tee new.log
+  cp decisions-old.txt old-decisions.log; cp decisions-new.txt new-decisions.log
+  cmp decisions-old.txt decisions-new.txt && echo "every decision is the same" ;;
+restart)
+  bun gen3.ts; export SOURCE=$PWD/dec ROLES=clerk,keeper,checker TYPES=area0.Bin0,area1.Bin1,area7.Bin1
+  LOAD='{"act":"area0.receive0","ids":{"bin":"b$i"},"input":{"who":"owner"}}' bun restart.ts "$old" "$exe" | tee restart.log ;;
 fixed)
   for r in 1 2 3; do for e in old new; do
     b=$exe; [[ $e == old ]] && b=$old

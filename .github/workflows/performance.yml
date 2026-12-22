@@ -5,6 +5,9 @@ on:
       engine_run:
         type: string
         default: ""
+      cases:
+        type: string
+        default: '["fixed","large","decisions","restart"]'
       compare_run:
         type: string
         default: "51138763328"
@@ -44,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [fixed, large]
+        case: ${{ fromJSON(inputs.cases) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
