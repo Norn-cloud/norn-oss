@@ -237,10 +237,10 @@ test("a time without entries is called quiet only when nothing can be missing", 
   expect(quiet(feedOf([...rows, at("h", -1, { date: "1970-04-11" })]))).toBe(false)
 })
 
-test("the steps on one record are named oldest first and counted", () => {
+test("the steps on one record are named oldest first", () => {
   const rows = ["closed", "counted", "counted", "opened"].map((step, place) => at("s" + place, 1000 - place, { step }))
-  expect(foldTitle(rows, "en")).toBe("O-1: opened, counted, closed · 4 steps")
-  expect(foldTitle(rows, "ar")).toContain("O-1: opened، counted، closed")
+  expect(foldTitle(rows, "en")).toBe("O-1: opened, counted, closed")
+  expect(foldTitle(rows, "ar")).toBe("O-1: opened، counted، closed")
 })
 
 test("ten thousand entries draw only what is near", () => {

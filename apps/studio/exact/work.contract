@@ -8,6 +8,7 @@ use RecordFields, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, 
 use Board, BoardView, BoardEvent from "./board.contract"
 use ActivityScreen, RecordChanges from "./activity.contract"
 use OriginValue, OriginRef, ValueOriginPanel from "./value-origin.contract"
+use FileItem, FilePreviews, RecordPicture from "./file-preview.contract"
 
 shape Membership
   id: string
@@ -61,6 +62,7 @@ shape WorkDetail
   nextForm: string
   facts: WorkDatum[]
   intake: string
+  files: FileItem[]
   evidence: ReviewSource[]
   history: WorkEvent[]
   groups: RecordGroup[]
@@ -359,11 +361,7 @@ component WorkMark
     initials: string
     large: bool
   view
-    row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.hairline") border-width=1 border-style="solid" aria-hidden=true
-      if initials == ""
-        image glyph("document") class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
-      else
-        text initials color="ink.muted" font=(large ? "type.strong" : "type.meta")
+    RecordPicture(picture="", initials=initials, icon="document", large=large)
 
 component WorkSearchRow
   slot
@@ -1191,7 +1189,7 @@ component WorkBoard
                 if board.blocks.filter(b => b.kind == "count" or b.kind == "total" or b.kind == "list").length > 0
                   button class=WorkLink padding="13px 18px" border-radius=0 gap=14 press=pane("overview") aria-label=(board.blocks.filter(b => b.kind == "count" or b.kind == "total" or b.kind == "list").slice(0, 2).map(b => b.label + " " + b.value).join(", ") + ". " + t("Open queue overview")) title=t("Open queue overview") testId="work-summary"
                     for block in board.blocks.filter(b => b.kind == "count" or b.kind == "total" or b.kind == "list").slice(0, 2) key=block.id
-                      column flex=1 min-width=0 gap=4 title=(block.label + " · " + block.value + " · " + block.detail)
+                      column flex=1 min-width=0 gap="space.xs" title=(block.label + " · " + block.value + " · " + block.detail)
                         text block.label class=WorkMuted
                         text block.value font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                     RowChevron(dir=writing.dir)
@@ -1519,7 +1517,7 @@ component WorkSummary
               else
                 text fact.value font="type.stat" color=(fact.tone == "" ? "ink.primary" : tagInk(fact.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
     if record.amount != "" and record.highlights.length == 0 and record.groups.length > 0
-      column gap=4 min-width=0 testId="record-amount"
+      column gap="space.xs" min-width=0 testId="record-amount"
         text record.amountLabel font="type.meta" color="ink.muted" overflow-wrap="anywhere"
         OriginValue(label=(record.amountLabel + ": " + record.amount), press=explain("@amount"), tid="origin-of-amount")
           text record.amount font="type.hero" color="ink.primary" font-variant-numeric="tabular-nums" direction="ltr" overflow-wrap="anywhere"
@@ -1542,6 +1540,7 @@ component WorkSummary
             WorkFactLine(label=fact.label)
               OriginValue(label=(fact.label + ": " + fact.value), press=explain(fact.id), tid=`origin-of-${fact.id}`)
                 text fact.value font="type.row" color="ink.primary" min-width=0 font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+    FilePreviews(files=record.files, label=t("Files"), tid="record-files")
     RelatedRecords(groups=record.related, openLink=openLink)
     if record.history.length > 0
       column gap=10
@@ -1896,7 +1895,7 @@ component WorkSteps
         case none
           done("Couldn’t confirm the outcome. Refresh and check the record before retrying.", "", step.reveal ? "queue" : "", "unknown", step.id, step.label, "", "")
   view
-    column gap=16 min-width=0 testId="work-steps" border-width=0 padding=(recordId == "" ? "0 0 space.xl" : "17px 0") border-top-width=(recordId == "" ? 0 : 1) border-bottom-width=(recordId == "" ? 0 : 1) border-style="solid" border-color="line.hairline"
+    column gap="space.xl" min-width=0 testId="work-steps" border-width=0 padding=(recordId == "" ? "0 0 space.xl" : "17px 0") border-top-width=(recordId == "" ? 0 : 1) border-bottom-width=(recordId == "" ? 0 : 1) border-style="solid" border-color="line.hairline"
       row align-items="flex-start" gap="space.lg" min-width=0
         column flex=1 min-width=0 gap="space.sm"
           text stepLabel(step) id="work-form" tabindex=-1 outline="none" font=(recordId == "" ? "type.stat" : "type.strong") role="heading" aria-level=2 overflow-wrap="anywhere"

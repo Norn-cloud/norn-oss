@@ -484,7 +484,7 @@ const span = (row: ActivityRow): [number, number] => row.date ? [Date.parse(row.
 
 export function foldTitle(rows: readonly ActivityRow[], locale: string): string {
   const steps = [...new Set(rows.toReversed().map(row => row.step))], comma = /^ar(-|$)/i.test(locale) ? "، " : ", "
-  return rows[0]!.group.slice(rows[0]!.group.indexOf("/") + 1) + ": " + steps.slice(0, 4).join(comma) + (steps.length > 4 ? comma + "…" : "") + " · " + rows.length + " " + say(locale, "steps")
+  return rows[0]!.group.slice(rows[0]!.group.indexOf("/") + 1) + ": " + steps.slice(0, 4).join(comma) + (steps.length > 4 ? comma + "…" : "")
 }
 
 const laid = new WeakMap<readonly ActivityDay[], { key: string; rows: ReadonlyMap<string, ActivityRow>; events: TimelineInput[]; days: ActivityDay[]; cut: boolean }>()

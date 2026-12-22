@@ -1,5 +1,6 @@
 import { recordedType } from "./activity.ts"
 import { boardView } from "./board.ts"
+import { fileItems } from "./file-preview.ts"
 import { builtCollectionViews, collectionSwitch, fixedOptions, uiLimits, type Presentation } from "./cardinality.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
@@ -351,7 +352,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
-      evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
+      files: fileItems(selected.files, work.context.locale), evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
       activityType: recorded, transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], related: selected.related ?? [], reveals, ...activity }] : [],
     offers, stamp: await stamp(work,list,selected), basis: await digest([work.active.pin, page, id, selected?.version ?? 0]), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",

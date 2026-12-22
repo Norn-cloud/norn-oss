@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { flatRef, known, shown, valueRef } from "../exact/value-origin.ts"
-import { fieldChanges, modelUses, sumShown } from "../exact/value-origin-work.ts"
+import { dayChanges, fieldChanges, modelUses, sumShown } from "../exact/value-origin-work.ts"
 import { readHistory } from "../exact/record-history.ts"
 import type { GeneratedObject, MemberModel } from "../exact/generated-model.ts"
 
@@ -39,4 +39,15 @@ test("uses name the strongest way each action touches the field", () => {
   const model = { actions: [action("a.edit", {}), action("a.check", { needs: [{ binding: "b", property: "currency", other: null, value: "USD", not: false }] }),
     action("a.other", { bindings: [{ name: "b", mode: "pin", objectType: "a.C" }] })] } as unknown as MemberModel
   expect(modelUses(model, object, "currency").map(use => [use.id, use.how])).toEqual([["field-total", "currency"], ["action-a.check", "checks"], ["action-a.edit", "changes"]])
+})
+
+test("a history with skipped versions or only days is read without comment", () => {
+  const sparse = readHistory({ objectType: "a.B", id: "x", truncated: false, versions: [line(5, ["amount"]), line(2, ["amount"])] }, "a.B", "x", 5)
+  expect(fieldChanges(sparse, 5, ["amount"], shown("9"), undefined, at).map(row => [row.version, row.first])).toEqual([[5, false], [2, false]])
+  const daily = readHistory({ objectType: "a.B", id: "x", truncated: false, partial: true, versions: [],
+    days: [{ day: "2026-03-04", changedProperties: ["amount"], withheldProperties: ["cost"] }, { day: "2026-03-01", changedProperties: ["note"], withheldProperties: [] }] }, "a.B", "x", 5)
+  const rows = dayChanges(daily, ["amount"], undefined, day => day)
+  expect(rows.map(row => [row.at, row.fields, row.after.state])).toEqual([["2026-03-04", "", "unavailable"]])
+  expect(JSON.stringify(rows)).not.toContain("cost")
+  expect(dayChanges(daily, ["amount"], undefined, day => day, "2026-03-02")).toEqual([])
 })

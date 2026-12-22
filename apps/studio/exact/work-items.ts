@@ -1,3 +1,4 @@
+import type { FileInput } from "./file-preview.ts"
 import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
@@ -178,6 +179,7 @@ export type WorkItem = {
   contributions: Record<string, string>
   facts: Fact[]
   highlights?: WorkHighlight[]
+  files?: readonly FileInput[]
   progress?: WorkProgress[]
   reveals?: Reveal[]
   groups?: RecordGroup[]
