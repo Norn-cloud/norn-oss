@@ -1894,6 +1894,25 @@ mod confidential_outcome {
     }
 
     #[test]
+    fn a_list_does_not_tell_a_day_with_only_a_hidden_change_from_an_empty_day() {
+        let mut revisions: Vec<Revision> = (1..=300).map(|label| (0, "till", label, 70)).collect();
+        revisions.push((6, "till", 300, 71));
+        let host = revised(true, &revisions);
+        let listed = |day: u64| {
+            let asked = ActivityParams {
+                object_type: Some("treasury.Vault".into()),
+                from: Some((day * DAY_MS).to_string()),
+                to: Some(((day + 1) * DAY_MS).to_string()),
+                ..ActivityParams::default()
+            };
+            activity(&host, "operator", asked).unwrap()
+        };
+        assert_eq!(listed(6), json!({"entries": []}));
+        assert_eq!(listed(6), listed(7));
+        assert_eq!(listed(6), listed(3));
+    }
+
+    #[test]
     fn the_audit_permission_adds_who_and_when_but_no_protected_value() {
         let host = dev_host(revised_store(true, TILL), demo_scope(), AuditedTreasury).unwrap();
         let page = activity(&host, "supervisor", till()).unwrap();
