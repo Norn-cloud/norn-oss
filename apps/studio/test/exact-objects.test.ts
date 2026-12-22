@@ -5,7 +5,7 @@ import { openScreen } from "../scripts/open-screen.ts"
 import { present } from "../exact/screens.ts"
 import { collectionOptions, fixedOptions, requirePresentation, uiLimits } from "../exact/cardinality.ts"
 import { choice, navigation } from "../exact/navigation.ts"
-import { exploreOntology, objectTone } from "../exact/ontology.ts"
+import { exploreOntology, ontologyLooks } from "../exact/ontology.ts"
 import { installedAction, openDrawer, purchaseSnapshot, purchasingRead, scopedPath } from "../exact/installed.ts"
 import { evidence, fieldLineage, installedMaps, installedObjects, installedOntology, objectLinks, objectTimeline, projectOntology, proposeDashboard, recordReply, reply } from "../exact/objects.ts"
 import { proposalCards, recordCards } from "../worker/record-cards.ts"
@@ -219,20 +219,14 @@ test("ontology projection reads declared object types, edges, fields, owners and
 
 test("ontology color follows the type through regrouping, search windows and relationships", async () => {
   const {types} = projectOntology(await read("three-systems.definitions.json").json())
-  expect(objectTone("crm.Customer")).toBe("violet")
-  expect(objectTone("sales.Order")).toBe("sky")
-  expect(objectTone("sales.OrderLine")).toBe(objectTone("Order"))
-  const colors = {types:{"canon.Holding":"rose"}, namespaces:{"canon":"indigo"}} as const
-  expect(objectTone("canon.Holding",colors)).toBe("rose")
-  expect(objectTone("canon.Party",colors)).toBe("indigo")
-  expect(() => objectTone("canon.Holding",{types:{"canon.Holding":"#ff0" as never}})).toThrow("Unknown object color")
-  const catalog = exploreOntology([...types].reverse(),uiLimits({NORN_UI_GRAPH_NODES:"3"}),colors)
+  const looks = ontologyLooks(types)
+  const catalog = exploreOntology([...types].reverse(),uiLimits({NORN_UI_GRAPH_NODES:"3"}))
   for(const plan of catalog.layouts)
     for(const node of plan.windows.flatMap(w => w.nodes))
-      expect(node.tone).toBe(objectTone(node.id,colors))
+      expect([node.icon,node.tone]).toEqual([looks.get(node.id)!.icon,looks.get(node.id)!.tone])
   for(const type of catalog.items)
     for(const edge of [...type.outgoing,...type.incoming])
-      expect(edge.tone).toBe(objectTone(edge.targetType,colors))
+      expect(edge.tone).toBe(looks.get(edge.targetType)!.tone)
 })
 
 test("ontology arrows and link properties preserve each authorized declaration", async () => {

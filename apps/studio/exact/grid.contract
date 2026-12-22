@@ -1,5 +1,6 @@
 use IconControl, IconSmall, PillAction, counted, glyph, glyphDir from "./controls.contract"
 use chartInk from "./chart.contract"
+use Identity, IdentityMark from "./identity-mark.contract"
 
 shape GridOption
   value: string
@@ -34,6 +35,7 @@ shape GridCell
   mark: string
   disabled: bool
   reason: string
+  who: IdentityMark[]
 
 shape GridRow
   key: string
@@ -87,8 +89,8 @@ fn gridRow(key: string, label: string, cells: GridCell[]): GridRow = GridRow(key
 fn gridTable(columns: GridColumn[], rows: GridRow[], total: number, hasMore: bool, sortBy: string, sortDir: string, width: number): GridData = GridData(state=(total == 0 ? "empty" : "ready"), text="", retry=false, columns=columns, rows=rows, foot=[], total=total, shown=rows.length, start=0, extent=rows.length, hasMore=hasMore, sortBy=sortBy, sortDir=sortDir, width=width, fit="row", pin=true, tree=false, movable=false, row="", column="")
 fn cellSoft(tone: string): string = tone == "indigo" ? "viz.indigo.soft" : tone == "emerald" ? "viz.emerald.soft" : tone == "amber" ? "viz.amber.soft" : tone == "violet" ? "viz.violet.soft" : tone == "sky" ? "viz.sky.soft" : tone == "rose" ? "viz.rose.soft" : tone == "gold" ? "viz.gold.soft" : "viz.neutral.soft"
 fn cellInk(tone: string): string = tone == "indigo" ? "ink.indigo" : tone == "emerald" ? "ink.emerald" : tone == "amber" ? "ink.amber" : tone == "violet" ? "ink.violet" : tone == "sky" ? "ink.sky" : tone == "rose" ? "ink.rose" : tone == "gold" ? "ink.gold" : "ink.primary"
-fn lightCell(c: GridCell): bool = (c.tone != "" or c.ref != "") and c.editor == "" and c.kind != "action" and c.note == "" and c.reason == "" and c.mark == "" and !c.disabled
-fn plainCell(c: GridCell): bool = c.tone == "" and c.ref == "" and c.editor == "" and c.kind != "action" and c.note == ""
+fn lightCell(c: GridCell): bool = (c.tone != "" or c.ref != "") and c.editor == "" and c.kind != "action" and c.note == "" and c.reason == "" and c.mark == "" and !c.disabled and c.who.length == 0
+fn plainCell(c: GridCell): bool = c.tone == "" and c.ref == "" and c.editor == "" and c.kind != "action" and c.note == "" and c.who.length == 0
 fn markWord(mark: string): string = mark == "added" ? t("Added in this draft") : mark == "removed" ? t("Removed in this draft") : mark == "saving" ? t("Saving") : ""
 fn joined(parts: string[]): string = parts.filter(p => p != "").join(", ")
 fn cellLabel(c: GridCell): string = joined([c.editor == "switch" ? c.label : c.kind == "action" or c.editor != "" ? `${c.label}: ${c.full == "" ? c.text : c.full}` : c.full == "" ? c.text : c.full, c.note, markWord(c.mark), c.reason])
@@ -185,9 +187,17 @@ component GridValue
               text cell.text flex=1 min-width=0 font="type.row" color=(cell.disabled or cell.full == "" ? "ink.muted" : cell.tone == "" ? "ink.primary" : cellInk(cell.tone)) white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
               if !cell.disabled
                 image glyph("dropdown") class=IconSmall color="ink.muted" aria-hidden=true
+          else if cell.who.length > 0
+            row gap="space.md" align-items="center" max-width="100%" min-width=0
+              for mark in cell.who key=mark.tone
+                Identity(mark=mark, size="row")
+              column min-width=0 align-items="flex-start"
+                text cell.text max-width="100%" min-width=0 font="type.row" color=(cell.ref != "" ? "ink.indigo" : cell.tone != "" ? cellInk(cell.tone) : cell.full == "" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric="tabular-nums" direction=(cell.numeric or cell.kind == "date" ? "ltr" : "inherit")
+                if cell.note != ""
+                  text cell.note font="type.meta" color=(cell.tone == "rose" and cell.kind != "action" ? "ink.rose" : "ink.muted") padding=(cell.kind == "action" and tall ? "0 space.md" : "0") min-width=0 white-space=(tall ? "normal" : "inherit") overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
           else
             text cell.text max-width="100%" min-width=0 font="type.row" color=(cell.ref != "" ? "ink.indigo" : cell.tone != "" ? cellInk(cell.tone) : cell.full == "" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric="tabular-nums" direction=(cell.numeric or cell.kind == "date" ? "ltr" : "inherit")
-          if cell.note != ""
+          if cell.note != "" and cell.who.length == 0
             text cell.note font="type.meta" color=(cell.tone == "rose" and cell.kind != "action" ? "ink.rose" : "ink.muted") padding=(cell.kind == "action" and tall ? "0 space.md" : "0") min-width=0 white-space=(tall ? "normal" : "inherit") overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
           if cell.reason != "" and active
             text cell.reason font="type.meta" color="ink.primary" padding=(cell.kind == "action" ? "0 space.md" : "0") white-space="normal" overflow-wrap="anywhere"
@@ -195,6 +205,8 @@ component GridValue
         view flex=1 min-width=0 display="flex" align-items="center" gap="space.sm" padding="space.sm space.lg" border-radius="radius.row" box-shadow=(active ? "shadow.focus" : "none")
           if cell.tone != ""
             view width="space.sm" height="space.sm" flex-shrink=0 border-radius="radius.pill" background-color=chartInk(cell.tone) aria-hidden=true
+          for mark in cell.who key=mark.tone
+            Identity(mark=mark, size="row")
           view display="flex" flex-direction=(tall ? "column" : "row") align-items=(tall ? "stretch" : "baseline") gap=(tall ? "0px" : "space.md") flex=1 min-width=0
             text cell.text font="type.row" color=(cell.full == "" ? "ink.muted" : "ink.primary") min-width=0 white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
             if cell.note != ""

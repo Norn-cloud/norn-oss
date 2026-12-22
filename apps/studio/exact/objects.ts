@@ -1,3 +1,4 @@
+import { recordMark, typeIdentity, type TypeIdentity } from "./identity.ts"
 import { responseSupport, workspace } from "./dashboard.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 
@@ -41,6 +42,12 @@ export function collection(type: string, items: RecordView[], stages: string[], 
   for (const stage of stages) counts.set(stage, 0)
   const details: { tabs: { id: string; values: Field[] }[]; note: string }[] = []
   const indices = new Map<RecordView["detail"], number>()
+  const known = new Map<string, TypeIdentity>()
+  const looks = (id: string) => {
+    const found = known.get(id) ?? typeIdentity({ type: id })
+    known.set(id, found)
+    return found
+  }
   const rows = items.map((item, index) => {
     const key = item.key ?? item.id
     if (ids.has(key)) throw Error("Duplicate record")
@@ -55,9 +62,9 @@ export function collection(type: string, items: RecordView[], stages: string[], 
       details.push({note:detail.note,tabs:sections.map(id => ({id,values:data[id]}))})
     }
     return Object.freeze({
-      id: item.id, key, objectType:item.objectType ?? type, name: item.name, state: item.state, version: item.version ?? 0, detailIndex, tint: index % 4, index,
+      id: item.id, key, objectType:item.objectType ?? type, name: item.name, state: item.state, version: item.version ?? 0, detailIndex, index,
       search: (item.name + " " + item.id).toLowerCase(),
-      initials: item.name.match(/[\p{L}\p{N}]+/gu)?.slice(0, 2).map(s => s.slice(0, 1)).join("").toUpperCase() ?? "",
+      mark: recordMark(looks(item.objectType ?? type), { id: item.id, name: item.name }),
     })
   })
   const states = Array.from(counts, ([id, count]) => ({

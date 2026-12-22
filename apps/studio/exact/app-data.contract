@@ -1,10 +1,11 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use SegmentTrack, tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle from "./registry.contract"
+use SegmentTrack, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle from "./registry.contract"
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 use ProvenanceWeave from "./provenance-weave.contract"
 use Line, Viewport, SectionTab, SampleChip from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
 use ActionRefusal from "./action.contract"
+use identityInk from "./identity-mark.contract"
 
 shape SourceValues
   label: string
@@ -182,7 +183,7 @@ component Studio
                     text (ds.kind == "definition" ? t("{count} mapping rules", count=ds.columns) : `${ds.count == 1 ? t("1 row") : t("{count} rows", count=ds.count)} · ${ds.columns == 1 ? t("1 column") : t("{count} columns", count=ds.columns)}`) font="type.meta" color="ink.muted"
                   row width=180 align-items="flex-end" height=66 gap=5
                     for mark in ds.marks key=mark.id
-                      view flex=1 height=mark.size border-radius="radius.chip" background-color=tagInk(ds.tone) opacity=0.86 title=`${mark.id} · ${mark.value}`
+                      view flex=1 height=mark.size border-radius="radius.chip" background-color=identityInk(ds.tone) opacity=0.86 title=`${mark.id} · ${mark.value}`
                 row align-items="center" gap=8 flex-wrap="wrap"
                   text t("Mapped fields") font="type.section" flex=1
                   if ds.explanation != ""

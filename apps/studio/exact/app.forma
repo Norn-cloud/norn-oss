@@ -82,25 +82,25 @@ theme
   viz.violet.soft = light-dark(#f5edfd, #2d2538)
   viz.neutral.soft = light-dark(#f1f1f1, #262729)
   identity.blue.ink = light-dark(#2450b8, #a3c0ff)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.blue.soft
-  identity.blue.soft = light-dark(#eaf0fd, #212a3b)
+  identity.blue.soft = light-dark(#eaf0fd, #3f495f)
   identity.blue.fill = light-dark(#3a6df0, #8fb0ff)
   identity.sky.ink = light-dark(#075d94, #7dd3fc)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.sky.soft
-  identity.sky.soft = light-dark(#e8f4fa, #1a2d37)
+  identity.sky.soft = light-dark(#e8f4fa, #2a4c5e)
   identity.sky.fill = light-dark(#0284c7, #38bdf8)
   identity.petrol.ink = light-dark(#0b6068, #7fd6de)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.petrol.soft
-  identity.petrol.soft = light-dark(#e4f2f3, #193033)
+  identity.petrol.soft = light-dark(#e4f2f3, #2c4a51)
   identity.petrol.fill = light-dark(#0f7f8a, #3fb6c2)
   identity.violet.ink = light-dark(#6d28c9, #cfb5fe)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.violet.soft
-  identity.violet.soft = light-dark(#f2edfd, #2b2639)
+  identity.violet.soft = light-dark(#f2edfd, #47405e)
   identity.violet.fill = light-dark(#8b4ae8, #b08cfb)
   identity.plum.ink = light-dark(#9b1c86, #f3a8e3)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.plum.soft
-  identity.plum.soft = light-dark(#fbebf8, #352331)
+  identity.plum.soft = light-dark(#fbebf8, #553b54)
   identity.plum.fill = light-dark(#c02ba6, #e879d0)
   identity.clay.ink = light-dark(#7a4a2b, #deb797)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.clay.soft
-  identity.clay.soft = light-dark(#f6eee8, #322922)
+  identity.clay.soft = light-dark(#f6eee8, #4d423b)
   identity.clay.fill = light-dark(#a0683f, #c79468)
   identity.slate.ink = light-dark(#475569, #b6c2d4)  pair=surface.island,surface.ground,surface.well,surface.raised,surface.selection,surface.subtle,identity.slate.soft
-  identity.slate.soft = light-dark(#eef1f5, #272b32)
+  identity.slate.soft = light-dark(#eef1f5, #40464e)
   identity.slate.fill = light-dark(#64748b, #94a3b8)
   dot.quiet = light-dark(#848484, #8a8a8a)
   bar.redacted = light-dark(rgb(23 23 23 / 0.07), rgb(237 237 237 / 0.07))
@@ -268,7 +268,7 @@ icons
   icon.minus = icon(svg "lucide-minus.svg")
   icon.moon = icon(svg "lucide-moon.svg")
   icon.more = icon(svg "lucide-ellipsis.svg")
-  icon.move = icon(svg "lucide-arrow-left-right.svg")
+  icon.move = icon(svg "lucide-shuffle.svg")
   icon.note = icon(svg "lucide-sticky-note.svg")
   icon.octagon = icon(svg "lucide-octagon.svg")
   icon.ontology = icon(svg "lucide-network.svg")

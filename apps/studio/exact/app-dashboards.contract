@@ -6,6 +6,7 @@ use PageNotice, PageHeader, Skeleton, SkeletonLine from "./shell.contract"
 use ActionReceipt, ActionRefusal, ActionStatus from "./action.contract"
 use Chart, ChartData from "./chart.contract"
 use Grid, GridCell, GridColumn, GridEvent, GridRow, gridRow, gridTable from "./grid.contract"
+use IdentityMark from "./identity-mark.contract"
 
 shape Order
   cells: GridCell[]
@@ -15,7 +16,7 @@ shape Order
   canReview: bool
   version: number
   flagged: bool
-  initials: string
+  mark: IdentityMark
   id: string
   customer: string
   day: string
@@ -261,7 +262,7 @@ component OrderRows
   derive place = columns.map(c => c.id).indexOf(sorted)
   derive ordered = sorted == "" ? found : falling ? sortBy(found, o => orderRank(o, place), "desc") : sortBy(found, o => orderRank(o, place))
   derive listed = ordered.slice(0, destination == "" ? reached : limit)
-  derive grid = gridTable(columns.map(c => GridColumn(c, label=orderColumn(c.id), sort=(c.id != sorted ? "" : falling ? "desc" : "asc"))), listed.map(o => orderRow(o.id, orderCells(o))), found.length, destination == "" and found.length > reached, sorted, falling ? "desc" : "asc", 828)
+  derive grid = gridTable(columns.map(c => GridColumn(c, label=orderColumn(c.id), sort=(c.id != sorted ? "" : falling ? "desc" : "asc"))), listed.map(o => orderRow(o.id, orderCells(o))), found.length, destination == "" and found.length > reached, sorted, falling ? "desc" : "asc", 848)
   derive title = destination == "@route.flagged" ? t("Flagged orders") : destination == "@route.outstanding" ? t("Outstanding orders") : t("Purchase orders")
   view
     column gap="space.md" min-width=0 testId=(found.length == 0 ? "empty-orders" : "orders-grid")

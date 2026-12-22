@@ -1,4 +1,5 @@
-use IdentityIcons, IdentityTones, IdentityPreview, typeMark, usualLook from "./identity.contract"
+use typeMark from "./identity-mark.contract"
+use IdentityIcons, IdentityTones, IdentityPreview, usualLook from "./identity.contract"
 use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir from "./controls.contract"
 use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well, PanelControl, Options from "./registry.contract"
 
@@ -788,8 +789,11 @@ component Designer
                       MappingReview(samples=samples, fresh=true)
                     else if !piping and panel.samples.length > 0 and !modified
                       MappingReview(samples=panel.samples, fresh=false)
-                    for page in panel.access key=page.view
-                      AccessView(page=page, busy=(busy or pending(panel)), notice=notice, error=error, pick=openAccess, change=changeAccess, openRole=openRole, openGroup=openGroup, undo=undoAccess, width=(editorWidth - (compact ? 34 : 60)), height=max(360, screenHeight - 250))
+                    match first(panel.access)
+                      case some(page)
+                        AccessView(page=page, busy=(busy or pending(panel)), notice=notice, error=error, pick=openAccess, change=changeAccess, openRole=openRole, openGroup=openGroup, undo=undoAccess, width=(editorWidth - (compact ? 34 : 60)), height=max(360, screenHeight - 250))
+                      case none
+                        view display="none"
                     row display=(panel.section == "access" ? "none" : "flex") gap=(fullHeight ? 0 : 20) align-items="stretch" min-width=0 min-height=0 flex=(fullHeight ? 1 : "none") width="100%" flex-direction=(compact ? "column" : "row")
                       if panel.section == "decisions"
                         column width="59%" min-width=0 gap=12
@@ -914,14 +918,14 @@ component Designer
                               image glyphDir("back", writing.dir) class=IconControl color="ink.muted" aria-hidden=true
                               text t("Back") font="type.row" color="ink.muted"
                           if !formOpen
-                            row align-items="center" gap="space.md" min-width=0
-                              column flex=1 min-width=0 gap=4
-                                text modelTerm(modelHeading(panel.heading)) font="type.stat" role="heading" aria-level=1 overflow-wrap="anywhere"
-                                if panel.description != ""
-                                  text modelHint(panel.description) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                              if panel.controls.filter(c => c.id == "save").length > 0
-                                button class=StudioPress press=toggleModelForm disabled=busy testId="model-properties" flex-shrink=0
-                                  text t("Properties")
+                            column min-width=0 gap=4
+                              row align-items="center" gap="space.md" min-width=0
+                                text modelTerm(modelHeading(panel.heading)) font="type.stat" role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="anywhere"
+                                if panel.controls.filter(c => c.id == "save").length > 0
+                                  button class=StudioPress press=toggleModelForm disabled=busy testId="model-properties" flex-shrink=0
+                                    text t("Properties")
+                              if panel.description != ""
+                                text modelHint(panel.description) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                             ModelGroups(items=panel.starters.filter(m => m.tag != "Properties"), selected=panel.item, busy=busy, pick=pickItem)
                         else if ontology and !wideModel and panel.starters.length > 0 and (!compact or modelPane == "members")
                           match panel.actionOverview
@@ -1459,7 +1463,7 @@ component ModelField
       else if field.key == "identityIcon"
         IdentityIcons(field=control, terms=terms, tone=look(inputText(fields, "identityTone"), terms, 1), busy=busy, changeValue=changeValue)
       else if field.key == "identityTone"
-        IdentityTones(field=control, usual=usualLook(terms, 1), busy=busy, changeValue=changeValue)
+        IdentityTones(field=control, icon=look(inputText(fields, "identityIcon"), terms, 0), usual=usualLook(terms, 1), busy=busy, changeValue=changeValue)
         IdentityPreview(mark=typeMark(look(inputText(fields, "identityIcon"), terms, 0), look(field.value, terms, 1)), name=name)
       else if modelToggle(field.key) and field.options.length > 0
         row min-width=0 align-items="center" gap="0.4rem"

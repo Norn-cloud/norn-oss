@@ -1,7 +1,7 @@
 use Dot, IconSmall, Writing, counted, glyph from "./controls.contract"
 use chartInk from "./chart.contract"
 use softColor, tagInk from "./registry.contract"
-use Identity, IdentityMark, hasMark, identityFill, identityRadius from "./identity.contract"
+use Identity, IdentityMark, hasMark, identityFill, identityRadius from "./identity-mark.contract"
 use countWord, refusedWord from "./timeline.contract"
 
 shape LaneStop

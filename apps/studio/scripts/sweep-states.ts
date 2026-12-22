@@ -24,7 +24,7 @@ export function previewStates(url:string):Screen[] {
       ready:page => visible(page,page.viewportSize()!.width < 820 ? "mobile-overview" : "space-operations-studio").waitFor()},
     {role,route:"operations/Overview",state:"empty-long-ar",enter,
       async prepare(page) {
-        return page.getByPlaceholder("Order or customer").filter({visible:true})
+        return visible(page,"order-search")
       },
       async ready(page) {
         await page.keyboard.insertText("مراجعة الحوالات المصرفية المعلقة والتحقق من جميع المستندات المطلوبة قبل اعتمادها")

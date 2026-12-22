@@ -1,0 +1,26 @@
+{
+  "initials": {
+    "exact/app-connectors.contract": 1,
+    "exact/connectors.ts": 1,
+    "exact/layout-preview.ts": 1,
+    "exact/registry.contract": 1,
+    "exact/review.contract": 1,
+    "exact/work-actions.ts": 1,
+    "exact/work.contract": 1,
+    "exact/workspace-context.ts": 3
+  },
+  "icon": {
+    "exact/blueprint.ts": 1,
+    "exact/layout-preview.ts": 1,
+    "exact/operations.ts": 1,
+    "scripts/studio-compile.ts": 1,
+    "scripts/studio-pages.ts": 1,
+    "scripts/studio-project.ts": 2,
+    "scripts/studio-surfaces.ts": 2
+  },
+  "tone": {
+    "exact/ontology.ts": 2,
+    "exact/workspace-context.ts": 3,
+    "scripts/studio-mapping.ts": 1
+  }
+}

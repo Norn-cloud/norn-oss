@@ -1,4 +1,5 @@
 use IconAction, IconControl, IconMicro, IconRail, IconSmall, IconTile, PillAction, PrimaryAction, RowChevron, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
+use Identity, IdentityMark from "./identity-mark.contract"
 
 shape PreviewBlock
   id: string
@@ -243,16 +244,21 @@ component OptionControl
             box-shadow=(selected == o.id ? "shadow.control" : "none")
             text o.label font="type.meta" color=(selected == o.id ? "ink.primary" : "ink.muted")
     else
-      OptionPicker(items=items.map(o => PickItem(id=o.id, label=o.label, note="")), selected=selected, label=label, empty=label, entry=false, optional=false, typed=false, busy=false, hintId="", pick=pick, tid=tid)
+      OptionPicker(items=items.map(o => PickItem(id=o.id, label=o.label, note="", look=[])), selected=selected, label=label, empty=label, entry=false, optional=false, typed=false, busy=false, hintId="", pick=pick, tid=tid)
 
 shape PickerScreen
   width: number
   height: number
 
+shape PickLook
+  mark: IdentityMark
+  words: string
+
 shape PickItem
   id: string
   label: string
   note: string
+  look: PickLook[]
 
 fn pickTestId(tid: string, items: PickItem[], id: string): string = id == "" ? `${tid}-none` : items.filter(o => o.id == id).length > 0 ? `${tid}-${id}` : `${tid}-typed`
 
@@ -281,8 +287,8 @@ component OptionPicker
   resource writing = exactPage() as shape Writing
   derive needle = foldAccents(term.trim().toLowerCase())
   derive searchable = typed or items.length > 6
-  derive found = needle == "" ? items : items.filter(o => foldAccents(o.label.toLowerCase()).includes(needle) or o.id.toLowerCase().includes(needle))
-  derive extra = typed and needle != "" and items.filter(o => o.id.toLowerCase() == term.trim().toLowerCase()).length == 0 ? [PickItem(id=term.trim(), label=t("Use") + " “" + term.trim() + "”", note="")] : optional and needle == "" and selected != "" ? [PickItem(id="", label=t("Clear the choice"), note="")] : []
+  derive found = needle == "" ? items : items.filter(o => foldAccents(o.label.toLowerCase()).includes(needle) or o.id.toLowerCase().includes(needle) or o.look.filter(l => l.words.includes(needle)).length > 0)
+  derive extra = typed and needle != "" and items.filter(o => o.id.toLowerCase() == term.trim().toLowerCase()).length == 0 ? [PickItem(id=term.trim(), label=t("Use") + " “" + term.trim() + "”", note="", look=[])] : optional and needle == "" and selected != "" ? [PickItem(id="", label=t("Clear the choice"), note="", look=[])] : []
   derive shown = found.slice(0, 50).concat(extra)
   derive title = match first(items.filter(o => o.id == selected)) { case some(o) => o.label, case none => selected == "" ? empty : selected }
   derive active = expanded and shown.length > 0 ? `${tid}-option-${chosen}` : ""
@@ -345,6 +351,8 @@ component OptionPicker
   view
     column min-width=(entry ? 0 : 164) max-width="100%" resize=fit testId=tid
       button id=`${tid}-trigger` class=RailView popovertarget=`${tid}-list` key=openKey disabled=busy aria-label=(title == label ? label : label + ": " + title) aria-haspopup="listbox" aria-expanded=expanded aria-controls=`${tid}-list` aria-describedby=hintId testId=`${tid}-trigger` width="100%" box-sizing="border-box" height="auto" min-height="size.row" background-color=(entry ? "surface.island" : "surface.well") border-width=(entry ? "space.hair" : "0px") border-style="solid" border-color="line.input" border-radius=(entry ? "radius.card" : "rail.radius")
+        for look in items.filter(o => o.id == selected).map(o => o.look).flat() key=look.words
+          Identity(mark=look.mark, size="small")
         text title flex=1 min-width=0 font="type.row" color=(entry and selected == "" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere" testId=`${tid}-chosen`
         image glyph("dropdown") class=IconMicro color="ink.muted" aria-hidden=true
       column id=`${tid}-list` popover="auto" toggle=changed position-area=(loose ? "none" : "block-end span-inline-end") top=(loose ? spotTop : "auto") bottom=(loose ? spotBottom : "auto") left=(loose ? spotLeft : "auto") right="auto" position-try-fallbacks="flip-block" width=span margin="space.xs" margin-inline=0 padding="space.xs" gap="space.xs" box-sizing="border-box" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.overlay"
@@ -355,6 +363,8 @@ component OptionPicker
             column id=`${tid}-options` testId=`${tid}-options` role="listbox" tabindex=(searchable ? -1 : 0) key=listKey aria-activedescendant=(searchable ? "" : active) aria-label=label
               for option, at in shown key=option.id
                 button id=`${tid}-option-${at}` class=RailView role="option" tabindex=-1 retainFocus=true press=select(option.id) aria-selected=(selected == option.id) background-color=(at == chosen ? "fill.hover" : "transparent") height="auto" min-height="size.head" box-sizing="border-box" testId=pickTestId(tid, items, option.id)
+                  for look in option.look key=look.words
+                    Identity(mark=look.mark, size="small")
                   text option.label flex=1 min-width=0 font="type.row" text-align="start" overflow-wrap="anywhere"
                   if option.note != ""
                     text option.note font="type.mono" color="ink.muted" direction="ltr" max-width="45%" overflow-wrap="anywhere"

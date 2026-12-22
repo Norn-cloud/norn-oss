@@ -1,4 +1,5 @@
 import { chartTones, checkFormat, formatValue, type ValueFormat } from "./chart.ts"
+import type { IdentityMark } from "./identity.ts"
 
 export type GridKind = "text" | "number" | "quantity" | "currency" | "date" | "status" | "reference" | "action"
 export type GridEditor = "" | "text" | "number" | "date" | "choice" | "switch" | "custom"
@@ -10,7 +11,7 @@ export type GridColumnInput = {
 }
 export type GridValueInput = {
   value: string | number | null; text?: string; note?: string; tone?: string; icon?: string; ref?: string
-  mark?: GridMark; disabled?: boolean; reason?: string; editor?: GridEditor; options?: readonly GridOption[]
+  who?: IdentityMark; mark?: GridMark; disabled?: boolean; reason?: string; editor?: GridEditor; options?: readonly GridOption[]
 }
 export type GridInputValue = string | number | null | GridValueInput
 export type GridSourceRow = {
@@ -30,7 +31,7 @@ export type GridColumn = {
 }
 export type GridCell = {
   id: string; label: string; kind: GridKind; text: string; full: string; note: string; tone: string; icon: string; ref: string; width: number; numeric: boolean
-  value: string; editor: GridEditor; options: GridOption[]; mark: GridMark; disabled: boolean; reason: string
+  value: string; editor: GridEditor; options: GridOption[]; mark: GridMark; disabled: boolean; reason: string; who: IdentityMark[]
 }
 export type GridRow = {
   key: string; kind: "data" | "group"; label: string; note: string; tag: string; cells: GridCell[]
@@ -149,7 +150,7 @@ function cell(column: GridColumnInput, value: GridInputValue | undefined): GridC
   const base = {
     id: column.id, label: column.label, kind: column.kind, width: column.width ?? widths[column.kind], numeric: numericKinds.has(column.kind), ref: "",
     note: extra?.note ?? "", icon: extra?.icon ?? "", value: v === null ? "" : String(v), editor, options: [...options],
-    mark, disabled: extra?.disabled ?? false, reason: extra?.reason ?? "",
+    mark, disabled: extra?.disabled ?? false, reason: extra?.reason ?? "", who: extra?.who ? [extra.who] : [],
   }
   const tone = extra?.tone ?? (column.kind === "status" || column.kind === "action" ? "neutral" : "")
   if (tone && !(chartTones as readonly string[]).includes(tone)) throw TypeError("Unknown status tone " + tone)

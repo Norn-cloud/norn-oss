@@ -3,6 +3,7 @@ use RailView, tagInk, OptionControl, StatusPill, amountLabel, pageTitle from "./
 use Title, Island, RecordButton, RecordLabel from "./app-frame.contract"
 use PageNotice from "./shell.contract"
 use ActionReceipt, ActionRefusal from "./action.contract"
+use Identity from "./identity-mark.contract"
 use Order, Book from "./app-dashboards.contract"
 
 shape ActionResult
@@ -123,8 +124,7 @@ component OrderSummary
   view
     column gap=26 testId=`order-detail-${o.id}`
       row gap=12 flex-wrap="wrap" align-items="center"
-        row width=42 height=42 align-items="center" justify-content="center" border-radius="radius.pill" background-color=(o.tone == "amber" ? "viz.rose.soft" : o.tone == "emerald" ? "viz.indigo.soft" : "viz.emerald.soft")
-          text o.initials font="type.strong" color=(o.tone == "amber" ? "ink.rose" : o.tone == "emerald" ? "ink.indigo" : "ink.emerald")
+        Identity(mark=o.mark, size="card")
         column gap=6 flex=1 min-width=170
           Title(label=o.customer, level=2, grow=false, tid="order-customer")
           text `${o.id} · ${o.day}` font="type.meta" color="ink.muted" direction="ltr"

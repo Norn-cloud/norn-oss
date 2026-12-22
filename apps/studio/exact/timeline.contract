@@ -1,5 +1,5 @@
 use Dot, IconControl, IconSmall, PillAction, Writing, counted, glyph, glyphDir from "./controls.contract"
-use Identity, IdentityMark, hasMark, identityRadius from "./identity.contract"
+use Identity, IdentityMark, hasMark, identityRadius from "./identity-mark.contract"
 
 shape TimelineRow
   id: string
