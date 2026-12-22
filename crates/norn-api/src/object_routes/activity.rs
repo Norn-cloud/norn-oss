@@ -612,7 +612,7 @@ impl Feed<'_> {
                 object_type: position.object_type.clone(),
                 id: position.id.clone(),
                 day: calendar_day(position.day)?,
-                partial: known.partial() || (reader.audits && seen.veiled),
+                partial: known.partial(),
                 changed_properties: seen.changed_properties.clone(),
                 change: Some(change),
             };

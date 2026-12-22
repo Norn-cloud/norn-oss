@@ -45,9 +45,6 @@ pub(super) struct FieldChanges {
     #[serde(skip)]
     #[schema(ignore)]
     pub(super) earlier: BTreeMap<String, u64>,
-    #[serde(skip)]
-    #[schema(ignore)]
-    pub(super) veiled: bool,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -357,7 +354,6 @@ impl Entry {
             (!source.fields.is_empty()).then_some(source)
         });
         changes.changed_properties = changed.keys().cloned().collect();
-        changes.veiled = veiled;
         changes.earlier = changed
             .into_iter()
             .filter_map(|(name, version)| Some((name, version?)))
@@ -481,7 +477,6 @@ impl<E: SqlEngine> History<'_, E> {
                 changed_properties: Vec::new(),
                 reported_source,
                 earlier: BTreeMap::new(),
-                veiled: false,
             };
             Ok(Some((row, changes, hidden)))
         })?;
@@ -662,7 +657,6 @@ mod tests {
                     changed_properties: Vec::new(),
                     reported_source: None,
                     earlier: BTreeMap::new(),
-                    veiled: false,
                 },
                 hidden: named
                     .filter(|(_, (_, hidden))| *opaque || *hidden)
@@ -674,9 +668,6 @@ mod tests {
         found.extend(walk.finish(base));
         found
             .into_iter()
-            .filter(|change| {
-                !every || !change.changed_properties.is_empty() || !(change.veiled || walk.partial)
-            })
             .map(|change| (change.version, change.changed_properties))
             .collect()
     }
@@ -752,8 +743,13 @@ mod tests {
         for protected in [BTreeSet::new(), BTreeSet::from(["right".to_owned()])] {
             let found = shown(&history, &protected, base, false);
             assert_eq!(found, expected(&history, &protected, base), "{history:?}");
+            let named = |mut changes: Vec<(u64, Vec<String>)>| {
+                changes.retain(|(_, names)| !names.is_empty());
+                changes
+            };
             let audited = shown(&history, &protected, base, true);
-            assert_eq!(found, audited, "{history:?}");
+            assert!(found.iter().all(|change| audited.contains(change)));
+            assert_eq!(named(found.clone()), named(audited), "{history:?}");
             let revalued: Vec<Version> = history
                 .iter()
                 .map(|(opaque, fields)| {

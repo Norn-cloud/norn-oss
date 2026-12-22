@@ -1940,6 +1940,23 @@ mod confidential_outcome {
         assert_eq!(other["entries"].as_array().unwrap().len(), 1);
     }
 
+    #[test]
+    fn a_change_reads_the_same_whether_or_not_a_hidden_property_changed_with_it() {
+        let read = |balance: i64, actor: &str| {
+            let changed: &[Revision] = &[
+                (0, "till", 1, 70),
+                (2, "till", 2, balance),
+                (5, "till", 3, 70),
+            ];
+            let host = dev_host(revised_store(true, changed), demo_scope(), AuditedTreasury);
+            activity(&host.unwrap(), actor, till()).unwrap()
+        };
+        for actor in ["supervisor", "operator"] {
+            assert_eq!(read(70, actor), read(71, actor), "{actor}");
+        }
+        assert_ne!(read(70, "auditor"), read(71, "auditor"));
+    }
+
     struct Reserved;
     impl Authorizer for Reserved {
         fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
