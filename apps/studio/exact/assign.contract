@@ -210,7 +210,7 @@ component ScheduleClash
     column class=Panel gap="space.lg" role="status" testId="schedule-clash"
       column gap="space.xs" min-width=0
         text t("No schedule can keep every rule") font="type.stat" role="heading" aria-level=2
-        text (plan.irreducible ? t("These {count} rules clash. Take any one away and a schedule exists.", count=plan.conflict.length) : t("These {count} rules clash. A smaller set may exist: the time ran out.", count=plan.conflict.length)) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="schedule-clash-size"
+        text (plan.irreducible ? t("These {count} rules can’t all be kept. Without any one of them, the others can. The week may have other clashes too.", count=plan.conflict.length) : t("These {count} rules clash. A smaller set may exist: the time ran out.", count=plan.conflict.length)) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="schedule-clash-size"
       view display="grid" grid-template-columns="repeat(auto-fill, minmax(15rem, 1fr))" gap="space.xs space.lg" min-width=0 role="list" aria-label=t("Rules that clash") testId="schedule-clash-rules"
         for r in plan.conflict key=r.key
           text clashText(r) font="type.row" role="listitem" min-width=0 overflow-wrap="anywhere"

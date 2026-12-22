@@ -115,7 +115,7 @@ export const messages = {
   "Then least overtime, then wishes": "ثم أقل عمل إضافي، ثم الرغبات",
   "Then lowest cost, then wishes": "ثم أقل تكلفة، ثم الرغبات",
   "These {count} rules clash. A smaller set may exist: the time ran out.": "تتعارض هذه القواعد وعددها {count}. قد توجد مجموعة أصغر: انتهى الوقت.",
-  "These {count} rules clash. Take any one away and a schedule exists.": "تتعارض هذه القواعد وعددها {count}. إذا أُزيلت أي واحدة منها أصبح الجدول ممكنًا.",
+  "These {count} rules can’t all be kept. Without any one of them, the others can. The week may have other clashes too.": "تتعارض هذه القواعد وعددها {count}. إذا أُزيلت أي واحدة منها أمكن الالتزام بالبقية. قد توجد في الأسبوع تعارضات أخرى.",
   "This shift stays on {day}. Move it to another person.": "تبقى هذه الوردية يوم {day}. انقلها إلى شخص آخر.",
   "Time": "الوقت",
   "Time limit": "انتهى الوقت المسموح",
