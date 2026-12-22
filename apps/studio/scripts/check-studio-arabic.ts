@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import { noWords } from "../exact/phrase.ts"
+import { localizeModel, projectModel } from "../exact/generated-model.ts"
 import { messages as pageMessages } from "../exact/page-text-ar.ts"
 import { messages as pipelineMessages } from "../exact/pipeline-ar.ts"
 import { messages as workMessages } from "../exact/work-ar.ts"
@@ -39,6 +40,14 @@ none("A starter offered in Studio has no Arabic name or summary.", readdirSync(p
 
 none("A heading of the release review has no Arabic.", readdirSync(import.meta.dir).filter(file => file.endsWith(".ts")).flatMap(file =>
   [...readFileSync(join(import.meta.dir, file), "utf8").matchAll(/\breleaseGroup\("([^"]+)"/g)].map(match => match[1]!).filter(text => /[A-Za-z]/.test(arabicText(text, noWords)))))
+
+const stages = ["draft", "pending", "approved"]
+const kind = (name: string, fields: Record<string, unknown>, links = {}) => ({ kind: "entity", payload: { extensions: { "norn.v2/1.0.0": { object: { name: "shop." + name, properties: fields, links, unique: [["ref"]] } } } } })
+const staged = [kind("Order", { ref: { type: { kind: "text" } }, stage: { type: { kind: "enum", values: stages } } }),
+  kind("StepEvent", { ref: { type: { kind: "text" } }, from_stage: { type: { kind: "text" } }, to_stage: { type: { kind: "text" } } }, { record: { target: "shop.Order", cardinality: { to: "one" } } })]
+const steps = localizeModel(projectModel(staged), Object.fromEntries(stages.map((stage, at) => ["enumValue:shop.Order.stage=" + stage, "مرحلة " + at])))
+  .objects.find(object => object.type === "shop.StepEvent")
+none("A step does not use its record's Arabic stage names.", steps ? ["from_stage", "to_stage"].flatMap(key => stages.filter((stage, at) => steps.fields.find(field => field.key === key)?.values[stage] !== "مرحلة " + at).map(stage => key + "=" + stage)) : ["No steps"])
 
 const studio = await sampleStudio()
 try {
