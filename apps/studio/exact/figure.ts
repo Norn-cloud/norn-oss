@@ -7,7 +7,7 @@ export type Show = (value: number) => string
 export type LimitData = { ready: boolean; state: "under" | "at" | "over"; value: string; limit: string; gap: string; fill: number; mark: number }
 export type PartInput = { id: string; label: string; value: Reading; tone?: string }
 export type Part = { id: string; label: string; shown: string; tone: string; share: number }
-export type PartsData = { ready: boolean; total: string; rest: string; over: string; mark: number; parts: Part[] }
+export type PartsData = { ready: boolean; total: string; rest: string; over: string; begun: boolean; mark: number; parts: Part[] }
 export type TrendStop = { id: string; label: string; shown: string; x: number; y: number }
 export type TrendData = { ready: boolean; current: number; turn: "" | "up" | "down" | "same"; change: string; since: string; low: string; high: string; line: ChartSeries; stops: TrendStop[] }
 export type MarksData = { ready: boolean; state: "same" | "more" | "less"; expected: string; actual: string; gap: string; low: string; high: string; from: number; to: number; start: number; span: number; allowed: string; broken: boolean; room: number }
@@ -42,9 +42,9 @@ export function partsBar(input: { total: Reading; parts: readonly PartInput[]; s
   const tones = input.parts.map((part, i) => knownTone(part.tone, seriesTones[i]!))
   const values = [input.total, ...input.parts.map(part => part.value)]
   if (!input.parts.length || !known(values) || values[0]! <= 0 || values.some(value => value! < 0))
-    return { ready: false, total: "", rest: "", over: "", mark: 0, parts: [] }
+    return { ready: false, total: "", rest: "", over: "", begun: false, mark: 0, parts: [] }
   const [total = 0, ...held] = values as number[], sum = Number(held.reduce((a, value) => a + value, 0).toPrecision(15)), rest = minus(total, sum), reach = Math.max(total, sum)
-  return { ready: true, total: input.show(total), rest: rest > 0 ? input.show(rest) : "", over: rest < 0 ? input.show(-rest) : "", mark: round(total / reach * 100),
+  return { ready: true, total: input.show(total), rest: rest > 0 ? input.show(rest) : "", over: rest < 0 ? input.show(-rest) : "", begun: sum > 0, mark: round(total / reach * 100),
     parts: input.parts.map((part, i) => ({ id: part.id, label: part.label, shown: input.show(held[i]!), tone: tones[i]!, share: round(held[i]! / reach * 100) })) }
 }
 

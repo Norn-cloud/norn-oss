@@ -1290,6 +1290,8 @@ export const messages = {
   "over the": "فوق",
   "Exactly at the": "عند",
   "left before the": "متبقية قبل",
+  "nothing yet": "لا شيء بعد",
+  "Nothing yet": "لا شيء بعد",
   "Nothing left of": "لم يتبقَّ شيء من",
   "no change since": "بلا تغيير منذ",
   "up": "ارتفع",
