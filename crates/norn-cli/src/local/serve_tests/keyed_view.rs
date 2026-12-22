@@ -11,13 +11,18 @@ const ARCHIVE: &str = include_str!("../../../tests/fixtures/v2/keyed_view.ts");
 
 type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn signed(issuer: &TestHostIssuer, role: &str) -> Test<String> {
+fn signed(issuer: &TestHostIssuer, role: &str, attributes: &Value) -> Test<String> {
     let mut claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
     *claims.pointer_mut("/norn/role").ok_or("no role")? = json!("member");
     *claims
         .pointer_mut("/norn/domainRoles")
         .ok_or("no domain roles")? = json!([role]);
     *claims.get_mut("sub").ok_or("no subject")? = json!(role);
+    claims
+        .pointer_mut("/norn")
+        .and_then(Value::as_object_mut)
+        .ok_or("no claims")?
+        .insert("attributes".to_owned(), attributes.clone());
     Ok(format!("Bearer {}", issuer.sign_jwt(&claims)))
 }
 
@@ -42,7 +47,7 @@ fn run_with(
     source: &str,
     check: impl FnOnce(&dyn Fn(&str, &str, &str, u16) -> Test<Value>) -> Test,
 ) -> Test {
-    serve(source, |call| {
+    serve(source, &json!({}), |call| {
         for index in 0..=2 {
             call(
                 "clerk",
@@ -60,6 +65,7 @@ fn run_with(
 
 fn serve(
     source: &str,
+    attributes: &Value,
     check: impl FnOnce(&dyn Fn(&str, &str, &str, &str, u16) -> Test<Value>) -> Test,
 ) -> Test {
     let issuer = TestHostIssuer::from_seed([8_u8; 32], "lookup");
@@ -86,7 +92,7 @@ fn serve(
     )
     .map_err(boot_err)?;
     let call = |role: &str, path: &str, query: &str, body: &str, status: u16| -> Test<Value> {
-        let auth = signed(&issuer, role)?;
+        let auth = signed(&issuer, role, attributes)?;
         let verb = if body.is_empty() { "GET" } else { "POST" };
         let request = make_request(verb, path, query, &[("authorization", &auth)], body);
         let response = dispatch_serve(&cell, &state, &request);
@@ -102,10 +108,15 @@ fn capability_and_snapshot_routes_enforce_the_mandate() -> Test {
         "{}{}",
         include_str!("../../../tests/fixtures/decision_basis.ts.txt"),
         r#"
-export const issue = Norn.action(d, { id: "issue", produces: { mandate: Mandate }, decide: (ctx) => ({ write: { mandate: { company_id: "north", branch_id: "east", principal_id: ctx.actor.id, action_id: "ops.finish", grant_state: ctx.input.state, valid_from: "2020-01-01", valid_until: "2099-01-01" } } }) })
+export const issue = Norn.action(d, { id: "issue", produces: { mandate: Mandate }, decide: ctx => ({ write: { mandate: { company_id: "north", branch_id: "east", principal_id: ctx.actor.id, action_id: "ops.finish", grant_state: "active", valid_from: "2020-01-01", valid_until: "2099-01-01" } } }) })
 "#
     );
-    serve(&source, |call| {
+    let held = json!({
+        "mandate_org": "org_demo", "mandate_env": "dev", "mandate_type": "ops.Mandate",
+        "mandate_id": "held", "mandate_version": "1", "mandate_action": "ops.finish",
+        "company_id": "north", "branch_id": "east",
+    });
+    serve(&source, &held, |call| {
         let run = |action: &str, body: &Value, status| {
             let path = format!("/v2/actions/ops.{action}");
             call("staff", &path, Q_DEV, &body.to_string(), status)
@@ -115,15 +126,19 @@ export const issue = Norn.action(d, { id: "issue", produces: { mandate: Mandate 
             &json!({"ids": {"entry": "e1"}, "input": {"company": "north", "branch": "east"}, "idempotencyKey": "e1"}),
             200,
         )?;
-        for (state, decision, status) in [("active", "allow", 200), ("revoked", "deny", 403)] {
+        for (mandate, decision, status) in [("held", "allow", 200), ("other", "deny", 403)] {
             run(
                 "issue",
-                &json!({"ids": {"mandate": state}, "input": {"state": state}, "idempotencyKey": state}),
+                &json!({"ids": {"mandate": mandate}, "input": {}, "idempotencyKey": mandate}),
                 200,
             )?;
-            let finish = json!({"ids": {"entry": "e1", "mandate": state}, "input": {}, "idempotencyKey": "finish"});
+            let finish = json!({"ids": {"entry": "e1", "mandate": mandate}, "input": {}, "idempotencyKey": "finish"});
             let token = run("finish/capability", &finish, 200)?;
-            assert_eq!(token.pointer("/claims/decision"), Some(&json!(decision)));
+            assert_eq!(
+                token.pointer("/claims/decision"),
+                Some(&json!(decision)),
+                "{mandate}"
+            );
             run("finish/snapshot", &finish, status)?;
         }
         Ok(())
