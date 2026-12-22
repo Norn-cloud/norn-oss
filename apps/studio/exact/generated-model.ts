@@ -657,7 +657,7 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
   return spec
 }
 
-export type EntryPoint = { action: string; page: string; object: string; scope: "record" | "list" | "desk" }
+export type EntryPoint = { action: string; page: string; object: string; scope: "record" | "list" }
 export type DeskPage = { id: string; source: string; actions: readonly string[] }
 
 export function withDesks(model: MemberModel, pages: readonly DeskPage[]): MemberModel {
@@ -677,16 +677,21 @@ export const generatedPageId = (type: string) => {
 export function entryPoints(model: MemberModel): EntryPoint[] {
   const shown = new Set(model.domains.flatMap(domain => domain.objects))
   const desks = new Map(model.objects.filter(object => object.desk).map(object => [object.type, object.desk]))
-  const point = (action: GeneratedAction, object: string, scope: "record" | "list"): EntryPoint => desks.has(object)
-    ? { action: action.id, page: desks.get(object)!, object, scope: "desk" } : { action: action.id, page: generatedPageId(object), object, scope }
-  return model.actions.flatMap((action): EntryPoint[] => {
-    if (action.desk) return [{ action: action.id, page: action.desk, object: action.bindings[0]?.objectType ?? "", scope: "desk" }]
+  const sources = new Map([...desks].map(([type, desk]) => [desk, type]))
+  const point = (action: GeneratedAction, object: string, scope: "record" | "list"): EntryPoint =>
+    ({ action: action.id, page: desks.get(object) ?? generatedPageId(object), object, scope })
+  const natural = (action: GeneratedAction): EntryPoint | undefined => {
     const target = action.bindings.find(binding => binding.mode !== "produce" && shown.has(binding.objectType))
-    if (target) return [point(action, target.objectType, "record")]
+    if (target) return point(action, target.objectType, "record")
     const produced = action.bindings.find(binding => shown.has(binding.objectType))
     const own = model.domains.find(domain => domain.id === action.domain)?.objects ?? []
     const fallback = produced?.objectType ?? own.find(type => !desks.has(type)) ?? own[0]
-    return fallback ? [point(action, fallback, "list")] : []
+    return fallback ? point(action, fallback, "list") : undefined
+  }
+  return model.actions.flatMap((action): EntryPoint[] => {
+    const way = natural(action), source = sources.get(action.desk)
+    if (!way) return []
+    return way.scope === "list" && source && source !== way.object ? [way, point(action, source, "list")] : [way]
   })
 }
 

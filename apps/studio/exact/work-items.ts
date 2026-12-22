@@ -128,6 +128,7 @@ export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
 
 export type Offer = {
+  bind?: (command: Command) => import("./work-pages.ts").WorkBinding
   action: string
   id: string
   label: string

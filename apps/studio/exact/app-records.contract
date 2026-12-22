@@ -1055,10 +1055,8 @@ component HistoryTimeline
       if !current(result)
         Skeleton(still=viewport.prefersReducedMotion, tid="history-loading")
           for step in [1, 2, 3] key=step
-            TimelineStep(tone="viz.track")
-              SkeletonLine(size="strong", width=(step == 2 ? "34%" : "42%"))
-              SkeletonLine(size="meta", width="58%")
-              SkeletonLine(size="meta", width="36%")
+            SkeletonLine(size="strong", width=(step == 2 ? "34%" : "42%"))
+            SkeletonLine(size="meta", width="58%")
       else if failed(result)
         text "History unavailable in this workspace." font="type.row" color="ink.muted"
       else
@@ -1071,11 +1069,12 @@ component HistoryTimeline
             else
               column gap=0
                 for event in timeline.events key=event.id
-                  TimelineStep(tone="viz.violet")
-                    row gap=8 align-items="center" flex-wrap="wrap"
-                      text event.writer font="type.strong" flex=1
-                      text `Version ${event.version}` font="type.mono" color="ink.muted" direction="ltr"
-                    text `${event.recordedAt} · Commit ${event.commit}` font="type.meta" color="ink.muted"
+                  column gap="space.sm" min-width=0 padding-top="space.lg" padding-bottom="space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
+                    row gap="space.md" align-items="center" flex-wrap="wrap"
+                      text event.writer font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
+                      if event.version > 0
+                        text `Version ${event.version}` font="type.mono" color="ink.muted" direction="ltr"
+                    text (event.version > 0 ? `${event.recordedAt} · Commit ${event.commit}` : event.recordedAt) font="type.meta" color="ink.muted"
                     if event.source != "Source details unavailable"
                       text `Source · ${event.source}` font="type.row"
                       if event.document != ""
@@ -1083,18 +1082,6 @@ component HistoryTimeline
                       text `Mapping · ${event.mapping}` font="type.meta" color="ink.muted"
               if timeline.truncated
                 text "Earlier versions were omitted by the history limit." font="type.meta" color="ink.muted"
-
-component TimelineStep
-  props
-    tone: string
-  slot
-  view
-    row gap=12 min-height=92
-      column width=18 align-items="center"
-        view width=9 height=9 border-radius=5 background-color=tone margin-top=6
-        view flex=1 width=1 background-color="line.hairline"
-      column flex=1 gap=7 padding-bottom=18
-        children
 
 component RecordAssistant
   props

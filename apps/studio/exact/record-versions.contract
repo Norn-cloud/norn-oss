@@ -83,7 +83,19 @@ component RecordVersions
         match first(sets)
           case some(set)
             if set.partial
-              PartialHistory(days=set.days, truncated=set.truncated)
+              column gap="space.lg" min-width=0 testId="versions-partial"
+                text t("Partial history") font="type.strong" role="heading" aria-level=3
+                text t("Some of this record’s fields aren’t shared with you, so its versions can’t be shown. These are the days when a field you can see changed.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                if set.days.length == 0
+                  text t("No changes to the fields you can see.") font="type.row" color="ink.muted"
+                else
+                  column role="list" min-width=0
+                    for entry in set.days key=entry.id
+                      row role="listitem" gap="space.xl" align-items="baseline" flex-wrap="wrap" min-width=0 padding-top="space.lg" padding-bottom="space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
+                        text entry.day font="type.strong"
+                        text entry.changed font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
+                if set.truncated
+                  text t("Older activity is not shown.") font="type.meta" color="ink.muted"
             else if set.stops.length > 0
               VersionSlider(set=set, dir=writing.dir)
               children
@@ -91,25 +103,6 @@ component RecordVersions
               children
           case none
             children
-
-component PartialHistory
-  props
-    days: VersionDay[]
-    truncated: bool
-  view
-    column gap="space.lg" min-width=0 testId="versions-partial"
-      text t("Partial history") font="type.strong" role="heading" aria-level=3
-      text t("Some of this record’s fields aren’t shared with you, so its versions can’t be shown. These are the days when a field you can see changed.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
-      if days.length == 0
-        text t("No changes to the fields you can see.") font="type.row" color="ink.muted"
-      else
-        column role="list" min-width=0
-          for entry in days key=entry.id
-            row role="listitem" gap="space.xl" align-items="baseline" flex-wrap="wrap" min-width=0 padding-top="space.lg" padding-bottom="space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
-              text entry.day font="type.strong"
-              text entry.changed font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
-      if truncated
-        text t("Older activity is not shown.") font="type.meta" color="ink.muted"
 
 component VersionSlider
   props
@@ -163,15 +156,15 @@ component VersionSlider
             row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
               text t("Compare with") font="type.row" color="ink.muted"
               OptionPicker(items=stops.filter(s => s.version != at).map(s => PickItem(id=`${s.version}`, label=versionName(s.version) + " · " + stopTitle(s), note="")), selected=(against == at or against == 0 ? "" : `${against}`), label=t("Compare with"), empty=t("The version before"), entry=true, optional=true, typed=false, busy=false, hintId="", pick=compare, tid="version-compare")
-          column min-width=0 role="table" aria-label=t("Fields in the two versions") testId="version-fields"
-            row class=VersionRow role="row"
-              text t("Field") font="type.meta" color="ink.muted" role="columnheader"
+          column min-width=0 aria-label=t("Fields in the two versions") role="group" testId="version-fields"
+            row class=VersionRow aria-hidden=true
+              text t("Field") font="type.meta" color="ink.muted"
                 @media (max-width: 819px)
                   display="none"
-              text (base > 0 ? versionName(base) : t("Before it was created")) font="type.meta" color="ink.muted" role="columnheader" overflow-wrap="anywhere"
-              text versionName(at) font="type.meta" color="ink.muted" role="columnheader" overflow-wrap="anywhere"
+              text (base > 0 ? versionName(base) : t("Before it was created")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              text versionName(at) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             for field in stop.fields key=field.id
-              VersionLine(field=field, before=fieldAt(before, field.id), existed=(base > 0), changed=differs(fieldAt(before, field.id), field, at, from, to))
+              VersionLine(field=field, before=fieldAt(before, field.id), existed=(base > 0), changed=differs(fieldAt(before, field.id), field, at, from, to), was=(base > 0 ? versionName(base) : t("Before it was created")), now=versionName(at))
           if !set.complete
             text t("“Not shown” means the field changed later and its earlier value isn’t available to this page.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="version-gap"
           if set.truncated
@@ -183,12 +176,14 @@ component VersionLine
     before: VersionField[]
     existed: bool
     changed: bool
+    was: string
+    now: string
   view
-    row class=VersionRow role="row" background-color=(changed ? "fill.hover" : "transparent") testId=`version-field-${field.id}`
-      row gap="space.md" align-items="baseline" min-width=0 role="rowheader"
+    row class=VersionRow role="group" aria-label=fieldName(field) background-color=(changed ? "fill.hover" : "transparent") testId=`version-field-${field.id}`
+      row gap="space.md" align-items="baseline" min-width=0
         @media (max-width: 819px)
           grid-column="1 / -1"
         view class=Dot background-color=(changed ? "viz.amber" : "transparent") role="img" aria-label=(changed ? t("Changed") : "") aria-hidden=!changed
         text fieldName(field) font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
-      text beforeText(before, existed) font="type.row" color="ink.muted" role="cell" min-width=0 overflow-wrap="anywhere" direction=figure(field.kind) text-align="start"
-      text fieldText(field) font=(changed ? "type.strong" : "type.row") color=(known(field) ? "ink.primary" : "ink.muted") role="cell" min-width=0 overflow-wrap="anywhere" direction=figure(field.kind) text-align="start"
+      text beforeText(before, existed) aria-label=(was + ": " + beforeText(before, existed)) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere" direction=figure(field.kind) text-align="start"
+      text fieldText(field) aria-label=(now + ": " + fieldText(field)) font=(changed ? "type.strong" : "type.row") color=(known(field) ? "ink.primary" : "ink.muted") min-width=0 overflow-wrap="anywhere" direction=figure(field.kind) text-align="start"

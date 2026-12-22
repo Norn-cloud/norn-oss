@@ -600,19 +600,65 @@ function ordered(a: unknown, b: unknown) {
   return String(a ?? "").localeCompare(String(b ?? ""), undefined, { numeric: true })
 }
 
+const sameWork = (offers: readonly Offer[], action: string) => offers.filter(offer => offer.action === action && !offer.recovery)
+
+function completed(own: readonly Offer[], generated: readonly Offer[], english: boolean): Offer[] {
+  const adopted = own.map((offer): Offer => {
+    const model = generated.find(item => item.action === offer.action)
+    if (!model || offer.recovery || sameWork(own, offer.action).length !== 1) return { ...offer }
+    if (offer.field) return { ...model, id: offer.id, primary: offer.primary ?? false, optional: offer.optional ?? false }
+    return english ? { ...offer } : { ...offer, label: model.label, consequence: "", ...model.outcomes ? { outcomes: model.outcomes } : {} }
+  })
+  return [...adopted, ...generated.filter(offer => !sameWork(own, offer.action).length).map(offer => ({ ...offer, primary: false, optional: true }))]
+}
+
+export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAdapter): { page: WorkPage; adapter: WorkAdapter } {
+  const object = model.objects.find(item => item.type === page.source)
+  if (!object) return { page, adapter }
+  const generated = generatedAdapter(model, object)
+  if (!generated.actions.length) return { page, adapter }
+  const bindings = bindingsFor(model, generated, object.type)
+  return {
+    page: { ...page, bindings: [...page.bindings, ...bindings] },
+    adapter: { ...adapter, actions: [...new Set([...adapter.actions, ...generated.actions])],
+      stepNames: [...adapter.stepNames ?? [], ...generated.stepNames ?? []],
+      refusalMessage: code => adapter.refusalMessage?.(code) ?? generated.refusalMessage?.(code),
+      async load(context) {
+        const reads = new Map<string, Promise<CellRow[]>>()
+        const shared: WorkContext = { ...context, read: type => {
+          const held = reads.get(type) ?? context.read(type)
+          reads.set(type, held)
+          return held
+        } }
+        const [list, extra] = await Promise.all([adapter.load(shared), generated.load(shared).catch(() => null)])
+        if (!extra) return list
+        const english = /^en(-|$)/i.test(context.locale ?? "en")
+        const bound = (offers: readonly Offer[], scope: WorkScope) => offers.map(offer => ({ ...offer, bind: (command: Command) => generated.bind(command, scope) }))
+        const known = new Set(list.rows.map(row => row.id)), rows = new Map(extra.rows.map(row => [row.id, row]))
+        return { ...list, offers: completed(list.offers, bound(extra.offers, "setup"), english),
+          rows: [...list.rows.map(row => ({ ...row, offers: completed(row.offers, bound(rows.get(row.id)?.offers ?? [], "record"), english) })),
+            ...extra.rows.filter(row => !known.has(row.id) && row.offers.length).map(row => ({ ...row, attention: false, contributions: {},
+              offers: completed([], bound(row.offers, "record"), english) }))] }
+      } },
+  }
+}
+
+function bindingsFor(model: MemberModel, adapter: ReturnType<typeof generatedAdapter>, type: string): WorkBinding[] {
+  const points = entryPoints(model)
+  return adapter.actions.map(action => adapter.bind({ action, input: {},
+    ids: Object.fromEntries(model.actions.find(item => item.id === action)!.bindings.map(binding => [binding.name, "x"])) },
+    points.find(point => point.action === action && point.object === type)!.scope === "record" ? "record" : "setup"))
+}
+
 export function generatedPages(model: MemberModel) {
   const shown = model.domains.flatMap((domain, index) => domain.objects.map(type => ({ domain, type, accent: accents[index % accents.length]! })))
   return shown.flatMap(({ domain, type, accent }) => {
     const object = model.objects.find(item => item.type === type)!
     if (object.desk) return []
     const adapter = generatedAdapter(model, object)
-    const bindings = adapter.actions.map(action => {
-      const point = entryPoints(model).find(p => p.action === action && p.object === type)!
-      return adapter.bind({ action, ids: Object.fromEntries(model.actions.find(a => a.id === action)!.bindings.map(b => [b.name, "x"])), input: {} },
-        point.scope === "record" ? "record" : "setup")
-    })
+    const bindings = bindingsFor(model, adapter, type)
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
-      bindings: bindings.length ? bindings : [] }
+      bindings }
     const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: object.icon || (object.lifecycle ? "activity" : "list"),
       initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all" }
     return [{ adapter, page, app }]

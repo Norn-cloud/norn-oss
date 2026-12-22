@@ -1,0 +1,66 @@
+{
+  "parts": {
+    "choice": [
+      "PanelControl",
+      "OptionControl"
+    ],
+    "table": [
+      "Grid"
+    ],
+    "graph": [
+      "Graph"
+    ],
+    "file": [
+      "FileViewer"
+    ],
+    "history": [
+      "HistoryTimeline",
+      "RecordVersions"
+    ]
+  },
+  "existing": {
+    "choice": [
+      "Automation",
+      "FlowCanvas",
+      "FrameSpaces",
+      "KindPicker",
+      "ObjectGovernance",
+      "Preferences",
+      "ProvenanceWeave",
+      "Studio",
+      "StudioOptions",
+      "ViewRows",
+      "WorkField",
+      "WorkRecord",
+      "WorkspaceFrame"
+    ],
+    "table": [
+      "AccessMatrixView",
+      "DecisionTable",
+      "DirectDuties",
+      "HairlineTable",
+      "RecordTable",
+      "RecordTableEntry",
+      "SheetGrid",
+      "SkeletonTable",
+      "ViewTable"
+    ],
+    "graph": [
+      "FlowDiagram",
+      "LiveObjectGraph",
+      "OntologyMap",
+      "PipelineShowcase",
+      "ProvenanceWeave",
+      "ReviewWire",
+      "SampleObjectGraph",
+      "TypeMappings",
+      "TypeNeighbors"
+    ],
+    "file": [
+      "EvidenceMap"
+    ],
+    "history": [
+      "DepositHistory"
+    ]
+  }
+}
