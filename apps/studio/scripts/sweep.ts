@@ -14,6 +14,7 @@ export type Screen = {
   enter?:(page:Page)=>Promise<void>
   prepare:(page:Page)=>Promise<Locator>
   ready:(page:Page)=>Promise<void>
+  cold?:boolean
 }
 export type SweepConfig = {
   url:string
@@ -47,9 +48,9 @@ export type Result = {
   ms?:Timing
 }
 
-function startMeasurement() {
-  let begin = 0
-  window.addEventListener("click",() => { begin = performance.now() },{once:true,capture:true})
+function startMeasurement(cold = false) {
+  let begin = cold ? Math.max(performance.now(),1) : 0
+  if (!cold) window.addEventListener("click",() => { begin = performance.now() },{once:true,capture:true})
   const shifts:PerformanceEntry[] = []
   const collect = (entries:PerformanceEntry[]) => shifts.push(...entries)
   const tracker = new PerformanceObserver(list => collect(list.getEntries()))
@@ -65,7 +66,7 @@ function startMeasurement() {
       return [r.x,r.y,r.width,r.height].map(Math.round).join(",")
     }).join("/")
     const now = performance.now()
-    const signature = geometry + document.body.innerText
+    const signature = geometry + (document.body?.innerText ?? "")
     if (signature !== last) {
       if (last && begin && !content) content = now
       changed = now
@@ -130,7 +131,7 @@ function report(out:string, rows:Result[],errors:string[],timings:Timings) {
 <p>Click to first visible change and last geometry change, followed by 200 ms of stability.
 CLS excludes recent input. Stability excludes continuously animated decorations marked aria-hidden. Slow navigation uses 150 ms latency and 256 KB/s down, 64 KB/s up.</p>
 <p>Each screen shows the median and minimum–maximum over three passes. Findings and media are from pass one.
-The gate compares the median of three per-pass peaks with the limit plus the measured noise band. CLS has no band and the target is below 0.1. Receipt measures action to confirmation.</p>
+The gate compares the median of three per-pass peaks with the limit plus the measured noise band. CLS has no band and the target is below 0.1. Receipt measures action to confirmation; the work receipt is compared with the base on the same machine instead of a fixed limit.</p>
 <details><summary>Group medians (minimum–maximum) / limit + band</summary><table>${table}</table></details>
 <label>Filter <input id="query" type="search" placeholder="Route, role or width"></label>
 <label><input id="problems" type="checkbox"> Only screens with findings</label>
@@ -157,6 +158,29 @@ async function capture(page:Page,target:Locator,ready:Screen["ready"],row:Result
     row.ms = await finish.evaluate(fn => fn())
   } finally { await finish.dispose() }
   if (pass === 1) Object.assign(row,await page.evaluate(detectGeometry))
+}
+
+async function captureCold(page:Page,target:Locator,ready:Screen["ready"],row:Result) {
+  await target.click()
+  await ready(page)
+  await page.addInitScript(`if (window === top) window.sweepCold = (${startMeasurement})(true)`)
+  await page.reload({waitUntil:"domcontentloaded"})
+  await ready(page)
+  row.ms = await page.evaluate<Timing>("window.sweepCold()")
+}
+
+async function testCold(browser:Browser) {
+  for (const late of [false,true]) {
+    const page = await browser.newPage()
+    try {
+      await page.route("http://cold.test/",route => route.fulfill({contentType:"text/html",
+        body:`<!doctype html><button>Open</button><div id=late></div><p>Records</p>${late ? "<script>setTimeout(() => { document.querySelector('#late').style.height = '60px' },120)</script>" : ""}`}))
+      await page.goto("http://cold.test/")
+      const row:Result = {key:"",group:"",route:"",viewport:{width:1280,height:720},locale:"en",theme:"light",findings:[],screenshot:""}
+      await captureCold(page,page.getByRole("button"),page => page.waitForTimeout(200),row)
+      assert.equal(row.ms!.cls! > 0,late)
+    } finally { await page.close() }
+  }
 }
 
 async function tabs(page:Page,parent:Result,out:string,rows:Result[],pass:number) {
@@ -200,6 +224,7 @@ async function measure(browser:Browser,config:SweepConfig,out:string,rows:Result
     let page:Page|undefined
     let role = ""
     for (const screen of screens) {
+      if (screen.cold && (locale !== "en" || theme !== "light")) continue
       const group = [screen.role,screen.route,screen.state].join(" · ")
       const key = [group,width,locale,theme,slow ? "slow" : "local"].join(" · ")
       const row:Result = {key,group,route:screen.route,viewport,locale,theme,screenshot:"",findings:[]}
@@ -220,7 +245,9 @@ async function measure(browser:Browser,config:SweepConfig,out:string,rows:Result
             await cdp.send("Network.emulateNetworkConditions",{offline:false,latency:150,downloadThroughput:256000,uploadThroughput:64000})
           }
         }
-        await capture(page,await screen.prepare(page),screen.ready,row,pass)
+        const target = await screen.prepare(page)
+        if (screen.cold) await captureCold(page,target,screen.ready,row)
+        else await capture(page,target,screen.ready,row,pass)
       } catch (e) {
         row.error = String(e)
         role = ""
@@ -246,6 +273,7 @@ export async function runSweep(config:SweepConfig) {
     const fixture = await browser.newPage()
     try {
       await testGeometry(fixture)
+      await testCold(browser)
       console.log("Geometry fixtures passed")
     } catch (error) {
       console.error(error)

@@ -90,9 +90,8 @@ jobs:
           bash scripts/exact-studio.sh sweep-work
           node node_modules/playwright-core/cli.js install chromium --only-shell
           bun scripts/check-exact-ui.ts --sweep
-      - name: Compare slow screens with the base on this machine
+      - name: Compare the work receipt and slow screens with the base on this machine
         if: ${{ !cancelled() && inputs.tests }}
-        continue-on-error: true
         env:
           TEST_BASE: ${{ inputs.tests }}
           SWEEP_COMPARE: ${{ inputs.timings }}
