@@ -1,5 +1,21 @@
-export type Cardinality = { kind: "scalar" } | { kind: "fixed"; size: number } | { kind: "collection" }
-export type Presentation = "metric" | "pills" | "cards" | "picker" | "table" | "list-detail" | "gallery" | "graph"
+import type { CoreType, GeneratedAction, GeneratedObject } from "./generated-model.ts"
+
+export type Trait = "status" | "dates" | "files"
+export type Cardinality =
+  | { kind: "scalar" }
+  | { kind: "fixed"; size: number }
+  | { kind: "collection"; has?: readonly Trait[] }
+  | { kind: "series" }
+  | { kind: "tree" }
+  | { kind: "graph" }
+  | { kind: "rules" }
+  | { kind: "cross" }
+  | { kind: "form"; staged: boolean }
+  | { kind: "file"; many: boolean }
+  | { kind: "history" }
+export type Shape = Cardinality["kind"]
+export type Presentation = "metric" | "chart" | "pills" | "cards" | "picker" | "grouped-list" | "table" | "list-detail" | "board" |
+  "calendar" | "timeline" | "gallery" | "tree-table" | "graph" | "rule-table" | "grid" | "form" | "steps" | "viewer" | "versions"
 export type Limits = Readonly<{ pills: number; cards: number; preview: number; graph: number }>
 
 const limitBounds = { pills: 6, cards: 6, preview: 24, graph: 200 } as const
@@ -41,34 +57,127 @@ export function uiLimits(env: Readonly<Record<string, string | undefined>> = {})
   })
 }
 
+const traits: readonly Trait[] = ["status", "dates", "files"]
+const plainShapes: readonly string[] = ["scalar", "collection", "series", "tree", "graph", "rules", "cross", "history"]
+const flags: Readonly<Record<string, string>> = { form: "staged", file: "many" }
+const views: readonly Presentation[] = ["metric", "chart", "pills", "cards", "picker", "grouped-list", "table", "list-detail", "board",
+  "calendar", "timeline", "gallery", "tree-table", "graph", "rule-table", "grid", "form", "steps", "viewer", "versions"]
+
+function validTraits(value: unknown) {
+  return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype &&
+    Reflect.ownKeys(value).length === value.length + 1 && new Set(value).size === value.length && value.every(item => traits.includes(item))
+}
+
 function validateCardinality(source: Cardinality): Cardinality {
   if (!source || typeof source !== "object" || Array.isArray(source)) throw Error("Invalid declared cardinality")
   const kind = Object.getOwnPropertyDescriptor(source,"kind")
   if (!kind || !Object.hasOwn(kind,"value")) throw Error("Invalid declared cardinality")
-  if (source.kind === "scalar" && exactDataKeys(source, ["kind"])) return source
-  if (source.kind === "collection" && exactDataKeys(source, ["kind"])) return source
+  if (plainShapes.includes(source.kind) && exactDataKeys(source, ["kind"])) return source
+  if (source.kind === "collection" && exactDataKeys(source, ["kind", "has"]) && validTraits(source.has)) return source
   if (source.kind === "fixed" && exactDataKeys(source, ["kind", "size"]) &&
       Number.isSafeInteger(source.size) && source.size >= 0) return source
+  const flag = Object.hasOwn(flags, source.kind) ? flags[source.kind]! : ""
+  if (flag && exactDataKeys(source, ["kind", flag]) &&
+      typeof (source as unknown as Record<string, unknown>)[flag] === "boolean") return source
   throw Error("Invalid declared cardinality")
 }
 
-export function requirePresentation(source: Cardinality, view: Presentation, limits: Limits = uiLimits()) {
+export function presentations(source: Cardinality, limits: Limits = uiLimits()): readonly [Presentation, ...Presentation[]] {
   const bounded = validateLimits(limits)
-  const cardinality = validateCardinality(source)
-  if (!("metric pills cards picker table list-detail gallery graph".split(" ").includes(view)))
-    throw Error("Unknown presentation")
-  if (cardinality.kind === "scalar" && view === "metric") return
-  if (cardinality.kind === "fixed") {
-    if (cardinality.size > 0 && ((view === "pills" && cardinality.size <= bounded.pills) ||
-        (view === "cards" && cardinality.size <= bounded.cards))) return
+  const shape = validateCardinality(source)
+  switch (shape.kind) {
+    case "scalar": return ["metric"]
+    case "fixed": {
+      const cards: Presentation[] = shape.size > 0 && shape.size <= bounded.cards ? ["cards"] : []
+      if (shape.size > 0 && shape.size <= bounded.pills) return ["pills", ...cards, "picker"]
+      return ["grouped-list", ...cards, "picker", "table"]
+    }
+    case "collection": {
+      const has = new Set(shape.has)
+      return ["table", "list-detail", "picker", ...has.has("status") ? ["board" as const] : [],
+        ...has.has("dates") ? ["calendar" as const, "timeline" as const] : [], ...has.has("files") ? ["gallery" as const] : []]
+    }
+    case "series": return ["chart", "table"]
+    case "tree": return ["tree-table", "graph"]
+    case "graph": return ["graph", "table"]
+    case "rules": return ["rule-table"]
+    case "cross": return ["grid", "table"]
+    case "form": return shape.staged ? ["form", "steps"] : ["form"]
+    case "file": return shape.many ? ["viewer", "gallery"] : ["viewer"]
+    case "history": return ["versions", "table"]
   }
-  if ((cardinality.kind === "collection" || cardinality.kind === "fixed") &&
-      (view === "table" || view === "list-detail" || view === "gallery" || view === "picker" || view === "graph")) return
-  throw Error("UI cardinality: " + cardinality.kind + " cannot use " + view)
 }
 
-function optionSet<T>(source: Exclude<Cardinality, {kind:"scalar"}>, items: T[], limits: Limits) {
-  const cardinality = validateCardinality(source) as Exclude<Cardinality, {kind:"scalar"}>
+export function requirePresentation(source: Cardinality, view: Presentation, limits: Limits = uiLimits()) {
+  const allowed = presentations(source, limits)
+  if (!views.includes(view)) throw Error("Unknown presentation")
+  if (!allowed.includes(view)) throw Error("UI cardinality: " + source.kind + " cannot use " + view)
+}
+
+export function chosenPresentation(source: Cardinality, chosen: string | undefined, limits: Limits = uiLimits()): Presentation {
+  const allowed = presentations(source, limits)
+  return allowed.find(view => view === chosen) ?? allowed[0]
+}
+
+type ShapedObject = Pick<GeneratedObject, "type" | "fields" | "links" | "lifecycle">
+export type RelationShape = { through: string; target: string; shape: Extract<Cardinality, { kind: "tree" | "graph" }> }
+
+const inner = (type: CoreType): CoreType => type.kind === "option" ? inner(type.inner) : type
+
+export function fieldShape(type: CoreType): Cardinality | null {
+  const plain = inner(type)
+  if (plain.kind === "bool") return { kind: "fixed", size: 2 }
+  if (plain.kind === "enum") return { kind: "fixed", size: plain.values.length }
+  if (plain.kind === "list") return { kind: "collection" }
+  return plain.kind === "int" || plain.kind === "decimal" || plain.kind === "quantity" ? { kind: "scalar" } : null
+}
+
+export function isFile(object: Pick<GeneratedObject, "fields">) {
+  const text = (name: RegExp) => object.fields.some(field => inner(field.type).kind === "text" && name.test(field.key))
+  return text(/^(media|content|mime)_type$/) && text(/(^|_)(uri|url|digest)$/)
+}
+
+export function objectShape(object: ShapedObject): Extract<Cardinality, { kind: "collection" | "tree" }> {
+  if (object.links.some(link => link.target === object.type && !link.many)) return { kind: "tree" }
+  const has: Trait[] = []
+  if (object.lifecycle || object.fields.some(field => field.key === "status" && inner(field.type).kind === "enum" && !field.marking)) has.push("status")
+  if (object.fields.some(field => (inner(field.type).kind === "date" || inner(field.type).kind === "instant") && !field.marking)) has.push("dates")
+  if (isFile(object)) has.push("files")
+  return has.length ? { kind: "collection", has } : { kind: "collection" }
+}
+
+export function relationShapes(objects: readonly ShapedObject[]): RelationShape[] {
+  return objects.flatMap(object => {
+    const single = object.links.filter(link => !link.many)
+    return [...new Set(single.map(link => link.target))].flatMap((target): RelationShape[] => {
+      const count = single.filter(link => link.target === target).length
+      if (target === object.type) return [{ through: object.type, target, shape: { kind: count === 1 ? "tree" : "graph" } }]
+      if (count < 2) return []
+      const parts = count === 2 && object.fields.some(field => inner(field.type).kind === "quantity")
+      return [{ through: object.type, target, shape: { kind: parts ? "tree" : "graph" } }]
+    })
+  })
+}
+
+export function actionShape(action: Pick<GeneratedAction, "needs">): Extract<Cardinality, { kind: "form" }> {
+  return { kind: "form", staged: action.needs.some(need => !!need.other && need.other.binding !== need.binding) }
+}
+
+export function recordFile(object: Pick<GeneratedObject, "fields">): Extract<Cardinality, { kind: "file" }> | null {
+  return isFile(object) ? { kind: "file", many: false } : null
+}
+
+export const declaredShapes = {
+  access: { kind: "cross" },
+  rules: { kind: "rules" },
+  workflow: { kind: "graph" },
+  lineage: { kind: "graph" },
+  relations: { kind: "graph" },
+  versions: { kind: "history" },
+} as const satisfies Readonly<Record<string, Cardinality>>
+
+function optionSet<T>(source: Extract<Cardinality, {kind:"fixed" | "collection"}>, items: T[], limits: Limits) {
+  const cardinality = validateCardinality(source) as Extract<Cardinality, {kind:"fixed" | "collection"}>
   const bounded = validateLimits(limits)
   if (!Array.isArray(items)) throw Error("Expected option array")
   if (cardinality.kind === "fixed" && cardinality.size !== items.length) throw Error("Declared option count changed")

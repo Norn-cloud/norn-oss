@@ -3,7 +3,7 @@ import { defaultPipeline } from "../exact/pipeline.ts"
 import { workflowConnection, workflowDiagnostics } from "../exact/flow-graph.ts"
 import { testPath } from "./studio-tests.ts"
 import { additional } from "./studio-rules.ts"
-import { bool, choice, directions, entry, fieldValue, keyFor, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
+import { bool, choice, directions, entry, fieldValue, keyFor, names, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 
 const kinds = [choice("text","Text"),choice("int","Whole number"),choice("bool","Yes or no"),choice("date","Date")]
 const describe = (options: {id:string;label:string}[], key: string) => options.find(o => o.id === key)?.label ?? key
@@ -111,8 +111,8 @@ export function modelWorkflow(f: Form, ctx: Active) {
   if (connect) f.heading("Connect " + connect.from + " → " + connect.to,"Name the step and choose who can run it. The connection is only a preview until you add the step.")
   else f.heading(step?.label ?? (branch ? "Add branch from " + branch : "New step"),step ? "Action key · " + step.key : "Choose the current stage and name the next one.")
   identify(f,"Action label",step)
-  f.select("from","From stage",(connect ? [connect.from] : stages).map(stage => choice(stage)),step?.from ?? (branch || initial))
-  if (connect) f.select("to","Next stage",[choice(connect.to)],connect.to)
+  f.select("from","From stage",(connect ? [connect.from] : stages).map(stage => choice(stage,names(stage))),step?.from ?? (branch || initial))
+  if (connect) f.select("to","Next stage",[choice(connect.to,names(connect.to))],connect.to)
   else f.field("to","Next stage",step?.to,[],"Use a lowercase key such as approved or needs_changes.")
   f.select("role","Who can run this step",roleOptions,step?.role)
   f.select("independent","Require a different person",yesNo,bool(step?.independent),"The creator and the last person to change this record cannot run an independent step.")

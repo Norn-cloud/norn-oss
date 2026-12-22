@@ -1,4 +1,5 @@
 import type { studioIntent } from "../exact/intent.ts"
+import type { ruleValue, ruleView } from "../exact/rule-sentence.ts"
 import type { studioLayout } from "../exact/layout-preview.ts"
 import { admitDefinition } from "./screen-admission.ts"
 import type { HostBinding, Surface } from "../exact/bindings.ts"
@@ -11,18 +12,23 @@ const n = "number" as const
 const b = "boolean" as const
 const u = "unknown" as const
 const intentArity: Required<Parameters<typeof studioIntent>>["length"] = 6
+const ruleArity: Parameters<typeof ruleView>["length"] = 4
+const ruleValueArity: Parameters<typeof ruleValue>["length"] = 4
 const layoutArity: Required<Parameters<typeof studioLayout>>["length"] = 3
 
 export const hostOperations: HostBinding[] = [
   {id:"studioLayout",name:"studioLayout",effect:"local",arity:layoutArity,min_arity:layoutArity,arguments:[u,u,t],surfaces:web},
   {id:"studioIntent",name:"studioIntent",effect:"local",arity:intentArity,min_arity:intentArity,arguments:[t,t,t,u,u,u],surfaces:web},
+  {id:"ruleView",name:"ruleView",effect:"local",arity:ruleArity,min_arity:ruleArity,arguments:[t,u,u,t],surfaces:web},
+  {id:"ruleValue",name:"ruleValue",effect:"local",arity:ruleValueArity,min_arity:ruleValueArity,arguments:[t,t,t,t],surfaces:web},
   {id:"studioAppFile",name:"studioAppFile",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
   {id:"studioView",name:"studioView",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:web},
   {id:"studioEdit",name:"studioEdit",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,u],surfaces:web},
-  {id:"workInbox",name:"workInbox",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
+  {id:"workInbox",name:"workInbox",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web},
   {id:"workQueue",name:"workQueue",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,u],surfaces:web},
   {id:"checkStep",name:"checkStep",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web},
   {id:"submitStep",name:"submitStep",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web},
+  {id:"workReturn",name:"workReturn",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,t,u],surfaces:web},
   {id:"showProtected",name:"showProtected",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web},
   {id:"inspectImport",name:"inspectImport",effect:"read",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web},
   {id:"recordImport",name:"recordImport",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web},
@@ -33,8 +39,7 @@ export const hostOperations: HostBinding[] = [
   {id:"connectorRequirements",name:"connectorRequirements",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web},
   {id:"connectorChange",name:"connectorChange",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web},
   {id:"trySample",name:"trySample",effect:"action",arity:1,min_arity:1,arguments:[t],surfaces:web},
-  {id:"profile",name:"profile",effect:"read",arity:0,min_arity:0,arguments:[],surfaces:all},
-  {id:"profile.2",name:"profile",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:all},
+  {id:"profile",name:"profile",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:all},
   {id:"accounts",name:"accounts",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
   {id:"organizationDirectory",name:"organizationDirectory",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
   {id:"sessionChange",name:"sessionChange",effect:"action",arity:2,min_arity:2,arguments:[t,t],surfaces:web},

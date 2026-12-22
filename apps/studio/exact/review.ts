@@ -258,7 +258,7 @@ export type ReviewOption = {
 }
 
 export function reviewChoices(
-  source: Exclude<Cardinality, { kind: "scalar" }>,
+  source: Extract<Cardinality, { kind: "fixed" | "collection" }>,
   options: readonly ReviewOption[],
   limits: Limits = uiLimits(),
 ) {

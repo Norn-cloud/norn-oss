@@ -14,7 +14,7 @@ const SignedMinor = T.int({ lo: -1000000000000, hi: 1000000000000 })
 const Page = T.int({ lo: 1, hi: 999999 })
 const Line = T.int({ lo: 1, hi: 999999 })
 const Revision = T.int({ lo: 1, hi: 1000000 })
-const Principal = T.text({ maxBytes: 256 })
+const ReviewPrincipal = T.text({ maxBytes: 256 })
 const DuplicatePair = T.record({ page: Page, line: Line, duplicate_page: Page, duplicate_line: Line })
 const RowLocation = T.record({ page: Page, line: Line })
 const PageDigests = T.list(Digest, { maxLen: 100 })
@@ -31,9 +31,9 @@ export const ReconciliationCase = Norn.object(reconciliation, {
     revision: Revision,
     currency: T.currency(),
     status: T.enum(["pending", "confirmed", "correction_requested"]),
-    opened_by: Principal,
+    opened_by: ReviewPrincipal,
     opened_at: T.instant(),
-    decision_by: Principal,
+    decision_by: ReviewPrincipal,
     decision_reason: T.text({ maxBytes: 500 }),
     source_receipt_ref: Ref,
     source_evidence_key: Ref,

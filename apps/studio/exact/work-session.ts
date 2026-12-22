@@ -10,9 +10,10 @@ import { scopedPath } from "./installed.ts"
 import { businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
-import { generatedPages } from "./work-generated.ts"
+import { completeDesk, generatedPages } from "./work-generated.ts"
 import { hasLocale, localizeModel, withDesks, type MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
+import { speaker, spoken } from "./work-words.ts"
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>
 export const record = (value: unknown): value is Record<string, unknown> =>
@@ -125,7 +126,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][] }
+    memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -176,15 +177,25 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   const taken = new Set(active.pages.map(page => page.id))
   const desks = active.pages.map(page => ({ id: page.id, source: page.source, actions: page.bindings.map(binding => binding.action) }))
   const build = (source: MemberModel) => generatedPages(withDesks(source, desks)).filter(entry => !taken.has(entry.page.id))
-  let built = build(model)
-  const area = view.page === undefined ? "" : built.find(entry => entry.page.id === view.page)?.page.source.split(".")[0]
-  if (area !== undefined && !sameLanguage(view.locale, "en") && hasLocale(model, view.locale)) {
+  let shown = model, built = build(model)
+  const area = view.page === undefined ? "" : [...active.pages, ...built.map(entry => entry.page)].find(page => page.id === view.page)?.source.split(".")[0]
+  const english = sameLanguage(view.locale, "en")
+  if (area !== undefined && !english && hasLocale(model, view.locale)) {
     const labels = await areaLabels(send, active, area, view.locale).catch(() => null)
-    if (labels) built = build(localizeModel(model, labels))
+    if (labels) {
+      shown = localizeModel(model, labels)
+      built = build(shown)
+    }
   }
-  return { ...active, installed: [...active.installed, ...built.map(entry => entry.adapter)],
-    pages: [...active.pages, ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
-    generatedApps: built.map(entry => entry.app) }
+  const desked = withDesks(shown, desks), say = speaker(view.locale, model, shown)
+  const complete = active.pages.map(page => {
+    const adapter = active.installed.find(item => item.id === page.id)
+    return adapter ? completeDesk(desked, { ...page, title: say(page.title) }, english ? adapter : spoken(adapter, say)) : { page, adapter: undefined }
+  })
+  const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
+  return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
+    pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
+    generatedApps: built.map(entry => entry.app), say }
 }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false) {
@@ -296,7 +307,7 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
 export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string, view: LabelView = { locale: "en", page: "" }) {
   try {
     const response = await send("/api/me",readOptions)
-    if (!response.ok) throw Error("Session expired")
+    if (!response.ok) throw Error(response.status === 401 ? "Session expired" : "Workspace unavailable")
     const active = workSession(await response.json(),adapters)
     if (expected !== active.pin) throw Error("Workspace changed")
     return await withGenerated(send,active,view)
@@ -304,6 +315,51 @@ export async function currentWork(send: Send, adapters: readonly WorkAdapter[], 
     hideProtected()
     throw error
   }
+}
+
+async function workGate(send: Send, expected: string) {
+  const response = await send("/api/me", readOptions).catch(() => undefined)
+  if (response?.status === 401) return "expired"
+  if (!response?.ok) return ""
+  try {
+    const me: unknown = await response.json(), pin = JSON.parse(expected) as unknown[]
+    return record(me) && me.principal === pin[0] && me.revision === pin[4] && me.sessionPin === pin[5] ? "" : "changed"
+  } catch { return "changed" }
+}
+
+const draftLife = 12 * 60 * 60 * 1000
+const draftLimit = 12000
+const noDraft = { saved: "", page: "", record: "", step: "", value: "", answers: [] as { key: string; value: string }[] }
+
+function draftOwner(pin: string) {
+  const [actor, org, env] = JSON.parse(pin) as unknown[]
+  return JSON.stringify([text(actor), text(org), text(env)])
+}
+
+function draftFields(raw: unknown) {
+  if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 32) throw Error("Invalid draft")
+  return { value: raw.value, answers: raw.answers.map(item => {
+    if (!record(item) || typeof item.key !== "string" || typeof item.value !== "string") throw Error("Invalid draft")
+    return { key: item.key, value: item.value }
+  }) }
+}
+
+function heldDraft(pin: string, saved: string, now: number): typeof noDraft {
+  try {
+    const draft: unknown = JSON.parse(saved)
+    if (!record(draft) || draft.owner !== draftOwner(pin) || typeof draft.at !== "number" || now - draft.at > draftLife ||
+        typeof draft.record !== "string") return noDraft
+    return { saved, page: text(draft.page), record: draft.record, step: text(draft.step), ...draftFields(draft) }
+  } catch { return noDraft }
+}
+
+export async function workReturn(send: Send, pin: string, saved: string, page: string, id: string, step: string, form: unknown, now = Date.now()) {
+  if (page === "") return { gate: await workGate(send, pin), ...heldDraft(pin, saved, now) }
+  try {
+    const next = JSON.stringify({ owner: draftOwner(pin), at: now, page: text(page), record: id, step: text(step), ...draftFields(form) })
+    if (new TextEncoder().encode(JSON.stringify(next)).length > draftLimit) return { gate: "", ...noDraft }
+    return { gate: "", ...heldDraft(pin, next, now) }
+  } catch { return { gate: "", ...noDraft } }
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
