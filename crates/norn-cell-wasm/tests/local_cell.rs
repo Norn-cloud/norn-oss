@@ -925,6 +925,7 @@ fn dotted_hierarchy_query_ifc_and_unknown_markings_fail_closed() -> Res {
                 now_ms: 10,
                 scope_key: SCOPE.into(),
                 version: 1,
+                unpredictable: false,
             };
             let local = LocalCell::load(&defs_json, &serde_json::to_string(&snapshot)?)?;
             let answer = local.query_with_token(&query, Some(&token), 10);
@@ -1039,6 +1040,28 @@ fn capability_nonce_replay_is_rejected_while_idempotent_preflight_works() -> Res
         empty_pf.refusal.ok_or("empty nonce")?.code,
         "authz.token_invalid"
     );
+    Ok(())
+}
+
+#[test]
+fn a_partial_snapshot_is_never_used_to_predict() -> Res {
+    let (definitions, _) = fixture(&SigningKey::from_bytes(&[17; 32]));
+    let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
+    let mut partial = wasm::Snapshot::capture(&seeded()?, sup, &[], BTreeSet::new(), 10)?;
+    partial.unpredictable = true;
+    let mut local = LocalCell::load(&definitions, &serde_json::to_string(&partial)?)?
+        .fork(wasm::Overlay::default());
+    let turn = msg("reconcile_count", "t1");
+    for found in [
+        local.preflight(&turn, None, 10),
+        local.decide(&turn, None, 10).preflight,
+    ] {
+        assert!(!found.can_run && found.optimistic_preview.is_none());
+        assert_eq!(
+            found.refusal.ok_or("refusal")?.code,
+            "v2.wasm.unpredictable"
+        );
+    }
     Ok(())
 }
 

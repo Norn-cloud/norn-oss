@@ -36,6 +36,8 @@ pub struct Snapshot {
     pub scope_key: String,
     #[serde(default)]
     pub version: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpredictable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -148,6 +150,7 @@ impl Snapshot {
             now_ms,
             scope_key: String::new(),
             version: 0,
+            unpredictable: false,
         })
     }
 

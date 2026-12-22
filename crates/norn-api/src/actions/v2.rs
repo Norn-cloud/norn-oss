@@ -15,6 +15,7 @@ use norn_cell_wasm::{
     REFUSAL_FORMAT, RefusalV2, Snapshot, decide_with_catalog,
 };
 use norn_ir::access::{AccessIr, PolicyRoot};
+use norn_ir::v2::claims::BindingMode;
 use norn_ir::{MarkingId, RuntimeObject};
 use norn_kernel::authz::ScopeKey;
 use norn_kernel::{
@@ -271,9 +272,8 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         return Some((StatusCode::OK, rendered));
     }
     let subject = principal.subject.clone();
-    let Some((permitted, mut cell)) = permitted_cell(host, || {
-        message(action, verb, body.as_bytes())
-            .is_ok_and(|msg| hosted.permits(host, (actor, &subject), (&msg, body), now_ms))
+    let Some((sliced, mut cell)) = permitted_cell(host, || {
+        hosted.sliced_if_permitted(host, (actor, &subject), (action, verb, body), now_ms)
     }) else {
         return Some(refused(&internal()));
     };
@@ -281,7 +281,8 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
     let caller = Caller {
         principal,
         now_ms,
-        permitted,
+        permitted: sliced.is_some(),
+        sliced: sliced.unwrap_or_default(),
         readable: &readable,
     };
     Some(
@@ -295,19 +296,19 @@ fn head<E: SqlEngine>(cell: &Cell<E>) -> Option<u64> {
     cell.owner().read().head_commit_seq().ok()
 }
 
-fn permitted_cell<E: SqlEngine>(
+fn permitted_cell<E: SqlEngine, T>(
     host: &DevHost<E>,
-    permits: impl Fn() -> bool,
-) -> Option<(bool, crate::host::CellGuard<'_, E>)> {
+    permits: impl Fn() -> Option<T>,
+) -> Option<(Option<T>, crate::host::CellGuard<'_, E>)> {
     for _ in 0..PERMIT_ATTEMPTS {
         let before = head(&host.cell().ok()?)?;
         let permitted = permits();
         let cell = host.cell().ok()?;
-        if !permitted || head(&cell)? == before {
+        if permitted.is_none() || head(&cell)? == before {
             return Some((permitted, cell));
         }
     }
-    Some((false, host.cell().ok()?))
+    Some((None, host.cell().ok()?))
 }
 
 fn may_disclose<E: SqlEngine>(host: &DevHost<E>, actor: &str, action_id: &str) -> bool {
@@ -583,6 +584,7 @@ pub struct Caller<'r, S: SqlEngine> {
     pub principal: Principal,
     pub now_ms: u64,
     pub permitted: bool,
+    pub sliced: BTreeSet<FactKey>,
     pub readable: &'r dyn Fn(&Cell<S>, &FactKey) -> bool,
 }
 
@@ -918,6 +920,23 @@ impl HostedCell {
             .unwrap_or(false)
     }
 
+    fn sliced_if_permitted<E: SqlEngine>(
+        &self,
+        host: &DevHost<E>,
+        (actor, subject): (Option<&str>, &str),
+        (action, verb, body): (&str, &str, &str),
+        now_ms: u64,
+    ) -> Option<BTreeSet<FactKey>> {
+        let msg = message(action, verb, body.as_bytes()).ok()?;
+        if !self.permits(host, (actor, subject), (&msg, body), now_ms) {
+            return None;
+        }
+        if verb != "snapshot" {
+            return Some(BTreeSet::new());
+        }
+        Some(native::sliced(host, subject, &msg, self.bound(&msg)).unwrap_or_default())
+    }
+
     fn primary(&self, msg: &ActionMsg) -> Option<FactKey> {
         let action = self.shared.defs.actions.get(&msg.action_id)?;
         let name = action.trigger()?;
@@ -940,6 +959,43 @@ impl HostedCell {
                 Some(FactKey::new(binding.object_type.0.clone(), id.clone()))
             })
             .collect()
+    }
+
+    fn slice_fields(&self, msg: &ActionMsg, key: &FactKey) -> BTreeSet<&str> {
+        let Some(action) = self.shared.defs.actions.get(&msg.action_id) else {
+            return BTreeSet::new();
+        };
+        action
+            .def
+            .contract
+            .bindings
+            .iter()
+            .filter(|binding| {
+                binding.object_type == key.object_type
+                    && msg.ids.get(&binding.name) == Some(&key.key)
+            })
+            .flat_map(|binding| action.fields_read(&binding.name))
+            .collect()
+    }
+
+    fn needs_more_than(&self, seen: &BTreeSet<FactKey>, msg: &ActionMsg) -> bool {
+        self.shared
+            .defs
+            .actions
+            .get(&msg.action_id)
+            .is_none_or(|action| {
+                action
+                    .def
+                    .contract
+                    .bindings
+                    .iter()
+                    .filter(|binding| binding.mode != BindingMode::Produce)
+                    .filter_map(|binding| {
+                        let id = msg.ids.get(&binding.name)?;
+                        Some(FactKey::new(binding.object_type.0.clone(), id.clone()))
+                    })
+                    .any(|key| !seen.contains(&key))
+            })
     }
 
     pub fn preflight<S: SqlEngine>(
@@ -967,14 +1023,20 @@ impl HostedCell {
         {
             return None;
         }
-        let primary = caller.permitted.then(|| self.primary(msg)).flatten();
         let readable = |key: &FactKey| (caller.readable)(cell, key);
         let mut keys: Vec<FactKey> = self
             .bound(msg)
             .into_iter()
-            .filter(|key| primary.as_ref() == Some(key) || readable(key))
+            .filter(|key| readable(key))
             .collect();
         let consumed = cell.consumed_claims(&keys).ok()?;
+        let sliced: BTreeMap<&FactKey, BTreeSet<&str>> = caller
+            .sliced
+            .iter()
+            .filter(|key| !keys.contains(key))
+            .map(|key| (key, self.slice_fields(msg, key)))
+            .collect();
+        keys.extend(sliced.keys().map(|&key| key.clone()));
         let record = FactKey::new(
             ACTION_CALL_TYPE,
             format!("{}/{}", msg.action_id, msg.idempotency_key),
@@ -992,7 +1054,7 @@ impl HostedCell {
             keys.push(record);
         }
         let reader = cell.owner().read();
-        Snapshot::capture_with(
+        let mut snapshot = Snapshot::capture_with(
             cell,
             caller.principal.clone(),
             &keys,
@@ -1012,7 +1074,22 @@ impl HostedCell {
                 Ok(Some(labels))
             },
         )
-        .ok()
+        .ok()?;
+        let mut seen = BTreeSet::new();
+        for row in &mut snapshot.rows {
+            let key = FactKey::new(row.object_type.0.clone(), row.key.clone());
+            let Some(fields) = sliced.get(&key) else {
+                seen.insert(key);
+                continue;
+            };
+            if let Some(values) = &mut row.values {
+                values.retain(|name, _| fields.contains(name.as_str()));
+            }
+            row.markings
+                .retain(|name, _| name.is_empty() || fields.contains(name.as_str()));
+        }
+        snapshot.unpredictable = self.needs_more_than(&seen, msg);
+        Some(snapshot)
     }
 
     fn decide<S: SqlEngine>(

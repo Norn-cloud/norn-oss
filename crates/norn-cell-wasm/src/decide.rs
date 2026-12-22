@@ -214,6 +214,20 @@ pub fn decide_with_catalog<H: CellHost + ?Sized>(
     }
 }
 
+pub(crate) fn unpredictable(action_id: &str) -> Decided {
+    refused(
+        fail(
+            "v2.wasm.unpredictable",
+            RefusalCategory::Invalid,
+            format!(
+                "{action_id} uses a record that is not fully available here, so only the server can decide it"
+            ),
+        ),
+        Vec::new(),
+        None,
+    )
+}
+
 fn refused(
     refusal: RefusalV2,
     masked_fields: Vec<MaskedField>,

@@ -198,6 +198,9 @@ fn admit_with(
         return Err(KernelRefusal::Invalid(reason));
     }
     let model = kernel_model(artifacts)?;
+    if let Some(reason) = crate::policy::unapplied_read(&model, artifacts) {
+        return Err(KernelRefusal::Invalid(reason));
+    }
     check_principal_catalog(artifacts, &model)?;
     let receipt = checked
         .receipt
@@ -252,24 +255,42 @@ pub fn project_scope_conflict(
     project_views(artifacts, base, &[ArtifactKind::Policy]).find_map(|view| scope_conflict(&view))
 }
 
-pub fn project_unusable_grants(
+const MODEL_KINDS: &[ArtifactKind] = &[
+    ArtifactKind::Policy,
+    ArtifactKind::Entity,
+    ArtifactKind::Action,
+    ArtifactKind::Law,
+    ArtifactKind::Setting,
+];
+
+#[must_use]
+pub fn project_unapplied_read(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
-) -> Result<BTreeSet<String>, String> {
-    const KINDS: &[ArtifactKind] = &[
-        ArtifactKind::Policy,
-        ArtifactKind::Entity,
-        ArtifactKind::Action,
-        ArtifactKind::Law,
-        ArtifactKind::Setting,
-    ];
+) -> Option<String> {
+    project_views(artifacts, base, MODEL_KINDS)
+        .filter(|view| crate::policy::scopes_reads(view))
+        .find_map(|view| crate::policy::unapplied_read(&kernel_model(&view).ok()?, &view))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AccessFinding {
+    UnusableGrant,
+    ReadsEveryRecord,
+    UncheckedLink,
+}
+
+pub fn project_access_report(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Result<BTreeSet<(AccessFinding, String)>, String> {
     let mut found = BTreeSet::new();
-    for view in project_views(artifacts, base, KINDS) {
+    for view in project_views(artifacts, base, MODEL_KINDS) {
         if !crate::policy::scopes_reads(&view) {
             continue;
         }
         let model = kernel_model(&view).map_err(|error| format!("{error:?}"))?;
-        found.extend(crate::policy::unusable_grants(&model, &view)?);
+        found.extend(crate::policy::access_report(&model, &view)?);
     }
     Ok(found)
 }
