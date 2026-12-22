@@ -73,6 +73,34 @@ export function planChoices(problem: PlanProblem): PlanScore[] {
   return [all[0]!, ...[...kept, ...rest].filter(plan => plan !== all[0])].slice(0, planLimit)
 }
 
+export type PlanProof = { sets: number; gap: number }
+
+export function provePlan(problem: PlanProblem, goal: PlanGoal, limits: PlanLimits, plan: PlanScore): PlanProof | undefined {
+  const { paths, current, most, locked, perUnit, unitCost, changeCost, maxChange } = problem
+  let cost = Infinity, covered = -1, changes = Infinity
+  for (let mask = 1; mask < 1 << paths.length; mask++) {
+    const weeks = paths.filter((_, week) => mask >> week & 1)
+    let least = 0, moved = 0
+    for (const [day, now] of current.entries()) {
+      const floor = locked[day] ? now : Math.max(0, now - maxChange), top = locked[day] ? now : Math.min(Math.max(most[day]!, now), now + maxChange)
+      let dayCost = Infinity, dayMoves = Infinity
+      for (let units = floor; units <= top; units++) {
+        if (weeks.some(path => path[day]! > units * perUnit)) continue
+        dayCost = Math.min(dayCost, units * unitCost + Math.abs(units - now) * changeCost)
+        dayMoves = Math.min(dayMoves, Math.abs(units - now))
+      }
+      least += dayCost
+      moved += dayMoves
+    }
+    if (weeks.length < limits.minCovered || least > limits.maxCost) continue
+    cost = Math.min(cost, least)
+    covered = Math.max(covered, weeks.length)
+    changes = Math.min(changes, moved)
+  }
+  if (covered < 0) return undefined
+  return { sets: (1 << paths.length) - 1, gap: goal === "cost" ? plan.cost - cost : goal === "served" ? covered - plan.covered : plan.changes - changes }
+}
+
 const orders: Record<PlanGoal, readonly ((plan: PlanScore) => number)[]> = {
   cost: [plan => plan.cost, plan => plan.uncovered, plan => plan.changes],
   served: [plan => -plan.covered, plan => plan.uncovered, plan => plan.cost, plan => plan.changes],
