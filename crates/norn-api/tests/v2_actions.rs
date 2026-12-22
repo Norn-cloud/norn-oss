@@ -1681,7 +1681,7 @@ mod confidential_outcome {
         assert_eq!(entries[0]["day"], "1970-01-06");
         assert_eq!(entries[0]["partial"], false);
         let newest = &entries[0]["change"];
-        assert_eq!(newest["version"], 4);
+        assert!(newest.get("version").is_none());
         assert_eq!(newest["at"], 5 * DAY_MS + 5);
         assert_eq!(
             newest["actions"],
@@ -1695,7 +1695,6 @@ mod confidential_outcome {
             (&newest["kind"], &newest["attribution"]),
             (&json!("changed"), &json!("recorded"))
         );
-        assert_eq!(entries[1]["change"]["version"], 3);
         assert_eq!(
             entries[1]["change"]["fields"],
             json!([
@@ -1783,7 +1782,7 @@ mod confidential_outcome {
             ..till()
         };
         let page = activity(&host, "auditor", until).unwrap();
-        assert_eq!(page["entries"][0]["change"]["version"], 3);
+        assert_eq!(page["entries"][0]["change"]["fields"][1]["after"], 3);
         assert_eq!(
             activity(
                 &host,
@@ -1857,6 +1856,35 @@ mod confidential_outcome {
     }
 
     #[test]
+    fn a_cursor_continues_only_from_a_listed_change() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        let host = revised(
+            true,
+            &[(0, "till", 1, 70), (1, "other", 5, 80), (2, "till", 2, 70)],
+        );
+        let one = |reader: &str, cursor: Option<String>| {
+            let asked = ActivityParams {
+                limit: Some("1".into()),
+                cursor,
+                ..till()
+            };
+            activity(&host, reader, asked)
+        };
+        let page = one("auditor", None).unwrap();
+        let (listed, cursor) = (&page["entries"][0]["change"]["commit"], &page["nextCursor"]);
+        let (header, position) = cursor.as_str().unwrap().split_once('.').unwrap();
+        let position = String::from_utf8(URL_SAFE_NO_PAD.decode(position).unwrap()).unwrap();
+        assert_eq!(position, format!("2/{listed}/0/treasury.Vault/till"));
+        assert!(one("auditor", cursor.as_str().map(str::to_owned)).is_ok());
+        let commit = listed.as_u64().unwrap();
+        for other in [commit - 1, commit + 1] {
+            let moved = URL_SAFE_NO_PAD.encode(format!("2/{other}/0/treasury.Vault/till"));
+            let refused = one("auditor", Some(format!("{header}.{moved}"))).unwrap_err();
+            assert_eq!(refused.status, 400);
+        }
+    }
+
+    #[test]
     fn activity_keeps_changes_older_than_256_versions() {
         let revisions: Vec<Revision> = (1..=260).map(|label| (0, "till", label, 70)).collect();
         let host = revised(true, &revisions);
@@ -1880,7 +1908,11 @@ mod confidential_outcome {
                         .unwrap()
                         .iter()
                         .filter(|entry| entry["id"] == "till")
-                        .map(|entry| entry["change"]["version"].as_i64().unwrap()),
+                        .map(|entry| {
+                            let fields = entry["change"]["fields"].as_array().unwrap();
+                            let label = fields.iter().find(|field| field["property"] == "label");
+                            label.unwrap()["after"].as_i64().unwrap()
+                        }),
                 );
                 cursor = page["nextCursor"].as_str().map(str::to_owned);
                 if cursor.is_none() {

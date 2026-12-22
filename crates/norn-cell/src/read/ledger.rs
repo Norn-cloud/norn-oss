@@ -402,20 +402,6 @@ impl<E: SqlEngine> HostReader<'_, E> {
         )
     }
 
-    pub fn receipts_before(&self, before: u64, limit: usize) -> Result<Vec<Receipt>, CellError> {
-        self.check_live()?;
-        let limit = i64::try_from(limit)
-            .unwrap_or(MAX_SAFE_INTEGER)
-            .min(MAX_SAFE_INTEGER);
-        decode_receipts(
-            self.conn,
-            self.conn.query(
-                &format!("SELECT {RECEIPT_COLS} FROM \"{RECEIPT}\" WHERE \"commit_seq\" < ?1 ORDER BY \"commit_seq\" DESC LIMIT ?2"),
-                params![to_i64(before, "commit_seq")?, limit],
-            )?,
-        )
-    }
-
     pub(crate) fn receipt_stream_from(
         &self,
         checkpoint: u64,
