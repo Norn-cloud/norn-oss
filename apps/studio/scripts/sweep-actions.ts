@@ -39,7 +39,7 @@ export async function openDeclarations(page: Page) {
   await openStudioSection(page,"declarations")
 }
 
-export const actionScreen: Screen = {
+export const actionScreen = {
   role: "builder",
   route: "designer/declarations",
   state: "guard",
@@ -55,4 +55,4 @@ export const actionScreen: Screen = {
   async ready(page) {
     await visible(page, "drawer-condition").waitFor()
   },
-}
+} satisfies Screen
