@@ -605,7 +605,6 @@ component WorkSpace
     account: string
     testing: string
     sample: bool
-    practice: bool
     page: string
     selected: string
     compact: bool
@@ -670,9 +669,6 @@ component WorkSpace
                   button class=WorkLink press=switchSpace("studio") testId="manage-test" title=t("Manage test") min-width=0
                     view class=Dot background-color="viz.gold" aria-hidden=true
                     text (t("Testing as") + " " + testing + " · " + t("Separate data")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                else if sample or practice
-                  view class=Dot background-color="viz.gold" aria-hidden=true
-                  text (sample ? t("Local sample") : t("Practice workspace")) color="ink.muted" font="type.meta"
             column flex=1 min-height=0 min-width=0 overflow="hidden"
               if page == "@inbox" and apps.length > 0
                 WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve)

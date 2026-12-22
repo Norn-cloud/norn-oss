@@ -3,6 +3,12 @@ use EntryList, EntryItem, WorkApp, PublishedSpace, Choice, OrganizationDirectory
 use Language, Tool from "./app-frame.contract"
 use NoticeCard from "./shell.contract"
 
+shape SamplePerson
+  id: string
+  name: string
+  note: string
+  mark: string
+
 shape Profile
   workspacePin: string
   browserTools: bool
@@ -11,6 +17,7 @@ shape Profile
   workPin: string
   sample: bool
   accountUrl: string
+  people: SamplePerson[]
   environment: string
   practice: bool
   workHome: string
@@ -89,7 +96,7 @@ component Preferences
             image glyph("person") font-size="size.iconLarge" color="ink.violet" aria-hidden=true
           column flex=1 gap=4 min-width=0
             text (unavailable ? t("Account unavailable") : profile.name != "" ? profile.name : profile.orgDirect and !profile.signedOut ? t("Account") : t("Local preview")) font="type.strong" overflow-wrap="anywhere"
-            text (unavailable ? t("Check your connection or sign in again.") : profile.sample ? t("Local sample · No signed-in account") : profile.email != "" ? profile.email : profile.orgDirect and !profile.signedOut ? t("Choose an organization") : t("Local sample · No signed-in account")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            text (unavailable ? t("Check your connection or sign in again.") : profile.email != "" ? profile.email : profile.orgDirect and !profile.signedOut ? t("Choose an organization") : t("Local sample · No signed-in account")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if canSwitch
           button class=SettingChoice press=switchOrganization aria-label=`${orgName} · ${t("Switch organization")}` title=orgName testId="settings-switch-organization" flex="none" height=44 gap=10 padding="0 10px" justify-content="flex-start" background-color="surface.well"
             OrgMark(initials=profile.orgInitials, logo=profile.orgLogo, tone=profile.orgTone, size=28)
@@ -179,9 +186,12 @@ component OrganizationSwitcher
   view
     OrganizationPicker(directory=directory, loading=(settling or (pin != "" and (pending(directory) or (!current(directory) and !failed(directory))))), unavailable=(offline or failed(directory)), accountName=accountName, accountEmail=accountEmail, signedIn=signedIn, sample=sample, standalone=standalone, problem=problem, busy=busy, target=target, hasUnsaved=hasUnsaved, select=select, retry=again, dismiss=handleDismiss, settings=handleSettings, signOut=signOut)
 
+fn personNote(note: string): string = match note { case "build" => t("Build apps and workflows in Studio"), case "record" => t("Enter records and submit work for review"), case "review" => t("Review requests and confirm payments"), else => note }
+
 component AccountEntry
   props
     sample: bool
+    people: SamplePerson[]
     url: string
   mutation started as shape SessionResult
   action choose(id: string)
@@ -204,13 +214,11 @@ component AccountEntry
           row align-items="center" gap=12
             image "assets/norn.png" height=32 width=32 aria-hidden=true
             text (sample ? "Norn Work" : "Norn") font="type.strong" flex=1
-            if sample
-              text t("Local sample") font="type.meta" color="ink.muted"
           if sample
             column gap=8
-              text t("Choose a sample person") font="type.stat" role="heading" aria-level=1
-              text t("Use sample records only. Switch people in Settings to try another part of the workflow.") font="type.row" color="ink.muted"
-            EntryList(items=[EntryItem(id="alex", title="Alex", note=t("Build apps and workflows in Studio"), mark="A", icon="", tid="sample-alex"), EntryItem(id="sam", title="Sam", note=t("Enter records and submit work for review"), mark="S", icon="", tid="sample-sam"), EntryItem(id="kim", title="Kim", note=t("Review requests and confirm payments"), mark="K", icon="", tid="sample-kim")], label=t("Choose a sample person"), busy=pending(started), choose=choose)
+              text t("Choose a person") font="type.stat" role="heading" aria-level=1
+              text t("Switch people in Settings to try another part of the workflow.") font="type.row" color="ink.muted"
+            EntryList(items=people.map(person => EntryItem(id=person.id, title=person.name, note=personNote(person.note), mark=person.mark, icon="", tid=`sample-${person.id}`)), label=t("Choose a person"), busy=pending(started), choose=choose)
             if failed(started)
               text t("Couldn’t open the sample. Try again.") font="type.row" color="ink.rose" role="alert"
           else

@@ -1,0 +1,10 @@
+{
+  "format": "norn-workspace/1",
+  "id": "garden",
+  "name": "Community garden",
+  "people": [
+    { "id": "sam", "name": "Sam", "note": "record", "roles": ["garden_grower"] },
+    { "id": "kim", "name": "Kim", "note": "review", "roles": ["garden_coordinator"] },
+    { "id": "alex", "name": "Alex", "note": "build", "roles": ["garden_grower"], "studio": ["author", "publisher", "manager"] }
+  ]
+}
