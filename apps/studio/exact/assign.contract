@@ -4,6 +4,7 @@ use ActionToast, ActionRefusal, ActionStatus from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData from "./chart.contract"
 use PlanCount, PlanBase from "./decide.contract"
+use Grid, GridCell, GridColumn, GridData, GridEvent, GridRow, gridRow from "./grid.contract"
 use Schedule, ScheduleData, ScheduleAnswer, ScheduleEvent from "./schedule.contract"
 
 shape ScheduleWords
@@ -175,41 +176,23 @@ component ScheduleFact
       text value font="type.stat" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" testId=tid
       text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
 
-component ScheduleTable
+fn planHead(id: string, label: string, width: number, numeric: bool): GridColumn = GridColumn(id=id, label=label, note="", kind=(numeric ? "number" : "text"), width=width, numeric=numeric, sortable=false, sort="", press=false)
+fn planCell(id: string, text: string, note: string, width: number, numeric: bool): GridCell = GridCell(id=id, label="", kind=(numeric ? "number" : "text"), text=text, full=text, note=note, tone="", icon="", ref="", width=width, numeric=numeric, value="", editor="", options=[], mark="", disabled=false, reason="")
+fn planPick(o: ScheduleOption, paid: bool): GridCell = GridCell(id="plan", label=t("Schedule"), kind=(o.edited ? "text" : "reference"), text=wayName(o.id, paid), full=wayName(o.id, paid), note=[standingText(o), wayNote(o.id, paid)].filter(x => x != "").join(" · "), tone="", icon="", ref=(o.edited ? "" : o.id), width=280, numeric=false, value="", editor="", options=[], mark="", disabled=false, reason="")
+fn planLine(o: ScheduleOption, paid: bool): GridRow = GridRow(key=o.id, kind="data", label=wayName(o.id, paid), note="", tag="", level=0, fold="", lit=o.chosen, movable=false, cells=[planPick(o, paid)].concat(paid ? [planCell("cost", o.cost, (o.costMore != "" ? t("{money} more than now", money=o.costMore) : o.costLess != "" ? t("{money} less than now", money=o.costLess) : t("same as now")), 190, false)] : []).concat([planCell("overtime", o.overtime, "", 130, true), planCell("changes", `${o.changes}`, "", 130, true), planCell("wishes", `${o.wishes - o.refused} / ${o.wishes}`, "", 120, true), planCell("burden", `${o.burden}`, "", 180, true)]))
+fn planGrid(columns: GridColumn[], rows: GridRow[], width: number): GridData = GridData(state="ready", text="", retry=false, columns=columns, rows=rows, foot=[], total=rows.length, shown=rows.length, start=0, extent=rows.length, hasMore=false, sortBy="", sortDir="asc", width=width, fit="content", pin=true, tree=false, movable=false, row="", column="")
+
+component ScheduleOptions
   props
     plan: SchedulePlan
     choose: action
+  derive shown = plan.options.concat(plan.shown.edited or plan.options.filter(x => x.chosen).length == 0 and plan.shown.id != "now" ? [plan.shown] : [])
+  derive heads = [planHead("plan", t("Schedule"), 280, false)].concat(plan.paid ? [planHead("cost", t("Cost"), 190, false)] : []).concat([planHead("overtime", t("Overtime hours"), 130, true), planHead("changes", t("Changed shifts"), 130, true), planHead("wishes", t("Wishes met"), 120, true), planHead("burden", t("Most nights and weekends on one person"), 180, true)])
+  action act(e: GridEvent)
+    if e.kind == "open"
+      choose(e.value)
   view
-    column class=Panel padding=0 overflow-x="auto"
-      table width="100%" border-spacing=0 aria-label=t("Schedules to choose from") testId="schedule-options"
-        thead
-          tr
-            for head, i in [t("Schedule")].concat(plan.paid ? [t("Cost")] : []).concat([t("Overtime hours"), t("Changed shifts"), t("Wishes met"), t("Most nights and weekends on one person")]) key=head
-              th font="type.meta" padding="space.md space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" text-align=(i == 0 ? "start" : "end") scope="col"
-                text head color="ink.muted"
-        tbody
-          for o in plan.options.concat(plan.shown.edited or plan.options.filter(x => x.chosen).length == 0 and plan.shown.id != "now" ? [plan.shown] : []) key=o.id
-            tr background-color=(o.chosen ? "surface.well" : "transparent") testId=`schedule-row-${o.id}`
-              th font="type.row" padding="space.md space.lg" text-align="start" scope="row" min-width="15rem"
-                column gap=0 min-width=0 align-items="flex-start"
-                  button press=choose(o.id) aria-pressed=o.chosen disabled=o.edited background-color="transparent" border-width=0 padding=0 cursor="pointer" color="ink.primary" font="type.strong" text-align="start" testId=`schedule-option-${o.id}`
-                    :focus-visible
-                      outline="focus.ring solid rail.focus" outline-offset="focus.ring"
-                    text wayName(o.id, plan.paid)
-                  text [standingText(o), wayNote(o.id, plan.paid)].filter(x => x != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`schedule-standing-${o.id}`
-              if plan.paid
-                td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
-                  column gap=0 align-items="flex-end"
-                    text o.cost direction="ltr" color="ink.primary"
-                    text (o.costMore != "" ? t("{money} more than now", money=o.costMore) : o.costLess != "" ? t("{money} less than now", money=o.costLess) : t("same as now")) font="type.meta" color="ink.muted"
-              td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
-                text o.overtime direction="ltr"
-              td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
-                text `${o.changes}` direction="ltr"
-              td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
-                text `${o.wishes - o.refused} / ${o.wishes}` direction="ltr"
-              td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
-                text `${o.burden}` direction="ltr"
+    Grid(grid=planGrid(heads, shown.map(o => planLine(o, plan.paid)), (plan.paid ? 1030 : 840)), label=t("Schedules to choose from"), height=(64 + 68 * shown.length), selectable=false, emptyLabel="", act=act, tid="schedule-options")
 
 component ScheduleClash
   props
@@ -242,6 +225,10 @@ component ScheduleProof
     plan: SchedulePlan
   state open = false
   state copied = false
+  derive heads = [planHead("option", t("Schedule"), 190, false), planHead("aim", t("Aim"), 210, false), planHead("status", t("Status"), 110, false), planHead("value", t("Value"), 120, true), planHead("bound", t("Bound"), 120, true), planHead("gap", t("Gap"), 80, true), planHead("nodes", t("Nodes"), 70, true), planHead("seconds", t("Seconds"), 90, true)]
+  derive lines = plan.phases.map(p => gridRow(`${p.option}-${p.aim}`, `${wayName(p.option, plan.paid)}, ${aimName(p.aim)}`, [planCell("option", wayName(p.option, plan.paid), "", 190, false), planCell("aim", aimName(p.aim), "", 210, false), planCell("status", statusName(p.status), "", 110, false)].concat(p.figures.map(f => planCell(f.id, f.text, "", (f.id == "gap" ? 80 : f.id == "nodes" ? 70 : f.id == "seconds" ? 90 : 120), true)))))
+  action ignore(e: GridEvent)
+    copied = copied
   action toggle
     open = !open
   action copy
@@ -258,25 +245,7 @@ component ScheduleProof
         ScheduleFact(label=t("Variables"), value=`${plan.variables}`, note=t("{count} whole numbers", count=plan.integers), tid="schedule-variables")
         ScheduleFact(label=t("Rules as rows"), value=`${plan.rows}`, note=t("{count} non-zero entries", count=plan.entries), tid="schedule-rows")
       if plan.phases.length > 0
-        column min-width=0 overflow-x="auto"
-          table width="100%" border-spacing=0 aria-label=t("Each aim the solver finished") testId="schedule-phases"
-            thead
-              tr
-                for head, i in [t("Schedule"), t("Aim"), t("Status"), t("Value"), t("Bound"), t("Gap"), t("Nodes"), t("Seconds")] key=head
-                  th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" text-align=(i < 3 ? "start" : "end") white-space="nowrap" scope="col"
-                    text head color="ink.muted"
-            tbody
-              for p in plan.phases key=`${p.option}-${p.aim}`
-                tr
-                  td font="type.row" padding="space.sm space.md" white-space="nowrap"
-                    text wayName(p.option, plan.paid)
-                  td font="type.row" padding="space.sm space.md"
-                    text aimName(p.aim)
-                  td font="type.row" padding="space.sm space.md" white-space="nowrap"
-                    text statusName(p.status)
-                  for cell in p.figures key=cell.id
-                    td font="type.row" padding="space.sm space.md" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
-                      text cell.text direction="ltr"
+        Grid(grid=planGrid(heads, lines, 960), label=t("Each aim the solver finished"), height=min(420, 48 + 42 * lines.length), selectable=false, emptyLabel="", act=ignore, tid="schedule-phases")
       if plan.families.length > 0
         view display="grid" grid-template-columns="repeat(auto-fill, minmax(14rem, 1fr))" gap="space.xs space.lg" min-width=0 role="list" aria-label=t("Rows by rule")
           for f in plan.families key=f.rule
@@ -386,8 +355,8 @@ component SchedulePage
     refresh base
   action make
     if steady and plan.canMake
-      forget()
       send solved = actSchedule(page, pin, base.facts, ask, "solve", "")
+      forget()
   action retry
     if trouble == "stale"
       again()
@@ -471,8 +440,11 @@ component SchedulePage
                 if past.length > 0
                   button class=PillAction press=undo disabled=!steady testId="schedule-undo"
                     text t("Undo the move")
-                if plan.canMake
-                  button class=(plan.canSend ? PillAction : PrimaryAction) press=make disabled=!steady testId="schedule-make"
+                if plan.canMake and plan.canSend
+                  button class=PillAction press=make disabled=!steady testId="schedule-make"
+                    text (making ? t("Making the schedule…") : plan.outcome == "" ? t("Make a schedule") : t("Make it again"))
+                if plan.canMake and !plan.canSend
+                  button class=PrimaryAction press=make disabled=!steady testId="schedule-make"
                     text (making ? t("Making the schedule…") : plan.outcome == "" ? t("Make a schedule") : t("Make it again"))
                 if plan.canSend
                   button class=PrimaryAction press=perform("send") disabled=(!steady or plan.shown.open > 0 and reason == "") testId="schedule-send"
@@ -522,7 +494,7 @@ component SchedulePage
             if plan.outcome == "impossible" and cells == ""
               ScheduleClash(plan=plan, take=take)
             else if plan.outcome == "solved"
-              ScheduleTable(plan=plan, choose=choose)
+              ScheduleOptions(plan=plan, choose=choose)
             if plan.stage == "sent"
               column class=Panel gap="space.lg" testId="schedule-sent"
                 text (plan.sentByYou ? t("You sent this week, so someone else must publish it.") : plan.by == "" ? t("Sent {when}. Publishing puts the whole week in place at once.", when=plan.when) : t("Sent by {name}, {when}. Publishing puts the whole week in place at once.", name=plan.by, when=plan.when)) font="type.row" overflow-wrap="anywhere" testId="schedule-sent-by"
