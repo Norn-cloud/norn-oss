@@ -1997,6 +1997,7 @@ component WorkSteps
   derive checking = pending(prepared)
   derive submitting = pending(applied)
   derive busy = checking or submitting
+  derive unsent = match applied { case some(r) => r.status == "unchecked" or r.status == "offline", case none => false }
   derive proof = match prepared { case some(r) => r.proof, case none => "" }
   derive ready = proof != "" and !failed(prepared)
   derive checked = match prepared { case some(r) => r.checked, case none => [] }
@@ -2022,6 +2023,7 @@ component WorkSteps
   action edit(value: string)
     entry = value
     prepared = none
+    applied = none
     keep(basis + ":" + step.id, [WorkFormAnswer(key="", value=value)])
     if ended
       send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=value, answers=answers, locale=writing.lang))
@@ -2029,6 +2031,7 @@ component WorkSteps
     let next = answered(answers, step.inputs, key, value)
     answers = next
     prepared = none
+    applied = none
     keep(basis + ":" + step.id, next)
     if ended
       send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=next, locale=writing.lang))
@@ -2065,6 +2068,7 @@ component WorkSteps
       focus(match first(missing) { case some(f) => `step-${f.key}-trigger`, case none => "work-entry" })
     else if !busy and chosenAt == stamp
       ended = false
+      applied = none
       send prepared = checkStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers, locale=writing.lang), stamp)
   action confirm
     if !busy and ready and chosenAt == stamp
@@ -2078,6 +2082,9 @@ component WorkSteps
         case some(result)
           if result.status == "expired"
             pauseForSignIn()
+          else if !step.reveal and (result.status == "unchecked" or result.status == "offline")
+            prepared = none
+            focus("work-check")
           else
             shelve("")
             done(result.message, result.receipt, result.after, result.status, step.id, step.label, result.about, result.record, result.page)
@@ -2165,7 +2172,14 @@ component WorkSteps
           case some(r)
             WorkProblem(status=r.status, message=resultText(r), busy=busy, again=again)
           case none
-            view height=0
+            if unsent
+              match applied
+                case some(r)
+                  WorkProblem(status=r.status, message=resultText(r), busy=busy, again=again)
+                case none
+                  view height=0
+            else
+              view height=0
       if !confirming
         row align-items="center" flex-wrap="wrap" gap=10
           if step.reveal
