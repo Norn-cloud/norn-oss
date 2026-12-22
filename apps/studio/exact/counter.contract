@@ -27,14 +27,14 @@ component CounterItem
     add: action
   view
     button press=add(good.code) disabled=(still or locked or !good.open) aria-label=`${good.name}, ${good.price}, ${stockText(good)}` testId=`counter-good-${good.id}`
-      display="flex" flex-direction="column" align-items="stretch" justify-content="space-between" gap="space.md" min-width=0 min-height="8.5rem" padding="space.lg" box-sizing="border-box" text-align="start" cursor="pointer"
+      display="flex" flex-direction="column" align-items="stretch" justify-content="space-between" gap="space.md" min-width=0 min-height="8.5rem" padding="space.lg" box-sizing="border-box" text-align="start" cursor=(still or locked or !good.open ? "default" : "pointer")
       border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color=(good.taken > 0 ? "rail.focus" : "line.border") background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
       :hover
         border-color="line.input"
       :focus-visible
         outline="focus.ring solid rail.focus" outline-offset="focus.ring"
       :disabled
-        background-color=(locked ? "surface.island" : "action.inactive") box-shadow="none" cursor="default"
+        background-color=(locked ? "surface.island" : "action.inactive") box-shadow="none"
       row align-items="flex-start" justify-content="space-between" gap="space.sm" min-width=0
         Identity(mark=good.mark, size="card")
         if good.taken > 0
