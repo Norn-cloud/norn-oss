@@ -607,6 +607,18 @@ component RecordLines
           button class=WorkLink align-self="flex-start" padding-left=0 padding-right=0 press=expand testId=`${tid}-all`
             text t("Show all")
 
+component RecordFacts
+  props
+    facts: DetailFact[]
+    openLink: action
+    reveal: action
+    dir: string
+  view
+    if facts.length > 0
+      view display="grid" grid-template-columns="repeat(2, minmax(0, 280px))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
+        for fact in facts key=fact.id
+          RecordFact(fact=fact, openLink=openLink, reveal=reveal, dir=dir)
+
 component RecordOverview
   props
     layers: DetailLayers
@@ -629,12 +641,12 @@ component RecordOverview
         column gap=22 min-width=0
           if !worked or layers.visual != "steps"
             RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
+          if layers.visual == "compare"
+            RecordFacts(facts=layers.facts, openLink=openLink, reveal=reveal, dir=dir)
           RecordLines(lines=layers.listed, openLink=openLink, tid="record-listed")
           RecordLines(lines=layers.lines, openLink=openLink, tid="record-lines")
-      if layers.facts.length > 0
-        view display="grid" grid-template-columns="repeat(2, minmax(0, 280px))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
-          for fact in layers.facts key=fact.id
-            RecordFact(fact=fact, openLink=openLink, reveal=reveal, dir=dir)
+      if layers.visual != "compare"
+        RecordFacts(facts=layers.facts, openLink=openLink, reveal=reveal, dir=dir)
       if layers.events.count > 0 or entries.length > 0
         column gap="space.sm" min-width=0
           row align-items="center" min-width=0

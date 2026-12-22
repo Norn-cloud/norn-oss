@@ -155,7 +155,7 @@ export const AppletSpecSchema = Schema.Struct({
       icons: Schema.optionalKey(Schema.Record(Field, Label)),
       trend: Schema.optionalKey(Schema.Struct({ field: Field, by: Field })),
       compare: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(2), Schema.isMaxLength(4))),
-      list: Schema.optionalKey(Schema.Struct({ object: Name, by: Field, from: Field, field: Field, value: Label, note: Field })),
+      list: Schema.optionalKey(Schema.Struct({ object: Name, by: Field, from: Field, field: Field, value: Label, note: Field, numbers: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(2))) })),
       quiet: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimits.facts))),
       running: Schema.optionalKey(Schema.Struct({ field: Field, states: Schema.Record(Schema.String, Schema.Struct({ since: Field, seconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })), late: Schema.String })) })),
     })),
@@ -949,8 +949,8 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
       if ([...lead ? [lead] : [], ...facts, ...compare, ...quiet, ...Object.keys(icons), ...trend ? [trend.field, trend.by] : []].some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
       if (list) {
         const from = full.objects.find(entry => entry.type === list.object), keys = new Set(from?.fields.map(field => field.key)), state = from?.fields.find(field => field.key === list.field)
-        if (!from || !fields.has(list.from) || object.fields.find(field => field.key === list.from)?.marking || [list.by, list.field, list.note].some(key => !keys.has(key)) || !state || !enumValues(state.type).includes(list.value)) throw Error("The applet cannot list " + list.object + " on " + type)
-        if (from.fields.some(field => [list.by, list.field, list.note].includes(field.key) && field.marking)) throw Error("A protected value cannot be listed on " + type)
+        if (!from || !fields.has(list.from) || object.fields.find(field => field.key === list.from)?.marking || [list.by, list.field, list.note, ...list.numbers ?? []].some(key => !keys.has(key)) || !state || !enumValues(state.type).includes(list.value)) throw Error("The applet cannot list " + list.object + " on " + type)
+        if (from.fields.some(field => [list.by, list.field, list.note, ...list.numbers ?? []].includes(field.key) && field.marking)) throw Error("A protected value cannot be listed on " + type)
       }
       const told = running ? enumValues(object.fields.find(field => field.key === running.field)?.type ?? { kind: "text" }) : []
       if (running && Object.entries(running.states).some(([state, { since, late }]) => !told.includes(state) || !told.includes(late) || Object.hasOwn(running.states, late) || plain(object.fields.find(field => field.key === since)?.type ?? { kind: "text" }).kind !== "instant")) throw Error("The applet cannot tell when " + type + " is running from " + running.field)

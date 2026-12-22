@@ -23,7 +23,7 @@ export type DetailLayers = {
 }
 
 export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; compare: string[]; quiet: string[]; list: DetailList | null; made: string[]; stamped: string[]; late: { done: string; due: string } | null }
-export type DetailList = { object: string; by: string; from: string; field: string; value: string; note: string }
+export type DetailList = { object: string; by: string; from: string; field: string; value: string; note: string; numbers?: readonly string[] }
 export type Figure = { value: Reading; show: Show }
 
 const inner = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? inner(type.inner) : type
