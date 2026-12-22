@@ -108,6 +108,7 @@ shape TableLine
   tone: string
   status: string
 
+fn nextText(row: WorkRow): string = row.nextForm == "reveal" ? t("Reveal") + " " + row.next : row.nextForm == "count" ? row.next + " " + t("actions available") : row.next
 fn activityTone(kind: string): string = kind == "approval" ? "emerald" : kind == "receipt" ? "indigo" : kind == "refusal" ? "rose" : kind == "timer" ? "amber" : kind == "import" ? "sky" : kind == "created" ? "violet" : "neutral"
 fn activityWord(kind: string): string = kind == "approval" ? t("Approval") : kind == "receipt" ? t("Receipt") : kind == "refusal" ? t("Refused") : kind == "timer" ? t("Timer") : kind == "import" ? t("Import") : kind == "created" ? t("Created") : t("Edit")
 fn activityTitle(entry: ActivityEntry): string = entry.title != "" ? entry.title : entry.kind == "created" ? t("Created") : entry.kind == "import" ? t("Imported from source") : t("Updated")

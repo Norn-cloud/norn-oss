@@ -1,7 +1,7 @@
 use IconControl, IconSmall, Writing, glyph from "./controls.contract"
 use Choice, Options, OptionControl from "./registry.contract"
 use RefusalCard from "./action.contract"
-use RecordTransition, WorkRow, moveReason from "./record-surface.contract"
+use RecordTransition, WorkRow, moveReason, nextText from "./record-surface.contract"
 
 shape BoardItem
   row: WorkRow
@@ -35,6 +35,8 @@ fn stepWord(moves: RecordTransition[]): string = moves.length == 1 ? moves.filte
 fn stepWhy(moves: RecordTransition[]): string = moves.length == 1 ? moves.filter(m => !m.available and m.reason != "").map(m => " " + moveReason(m.reason)).join("") : ""
 fn firstStep(moves: RecordTransition[], status: string): string = (stepWord(moves) != "" ? stepWord(moves) : t("It has to be {status} first.", status=status)) + stepWhy(moves)
 fn refusal(board: BoardView, moves: RecordTransition[], from: string, to: string): string = match first(moves.filter(m => m.toId == to and m.reason != "")) { case some(m) => moveReason(m.reason), case none => match first(wayTo(board, from, to)) { case some(w) => (w.via == to ? moveReason("unavailable") : w.via == "" ? t("It has to go through another status first.") : firstStep(moves.filter(m => m.toId == w.via), laneName(board, w.via))), case none => t("No step leads here from {status}.", status=laneName(board, from)) } }
+fn wrong(row: WorkRow): bool = row.tone == "rose" and row.reason != ""
+fn cardNote(row: WorkRow): string = !row.attention ? "" : wrong(row) ? row.reason : nextText(row)
 fn laneTitle(lane: BoardLane): string = lane.id == "" ? t("Not set") : lane.label
 fn laneName(board: BoardView, lane: string): string = match first(board.lanes.filter(l => l.id == lane)) { case some(l) => laneTitle(l), case none => "" }
 fn laneCount(board: BoardView, lane: string): string = match first(board.lanes.filter(l => l.id == lane)) { case some(l) => l.count < 0 ? laneTitle(l) : `${laneTitle(l)} · ${formatNumber(l.count, "decimal")}`, case none => "" }
@@ -56,7 +58,7 @@ component BoardCard
     tid: string
   view
     view id=place role="listitem" position="relative" display="flex" align-items="stretch" flex-shrink=0 box-sizing="border-box" min-width=0 border-radius="radius.card" border-width="space.hair" border-style="solid" border-color=(selected ? "rail.focus" : "line.border") background-color="surface.island" box-shadow="shadow.panel" opacity=(lifted ? 0.4 : 1) testId=`${tid}-card-${row.id}`
-      button id=`${place}-open` press=open(row.id) pointerdown=grab(row.id) pointermove=carry pointerup=release(true) pointercancel=release(false) focusin=enter(row.id) tabindex=(focused ? 0 : -1) aria-current=(selected ? "true" : "false") aria-label=[row.title, row.reference, row.amount, row.attention ? row.reason : ""].filter(x => x != "").join(", ") display="flex" flex-direction="column" align-items="stretch" gap="space.xs" flex=1 min-width=0 box-sizing="border-box" padding="space.md space.lg" border-width=0 border-radius="radius.card" background-color="transparent" color="ink.primary" text-align="start" cursor=(movable ? "grab" : "pointer") user-select="none" testId=`${tid}-open-${row.id}`
+      button id=`${place}-open` press=open(row.id) pointerdown=grab(row.id) pointermove=carry pointerup=release(true) pointercancel=release(false) focusin=enter(row.id) tabindex=(focused ? 0 : -1) aria-current=(selected ? "true" : "false") aria-label=[row.title, row.reference, row.amount, cardNote(row)].filter(x => x != "").join(", ") display="flex" flex-direction="column" align-items="stretch" gap="space.xs" flex=1 min-width=0 box-sizing="border-box" padding="space.md space.lg" border-width=0 border-radius="radius.card" background-color="transparent" color="ink.primary" text-align="start" cursor=(movable ? "grab" : "pointer") user-select="none" testId=`${tid}-open-${row.id}`
         :hover
           background-color="fill.hover"
         text row.title font="type.strong" min-width=0 overflow-wrap="anywhere" padding-inline-end=(movable ? "segment.desktop" : "0px")
@@ -66,8 +68,8 @@ component BoardCard
             text row.amount font="type.row" flex-shrink=0 font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
         if row.owner != ""
           text row.owner font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"
-        if row.attention and row.reason != ""
-          text row.reason font="type.meta" color="ink.amber" min-width=0 overflow-wrap="anywhere"
+        if cardNote(row) != ""
+          text cardNote(row) font="type.meta" color=(wrong(row) ? "ink.rose" : "ink.primary") min-width=0 overflow-wrap="anywhere"
       if movable
         button id=`${place}-move` press=ask(row.id, "") tabindex=(focused ? 0 : -1) aria-haspopup="menu" aria-label=`${t("Move")} ${row.title}` title=t("Move") position="absolute" top=0 inset-inline-end=0 display="flex" align-items="center" justify-content="center" width="segment.desktop" height="segment.desktop" padding=0 border-width=0 border-radius="radius.card" background-color="transparent" color="ink.muted" cursor="pointer" testId=`${tid}-move-${row.id}`
           :hover
