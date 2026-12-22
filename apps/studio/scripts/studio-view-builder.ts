@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema"
 import { decodeStrict, type Blueprint, type DraftDeclaration, type DraftDomain, type DraftObject, type DraftType } from "../exact/studio-schema.ts"
 import { expressionSource, formatExpression, type Expression, type ExpressionScope } from "../exact/expression.ts"
 import { choice, entry, fieldValue, type Form, type Values } from "./studio-form.ts"
-import { domainSource, expressionField, objectSource } from "./studio-declarations.ts"
+import { domainSource, expressionField, objectSource, plain } from "./studio-declarations.ts"
 
 export const viewKinds=["view","metric","report"]
 export const aggregates=["count","sum","avg","min","max"] as const
@@ -10,6 +10,8 @@ const grains=["none","day","week","month","quarter","year"] as const
 const widgetKinds=["stat","chart","table"] as const
 const limitMax=10000
 const key=Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]*$/))
+const keyRule="Start the key with a lowercase letter. Use lowercase letters, digits and underscores."
+const requireKey=(id:string)=>{ if (!Schema.is(key)(id)) throw Error(keyRule) }
 const path=Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?$/))
 const label=Schema.String.check(Schema.isMaxLength(120))
 const column=Schema.Struct({
@@ -138,16 +140,19 @@ export function checkView(d:DraftDomain,spec:ViewSpec) {
 }
 
 const words:Record<string,string>={count:"count of",sum:"total",avg:"average",min:"lowest",max:"highest"}
+export function columnMeaning(c:ViewColumn) {
+  if (c.measure==="count") return "count of records"
+  if (c.measure==="expression") return c.expression ? plain(c.expression as Expression) : "…"
+  return c.measure==="value" ? c.field : words[c.measure]+" "+c.field
+}
 export function columnPhrase(c:ViewColumn) {
-  if (c.measure==="count") return c.name+" (count of records)"
-  if (c.measure==="expression") return c.name+" ("+(c.expression ? formatExpression(c.expression as Expression) : "…")+")"
-  if (c.measure==="value") return c.field===c.name ? c.name : c.name+" ("+c.field+")"
-  return c.name+" ("+words[c.measure]+" "+c.field+")"
+  const meaning=columnMeaning(c)
+  return meaning===c.name ? c.name : c.name+" ("+meaning+")"
 }
 export function viewSentence(spec:ViewSpec) {
   const parts=["From "+spec.from]
-  parts.push(spec.where ? "where "+formatExpression(spec.where as Expression) : "every record")
-  if (spec.groupBy.length) parts.push("grouped by "+spec.groupBy.join(" and "))
+  parts.push(spec.where ? "where "+plain(spec.where as Expression) : "every record")
+  if (spec.groupBy.length) parts.push("grouped by "+spec.groupBy.join(", "))
   parts.push("showing "+(spec.columns.length ? spec.columns.map(columnPhrase).join(", ") : "no columns yet"))
   if (spec.orderBy.length) parts.push("sorted by "+spec.orderBy.map(o=>o.column+(o.direction==="desc"?" descending":"")).join(", "))
   if (spec.limit) parts.push(spec.limit.default+" rows per page, up to "+spec.limit.max)
@@ -184,14 +189,16 @@ export function findView(d:DraftDomain,id:string) {
   if (!found) throw Error("Choose a view of "+d.namespace+"; "+id+" is not one.")
   return viewSpec(found)
 }
+export function timeFields(d:DraftDomain,view:string) {
+  return properties(d,source(d,findView(d,view).from)).filter(p=>["date","instant"].includes(strip(p.type).kind)).map(p=>p.name)
+}
 export function metricView(d:DraftDomain,spec:MetricSpec):ViewSpec {
   const base=findView(d,spec.view)
   const c=base.columns.find(x=>x.name===spec.column)
   if (!c || !(aggregates as readonly string[]).includes(c.measure)) throw Error(spec.label+" · Measure a total column of "+spec.view+".")
   const o=source(d,base.from)
   if (spec.grain!=="none") {
-    const time=properties(d,o).find(p=>p.name===spec.time)
-    if (!time || !["date","instant"].includes(strip(time.type).kind)) throw Error(spec.label+" · Choose a date or time field of "+o.name+" for the time grain.")
+    if (!timeFields(d,spec.view).includes(spec.time ?? "")) throw Error(spec.label+" · Choose a date or time field of "+o.name+" for the time grain.")
   }
   if (spec.freshness!==undefined && (!Number.isSafeInteger(spec.freshness) || spec.freshness<1 || spec.freshness>10080))
     throw Error(spec.label+" · Choose a freshness between 1 and 10080 minutes.")
@@ -238,6 +245,13 @@ export function viewDeclarationSource(d:DraftDomain,decl:DraftDeclaration) {
   return ""
 }
 
+export function drillLabel(spec:ViewSpec,row:Record<string,unknown>) {
+  const parts=spec.groupBy.flatMap(g=>{
+    const c=spec.columns.find(x=>x.measure==="value" && x.field===g)
+    return c && Object.hasOwn(row,c.name) ? [g+" "+String(row[c.name] ?? "—")] : []
+  })
+  return [spec.from,...parts].join(" · ")
+}
 export function drillFilter(d:DraftDomain,spec:ViewSpec,row:Record<string,unknown>) {
   const parts:string[]=[]
   if (spec.where) parts.push(formatExpression(spec.where as Expression))
@@ -254,7 +268,7 @@ export function published(project:Blueprint|undefined,d:DraftDomain,kind:string,
 export function itemFor(d:DraftDomain,kind:string,id:string) { return d.namespace+"/"+kind+"/"+id }
 
 export function saveSpec(d:DraftDomain,kind:string,current:DraftDeclaration|undefined,id:string,owner:string|undefined,spec:object,check:(next:DraftDeclaration)=>void) {
-  decodeStrict(key,id)
+  requireKey(id)
   if (d.declarations.some(x=>x!==current && x.kind===kind && x.id===id)) throw Error("Choose a different key for "+kind+" "+id+".")
   const next:DraftDeclaration={kind,id,...(owner ? {owner} : {}),spec:decodeStrict(Schema.JsonObject,spec)}
   check(next)
@@ -279,29 +293,37 @@ export function columnForm(f:Form,d:DraftDomain,decl:DraftDeclaration,index:stri
   const spec=viewSpec(decl)
   const o=source(d,spec.from)
   const scope=rowScope(d,o)
-  const pos=index==="+" ? spec.columns.length : Number(index)
+  const adding=index==="+" || index==="computed"
+  const pos=adding ? spec.columns.length : Number(index)
   const old=spec.columns[pos]
-  if (!old && index!=="+") throw Error("Choose a column of this view.")
+  if (!old && !adding) throw Error("Choose a column of this view.")
   const base=itemFor(d,"view",decl.id)
   f.heading(old?.name ?? "New column",decl.id+" · "+(old ? columnPhrase(old) : "Choose what this column shows."))
-  f.field("name","Column name",old?.name ?? "")
-  f.select("measure","Shows",[choice("value","Field value"),choice("count","Count of records"),choice("sum","Total"),choice("avg","Average"),
-    choice("min","Lowest"),choice("max","Highest"),choice("expression","Computed value")],old?.measure ?? "value")
+  const computed=index==="computed" || old?.measure==="expression"
   const fields=Object.keys(scope).map(k=>k.slice(4))
-  f.select("field","Field",[choice("","None"),...fields.map(name=>choice(name,name.includes(".") ? name.replace("."," → ") : name))],old?.field ?? "")
-  const parse=expressionField(f,"expression","Computed value",scope,old?.expression as Expression|undefined)
+  if (!computed) {
+    f.select("measure","Shows",[choice("value","Field value"),choice("count","Count of records"),choice("sum","Total"),choice("avg","Average"),
+      choice("min","Lowest"),choice("max","Highest")],old?.measure ?? "value")
+    f.select("field","Field",[choice("","None"),...fields.map(name=>choice(name,name.includes(".") ? name.replace("."," → ") : name))],old?.field ?? "","A count of records does not need a field.")
+  }
+  const parse=computed ? expressionField(f,"expression","Computed value",scope,old?.expression as Expression|undefined) : undefined
+  f.field("name","Column name",old?.name ?? "",[],computed ? "" : "Leave blank to name it after the field.")
   f.field("label","Label",old?.label ?? "",[],"Optional display label")
   const save=(next:ViewSpec)=>{
     saveSpec(d,"view",decl,decl.id,decl.owner,next,x=>checkView(d,viewSpec(x)))
     return {item:base}
   }
   f.action("save",old ? "Save column" : "Add column",v=>{
-    const measure=fieldValue(v,"measure") as ViewColumn["measure"]
-    const next:ViewColumn={name:fieldValue(v,"name"),measure,
+    const measure=computed ? "expression" : fieldValue(v,"measure") as ViewColumn["measure"]
+    if (measure!=="count" && measure!=="expression" && !v.field) throw Error("Choose the field this column reads.")
+    const stem=(v.field ?? "").replace(".","_")
+    const name=fieldValue(v,"name") || (measure==="count" ? "count" : measure==="value" ? stem : measure==="expression" ? "" : stem+"_"+measure)
+    if (!name) throw Error("Name this column.")
+    requireKey(name)
+    const next:ViewColumn={name,measure,
       ...(measure!=="count" && measure!=="expression" && v.field ? {field:v.field} : {}),
-      ...(measure==="expression" ? {expression:parse(v)} : {}),
+      ...(parse ? {expression:parse(v)} : {}),
       ...(v.label ? {label:v.label} : {})}
-    if (measure!=="count" && measure!=="expression" && !next.field) throw Error("Choose the field this column reads.")
     const columns=[...spec.columns]
     columns.splice(pos,old ? 1 : 0,decodeStrict(column,next))
     const renamed=old && old.name!==next.name
@@ -323,31 +345,35 @@ export function viewFields(f:Form,d:DraftDomain,spec:ViewSpec|undefined,objectNa
   const o=d.objects.find(x=>x.name===(spec?.from ?? objectName)) ?? d.objects[0]
   if (!o) throw Error("Add an object to "+d.namespace+" before adding a view.")
   f.select("from","From",d.objects.map(x=>choice(x.name,x.title || x.name)),o.name)
-  const parse=expressionField(f,"where","Filtered by",rowScope(d,o),spec?.where as Expression|undefined,{kind:"bool"})
+  if (!spec) return (v:Values):ViewSpec=>({from:fieldValue(v,"from"),groupBy:[],columns:[],orderBy:[]})
   const groupable=properties(d,o).filter(p=>scalar(p.type)).map(p=>p.name)
-  f.field("groupBy","Grouped by",spec?.groupBy.join(", ") ?? "",[],groupable.length ? "Separate fields with commas: "+groupable.join(", ") : "No groupable fields")
-  f.field("orderBy","Sorted by",spec?.orderBy.map(x=>x.column+(x.direction==="desc" ? " desc" : "")).join(", ") ?? "",[],"Columns separated by commas. Add desc to reverse.")
-  f.field("limit","Rows per page",spec?.limit ? String(spec.limit.default) : "",[],"Leave blank for 100")
-  f.field("max","Most rows",spec?.limit ? String(spec.limit.max) : "",[],"Leave blank for "+limitMax)
-  f.field("title","Title",spec?.title ?? "",[],"Optional")
+  const parse=expressionField(f,"where","Filtered by",rowScope(d,o),spec.where as Expression|undefined,{kind:"bool"})
+  f.panel.fields.at(-1)!.hint="Optional. Keeps only the records that match."
+  f.chips("groupBy","Grouped by",groupable.map(name=>choice(name)),spec.groupBy,"Optional. Each combination of these fields becomes one row.")
+  const sorts=[choice("","None"),...spec.columns.flatMap(c=>[choice(c.name,c.name+" · ascending"),choice(c.name+" desc",c.name+" · descending")])]
+  const sorted=spec.orderBy.map(x=>x.column+(x.direction==="desc" ? " desc" : ""))
+  if (spec.columns.length) f.select("orderBy","Sorted by",sorts,sorted[0] ?? "")
+  if (spec.columns.length>1 && sorted.length) f.select("thenBy","Then by",sorts,sorted[1] ?? "")
+  f.field("limit","Rows per page",spec.limit ? String(spec.limit.default) : "",[],"Leave blank for 100")
+  f.field("max","Most rows",spec.limit ? String(spec.limit.max) : "",[],"Leave blank for "+limitMax)
+  f.field("title","Title",spec.title ?? "",[],"Optional")
   return (v:Values,columns:readonly ViewColumn[]):ViewSpec=>{
     const from=fieldValue(v,"from")
-    const order=names(fieldValue(v,"orderBy")).map(part=>{
-      const [name,dir,...rest]=part.split(/\s+/)
-      if (rest.length || (dir && dir!=="desc" && dir!=="asc")) throw Error("Sort as column or column desc; "+part+" is neither.")
+    const order=[v.orderBy,v.orderBy && v.thenBy,...(v.orderBy ? sorted.slice(2) : [])].filter(part=>!!part).map(part=>{
+      const [name,dir]=part!.split(" ")
       return {column:name!,direction:(dir==="desc" ? "desc" : "asc") as "asc"|"desc"}
     })
+    if (new Set(order.map(x=>x.column)).size!==order.length) throw Error("Sort by each column once.")
     const first=fieldValue(v,"limit"), max=fieldValue(v,"max")
-    if (!first!==!max) throw Error("Enter both page sizes or leave both blank.")
     const where=fieldValue(v,"where").trim()
     return {from,...(where && from===o.name ? {where:parse(v)} : {}),groupBy:names(fieldValue(v,"groupBy")),columns,orderBy:order,
-      ...(first ? {limit:{default:Number(first),max:Number(max)}} : {}),...(v.title ? {title:v.title} : {}),
-      ...(spec?.description ? {description:spec.description} : {})}
+      ...(first || max ? {limit:{default:Number(first || Math.min(100,Number(max))),max:Number(max || limitMax)}} : {}),...(v.title ? {title:v.title} : {}),
+      ...(spec.description ? {description:spec.description} : {})}
   }
 }
 
 export function viewRows(d:DraftDomain,decl:DraftDeclaration) {
   const spec=viewSpec(decl)
   const base=itemFor(d,"view",decl.id)
-  return [...spec.columns.map((c,i)=>entry(base+"/column/"+i,c.name,columnPhrase(c),"Column")),entry(base+"/column/+","Add column",decl.id)]
+  return [...spec.columns.map((c,i)=>entry(base+"/column/"+i,c.name,columnMeaning(c)===c.name ? "" : columnMeaning(c),"Column")),entry(base+"/column/+","Add column"),...(spec.groupBy.length ? [] : [entry(base+"/column/computed","Add computed column")])]
 }

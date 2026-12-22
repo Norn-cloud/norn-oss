@@ -60,13 +60,15 @@ export async function seedReport(ui:Controls) {
     await valueType(ui,await edit(ui,item,"type"),field.type!)
   }
   const view = brief.find(c => c.kind === "view")!.view!
-  const id = await edit(ui,ns+"/view/+","save",{id:"request_totals",from:name,groupBy:view.groupBy.join(", ")})
+  const id = await edit(ui,ns+"/view/+","save",{id:"request_totals",from:name})
+  await edit(ui,id,"save",{groupBy:view.groupBy.join(",")})
   for (const column of view.columns) await edit(ui,id+"/column/+","save",{name:column.name,measure:column.measure,field:column.field})
   await edit(ui,id,"save",{orderBy:view.orderBy,limit:view.limit,max:view.max})
-  await edit(ui,ns+"/metric/+","save",{id:"spend",measure:"request_totals/total",label:"Spend",unit:"EGP",grain:"none",freshness:"15"})
+  await edit(ui,ns+"/metric/+","save",{id:"spend",measure:"request_totals/total",label:"Spend",unit:"EGP"})
+  await edit(ui,ns+"/metric/spend","save",{freshness:"15"})
   const overview = await edit(ui,ns+"/report/+","save",{id:"overview",title:"Requests overview"})
-  await edit(ui,overview+"/widget/+","save",{widget:"stat",source:"metric/spend",columns:"total"})
-  await edit(ui,overview+"/widget/+","save",{widget:"chart",source:"view/request_totals",label:"currency",value:"total"})
+  await edit(ui,overview+"/widget/+","save",{widget:"stat",source:"metric/spend"})
+  await edit(ui,overview+"/widget/+","save",{widget:"chart",source:"view/request_totals"})
   await edit(ui,overview+"/widget/+","save",{widget:"table",source:"view/request_totals"})
   await edit(ui,report,"preview")
 }

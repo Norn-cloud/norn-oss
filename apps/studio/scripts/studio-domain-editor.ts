@@ -8,7 +8,7 @@ import { typeEditor } from "./studio-type-editor.ts"
 import { zoneOptions } from "./studio-zones.ts"
 import { packSetup, studioPackChoices, studioPacks } from "./studio-packs.ts"
 import { viewKinds } from "./studio-view-builder.ts"
-import { viewBuilder, viewStarters } from "./studio-view-editor.ts"
+import { viewAdds, viewBuilder, viewItems } from "./studio-view-editor.ts"
 
 const list=(text:string)=>text.split(",").map(value=>value.trim()).filter(Boolean)
 const go=(item:string)=>({item,readOnly:true,message:""})
@@ -165,12 +165,12 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,owner
 function members(domain:DraftDomain,owner?:DraftObject|DraftInterface) {
   const ns=domain.namespace
   if (!owner) return [
-    entry(ns+"/object/+","Add object"),entry(ns+"/interface/+","Add interface"),entry(ns+"/setting/+","Add setting"),
+    entry(ns+"/object/+","Add object"),entry(ns+"/interface/+","Add interface"),entry(ns+"/setting/+","Add setting"),...viewAdds(ns),
     ...domain.objects.map(item=>entry(ns+"/object/"+item.name,item.title || item.name,quantity(item.fields.length,"field"),"Object")),
+    ...viewItems(domain),
     ...domain.interfaces.map(item=>entry(ns+"/interface/"+item.name,item.name,"","Interface")),
     ...domain.settings.map((item,i)=>entry(ns+"/setting/"+i,item.key,item.effectiveFrom,"Setting")),
     ...domain.declarations.flatMap((item,i)=>viewKinds.includes(item.kind)?[]:[entry(ns+"/declaration/"+i,item.id,item.owner,item.kind)]),
-    ...viewStarters(domain),
   ]
   const base=ns+("/"+("unique" in owner?"object":"interface")+"/"+owner.name)
   const rows=[entry(base,owner.name,ns,"Properties")]
@@ -200,6 +200,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
   const outline=[entry("+","New domain"),entry("+packs","Install a pack"),
     ...domains.flatMap(d=>[entry(d.namespace,d.name || d.namespace,d.pack?.id || quantity(d.objects.length,"object"),"Domain"),
       ...d.objects.map(o=>entry(d.namespace+"/object/"+o.name,o.name,d.namespace,"Object")),
+      ...viewItems(d).map(item=>({...item,detail:d.namespace})),
       ...d.interfaces.map(o=>entry(d.namespace+"/interface/"+o.name,o.name,d.namespace,"Interface"))]),
     ...project.objects.map(o=>entry("+app/"+o.source,o.name,o.source,"App object"))]
   f.list("Model","Select a domain, object or interface to inspect its declarations.","Outline",outline)

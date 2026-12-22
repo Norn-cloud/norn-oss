@@ -29,7 +29,7 @@ describe("view declarations",() => {
       columns:[{name:"label",measure:"value",field:"label"},{name:"vendor",measure:"value",field:"vendor.label"}],orderBy:[{column:"label",direction:"desc"}]}
     const d = domain([view("large",spec)])
     expect(viewDeclarationSource(d,d.declarations[0]!)).toContain('where: (row) => E.gt(row.amount,E.dec("5.00")), select: { "label": (row) => row.label, "vendor": (row) => row.vendor.label }, orderBy: [{"column":"label","direction":"desc"}]')
-    expect(viewSentence(spec)).toStartWith("From Order, where (row.amount > 5.00), showing label, vendor (vendor.label)")
+    expect(viewSentence(spec)).toStartWith("From Order, where row.amount > 5.00, showing label, vendor (vendor.label)")
     expect(drillFilter(d,{...totals,where:spec.where},{currency:"EGP"})).toEqual({object:"store.Order",filter:'(row.amount > 5.00) && row.currency == "EGP"'})
   })
   test("refuses shapes the engine refuses",() => {
@@ -69,15 +69,14 @@ describe("view declarations",() => {
     expect(() => checkDomains({domains:[domain([view("empty",{...totals,columns:[]})])],objects:[],duties:[],apps:[],assignments:[]},true)).toThrow(/at least one column/)
   })
   test("result states come from the engine read",() => {
-    const d = domain()
     const shape = {kind:"chart" as const,title:"Totals",label:"currency",value:"total"}
-    expect(resultFor(d,shape,totals,undefined,false,"").state).toBe("idle")
-    expect(resultFor(d,shape,totals,{ok:false,code:"norn.view.refused",message:"No access"},false,"").state).toBe("refused")
-    expect(resultFor(d,shape,totals,{ok:true,rows:[]},false,"").state).toBe("empty")
-    const ready = resultFor(d,shape,totals,{ok:true,rows:[{currency:"EGP",total:"5.00",orders:1},{currency:"USD",total:"10.00",orders:2}]},true,"")
+    expect(resultFor(shape,totals,undefined,false,"").state).toBe("idle")
+    expect(resultFor(shape,totals,{ok:false,code:"norn.view.refused",message:"No access"},false,"").state).toBe("refused")
+    expect(resultFor(shape,totals,{ok:true,rows:[]},false,"").state).toBe("empty")
+    const ready = resultFor(shape,totals,{ok:true,rows:[{currency:"EGP",total:"5.00",orders:1},{currency:"USD",total:"10.00",orders:2}]},true,"")
     expect(ready.state).toBe("stale")
     expect(ready.rows.map(r => r.share)).toEqual([0.5,1])
-    expect(ready.rows[0]!.link).toBe('store.Order · row.currency == "EGP"')
+    expect(ready.rows[0]!.link).toBe("Order · currency EGP")
   })
 })
 

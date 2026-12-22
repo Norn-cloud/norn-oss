@@ -9,7 +9,7 @@ import { domainProgram } from "./domain-source.ts"
 import { nativeCli } from "./native-cli.ts"
 import { typedSecurity } from "./security-source.ts"
 import { scenarioSteps } from "./studio-draft-scenario.ts"
-import { columnPhrase, drillFilter, type ViewSpec } from "./studio-view-builder.ts"
+import { columnPhrase, drillLabel, type ViewSpec } from "./studio-view-builder.ts"
 
 type Cell = { base: string; token: string; stop: () => Promise<void> }
 type Read = { ok: true; rows: Record<string, unknown>[] } | { ok: false; code: string; message: string }
@@ -90,10 +90,10 @@ export async function readDraftViews(project: Blueprint, d: DraftDomain, views: 
 }
 
 const show = (value: unknown) => value === null || value === undefined ? "—" : typeof value === "string" ? value : JSON.stringify(value)
-export type Shape = { kind: ViewResult["kind"]; title: string; columns?: string[]; label?: string; value?: string }
-export function resultFor(d: DraftDomain, shape: Shape, spec: ViewSpec, read: Read | undefined, stale: boolean, sample: string): ViewResult {
+export type Shape = { kind: ViewResult["kind"]; title: string; columns?: string[]; label?: string; value?: string; unit?: { column: string; text: string } }
+export function resultFor(shape: Shape, spec: ViewSpec, read: Read | undefined, stale: boolean, sample: string): ViewResult {
   const shown = spec.columns.filter(c => !shape.columns?.length || shape.columns.includes(c.name))
-  const columns = shown.map(c => ({ id: c.name, label: c.label ?? c.name, detail: columnPhrase(c) }))
+  const columns = shown.map(c => ({ id: c.name, label: (c.label ?? c.name) + (shape.unit?.column === c.name ? " (" + shape.unit.text + ")" : ""), detail: columnPhrase(c) }))
   const at = (name: string | undefined) => Math.max(0, shown.findIndex(c => c.name === name))
   const base = { kind: shape.kind, title: shape.title, labelColumn: at(shape.label), valueColumn: at(shape.value), columns, sample }
   if (!read) return { ...base, state: "idle", message: "Run a preview to read this from a draft cell.", rows: [] }
@@ -101,8 +101,7 @@ export function resultFor(d: DraftDomain, shape: Shape, spec: ViewSpec, read: Re
   const values = read.rows.map(row => Math.abs(Number(row[shape.value ?? ""] ?? 0)) || 0)
   const top = Math.max(0, ...values)
   const rows = read.rows.map((row, i) => {
-    const drill = drillFilter(d, spec, row)
-    return { id: String(i), cells: shown.map(c => show(row[c.name])), link: drill.object + (drill.filter ? " · " + drill.filter : ""),
+    return { id: String(i), cells: shown.map(c => show(row[c.name])), link: drillLabel(spec, row),
       share: top ? Math.round(values[i]! / top * 100) / 100 : 0 }
   })
   return { ...base, state: stale ? "stale" : rows.length ? "ready" : "empty",

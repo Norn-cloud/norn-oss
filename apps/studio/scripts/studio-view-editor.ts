@@ -3,7 +3,7 @@ import type { ViewResult } from "../exact/studio-view.ts"
 import { choice, entry, fieldValue, type Context, type Form } from "./studio-form.ts"
 import {
   aggregates, checkReport, checkView, checkWidget, columnForm, itemFor, metricSentence, metricSpec, metricView, reportSpec, saveSpec,
-  source, undoControls, viewFields, viewRows, viewSentence, viewSpec, widgetColumns, type MetricSpec, type ReportSpec, type ViewSpec, type Widget,
+  source, timeFields, undoControls, viewFields, viewRows, viewSentence, viewSpec, widgetColumns, type MetricSpec, type ReportSpec, type ViewSpec, type Widget,
 } from "./studio-view-builder.ts"
 import { readDraftViews, recall, remember, resultFor, type Shape } from "./studio-view-preview.ts"
 
@@ -11,11 +11,13 @@ const grainChoices = [choice("none","No time grain"),choice("day","Day"),choice(
 const widgetChoices = [choice("stat","Stat tile"),choice("chart","Bar chart"),choice("table","Table")]
 const list = (text:string) => text.split(",").map(s => s.trim()).filter(Boolean)
 
-export function viewStarters(d:DraftDomain) {
+const unitOf = (m:MetricSpec) => m.unit ? {unit:{column:m.column,text:m.unit}} : {}
+
+export const viewAdds = (ns:string) => [entry(ns+"/view/+","Add view"),entry(ns+"/metric/+","Add metric"),entry(ns+"/report/+","Add report page")]
+export function viewItems(d:DraftDomain) {
   const ns = d.namespace
   const of = (kind:string) => d.declarations.filter(x => x.kind === kind)
   return [
-    entry(ns+"/view/+","Add view"),entry(ns+"/metric/+","Add metric"),entry(ns+"/report/+","Add report page"),
     ...of("view").map(x => entry(ns+"/view/"+x.id,x.id,String(x.spec.from ?? ""),"View")),
     ...of("metric").map(x => entry(ns+"/metric/"+x.id,String(x.spec.label ?? x.id),x.id,"Metric")),
     ...of("report").map(x => entry(ns+"/report/"+x.id,String(x.spec.title ?? x.id),x.id,"Report page")),
@@ -51,9 +53,9 @@ function previewAction(f:Form,ctx:Context,d:DraftDomain,key:string,views:string[
   },"quiet")
 }
 
-function results(f:Form,ctx:Context,d:DraftDomain,key:string,items:{shape:Shape;view:string;spec:ViewSpec}[]) {
+function results(f:Form,ctx:Context,key:string,items:{shape:Shape;view:string;spec:ViewSpec}[]) {
   const seen = recall(key,ctx.project)
-  const out:ViewResult[] = items.map(({shape,view,spec}) => resultFor(d,shape,spec,seen?.results.get(view),!!seen?.stale,seen?.sample ?? ""))
+  const out:ViewResult[] = items.map(({shape,view,spec}) => resultFor(shape,spec,seen?.results.get(view),!!seen?.stale,seen?.sample ?? ""))
   f.panel.results = out
   return seen?.sample ?? ""
 }
@@ -65,13 +67,13 @@ function viewEditor(f:Form,ctx:Context,d:DraftDomain,id:string,parts:string[]) {
     return columnForm(f,d,current,parts[1] ?? "+")
   }
   const spec = current ? viewSpec(current) : undefined
-  f.heading(current?.id ?? "New view",spec ? viewSentence(spec) : "Choose what this view reads. Add columns after you save it.")
+  f.heading(current?.id ?? "New view",spec ? viewSentence(spec) : "Choose the records this view reads. You add columns, grouping and sorting next.")
   if (!current) f.field("id","Stable key")
   const read = viewFields(f,d,spec,undefined)
   const key = ctx.editor.id+"/"+itemFor(d,"view",id)
   if (current) {
     f.panel.starters = viewRows(d,current)
-    const sample = results(f,ctx,d,key,[{shape:{kind:"view",title:current.id},view:current.id,spec:spec!}])
+    const sample = results(f,ctx,key,[{shape:{kind:"view",title:current.id},view:current.id,spec:spec!}])
     sampleField(f,d,sample)
   }
   f.action("save",current ? "Save view" : "Add view",values => {
@@ -112,19 +114,22 @@ function metricEditor(f:Form,ctx:Context,d:DraftDomain,id:string) {
   f.select("measure","Measures",measures,spec ? spec.view+"/"+spec.column : undefined)
   f.field("label","Label",spec?.label ?? "")
   f.field("unit","Unit",spec?.unit ?? "",[],"Optional, for example EGP or items")
-  f.select("grain","Time grain",grainChoices,spec?.grain ?? "none","Draft only. The published model does not keep or enforce this yet.")
-  f.field("time","Time field",spec?.time ?? "",[],"Draft only. The published model does not keep or enforce this yet.")
-  f.field("freshness","Fresh within (minutes)",spec?.freshness ? String(spec.freshness) : "",[],"Draft only. The published model does not keep or enforce this yet.")
+  const times = spec ? timeFields(d,spec.view) : []
+  if (times.length) {
+    f.select("grain","Time grain",grainChoices,spec!.grain,"Draft only. The published model does not keep or enforce this yet.")
+    f.select("time","Time field",times.map(name => choice(name,name)),spec!.time ?? times[0]!)
+  }
+  if (spec) f.field("freshness","Fresh within (minutes)",spec.freshness ? String(spec.freshness) : "",[],"Draft only. The published model does not keep or enforce this yet.")
   const key = ctx.editor.id+"/"+itemFor(d,"metric",id)
   if (current) {
-    const sample = results(f,ctx,d,key,[{shape:{kind:"stat",title:spec!.label,columns:[spec!.column]},view:current.id,spec:metricView(d,spec!)}])
+    const sample = results(f,ctx,key,[{shape:{kind:"stat",title:spec!.label,columns:[spec!.column],...unitOf(spec!)},view:current.id,spec:metricView(d,spec!)}])
     sampleField(f,d,sample)
   }
   f.action("save",current ? "Save metric" : "Add metric",values => {
     const [view,column] = fieldValue(values,"measure").split("/")
-    const fresh = fieldValue(values,"freshness")
-    const next:MetricSpec = {view:view!,column:column!,label:fieldValue(values,"label") || column!,grain:fieldValue(values,"grain") as MetricSpec["grain"],
-      ...(values.unit ? {unit:values.unit} : {}),...(values.time ? {time:values.time} : {}),...(fresh ? {freshness:Number(fresh)} : {})}
+    const grain = (values.grain ?? "none") as MetricSpec["grain"]
+    const next:MetricSpec = {view:view!,column:column!,label:fieldValue(values,"label") || column!,grain,
+      ...(values.unit ? {unit:values.unit} : {}),...(grain !== "none" && values.time ? {time:values.time} : {}),...(values.freshness ? {freshness:Number(values.freshness)} : {})}
     const saved = saveSpec(d,"metric",current,current?.id ?? fieldValue(values,"id"),undefined,next,x => {
       if (d.declarations.some(y => y.kind === "view" && y.id === x.id)) throw Error("Give this metric a key no view uses.")
       metricView(d,metricSpec(x))
@@ -145,6 +150,17 @@ function metricEditor(f:Form,ctx:Context,d:DraftDomain,id:string) {
   },"danger")
 }
 
+function widgetDefaults(d:DraftDomain,w:Widget):Widget {
+  const {columns} = widgetColumns(d,w).spec
+  const measures = columns.filter(c => (aggregates as readonly string[]).includes(c.measure))
+  if (w.kind === "stat") return {...w,columns:(measures.length ? measures : columns).map(c => c.name)}
+  if (w.kind === "table") return w
+  const value = measures[0] ?? columns.at(-1)
+  const label = columns.find(c => c !== value && !measures.includes(c)) ?? columns.find(c => c !== value)
+  if (!label || !value) throw Error("A chart needs a view with a label column and a number column.")
+  return {...w,label:label.name,value:value.name}
+}
+
 const widgetTitle = (w:Widget) => (w.kind === "stat" ? "Stat tile" : w.kind === "chart" ? "Chart" : "Table")+" · "+w.source.id
 function widgetEditor(f:Form,d:DraftDomain,current:DraftDeclaration,spec:ReportSpec,index:string) {
   const pos = index === "+" ? spec.widgets.length : Number(index)
@@ -156,18 +172,21 @@ function widgetEditor(f:Form,d:DraftDomain,current:DraftDeclaration,spec:ReportS
   f.heading(old ? widgetTitle(old) : "New widget",current.id+" · "+(pos+1))
   f.select("widget","Widget",widgetChoices,old?.kind ?? "stat")
   f.select("source","Shows",sources,old ? old.source.kind+"/"+old.source.id : undefined)
-  f.field("label","Label column",old?.label ?? "",[],"Charts only")
-  f.field("value","Value column",old?.value ?? "",[],"Charts only")
-  f.field("columns","Columns",old?.columns.join(", ") ?? "",[],"Tiles and tables. Separate with commas; blank shows every column.")
+  const names = old ? widgetColumns(d,old).spec.columns.map(c => choice(c.name)) : []
+  if (old?.kind === "chart") {
+    f.select("label","Label column",names,old.label)
+    f.select("value","Value column",names,old.value)
+  } else if (old) f.chips("columns","Columns",names,old.columns,old.kind === "table" ? "Choose none to show every column." : "Each column becomes one number.")
   const save = (widgets:Widget[]) => {
     saveSpec(d,"report",current,current.id,undefined,{...spec,widgets},x => checkReport(d,reportSpec(x)))
     return {item:base}
   }
   f.action("save",old ? "Save widget" : "Add widget",values => {
     const [kind,id] = fieldValue(values,"source").split("/")
-    const draft:Widget = {kind:fieldValue(values,"widget") as Widget["kind"],source:{kind:kind as "view"|"metric",id:id!},columns:list(fieldValue(values,"columns")),
-      ...(values.label ? {label:values.label} : {}),...(values.value ? {value:values.value} : {})}
-    const resolved = draft.kind === "stat" && !draft.columns.length ? {...draft,columns:widgetColumns(d,draft).spec.columns.map(c => c.name)} : draft
+    const draft:Widget = {kind:fieldValue(values,"widget") as Widget["kind"],source:{kind:kind as "view"|"metric",id:id!},columns:[]}
+    const kept = old && old.kind === draft.kind && old.source.kind === kind && old.source.id === id
+    const resolved = kept ? {...draft,columns:list(values.columns ?? ""),...(values.label ? {label:values.label} : {}),...(values.value ? {value:values.value} : {})}
+      : widgetDefaults(d,draft)
     checkWidget(d,resolved)
     const widgets = [...spec.widgets]
     widgets.splice(pos,old ? 1 : 0,resolved)
@@ -189,17 +208,17 @@ function reportEditor(f:Form,ctx:Context,d:DraftDomain,id:string,parts:string[])
   const current = find(d,"report",id)
   const spec = current ? reportSpec(current) : undefined
   const base = itemFor(d,"report",id)
-  if (current) f.panel.starters = [...spec!.widgets.map((w,i) => entry(base+"/widget/"+i,widgetTitle(w),w.columns.join(", ") || w.value || "", "Widget")),entry(base+"/widget/+","Add widget",current.id)]
+  if (current) f.panel.starters = [...spec!.widgets.map((w,i) => entry(base+"/widget/"+i,widgetTitle(w),w.columns.join(", ") || w.value || "", "Widget")),entry(base+"/widget/+","Add widget")]
   if (current && parts[0] === "widget") return widgetEditor(f,d,current,spec!,parts[1] ?? "+")
-  f.heading(spec?.title ?? "New report page",spec ? spec.widgets.length+" widgets · each number opens the records behind it." : "A report page is an ordered set of tiles, charts and tables bound to views and metrics.")
+  f.heading(spec?.title ?? "New report page",spec ? spec.widgets.length+" widgets · each number names the records behind it." : "A report page is an ordered set of tiles, charts and tables bound to views and metrics.")
   if (!current) f.field("id","Stable key")
   f.field("title","Title",spec?.title ?? "")
   const key = ctx.editor.id+"/"+base
   const bound = spec?.widgets.map((w,i) => {
     const {view,spec:viewed} = widgetColumns(d,w)
-    return {shape:{kind:w.kind,title:(i+1)+". "+widgetTitle(w),columns:w.columns,...(w.label ? {label:w.label} : {}),...(w.value ? {value:w.value} : {})},view,spec:viewed}
+    return {shape:{kind:w.kind,title:(i+1)+". "+widgetTitle(w),columns:w.columns,...(w.label ? {label:w.label} : {}),...(w.value ? {value:w.value} : {}),...(w.source.kind === "metric" ? unitOf(metricSpec(find(d,"metric",w.source.id)!)) : {})},view,spec:viewed}
   }) ?? []
-  if (current) sampleField(f,d,results(f,ctx,d,key,bound))
+  if (current) sampleField(f,d,results(f,ctx,key,bound))
   f.action("save",current ? "Save page" : "Add report page",values => {
     const next:ReportSpec = {title:fieldValue(values,"title"),widgets:spec?.widgets ?? []}
     if (!next.title) throw Error("Give this page a title.")
@@ -216,7 +235,7 @@ function reportEditor(f:Form,ctx:Context,d:DraftDomain,id:string,parts:string[])
 }
 
 export function viewBuilder(f:Form,ctx:Context,d:DraftDomain,kind:string,id:string,parts:string[]) {
-  f.panel.starters = viewStarters(d)
+  f.panel.starters = [...viewAdds(d.namespace),...viewItems(d)]
   if (kind === "view") viewEditor(f,ctx,d,id,parts)
   else if (kind === "metric") metricEditor(f,ctx,d,id)
   else reportEditor(f,ctx,d,id,parts)

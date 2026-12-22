@@ -71,12 +71,15 @@ export async function edit(ui:Controls,item:string,command:string,values:Record<
 export async function authorView(ui:Controls,ns:string,id:string,view:ViewBrief) {
   if (view.filtered) return "view filter"
   const local=id.slice(ns.length+1)
-  const item=await edit(ui,ns+"/view/+","save",{id:local,from:route(view.from).name,groupBy:view.groupBy.join(", ")})
+  const item=await edit(ui,ns+"/view/+","save",{id:local,from:route(view.from).name})
+  if (view.groupBy.length) await edit(ui,item,"save",{groupBy:view.groupBy.join(",")})
   for (const column of view.columns) {
     if (!["value","count","sum","avg","min","max"].includes(column.measure)) return "computed view column"
     await edit(ui,item+"/column/+","save",{name:column.name,measure:column.measure,field:column.field})
   }
-  await edit(ui,item,"save",{orderBy:view.orderBy,limit:view.limit,max:view.max})
+  const [orderBy="",thenBy]=view.orderBy.split(", ")
+  await edit(ui,item,"save",{orderBy,limit:view.limit,max:view.max})
+  if (thenBy) await edit(ui,item,"save",{thenBy})
   return ""
 }
 

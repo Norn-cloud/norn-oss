@@ -55,6 +55,17 @@ export function engineMessage(f: Form, error: unknown) {
     }
   return message
 }
+export function plain(tree: Expression) {
+  const text = formatExpression(tree)
+  if (!text.startsWith("(") || !text.endsWith(")")) return text
+  let depth = 0
+  for (const [i, mark] of [...text].entries()) {
+    if (mark === "(") depth++
+    else if (mark === ")" && --depth === 0 && i < text.length - 1) return text
+  }
+  return text.slice(1, -1)
+}
+
 export function expressionField(
   f: Form,
   key: string,
@@ -65,7 +76,7 @@ export function expressionField(
   targets?: Record<string, DraftType>,
 ) {
   const hint = expected?.kind ?? ""
-  f.field(key, label, tree ? formatExpression(tree) : "", expressionOptions(scope), hint, true)
+  f.field(key, label, tree ? plain(tree) : "", expressionOptions(scope), hint, true)
   const types = Object.fromEntries(Object.entries(scope).map(([name, value]) => [name, value.type]))
   f.panel.terms.push({ id: key, kind: JSON.stringify({ types, expected, targets }), flag: true })
   return (values: Values) => {

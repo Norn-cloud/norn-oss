@@ -944,10 +944,8 @@ component ViewResults
             column gap="view.space4" min-width=0
               row gap="view.space8" align-items="center" flex-wrap="wrap" min-width=0
                 text (result.title != "" ? result.title : t("Results")) role="heading" aria-level=3 font="type.section" flex=1 min-width=0 overflow-wrap="anywhere"
-              if result.sample != ""
-                text result.sample font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-              if result.message != "" and result.state == "ready"
-                text resultMessage(result.message) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if result.sample != "" or (result.message != "" and result.state == "ready")
+                text (result.message == "" or result.state != "ready" ? result.sample : result.sample == "" ? resultMessage(result.message) : result.sample + " · " + resultMessage(result.message)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             if result.state == "idle"
               ViewEmpty(title=t("Preview"), message=resultMessage(result.message), icon="chart", tid=`view-result-idle-${at}`)
             else if result.state == "empty"
@@ -965,34 +963,34 @@ component ViewResults
                     if result.message != ""
                       text resultMessage(result.message) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if result.kind == "stat"
-                row flex-wrap="wrap" min-width=0 border-top-width="view.hairline" border-top-style="solid" border-top-color="line.hairline"
+                row flex-wrap="wrap" min-width=0
                   for line in result.rows key=line.id
                     for column, index in result.columns key=column.id
-                      column flex-grow=1 flex-basis="view.tile" min-width=0 gap="view.space4" padding-top="view.space12" padding-bottom="view.space12" padding-inline-end="view.space12" border-bottom-width="view.hairline" border-bottom-style="solid" border-bottom-color="line.hairline" aria-label=`${column.label} · ${resultCell(line.cells, index)} · ${t("Open")} ${line.link}` testId=`view-stat-${line.id}-${column.id}`
+                      column flex-grow=1 flex-basis="view.tile" min-width=0 gap="view.space4" padding-bottom="view.space4" padding-inline-end="view.space12" aria-label=`${column.label} · ${resultCell(line.cells, index)} · ${line.link}` testId=`view-stat-${line.id}-${column.id}`
                         text resultCell(line.cells, index) font="type.figure" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
                         text column.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                         if line.link != ""
-                          text `${t("Open")} · ${line.link}` font="type.meta" color="ink.faint" overflow-wrap="anywhere"
+                          text line.link font="type.meta" color="ink.faint" overflow-wrap="anywhere"
               else if result.kind == "chart"
                 column gap="view.space12" min-width=0
                   for line in result.rows key=line.id
-                    column gap="view.space4" min-width=0 aria-label=`${resultCell(line.cells, result.labelColumn)} · ${resultCell(line.cells, result.valueColumn)} · ${t("Open")} ${line.link}` testId=`view-bar-${line.id}`
+                    column gap="view.space4" min-width=0 aria-label=`${resultCell(line.cells, result.labelColumn)} · ${resultCell(line.cells, result.valueColumn)} · ${line.link}` testId=`view-bar-${line.id}`
                       row gap="view.space8" align-items="baseline" flex-wrap="wrap" min-width=0
                         text resultCell(line.cells, result.labelColumn) font="type.row" flex=1 min-width="view.label" overflow-wrap="anywhere"
                         text resultCell(line.cells, result.valueColumn) font="type.strong" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
                       row height="view.bar" min-width=0 border-radius="radius.pill" background-color="surface.well" overflow="hidden" aria-hidden=true
                         view width=resultShare(line.share) background-color="viz.indigo" border-radius="radius.pill"
                       if line.link != ""
-                        text `${t("Open")} · ${line.link}` font="type.meta" color="ink.faint" overflow-wrap="anywhere"
+                        text line.link font="type.meta" color="ink.faint" overflow-wrap="anywhere"
               else
                 column min-width=0 role="table" aria-label=(result.title != "" ? result.title : t("Results"))
                   row gap="view.space12" min-width=0 padding-top="view.space8" padding-bottom="view.space8" border-bottom-width="view.hairline" border-bottom-style="solid" border-bottom-color="line.hairline" role="row"
                     for column in result.columns key=column.id
                       text column.label role="columnheader" font="type.meta" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
                   for line in result.rows key=line.id
-                    column gap="view.space4" min-width=0 min-height="view.row" padding-top="view.space8" padding-bottom="view.space8" border-bottom-width="view.hairline" border-bottom-style="solid" border-bottom-color="line.hairline" role="row" aria-label=`${t("Open")} ${line.link}` testId=`view-row-${line.id}`
+                    column gap="view.space4" min-width=0 min-height="view.row" padding-top="view.space8" padding-bottom="view.space8" border-bottom-width="view.hairline" border-bottom-style="solid" border-bottom-color="line.hairline" role="row" aria-label=line.link testId=`view-row-${line.id}`
                       row gap="view.space12" min-width=0
                         for column, index in result.columns key=column.id
                           text resultCell(line.cells, index) role="cell" font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
                       if line.link != ""
-                        text `${t("Open")} · ${line.link}` font="type.meta" color="ink.faint" overflow-wrap="anywhere"
+                        text line.link font="type.meta" color="ink.faint" overflow-wrap="anywhere"

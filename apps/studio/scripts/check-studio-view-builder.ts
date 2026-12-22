@@ -74,11 +74,10 @@ export async function checkViewBuilder() {
     assert.equal(await authorView(ui,ns,viewId!,redo.view!),"")
     const spec = target.get(viewId!)!
     const measure = spec.select.find(c => c.value.kind === "aggregate" && c.value.fun !== "count")!.name
-    const label = spec.select.find(c => c.value.kind === "field")!.name
-    await edit(ui,ns+"/metric/+","save",{id:"spend",measure:local+"/"+measure,label:"Spend",grain:"none"})
+    await edit(ui,ns+"/metric/+","save",{id:"spend",measure:local+"/"+measure,label:"Spend"})
     const page = await edit(ui,ns+"/report/+","save",{id:"overview",title:"Overview"})
-    await edit(ui,page+"/widget/+","save",{widget:"stat",source:"metric/spend",columns:measure})
-    await edit(ui,page+"/widget/+","save",{widget:"chart",source:"view/"+local,label,value:measure})
+    await edit(ui,page+"/widget/+","save",{widget:"stat",source:"metric/spend"})
+    await edit(ui,page+"/widget/+","save",{widget:"chart",source:"view/"+local})
     await edit(ui,page+"/widget/+","save",{widget:"table",source:"view/"+local})
     const report = await ui.view("","model",page)
     assert.deepEqual(report.starters!.map(s => s.label).slice(0,3),["Stat tile · spend","Chart · "+local,"Table · "+local])
