@@ -564,6 +564,7 @@ struct Subscription {
     sent: Option<Arc<Answer>>,
     seen: u64,
     covers: Option<u64>,
+    moving: bool,
 }
 
 pub struct LiveSession {
@@ -843,6 +844,7 @@ impl LiveSession {
             sent,
             seen,
             covers: None,
+            moving: false,
         };
         let resumed = subscription.sent.is_some();
         let mut out = self.update(reads, cell, &id, &mut subscription);
@@ -864,7 +866,8 @@ impl LiveSession {
         subscription: &mut Subscription,
     ) -> Vec<Outgoing> {
         let (answer, covers) = reads.answer(&subscription.line, cell);
-        if covers.is_none() && subscription.sent.is_some() {
+        subscription.moving = covers.is_none();
+        if subscription.moving {
             return Vec::new();
         }
         subscription.covers = covers;
@@ -967,7 +970,8 @@ impl LiveSession {
     pub fn pulse(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
         let at = cell.now_ms();
         let mut out = self.refresh(reads, cell);
-        if self.changes && out.last() != Some(&EXPIRED) {
+        let moving = self.subscriptions.values().any(|held| held.moving);
+        if self.changes && !moving && out.last() != Some(&EXPIRED) {
             out.push(Outgoing::Message(format!(
                 r#"{{"type":"current","at":{at}}}"#
             )));

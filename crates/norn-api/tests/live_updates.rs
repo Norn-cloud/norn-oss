@@ -423,3 +423,110 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
         assert_eq!(screen.at, cell.0.borrow().seq);
     }
 }
+
+struct Busy {
+    cell: Cell,
+    moves: RefCell<u32>,
+}
+
+impl LiveCell for Busy {
+    fn now_ms(&self) -> u64 {
+        self.cell.now_ms()
+    }
+
+    fn head(&self) -> u64 {
+        self.cell.head()
+    }
+
+    fn rules(&self) -> Rules {
+        self.cell.rules()
+    }
+
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
+        self.cell.written_after(seq)
+    }
+
+    fn ask(&self, question: &Question) -> Reply {
+        let mut moves = self.moves.borrow_mut();
+        let Some(left) = moves.checked_sub(1) else {
+            return self.cell.ask(question);
+        };
+        *moves = left;
+        self.cell.0.borrow_mut().seq += 1;
+        Reply {
+            status: 409,
+            body: json!({ "code": "object.snapshot_moved" }).to_string(),
+        }
+    }
+}
+
+impl Busy {
+    fn show(&self, screen: &mut Screen, out: Vec<Outgoing>) {
+        for outgoing in out {
+            let before = screen.held.take().map(|(digest, status, document)| {
+                screen.held = Some((digest, status, document.clone()));
+                document
+            });
+            let current = matches!(&outgoing, Outgoing::Message(text) if text.contains(r#""type":"current""#));
+            let access =
+                matches!(&outgoing, Outgoing::Message(text) if text.contains(r#""type":"access""#));
+            screen.take(&self.cell, vec![outgoing]);
+            if access {
+                continue;
+            }
+            let (_, status, document) = screen.held.as_ref().unwrap();
+            assert_eq!(*status, 200, "an unfinished read was sent");
+            assert_eq!(
+                before.as_ref() == Some(document),
+                current,
+                "a message without a change"
+            );
+            assert_eq!(
+                (*status, document.clone()),
+                self.cell.0.borrow().body(screen.person)
+            );
+        }
+    }
+}
+
+#[hegel::test(crate::hegel_cases(300))]
+fn a_read_that_keeps_moving_sends_nothing_and_loses_no_change(tc: hegel::TestCase) {
+    let busy = Busy {
+        cell: Cell(RefCell::default(), RefCell::default()),
+        moves: RefCell::new(tc.draw(crate::ints(0_u32, 20))),
+    };
+    for person in 0..2 {
+        busy.cell.0.borrow_mut().rows.push(Row {
+            id: u8::try_from(person).unwrap(),
+            edits: 1,
+            readers: [person].into(),
+        });
+    }
+    let reads = LiveReads::default();
+    let mut screen = Screen::open(0);
+    let ask = r#"{"type":"subscribe","id":"s","path":"/v1/objects/demo.Row?limit=50"}"#;
+    let first = screen.session.receive(&reads, &busy, ask);
+    busy.show(&mut screen, first);
+    for _ in 0..tc.draw(crate::ints(0_usize, 12)) {
+        let row = tc.draw(crate::ints(0_usize, 1));
+        let mut world = busy.cell.0.borrow_mut();
+        world.rows[row].edits += 1;
+        world.seq += 1;
+        drop(world);
+        reads.committed(&busy, Some(PEOPLE[1]));
+        *busy.moves.borrow_mut() = tc.draw(crate::ints(0_u32, 20));
+        let out = match tc.draw(crate::ints(0_u8, 2)) {
+            0 => screen.session.refresh_likely(&reads, &busy),
+            1 => screen.session.refresh_oldest(&reads, &busy),
+            _ => screen.session.pulse(&reads, &busy),
+        };
+        busy.show(&mut screen, out);
+    }
+    *busy.moves.borrow_mut() = 0;
+    let out = screen.session.pulse(&reads, &busy);
+    assert!(
+        matches!(out.last(), Some(Outgoing::Message(text)) if text.contains(r#""type":"current""#)),
+        "{out:?}"
+    );
+    busy.show(&mut screen, out);
+}
