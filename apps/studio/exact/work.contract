@@ -5,7 +5,8 @@ use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.cont
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
-use RecordFields, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, RowMoves, LaneCount, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
+use RecordFields, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
+use Board, BoardView, BoardEvent from "./board.contract"
 
 shape Membership
   id: string
@@ -211,9 +212,7 @@ shape WorkQueue
   metrics: WorkDatum[]
   views: Options
   filters: Options
-  lanes: RecordState[]
-  moves: RowMoves[]
-  counts: LaneCount[]
+  board: BoardView
   columns: TableColumn[]
   table: TableLine[]
   empty: string
@@ -1151,6 +1150,11 @@ component WorkBoard
     movingRow = row
     movingStep = step
     openRecord(row)
+  action onBoard(e: BoardEvent)
+    if e.kind == "move"
+      moveRow(e.row, e.move)
+    else
+      openRecord(e.row)
   action pane(name: string)
     dismiss()
     showViews = false
@@ -1270,6 +1274,8 @@ component WorkBoard
                           text offer.label
                 else if shownView == "table"
                   RecordTable(columns=board.columns, rows=board.table, sortColumn=sortColumn, sortDescending=sortDown, selected=last, sort=sortTable, open=openRecord)
+                else if shownView == "board"
+                  Board(board=board.board, label=app.title, selected=last, compact=compact, act=onBoard, tid="work-board")
                 else
                   for item in board.rows key=item.id
                     button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)

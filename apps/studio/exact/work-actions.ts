@@ -1,3 +1,4 @@
+import { boardView } from "./board.ts"
 import { builtCollectionViews, collectionSwitch, fixedOptions, uiLimits, type Presentation } from "./cardinality.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
@@ -291,7 +292,7 @@ const viewLabels: Partial<Record<Presentation, string>> = { "list-detail": "List
 
 function viewChoices(list?: WorkList) {
   return collectionSwitch(list?.shape ?? { kind: "collection" }, uiLimits(), view => ({ id: view, label: viewLabels[view] ?? view, owner: "", short: "", tone: "", icon: "" }),
-    builtCollectionViews.filter(view => view !== "table" || !!list?.table?.columns.length))
+    builtCollectionViews.filter(view => view === "table" ? !!list?.table?.columns.length : view !== "board" || !!list?.lanes?.length))
 }
 
 const queueFilters = () => fixedOptions(uiLimits(), ...(["attention", "all"] as const).map(id => ({ id, label: id, owner: "", short: "", tone: "", icon: "" })) as [FilterChoice, FilterChoice])
@@ -301,7 +302,7 @@ const permitted = (moves: readonly RecordTransition[], opened: ReadonlySet<strin
 
 export function unavailableQueue() {
   return { available: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), lanes: [], moves: [], counts: [], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), board: boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() }), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -354,10 +355,10 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
     sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
-    views: viewChoices(list), filters: queueFilters(), lanes,
-    moves: !lanes.length ? [] : rows.map(({ id }) => { const row = onPage.get(id)!
-      return { row: id, items: permitted(row.moves ?? [], new Set(incomplete ? [] : row.offers.filter(offer => permit(work, offer.action, "record")).map(offer => offer.id)), incomplete) } }),
-    counts: incomplete ? [] : lanes.map(lane => ({ lane: lane.id, count: matching.filter(row => row.lane === lane.id).length })),
+    views: viewChoices(list), filters: queueFilters(),
+    board: boardView({ lanes, rows: lanes.length ? rows : [], moves: new Map(!lanes.length ? [] : rows.map(({ id }) => { const row = onPage.get(id)!
+      return [id, permitted(row.moves ?? [], new Set(incomplete ? [] : row.offers.filter(offer => permit(work, offer.action, "record")).map(offer => offer.id)), incomplete)] })),
+      counts: new Map(incomplete ? [] : lanes.map(lane => [lane.id, matching.filter(row => row.lane === lane.id).length])) }),
     columns: list.table?.columns ?? [], table: rows.flatMap(row => list.table?.rows.filter(line => line.id === row.id) ?? []),
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
     metrics: incomplete ? [] : list.metrics,
