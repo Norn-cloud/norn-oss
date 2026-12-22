@@ -281,7 +281,7 @@ component ValueOriginPanel
                   for line in origin.limits.filter(l => l.place == "then") key=line.id
                     LimitRow(line=line, asked=origin.asked)
                   if between.length > 0
-                    button class=WorkLink press=toggleBetween aria-expanded=opened align-self="flex-start" testId="origin-limit-between"
+                    button class=WorkLink padding-inline=0 press=toggleBetween aria-expanded=opened align-self="flex-start" testId="origin-limit-between"
                       text betweenText(between.length)
                     if opened
                       for line in between key=line.id
