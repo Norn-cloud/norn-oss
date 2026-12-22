@@ -8,7 +8,7 @@ export async function start(dir: string, name = "cash-desk") {
   const started = performance.now()
   const child = ownedProcess([binary, "dev", "--org", "local", "--env", "dev", "--bind", "127.0.0.1:0",
     "--source", join(dir, name + ".ts"), "--db", join(dir, name === "cash-desk" ? "cell.sqlite" : name + ".sqlite")], {
-    env: { HOME: homedir(), PATH: process.env.PATH, NORN_DEV_TOKEN: token },
+    env: { HOME: homedir(), PATH: process.env.PATH, NORN_DEV_TOKEN: token, MALLOC_ARENA_MAX: process.env.MALLOC_ARENA_MAX ?? "1" },
   })
   const ready = Promise.withResolvers<string>()
   const tails = { stdout: "", stderr: "" }
