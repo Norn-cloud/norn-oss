@@ -2,10 +2,12 @@ import { connectors, requirements, manage } from "./connectors.ts"
 import { overview as defaultOverview, shell, explorer, recordSupport, shellSupport, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
 import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
+import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue } from "./work-actions.ts"
+import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
+import { workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -266,13 +268,13 @@ const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example
 const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
   undefined, path => studioPath(operationsOrigin, path))
 
-export async function session(persisted = "") {
+export async function session(persisted = "", locale = "en") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
   if (preview) return empty
   try {
     if (persisted) await tab.restore(persisted)
     if (!tab.recovery()) {
-      const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin)
+      const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin, locale)
       if (!tab.recovery()) return profile
     }
   } catch (error) {
@@ -316,19 +318,6 @@ function importSource(value: unknown) {
   if (!source || typeof source.path !== "string" || typeof source.contents !== "string" || typeof source.kind !== "string")
     throw Error("Invalid import source")
   return { path: source.path, contents: source.contents, kind: source.kind }
-}
-
-function queueWindow(value: unknown): [string,number,string] {
-  const window = value as { term?: unknown; start?: unknown; filter?: unknown } | null
-  if (!window || typeof window.term !== "string" || typeof window.start !== "number" || typeof window.filter !== "string")
-    throw Error("Invalid queue window")
-  return [window.term,window.start,window.filter]
-}
-
-function formLanguage(value: unknown) {
-  const language = (value as { language?: unknown } | null)?.language
-  if (typeof language !== "string") throw Error("Invalid form values")
-  return language
 }
 
 async function importRecords(workSend: Send, storage: Storage, page: string, pin: string, source: unknown, approval: string, language: string) {
@@ -378,6 +367,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "studioAppFile" && typeof args[0] === "string")
       return pickedText(storage,args[0],128000,"Studio app").then(text => ({text}))
     if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
+    if (name === "ruleView") return ruleView(...args as Parameters<typeof ruleView>)
+    if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
@@ -387,20 +378,18 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
-  if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],String(args[1]))
-  if (name === "workQueue") {
-    const [page,pin,id,window,language] = args as [string,string,string,unknown,string]
-    return loadQueue(workSend,adapters,page,pin,id,...queueWindow(window),language).catch(unavailableQueue)
-  }
-  if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string],formLanguage(args[4]))
-  if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string],formLanguage(args[4]))
+  if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
+  if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
+  if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "workReturn") return workReturn(workSend,...args as [string,string,string,string,string,unknown])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
   if (name === "inspectImport") return importRecords(workSend,storage,String(args[0]),String(args[1]),args[2],"",String(args[3]))
   if (name === "recordImport" && args[3]) return importRecords(workSend,storage,...args as [string,string,unknown,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
-  if (name === "profile" && (args.length === 0 || (args.length === 1 && typeof args[0] === "string"))) {
+  if (name === "profile" && args.length === 2 && args.every(item => typeof item === "string")) {
     if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
-    return session(typeof args[0] === "string" ? args[0] : "")
+    return session(...args as [string?, string?])
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
     return accounts(args[0])

@@ -6,7 +6,9 @@ import { runOperationsHost } from "./operations-host.ts"
 import { adapters, studioIdentity } from "../exact/operations.ts"
 import { entryPoints, generatedPageId, withDesks, type MemberModel } from "../exact/generated-model.ts"
 import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
-import type { Send } from "../exact/work-session.ts"
+import { admitWorkPage } from "./work-admission.ts"
+import type { WorkPage } from "../exact/work-pages.ts"
+import { openWork, type Send } from "../exact/work-session.ts"
 
 const namespace = "generated-lab"
 const environment = "dev"
@@ -17,6 +19,7 @@ const users = [
   { id: "supervisor-four", name: "Supervisor", workspaceRoles: { [namespace]: ["supervisor"] } },
   { id: "cashier-five", name: "Cashier", workspaceRoles: { [namespace]: ["cashier"] } },
 ]
+let installed: WorkPage[] = []
 const definitions = join(import.meta.dir, "../exact")
 const workspaces = [{ id: namespace, name: "Generated screens", environmentId: environment, practice: true,
   sourcePaths: { receivables: domainPath(definitions, "receivables"), treasury: domainPath(definitions, "cash-desk") } }]
@@ -53,7 +56,8 @@ async function step(send: Send, pin: string, page: string, record: string, offer
     " (has " + board.offers.map(item => item.id).join(", ") + ")")
   const check = await prepareStep(send, adapters, page, pin, record, offer, form(answers), board.stamp)
   if (!["ready", "replay"].includes(check.status)) return { check, outcome: null }
-  return { check, outcome: await submitStep(send, adapters, page, pin, record, offer, form(answers), check.proof) }
+  const all = { ...answers, ...Object.fromEntries(check.filled.map(item => [item.key, item.value])) }
+  return { check, outcome: await submitStep(send, adapters, page, pin, record, offer, form(all), check.proof) }
 }
 
 async function verify() {
@@ -61,9 +65,22 @@ async function verify() {
   const assets = join(run, "assets")
   await mkdir(assets, { mode: 0o700 })
   await writeFile(join(assets, "index.html"), "<!doctype html><title>Generated screens</title>", { mode: 0o600 })
-  const host = await runOperationsHost({ home: join(run, "host"), assets, port: 0, pages: () => [], revision: () => "generated-1",
+  const host = await runOperationsHost({ home: join(run, "host"), assets, port: 0, pages: () => installed, revision: () => "generated-1",
     users, workspaces, identity: { kind: "sample" as const } })
   const journey: string[] = []
+  const reach = async (send: Send) => {
+    const who = await studioIdentity(send), offers = new Set<string>()
+    for (const app of who.workApps) {
+      const list = await loadQueue(send, adapters, app.id, who.workPin, "", "", 0, "all")
+      assert(list.available, "The page " + app.id + " did not load")
+      const records = await Promise.all(list.rows.map(row => loadQueue(send, adapters, app.id, who.workPin, row.id, "", 0, "all")))
+      const work = await openWork(send, adapters, app.id, who.workPin)
+      const known = await work.adapter.load(work.context)
+      const actions = new Map([...known.offers, ...known.rows.flatMap(row => row.offers)].map(offer => [offer.id, offer.action]))
+      for (const offer of [...list.offers, ...records.flatMap(record => record.offers)]) if (!offer.recovery && !offer.reveal) offers.add(actions.get(offer.id)!)
+    }
+    return offers
+  }
   try {
     const collector = await member(host.url, "collector-one")
     const reviewer = await member(host.url, "reviewer-two")
@@ -80,7 +97,7 @@ async function verify() {
     journey.push("navigation: " + identity.workApps.length + " generated areas under Receivables, " + points.length + "/" + owned.actions.length + " actions reachable")
 
     const page = "g-receivables-receivable", pin = identity.workPin, order = "ORD-2001"
-    const opened = { order_ref: order, customer: "Harbor Supplies", account_ref: "account-usd-1", currency: "USD", amount_minor: "250000" }
+    const opened = { order_ref: order, customer: "Harbor Supplies", account_ref: "Operating", currency: "USD", amount_minor: "2,500.00" }
     const refused = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, order_ref: "ORD-2000", customer: "   " })
     assert(refused.check.status === "invalid" && refused.check.message === "Enter Customer", "A blank required field reached the engine: " + JSON.stringify(refused))
     journey.push("form: blank customer stopped before submit (" + refused.check.message + ")")
@@ -91,8 +108,9 @@ async function verify() {
     assert(again.check.status === "ready" && again.outcome?.status === "confirmed" && again.outcome.receipt === first.outcome.receipt,
       "Repeating the same request did not replay the original receipt: " + JSON.stringify(again))
     journey.push("repeat: the engine returned the original receipt; the response carries no replay outcome, so no \"Already recorded\" is shown")
-    const conflict = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, amount_minor: "260000" })
-    assert(conflict.check.status === "refused" && conflict.check.message, "Reopening a recorded receivable with other values was not refused by the engine: " + JSON.stringify(conflict))
+    const conflict = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, amount_minor: "2,600.00" })
+    assert(conflict.check.status === "withheld" && conflict.check.message, "Reopening a recorded receivable with other values was not refused by the engine: " + JSON.stringify(conflict))
+    assert(!/declared precondition|disclosure authority|conflicts with current state/i.test(conflict.check.message), "The refusal shows engine wording: " + conflict.check.message)
     journey.push("refusal: " + conflict.check.message)
 
     const record = await loadQueue(collector, adapters, page, pin, order, "", 0, "all")
@@ -100,7 +118,7 @@ async function verify() {
     assert(detail && detail.title === "Harbor Supplies" && detail.amount.includes("2,500.00") &&
       detail.facts.some(fact => fact.label === "Order reference" && fact.value === order), "The record page does not show the recorded values")
     const evidence = await step(collector, pin, page, order, "receivables-record_report",
-      { report_code: "report-2001", report_reference: "Deposit 2001", reported_minor: "100000" })
+      { report_reference: "Deposit 2001", reported_minor: "1,000.00" })
     assert(evidence.outcome?.status === "confirmed", "Recording evidence on the record failed: " + JSON.stringify(evidence))
     journey.push("record -> evidence: buyer report recorded with receipt " + evidence.outcome.receipt.slice(0, 19))
     const history = (await loadQueue(collector, adapters, page, pin, order, "", 0, "all")).detail[0]
@@ -118,6 +136,23 @@ async function verify() {
     assert(!forced.ok && denial.refusal?.code, "A second actor without the grant could commit the action")
     journey.push("second actor without grant: not offered; forced request refused with " + denial.refusal.code)
 
+    const credits = generatedPageId("receivables.BankCredit"), creditPin = reviewing.workPin
+    const blank = await loadQueue(reviewer, adapters, credits, creditPin, "", "", 0, "all")
+    const recording = blank.offers.find(offer => offer.id === "receivables-record_credit")
+    const known = recording?.inputs.find(input => input.key === "order_ref")?.options.find(option => option.id === order)
+    assert(recording && known && !recording.inputs.some(input => ["credit_code", "digest", "observed_at", "source_version", "x_new_source"].includes(input.key)),
+      "Recording a credit asks a person for a system value: " + JSON.stringify(recording?.inputs.map(input => input.key)))
+    const credited = await step(reviewer, creditPin, credits, "", "receivables-record_credit", { order_ref: order, ...Object.fromEntries(known.fills.map(fill => [fill.key, fill.value])),
+      amount_minor: "1,000.00", direction: "credit", booking_date: "2026-12-01", source_system: "bank", source_ref: "statement-2001" })
+    assert(credited.check.status === "ready" && credited.check.filled.filter(item => !item.stated).length === 4 && credited.check.filled.some(item => item.stated && item.value === "by_hand") && credited.outcome?.status === "confirmed" && credited.outcome.receipt,
+      "Recording a credit without system values did not return a receipt: " + JSON.stringify(credited))
+    const entry = (await loadQueue(reviewer, adapters, credits, creditPin, "", "", 0, "all")).rows[0]
+    assert(entry && credited.outcome.after === entry.id, "A recorded credit does not lead to its own record: " + JSON.stringify(credited.outcome))
+    const shown = entry && (await loadQueue(reviewer, adapters, credits, creditPin, entry.id, "", 0, "all")).detail[0]
+    assert(shown?.amount === "$1,000.00" && shown.groups.find(group => group.code === "unset")?.values.some(value => value.id === "allocated_at"),
+      "An unallocated credit shows an allocation time: " + JSON.stringify(shown?.groups))
+    journey.push("credit: order picked, amount typed as 1,000.00, " + credited.check.filled.map(item => item.label.toLowerCase()).join(", ") + " filled in; receipt " + credited.outcome.receipt.slice(0, 19))
+
     const supervisor = await member(host.url, "supervisor-four")
     const treasury = await model(supervisor)
     const tills = entryPoints(withDesks(treasury, []))
@@ -130,20 +165,63 @@ async function verify() {
       treasury.objects.every(object => object.domain === "treasury"), "The cash count applet did not group or hide treasury objects")
     journey.push("treasury navigation: " + desk.workApps.length + " generated areas, " + tills.length + "/" + treasury.actions.length + " supervisor actions reachable, variances hidden")
     const till = generatedPageId("treasury.CashAccount"), tillPin = desk.workPin
+    const setup = await loadQueue(supervisor, adapters, till, tillPin, "", "", 0, "all")
+    const cashier = setup.offers.find(offer => offer.id === "treasury-register_account")?.inputs.find(input => input.key === "assigned_cashier_id")
+    assert(cashier?.kind === "reference" && cashier.options.map(option => option.id + "=" + option.label).join() === "user:cashier-five=Cashier",
+      "Registering a till did not offer the workspace's cashiers: " + JSON.stringify(cashier))
+    const wrong = await step(supervisor, tillPin, till, "", "treasury-register_account",
+      { resource_code: "till-8", account_kind: "cash_till", currency: "USD", assigned_cashier_id: "user:observer-three" })
+    assert(wrong.check.status === "invalid", "A person who cannot count the till was accepted: " + JSON.stringify(wrong))
+    journey.push("till registration: offers " + cashier.options.map(option => option.label).join(", ") + "; another member is refused before submit")
     const registered = await step(supervisor, tillPin, till, "", "treasury-register_account",
       { resource_code: "till-9", account_kind: "cash_till", currency: "USD", assigned_cashier_id: "user:cashier-five" })
     assert(registered.check.status === "ready" && registered.outcome?.status === "confirmed" && registered.outcome.receipt,
       "Registering a till did not return a receipt: " + JSON.stringify(registered))
     journey.push("treasury queue -> confirm -> receipt: " + registered.outcome.receipt.slice(0, 19))
-    const stale = await step(supervisor, tillPin, till, "till-9", "treasury-open_shift", { expected_balance: "100.00", previous_shift: "4" })
-    assert(stale.check.status === "refused" && stale.check.message && !stale.outcome, "Opening a shift with a stale count was not refused by the engine: " + JSON.stringify(stale))
-    journey.push("treasury refusal: " + stale.check.message)
+    const sealed = (await loadQueue(supervisor, adapters, till, tillPin, "till-9", "", 0, "all")).detail[0]
+    assert(sealed?.activityState === "protected" && !sealed.activity.length, "A record whose history is withheld does not say so: " + JSON.stringify([sealed?.activityState, sealed?.activity]))
+    assert(sealed.facts.some(fact => fact.id === "assigned_cashier_id" && fact.value === "Cashier"), "The till shows an account ID where the workspace knows the name: " + JSON.stringify(sealed.facts))
+    journey.push("till: history withheld for protected fields is stated; cashier shown by name")
+    const opening = await step(supervisor, tillPin, till, "till-9", "treasury-open_shift", { expected_balance: "100.00" })
+    assert(opening.outcome?.status === "confirmed" && opening.check.filled.some(item => item.key === "previous_shift" && item.value === "0"),
+      "Opening a shift did not take the shift number from the till: " + JSON.stringify(opening))
+    journey.push("treasury shift: opened with the till's own shift number " + opening.check.filled[0]!.value)
+
+    const requests: string[] = []
+    const reading: Send = (path, init) => { requests.push(path); return supervisor(path, init) }
+    const arabic = /[\u0600-\u06ff]/
+    const named = await studioIdentity(reading, "", "", "ar")
+    assert(named.workspaces.some(group => group.title === "المالية") && named.workApps.some(app => app.title === "الأدراج النقدية"),
+      "Generated navigation is not in Arabic: " + JSON.stringify(named.workApps.map(app => app.title)))
+    const tables = () => requests.filter(path => path.startsWith("/api/work/labels")).map(path => new URL(path, host.url).searchParams.get("area"))
+    assert(JSON.stringify(tables()) === JSON.stringify([""]), "Navigation loaded an area's labels: " + JSON.stringify(tables()))
+    const board = await loadQueue(reading, adapters, till, tillPin, "till-9", "", 0, "all", "ar")
+    assert(board.available && JSON.stringify(tables()) === JSON.stringify(["", "treasury"]), "The page did not load only its own area's labels: " + JSON.stringify(tables()))
+    assert([...board.columns.map(column => column.label), ...board.offers.map(offer => offer.label), ...board.detail.flatMap(detail => detail.facts.map(fact => fact.label))]
+      .every(label => arabic.test(label) || label === "ID") && arabic.test(board.title) && board.detail[0]?.status === "مفتوحة", "The till page still shows English labels: " + JSON.stringify(board))
+    journey.push("arabic: navigation, columns, actions, fields and status come from the installed lexicon; only the open area's labels load")
 
     const outsider = await model(observer)
     assert(!outsider.actions.length && !outsider.objects.length, "A member without duties saw generated areas")
     const hidden = await studioIdentity(observer)
     assert(!hidden.workApps.some(app => app.id.startsWith("g-treasury-") || app.id.startsWith("g-receivables-")), "The outsider can navigate to generated areas")
     journey.push("outsider: no generated areas in receivables or treasury")
+    const members = [collector, reviewer, supervisor], open = await Promise.all(members.map(reach))
+    installed = adapters.map(adapter => admitWorkPage(definitions, adapter).projection)
+    const composed = await Promise.all(members.map(reach))
+    const names = new Map([["Record credit", "receivables"], ["Open receivable", "receivables"], ["Register account", "cash-count"]])
+    for (const [index, offers] of open.entries()) {
+      const actions = (await model(members[index]!)).actions
+      const lost = [...offers].filter(action => !composed[index]!.has(action))
+      assert(!lost.length, "Installing the hand-written pages hid " + lost.join(", "))
+      for (const [label, page] of names) if (actions.some(action => action.label === label)) {
+        const who = await studioIdentity(members[index]!)
+        const list = await loadQueue(members[index]!, adapters, page, who.workPin, "", "", 0, "all")
+        assert(list.offers.some(offer => offer.label === label), "The installed page " + page + " has no way to " + label)
+      }
+    }
+    journey.push("installed pages: " + installed.map(page => page.id).join(" and ") + " keep every action offered before they were installed (" +
+      open.map(offers => offers.size).join(", ") + ")")
     process.stdout.write("Generated journey passed\n" + journey.map(line => "- " + line).join("\n") + "\n")
   } finally {
     await host.close()

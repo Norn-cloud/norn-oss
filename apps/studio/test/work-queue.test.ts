@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
-import { readRows, workSession, type Send } from "../exact/work-session.ts"
+import { readRows, workReturn, workSession, type Send } from "../exact/work-session.ts"
 import { receivables } from "../exact/receivables.ts"
-import { studioIdentity } from "../exact/operations.ts"
+import { sessionOwner, studioIdentity } from "../exact/operations.ts"
 import { cashCount } from "../exact/cash-count.ts"
 import { bindCommand, validatePage, type WorkPage } from "../exact/work-pages.ts"
 
@@ -31,6 +31,18 @@ test("losing a workspace restores account selection without accepting a differen
     pin:JSON.stringify(["u",null,"current"]), designer:false, workApps:[] })
   for (const body of [null, {}, {...account, organization:{id:"other",name:"Other"}}, {...account,sessionPin:""}])
     await expect(read(body)).rejects.toThrow("Session unavailable")
+})
+
+test("a page address belongs to one person in one organization, whatever session they are in", async () => {
+  const owner = (user:string,org:string|null,pin:string) => sessionOwner(JSON.stringify([user,org,pin]))
+  expect(owner("alex","team","first")).toBe(owner("alex","team","second"))
+  expect(new Set([owner("alex","team","a"),owner("sam","team","a"),owner("alex","practice","a")]).size).toBe(3)
+  expect([owner("alex",null,"a"),sessionOwner("")]).toEqual(["",""])
+  const read = (id:string) => studioIdentity(async path => path === "/api/me"
+    ? Response.json({user:{id,name:id,email:id+"@example.test"},operations:true,organization:{id:"team",name:"Team"},sessionPin:"s-"+id,roles:[]})
+    : new Response(null,{status:404}), "https://work.example.test")
+  expect((await read("alex")).owner).toBe(owner("alex","team","any"))
+  expect((await read("sam")).owner).toBe(owner("sam","team","any"))
 })
 
 test("a signed account without a Work service returns to the workspace picker on membership removal", async () => {
@@ -152,6 +164,39 @@ test("a session change on read clears the projection and a stale proof never rea
   expect(calls.some(path => path.includes("/actions/"))).toBe(false)
 })
 
+test("an ended session asks for sign-in, and only a lost read says the records are unavailable", async () => {
+  const input = [page.id,pin,"ORD-201","request_evidence","","stamp"] as const
+  const answer = (status: number): Send => async () => new Response("{}",{status})
+  expect((await prepareStep(answer(401),programs,...input)).status).toBe("expired")
+  expect((await submitStep(answer(401),programs,...input)).status).toBe("expired")
+  expect((await prepareStep(answer(503),programs,...input)).status).toBe("failed")
+  const gate = async (send: Send) => (await workReturn(send,pin,"","","","",{ value:"", answers:[] })).gate
+  expect(await gate(answer(401))).toBe("expired")
+  expect(await gate(answer(503))).toBe("")
+  expect(await gate(async () => { throw new TypeError("offline") })).toBe("")
+  expect(await gate(async () => Response.json(me))).toBe("")
+  expect(await gate(async () => Response.json({ ...me,sessionPin:"changed" }))).toBe("changed")
+  expect(await gate(async () => Response.json({ ...me,organization:null,principal:undefined }))).toBe("changed")
+})
+
+test("a draft survives sign-in for the same person and workspace and nobody else", async () => {
+  const send: Send = async () => new Response(null,{status:401})
+  const none = { value:"", answers:[] }, form = { value:"", locale:"ar", answers:[{ key:"reason", value:"Slip is missing" }] }
+  const again = (change: (parts: any[]) => void) => { const parts = JSON.parse(pin); change(parts); return JSON.stringify(parts) }
+  const hold = (answers: unknown[] = form.answers) => workReturn(send,pin,"",page.id,"ORD-201","request_evidence",{ ...form, answers },1000)
+  const read = (who: string, saved: string, now = 2000) => workReturn(send,who,saved,"","","",none,now)
+  const kept = { page:page.id, record:"ORD-201", step:"request_evidence", value:"", answers:[{ key:"reason", value:"Slip is missing" }] }
+  const { saved } = await hold()
+  expect(saved).not.toBe("")
+  expect(await read(again(parts => { parts[5] = "next session" }),saved)).toMatchObject({ ...kept, saved, gate:"expired" })
+  for (const other of [again(parts => { parts[0] = "user:other" }), again(parts => { parts[1] = "elsewhere" }), again(parts => { parts[2] = "prod" })])
+    expect(await read(other,saved)).toMatchObject({ saved:"", page:"", step:"", answers:[] })
+  expect((await read(pin,saved,1000 + 12 * 60 * 60 * 1000 + 1)).saved).toBe("")
+  for (const broken of ["","{}","not json",saved.slice(1)]) expect((await read(pin,broken)).step).toBe("")
+  expect((await hold([{ key:1 }])).saved).toBe("")
+  expect((await hold([{ key:"reason", value:"\"".repeat(9000) }])).saved).toBe("")
+})
+
 test("an installed action has one destination, scope, set of targets and input schema", () => {
   const binding = page.bindings[0]!
   const command = { action:binding.action, ids:{receivable:"A",request:"B"}, input:{request_code:"B",reason:"Follow up"} }
@@ -176,7 +221,7 @@ test("a queue read in Arabic accepts its own step and the same command as the En
   const { send } = transport()
   const decide = async (language: string, expected?: string) => {
     const queue = await loadQueue(send,programs,page.id,pin,"ORD-201","",0,"attention",language)
-    const answer = await prepareStep(send,programs,page.id,pin,"ORD-201",queue.offers[0]!.id,"",expected ?? queue.stamp,language)
+    const answer = await prepareStep(send,programs,page.id,pin,"ORD-201",queue.offers[0]!.id,{value:"",answers:[],locale:language},expected ?? queue.stamp)
     return { queue, answer }
   }
   const english = await decide("en"), arabic = await decide("ar")

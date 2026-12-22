@@ -13,6 +13,19 @@ function text(v: unknown): string {
 }
 
 export type ShellReads = { saved: boolean; flows: boolean }
+export type SessionFailureReason = "signed-out" | "denied" | "limited" | "unavailable"
+
+export class SessionFailure extends Error {
+  readonly reason: SessionFailureReason
+  constructor(message: string, reason: SessionFailureReason) {
+    super(message)
+    this.reason = reason
+  }
+}
+
+function refused(message: string, status: number) {
+  return new SessionFailure(message, status === 401 ? "signed-out" : status === 403 ? "denied" : status === 429 ? "limited" : "unavailable")
+}
 
 export function responseSupport(api: unknown) {
   if (!record(api) || !record(api.paths)) throw Error("Missing runtime paths")
@@ -70,9 +83,9 @@ export async function signInProfile(send: Transport) {
       return result
     })
     return { ...profile, signedOut: false }
-  } catch {
+  } catch (error) {
     if (signedOut) return { name: "", email: "", org: "", pin: "", signedOut: true }
-    throw Error("Session unavailable")
+    throw new SessionFailure("Session unavailable", error instanceof SessionFailure ? error.reason : "unavailable")
   }
 }
 
@@ -81,7 +94,7 @@ async function sessionData(send: Transport, path: string, write = false, token =
     credentials: "same-origin", cache: "no-store", redirect: "error",
     ...(write ? { method: "POST", headers: { "content-type": "application/json", ...(token ? { "x-norn-session": token } : {}) }, body: "{}" } : {}),
   })
-  if (!response.ok) throw Error("Session unavailable")
+  if (!response.ok) throw refused("Session unavailable", response.status)
   const data: unknown = await response.json()
   if (!record(data)) throw Error("Invalid session")
   return data
@@ -190,7 +203,7 @@ function viewKind(kind: string) {
 }
 
 export function workspaceScope(me: unknown): Scope {
-  if (!record(me) || !record(me.organization) || !record(me.user)) throw Error("Missing workspace")
+  if (!record(me) || !record(me.organization) || !record(me.user)) throw new SessionFailure("Missing workspace", "unavailable")
   const binding = sessionBinding(me)
   const features = record(me.studioFeatures) ? me.studioFeatures : {}
   const assistant = features.recordAssistant === true ? features.dashboardDrafts === true ? "drafts" : "cards" : undefined
@@ -200,26 +213,32 @@ export function workspaceScope(me: unknown): Scope {
     ...(assistant ? {assistant} : {}) }
 }
 
-export async function workspace(send: Transport, expected: string, requested: readonly string[] = []) {
+export function workspacePin(me: unknown) {
+  return JSON.stringify(workspaceScope(me))
+}
+
+export async function workspace(send: Transport, expected: string, requested: readonly string[] = [],
+  cached?: () => unknown) {
   async function request(path: string, init: RequestInit = {}) {
     const response = await send(path, { ...init, credentials: "same-origin", redirect: "error", cache: "no-store" })
-    if (response.status !== 200) throw Error("Dashboard unavailable")
+    if (response.status !== 200) throw refused("Dashboard unavailable", response.status)
     return response.text()
   }
-  async function scope() {
+  async function server(): Promise<unknown> {
     const headers: Record<string,string> = {"x-norn-session-projection":"1"}
     if (requested.length) headers["x-norn-session-duties"] = requested.join(",")
-    const me: unknown = JSON.parse(await request("/api/me",{headers}))
-    const active = workspaceScope(me)
-    return {active,duties:active.revision ? memberDuties(me,requested) : []}
+    return JSON.parse(await request("/api/me",{headers}))
   }
-  const {active,duties} = await scope()
-  const pin = JSON.stringify(active)
+  function scope(me: unknown) {
+    const active = workspaceScope(me)
+    return {active,pin:workspacePin(me),duties:active.revision ? memberDuties(me,requested) : []}
+  }
+  const {active,pin,duties} = scope(cached ? await cached() : await server())
   if (expected && expected !== pin) throw Error("Workspace changed")
   const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
   async function confirm() {
-    const current = await scope()
-    if (JSON.stringify(current.active) !== pin || JSON.stringify(current.duties) !== JSON.stringify(duties))
+    const current = scope(await server())
+    if (current.pin !== pin || JSON.stringify(current.duties) !== JSON.stringify(duties))
       throw Error("Workspace changed")
   }
   return { request, active, pin, query, confirm, duties }

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { readFileSync } from "node:fs"
+import { markText, textBindings } from "../scripts/sweep-bindings.ts"
 import { checkBudget, countContracts, lintContracts, lintLocale, localeCounts, total, type LocalePolicy, type UiPolicy } from "../scripts/check-ui-lint.ts"
 
 const roots: string[] = []
@@ -153,7 +154,7 @@ describe("directional glyphs", () => {
 
 describe("locale lint", () => {
   const locale: LocalePolicy = {
-    messages: ["scripts/strings.ts"], areas: {}, table: "messages", identical: ["SHA-256"],
+    messages: "scripts/strings.ts", areas: {}, table: "messages", identical: ["SHA-256"],
     textTags: ["text", "option"], textProps: ["aria-label", "placeholder", "title"], typescript: ["exact"], skipTypescript: [".test.ts"],
   }
   const strings = "const messages = {\n  \"Save\": \"حفظ\",\n  \"Same\": \"Same\",\n  \"SHA-256\": \"SHA-256\",\n  \"Empty\": \"\",\n  \"Payment was refused\": \"رُفض الدفع\",\n  \"Unused\": \"غير مستخدم\",\n}\n"
@@ -234,5 +235,52 @@ describe("locale lint", () => {
       "literal user-facing texts: missing from the budget", "locale keys without Arabic: missing from the budget",
       "locale keys with Arabic identical to English: missing from the budget", "texts assembled in TypeScript: missing from the budget",
     ])
+  })
+})
+
+describe("rendered text origins", () => {
+  const component = (name: string, props: string[], ...body: string[]) =>
+    [`component ${name}`, ...(props.length ? ["  props", ...props.map(p => `    ${p}: string`)] : []), "  view", "    column", ...body.map(l => "      " + l)].join("\n") + "\n"
+  const source = component("Row", ["label", "name"], "text label", "text name", "text (\"Open \" + name)", "text t(\"Refresh\")", "text \"Save\"", "text `${name} records`") +
+    component("Page", ["user"], "Row(label=\"Queue\", name=user)", "text `${t(\"Rows\")} · ${t(\"Fields\")}`", "button press=language(\"en\")", "  text \"EN\"", "text (user == \"\" ? t(\"None\") : t(\"By\") + user)")
+
+  test("the source lint and the rendered marker read one classification", () => {
+    const root = fixture(source)
+    const bindings = textBindings(join(root, "exact")).filter(b => b.file === "app.contract")
+    expect(bindings.map(b => [b.kind, ...b.literals])).toEqual([
+      ["mixed", "Queue"], ["data"], ["mixed", "Open"], ["key"], ["literal"], ["mixed", "records"], ["key"], ["identifier"], ["data"],
+    ])
+    const marked = markText(source, bindings).split("\n")
+    for (const b of bindings) expect(marked[b.line - 1]).toContain(`data-sweep-text="${b.kind}:app.contract:${b.component}:${b.line}"`)
+    expect(marked.filter(l => l.includes("data-sweep-text"))).toHaveLength(bindings.length)
+  })
+
+  test("every literal the source lint counts in a Studio text element is marked for the rendered rule, and the reverse", () => {
+    const studio = join(import.meta.dir, "..")
+    const policy = JSON.parse(readFileSync(join(studio, "ui-policy.json"), "utf8")) as UiPolicy & { locale: LocalePolicy }
+    const { findings, bindings } = lintLocale(policy, studio)
+    const counted = new Set(findings.filter(f => f.category === "text").map(f => `${f.file}:${f.line}`))
+    const direct = bindings.filter(b => b.kind === "literal").map(b => `${b.file}:${b.line}`)
+    const wordless = new Set(direct.filter(at => !counted.has(at)))
+    for (const at of wordless) {
+      const [file, line] = at.split(":")
+      const text = readFileSync(join(studio, "exact", file!), "utf8").split("\n")[Number(line) - 1]!.trim()
+      expect(JSON.parse(/^text ("(?:[^"\\]|\\.)*")/.exec(text)![1]!)).toMatch(/^(?:[^\p{L}]*|@[a-z.]+)$/u)
+    }
+    const unmarked = new Set(bindings.filter(b => b.kind === "data" || b.kind === "key").map(b => `${b.file}:${b.line}`))
+    for (const f of findings) if (f.category === "text" && unmarked.has(`${f.file}:${f.line}`)) {
+      const line = readFileSync(join(studio, "exact", f.file), "utf8").split("\n")[f.line - 1]!
+      expect(line.split(/ [a-z][\w-]*=/)[0]).not.toContain(f.value.trim())
+    }
+  })
+})
+
+describe("diagnostic text", () => {
+  test("strings that only reach an error are not counted as interface text", () => {
+    const locale = JSON.parse(readFileSync(join(import.meta.dir, "../ui-policy.json"), "utf8")).locale as LocalePolicy
+    const run = (code: string) => lintLocale({ ...policy, locale: { ...locale, messages: "messages.ts", areas: {} } },
+      fixture(clean, { "messages.ts": "const messages = {\n  \"a\": \"b\"\n}\n", "exact/rows.ts": code })).findings.filter(f => f.category === "tsText").map(f => f.value)
+    expect(run("const why = { a: \"with only that\" }\nexport class Bad extends Error { constructor() { super(why.a) } }\n")).toEqual([])
+    expect(run("const why = { a: \"with only that\" }\nexport const shown = why.a\nexport class Bad extends Error { constructor() { super(why.a) } }\n")).toEqual(["with only that"])
   })
 })

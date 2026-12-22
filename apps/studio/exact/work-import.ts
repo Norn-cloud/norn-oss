@@ -83,7 +83,7 @@ async function reviewRows(send: Send, adapters: readonly WorkAdapter[], page: st
   const say = await areaText<Message>(language, () => import("./work-import-ar.ts"))
   let started = false
   try {
-    const work = await openWork(send,adapters,page,pin,{language})
+    const work = await openWork(send,adapters,page,pin,{locale:language})
     if (!work.adapter.planImport || (csv?.sample && !work.active.practice)) throw Error("Unavailable import")
     if (csv && new TextEncoder().encode(csv.contents).length > 262144) throw Error("Oversized upload")
     const {entries,input,message} = csv ? {entries:await work.adapter.planImport(work.context,csv.contents,csv.sample),

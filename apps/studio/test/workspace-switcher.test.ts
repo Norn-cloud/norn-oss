@@ -88,7 +88,7 @@ test("discovery preserves distinct scopes, validates deployment and logos, and k
   expect(directory.items).toHaveLength(9 + unsafe.length)
   expect(new Set(directory.items.map(item => item.key)).size).toBe(directory.items.length)
   expect(JSON.stringify(directory)).not.toContain("v1.private.")
-  expect(directory.items[0]).toMatchObject({ initials: "با", logo: first.logo, contextNote: "dev · Owner" })
+  expect(directory.items[0]).toMatchObject({ initials: "بن", logo: first.logo, contextNote: "dev · Owner" })
   expect(directory.items[1]!.logo).toBe(second.logo)
   expect(directory.items[2]).toMatchObject({ role: "", accessMode: "guest", status: "unavailable", contextNote: "Guest · Unavailable" })
   await expect(tab.select(pin("one"), directory.items[2]!.key)).rejects.toThrow("Unavailable workspace")
@@ -246,7 +246,6 @@ test("guest access is explicit, scoped, uncached and has a single unavailable st
   expect(await probe(grant)).toEqual({ available: true, ...grant })
   expect(await probe({ ...grant, scope: evidence, revision: 4 })).toEqual({ available: true, ...grant, scope: evidence, revision: 4 })
   expect(calls).toBe(2)
-  // Proposal scope is restricted to staging; non-staging proposal must fail closed while evidence still works.
   expect(await probe({ ...grant, environmentId: "prod" }, 200, grant.orgId, "prod")).toEqual(unavailable)
   expect(await probe({ ...grant, environmentId: "prod", scope: evidence }, 200, grant.orgId, "prod"))
     .toEqual({ available: true, ...grant, environmentId: "prod", scope: evidence })

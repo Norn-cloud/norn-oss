@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { localDate, localInstant } from "../exact/record-model.ts"
 import { activityFrom, fieldCategory, fieldGroups, historyRows, lifecycleStates, tableColumns, tableRows, type SurfaceField } from "../exact/record-surface.ts"
 
 const fields: SurfaceField[] = [
@@ -18,7 +19,7 @@ test("default grouping puts identity, amounts, dates, people and references befo
   const groups = fieldGroups(fields, { title: "Beacon", total: { amount: "1200.5", currency: "EUR" }, customer: "c-7", status: "open" }, [], [],
     { customer: { type: "crm.Customer" } })
   expect(groups.map(g => [g.code, g.label, g.values.map(v => v.id)])).toEqual([
-    ["identity", "Overview", ["title", "invoice_number"]],
+    ["identity", "Names and references", ["title", "invoice_number"]],
     ["amounts", "Amounts", ["total", "quantity"]],
     ["dates", "Dates and times", ["due_on", "created_at"]],
     ["people", "People", ["approved_by"]],
@@ -109,9 +110,9 @@ test("table rows sort stably, numerically and with blanks last", () => {
   expect(ids(tableRows(cols, records, "missing"))).toEqual(["a", "b", "c", "d"])
   const [first] = tableRows(cols, records, "")
   expect(first!.cells).toEqual([
-    { id: "name", value: "Item 10", align: "start", width: "wide", status: false, rank: 3 },
-    { id: "amount", value: "9", align: "end", width: "narrow", status: false, rank: 0 },
-    { id: "status", value: "Open", align: "start", width: "normal", status: true, rank: 0 },
+    { id: "name", value: "Item 10", align: "start", width: "wide", status: false, ltr: false, rank: 3 },
+    { id: "amount", value: "9", align: "end", width: "narrow", status: false, ltr: true, rank: 0 },
+    { id: "status", value: "Open", align: "start", width: "normal", status: true, ltr: false, rank: 0 },
   ])
   const byAmount = tableRows(cols, records, "").map(row => [row.id, row.cells[1]!.rank])
   expect(byAmount).toEqual([["a", 0], ["b", 2], ["c", 3], ["d", 1]])
@@ -133,4 +134,11 @@ test("object lineage becomes activity rows and rejects another record's lineage"
     ["edit", "", "", "status, amount", 2], ["created", "", "erp · o/1", "", 1]])
   expect(() => historyRows(doc, "shop.Order", "O-2")).toThrow("Invalid history")
   expect(() => historyRows({ ...doc, versions: [{ version: 0, commit: 1, logicalTime: 1 }] }, "shop.Order", "O-1")).toThrow("Invalid history")
+})
+
+test("dates follow the page language and keep their order inside other text", () => {
+  expect([localDate("2026-12-03"), localInstant("2026-12-03T09:05:00Z")]).toEqual(["3 Dec 2026", "3 Dec 2026, 09:05 UTC"])
+  expect(localDate("2026-12-03", "ar")).toBe("\u20673 ديسمبر 2026\u2069")
+  expect(localInstant("2026-12-03T09:05:00Z", "ar")).toBe("\u20673 ديسمبر 2026 · 09:05 UTC\u2069")
+  expect([localDate("soon", "ar"), localInstant("soon", "ar")]).toEqual(["soon", "soon"])
 })

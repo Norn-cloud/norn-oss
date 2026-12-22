@@ -206,17 +206,17 @@ component Automation
       send opened = readAutomationRun(runId, pin)
   view
     column gap=20 min-width=0 testId="automation"
-      PageHeader(title="Automations", subtitle=(expected == "" ? "Explore source data, rules and destinations" : "Installed workflows, dependencies and committed runs"), ltr=false, level=1, tid="automation-title")
+      PageHeader(title=t("Automations"), subtitle=(expected == "" ? "Explore source data, rules and destinations" : "Installed workflows, dependencies and committed runs"), ltr=false, level=1, tid="automation-title")
         if expected == ""
           SampleChip()
         row class=SegmentTrack role="tablist" aria-label="Automation view" testId="automation-view"
           if expected == ""
-            SectionTab(label="Workflow DAG", active=(section != "Mappings" and section != "Forks"), choose=selectSection("Flows"), tid="automation-flows")
-            SectionTab(label="Mappings", active=(section == "Mappings"), choose=selectSection("Mappings"), tid="automation-mappings")
-            SectionTab(label="Simulation", active=(section == "Forks"), choose=selectSection("Forks"), tid="automation-worlds")
+            SectionTab(label=t("Workflow DAG"), active=(section != "Mappings" and section != "Forks"), choose=selectSection("Flows"), tid="automation-flows")
+            SectionTab(label=t("Mappings"), active=(section == "Mappings"), choose=selectSection("Mappings"), tid="automation-mappings")
+            SectionTab(label=t("Simulation"), active=(section == "Forks"), choose=selectSection("Forks"), tid="automation-worlds")
           else
-            SectionTab(label="Installed flows", active=(section != "Lab"), choose=selectSection("Flows"), tid="automation-flows")
-            SectionTab(label="Workflow DAG", active=(section == "Lab"), choose=selectSection("Lab"), tid="automation-lab")
+            SectionTab(label=t("Installed flows"), active=(section != "Lab"), choose=selectSection("Flows"), tid="automation-flows")
+            SectionTab(label=t("Workflow DAG"), active=(section == "Lab"), choose=selectSection("Lab"), tid="automation-lab")
       if expected == "" and section == "Forks"
         LocalWhatIf(datasets=datasets)
       else if expected == "" and section == "Mappings"

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { formField, formFields, formInput, inputSpec, referenceField, type IrType } from "../exact/work-form.ts"
+import { formField, formFields, formInput, inputSpec, referenceField, type IrType , dayEntry, majorUnits, readDay, readMoment } from "../exact/work-form.ts"
 
 const receivables = {
   record_credit: {
@@ -153,4 +153,25 @@ describe("action form input", () => {
     expect(formField("terms", type, { label: "Terms", choices: [{ id: "COD", label: "Cash on delivery" }] }).options)
       .toEqual([{ id: "COD", label: "Cash on delivery" }])
   })
+})
+
+test("amounts convert with the currency's own scale and never round", () => {
+  const amount = (raw: string, currency: string) => formInput([{ key: "a", type: { kind: "int", lo: 1, hi: 10000000000 }, label: "Amount", currency }], { a: raw }).a
+  expect([amount("1,250.50", "USD"), amount("١٬٢٥٠٫٥٠", "USD"), amount("1250", "JPY"), amount("1.234", "KWD"), amount("100000000", "USD")])
+    .toEqual([125050, 125050, 1250, 1234, 10000000000])
+  for (const [raw, currency] of [["1.005", "USD"], ["1.5", "JPY"], ["0", "USD"], ["100000000.01", "USD"], ["1e3", "USD"], ["12,50", "USD"]] as const) expect(() => amount(raw, currency)).toThrow("Enter Amount")
+  expect([majorUnits(125050, "USD"), majorUnits("5", "KWD"), majorUnits(1250, "JPY"), majorUnits(1, "")]).toEqual(["1250.50", "0.005", "1250", ""])
+})
+
+test("a typed day reads day first and rejects days that do not exist", () => {
+  expect(["22/12/2026", "٢٢/١٢/٢٠٢٦", "22 12 2026", "22122026", "2/1/2026", "22 / 12 / 2026", "2026-12-22"].map(readDay))
+    .toEqual(["2026-12-22", "2026-12-22", "2026-12-22", "2026-12-22", "2026-01-02", "2026-12-22", "2026-12-22"])
+  expect(["12/22/2026", "31/02/2026", "22/12/26", "", "tomorrow"].map(readDay)).toEqual(["", "", "", "", ""])
+  expect(["22/12/2026 14:30", "2026-12-22T09:05", "22/12/2026 25:00"].map(readMoment)).toEqual(["2026-12-22T14:30", "2026-12-22T09:05", ""])
+})
+
+test("today and yesterday fill the day field day first, across a year end", () => {
+  const day = dayEntry(new Date(2026, 0, 1))
+  expect(day).toEqual({ today: "01/01/2026", yesterday: "31/12/2025" })
+  expect([day.today, day.yesterday].map(readDay)).toEqual(["2026-01-01", "2025-12-31"])
 })

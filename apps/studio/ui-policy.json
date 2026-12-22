@@ -55,10 +55,7 @@
   ],
   "budget": "ui-budget.json",
   "locale": {
-    "messages": [
-      "scripts/exact-strings.ts",
-      "scripts/strings-work.ts"
-    ],
+    "messages": "scripts/exact-strings.ts",
     "areas": {
       "exact/receivables.ts": "exact/receivables-ar.ts",
       "exact/receivables-import.ts": "exact/receivables-ar.ts",

@@ -69,7 +69,7 @@ function creditFacts(say: Speak, language: string, label: Message, credit: Row):
 
 function person(actor: string, context: WorkContext) {
   const handle = actor.replace(/^user:/,"")
-  return context.assignees?.find(member => member.id === actor || member.id === handle)?.name ?? handle
+  return context.assignees?.find(member => member.id === actor || member.id === handle)?.name ?? context.names?.get(actor) ?? handle
 }
 
 const refusals: Readonly<Record<string, readonly [RefusalStatus, Message]>> = {
@@ -88,7 +88,7 @@ function journal(say: Speak, context: WorkContext, reports: Row[], requests: Row
   const events: (WorkEvent & { time: string })[] = []
   function add(row: Row, at: string, by: string, label: Message, detail: string, paid = "") {
     const time = text(row, at)
-    events.push({ time, label: say(label), value: detail, by: person(text(row, by), context), at: timestamp(time, context.language), ...(paid ? { amount: joined(context.language, paid) } : {}) })
+    events.push({ time, label: say(label), value: detail, by: person(text(row, by), context), at: timestamp(time, context.locale), ...(paid ? { amount: joined(context.locale, paid) } : {}) })
   }
   for (const report of reports)
     add(report, "recorded_at", "recorded_by", "Buyer report", text(report, "report_reference"), money(amount(report, "reported_minor"), currencyOf(order)))
@@ -164,7 +164,7 @@ function summarize(say: Speak, context: WorkContext, order: Row, sources: Map<st
   if (!isCurrency(currency) || !total || due < 0 || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(order.id))
     throw Error("Inconsistent receivable")
   const show = (minor: number) => money(minor, currency)
-  const language = context.language ?? "en"
+  const language = context.locale ?? "en"
   const pending = reported > received && due > 0
   const offers: Offer[] = []
   const facts: Fact[] = [
@@ -336,7 +336,7 @@ export const receivables: WorkAdapter = {
   },
   refusalStatus: code => refusal(code)?.[0],
   async load(context): Promise<WorkList> {
-    const say = await speaker(context.language)
+    const say = await speaker(context.locale)
     const [orders, reports, requests, credits, sources, proposals] = await Promise.all([
       context.read("receivables.Receivable"), context.roles.includes("collector") ? context.read("receivables.BuyerReport") : [], context.read("receivables.EvidenceRequest"),
       context.read("receivables.BankCredit"), context.read("receivables.CreditSource"), context.read("receivables.AllocationProposal"),

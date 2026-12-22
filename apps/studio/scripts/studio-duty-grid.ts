@@ -62,8 +62,7 @@ export function dutyGrid(f:Form,ctx:Active){
   for(const person of people) for(const duty of duties){
     const key=directKey(person.id,duty.id),inherited=grouped.has(key),value=direct.has(key)?"yes":"no"
     const options=inherited?[choice(value,"Provided by group")]:[choice("no","No"),choice("yes","Yes")]
-    const affected=project.objects.filter(object=>Object.values(object.bindings).includes(duty.id)).map(object=>object.name)
-    f.field(key,dutyLabel(duty.id),value,options,`${person.id}${affected.length?` · ${affected.join(", ")}`:" · not bound to an object"}`)
+    f.field(key,dutyLabel(duty.id),value,options,person.id)
   }
   f.action("run","Review changes",values=>{
     const result=build(values),lines=result.lines.length?result.lines:["No effective company access changes."]

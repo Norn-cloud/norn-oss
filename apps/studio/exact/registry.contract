@@ -1,4 +1,4 @@
-use IconAction, IconControl, IconMicro, IconSmall, PillAction, PrimaryAction, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
+use IconAction, IconControl, IconMicro, IconRail, IconSmall, IconTile, PillAction, PrimaryAction, RowChevron, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
 
 shape PreviewBlock
   id: string
@@ -69,6 +69,14 @@ shape FieldMap
   label: string
   tone: string
 
+shape WorkApp
+  id: string
+  title: string
+  accent: string
+  space: string
+  group: string
+  initialFilter: string
+
 shape OrganizationOption
   key: string
   id: string
@@ -106,6 +114,8 @@ shape SwitchResult
 
 fn labelDirection(value: string): string = (value.trim() >= "\u0590" and value.trim() <= "\u08ff") or (value.trim() >= "\ufb1d" and value.trim() <= "\ufeff") ? "rtl" : "ltr"
 fn captionPart(part: string): string = part == "prod" or part == "production" ? t("Production") : part == "staging" ? t("Staging") : part == "dev" or part == "development" ? t("Development") : part == "sandbox" ? t("Sandbox") : part == "local" ? t("Local") : part == "owner" or part == "Owner" ? t("Owner") : part == "admin" or part == "Admin" ? t("Admin") : part == "member" or part == "Member" ? t("Member") : part == "viewer" or part == "Viewer" ? t("Viewer") : part == "guest" or part == "Guest" ? t("Guest") : part == "practice" or part == "Practice" ? t("Practice") : part == "sample" or part == "Sample" ? t("Sample") : part
+fn pageTitle(raw: string): string = raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Data lake" ? t("Data lake") : raw == "Lineage" ? t("Lineage") : raw
+fn amountLabel(raw: string): string = raw == "Order value" ? t("Order value") : raw == "Received" ? t("Received") : raw == "Outstanding" ? t("Outstanding") : raw
 fn formatOrgContext(raw: string): string = raw == "" ? "" : raw.split(" · ").map(part => captionPart(part)).join(" · ")
 fn orgNoticeText(raw: string): string = raw == "The workspace selection is invalid. Choose a workspace again." ? t("The workspace selection is invalid. Choose a workspace again.") : raw == "Your session ended. Sign in again." ? t("Your session ended. Sign in again.") : raw == "Workspace access was denied. Choose another workspace." ? t("Workspace access was denied. Choose another workspace.") : raw == "Your workspace changed. Choose a workspace again." ? t("Your workspace changed. Choose a workspace again.") : raw == "The workspace is unavailable. Choose another workspace." ? t("The workspace is unavailable. Choose another workspace.") : raw
 
@@ -239,26 +249,7 @@ component OptionControl
     label: string
     pick: action
     tid: string
-  state expanded = false
-  state term = ""
   derive items = options.items
-  derive matches = items.filter(o => o.label.toLowerCase().includes(term.toLowerCase()))
-  derive title = match first(items.filter(o => o.id == selected)) { case some(o) => o.label, case none => label }
-  action toggle
-    expanded = !expanded
-    term = ""
-  action search(value: string)
-    term = value
-  action select(id: string)
-    expanded = false
-    term = ""
-    focus(`${tid}-trigger`)
-    pick(id)
-  action dismiss(pressed: string)
-    if pressed == "Escape" and expanded
-      expanded = false
-      term = ""
-      focus(`${tid}-trigger`)
   view
     if options.pills and items.length <= 6
       row class=SegmentTrack role="radiogroup" aria-label=label testId=tid
@@ -268,21 +259,127 @@ component OptionControl
             box-shadow=(selected == o.id ? "shadow.control" : "none")
             text o.label font="type.meta" color=(selected == o.id ? "ink.primary" : "ink.muted")
     else
-      column gap=6 max-width="100%" min-width=164 testId=tid key=dismiss
-        button id=`${tid}-trigger` class=RailView press=toggle aria-label=label aria-haspopup="listbox" aria-expanded=expanded aria-controls=`${tid}-options` background-color="surface.well" height=36
-          text title flex=1 font="type.row"
-          image glyph("dropdown") class=IconMicro aria-hidden=true
+      OptionPicker(items=items.map(o => PickItem(id=o.id, label=o.label, note="")), selected=selected, label=label, empty=label, entry=false, optional=false, typed=false, busy=false, hintId="", pick=pick, tid=tid)
+
+shape PickerScreen
+  width: number
+  height: number
+
+shape PickItem
+  id: string
+  label: string
+  note: string
+
+fn pickTestId(tid: string, items: PickItem[], id: string): string = id == "" ? `${tid}-none` : items.filter(o => o.id == id).length > 0 ? `${tid}-${id}` : `${tid}-typed`
+
+component OptionPicker
+  props
+    items: PickItem[]
+    selected: string
+    label: string
+    empty: string
+    entry: bool
+    optional: bool
+    typed: bool
+    busy: bool
+    hintId: string
+    pick: action
+    tid: string
+  state expanded = false
+  state term = ""
+  state chosen = 0
+  state span = 0
+  state loose = false
+  state spotTop = "auto"
+  state spotBottom = "auto"
+  state spotLeft = "auto"
+  resource viewport = exactViewport() as shape PickerScreen
+  resource writing = exactPage() as shape Writing
+  derive needle = foldAccents(term.trim().toLowerCase())
+  derive searchable = typed or items.length > 6
+  derive found = needle == "" ? items : items.filter(o => foldAccents(o.label.toLowerCase()).includes(needle) or o.id.toLowerCase().includes(needle))
+  derive extra = typed and needle != "" and items.filter(o => o.id.toLowerCase() == term.trim().toLowerCase()).length == 0 ? [PickItem(id=term.trim(), label=t("Use") + " “" + term.trim() + "”", note="")] : optional and needle == "" and selected != "" ? [PickItem(id="", label=t("Clear the choice"), note="")] : []
+  derive shown = found.slice(0, 50).concat(extra)
+  derive title = match first(items.filter(o => o.id == selected)) { case some(o) => o.label, case none => selected == "" ? empty : selected }
+  derive active = expanded and shown.length > 0 ? `${tid}-option-${chosen}` : ""
+  action fit(width: number, height: number)
+    span = max(width, 224)
+  action place
+    let from = frame(`${tid}-trigger`)
+    let list = frame(`${tid}-list`)
+    let end = from.y + from.height
+    let below = list.y - end
+    let over = from.y - list.y - list.height
+    let beside = (below > -24 and below < 24) or (over > -24 and over < 24)
+    let above = viewport.height - end < 340 and from.y > viewport.height - end
+    let left = writing.dir == "rtl" ? from.x + from.width - list.width : from.x
+    if !beside or list.x < 8 or list.x + list.width > viewport.width - 8 or list.x > from.x + from.width or list.x + list.width < from.x
+      loose = true
+      spotTop = above ? "auto" : `${end}px`
+      spotBottom = above ? `${viewport.height - from.y}px` : "auto"
+      spotLeft = `${max(8, min(left, viewport.width - list.width - 8))}px`
+  action changed(e: ToggleEvent)
+    expanded = e.newState == "open"
+    term = ""
+    chosen = max(items.map(o => o.id).indexOf(selected), 0)
+    loose = false
+    if e.newState == "open"
+      place()
+      focus(searchable ? `${tid}-search` : `${tid}-options`)
+      scrollIntoView(`${tid}-option-${max(items.map(o => o.id).indexOf(selected), 0)}`, block="nearest")
+  action search(value: string)
+    term = value
+    chosen = 0
+  action select(id: string)
+    hidePopover(`${tid}-list`)
+    focus(`${tid}-trigger`)
+    pick(id)
+  action openKey(k: string, e: KeyboardEvent)
+    if !expanded and !busy and (k == "ArrowDown" or k == "ArrowUp")
+      preventDefault()
+      showPopover(`${tid}-list`, source=`${tid}-trigger`)
+  action listKey(k: string, e: KeyboardEvent)
+    if !e.isComposing
+      if shown.length > 0 and (k == "ArrowDown" or k == "ArrowUp" or k == "Home" or k == "End")
+        preventDefault()
+        let next = k == "Home" ? 0 : k == "End" ? shown.length - 1 : k == "ArrowDown" ? min(chosen + 1, shown.length - 1) : max(chosen - 1, 0)
+        chosen = next
+        scrollIntoView(`${tid}-option-${next}`, block="nearest")
+      else if k == "Enter" or (k == " " and !searchable)
+        preventDefault()
+        match shown.at(chosen)
+          case some(option)
+            select(option.id)
+          case none
+            chosen = 0
+      else if k == "Escape" or k == "Tab"
+        hidePopover(`${tid}-list`)
+        focus(`${tid}-trigger`)
+        if k == "Escape"
+          preventDefault()
+          stopPropagation()
+  view
+    column min-width=(entry ? 0 : 164) max-width="100%" resize=fit testId=tid
+      button id=`${tid}-trigger` class=RailView popovertarget=`${tid}-list` key=openKey disabled=busy aria-label=(title == label ? label : label + ": " + title) aria-haspopup="listbox" aria-expanded=expanded aria-controls=`${tid}-list` aria-describedby=hintId testId=`${tid}-trigger` width="100%" box-sizing="border-box" height="auto" min-height="size.row" background-color=(entry ? "surface.island" : "surface.well") border-width=(entry ? "space.hair" : "0px") border-style="solid" border-color="line.input" border-radius=(entry ? "radius.card" : "rail.radius")
+        text title flex=1 min-width=0 font="type.row" color=(entry and selected == "" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere" testId=`${tid}-chosen`
+        image glyph("dropdown") class=IconMicro color="ink.muted" aria-hidden=true
+      column id=`${tid}-list` popover="auto" toggle=changed position-area=(loose ? "none" : "block-end span-inline-end") top=(loose ? spotTop : "auto") bottom=(loose ? spotBottom : "auto") left=(loose ? spotLeft : "auto") right="auto" position-try-fallbacks="flip-block" width=span margin="space.xs" margin-inline=0 padding="space.xs" gap="space.xs" box-sizing="border-box" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.overlay"
         if expanded
-          input value=term input=search autofocus aria-label=`${t("Find an option")} · ${label}` placeholder=t("Find an option") class=TextField
-          scroll max-height=222
-            column id=`${tid}-options` role="listbox" aria-label=label gap=2
-              if matches.length == 0
-                text t("No matching options") role="status" font="type.meta" color="ink.muted" padding="6px 7px"
-              for option in matches key=option.id
-                button class=RailView role="option" press=select(option.id) aria-selected=(selected == option.id) testId=`${tid}-${option.id}` height=36
-                  text option.label flex=1 font="type.row" text-align="start"
+          if searchable
+            input id=`${tid}-search` role="combobox" value=term input=search key=listKey autocomplete="off" aria-expanded=true aria-controls=`${tid}-options` aria-activedescendant=active aria-label=(t("Find an option") + " · " + label) placeholder=(typed ? t("Search or type a value") : t("Find an option")) class=TextField testId=`${tid}-search`
+          scroll max-height="min(264px, 38vh)"
+            column id=`${tid}-options` testId=`${tid}-options` role="listbox" tabindex=(searchable ? -1 : 0) key=listKey aria-activedescendant=(searchable ? "" : active) aria-label=label
+              for option, at in shown key=option.id
+                button id=`${tid}-option-${at}` class=RailView role="option" tabindex=-1 retainFocus=true press=select(option.id) aria-selected=(selected == option.id) background-color=(at == chosen ? "fill.hover" : "transparent") height="auto" min-height="size.head" box-sizing="border-box" testId=pickTestId(tid, items, option.id)
+                  text option.label flex=1 min-width=0 font="type.row" text-align="start" overflow-wrap="anywhere"
+                  if option.note != ""
+                    text option.note font="type.mono" color="ink.muted" direction="ltr" max-width="45%" overflow-wrap="anywhere"
                   if selected == option.id
                     image glyph("checkmark") class=IconSmall aria-hidden=true
+          if shown.length == 0
+            text t("No matching options") role="status" font="type.meta" color="ink.muted" padding="space.md"
+          if found.length > 50
+            text (t("More results") + ": " + `${found.length - 50}` + ". " + t("Refine the search to see them.")) font="type.meta" color="ink.muted" padding="space.md" overflow-wrap="anywhere"
 
 component MapperRow
   props
@@ -336,19 +433,19 @@ style RailAction
     min-height=44 min-width=44
 
 style SpaceChoice
-  display="flex" flex-direction="row" align-items="center" min-height=44 padding="0 10px" gap=7
-  cursor="pointer" border-radius="radius.row" border-width=0 text-align="start" color="ink.primary"
+  display="flex" flex-direction="row" align-items="center" min-height=44 padding="0 14px" gap=7
+  cursor="pointer" border-radius="radius.segment" border-width=0 text-align="start" color="ink.primary"
   :hover
     background-color="fill.hover"
   :focus-visible
     outline="2px solid rail.focus" outline-offset=-2
 
 style Favorite
-  display="flex" flex-direction="column" flex-shrink=0 min-width=0 height=36 align-items="center" justify-content="center"
-  cursor="pointer" border-width=0 border-radius="radius.card" background-color="transparent"
+  display="flex" flex-direction="column" flex-shrink=0 min-width=0 height="rail.tileHeight" align-items="center" justify-content="center"
+  cursor="pointer" border-width=0 border-radius="rail.radius"
   transition="background-color 120ms ease, box-shadow 120ms ease"
   :hover
-    background-color="fill.hover"
+    box-shadow="shadow.control"
   :focus-visible
     outline="2px solid rail.focus" outline-offset=-2
   :disabled
@@ -371,14 +468,15 @@ component MobilePages
   derive owner = match first(items.filter(item => item.id == selected)) { case some(page) => page.owner, case none => "" }
   derive siblings = published and !studio ? items : items.filter(tab => tab.owner == owner)
   derive accent = published ? "ink.primary" : studio ? "ink.violet" : "ink.indigo"
-  derive leading = siblings.slice(0, limit)
-  derive visible = siblings.length <= limit or leading.map(tab => tab.id).includes(selected) ? leading : siblings.slice(0, limit > 1 ? limit - 1 : 0).concat(siblings.filter(tab => tab.id == selected))
+  derive room = limit > 3 and siblings.filter(tab => tab.short.length > 11).length > 0 ? 3 : limit
+  derive leading = siblings.slice(0, room)
+  derive visible = siblings.length <= room or leading.map(tab => tab.id).includes(selected) ? leading : siblings.slice(0, room > 1 ? room - 1 : 0).concat(siblings.filter(tab => tab.id == selected))
   view
     row flex=1 min-width=0 gap=2 padding=4 border-radius=28 background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.panel"
       for item in visible key=item.id
-        button press=pick(item.id) aria-label=item.label aria-current=(selected == item.id ? "page" : "false") testId=`mobile-${item.id}` flex=1 min-width=0 min-height=46 padding="4px 0" border-width=0 border-radius=23 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=3 background-color=(selected == item.id ? published ? "surface.well" : studio ? "space.studio.selected" : "space.operations.selected" : "surface.island")
+        button press=pick(item.id) aria-label=navTerm(item.label, item.owner) aria-current=(selected == item.id ? "page" : "false") testId=`mobile-${item.id}` flex=1 min-width=0 min-height=58 padding="4px 3px" border-width=0 border-radius=23 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=3 background-color=(selected == item.id ? published ? "surface.well" : studio ? "space.studio.selected" : "space.operations.selected" : "surface.island")
           image iconSource(item.icon) class=IconAction color=(selected == item.id ? accent : "ink.muted") aria-hidden=true
-          text item.short font="type.meta" color=(selected == item.id ? accent : "ink.muted") max-width="100%" text-overflow="ellipsis" white-space="nowrap" overflow="hidden"
+          text navTerm(item.short, item.owner) font="type.meta" color=(selected == item.id ? accent : "ink.muted") max-width="100%" text-align="center" overflow-wrap="anywhere"
 
 shape WorkspaceViews
   pages: Choice[]
@@ -428,6 +526,9 @@ component WorkspaceFrame
     settings: action
     toggleRail: action
     toggleTheme: action
+    railParts: string[]
+    brand: string
+    panels: string
   slot
     open
     toggleSpaces
@@ -464,6 +565,10 @@ component WorkspaceFrame
     space
     openView
     openSpace
+    switchSpace
+    railParts
+    brand
+    panels
   provide
     open
     toggleSpaces
@@ -500,6 +605,10 @@ component WorkspaceFrame
     space
     openView
     openSpace
+    switchSpace
+    railParts
+    brand
+    panels
   state choosing = false
   state chosenAt = ""
   derive open = compact and choosing and chosenAt == route and !bare
@@ -527,9 +636,9 @@ component WorkspaceFrame
           children
         if open and !composed
           FrameOverview()
-            row flex-wrap="wrap" align-items="center" gap=4 role="group" aria-label=t("Spaces")
+            row class=SegmentTrack background-color="rail.wash" border-width=0 role="group" aria-label=t("Spaces")
               for destination in spaces key=destination.id
-                button class=SpaceChoice press=openSpace(destination.id) aria-label=destination.label aria-current=(space == destination.id ? "true" : "false") background-color=(space == destination.id ? "rail.current" : "transparent")
+                button class=SpaceChoice press=openSpace(destination.id) aria-label=destination.label aria-current=(space == destination.id ? "true" : "false") background-color=(space == destination.id ? "rail.current" : "transparent") box-shadow=(space == destination.id ? "shadow.control" : "none")
                   image iconSource(destination.icon) class=IconAction color=tagInk(destination.tone) aria-hidden=true
                   text destination.label font="type.strong"
       if compact and !bare and !open
@@ -557,19 +666,24 @@ component FrameOverview
     toggleTheme: action
     toggleSpaces: action
     openView: action
+    brand: string
   slot
   view
     column display=(open ? "flex" : "none") flex=1 min-height=0 padding="max(12px, env(safe-area-inset-top)) 14px 10px" gap=12 testId="mobile-overview"
       if open
         row align-items="center" gap=10
-          image "assets/norn.png" width=26 height=26 aria-hidden=true
+          if brand != ""
+            OrgMark(initials="", logo=brand, tone="", size=26)
+          else
+            image "assets/norn.png" width=26 height=26 aria-hidden=true
           text title font="type.stat" role="heading" aria-level=1 flex=1 overflow-wrap="anywhere"
-          button class=RailAction press=settings aria-label=t("Settings") title=t("Settings") testId="compact-settings" width=44 height=44 padding=0 justify-content="center"
-            image glyph("settings") class=IconControl color="space.caption" aria-hidden=true
-          button class=RailAction press=toggleTheme aria-label=t("Toggle theme") title=t("Toggle theme") width=44 height=44 padding=0 justify-content="center"
-            image glyph(dark ? "sun" : "moon") class=IconControl color="space.caption" aria-hidden=true
-          button class=RailAction press=toggleSpaces testId="close-spaces" height=44
-            text t("Done")
+          row align-items="center" flex-shrink=0
+            button class=RailAction press=settings aria-label=t("Settings") title=t("Settings") testId="compact-settings" width=44 height=44 padding=0 justify-content="center"
+              image glyph("settings") class=IconControl color="space.caption" aria-hidden=true
+            button class=RailAction press=toggleTheme aria-label=t("Toggle theme") title=t("Toggle theme") width=44 height=44 padding=0 justify-content="center"
+              image glyph(dark ? "sun" : "moon") class=IconControl color="space.caption" aria-hidden=true
+            button class=RailAction press=toggleSpaces testId="close-spaces" height=44
+              text t("Done")
       children
       if open
         if ready
@@ -614,6 +728,9 @@ component FrameRail
     space: string
     openView: action
     openSpace: action
+    railParts: string[]
+    brand: string
+    panels: string
   state query = ""
   action search(value: string)
     query = value
@@ -622,14 +739,60 @@ component FrameRail
   slot
     railQuery = query
     closeRailSearch = closeMatches
+    railNarrow = narrow
+    railHead = `rail-head-${space}`
+    railFind = `rail-find-${space}`
+    railHome = `rail-home-${space}`
   view
     if !compact
       RailDock(floating=floating, overlay=overlay, dismiss=hideSidebar)
         if !ready
           view width=(narrow ? "rail.slim" : "rail.wide") flex-shrink=0 aria-hidden=true
         else
-          SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, sectionTabs=sectionTabs, readOnly=readOnly, sample=sample, items=items, pins=pins, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openSpace, query=query, search=search)
+          SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, sectionTabs=sectionTabs, readOnly=readOnly, sample=sample, items=items, pins=pins, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openSpace, query=query, search=search, parts=railParts, brand=brand, panels=panels)
             children
+
+component RailSwitcher
+  inject
+    railHead: string
+  slot
+  view
+    row portal=railHead flex=1 min-width=0 align-items="center"
+      children
+
+component RailFind
+  inject
+    railQuery: string
+    railFind: string
+  slot
+  view
+    if railQuery.trim() != ""
+      column portal=railFind
+        children
+
+component RailSection
+  inject
+    railQuery: string
+    railFind: string
+    railHome: string
+  slot
+  view
+    column portal=(railQuery.trim() != "" ? railFind : railHome)
+      children
+
+component FrameSpaces
+  props
+    panels: string
+  inject
+    spaces: Choice[]
+    space: string
+    switchSpace: action
+  view
+    row class=SegmentTrack background-color="rail.wash" border-width=0 role="tablist" aria-label=t("Spaces") testId="spaces"
+      for destination in spaces key=destination.id
+        button class=SpaceChoice role="tab" aria-controls=`${panels}${destination.id}` aria-selected=(space == destination.id) press=switchSpace(destination.id) testId=`tab-${destination.id}` background-color=(space == destination.id ? "rail.current" : "transparent") box-shadow=(space == destination.id ? "shadow.control" : "none")
+          image iconSource(destination.icon) class=IconAction color=tagInk(destination.tone) aria-hidden=true
+          text destination.label font="type.strong"
 
 component RailDock
   props
@@ -638,7 +801,7 @@ component RailDock
     dismiss: action
   slot
   view
-    row width=(floating ? 48 : "auto") flex-shrink=0 position="relative" z-index=(overlay ? 10 : 0)
+    row width=(floating ? "rail.slim" : "auto") flex-shrink=0 position="relative" z-index=(overlay ? 10 : 0)
       children
     if overlay
       button position="absolute" inset=0 z-index=9 background-color="shade.ambient" border-width=0 press=dismiss aria-label=t("Dismiss sidebar") aria-keyshortcuts="Escape" testId="dismiss-sidebar"
@@ -678,25 +841,26 @@ component MobileApplets
   state query = ""
   action search(value: string)
     query = value
-  derive results = items.filter(item => item.label.toLowerCase().includes(query.toLowerCase()))
-  derive apps = pins.filter(pin => pin.label.toLowerCase().includes(query.toLowerCase()))
+  derive results = items.filter(item => navTerm(item.label, item.owner).toLowerCase().includes(query.toLowerCase()))
+  derive single = pins.filter(pin => pin.pageIds.length == 1).map(pin => pin.id)
+  derive apps = pins.filter(pin => navTerm(pin.label, pin.id).toLowerCase().includes(query.toLowerCase()))
   view
     column flex=1 min-height=0 gap=12
       scroll flex=1 min-height=0
         column gap=12 padding="4px 1px 14px"
           if query == ""
-            row flex-wrap="wrap" align-items="flex-start" gap=12
+            row flex-wrap="wrap" align-items="stretch" gap=12
               for pin in pins key=pin.id
                 column flex="1 1 43%" max-width="48%" min-width=0 box-sizing="border-box" padding=4 border-radius=22 background-color="surface.island" border-width=2 border-style="solid" border-color=(pin.pageIds.includes(destination) ? vizColor(pin.tone) : "surface.island")
-                  button press=pick(pin.pageIds.includes(destination) ? selected : pin.home) aria-label=`Open ${pin.label}` aria-describedby=(pin.badge != "" ? `applet-badge-${pin.id}` : "") aria-current=(pin.pageIds.includes(destination) ? "true" : "false") testId=`applet-${pin.id}` display="flex" flex-direction="column" gap=12 padding=12 border-width=0 border-radius=16 background-color=softColor(pin.tone) color="ink.primary" text-align="start"
+                  button press=pick(pin.pageIds.includes(destination) ? selected : pin.home) aria-label=t("Open {name}", name=navTerm(pin.label, pin.id)) aria-describedby=(pin.badge != "" ? `applet-badge-${pin.id}` : "") aria-current=(pin.pageIds.includes(destination) ? "true" : "false") testId=`applet-${pin.id}` display="flex" flex-direction="column" flex=1 justify-content="flex-start" gap=12 padding=12 border-width=0 border-radius=16 background-color=softColor(pin.tone) color="ink.primary" text-align="start"
                     row align-items="center" gap=6
                       PinMark(pin=pin)
                       view flex=1
                       if pin.badge != ""
-                        text pin.badge id=`applet-badge-${pin.id}` aria-label=`${pin.badge} open` font="type.strong" color=tagInk(pin.tone)
+                        text pin.badge id=`applet-badge-${pin.id}` aria-label=t("{count} open", count=pin.badge) font="type.strong" color=tagInk(pin.tone)
                       if pin.pageIds.includes(destination)
                         image glyph("checkmark") class=IconControl color=tagInk(pin.tone) aria-hidden=true
-                    text pin.label font="type.strong"
+                    text navTerm(pin.label, pin.id) font="type.strong"
                     if pin.caption != ""
                       column gap=6
                         if pin.marks.length > 0
@@ -704,22 +868,23 @@ component MobileApplets
                             for mark in pin.marks key=mark.id
                               view flex=1 height=mark.height background-color=vizColor(pin.tone) border-radius=4
                         text pin.caption font="type.meta" color=tagInk(pin.tone)
-            column gap=2
-              for item in items key=item.id
-                button press=pick(item.id) testId=`shortcut-${item.id}` aria-label=`Go to ${item.label}` aria-current=(selected == item.id ? "page" : "false") class=RailAction height=44 padding="0 8px" gap=7
-                  image iconSource(item.icon) class=IconSmall color=tagInk(item.tone) aria-hidden=true
-                  text item.label font="type.meta" flex=1 text-align="start"
+            if single.length < pins.length
+              column gap=2
+                for item in items.filter(item => !single.includes(item.owner)) key=item.id
+                  button press=pick(item.id) testId=`shortcut-${item.id}` aria-label=t("Go to {name}", name=navTerm(item.label, item.owner)) aria-current=(selected == item.id ? "page" : "false") class=RailAction height=44 padding="0 8px" gap=7
+                    image iconSource(item.icon) class=IconRail color=tagInk(item.tone) aria-hidden=true
+                    text navTerm(item.label, item.owner) font="type.meta" flex=1 text-align="start"
           else
             if apps.length == 0 and results.length == 0
               text t("No matching apps or pages") role="status" font="type.row" color="space.caption"
             for pin in apps key=pin.id
-              button class=RailAction height=48 background-color="surface.island" press=pick(pin.home) aria-label=`Open ${pin.label}`
+              button class=RailAction height=48 background-color="surface.island" press=pick(pin.home) aria-label=t("Open {name}", name=navTerm(pin.label, pin.id))
                 PinMark(pin=pin)
-                text pin.label font="type.strong"
+                text navTerm(pin.label, pin.id) font="type.strong"
             for result in results key=result.id
-              button class=RailAction height=48 background-color="surface.island" press=pick(result.id) aria-label=`Go to ${result.label}`
-                image iconSource(result.icon) color=tagInk(result.tone) class=IconControl aria-hidden=true
-                text result.label font="type.row"
+              button class=RailAction height=48 background-color="surface.island" press=pick(result.id) aria-label=t("Go to {name}", name=navTerm(result.label, result.owner))
+                image iconSource(single.includes(result.owner) ? appMark(result.owner, result.icon) : result.icon) color=tagInk(result.tone) class=IconRail aria-hidden=true
+                text navTerm(result.label, result.owner) font="type.row"
       row background-color="surface.island" border-radius=25 align-items="center" padding="0 14px" gap=8 height=50
         image glyph("search") class=IconControl color="ink.muted" aria-hidden=true
         input value=query input=search aria-label=t("Find apps and pages") placeholder=t("Find apps and pages") flex=1 min-width=0 height=44 font-size=16 color="ink.primary" background-color="surface.island" border-width=0
@@ -727,16 +892,19 @@ component MobileApplets
           button class=RailAction press=search("") aria-label=t("Clear search") height=44 padding=0
             text t("Clear") font="type.row" color="ink.indigo"
 
+fn navTerm(raw: string, owner: string): string = owner.startsWith("work-") ? raw : raw == "Apps" ? t("Apps") : raw == "Page" ? t("Page") : raw == "Page blocks" ? t("Page blocks") : raw == "Saved views" ? t("Saved views") : raw == "Shared pages" ? t("Shared pages") : raw == "Reuse app" ? t("Reuse app") : raw == "Model and rules" ? t("Model and rules") : raw == "Model" ? t("Model") : raw == "Rules" ? t("Rules") : raw == "Decision table" ? t("Decision table") : raw == "Vocabulary" ? t("Vocabulary") : raw == "Definitions" ? t("Definitions") : raw == "Data" ? t("Data") : raw == "Record source" ? t("Record source") : raw == "Workflow" ? t("Workflow") : raw == "Actions" ? t("Actions") : raw == "Scenarios" ? t("Scenarios") : raw == "People and duties" ? t("People and duties") : raw == "People" ? t("People") : raw == "Assign duties" ? t("Assign duties") : raw == "Groups" ? t("Groups") : raw == "Duties" ? t("Duties") : raw == "Test and publish" ? t("Test and publish") : raw == "Test as" ? t("Test as") : raw == "Releases" ? t("Releases") : raw == "Purchasing" ? t("Purchasing") : raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Collections" ? t("Collections") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Dashboards" ? t("Dashboards") : raw == "Views" ? t("Views") : raw == "Data lake" ? t("Data lake") : raw == "Datasets" ? t("Datasets") : raw == "Ontology" ? t("Ontology") : raw == "Mapper" ? t("Mapper") : raw == "Mappings" ? t("Mappings") : raw == "Lineage" ? t("Lineage") : raw == "Automations" ? t("Automations") : raw == "Connectors" ? t("Connectors") : raw == "My work" ? t("My work") : raw == "Home" ? t("Home") : raw == "Review" ? t("Review") : raw == "Due" ? t("Due") : raw == "Lake" ? t("Lake") : raw == "Map" ? t("Map") : raw
+
+fn appMark(id: string, icon: string): string = ["requests", "history", "lake", "ontology", "mapper", "connections", "flows", "purchasing", "collections", "dashboards"].includes(id) ? glyph(id) : icon
+
 component PinMark
   props
     pin: Applet
   view
-    column width=22 height=22 border-radius=8 align-items="center" justify-content="center" background-color=softColor(pin.tone)
-      image (["requests", "history", "lake", "ontology", "mapper", "connections", "flows", "purchasing", "collections", "dashboards"].includes(pin.id) ? glyph(pin.id) : iconSource(pin.icon)) class=IconControl color=tagInk(pin.tone) aria-hidden=true
+    image iconSource(appMark(pin.id, pin.icon)) class=IconTile color=vizColor(pin.tone) aria-hidden=true
 
 style RailView
-  display="flex" flex-direction="row" align-items="center" height=32 padding="0 7px" gap=7
-  cursor="pointer" border-radius="radius.row" border-width=0 text-align="start" color="ink.primary" background-color="transparent"
+  display="flex" flex-direction="row" align-items="center" height="rail.row" padding="0 11px" gap=11
+  cursor="pointer" border-radius="rail.radius" border-width=0 text-align="start" color="ink.primary" background-color="transparent"
   :hover
     background-color="fill.hover"
   :focus-visible
@@ -780,6 +948,9 @@ component SpaceRail
     dark: bool
     query: string
     search: action
+    parts: string[]
+    brand: string
+    panels: string
   resource writing = exactPage() as shape Writing
   state choosing = false
   state recent: string[] = []
@@ -787,9 +958,10 @@ component SpaceRail
   derive destinations = spaces.filter(d => d.label.toLowerCase().includes(term))
   derive quick = spaces.length <= 4 ? spaces : spaces.slice(0, 4).map(d => d.id).includes(space) ? spaces.slice(0, 4) : spaces.slice(0, 3).concat(spaces.filter(d => d.id == space))
   derive owner = match first(items.filter(item => item.id == selected)) { case some(page) => page.owner, case none => "" }
-  derive flat = pins.filter(pin => pin.pageIds.length > 1).length == 0
-  derive shortcuts = recent.map(saved => items.filter(item => !flat and item.owner != owner and recentKey(space, item.id) == saved)).flat().slice(0, 3)
-  derive matches = items.filter(item => query != "" ? item.label.toLowerCase().includes(term) : flat or item.owner == owner)
+  derive single = pins.filter(pin => pin.pageIds.length == 1).map(pin => pin.id)
+  derive shortcuts = recent.map(saved => items.filter(item => item.owner != owner and recentKey(space, item.id) == saved)).flat().slice(0, 3)
+  derive matches = items.filter(item => query != "" ? navTerm(item.label, item.owner).toLowerCase().includes(term) : pins.length == 0 or (item.owner == owner and !single.includes(owner)))
+  derive rows = narrow and matches.length < 2 ? [] : matches
   action jump
     if narrow
       toggleRail()
@@ -826,52 +998,55 @@ component SpaceRail
     toggleRail()
   slot
   view
-    column role="navigation" aria-label=title width=(narrow ? "rail.slim" : "rail.wide") flex-shrink=0 padding=(narrow ? "8px 6px" : "8px") gap=6 background-color=tint testId=`rail-${space}`
+    column role="navigation" aria-label=title width=(narrow ? "rail.slim" : "rail.wide") flex-shrink=0 box-sizing="border-box" padding=(narrow ? "10px 6px 8px" : "10px 10px 8px") gap=9 background-color=tint testId=`rail-${space}`
       row flex-direction=(narrow ? "column" : "row") align-items="center" gap=4
-        OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=narrow, raised=false, choose=openOrganizations, tid=`org-${space}`)
+        if brand != ""
+          OrgMark(initials="", logo=brand, tone="", size=28)
+        if parts.includes("switcher")
+          row id=`rail-head-${space}` flex=1 min-width=0 align-self="stretch" align-items="center"
+        else
+          OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=narrow, raised=false, choose=openOrganizations, tid=`org-${space}`)
         button class=RailAction press=resizeRail aria-keyshortcuts="Mod+B" aria-label=(narrow ? t("Expand sidebar") : t("Collapse sidebar")) title=(narrow ? t("Expand sidebar") : t("Collapse sidebar")) aria-expanded=(!narrow) width=32 flex-shrink=0 padding=0 justify-content="center"
           image glyphDir("sidebar", writing.dir) class=IconControl color="space.caption" aria-hidden=true
       if narrow
         button class=RailAction press=jump aria-keyshortcuts="Mod+K" aria-label=t("Search workspace") title=t("Search workspace") width=32 align-self="center" padding=0 justify-content="center"
           image glyph("search") class=IconControl color="space.caption" aria-hidden=true
       else
-        row position="relative" height=32 align-items="center" testId=`search-shell-${space}`
+        row position="relative" height="rail.row" margin="0 2px" align-items="center" testId=`search-shell-${space}`
           input id=`jump-${space}` value=query input=search placeholder=(choosing ? t("Find a space") : t("Search")) aria-label=(choosing ? t("Find a space") : t("Search workspace"))
-            class=TextField width="100%" height="100%" padding-inline-start=26 padding-inline-end=58 background-color="rail.wash"
+            class=TextField width="100%" height="100%" padding-inline-start=36 padding-inline-end=58 border-radius="rail.radius" border-color="transparent" background-color="rail.wash"
             ::placeholder
               color="space.caption"
             :focus-visible
               background-color="rail.current"
-          image glyph("search") position="absolute" inset-inline-start=9 pointer-events="none" class=IconSmall color="space.caption" aria-hidden=true
+          image glyph("search") position="absolute" inset-inline-start=12 pointer-events="none" class=IconAction color="space.caption" aria-hidden=true
           if query != ""
             button class=RailAction position="absolute" inset-inline-end=0 padding=0 press=clearSearch aria-label=t("Clear search") title=t("Clear search") width=32 justify-content="center"
               image glyph("close") class=IconSmall color="space.caption" aria-hidden=true
           else
-            button class=RailAction position="absolute" inset-inline-end=4 height=24 padding=0 press=jump aria-keyshortcuts="Mod+K" aria-label=t("Search workspace") justify-content="center" border-radius=6
-              text formatShortcut("Mod+K") testId=`shortcut-key-${space}` font="type.meta" font-size=11 color="space.caption" padding="1px 5px" border-radius=5 background-color="surface.island" border-width=1 border-style="solid" border-color="line.border"
+            button class=RailAction position="absolute" inset-inline-end=6 height=24 padding="0 5px" press=jump aria-keyshortcuts="Mod+K" aria-label=t("Search workspace") justify-content="center" border-radius=6
+              text formatShortcut("Mod+K") testId=`shortcut-key-${space}` font="type.meta" color="space.caption"
       scroll flex=1 min-height=0
         column gap=2 padding="1px 2px 6px"
           if !choosing and query == ""
-            if !narrow
-              row align-items="center" gap=6 padding="2px 6px 4px"
-                image "assets/norn.png" width=14 height=14 object-fit="contain" aria-hidden=true
-                text title font="type.meta" color="space.caption" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-            row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap=4 padding="0 0 6px"
+            row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap=(narrow ? 4 : 8) padding="0 0 8px"
               for pin in pins key=pin.id
-                button class=Favorite position="relative" press=openPage(pin.home) aria-current=(pin.pageIds.includes(destination) ? "true" : "false") testId=`pin-${space}-${pin.id}` aria-label=`Open ${pin.label}` aria-describedby=(pin.badge != "" ? `badge-${space}-${pin.id}` : "") title=pin.label
-                  flex-basis=(narrow ? "38px" : "36px") flex-grow=(narrow ? 1 : 0) padding=0 background-color=(pin.pageIds.includes(destination) ? "surface.island" : "transparent") box-shadow=(pin.pageIds.includes(destination) ? "shadow.control" : "none")
+                button class=Favorite position="relative" press=openPage(pin.home) aria-current=(!pin.pageIds.includes(destination) ? "false" : pin.pageIds.length == 1 ? "page" : "true") testId=`pin-${space}-${pin.id}` aria-label=t("Open {name}", name=navTerm(pin.label, pin.id)) aria-describedby=(pin.badge != "" ? `badge-${space}-${pin.id}` : "") title=navTerm(pin.label, pin.id)
+                  width=(narrow ? "100%" : "rail.tile") height=(narrow ? 44 : "rail.tileHeight") padding=0 background-color=(pin.pageIds.includes(destination) ? "rail.current" : "rail.wash") box-shadow=(pin.pageIds.includes(destination) ? "shadow.control" : "none")
                   PinMark(pin=pin)
                   if pin.badge != ""
-                    row position="absolute" top=0 inset-inline-end=0 padding="1px 5px" background-color="action.fill" border-radius=8
-                      text pin.badge id=`badge-${space}-${pin.id}` aria-label=`${pin.badge} open` font="type.meta" color="action.text"
+                    row position="absolute" top=(narrow ? 0 : 5) inset-inline-end=(narrow ? 0 : 5) padding="0 5px" background-color="action.fill" border-radius="radius.pill"
+                      text pin.badge id=`badge-${space}-${pin.id}` aria-label=t("{count} open", count=pin.badge) font="type.meta" color="action.text"
             if !narrow
-              for active in pins.filter(pin => pin.pageIds.includes(destination) and pin.pageIds.length > 1) key=active.id
-                row gap=8 align-items="center" padding="5px 8px"
-                  view height=7 width=7 border-radius=4 background-color=vizColor(active.tone)
-                  text active.label font="type.meta" font-weight=500 color="space.caption" overflow-wrap="anywhere"
+              for active in pins.filter(pin => pin.pageIds.includes(destination) and pin.pageIds.length > 1 and items.filter(item => item.id == pin.home and item.label == pin.label).length == 0) key=active.id
+                row gap=14 align-items="center" min-height="rail.row" padding="0 14px"
+                  view class=IconSmall border-radius="radius.pill" background-color=vizColor(active.tone) aria-hidden=true
+                  text navTerm(active.label, active.id) font="type.strong" color="space.caption" overflow-wrap="anywhere"
+            if parts.includes("home")
+              column id=`rail-home-${space}`
           else
-            if !narrow and !choosing and query.trim() != ""
-              children
+            if !narrow and !choosing and query.trim() != "" and parts.includes("find")
+              column id=`rail-find-${space}`
             row align-items="center" padding="6px 7px"
               text (choosing ? t("Spaces") : t("Pages and spaces")) font="type.meta" color="space.caption" flex=1
               if !choosing
@@ -882,49 +1057,54 @@ component SpaceRail
             for destination in destinations key=destination.id
               button class=RailView press=visit(destination.id) testId=`space-${space}-${destination.id}` aria-label=destination.label aria-current=(space == destination.id ? "true" : "false")
                 background-color=(space == destination.id ? "rail.current" : "transparent") box-shadow=(space == destination.id ? "shadow.control" : "none")
-                image iconSource(destination.icon) class=IconControl color=tagInk(destination.tone) aria-hidden=true
+                image iconSource(destination.icon) class=IconRail color=tagInk(destination.tone) aria-hidden=true
                 text destination.label font="type.row" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                 if space == destination.id
                   image glyph("checkmark") class=IconSmall color="space.caption" aria-hidden=true
             if destinations.length == 0 and choosing
               text t("No matches") font="type.meta" color="space.caption" padding=10
           if !choosing and (!narrow or !sectionTabs)
-            for item in matches key=item.id
-              button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=item.label title=item.label aria-current=(selected == item.id ? "page" : "false")
+            for item in rows key=item.id
+              button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=navTerm(item.label, item.owner) title=navTerm(item.label, item.owner) aria-current=(selected == item.id ? "page" : "false")
                 background-color=(selected == item.id ? "rail.current" : "transparent") box-shadow=(selected == item.id ? "shadow.control" : "none")
-                image iconSource(item.icon) class=IconControl color=tagInk(item.tone) aria-hidden=true
+                image iconSource(single.includes(item.owner) ? appMark(item.owner, item.icon) : item.icon) class=IconRail color=tagInk(item.tone) aria-hidden=true
                 if !narrow
-                  text item.label font="type.row" font-weight=(selected == item.id ? 500 : 400) flex=1 text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  text navTerm(item.label, item.owner) font="type.row" font-weight=(selected == item.id ? 500 : 400) flex=1 text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             if !narrow and query == "" and shortcuts.length > 0
               row gap=8 align-items="center" padding="5px 8px 0"
                 view flex=1 height=1 background-color="rail.rule"
                 button class=RailAction press=clearRecent testId=`clear-recent-${space}` aria-label=t("Clear recent views") padding="0 4px"
                   text t("Clear") font="type.meta" color="space.caption"
               for shortcut in shortcuts key=shortcut.id
-                button class=RailView press=openPage(shortcut.id) testId=`recent-${space}-${shortcut.id}` aria-label=`Return to ${shortcut.label}`
-                  image iconSource(shortcut.icon) class=IconControl color=tagInk(shortcut.tone) aria-hidden=true
-                  text shortcut.label font="type.row" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-      column gap=2 border-top-width=1 border-top-style="solid" border-top-color="rail.rule" padding-top=8
-        row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" padding=(narrow ? "0" : "2px 0")
+                button class=RailView press=openPage(shortcut.id) testId=`recent-${space}-${shortcut.id}` aria-label=t("Return to {name}", name=navTerm(shortcut.label, shortcut.owner))
+                  image iconSource(single.includes(shortcut.owner) ? appMark(shortcut.owner, shortcut.icon) : shortcut.icon) class=IconRail color=tagInk(shortcut.tone) aria-hidden=true
+                  text navTerm(shortcut.label, shortcut.owner) font="type.row" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      column gap=5
+        row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" padding=(narrow ? "0" : "4px 5px") border-radius="rail.radius" background-color=(narrow ? "transparent" : "rail.current") box-shadow=(narrow ? "none" : "shadow.control")
           if !narrow
-            button class=RailAction press=settings aria-label=t("Account") title=accountName flex=1 height=36 gap=6 padding="0 3px" min-width=0
-              row width=24 height=24 flex-shrink=0 align-items="center" justify-content="center" border-radius=12 background-color="rail.current" box-shadow="shadow.control"
-                image glyph("person") class=IconControl color="ink.primary" aria-hidden=true
+            button class=RailAction press=settings aria-label=t("Account") title=accountName flex=1 height=40 gap=8 padding="0 5px" min-width=0
+              row width=28 height=28 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color=tint
+                image glyph("person") class=IconAction color="ink.primary" aria-hidden=true
               column flex=1 gap=2 min-width=0
                 text accountName font="type.strong" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                 if (workspaceLabel != "" and workspaceLabel != orgName) or (workspaceLabel == "" and (sample or readOnly))
                   text (workspaceLabel != "" ? workspaceLabel : sample ? t("Sample data") : t("Read only")) font="type.meta" text-align="start" color="space.caption" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           button class=RailAction press=toggleTheme aria-label=t("Toggle theme") title=t("Toggle theme") width=32 flex-shrink=0 padding=0 justify-content="center"
-            image glyph(dark ? "sun" : "moon") class=IconControl color="space.caption" aria-hidden=true
+            image glyph(dark ? "sun" : "moon") class=IconAction color="space.caption" aria-hidden=true
           button class=RailAction press=settings aria-label=t("Settings") title=t("Settings") width=32 flex-shrink=0 padding=0 justify-content="center" testId=`preferences-${space}`
-            image glyph("settings") class=IconControl color="space.caption" aria-hidden=true
+            image glyph("settings") class=IconAction color="space.caption" aria-hidden=true
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" gap=(narrow ? 0 : 3) testId=`space-list-${space}` role="group" aria-label=t("Spaces")
           if query == "" and !choosing
-            for destination in quick key=destination.id
-              button class=RailAction press=quickSpace(destination.id) testId=`space-${space}-${destination.id}` aria-label=destination.label title=destination.label aria-current=(space == destination.id ? "true" : "false") width=32 padding=0 justify-content="center" background-color=(space == destination.id ? "rail.current" : "transparent")
-                image iconSource(destination.icon) class=IconAction color=(space == destination.id ? "ink.primary" : "space.caption") aria-hidden=true
+            row flex-direction=(narrow ? "column" : "row") align-items="center" gap=(narrow ? 0 : 3) role=(panels != "" ? "tablist" : "none") aria-label=(panels != "" ? t("Spaces") : "")
+              for destination in quick key=destination.id
+                button class=RailAction role=(panels != "" ? "tab" : "button") aria-controls=(panels != "" ? `${panels}${destination.id}` : "") aria-selected=(panels != "" ? some(space == destination.id) : none) press=quickSpace(destination.id) testId=`space-${space}-${destination.id}` aria-label=destination.label title=destination.label aria-current=(panels != "" ? "" : space == destination.id ? "true" : "false") width=32 padding=0 justify-content="center"
+                  if space == destination.id
+                    view class=IconSmall border-radius="radius.pill" background-color=vizColor(destination.tone) aria-hidden=true
+                  else
+                    image iconSource(destination.icon) class=IconAction color="space.caption" aria-hidden=true
           button class=RailAction press=browseSpaces aria-label=t("All spaces") title=t("All spaces") testId=`all-spaces-${space}` aria-expanded=choosing width=32 padding=0 justify-content="center"
-            image glyph(choosing ? "close" : "more") class=IconControl color="space.caption" aria-hidden=true
+            image glyph(choosing ? "close" : "more") class=IconAction color="space.caption" aria-hidden=true
+      children
 
 style OrgSwitch
   display="flex" flex-direction="row" align-items="center" gap=8 min-width=0 min-height=40 box-sizing="border-box"
@@ -1155,19 +1335,19 @@ component OrganizationPicker
         column gap=10 padding="12px 14px" background-color="viz.gold.soft" role="alert" testId="org-unsaved"
           text t("You have unsaved edits in this tab.") font="type.row" color="ink.primary" overflow-wrap="anywhere"
           row gap=8 justify-content="flex-end" align-items="center" flex-wrap="wrap"
-            button class=PillAction press=keepWorking autofocus testId="org-keep-working"
-              text t("Keep working")
             button class=PrimaryAction press=discardAndSwitch align-self="center" testId="org-discard-switch"
               text t("Discard and switch")
+            button class=PillAction press=keepWorking autofocus testId="org-keep-working"
+              text t("Keep working")
       view height=1 flex-shrink=0 background-color="line.hairline"
       if leaving
         column gap=10 padding="12px 14px" testId="org-sign-out-confirm"
           text t("Sign out across this browser?") role="alert" font="type.row" overflow-wrap="anywhere"
           row gap=8 justify-content="flex-end" align-items="center" flex-wrap="wrap"
-            button class=PillAction press=askSignOut autofocus
-              text t("Cancel")
             button class=PrimaryAction press=signOut align-self="center" testId="org-sign-out-now"
               text t("Sign out")
+            button class=PillAction press=askSignOut autofocus
+              text t("Cancel")
       else
         row align-items="center" gap=4 padding=6
           button class=RailAction press=settings padding="0 10px" testId="org-settings"
@@ -1182,6 +1362,43 @@ component OrganizationPicker
             button class=RailAction press=askSignOut padding="0 10px" testId="org-sign-out"
               image glyph("logout") class=IconControl color="ink.muted" aria-hidden=true
               text t("Sign out") font="type.row"
+
+style WorkLink
+  display="flex" flex-direction="row" align-items="center" gap=6 padding="5px 7px" border-width=0 border-radius=8 cursor="pointer"
+  color="ink.muted" font="type.row" background-color="transparent" text-align="start" min-height=30 box-sizing="border-box"
+  :hover
+    background-color="fill.hover"
+    color="ink.primary"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=1
+  :disabled
+    opacity=0.5
+  @media (max-width: 819px)
+    min-height=44
+
+component EntryOption
+  props
+    title: string
+    note: string
+    mark: string
+    icon: string
+    item: string
+    tid: string
+    busy: bool
+    choose: action
+  resource writing = exactPage() as shape Writing
+  view
+    button class=WorkLink padding="13px 10px" gap=14 press=choose(item) disabled=busy testId=tid min-height=68 border-radius=12
+      row width=38 height=38 border-radius="radius.pill" background-color="surface.well" flex-shrink=0 justify-content="center" align-items="center" aria-hidden=true
+        if mark != ""
+          text mark color="ink.primary" font="type.strong"
+        else
+          image iconSource(icon) class=IconAction color="ink.primary"
+      column flex=1 min-width=0 gap=2
+        text title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+        if note != ""
+          text note font="type.row" color="ink.muted" overflow-wrap="anywhere"
+      RowChevron(dir=writing.dir)
 
 component HairlineTable
   slot

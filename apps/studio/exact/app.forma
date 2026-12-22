@@ -1,17 +1,17 @@
 forma polar
 
 theme
-  space.gold = light-dark(#faf5eb, #231e18)
-  space.credit = light-dark(#ecf6f3, #11201f)
-  space.operations = light-dark(#f5f6f8, #0e1013)
-  space.studio = light-dark(#f6f6f8, #0f1013)
+  space.gold = light-dark(#fbf4e9, #241e19)
+  space.credit = light-dark(#ebf6f3, #112321)
+  space.operations = light-dark(#edf3fc, #101827)
+  space.studio = light-dark(#f3effc, #1d162a)
   space.operations.selected = light-dark(#dce8fc, #253c5c)
   space.studio.selected = light-dark(#e9e2fa, #392859)
   space.caption = light-dark(#515c70, #b8c0d0)  pair=space.credit,space.gold,space.operations,space.studio,space.operations.selected,space.studio.selected
   rail.focus = light-dark(#526bd1, #a5b4fc)
-  rail.wash = light-dark(rgb(17 24 39 / 0.04), rgb(255 255 255 / 0.055))
-  rail.current = light-dark(#ffffff, rgb(255 255 255 / 0.09))
-  rail.rule = light-dark(rgb(17 24 39 / 0.08), rgb(255 255 255 / 0.09))
+  rail.wash = light-dark(rgb(39 36 62 / 0.055), rgb(231 226 255 / 0.072))
+  rail.current = light-dark(rgb(255 255 255 / 0.90), rgb(241 239 255 / 0.145))
+  rail.rule = light-dark(rgb(40 37 60 / 0.15), rgb(231 226 255 / 0.18))
   cover.blue = light-dark(#a6c8ff, #243e85)
   cover.sky = light-dark(#c5eaff, #174368)
   cover.mint = light-dark(#95e5c4, #115340)
@@ -29,15 +29,16 @@ theme
   line.border = light-dark(#e1e4e9, #2b2d32)
   line.input = light-dark(#d3d7de, #41454d)
   line.well = light-dark(#e9eaee, #292b30)
-  shade.edge = light-dark(rgb(17 24 39 / 0.05), rgb(0 0 0 / 0.26))
-  shade.ambient = light-dark(rgb(17 24 39 / 0.08), rgb(0 0 0 / 0.36))
-  shade.rim = light-dark(rgb(17 24 39 / 0.08), rgb(255 255 255 / 0.09))
-  shade.gloss = light-dark(rgb(255 255 255 / 0.14), rgb(255 255 255 / 0.60))
-  shadow.island: box-shadow = 0 1px 2px shade.edge, 0 2px 8px -4px shade.ambient
-  shadow.control: box-shadow = 0 0 0 1px shade.rim, 0 1px 2px shade.edge
-  shadow.action: box-shadow = inset 0 1px 0 shade.gloss, 0 1px 2px shade.ambient
+  shade.edge = light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.3))
+  shade.contact = light-dark(rgb(0 0 0 / 0.09), rgb(0 0 0 / 0.42))
+  shade.ambient = light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.55))
+  shade.rim = light-dark(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.09))
+  shade.glint = light-dark(rgb(255 255 255 / 0.28), rgb(255 255 255 / 0.9))
+  shadow.island: box-shadow = 0 1px 2px shade.edge, 0 12px 28px -10px shade.ambient
+  shadow.control: box-shadow = inset 0 1px 0 shade.rim, 0 1px 2px shade.contact, 0 3px 6px -3px shade.ambient
+  shadow.action: box-shadow = inset 0 1px 0 shade.glint, inset 0 -2px 2px shade.ambient, 0 1px 2px shade.contact, 0 4px 8px -3px shade.ambient
   shadow.frame: box-shadow = inset 0 0 0 1px line.border
-  shadow.panel: box-shadow = 0 1px 2px shade.edge, 0 3px 10px -5px shade.ambient
+  shadow.panel: box-shadow = inset 0 1px 0 shade.rim, 0 1px 1px shade.edge, 0 2px 4px shade.edge, 0 12px 28px -10px shade.ambient
   shadow.overlay: box-shadow = 0 2px 4px shade.edge, 0 12px 28px -10px shade.ambient
   fill.hover = light-dark(rgb(17 24 39 / 0.045), rgb(255 255 255 / 0.06))
   action.fill = light-dark(#181818, #f3f4f6)
@@ -95,8 +96,14 @@ theme
   segment.inset: length = 3px
   segment.desktop: length = 32px
   segment.compact: length = 44px
-  rail.slim: length = 48px
-  rail.wide: length = 224px
+  rail.slim: length = 60px
+  rail.wide: length = 256px
+  rail.tile: length = 72px
+  rail.tileHeight: length = 52px
+  rail.tileIcon: length = 24px
+  rail.row: length = 36px
+  rail.icon: length = 18px
+  rail.radius: length = 13px
   segment.active = light-dark(#ffffff, #2d2f35)
   radius.row: length = 7px
   radius.search: length = 8px
@@ -116,6 +123,10 @@ theme
   size.row: length = 40px
   focus.ring: length = 2px
   size.stroke: length = 1.5px
+  rule.nest: length = 22px
+  rule.nestDeep: length = 44px
+  rule.message: length = 220px
+  rule.literal: length = 128px
 
 icons
   icon.activity = icon(svg "lucide-activity.svg")
@@ -176,6 +187,7 @@ icons
   icon.search = icon(svg "lucide-search.svg")
   icon.send = icon(svg "lucide-arrow-up.svg")
   icon.settings = icon(svg "lucide-settings.svg")
+  icon.spaces = icon(svg "lucide-briefcase-business.svg")
   icon.sun = icon(svg "lucide-sun.svg")
   icon.timer = icon(svg "lucide-clock-3.svg")
   icon.up = icon.send

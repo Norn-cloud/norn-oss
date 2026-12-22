@@ -50,7 +50,7 @@ function growth(before:Counts,after:Counts) {
   return errors
 }
 
-const chromeRules = new Set(["collapsed-space","duplicate-title","unnamed-control","untranslated-chrome"])
+const chromeRules = new Set(["collapsed-space","duplicate-title","unnamed-control","untranslated-chrome","untranslated-literal"])
 
 export function checkFindings(file:string|undefined,out:string,rows:{findings:{kind:string,source:string}[]}[],write:boolean,chromeFile?:string,localeFile?:string) {
   const counts = new Map<string,number>()
@@ -67,7 +67,7 @@ export function checkFindings(file:string|undefined,out:string,rows:{findings:{k
   assert.equal(new Set(files).size,files.length)
   function budgetFor(key:string) {
     const rule = key.split(" · ")[0]!
-    if (rule === "untranslated-chrome" && localeFile) return localeFile
+    if (rule.startsWith("untranslated-") && localeFile) return localeFile
     return chromeFile && chromeRules.has(rule) ? chromeFile : file
   }
   const limits:Counts = Object.create(null)

@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto"
+import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
@@ -6,10 +6,11 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
-import { appletSpec, memberModel, type AppletSpec } from "../exact/generated-model.ts"
+import { appletSpec, eligiblePeople, memberLabels, memberModel, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
+import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -136,6 +137,8 @@ function allowedNativeRoute(method: string, path: string) {
   return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||
     /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
 }
+
+const studioAddress = /^\/studio(?:\/(?:[A-Za-z][A-Za-z-]*|company\/[a-z]+(?:\/[^/]{1,240})?|apps\/(?:object%2F)?[A-Za-z][A-Za-z0-9_-]*\/[a-z]+(?:\/[^/]{1,240})?))?$/
 
 async function fileBody(path: string, assets: string) {
   let pathname: string
@@ -297,7 +300,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"
-      const modelRead = path === "/api/work/model" && request.method === "GET"
+      const modelRead = ["/api/work/model","/api/work/labels","/api/work/people"].includes(path) && request.method === "GET"
       if (path.startsWith("/api/") && !profile && !gateway && !authoring && !modelRead) return denied(404)
       const bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
       if (bodyBytes === null) return denied(413)
@@ -422,6 +425,33 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const installed=await entry.catch(() => null)
         if (!installed) return denied(503)
         if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
+        if (path === "/api/work/labels") {
+          const area=url.searchParams.get("area") ?? "", locale=url.searchParams.get("locale") ?? ""
+          if (!/^(?:[a-z][a-z0-9_]{0,63})?$/.test(area) || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
+          return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets))
+        }
+        if (path === "/api/work/people") {
+          if (managed) return denied(404)
+          const ids=url.searchParams.getAll("id")
+          if (ids.length) {
+            if (ids.length>40 || ids.some(id => id.length>256)) return denied(400)
+            const members=new Map(options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id)).map(user => [userSubject(user.id).principal as string,user.name]))
+            return json({format:"norn-member-names/1",revision:currentRevision,names:Object.fromEntries(ids.flatMap(id => members.has(id) ? [[id,members.get(id)!]] : []))})
+          }
+          const action=url.searchParams.get("action") ?? ""
+          const members=options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
+            .map(user => ({id:user.id,name:user.name,roles:user.workspaceRoles[workspace.id]!}))
+          const eligible=eligiblePeople(installed.artifacts,userRoles,action,members)
+          if (!eligible) return denied(403)
+          const people:Record<string,{id:string;name:string}[]>={}
+          for (const [key,candidates] of Object.entries(eligible)) {
+            const confirmed=studio ? await confirmedMembers(studio,request,session,candidates,privateKey).catch(() => null) : candidates
+            if (!confirmed) return denied(503)
+            people[key]=confirmed.map(person => ({id:userSubject(person.id).principal,name:person.name}))
+          }
+          if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
+          return json({format:"norn-member-people/1",revision:currentRevision,action,people})
+        }
         return json(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets))
       }
 
@@ -539,14 +569,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (!assets) return denied(404)
       const found = await fileBody(path, assets)
       const extension = /(?:^|\/)[^/]+\.[A-Za-z0-9]{2,8}$/.test(path)
-      const fallback = path === "/" || path === "/studio" || path === "/my-work" || (found === null && !extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))
+      const fallback = path === "/" || path === "/my-work" || (found === null && (studioAddress.test(path) || (!extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))))
       const body = found ?? (fallback ? await fileBody("/", assets) : null)
       if (!body) return denied(404)
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()
       const type = ({ html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", woff2: "font/woff2", ttf: "font/ttf", wasm: "application/wasm", json: "application/json" } as Record<string, string>)[ext] ?? "application/octet-stream"
-      const scheme = ext === "html" ? /<script data-exact-scheme>([^<]*)<\/script>/.exec(body.toString("utf8"))?.[1] : ""
-      const schemeHash = scheme ? " 'sha256-" + createHash("sha256").update(scheme).digest("base64") + "'" : ""
-      return new Response(request.method === "HEAD" ? null : body, { headers: { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'" + schemeHash + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
+      return new Response(request.method === "HEAD" ? null : body, { headers: { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src " + scriptSources(ext === "html" ? builtScripts(assets) : []) + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
     },
   })
 

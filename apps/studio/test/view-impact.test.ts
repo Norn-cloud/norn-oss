@@ -34,8 +34,8 @@ export const tills = Norn.view(treasury, {
   orderBy: [{ column: "kind" }], limit: { default: 10, max: 24 },
 })
 export const balances = Norn.view(treasury, {
-  id: "balances", from: CashAccount, groupBy: ["account_kind"],
-  select: { kind: row => row.account_kind, low: Agg.min("expected_balance") },
+  id: "balances", from: CashAccount, groupBy: ["account_kind", "currency"],
+  select: { kind: row => row.account_kind, currency: row => row.currency, low: Agg.min("expected_balance") },
   orderBy: [{ column: "kind" }], limit: { default: 10, max: 24 },
 })
 export const shared = Norn.view(treasury, {
@@ -49,8 +49,8 @@ export const cashierOnly = Norn.view(treasury, {
   orderBy: [{ column: "kind" }], limit: { default: 10, max: 24 },
 })
 export const jointBalances = Norn.view(treasury, {
-  id: "joint_balances", from: CashAccount, access: "treasury.joint", groupBy: ["closed_by"],
-  select: { closed_by: row => row.closed_by, low: Agg.min("expected_balance") },
+  id: "joint_balances", from: CashAccount, access: "treasury.joint", groupBy: ["closed_by", "currency"],
+  select: { closed_by: row => row.closed_by, currency: row => row.currency, low: Agg.min("expected_balance") },
   orderBy: [{ column: "closed_by" }], limit: { default: 10, max: 24 },
 })
 `

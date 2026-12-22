@@ -1,5 +1,5 @@
 use IconSmall, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use Workspace, RailView, PreviewScreen, MetricBinding, Applet, Choice, HairlineTable, Metric, Options, OptionControl, StatusPill from "./registry.contract"
+use Workspace, RailView, PreviewScreen, MetricBinding, Applet, Choice, HairlineTable, Metric, Options, OptionControl, StatusPill, pageTitle from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use Line, Title, Tool from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine from "./shell.contract"
@@ -140,7 +140,7 @@ component Operations
   derive rows = book.rows.filter(o => page == "@route.orders" or (page == "@route.outstanding" and o.open) or (page == "@route.paid" and !o.open) or (page == "@route.flagged" and o.flagged))
   view
     column gap=16 testId="operations"
-      PageHeader(title=page, subtitle=(book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + (book.local ? t("Sample data") : t("Read only"))), ltr=true, level=1, tid="work-title")
+      PageHeader(title=pageTitle(page), subtitle=(book.range + (book.currency == "" ? "" : " · " + book.currency) + " · " + (book.local ? t("Sample data") : t("Read only"))), ltr=true, level=1, tid="work-title")
         if page == "@route.summary"
           button class=PrimaryAction press=pick("@route.outstanding") testId="review"
             text `Review outstanding (${book.open})`
@@ -272,7 +272,7 @@ component OrderRows
                 width="100%"
               row gap=8 align-items="center" flex=1 flex-wrap="wrap" justify-content="space-between"
                 text o.amount font="type.row" font-variant-numeric="tabular-nums" direction="ltr"
-                text (o.open ? `${o.due} due` : "Paid in full") font="type.meta" color="ink.muted" direction="ltr"
+                text (o.open ? `${o.due} ${t("due")}` : t("Paid in full")) font="type.meta" color="ink.muted" direction=(o.open ? "ltr" : "inherit")
               row width=34 flex-shrink=0 justify-content="center"
                 image glyphDir("forward", writing.dir) class=IconSmall color="ink.muted" aria-hidden=true
       if destination != "" and visibleOrders.length > limit

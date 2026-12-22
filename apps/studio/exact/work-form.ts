@@ -1,4 +1,4 @@
-import type { WorkFieldKind, WorkFieldOption, WorkFormField } from "./work-items.ts"
+import { currencyDigits, isCurrency, type WorkFieldKind, type WorkFieldOption, type WorkFormField } from "./work-items.ts"
 
 type Bound = number | string
 
@@ -20,7 +20,7 @@ export type IrType =
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
 
-export type FormSpec = { key: string; type: IrType; label?: string; options?: readonly WorkFieldOption[] }
+export type FormSpec = { key: string; type: IrType; label?: string; options?: readonly WorkFieldOption[]; currency?: string }
 
 export type FieldOptions = { label: string; value?: string; hint?: string; code?: string; unit?: string; choices?: WorkFieldOption[] }
 
@@ -44,6 +44,7 @@ const rules: Record<string, (low: string, high: string) => string> = {
   object: () => " as a JSON object",
   only: low => " with only " + low,
   null: () => " (use null when empty)",
+  source: () => ". It comes from the source system and can’t be typed here",
   bytes: low => " to fit " + low + " bytes",
   items: low => " to at most " + low + " item" + (low === "1" ? "" : "s"),
 }
@@ -108,7 +109,7 @@ const choose = (label: string) => fieldError("choose", label)
 
 const grouped = (digits: string) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",")
 
-function numeral(raw: string) {
+export function numeral(raw: string) {
   const text = raw.normalize("NFKC")
     .replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660))
     .replace(/[\u06f0-\u06f9]/g, d => String(d.charCodeAt(0) - 0x06f0))
@@ -168,6 +169,34 @@ function integer(raw: string, type: { lo?: Bound; hi?: Bound }, label: string) {
   return Number(value)
 }
 
+export function majorUnits(minor: unknown, currency: string) {
+  if (!isCurrency(currency) || !/^-?\d+$/.test(String(minor))) return ""
+  return scaled(BigInt(String(minor)), currencyDigits(currency))
+}
+
+function minorAmount(raw: string, type: { lo?: Bound; hi?: Bound }, label: string, currency: string) {
+  const scale = currencyDigits(currency)
+  const bound = (value: Bound | undefined) => value === undefined ? undefined : scaled(BigInt(value), scale)
+  const lo = bound(type.lo), hi = bound(type.hi)
+  const minor = Number(mantissa(decimal(raw, { scale, ...lo === undefined ? {} : { lo }, ...hi === undefined ? {} : { hi } }, label, currency), scale))
+  if (!Number.isSafeInteger(minor)) throw enter(label, "number")
+  return minor
+}
+
+export function readDay(raw: string) {
+  const text = numeral(raw.trim().replace(/\s*([/.\-])\s*/g, "$1").replace(/\s+/g, "/"))
+  if (civil(text)) return text
+  const parts = /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/.exec(text) ?? /^(\d{2})(\d{2})(\d{4})$/.exec(text)
+  const day = parts ? parts[3] + "-" + parts[2]!.padStart(2, "0") + "-" + parts[1]!.padStart(2, "0") : ""
+  return civil(day) ? day : ""
+}
+
+export function readMoment(raw: string) {
+  const parts = /^(.+?)[\sTt,،]+(\d{1,2}):(\d{2})$/.exec(raw.normalize("NFKC").trim().replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660)))
+  const day = parts ? readDay(parts[1]!) : ""
+  return day && Number(parts![2]) < 24 && Number(parts![3]) < 60 ? day + "T" + parts![2]!.padStart(2, "0") + ":" + parts![3] : ""
+}
+
 function civil(text: string) {
   const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
   if (!parts) return false
@@ -185,7 +214,7 @@ function zoneOffset(epoch: number, timeZone: string) {
 }
 
 function instant(raw: string, label: string, timeZone: string) {
-  const text = raw.trim()
+  const text = readMoment(raw) || raw.trim()
   const parts = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(\.\d{1,9})?)?(Z|z|[+-]\d{2}:\d{2})?$/.exec(text)
   if (!parts || !civil(parts[1]!)) throw enter(label, "instant")
   const [, day, hour, minute, second = "00", fraction = "", zone] = parts
@@ -257,9 +286,9 @@ function scalar(type: IrType, raw: string, label: string, timeZone: string): Jso
       if (type.values.includes(raw)) return raw
       throw choose(label)
     case "date": {
-      const text = numeral(raw)
-      if (!civil(text)) throw enter(label, "date")
-      return text
+      const day = readDay(raw)
+      if (!day) throw enter(label, "date")
+      return day
     }
     case "instant": return instant(raw, label, timeZone)
     case "duration": return duration(raw, label)
@@ -326,7 +355,7 @@ export function formInput(spec: readonly FormSpec[], answers: Readonly<Record<st
   settings: { timeZone?: string } = {}): Record<string, JsonValue> {
   const timeZone = settings.timeZone ?? "UTC"
   const input: Record<string, JsonValue> = {}
-  for (const { key, type, label: given, options } of spec) {
+  for (const { key, type, label: given, options, currency } of spec) {
     const label = given ?? humanize(key)
     const raw = Object.hasOwn(answers, key) ? answers[key]! : ""
     if (raw.trim() === "") {
@@ -334,7 +363,8 @@ export function formInput(spec: readonly FormSpec[], answers: Readonly<Record<st
       throw type.kind === "bool" || type.kind === "enum" || options ? choose(label) : enter(label)
     }
     if (options && !options.some(option => option.id === raw)) throw choose(label)
-    input[key] = scalar(type, raw, label, timeZone)
+    const whole = currency === undefined ? undefined : plain(type)
+    input[key] = whole?.kind === "int" ? minorAmount(raw, whole, label, currency!) : scalar(type, raw, label, timeZone)
   }
   return input
 }
@@ -347,4 +377,10 @@ export function formFields(spec: readonly FormSpec[], values: Readonly<Record<st
   return spec.map(({ key, type, label, options }) => options
     ? { ...referenceField(key, label ?? humanize(key), options, values[key] ?? ""), required: type.kind !== "option" }
     : formField(key, type, { label: label ?? humanize(key), value: values[key] ?? "" }))
+}
+
+const slashed = (day: Date) => [day.getDate(), day.getMonth() + 1, day.getFullYear()].map(part => String(part).padStart(2, "0")).join("/")
+
+export function dayEntry(now = new Date()) {
+  return { today: slashed(now), yesterday: slashed(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)) }
 }

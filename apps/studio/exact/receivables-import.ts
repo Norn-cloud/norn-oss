@@ -78,7 +78,7 @@ const matches = (row: CellRow, fields: Command["input"]) =>
 const read = (rows: CellRow[], key: string) => new Map(rows.map(row => [String(row.values[key]),row]))
 
 export async function planReceivables(context: WorkContext, source: string, sample: boolean): Promise<ImportRow[]> {
-  const say = await areaText<Message>(context.language ?? "en", () => import("./receivables-ar.ts"))
+  const say = await areaText<Message>(context.locale ?? "en", () => import("./receivables-ar.ts"))
   const collector = context.roles.includes("collector"), reviewer = context.roles.includes("reviewer")
   if (sample) {
     if (!context.practice || (!collector && !reviewer)) throw Error("Sample unavailable")
@@ -116,12 +116,12 @@ export async function planReceivables(context: WorkContext, source: string, samp
             : say("Use credit or debit as the record type. A collector imports orders and buyer reports."))
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(order)) throw Error(say("Check the order reference."))
       const title = [order, say(kinds[kind]!)]
-      entry.label = joined(context.language, ...title)
-      entry.detail = facts(context.language, [say("Customer"),customer],[say("Account"),account],[say("Reference"),reference],[say("Source"),system],
-        [say("Version"),/^[1-9]\d{0,8}$/.test(version) ? "v" + version : version],[say("Booked"),dayLabel(booked,context.language)])
+      entry.label = joined(context.locale, ...title)
+      entry.detail = facts(context.locale, [say("Customer"),customer],[say("Account"),account],[say("Reference"),reference],[say("Source"),system],
+        [say("Version"),/^[1-9]\d{0,8}$/.test(version) ? "v" + version : version],[say("Booked"),dayLabel(booked,context.locale)])
       if (!isCurrency(currency)) throw Error(say("Use a three-letter currency code such as USD or EGP."))
       const amount = minor(say, raw, currency)
-      entry.label = joined(context.language, ...title, money(amount, currency))
+      entry.label = joined(context.locale, ...title, money(amount, currency))
       const current = byOrder.get(order)
       if (kind === "order") {
         if (!customer || !account || reference || system || version || booked || observed) throw Error(say("Check the customer and account columns."))
@@ -163,7 +163,7 @@ export async function planReceivables(context: WorkContext, source: string, samp
       const fixed = { source_system: system, source_ref: reference, order_ref: order, customer, account_ref: account, currency }
       const fields = { credit_code: code, source_version: Number(version), direction: kind, amount_minor: amount,
         booking_date: booked, observed_at: instant(say, booked,observed,context.clock) }
-      const input = { ...fields, digest: await digest([fixed,fields]) }
+      const input = { ...fields, digest: await digest([fixed,fields]), entry_method: "statement_import" }
       const existing = byCredit.get(code)
       if (existing) {
         if (existing.values.digest !== input.digest) throw Error(say("This statement version has different data. Use a new version for a correction."))

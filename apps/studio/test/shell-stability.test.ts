@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
+import { recordInitials } from "../exact/work-items.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
 
 const dir = join(import.meta.dir, "../exact")
@@ -10,12 +11,18 @@ const declared = (file: string, kind: string) => [...read(file).matchAll(new Reg
 
 test("the shell exports the names other apps compose", () => {
   expect(declared("shell.contract", "component")).toEqual(["Skeleton", "SkeletonLine", "SkeletonBlock", "SkeletonHeader", "SkeletonRows",
-    "SkeletonTiles", "SkeletonTable", "SkeletonChart", "SkeletonPage", "PageHeader", "PageNotice", "ShellState", "ShellBoot"])
+    "SkeletonTiles", "SkeletonTable", "SkeletonChart", "SkeletonPage", "PageHeader", "PageNotice", "ShellState", "ShellBoot", "Identifier"])
   expect(declared("shell.contract", "style")).toEqual(["NoticeCard", "PageCanvas"])
   expect(declared("action.contract", "component")).toEqual(["ActionStatus", "ActionConfirm", "ActionReceipt", "ActionRefusal"])
   expect(declared("action.contract", "fn")).toEqual(["shortHash", "actionTone", "actionTitle", "actionNext", "actionRetry"])
-  for (const name of ["WorkspaceFrame", "FrameMain", "FrameRail", "FrameOverview", "RailDock", "SpaceRail", "MobileBar", "MobileApplets", "OrgTrigger"])
+  for (const name of ["WorkspaceFrame", "FrameMain", "FrameRail", "FrameOverview", "RailDock", "SpaceRail", "MobileBar", "MobileApplets", "OrgTrigger",
+    "RailSwitcher", "RailFind", "RailSection", "FrameSpaces", "EntryOption"])
     expect(declared("registry.contract", "component")).toContain(name)
+  expect(declared("registry.contract", "shape")).toContain("WorkApp")
+  expect(declared("registry.contract", "style")).toContain("WorkLink")
+  expect(declared("app-account.contract", "component")).toContain("Preferences")
+  expect(declared("app-account.contract", "shape")).toContain("MembershipOption")
+  expect(declared("app-ontology.contract", "component")).toEqual(expect.arrayContaining(["ObjectSpace", "ObjectRecords"]))
   expect(declared("work.contract", "component")).toContain("WorkInbox")
 })
 
@@ -43,6 +50,16 @@ test("the shell does not swap for a loading screen when identity or access is as
   expect(app).toContain("loading=!current(pages)")
 })
 
+test("an address opened by one person never opens for the next", () => {
+  const app = read("app.contract")
+  expect(app).toContain('state routeOwner = "" persist window')
+  expect(app).toContain('derive foreignRoute = ownerKnown and routeOwner != "" and routeOwner != identity.owner')
+  expect(app).toContain("derive painted = mounted and !foreignRoute")
+  const claim = /^  action claimRoute\n([\s\S]*?)^  task /m.exec(app)![1]!
+  expect(claim).toContain('if routeOwner != ""\n      clearLostWorkspace()\n      resetSessionView()')
+  expect(/^  action clearLostWorkspace\n([\s\S]*?)^  task /m.exec(app)![1]).toContain('nav = open(nav, "/")')
+})
+
 test("every workspace renders through the one frame, and only the frame places the rail and mobile chrome", () => {
   for (const file of contracts) {
     const source = read(file)
@@ -59,8 +76,8 @@ test("the Work list loads inside its scroller and keeps the previous rows throug
   expect(work).toContain('scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))\n            if !ready\n              WorkLoadingRows(')
   expect(work).toContain("derive ready = current(board) or (seen == app.id and !failed(board))")
   expect(work).toContain('scroll flex=1 min-height=0 aria-busy=(!current(inboxes))\n              if !current(inboxes)\n                WorkLoadingRows(')
-  expect(work.match(/text t\("My work"\)/g)?.length).toBe(1)
-  expect(work).toContain('text (group.id == "inbox" ? orgName : group.title)')
+  expect(work).toContain('text (compact ? t("My work") : t("Waiting for you"))')
+  expect(work).toContain("text group.title")
   for (const file of ["shell.contract", "app-frame.contract", "app-data.contract"])
     expect([file, read(file).includes("letter-spacing")]).toEqual([file, false])
 })
@@ -69,7 +86,47 @@ test("the boot frame and the rail share their width tokens", () => {
   const widths = 'width=(narrow ? "rail.slim" : "rail.wide")'
   expect(read("registry.contract")).toContain(widths)
   expect(read("shell.contract")).toContain(widths)
-  expect(read("app.forma")).toMatch(/rail\.slim: length = 48px\n\s+rail\.wide: length = 224px/)
+  expect(read("app.forma")).toMatch(/rail\.slim: length = 60px\n\s+rail\.wide: length = 256px/)
+})
+
+test("the sidebar opens wide everywhere and one saved choice collapses it", () => {
+  const app = read("app.contract")
+  expect(app).toContain("state railCollapsed = false persist")
+  expect(app).toContain("derive slim = floating ? !peeking : railCollapsed")
+  expect(app).not.toMatch(/state (?:narrow|sidebarOpen) /)
+  expect(app.match(/narrow=slim/g)?.length).toBe(5)
+})
+
+test("the top switcher shows only while the sidebar hides the same pages", () => {
+  expect(read("work.contract")).toContain('if !compact and (narrow or floating) and group.id != "inbox"')
+  expect(read("designer.contract")).toContain("if panel.apps.length > 0 and !tabsBelow and !compact and (narrow or floating)")
+  expect(read("designer.contract")).toContain("derive tabsBelow = panel.apps.length > 0 and (narrow or floating)")
+})
+
+test("the sidebar names its own pages in the reader's language and leaves authored apps alone", () => {
+  const registry = read("registry.contract")
+  const term = registry.match(/^fn navTerm\(raw: string, owner: string\): string = (.*)$/m)![1]!
+  expect(term.startsWith('owner.startsWith("work-") ? raw : ')).toBe(true)
+  const labels = [...term.matchAll(/raw == "([^"]+)" \? t\("([^"]+)"\)/g)]
+  expect(labels.every(([, raw, shown]) => raw === shown)).toBe(true)
+  const named = new Set(labels.map(([, raw]) => raw))
+  const editor = readFileSync(join(import.meta.dir, "../scripts/studio-editor.ts"), "utf8")
+  const tools = [...editor.matchAll(/\btool\("\w+","([^"]+)"/g)].map(([, label]) => label!)
+  expect(tools.length).toBeGreaterThan(15)
+  expect(tools.filter(label => !named.has(label))).toEqual([])
+})
+
+test("every build keeps one app id, so saved choices survive a release", () => {
+  const script = readFileSync(join(import.meta.dir, "../scripts/exact-studio.sh"), "utf8")
+  expect(script).toMatch(/^bundle_id=\$\{EXACT_STUDIO_ID:-org\.example\.norn\.studio\}$/m)
+  expect(script).toContain('createApp(path,{title:"Norn Studio",id})')
+  expect(script).toContain('--name "Norn Studio" --bundle-id "$bundle_id"')
+})
+
+test("adjacent spaces never share an icon", () => {
+  const page = (id: string, space: string) => ({ id, title: id, accent: "indigo", space, icon: "list" })
+  const { spaces } = workNavigation([page("a", "One"), page("b", "Two"), page("c", "Three")], true)
+  expect(new Set(spaces.map(space => space.icon)).size).toBe(spaces.length)
 })
 
 test("an app passes its pages to workNavigation and lands on the attention queue", () => {
@@ -79,4 +136,58 @@ test("an app passes its pages to workNavigation and lands on the attention queue
   expect(model.workspaces.map(space => [space.id, space.home])).toEqual([["inbox", "@inbox"], ["group-claims", "claims"], ["group-visits", "visits"]])
   expect(model.workspaces[0]!.pages.map(item => item.id)).toEqual(["@inbox", "claims", "refunds", "visits"])
   expect(readFileSync(join(dir, "operations.ts"), "utf8")).toContain('workHome: workApps.length ? "@inbox" : ""')
+})
+
+test("bottom tabs wrap long page names instead of cutting them", () => {
+  const tabs = /^component MobilePages$[\s\S]*?(?=^shape )/m.exec(read("registry.contract"))![0]
+  expect(tabs).toContain('overflow-wrap="anywhere"')
+  expect(tabs).not.toContain("ellipsis")
+  expect(tabs).not.toContain("nowrap")
+})
+
+test("shell controls name their target through the translation table", () => {
+  expect(read("registry.contract")).not.toMatch(/aria-label=`(?:Open|Go to|Return to) /)
+})
+
+test("initials skip the Arabic article", () => {
+  expect(recordInitials("المطالبات المستحقة")).toBe("مم")
+  expect(recordInitials("الأوامر")).toBe("أ")
+  expect(recordInitials("ألوان الشرق")).toBe("أش")
+  expect(recordInitials("Northwind Trading")).toBe("NT")
+})
+
+test("a space never borrows the icon of an app inside it", () => {
+  const { spaces } = workNavigation([{ id: "receivables", title: "Receivables", accent: "indigo", space: "Finance", icon: "spaces" }], true)
+  expect(spaces.map(space => space.icon)).not.toContain("spaces")
+  const plain = workNavigation([{ id: "receivables", title: "Receivables", accent: "indigo", space: "Finance", icon: "chart" }], true)
+  expect(plain.spaces.map(space => space.icon)).not.toContain("chart")
+})
+
+test("every Studio page has its own address and unsaved edits hold their place", () => {
+  const app = read("app.contract"), designer = read("designer.contract")
+  for (const route of ["/studio/company/:section", "/studio/company/:section/:item", "/studio/apps/:app/:section", "/studio/apps/:app/:section/:item"])
+    expect(app).toContain(`"${route}"`)
+  for (const place of ["app", "section", "item"]) expect(designer).not.toMatch(new RegExp(`^  state ${place} =`, "m"))
+  expect(designer).toContain("derive holding = sending or edited.length > 0")
+  expect(designer).toContain("derive strayed = holding and")
+  expect(designer).toContain('testId="studio-elsewhere"')
+})
+
+test("built-in workspace names are translated and company names are not", () => {
+  const app = read("app.contract")
+  expect(app).toContain('id == "inbox" and label == "My work" ? t("My work") : id == "studio" and label == "Studio" ? t("Studio") : label')
+  expect(app).not.toContain("spaces=identity.spaces")
+})
+
+test("diagram controls take their own row", () => {
+  const flow = read("flow.contract")
+  const controls = flow.slice(0, flow.indexOf('aria-label="Canvas controls"')).split("\n").slice(-2).join("\n")
+  expect(controls).not.toContain("absolute")
+})
+
+test("the sidebar names a group only when its first page does not, and never lists a one-page app twice", () => {
+  const registry = read("registry.contract")
+  expect(registry).toContain("pin.pageIds.length > 1 and items.filter(item => item.id == pin.home and item.label == pin.label).length == 0)")
+  expect(registry).toContain("(item.owner == owner and !single.includes(owner))")
+  expect(registry).toContain("for item in items.filter(item => !single.includes(item.owner))")
 })

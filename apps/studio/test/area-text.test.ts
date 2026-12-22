@@ -80,7 +80,7 @@ const cases: Record<string, Rows> = {
   "Conflicting requests": { Receivable: [order(matched)], BankCredit: [credit("A")], CreditSource: [source("A")], AllocationProposal: [proposal("pending"), { ...proposal("pending"), id: "proposal-2" }] },
 }
 const read = (rows: Rows, language: string, actor: string, roles: string[]): Promise<WorkList> => receivables.load({
-  language, actor, roles, practice: false, clock: { date: "2026-01-05", timezone: "UTC", asOf: "2026-01-05T00:00:00.000Z" },
+  locale: language, actor, roles, practice: false, clock: { date: "2026-01-05", timezone: "UTC", asOf: "2026-01-05T00:00:00.000Z" },
   read: async type => rows[type.split(".")[1] as keyof Rows] ?? [],
 } satisfies WorkContext)
 const wording = (list: WorkList) => [list.empty, list.importHint ?? "", ...list.metrics.map(m => m.label), ...list.rows.flatMap(item => [
@@ -112,7 +112,7 @@ test("every import row explains itself in Arabic and records the same command as
     "debit,ORDER-1,Customer A,account-A,USD,40.00,statement-Z,bank-feed,1,2026-01-01,2026-01-01T09:00:00Z", "credit,ORDER-1,Customer A,account-A,USD,40.00,statement-Y,bank-feed,1,2026-01-01,2026-01-01T09:00:00Z",
     "credit,ORDER-1,Customer A,account-A,USD,40.00,statement-X,bank-feed,1,2027-01-01,2027-01-01T09:00:00Z", "credit,ORDER-1,Customer A,account-A,USD,40.00,statement-W,bank-feed,x,2026-01-01,2026-01-01T09:00:00Z"]
   const rows: Rows = { Receivable: [order()], BankCredit: [credit("A")], CreditSource: [source("A")] }
-  const plan = (language: string, roles: string[]) => planReceivables({ language, actor: "user:sam", roles, practice: false,
+  const plan = (language: string, roles: string[]) => planReceivables({ locale: language, actor: "user:sam", roles, practice: false,
     clock: { date: "2026-01-05", timezone: "UTC", asOf: "2026-01-05T00:00:00.000Z" }, read: async type => rows[type.split(".")[1] as keyof Rows] ?? [] },
     [csvHeader, ...lines].join("\n"), false)
   for (const roles of [["collector"], ["reviewer"], ["collector", "reviewer"]]) {

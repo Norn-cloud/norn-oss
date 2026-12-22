@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import type { Page } from "playwright-core"
+import type { Locator, Page } from "playwright-core"
 import type { Journey } from "./sweep-record.ts"
 
 const sample = "http://127.0.0.1:8791"
@@ -14,8 +14,10 @@ export async function leaveSample(page:Page) {
   if (!response.ok()) throw Error("Sample sign-out failed: "+response.status())
 }
 
-async function signIn(page: Page, actor: "sam" | "kim" | "alex", workspace: "practice" | "team") {
-  await page.goto(sample+"/")
+type Person = "sam" | "kim" | "alex"
+type Place = "practice" | "team"
+
+async function choosePerson(page: Page, actor: Person, workspace: Place) {
   const [response] = await Promise.all([
     page.waitForResponse(r => r.url() === sample+"/api/demo/actors/"+actor && r.request().method() === "POST"),
     page.getByTestId("sample-" + actor).click(),
@@ -24,20 +26,53 @@ async function signIn(page: Page, actor: "sam" | "kim" | "alex", workspace: "pra
   await page.getByTestId("choose-" + workspace).filter({visible:true}).click({timeout:15000})
 }
 
+async function signIn(page: Page, actor: Person, workspace: Place) {
+  await page.goto(sample+"/")
+  await choosePerson(page,actor,workspace)
+}
+
+export async function checkPersonSwitch(page:Page) {
+  const inbox = page.getByTestId("inbox-refresh").filter({visible:true})
+  const editor = page.getByTestId("studio-editor")
+  const landed = async (path:string,place:Locator,foreign:Locator) => {
+    await page.waitForURL(sample+path)
+    await place.waitFor()
+    assert.equal(await foreign.count(),0)
+  }
+  const move = async (from:string,ready:Locator,actor:Person,workspace:Place) => {
+    await page.goto(sample+from)
+    await ready.waitFor()
+    await leaveSample(page)
+    await page.reload()
+    await choosePerson(page,actor,workspace)
+  }
+  await enterBuilder(page)
+  for (const route of ["/studio","/studio/Apps","/studio/company/apps/%2Bobject"]) {
+    await move(route,editor,"sam","practice")
+    await landed("/",inbox,editor)
+    await move("/apps/receivables",page.getByTestId("work-refresh").filter({visible:true}),"alex","team")
+    await landed("/",editor,inbox)
+  }
+}
+
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
   await signIn(page,actor,"practice")
   await page.getByTestId("inbox-refresh").or(page.getByTestId("work-refresh")).filter({visible:true}).first().waitFor()
 }
 
-export async function queueTarget(page:Page,id:string) {
+export async function queueTarget(page:Page,id:string):Promise<Locator> {
   const visible = (key:string) => page.getByTestId(key).filter({visible:true})
   const inbox = visible("inbox-refresh")
   if (await inbox.isVisible()) {
-    if (id === "@inbox") return inbox
-    const profile = await (await page.request.get(sample+"/api/me",{headers:{"x-norn-session-projection":"1"}})).json()
-    const app = profile.operationPages.find((item:{id:string}) => item.id === id)
-    if (!app) throw Error("No assigned app "+id)
-    return page.getByRole("button",{name:"Open "+app.title+" queue",exact:true})
+    if (id === "@inbox") {
+      await (await queueTarget(page,"receivables")).click()
+      await visible("work-refresh").waitFor()
+      await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
+      return queueTarget(page,id)
+    }
+    await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
+    const queue = visible("inbox-open-"+id)
+    if (await queue.isVisible()) return queue
   }
   const link = visible("app-link-"+id).or(visible("mobile-"+id))
   if (await link.isVisible()) {
@@ -49,12 +84,25 @@ export async function queueTarget(page:Page,id:string) {
     const active = (await rail.getAttribute("data-testid"))!.slice(5)
     if (id === "@inbox") return visible("space-"+active+"-inbox")
     const pin = visible("pin-"+active+"-work-"+id)
-    if (await pin.getAttribute("aria-current") === "true") return visible("work-refresh")
+    if (!await pin.isVisible() && active !== "inbox") {
+      await visible("space-"+active+"-inbox").click()
+      await inbox.waitFor()
+      return queueTarget(page,id)
+    }
+    if (await pin.getAttribute("aria-current") !== "false") return visible("work-refresh")
     return pin
   }
   if (!await visible("mobile-overview").isVisible()) await visible("switch-spaces").click()
-  if (id === "@inbox") return page.getByRole("button",{name:"My work",exact:true}).filter({visible:true}).first()
-  return visible("shortcut-"+id)
+  await visible("mobile-overview").waitFor()
+  const work = visible("mobile-overview").getByRole("group").first().getByRole("button").first()
+  if (id === "@inbox") return work
+  const target = visible("shortcut-"+id).or(visible("applet-work-"+id)).first()
+  if (!await target.isVisible() && !await visible("applet-inbox").isVisible()) {
+    await work.click()
+    await inbox.waitFor()
+    return queueTarget(page,id)
+  }
+  return target
 }
 
 export async function enterBuilder(page: Page) {

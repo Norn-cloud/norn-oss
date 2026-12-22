@@ -17,6 +17,7 @@ routes(browser) returning role, route, state, prepare(page) returning a click ta
 Use enter(page) for role setup, configure(page,locale,theme) for app preferences and journeys for videos.
 Set PROOF_DIR to an empty output directory and SWEEP_BASE to the branch or commit to compare.
 The sweep runs three times. setup(pass) may seed an isolated host and return its async cleanup function.
+Set SWEEP_ONLY to screen names separated by semicolons for a partial run. It reports the rest as missing and never passes.
 Use bun scripts/sweep-markdown.ts RUN_ID to print the pull request summary.
 Set budget, noise and findingsBudget to paths relative to the project root.
 Generate noise with bun scripts/sweep-noise.ts SHA RUN FIRST_TIMINGS SECOND_TIMINGS from two runs of the same commit. Use chromeBudget and localeBudget for separate chrome and translation baselines.
@@ -485,7 +486,7 @@ async function checkPreview(url: string) {
     for (const id of ["lake", "ontology", "mapper", "flows", "connections"]) {
       await page.getByTestId("pin-studio-" + id).waitFor()
     }
-    await page.getByTestId("page-studio-Data lake").waitFor()
+    await page.getByTestId("page-studio-Data lake").or(page.getByTestId("pin-studio-lake").and(page.locator('[aria-current="page"]'))).waitFor()
     await capture("studio")
     for (const [id, value] of [["Orders", "$172,100"], ["Time entries", "18.5 h"], ["Expenses", "$1,325"]]) {
       await page.getByTestId("dataset-" + id).click()
@@ -730,7 +731,7 @@ async function checkPreview(url: string) {
     await page.getByTestId("record-ORD-1044").click()
     await button("Open Automations").click()
     await currentPin("studio-flows", 5)
-    await page.getByTestId("page-studio-Automations").waitFor()
+    await page.getByTestId("page-studio-Automations").or(page.getByTestId("pin-studio-flows").and(page.locator('[aria-current="page"]'))).waitFor()
     await page.getByTestId("automation-worlds").click()
     await page.getByTestId("local-what-if").waitFor()
     await page.getByTestId("what-if-dataset-Expenses").click()

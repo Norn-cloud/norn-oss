@@ -4,6 +4,7 @@ fn glyphDir(name: string, dir: string): string = glyph(dir == "rtl" ? (name == "
 
 shape Writing
   dir: string
+  lang: string
 
 style IconMicro
   width=10 height=10 font-size=10 flex-shrink=0
@@ -22,6 +23,12 @@ style IconControl
 
 style IconAction
   width=16 height=16 font-size=16 flex-shrink=0
+
+style IconRail
+  width="rail.icon" height="rail.icon" font-size="rail.icon" flex-shrink=0
+
+style IconTile
+  width="rail.tileIcon" height="rail.tileIcon" font-size="rail.tileIcon" flex-shrink=0
 
 style IconLarge
   width=20 height=20 font-size=20 flex-shrink=0
@@ -96,19 +103,6 @@ style TabAction
     color="ink.primary"
   :focus-visible
     outline="2px solid rail.focus" outline-offset=2
-  :disabled
-    opacity=0.5
-  @media (max-width: 819px)
-    min-height=44
-
-style QuietAction
-  display="flex" flex-direction="row" align-items="center" gap=6 padding="5px 7px" border-width=0 border-radius=8 cursor="pointer"
-  color="ink.muted" font="type.row" background-color="transparent" text-align="start" min-height=30 box-sizing="border-box"
-  :hover
-    background-color="fill.hover"
-    color="ink.primary"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=1
   :disabled
     opacity=0.5
   @media (max-width: 819px)

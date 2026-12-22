@@ -91,7 +91,7 @@ component Connectors
       send change = connectorChange(hub.pin, op, (op == "link" ? "" : selected), name, account)
   view
     column gap=22
-      PageHeader(title="Connectors", subtitle="", ltr=false, level=1, tid="connectors-title")
+      PageHeader(title=t("Connectors"), subtitle="", ltr=false, level=1, tid="connectors-title")
         button class=PillAction press=refreshHub disabled=pending(change)
           text "Refresh"
       row background-color="surface.well" border-radius=14 padding="0 14px" gap=10 align-items="center"

@@ -40,8 +40,10 @@ test("UI cardinality follows the binding, never the number of records returned",
   expect(() => requirePresentation({kind:"fixed", size:34}, "pills")).toThrow("UI cardinality")
   for (const mode of ["metric","cards","pills"] as const)
     expect(() => requirePresentation({kind:"collection"}, mode)).toThrow("UI cardinality")
-  for (const mode of ["table","list-detail","gallery","picker","graph"] as const)
+  for (const mode of ["table","list-detail","picker"] as const)
     expect(() => requirePresentation({kind:"collection"}, mode)).not.toThrow()
+  for (const mode of ["gallery","graph","board","calendar"] as const)
+    expect(() => requirePresentation({kind:"collection"}, mode)).toThrow("UI cardinality")
   expect(() => openScreen('root = Screen("bad","Bad","norn",[Metrics(["orders"])])')).toThrow("UI cardinality")
   const good = openScreen('root = Screen("home","Home","norn",[Metrics(["total","due","received","unpaid"]),Table("orders","all")])')
   const saved = {...good, revision:1}

@@ -1,73 +1,31 @@
-import assert from "node:assert/strict"
-import { readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { lintLocale, type LocalePolicy, type TextBinding, type UiPolicy } from "./check-ui-lint.ts"
 
-function expression(line:string) {
-  let quote = "", depth = 0
-  for (let i=0;i<line.length;i++) {
-    const ch = line[i]!
-    if (quote) {
-      if (ch === "\\") i++
-      else if (ch === quote) quote = ""
-    } else if (ch === '"' || ch === "`") quote = ch
-    else if ("([{".includes(ch)) depth++
-    else if (")]}".includes(ch)) depth--
-    else if (/\s/.test(ch) && depth === 0) return line.slice(0,i)
-  }
-  if (quote || depth) throw Error("Incomplete text binding "+line)
-  return line
+const studio = join(import.meta.dir,"..")
+
+export function textBindings(directory:string) {
+  const policy = JSON.parse(readFileSync(join(studio,"ui-policy.json"),"utf8")) as UiPolicy & {locale:LocalePolicy}
+  return lintLocale({...policy,contracts:directory,
+    locale:{...policy.locale,messages:join(studio,policy.locale.messages),typescript:[]}},studio).bindings
 }
 
-function origin(value:string):string {
-  if (/^"(?:[^"\\]|\\.)*"$/.test(value)) return "literal"
-  if (/^t\(/.test(value)) return "key"
-  if (!value.startsWith("(") || !value.endsWith(")")) return "data"
-  let depth = 0, quote = "", start = -1, nested = 0
-  for (let i=1;i<value.length-1;i++) {
-    const ch = value[i]!
-    if (quote) {
-      if (ch === "\\") i++
-      else if (ch === quote) quote = ""
-    } else if (ch === '"' || ch === "`") quote = ch
-    else if ("([{".includes(ch)) depth++
-    else if (")]}".includes(ch)) depth--
-    else if (!depth && ch === "?") {
-      if (start < 0) start = i
-      else nested++
-    } else if (!depth && ch === ":" && start >= 0 && nested-- === 0) {
-      const yes = origin("("+value.slice(start+1,i).trim()+")")
-      const no = origin("("+value.slice(i+1,-1).trim()+")")
-      return yes === no ? yes : yes === "data" || no === "data" ? "data" : "literal"
-    }
+export function markText(source:string,bindings:TextBinding[]) {
+  const lines = source.split("\n")
+  for (const {kind,file,component,line,literals} of bindings) {
+    lines[line-1] += " data-sweep-text="+JSON.stringify([kind,file,component,line].join(":"))
+    if (literals.length) lines[line-1] += " data-sweep-literals="+JSON.stringify(literals.join("|"))
   }
-  return origin(value.slice(1,-1).trim())
-}
-
-export function markText(file:string,source:string) {
-  let component = ""
-  let languageDepth = Infinity
-  return source.split("\n").map((line,i) => {
-    if (/^\S/.test(line)) component = /^component\s+(\w+)/.exec(line)?.[1] ?? ""
-    const depth = line.search(/\S/)
-    if (depth >= 0 && depth <= languageDepth) languageDepth = Infinity
-    if (/^\s*button\b.*\bpress=(?:useLanguage|language)\(/.test(line)) languageDepth = depth
-    const text = /^\s+text\s+(.+)$/.exec(line)?.[1]
-    if (!component || !text || /^\w+=/.test(text)) return line
-    const kind = depth > languageDepth ? "identifier" : origin(expression(text))
-    return line+' data-sweep-text="'+kind+':'+file+':'+component+':'+(i+1)+'"'
-  }).join("\n")
+  return lines.join("\n")
 }
 
 if (import.meta.main) {
-  assert.equal(origin(expression('field.name font="type.row"')),"data")
-  assert.equal(origin(expression('t("Open file") color="ink.primary"')),"key")
-  assert.equal(origin(expression('(busy ? "Working" : empty ? t("Start") : "Retry")')),"literal")
-  assert.equal(origin(expression('(busy ? t("Working") : session.name)')),"data")
   const app = JSON.parse(readFileSync("app.json","utf8"))
-  app.data = [...new Set([...(app.data ?? []),"sweep-text"])]
+  app.data = [...new Set([...(app.data ?? []),"sweep-text","sweep-literals"])]
   writeFileSync("app.json",JSON.stringify(app))
-  for (const file of readdirSync(".").filter(f => f.endsWith(".contract") && !f.endsWith(".test.contract"))) {
-    const source = readFileSync(file,"utf8")
-    const marked = markText(file,source)
-    if (marked !== source) writeFileSync(file,marked)
+  const files = Map.groupBy(textBindings(process.cwd()),item => item.file)
+  for (const [file,bindings] of files) {
+    if (file.endsWith(".test.contract")) continue
+    writeFileSync(file,markText(readFileSync(file,"utf8"),bindings))
   }
 }
