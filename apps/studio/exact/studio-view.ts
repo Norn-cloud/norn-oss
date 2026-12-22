@@ -33,7 +33,7 @@ export type TraceStep = {
 export type Term = { id: string; kind: string; flag: boolean }
 export type Selection = { app: string; section: string; item: string }
 export type Pick = { id: string; label: string }
-export type Entry = Pick & { detail: string; tag: string }
+export type Entry = Pick & { detail: string; tag: string; at?: string }
 export type Section = Pick & { count: string }
 export type Input = {
   index: number
