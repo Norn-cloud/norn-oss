@@ -2238,7 +2238,10 @@ export const messages = {
   "The filter this used no longer exists.": "لم تعد التصفية المستخدمة هنا موجودة.",
   "Records by status": "السجلات حسب الحالة",
   "{count} in all": "الإجمالي: {count}",
-  "Some parts of this dashboard aren’t available to you.": "بعض أجزاء هذه اللوحة غير متاحة لك.",
+  "Some parts of this dashboard are no longer available.": "لم تعد بعض أجزاء هذه اللوحة متاحة.",
+  "Others don’t see every part of this. Parts with your search text or a protected filter show only to you.": "لا يرى الآخرون كل أجزاء هذه اللوحة. الأجزاء التي تحفظ نص بحثك أو تصفية محمية تظهر لك وحدك.",
+  "Total amount": "إجمالي المبلغ",
+  "Not every record has an amount in the same currency, so no total is shown.": "ليست لكل السجلات مبالغ بالعملة نفسها، لذلك لا يظهر إجمالي.",
   "Loading saved items": "جارٍ تحميل المحفوظات",
 }
 

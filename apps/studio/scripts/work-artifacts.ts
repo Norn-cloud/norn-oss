@@ -2,12 +2,13 @@ import { Database } from "bun:sqlite"
 import { randomUUID } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
-import { inOrder, openTo, readContent, type OpenPages, type Artifact, type ArtifactCommand, type ArtifactRefusal } from "../exact/artifact-model.ts"
+import { inOrder, openTo, readContent, type OpenPages, type Artifact, type ArtifactCommand, type ArtifactContent, type ArtifactRefusal } from "../exact/artifact-model.ts"
 
 type Row = { id: string; version: number; space: string; title: string; content: string; pinned: number; maker: string; at: string; removed: string | null }
 export type Reader = { workspace: string; person: string; pages: OpenPages; names: ReadonlyMap<string, string> }
 export type ArtifactChange = { id: string; version: number } | { refused: ArtifactRefusal }
 const most = 500, keptDays = 30
+const partsOf = (content: ArtifactContent) => content.kind === "dashboard" ? content.tiles.length : 1
 
 export function openArtifacts(home: string) {
   const path = join(home, "artifacts.sqlite")
@@ -23,9 +24,9 @@ export function openArtifacts(home: string) {
   const clear = db.query("DELETE FROM artifact WHERE workspace=? AND removed IS NOT NULL AND removed<?")
 
   function list({ workspace, person, pages, names }: Reader): Artifact[] {
-    return inOrder(kept.all(workspace).flatMap(row => {
-      const content = readContent(JSON.parse(row.content)), mine = row.maker === person, open = openTo(content, pages, mine)
-      return open ? [{ id: row.id, version: row.version, space: row.space, title: row.title, ...open, solo: mine && !openTo(content, pages, false), pinned: row.pinned === 1, maker: names.get(row.maker) ?? "", mine, at: row.at }] : []
+    return inOrder(kept.all(workspace).flatMap((row): Artifact[] => {
+      const content = readContent(JSON.parse(row.content)), mine = row.maker === person, open = openTo(content, pages, mine), others = mine ? openTo(content, pages, false) : null
+      return open ? [{ id: row.id, version: row.version, space: row.space, title: row.title, content: open.content, partial: mine && open.partial, reach: !mine ? "" : !others ? "none" : partsOf(others.content) < partsOf(open.content) ? "part" : "all", pinned: row.pinned === 1, maker: names.get(row.maker) ?? "", mine, at: row.at }] : []
     }))
   }
   const change = db.transaction(({ workspace, person, pages }: Reader, command: ArtifactCommand, now: Date): ArtifactChange => {

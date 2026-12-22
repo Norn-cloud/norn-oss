@@ -60,6 +60,12 @@ function currencyIn(field: GeneratedField | undefined, values: Record<string, un
 
 const minorOf = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) ? value : typeof value === "string" && /^-?\d+$/.test(value) ? BigInt(value) : undefined
 
+function worthOf(field: GeneratedField | undefined, values: Record<string, unknown>) {
+  const currency = currencyIn(field, values), raw = field && values[field.key]
+  const minor = !field || !currency ? undefined : inner(field.type).kind === "int" ? minorOf(raw) : minorUnits(raw, currency)
+  return minor === undefined ? undefined : { minor: String(minor), currency }
+}
+
 export function cellText(field: GeneratedField | undefined, value: unknown, values: Record<string, unknown>, locale = "en") {
   if (value === undefined || value === null || value === "") return ""
   const type: CoreType = field ? inner(field.type) : { kind: "text" }
@@ -800,7 +806,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   }
   const attention = tasks.length > 0
   const amountField = money_(object)
-  const amount = amountField ? cellText(amountField, row.values[amountField.key], row.values) : ""
+  const amount = amountField ? cellText(amountField, row.values[amountField.key], row.values) : "", worth = worthOf(amountField, row.values)
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({
     id: field.key, label: field.label, ...field.technical ? { technical: true } : {},
     value: row.revealable?.includes(field.key) ? "Protected" : field.marking && !(field.key in row.values) ? "Not shared with you"
@@ -818,7 +824,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const headed = new Set([...retold(object), ...steps.steps ? ["revision"] : [], ...state ? [statusKey(object)] : [], ...amount ? [amountField!.key] : [],
     ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical).map(field => field.key)])
   return {
-    id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
+    id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", ...worth ? { worth } : {}, coded: unnamed(object, row.id),
     status: state ? stateWord(object, state) : "", tone: toneOf(object, state), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
@@ -845,7 +851,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       ids: generated.bindings.map(binding => binding.name), inputs: [] }
   }
   return {
-    id: generatedPageId(object.type), namespace: object.domain, roles: [...new Set(used.flatMap(action => action.roles))],
+    id: generatedPageId(object.type), priced: !!money_(object)?.money, namespace: object.domain, roles: [...new Set(used.flatMap(action => action.roles))],
     reads: referenced, actions: used.map(action => action.id), stepNames: used.map(action => ({ id: offerId(action), label: action.label })),
     refusalMessage: code => {
       const refusal = used.flatMap(action => action.refusals).find(item => item.code === code)

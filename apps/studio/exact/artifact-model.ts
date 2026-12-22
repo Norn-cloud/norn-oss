@@ -11,7 +11,7 @@ export const layouts = ["list-detail", "table", "board"] as const
 const source = { page: Page, filter: plain(120), term: plain(200) }
 const List = Schema.Struct({ kind: Schema.Literal("view"), ...source, layout: Schema.Literals(layouts), sort: plain(120), down: Schema.Boolean })
 const Chart = Schema.Struct({ kind: Schema.Literal("chart"), ...source })
-const Tile = Schema.Struct({ title: Title, figure: Schema.Literals(["count", "status"]), ...source })
+const Tile = Schema.Struct({ title: Title, figure: Schema.Literals(["count", "amount", "status"]), ...source })
 const Dashboard = Schema.Struct({ kind: Schema.Literal("dashboard"), tiles: Schema.Array(Tile).check(Schema.isMinLength(1), Schema.isMaxLength(8)) })
 export const ContentSchema = Schema.Union([List, Chart, Dashboard])
 export type ArtifactContent = typeof ContentSchema.Type
@@ -26,7 +26,7 @@ export const CommandSchema = Schema.Union([
 ])
 export type ArtifactCommand = typeof CommandSchema.Type
 export const ArtifactSchema = Schema.Struct({
-  id: Id, version: Version, space: Space, title: Title, content: ContentSchema, partial: Schema.Boolean, solo: Schema.Boolean, pinned: Schema.Boolean,
+  id: Id, version: Version, space: Space, title: Title, content: ContentSchema, partial: Schema.Boolean, reach: Schema.Literals(["", "all", "part", "none"]), pinned: Schema.Boolean,
   maker: Schema.String, mine: Schema.Boolean, at: Schema.String,
 })
 export type Artifact = typeof ArtifactSchema.Type
