@@ -89,7 +89,7 @@ component Preferences
             image glyph("person") font-size="size.iconLarge" color="ink.violet" aria-hidden=true
           column flex=1 gap=4 min-width=0
             text (unavailable ? t("Account unavailable") : profile.name != "" ? profile.name : profile.orgDirect and !profile.signedOut ? t("Account") : t("Local preview")) font="type.strong" overflow-wrap="anywhere"
-            text (unavailable ? t("Check your connection or sign in again.") : profile.sample ? t("Local sample · No signed-in account") : profile.email != "" ? profile.email : profile.orgDirect and !profile.signedOut ? t("Choose an organization") : t("Local sample · No signed-in account")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            text (unavailable ? t("Check your connection or sign in again.") : profile.email != "" ? profile.email : profile.orgDirect and !profile.signedOut ? t("Choose an organization") : t("Local sample · No signed-in account")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if canSwitch
           button class=SettingChoice press=switchOrganization aria-label=`${orgName} · ${t("Switch organization")}` title=orgName testId="settings-switch-organization" flex="none" height=44 gap=10 padding="0 10px" justify-content="flex-start" background-color="surface.well"
             OrgMark(initials=profile.orgInitials, logo=profile.orgLogo, tone=profile.orgTone, size=28)
@@ -204,13 +204,11 @@ component AccountEntry
           row align-items="center" gap=12
             image "assets/norn.png" height=32 width=32 aria-hidden=true
             text (sample ? "Norn Work" : "Norn") font="type.strong" flex=1
-            if sample
-              text t("Local sample") font="type.meta" color="ink.muted"
           if sample
             column gap=8
-              text t("Choose a sample person") font="type.stat" role="heading" aria-level=1
-              text t("Use sample records only. Switch people in Settings to try another part of the workflow.") font="type.row" color="ink.muted"
-            EntryList(items=[EntryItem(id="alex", title="Alex", note=t("Build apps and workflows in Studio"), mark="A", icon="", tid="sample-alex"), EntryItem(id="sam", title="Sam", note=t("Enter records and submit work for review"), mark="S", icon="", tid="sample-sam"), EntryItem(id="kim", title="Kim", note=t("Review requests and confirm payments"), mark="K", icon="", tid="sample-kim")], label=t("Choose a sample person"), busy=pending(started), choose=choose)
+              text t("Choose a person") font="type.stat" role="heading" aria-level=1
+              text t("Switch people in Settings to try another part of the workflow.") font="type.row" color="ink.muted"
+            EntryList(items=[EntryItem(id="alex", title="Alex", note=t("Build apps and workflows in Studio"), mark="A", icon="", tid="sample-alex"), EntryItem(id="sam", title="Sam", note=t("Enter records and submit work for review"), mark="S", icon="", tid="sample-sam"), EntryItem(id="kim", title="Kim", note=t("Review requests and confirm payments"), mark="K", icon="", tid="sample-kim")], label=t("Choose a person"), busy=pending(started), choose=choose)
             if failed(started)
               text t("Couldn’t open the sample. Try again.") font="type.row" color="ink.rose" role="alert"
           else

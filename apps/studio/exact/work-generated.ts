@@ -674,12 +674,14 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   }
   const made = row ? undefined : action.bindings.filter(binding => binding.mode === "produce").find(binding => homeOf(model, binding.objectType))
   const landing = made && { page: homeOf(model, made.objectType), binding: made.name }
+  const writes = (made ?? own)?.name
   const told = (answers: Readonly<Record<string, string>>, input: Command["input"]) => {
     const target = made ? model.objects.find(entry => entry.type === made.objectType)! : object
     const written = made ? action.input.flatMap(item => item.from?.type === target.type && input[item.key] !== undefined ? [[item.from.property, input[item.key]]] : []) : []
     const values: Record<string, unknown> = { ...row?.values, ...Object.fromEntries(written) }
     const paid = action.input.find(item => item.money && !action.saved.some(entry => entry.input === item.key && markedIn(model, action, entry))), own = money_(target)
-    const amount = paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
+    const worked = !!own && action.saved.some(entry => entry.binding === writes && entry.property === own.key && entry.calculated)
+    const amount = worked ? "" : paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
     const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row)
     const chosen = action.input.find(item => item.choice?.unique && item.from?.type === target.type)?.from?.property
     const named = target.fields.find(field => field.key === chosen && field.key !== target.title && scalarText(values[field.key])) ?? target.fields.find(field => /(_ref|_code|reference|number)$/.test(field.key) && field.key !== target.title && !field.technical && !field.marking && scalarText(values[field.key]) && !coded(scalarText(values[field.key])))
