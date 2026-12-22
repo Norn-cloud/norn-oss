@@ -15,10 +15,23 @@ const entered = { reference, name: typed.product ?? "Olive oil 1 L", supplier: t
   order_cost: typed.cost ?? "43680", ordered: typed.ordered ?? new Date().toISOString().slice(0, 10) }
 const person = await member(url, as, rulesWorkspace.id)
 const send = await engine(person, rulesWorkspace.id)
-const response = await send(`/v2/actions/${source}.create`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-  ids: { record: reference, event: reference + "-1" }, idempotencyKey: typed.key ?? "order-" + Date.now(),
+const key = typed.key ?? "order-" + Date.now()
+const submit = () => send(`/v2/actions/${source}.create`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+  ids: { record: reference, event: reference + "-1" }, idempotencyKey: key,
   input: { ...entered, units: given(entered.units), order_cost: given(entered.order_cost) } }) })
-const result = await response.json() as { ok: boolean, receiptHash?: string, refusal?: { code: string } }
+async function delivered(tries = 5) {
+  for (let left = tries; ; left--) {
+    try {
+      const response = await submit()
+      return { status: response.status, result: await response.json() as { ok: boolean, receiptHash?: string, refusal?: { code: string } } }
+    } catch (error) {
+      if (left <= 1) throw Error(`No answer about ${reference}. Send the same order again with number=${reference} key=${key}: it is recorded once.`, { cause: error })
+      console.log("No answer. Sending the same order again.")
+      await Bun.sleep(1000)
+    }
+  }
+}
+const { status, result } = await delivered()
 const pin = (await studioIdentity(person)).workPin!
 const bounds: Record<string, string> = { least: "The least allowed is", most: "The limit is" }
 async function onScreen(code: string) {
@@ -29,4 +42,4 @@ async function onScreen(code: string) {
 }
 if (result.refusal) console.log("Refused:", await onScreen(result.refusal.code).catch(() => result.refusal!.code))
 else console.log("Recorded:", reference, result.receiptHash)
-console.log(response.status, JSON.stringify(result, null, 2))
+console.log(status, JSON.stringify(result, null, 2))
