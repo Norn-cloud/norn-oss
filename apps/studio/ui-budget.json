@@ -1,5 +1,5 @@
 {
-  "total": {"px":2218,"styles":54,"text":426,"missingArabic":0,"identicalArabic":0,"tsText":559},
+  "total": {"px":2216,"styles":54,"text":426,"missingArabic":0,"identicalArabic":0,"tsText":559},
   "files": {
     "access.contract": {"px":0,"styles":1,"text":3,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "action.contract": {"px":5,"styles":1,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
@@ -46,7 +46,7 @@
     "type-facts.contract": {"px":12,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "view-chart.contract": {"px":17,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "views.contract": {"px":86,"styles":2,"text":13,"missingArabic":0,"identicalArabic":0,"tsText":0},
-    "work.contract": {"px":208,"styles":11,"text":17,"missingArabic":0,"identicalArabic":0,"tsText":0},
+    "work.contract": {"px":206,"styles":11,"text":17,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "exact/app.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":28},
     "exact/automation.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":6},
     "exact/cash-count.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":58},

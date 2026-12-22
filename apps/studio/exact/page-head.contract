@@ -104,7 +104,7 @@ component PageHead
     openView(id)
   view
     row testId="page-head" align-items="center" box-sizing="border-box" flex-shrink=0 min-width=0 min-height="size.bar" gap=(compact ? 0 : "space.xs") padding-inline=(compact ? "space.lg space.xs" : "space.xl space.lg") border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
-      column flex="0 1 auto" min-width="min-content" flex-direction=(compact ? "column" : "row") align-items=(compact ? "flex-start" : "baseline") justify-content="center" gap=(compact ? 0 : "space.md")
+      column flex="0 1 auto" min-width="min-content" margin-inline-end=(compact ? 0 : "space.md") flex-direction=(compact ? "column" : "row") align-items=(compact ? "flex-start" : "baseline") justify-content="center" gap=(compact ? 0 : "space.md")
         row role="heading" aria-level=level testId=`page-title-${selected}` min-width=0 max-width="100%"
           if titled
             HeadMenu(icon="", title=title, note=note, label=(note == "" ? t("{name}, choose a page", name=title) : `${t("{name}, choose a page", name=title)}. ${note}`), on=false, tid="page-menu")
