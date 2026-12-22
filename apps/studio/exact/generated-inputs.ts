@@ -50,7 +50,8 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
         const left = program.slot(op.lhs), right = program.slot(op.rhs)
         if (op.fun === "ne" && left?.kind === "field" && right?.kind === "field") join(left.key, right.key)
         const place = (slot: Slot) => slot?.kind === "field" ? { binding: slot.binding, property: slot.property } : null
-        if (op.fun === "eq" && (left?.kind === "actor" || right?.kind === "actor")) found.apart.push(...[place(left), place(right)].filter(item => item !== null))
+        const actor = left?.kind === "actor" ? place(right) : right?.kind === "actor" ? place(left) : null
+        if (op.fun === "eq" && actor) found.apart.push(actor)
         const at = place(left) ?? place(right), other = place(left) && place(right), value = literal(program.ops.get(op.lhs as number)) ?? literal(program.ops.get(op.rhs as number))
         if (at && ((op.fun === "ne" && other) || (["ne", "eq"].includes(text(op.fun)) && value !== undefined)))
           found.needs.push({ ...at, other: other || null, value: other ? null : value ?? null, not: op.fun === "eq" })

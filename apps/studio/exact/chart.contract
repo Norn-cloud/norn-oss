@@ -50,7 +50,6 @@ shape ChartAxis
 
 shape ChartMark
   id: string
-  label: string
   tone: string
   hollow: bool
   shape: string
@@ -107,7 +106,8 @@ component Chart
     chart: ChartData
     title: string
     captions: string[]
-    height: number
+    across: string
+    upward: string
     inspect: action
     tid: string
   resource page = exactPage() as shape ChartPage
@@ -121,7 +121,8 @@ component Chart
   derive ranged = chart.kind == "range"
   derive falling = chart.kind == "waterfall"
   derive picked = match first(chart.marks.filter(m => m.picked)) { case some(m) => chart.marks.map(k => k.id).indexOf(m.id), case none => chart.at < 0 ? count - 1 : chart.at }
-  derive described = ready ? `${title}. ${scattered ? t("Trade-off chart") : ranged ? t("Range chart") : falling ? t("Step chart") : chart.lined ? t("Line chart") : t("Bar chart")}. ${chart.summary}` : title
+  derive spoken = t("{count} points", count=count) + (match first(chart.points.slice(picked, picked + 1)) { case some(p) => ". " + (chart.marks.filter(m => m.picked).length > 0 ? t("Chosen") : t("Point")) + ": " + p.label + ", " + p.values.map((v, i) => (i == 0 ? across : upward) + " " + v.shown).join(", "), case none => "" })
+  derive described = ready ? `${title}. ${scattered ? t("Trade-off chart") : ranged ? t("Range chart") : falling ? t("Step chart") : chart.lined ? t("Line chart") : t("Bar chart")}. ${scattered ? spoken : chart.summary}` : title
   derive shown = active >= 0 and active < count ? active : picked
   action pick(i: number)
     if ready
@@ -160,7 +161,7 @@ component Chart
     table = !table
     active = -1
   view
-    column class=Panel height=(height == 0 ? "chart.tall" : height) gap="space.md" testId=tid
+    column class=Panel height="chart.tall" gap="space.md" testId=tid
       row gap="space.md" align-items="center" min-width=0
         text title font="type.strong" role="heading" aria-level=3 flex="1 1 auto" min-width=0 overflow-wrap="anywhere"
         button press=flip display="flex" align-items="center" justify-content="center" flex-shrink=0 cursor="pointer" width="segment.desktop" height="segment.desktop" padding=0 border-width=0 border-radius="radius.pill" background-color="transparent" color="ink.muted" aria-pressed=table aria-label=(table ? t("Show chart") : t("Show table")) title=(table ? t("Show chart") : t("Show table")) disabled=!ready testId=`${tid}-table-toggle`
@@ -188,10 +189,10 @@ component Chart
               for v, i in (falling ? p.values.filter(v => v.present) : p.values) key=v.id
                 row gap="space.xs" align-items="center" min-width=0
                   if scattered
-                    text chartCaption(captions, chart.series.length + i, v.series) font="type.meta" color="ink.muted" white-space="nowrap"
+                    text (i == 0 ? across : upward) font="type.meta" color="ink.muted" white-space="nowrap"
                   else
                     ChartSwatch(tone=v.tone, hollow=v.hollow, shape="dot")
-                  text v.shown font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" aria-label=`${falling ? "" : chartCaption(captions, scattered ? chart.series.length + i : i, v.series)} ${v.shown}`
+                  text v.shown font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" aria-label=`${falling ? "" : scattered ? (i == 0 ? across : upward) : chartCaption(captions, i, v.series)} ${v.shown}`
               if scattered
                 for m in chart.marks.slice(shown, shown + 1) key=m.id
                   row gap="space.xs" align-items="center" min-width=0
@@ -215,7 +216,10 @@ component Chart
                   text t("Point") color="ink.muted"
                 for s, i in chart.axes key=s.id
                   th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="end" scope="col"
-                    text chartCaption(captions, scattered ? chart.series.length + i : i, s.label) color="ink.muted"
+                    text (scattered ? (i == 0 ? across : upward) : chartCaption(captions, i, s.label)) color="ink.muted"
+                if ranged or scattered
+                  th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="end" scope="col"
+                    text (ranged ? t("Expected range") : t("Group")) color="ink.muted"
             tbody
               for p in chart.points key=p.id
                 tr
@@ -224,9 +228,15 @@ component Chart
                   for v, i in p.values key=v.id
                     td font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="end"
                       text v.shown color=(v.present ? "ink.primary" : "ink.muted") font-variant-numeric="tabular-nums" direction="ltr" text-align=(rtl ? "left" : "right")
+                  for b in chart.bands.filter(b => b.id == p.id) key=b.id
+                    td font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="end"
+                      text b.shown color=(b.present ? "ink.primary" : "ink.muted") font-variant-numeric="tabular-nums" direction="ltr" text-align=(rtl ? "left" : "right")
+                  for m in chart.marks.filter(m => m.id == p.id) key=m.id
+                    td font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="end"
+                      text (chartCaption(captions, m.series, "") + (m.picked ? " · " + t("Chosen") : "")) color="ink.primary"
       else
-        if chartCaption(captions, chart.series.length + 1, "") != ""
-          text chartCaption(captions, chart.series.length + 1, "") font="type.meta" font-weight=500 color="ink.muted" overflow-wrap="anywhere" aria-hidden=true testId=`${tid}-up`
+        if upward != ""
+          text upward font="type.label" color="ink.muted" overflow-wrap="anywhere" aria-hidden=true testId=`${tid}-up`
         row flex=1 min-height=0 min-width=0 gap="space.md"
           column width=chart.gutter flex-shrink=0 gap="space.sm" aria-hidden=true
             column flex=1 min-height="size.row" box-sizing="border-box" padding-top="space.md" padding-bottom="space.hair"
@@ -300,7 +310,7 @@ component Chart
             if ready and chart.now >= 0
               view height="size.line" position="relative" min-width=0 aria-hidden=true
                 row position="absolute" inset-inline-start=`${chart.now}%` top=0 width=0 height="size.line" justify-content=(chart.now > 92 ? "flex-end" : chart.now < 8 ? "flex-start" : "center")
-                  text t("Today") font="type.meta" font-weight=500 color="ink.primary" white-space="nowrap" testId=`${tid}-today`
+                  text t("Today") font="type.label" color="ink.primary" white-space="nowrap" testId=`${tid}-today`
             if scattered
               view height="size.line" position="relative" min-width=0 aria-hidden=true
                 for c, i in chart.columns key=c.value
@@ -323,8 +333,8 @@ component Chart
                 ChartLabels(points=chart.points, every=chart.everyNarrow, named=(chart.kind == "waterfall"), stagger=true)
         if ready and chart.cut != ""
           text t("The scale starts at {value}, not at zero", value=chart.cut) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-cut`
-        if chartCaption(captions, chart.series.length, "") != ""
-          text chartCaption(captions, chart.series.length, "") font="type.meta" font-weight=500 color="ink.muted" text-align="end" overflow-wrap="anywhere" aria-hidden=true testId=`${tid}-across`
+        if across != ""
+          text across font="type.label" color="ink.muted" text-align="end" overflow-wrap="anywhere" aria-hidden=true testId=`${tid}-across`
 
 component ChartScatter
   props
@@ -411,7 +421,7 @@ component ChartLabels
       for p, i in points key=p.id
         view position="relative" flex=1 min-width=0
           if named
-            text p.label position="absolute" top=(stagger and i % 2 == 1 ? "50%" : "0px") inset-inline-start=(stagger ? "-48%" : "0%") width=(stagger ? "196%" : "100%") font="type.meta" color="ink.muted" text-align="center" overflow-wrap="break-word"
+            text p.label position="absolute" top=(stagger and i % 2 == 1 ? "50%" : "0px") inset-inline-start=(stagger ? "-48%" : "0%") width=(stagger ? "196%" : "100%") font="type.meta" color="ink.muted" text-align="center" overflow-wrap="break-word" line-clamp=(stagger ? 2 : 3)
           else if i % every == 0
             text p.label direction="ltr" position="absolute" top=0 inset-inline-start=`${50 - every * 50}%` width=`${every * 100}%` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" text-align="center" overflow="hidden" text-overflow="ellipsis"
 

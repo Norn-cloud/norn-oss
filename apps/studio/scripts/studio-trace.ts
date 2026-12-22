@@ -9,7 +9,8 @@ import { nativeInput, type ScenarioPerson } from "./studio-scenario.ts"
 
 export type Observed = { outcome: "allowed" | "refused" | "waiting"; code: string }
 
-export function observeCases(app: AppDesign, cases: ScenarioAction[][], people: ScenarioPerson[]): Observed[][] {
+export function observeCases(design: AppDesign, cases: ScenarioAction[][], people: ScenarioPerson[]): Observed[][] {
+  const app = design.id.includes("/") ? { ...design, id: "draft" } : design
   checkModel(app)
   const namespace = modelNamespace(app)
   const placed: [number, number][] = []

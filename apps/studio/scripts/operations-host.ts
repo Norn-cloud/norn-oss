@@ -2,6 +2,7 @@ import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
+import { FormRefusal } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
@@ -350,7 +351,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json(result)
         } catch (error) {
           const message = error instanceof Error ? error.message : "The change could not be completed."
-          return json({ok:false,message:message.slice(0,800)},422)
+          return json({ok:false,message:message.slice(0,800),field:error instanceof FormRefusal ? error.field : ""},422)
         }
       }
       const cashiers = async () => {
@@ -473,7 +474,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const cell = cells.get(workspace.id)
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
-        if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
+        if (!allowedNativeRoute(request.method, endpoint) || (runtime && /\/(?:decision|apply-capacity)$/.test(endpoint))) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
         const planned = /^\/v1\/views\/([^/]+)(?:\/decision)?$/.exec(endpoint) ?? /^\/v2\/actions\/([^/]+)\/apply-capacity$/.exec(endpoint)
@@ -481,7 +482,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           .then(installed => installed ? memberModel(installed.artifacts,userRoles,currentRevision,installed.applets).decisions : null) : []
         if (!plans) return denied(503)
         const plannedView = plans.some(plan => planned?.[1] === plan.view)
-        if (endpoint.endsWith("/decision") && !plannedView) return denied(403)
+        if (endpoint.endsWith("/decision") && !plannedView) return denied(404)
         if (endpoint.endsWith("/apply-capacity") && !plans.some(plan => plan.canApply && planned?.[1] === plan.action)) return denied(403)
         if (endpoint.startsWith("/v1/views/") && !plannedView) {
           const links=(widget:{view:string})=>endpoint==="/v1/views/"+widget.view

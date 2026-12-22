@@ -90,6 +90,20 @@ describe("generated surfaces", () => {
     expect(memberModel(artifacts, ["nobody"], "r1").domains).toEqual([])
   })
 
+  test("an approval waits for the second person, read from the rule that refuses the first", async () => {
+    const compiled = Bun.spawnSync([nativeCli(), "compile", "--no-cache", ".", "--org", "local", "--env", "dev"], { cwd: resolve(import.meta.dir, "../packs/app-planning"), timeout: 30_000 })
+    const plans = JSON.parse(compiled.stdout.toString()) as unknown[]
+    const waiting = async (role: string, actor: string) => {
+      const pages = generatedPages(memberModel(plans, [role], "r1")).filter(entry => entry.app.approves)
+      const row = (id: string, stage: string): CellRow => ({ id, version: 1, state: "", values: { name: id, position: 1, stage, locked: stage !== "draft", changed_by: "user:maya", changed_at: "2026-08-01T00:00:00Z" } })
+      const lists = await Promise.all(pages.map(entry => entry.adapter.load({ actor, roles: [role], practice: false, read: async type => type === "planning.PlanVersion" ? [row("sent", "sent"), row("draft", "draft"), row("done", "approved")] : [] })))
+      return lists.flatMap(list => list.rows.filter(item => item.attention).map(item => item.id))
+    }
+    expect(await waiting("planning_approver", "user:lina")).toEqual(["sent"])
+    expect(await waiting("planning_approver", "user:maya")).toEqual([])
+    expect(await waiting("planning_planner", "user:rana")).toEqual([])
+  })
+
   test("the backend type, its links and its declared values choose the shape, never the number of rows", () => {
     const one = (target: string) => ({ target, cardinality: { to: "one" } })
     const digest = { document_uri: { type: text }, document_digest: { type: text }, media_type: { type: text } }
@@ -584,6 +598,8 @@ describe("bundled demo domains", () => {
     expect(made.input).toMatchObject({ amount_minor: 1250505, currency: "KWD", source_version: 1, observed_at: clock.asOf, booking_date: "2026-12-21" })
     expect(made.ids).toEqual({ credit: "credit-" + (await digest(["bank", "stmt-9", "1"])).slice(0, 40), source: "source-" + (await digest(["bank", "stmt-9"])).slice(0, 40) })
     expect(made.input.credit_code).toBe(made.ids.credit!)
+    expect(offer.lands).toEqual({ page: "g-receivables-bank-credit", binding: "credit" })
+    expect(offer.told!(answers, made.input)).toEqual(["KWD\u00a01,250.505", "ORD-2", "Beacon Bakery"])
     expect(made.input.digest).toMatch(/^[0-9a-f]{64}$/)
     expect(made.review.checked).toEqual(expect.arrayContaining([{ key: "amount_minor", value: "KWD\u00a01,250.505" }, { key: "booking_date", value: "21 Dec 2026" }]))
     expect(made.review.filled.filter(item => !item.stated).map(item => item.key)).toEqual(["credit_code", "digest", "observed_at", "source_version"])

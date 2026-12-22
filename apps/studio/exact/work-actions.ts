@@ -25,7 +25,7 @@ const noReview: Review = { checked: [], filled: [] }
 const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "" }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
-  return { status, message, receipt, proof, after, problem, limit: noLimit, changes: [], calculated: [], ...review }
+  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], ...review }
 }
 
 type Refused = { code: string; message: string; explanation: string }
@@ -195,13 +195,13 @@ async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
 }
 
 export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, locale = "en") {
-  const snapshot = await currentWork(send,adapters,pin)
+  const snapshot = await currentWork(send,adapters,pin,{locale})
   const lists = new Map<string,WorkList>()
   const destinations = new Set<string>()
-  const noSource = {incoming:0,sourceTitle:"",sourceUnavailable:false}
+  const noSource = {plan:"",incoming:0,sourceTitle:"",sourceUnavailable:false}
   const placed = new Set(snapshot.pages.filter(page => !snapshot.generated.has(page.id)).map(page => page.source))
   const working = new Map(snapshot.generatedApps.filter(app => app.tasks).map(app => [app.id, app.space]))
-  const apps = snapshot.pages.filter(page => !snapshot.generated.has(page.id) || (working.has(page.id) && !placed.has(page.source))).flatMap(page => {
+  const apps = snapshot.pages.filter(page => !snapshot.generated.has(page.id) || snapshot.approvals.has(page.id) || (working.has(page.id) && !placed.has(page.source))).flatMap(page => {
     const design = snapshot.designs.find(d => d.id === page.id)
     return design && design.id !== design.sourceId ? [] : [{page,design}]
   })
@@ -224,7 +224,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   }
   const leading = apps.map((app,index) => leader(index) === index ? open(app.page.id).catch(() => undefined) : undefined)
   const loaded = await Promise.all(apps.map(async ({page:{id,title,accent,size},design},index) => {
-    const space = design?.space ?? working.get(id) ?? "Finance"
+    const space = design?.space ?? snapshot.generatedApps.find(app => app.id === id)?.space ?? "Finance"
     const failed = {entry:{...noSource,id,title,accent,space,available:false,incomplete:true,rows:[],waiting:0,all:0}}
     const shared = leading[index] ? undefined : await leading[leader(index)]
     try {
@@ -239,11 +239,12 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
       const {work,list} = own
       const records = !work.incomplete && design?.kind === "records" && !!list.records
       const waiting = list.rows.filter(row => row.attention && assignedStep(row,work).next)
+      if (snapshot.approvals.has(id) && !waiting.length && !work.incomplete) return {id,entry:undefined}
       const named = {title:work.page.title,space:work.active.say(space)}
       const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => summary(row,work))
       return {id,...(records ? {list} : {}),
         destination:records && !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import"),
-        entry:{...noSource,id,accent,...named,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length}}
+        entry:{...noSource,plan:snapshot.approvals.get(id) ?? "",id,accent,...named,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length}}
     } catch { return failed }
   }))
   const entries = loaded.flatMap(item => item.entry ? [item.entry] : [])
@@ -287,7 +288,7 @@ function viewChoices(list?: WorkList) {
 }
 
 export function unavailableQueue() {
-  return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
+  return { available: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
@@ -357,7 +358,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
   await work.check()
-  return { ...result, available: true, hideAfter: work.hideAfter }
+  return { ...result, available: true, naming: work.naming, hideAfter: work.hideAfter }
 }
 
 const localeOf = (value: unknown) => typeof value === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : "en"
@@ -406,7 +407,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
   const [page, pin, id, key, value, expected] = args
   const locale = formLocale(value)
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
     const { current, proof, offer, command, token, review, answers } = await candidate(work,id,key,value,true)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
@@ -418,12 +419,22 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
   } catch (error) { return interrupted(error) }
 }
 
+function landed(work: Workspace, list: WorkList | null, offer: Offer, command: Command, row: WorkItem | undefined, answers: Record<string, string>) {
+  const named = [...Object.values(command.ids), ...Object.values(command.input).filter(value => typeof value === "string")]
+  const made = row ? undefined : list?.rows.find(item => Object.values(command.ids).includes(item.id))
+  const elsewhere = !row && !made && offer.lands ? { page: offer.lands.page, record: command.ids[offer.lands.binding] ?? "" } : undefined
+  const near = row ?? made ?? (elsewhere?.record ? undefined : list?.rows.find(item => named.includes(item.id)))
+  const shown = row ?? made ?? near
+  const about = offer.told?.(answers, command.input) ?? (shown ? [shown.amountDetailOnly ? "" : shown.amount, shown.coded || shown.id === shown.title ? "" : shown.id, shown.title] : [])
+  return { ...elsewhere?.record ? elsewhere : near ? { page: work.page.id, record: near.id } : { page: "", record: "" }, about: about.filter(Boolean).join(" · ") }
+}
+
 export async function submitStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
   const [page, pin, id, key, value, expected] = args
   const locale = formLocale(value)
   let started = false
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
     const { proof, offer, command, token, binding, row, answers } = await candidate(work,id,key,value)
     if (proof !== expected) return stale()
     const submit: Send = (path, init) => {
@@ -434,18 +445,18 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
     if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
-    if (result.replayed && !offer.recovery) return response("replayed", offer.label, result.receipt, "", binding.after)
     const list = await work.adapter.load(work.context).catch(() => null)
+    const place = landed(work, list, offer, command, row, answers), after = place.record ? "record" : binding.after
+    if (result.replayed && !offer.recovery) return { ...response("replayed", offer.label, result.receipt, "", after), ...place }
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)
-    const made = row ? undefined : list?.rows.find(item => Object.values(command.ids).includes(item.id))
     const created = !row && offer.id === "create-record" && list?.rows.some(item => item.id === command.ids.record)
     if (!list || work.incomplete || (offer.id === "create-record" && !created) ||
         (row && !offer.elsewhere && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
-      return response("updating", row ? "A receipt arrived. Refresh to confirm the change." :
-        "A receipt arrived. Refresh to confirm the new record.", result.receipt)
-    return response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
-      result.receipt, "", made?.id ?? binding.after)
+      return { ...response("updating", row ? "A receipt arrived. Refresh to confirm the change." :
+        "A receipt arrived. Refresh to confirm the new record.", result.receipt, "", after), ...place }
+    return { ...response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
+      result.receipt, "", after), ...place }
   } catch (error) { return started ? uncertain() : interrupted(error) }
 }
 
@@ -453,7 +464,7 @@ export async function showProtected(send: Send, adapters: readonly WorkAdapter[]
   id: string, key: string, expected: string, locale = "en") {
   let answered = 0
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
     const list = await work.adapter.load(work.context)
     const row = list.rows.find(item => item.id === id)
     const field = row?.reveals?.find((_, i) => "reveal-" + i === key)

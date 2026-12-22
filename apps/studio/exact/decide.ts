@@ -1,11 +1,11 @@
 import * as Schema from "effect/Schema"
 import { readDocument } from "../src/lib/exact.ts"
 import { chartData, type ChartData } from "./chart.ts"
-import { bestPlans, fitsLimits, nearestPlan, pickPlan, planChoices, planFixes, planKey, scorePlan, type PlanGoal, type PlanLimits, type PlanProblem, type PlanScore } from "./decide-plan.ts"
+import { bestPlans, fitsLimits, nearestPlan, pickPlan, planChoices, planFixes, planKey, rangeFrom, scorePlan, type PlanGoal, type PlanLimits, type PlanProblem, type PlanScore } from "./decide-plan.ts"
 import { explainPlan, unexplained, type Explanation } from "./explain.ts"
 import type { GeneratedDecision } from "./generated-model.ts"
 import { applyCapacity, capacityDecision, scopedPath } from "./installed.ts"
-import { localDate } from "./record-model.ts"
+import { localDate, localShortDate } from "./record-model.ts"
 import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { currentWork, readRows, record, type Send } from "./work-session.ts"
 import { decodeStrict } from "./studio-schema.ts"
@@ -68,7 +68,7 @@ const without = (state: PlanView["state"], more: Partial<PlanView> = {}): PlanVi
   budgetBad: false, budgetLow: 0, budgetHigh: 1, budgetStep: 1, budgetAt: 1, reach: 0, counts: [], why: unexplained(), ...blank(), ...more,
 })
 
-class Missing extends Error {}
+export class Missing extends Error {}
 
 const whole = (value: unknown) => {
   if (!Number.isSafeInteger(value) || Number(value) < 0 || Number(value) > 65535) throw Error("Invalid schedule number")
@@ -95,15 +95,18 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], pin
     if (!response.ok) throw Error("Read unavailable")
     return response.text()
   }
-  return { active, request, get }
+  return { active, send, request, get }
 }
 
-async function openPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string) {
-  const open = await openWork(send, adapters, pin, locale)
+export type OpenWork = Awaited<ReturnType<typeof openWork>>
+
+function planOf(open: OpenWork, page: string) {
   const decision = open.active.decisions.find(item => item.id === page)
   if (!decision) throw Error("Plan unavailable")
   return { ...open, decision }
 }
+
+const openPlan = async (send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string) => planOf(await openWork(send, adapters, pin, locale), page)
 
 async function planFacts(open: Awaited<ReturnType<typeof openPlan>>) {
   const { decision, get, active } = open
@@ -207,15 +210,15 @@ async function verify(open: Awaited<ReturnType<typeof openPlan>>, basis: Basis, 
   return { chosen: made.chosen, index: made.plans.indexOf(made.chosen), key: made.key, goal, proof: answer.certificateId }
 }
 
-function planDays({ facts, forecast }: Basis, units: readonly number[], ask: Ask): PlanDay[] {
+function planDays({ facts, forecast }: Basis, units: readonly number[], spread: number, ask: Ask): PlanDay[] {
   const weekday = new Intl.DateTimeFormat(ask.locale, { weekday: "short", timeZone: "UTC" })
   return facts.schedule.map((day, step) => ({ id: day.id, day: weekday.format(new Date(day.date + "T00:00:00Z")), date: localDate(day.date, ask.locale), current: day.units, units: units[step]!,
-    most: day.most, low: forecast.p10[step]!, mid: forecast.p50[step]!, high: forecast.p90[step]!, serves: units[step]! * facts.perUnit, locked: ask.locked.includes(day.id) }))
+    most: day.most, low: Math.max(0, forecast.p50[step]! - spread), mid: forecast.p50[step]!, high: forecast.p50[step]! + spread, serves: units[step]! * facts.perUnit, locked: ask.locked.includes(day.id) }))
 }
 
 function scheduleChart(days: readonly PlanDay[]) {
   return chartData({ kind: "range", format: { style: "number" },
-    series: [{ id: "expected", label: "Expected visits", tone: "amber" }, { id: "plan", label: "This plan can serve", tone: "indigo", shape: "line" }],
+    series: [{ id: "expected", label: "Expected visits", tone: "violet" }, { id: "plan", label: "This plan can serve", tone: "indigo", shape: "line" }],
     points: days.map(day => ({ id: day.id, label: day.day, values: [day.mid, day.serves], low: day.low, high: day.high })) })
 }
 
@@ -228,7 +231,7 @@ function tradeoffChart(basis: Basis, made: Prepared, chosen: PlanScore, current:
     if (!spots.has(spot) || plan === chosen || (plan === current && spots.get(spot) !== chosen)) spots.set(spot, plan)
   }
   return chartData({ kind: "scatter",
-    series: [{ id: "fits", label: "Fits your limits", tone: "indigo" }, { id: "breaks", label: "Breaks a limit", tone: "neutral", hollow: true, shape: "square" }, { id: "now", label: "Current schedule", tone: "amber", shape: "diamond" }],
+    series: [{ id: "fits", label: "Fits your limits", tone: "indigo" }, { id: "breaks", label: "Breaks a limit", tone: "neutral", hollow: true, shape: "square" }, { id: "now", label: "Current schedule", tone: "violet", shape: "diamond" }],
     axes: [{ label: "Cost this week", format: { style: "currency", currency, digits: 0 } }, { label: "Past weeks fully served", format: { style: "number" }, whole: true }],
     points: [...spots.values()].map(plan => ({ id: planKey(plan.units), label: name(plan), series: plan === current ? "now" : fitsLimits(plan, made.limits) ? "fits" : "breaks",
       at: [plan.cost / scale, plan.covered] as const, shown: [shortMoney(plan.cost, currency), plan.covered + " / " + made.problem.paths.length] as const, picked: plan === chosen })) })
@@ -245,7 +248,7 @@ function budgetScale(basis: Basis, made: Prepared) {
 export function previewPlan(text: string, raw: unknown): PlanView {
   const ask = decodeStrict(AskSchema, raw)
   if (!text) return without("missing")
-  const basis = readBasis(text), made = prepare(basis, ask), { facts, forecast } = basis, { validation } = forecast, weeks = forecast.paths.length
+  const basis = readBasis(text), made = prepare(basis, ask), { facts, forecast } = basis, { validation } = forecast, weeks = forecast.paths.length, range = rangeFrom(forecast.paths)
   const now = facts.schedule.map(day => day.units), nowKey = planKey(now)
   const current = made.plans.find(plan => planKey(plan.units) === nowKey) ?? scorePlan(made.problem, now)
   const chosen = made.chosen ?? nearestPlan(made.plans, made.limits) ?? current
@@ -258,34 +261,28 @@ export function previewPlan(text: string, raw: unknown): PlanView {
     overBudget: cash(plan.cost - made.limits.maxCost), underWeeks: Math.max(0, made.limits.minCovered - plan.covered) })
   const more = made.chosen && pickPlan(made.allowed, "served")
   const listed = [...new Set([...best.map(([, plan]) => plan), chosen])].filter(plan => planKey(plan.units) !== nowKey).sort((a, b) => a.cost - b.cost)
-  const days = planDays(basis, chosen.units, ask), dayName = days.map(day => day.day)
+  const days = planDays(basis, chosen.units, range.spread, ask), dayName = days.map(day => day.day)
   const reach = facts.schedule.reduce((top, day) => Math.max(top, day.units, day.most - day.units), 1)
   const plain = (value: number) => shortMoney(value, facts.currency).replace(/^[^\d]+/, "").replaceAll(",", "")
   return {
     state: made.chosen ? "ready" : "nofit", key: made.key, canApply: basis.canApply, currency: facts.currency, weeks, checked: made.plans.length,
     until: localDate(dated(facts.through), ask.locale), budgetBad: made.budgetBad, ...budgetScale(basis, made), reach, counts: Array.from({ length: Math.max(weeks, reach) + 1 }, (_, i) => i),
     error: perStep(validation.absoluteError, validation.predictions), simple: perStep(validation.seasonalNaiveError, validation.predictions),
-    inside: validation.predictions ? Math.round(validation.insideP10P90 * 100 / validation.predictions) + "%" : "", insideOf: validation.predictions, narrow: validation.insideP10P90 * 10 < validation.predictions * 8,
+    inside: range.tested ? Math.round(range.inside * 100 / range.tested) + "%" : "", insideOf: range.tested, narrow: range.inside * 10 < range.tested * 8,
     better: more && more.covered > chosen.covered && (more.cost - chosen.cost) * 10 <= chosen.cost ? [{ id: planKey(more.units), cost: cash(more.cost - chosen.cost), covered: more.covered }] : [],
     options: [option(current), ...listed.map(option)], days,
     fixes: made.chosen ? [] : planFixes(made.problem, made.limits, reach).map(fix => ({ kind: fix.kind, count: fix.value,
       shown: fix.kind === "budget" ? apart(shortMoney(fix.value, facts.currency), ask.locale) : String(fix.value), value: fix.kind === "budget" ? plain(fix.value) : String(fix.value) })),
     tradeoff: tradeoffChart(basis, made, chosen, current, plan => plan.units.map((units, day) => dayName[day] + " " + units).join(readsRight(ask.locale) ? "، " : ", ")), schedule: scheduleChart(days),
-    why: ask.why === "" ? unexplained() : explainPlan({ pick: ask.why, problem: made.problem, plan: chosen, current, through: facts.through, days, byStep: forecast.byStep, pages: basis.pages, rate: facts.rate,
+    why: ask.why === "" ? unexplained() : explainPlan({ pick: ask.why, problem: made.problem, plan: chosen, current, through: facts.through, days, byStep: forecast.byStep, held: range.byStep, pages: basis.pages, rate: facts.rate,
       cash: value => apart(shortMoney(value, facts.currency), ask.locale), dateName: day => localDate(dated(day), ask.locale),
-      shortDate: day => new Intl.DateTimeFormat(ask.locale, { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(day * 86400000)), average: perStep }),
+      shortDate: day => localShortDate(dated(day), ask.locale), average: perStep }),
   }
 }
 
-export async function loadPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string): Promise<PlanBase> {
-  const open = await openPlan(send, adapters, page, pin, decodeStrict(localeText, locale))
-  try {
-    const { unsure, basis } = await openBasis(open)
-    return { state: unsure ? "unsure" : "ready", reason: "", facts: JSON.stringify(basis) }
-  } catch (error) {
-    if (error instanceof Missing) return { state: "missing", reason: error.message, facts: "" }
-    throw error
-  }
+export async function basisOf(open: OpenWork, page: string): Promise<PlanBase> {
+  const { unsure, basis } = await openBasis(planOf(open, page))
+  return { state: unsure ? "unsure" : "ready", reason: "", facts: JSON.stringify(basis) }
 }
 
 export async function checkPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, text: string, raw: unknown): Promise<PlanCheck> {

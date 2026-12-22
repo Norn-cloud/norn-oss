@@ -7,7 +7,7 @@ import { recordsAdapter } from "./records.ts"
 import { planPipeline } from "./pipeline.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 import { scopedPath } from "./installed.ts"
-import { businessDay, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
+import { businessDay, pendingName, type CellRow, type WorkAdapter, type WorkContext } from "./work-items.ts"
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { completeDesk, generatedPages } from "./work-generated.ts"
@@ -127,7 +127,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], say:(text: string) => text }
+    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -196,6 +196,7 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
   return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
+    approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, shown.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? ""])),
     generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, say }
 }
 
@@ -364,10 +365,24 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
 }
 
 export type ReadShare = Map<string, ReturnType<typeof readRows>>
+type NameMemory = { pin: string; known: Map<string, { name: string; until: number }>; asked: Map<string, Promise<void>> }
+let remembered: NameMemory = { pin: "", known: new Map(), asked: new Map() }
+const nameMemory = (pin: string) => remembered.pin === pin ? remembered : remembered = { pin, known: new Map(), asked: new Map() }
+
+export async function workNames(pin: string, _shown: string) {
+  if (remembered.pin === pin) await Promise.all(remembered.asked.values())
+  return { ready: true }
+}
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
-  {snapshot,detail = "",locale = "en",shared}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; shared?: ReadShare} = {}) {
-  const check = () => currentWork(send,adapters,expected,{locale,page:id})
+  {snapshot,detail = "",locale = "en",settled = false,shared}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean; shared?: ReadShare} = {}) {
+  const confirm = () => currentWork(send,adapters,expected,{locale,page:id})
+  let reading = 0, confirmed: ReturnType<typeof confirm> | undefined
+  const check = () => {
+    const early = confirmed
+    confirmed = undefined
+    return early ?? confirm()
+  }
   const active = snapshot ?? await check()
   if (active.pin !== expected) throw Error("Workspace changed")
   const adapter = active.installed.find(a => a.id === id)
@@ -375,31 +390,58 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   if (!adapter || !page) throw Error("Application unavailable")
   const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
   const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
-  const request: Send = (path, init) => send("/api/host" + scopedPath(path, query), {
-    ...init, ...readOptions, headers: { ...init.headers, ...headers },
-  })
+  const request: Send = (path, init) => {
+    confirmed = undefined
+    return send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
+  }
   async function read(path: string) {
     const response = await request(path, {})
     if (!response.ok) throw Error("Read unavailable")
     return response.text()
   }
   let incomplete = false, hideAt = 0
-  const names = new Map<string, string>(), asked = new Map<string, Promise<void>>()
+  const names = new Map<string, string>(), waiting = new Set<string>(), memory = nameMemory(active.pin)
+  const settleNames = () => {
+    for (const id of waiting) {
+      const known = memory.known.get(id)
+      if (!known) names.set(id, pendingName)
+      else {
+        waiting.delete(id)
+        if (known.name) names.set(id, known.name)
+        else names.delete(id)
+      }
+    }
+  }
   async function resolveNames(rows: readonly { values: Record<string, unknown> }[]) {
-    const ids = [...new Set(rows.flatMap(row => Object.values(row.values).filter((value): value is string => typeof value === "string" && /^user:[^\s]{1,250}$/.test(value))))]
-    const fresh = ids.filter(id => !asked.has(id))
+    const now = Date.now()
+    for (const row of rows) for (const value of Object.values(row.values)) if (typeof value === "string" && !names.has(value) && /^user:[^\s]{1,250}$/.test(value)) waiting.add(value)
+    for (const id of waiting) if ((memory.known.get(id)?.until ?? 0) <= now) memory.known.delete(id)
+    const fresh = [...waiting].filter(id => !memory.known.has(id) && !memory.asked.has(id))
     for (let start = 0; start < fresh.length; start += 40) {
       const part = fresh.slice(start, start + 40)
       const answer = (async () => {
         const response = await send("/api/work/people?" + part.map(id => "id=" + encodeURIComponent(id)).join("&"), { ...readOptions, headers })
-        if (!response.ok) return
+        if (!response.ok) return {}
         const value: unknown = await response.json()
-        if (!record(value) || value.format !== "norn-member-names/1" || value.revision !== active.revision || !record(value.names)) return
-        for (const id of part) if (Object.hasOwn(value.names, id) && typeof value.names[id] === "string" && value.names[id]) names.set(id, value.names[id])
-      })().catch(() => {})
-      for (const id of part) asked.set(id, answer)
+        return record(value) && value.format === "norn-member-names/1" && value.revision === active.revision && record(value.names) ? value.names : {}
+      })().catch((): Record<string, unknown> => ({})).then(found => {
+        for (const id of part) {
+          const name = Object.hasOwn(found, id) ? found[id] : ""
+          memory.known.set(id, typeof name === "string" && name ? { name, until: Date.now() + 300_000 } : { name: "", until: Date.now() + 60_000 })
+          memory.asked.delete(id)
+        }
+      })
+      for (const id of part) memory.asked.set(id, answer)
     }
-    await Promise.all(ids.map(id => asked.get(id)))
+    const asked = [...waiting].flatMap(id => memory.asked.get(id) ?? [])
+    if (!asked.length) return settleNames()
+    if (reading && !settled) return
+    if (!confirmed) {
+      confirmed = confirm()
+      confirmed.catch(() => {})
+    }
+    await (settled ? Promise.all(asked) : Promise.race([Promise.all(asked), confirmed.catch(() => {})]))
+    settleNames()
   }
   const context: WorkContext = {
     names,
@@ -422,9 +464,10 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     },
     read: async type => {
       if (!type.startsWith(adapter.namespace + ".")) throw Error("Wrong application")
-      const reading = shared?.get(type) ?? readRows(read, active.org + "/" + active.env, type)
-      shared?.set(type,reading)
-      const data = await reading
+      const pages = shared?.get(type) ?? readRows(read, active.org + "/" + active.env, type)
+      shared?.set(type,pages)
+      reading++
+      const data = await pages.finally(() => { reading-- })
       incomplete ||= data.incomplete
       for (const row of data.rows) {
         if (row.revealable) row.revealable = row.revealable.filter(property => {
@@ -450,6 +493,6 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     await resolveNames(events.rows)
     return events
   }
-  return { active, page, adapter, context, check, request, timeline, detail, get incomplete() { return incomplete },
+  return { active, page, adapter, context, check, request, timeline, detail, get incomplete() { return incomplete }, get naming() { return waiting.size > 0 },
     get hideAfter() { return hideAt ? Math.max(1,hideAt - Date.now()) : 0 } }
 }

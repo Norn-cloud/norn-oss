@@ -33,6 +33,7 @@ shape Explanation
   error: string
   simple: string
   tested: number
+  held: number
   parts: ExplainRow[]
   total: string
   records: ExplainRow[]
@@ -58,6 +59,7 @@ component Figure
     tone: string
     tid: string
     about: string
+    words: bool
     open: action
   view
     button id=tid press=open(about) aria-label=label title=hint background-color="transparent" border-width=0 border-bottom-width="space.hair" border-bottom-style="dotted" border-bottom-color="line.input" border-radius=0 padding=0 cursor="pointer" color=explainInk(tone) font=strong font-variant-numeric="tabular-nums" text-align="start" align-self="flex-start" testId=tid
@@ -67,7 +69,7 @@ component Figure
         outline="focus.ring solid rail.focus" outline-offset="focus.ring"
       @media (max-width: 819px)
         min-height="segment.compact"
-      text value direction="ltr" font-variant-numeric="tabular-nums"
+      text value direction=(words ? "inherit" : "ltr") font-variant-numeric="tabular-nums"
 
 component ExplainRowText
   props
@@ -129,13 +131,13 @@ component ExplainPanel
             if explainBasis(about) != ""
               text explainBasis(about) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-basis`
           if about.trend.points.length > 0
-            Chart(chart=about.trend, title=(about.kind == "day" ? t("The same day in past weeks") : about.kind == "covered" or about.kind == "worst" ? t("Missed visits by week") : t("Trend")), captions=(about.kind == "day" ? [t("Visits"), t("Expected visits")] : about.kind == "covered" or about.kind == "worst" ? [t("Current schedule"), t("This plan")] : captions), height=0, inspect=inspected, tid=`${tid}-trend`)
+            Chart(chart=about.trend, title=(about.kind == "day" ? t("The same day in past weeks") : about.kind == "covered" or about.kind == "worst" ? t("Missed visits by week") : t("Trend")), captions=(about.kind == "day" ? [t("Visits"), t("Expected visits")] : about.kind == "covered" or about.kind == "worst" ? [t("Current schedule"), t("This plan")] : captions), across="", upward="", inspect=inspected, tid=`${tid}-trend`)
           if about.kind == "day"
             column class=Panel gap="space.xs" testId=`${tid}-range`
               text t("Expected range") font="type.strong" role="heading" aria-level=3
               text t("Between {low} and {high} visits", low=about.low, high=about.high) font="type.row" overflow-wrap="anywhere"
               if about.percent != ""
-                text t("The expected range aims to hold 80% of days. It held {share} of {count} past days.", share=about.percent, count=about.tested) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                text t("The expected range aims to hold 80% of days. It held {share} of {count} past days.", share=about.percent, count=about.held) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if about.error != ""
                 text t("For this day of the plan, off by {error} visits on past weeks. Repeating last week was off by {simple}.", error=about.error, simple=about.simple) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           else if about.kind == "result" or about.kind == "line" or about.basis == "estimate"

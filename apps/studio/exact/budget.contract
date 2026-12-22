@@ -1,9 +1,9 @@
 use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice, StatusPill from "./registry.contract"
-use ActionReceipt, ActionRefusal from "./action.contract"
+use ActionToast, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData from "./chart.contract"
-use PlanSlider from "./decide.contract"
+use PlanBase, PlanSlider from "./decide.contract"
 use Explanation, ExplainPanel, Figure from "./explain.contract"
 
 shape BudgetChange
@@ -27,11 +27,6 @@ shape BudgetWhy
   open: bool
   line: string
   month: string
-
-shape BudgetBase
-  state: string
-  reason: string
-  facts: string
 
 shape BudgetVersion
   id: string
@@ -110,6 +105,7 @@ shape BudgetView
   steps: ChartData
   notes: BudgetNote[]
   canSet: bool
+  still: bool
   canLock: bool
   canUnlock: bool
   canSend: bool
@@ -142,6 +138,7 @@ component BudgetSlide
   props
     slider: BudgetSlider
     editable: bool
+    still: bool
     change: action
   state draft = ""
   state drafting = false
@@ -160,8 +157,8 @@ component BudgetSlide
       change(slider.line, draft)
   view
     column gap="space.xs" min-width=0
-      if editable
-        PlanSlider(label=slider.label, unit="%", value=slider.change, low=slider.low, high=slider.high, step=50, shown=slider.shown, field=(drafting ? draft : slider.text), hint="0", wide=false, tid=`budget-${slider.line}`, slide=slide, settle=hold, write=write, commit=commit)
+      if editable or still
+        PlanSlider(label=slider.label, unit="%", value=slider.change, low=slider.low, high=slider.high, step=50, shown=slider.shown, field=(drafting ? draft : slider.text), hint="0", wide=false, still=still, tid=`budget-${slider.line}`, slide=slide, settle=hold, write=write, commit=commit)
       else
         row gap="space.sm" align-items="center" min-width=0
           text slider.label font="type.meta" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
@@ -180,6 +177,7 @@ component BudgetPage
     title: string
     pin: string
     compact: bool
+    record: string
     visit: action
   resource writing = exactPage() as shape Writing
   state version = ""
@@ -198,8 +196,8 @@ component BudgetPage
   state message = ""
   state code = ""
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
-  derive ask = BudgetAsk(version=version, against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
-  resource base = loadBudget(page, pin, writing.lang) as shape BudgetBase else empty()
+  derive ask = BudgetAsk(version=(version == "" ? record : version), against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
+  resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource plan = previewBudget(base.facts, ask) as shape BudgetView else empty()
   mutation acted as shape BudgetResult then settle
   derive busy = pending(acted)
@@ -328,10 +326,6 @@ component BudgetPage
               SkeletonBlock(kind="bar", width="62%")
               SkeletonBlock(kind="bar", width="44%")
           else
-            if outcome == "confirmed"
-              ActionReceipt(status="confirmed", message=doneText(step, saved), who="", at="", version="", receipt=receipt, receiptTid="budget-receipt", linkLabel="", open=clearOutcome, dismiss=clearOutcome, tid="budget-done")
-            else if outcome != ""
-              ActionRefusal(status=outcome, reason=(saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="budget-refused")
             view display="grid" grid-template-columns="19rem minmax(0, 1fr)" grid-template-rows="auto 1fr" gap="space.lg" align-items="start" min-width=0
               @media (max-width: 1039px)
                 grid-template-columns="minmax(0, 1fr)" grid-template-rows="auto"
@@ -342,17 +336,23 @@ component BudgetPage
                   text t("What do you expect?") font="type.section" role="heading" aria-level=2
                   text (plan.open == 1 ? t("Change from the budget for the 1 month still to come") : t("Change from the budget for the {count} months still to come", count=plan.open)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 for s in plan.sliders key=s.line
-                  BudgetSlide(slider=s, editable=plan.canSet, change=change)
-                if plan.canSet
+                  BudgetSlide(slider=s, editable=plan.canSet, still=plan.still, change=change)
+                if plan.canSet or plan.still
                   view class=Rule
-                  row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
+                if plan.canSet
+                  row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0 min-height="segment.desktop"
+                    @media (max-width: 819px)
+                      min-height="segment.compact"
                     button class=PrimaryAction press=perform("set") disabled=(!steady or plan.dirty == 0 or plan.bad) testId="budget-save"
                       text (busy and step == "set" ? t("Saving…") : plan.dirty == 0 ? t("Saved") : (plan.dirty == 1 ? t("Save 1 change") : t("Save {count} changes", count=plan.dirty)))
                     if plan.dirty > 0
                       button class=PillAction press=undo disabled=busy testId="budget-undo"
                         text t("Undo")
                 else if plan.stage != "draft" or plan.locked
-                  text (plan.stage == "sent" ? t("Sent for approval, so it can’t be changed.") : plan.stage == "approved" ? t("Approved, so it can’t be changed.") : t("Locked, so it can’t be changed.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-readonly"
+                  row align-items="center" min-width=0 min-height="segment.desktop"
+                    @media (max-width: 819px)
+                      min-height="segment.compact"
+                    text (plan.stage == "sent" ? t("Sent for approval, so it can’t be changed.") : plan.stage == "approved" ? t("Approved, so it can’t be changed.") : t("Locked, so it can’t be changed.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-readonly"
                 else
                   text t("You can view this plan but not change it") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-viewonly"
                 if plan.sentByYou
@@ -362,7 +362,7 @@ component BudgetPage
                   grid-column="1"
                 column gap="space.xs" min-width=0 flex="3 1 16rem"
                   text (plan.dirty > 0 ? t("Expected result this year, with changes not saved yet") : t("Expected result this year")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-status"
-                  Figure(value=plan.year, label=t("Explain {figure}", figure=t("Expected result this year")), strong="type.hero", hint=plan.exact, tone="", tid="budget-year", about="", open=ask_year)
+                  Figure(value=plan.year, label=t("Explain {figure}", figure=t("Expected result this year")), strong="type.hero", hint=plan.exact, tone="", tid="budget-year", about="", words=false, open=ask_year)
                   text gapLine(plan) font="type.row" color=toneInk(plan.gapSide > 0 ? "good" : plan.gapSide < 0 ? "bad" : "") overflow-wrap="anywhere" aria-live="polite" testId="budget-gap"
                   if plan.gapSide != 0 or plan.closedSide != 0
                     text `${closedLine(plan)} · ${openLine(plan)}` font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-reason"
@@ -370,7 +370,7 @@ component BudgetPage
               column min-width=0 gap="space.lg" grid-row="2" grid-column="2"
                 @media (max-width: 1039px)
                   grid-row="3" grid-column="1"
-                Chart(chart=plan.chart, title=(plan.lineLabel == "" ? t("Result by month") : t("{line} by month", line=plan.lineLabel)), captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], height=0, inspect=ask_month, tid="budget-chart")
+                Chart(chart=plan.chart, title=(plan.lineLabel == "" ? t("Result by month") : t("{line} by month", line=plan.lineLabel)), captions=[t("Actual"), t("Forecast"), t("Budget")], across="", upward="", inspect=ask_month, tid="budget-chart")
                 column class=Panel padding=0 overflow-x="auto"
                   table width="100%" border-spacing=0 aria-label=t("The plan by line") testId="budget-table"
                     thead
@@ -392,7 +392,7 @@ component BudgetPage
                             text r.ahead direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
                           td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             row justify-content="flex-end"
-                              Figure(value=r.year, label=t("Explain {figure}", figure=(r.kind == "result" ? t("Result") : r.label)), strong="type.strong", hint=r.exact, tone="", tid=`budget-figure-${r.kind == "result" ? "result" : r.line}`, about=r.line, open=ask_about)
+                              Figure(value=r.year, label=t("Explain {figure}", figure=(r.kind == "result" ? t("Result") : r.label)), strong="type.strong", hint=r.exact, tone="", tid=`budget-figure-${r.kind == "result" ? "result" : r.line}`, about=r.line, words=false, open=ask_about)
                           td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             text r.budget direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
                           td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
@@ -404,7 +404,7 @@ component BudgetPage
                     row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
                       text t("Compare with") font="type.meta" color="ink.muted"
                       OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "@budget" : against), label=t("Compare with"), pick=compare, tid="budget-against")
-                    Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result"), "", plan.currency], height=0, inspect=ask_step, tid="budget-steps")
+                    Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result")], across="", upward="", inspect=ask_step, tid="budget-steps")
                   column class=Panel flex="2 1 0" gap="space.md" testId="budget-notes"
                     text t("Notes on this plan") font="type.section" role="heading" aria-level=2
                     if plan.notes.length == 0
@@ -418,5 +418,7 @@ component BudgetPage
                         input class=TextField value=note input=write submit=perform("note") placeholder=t("Write a note") aria-label=t("Write a note") maxlength=300 flex=1 min-width=0 testId="budget-note"
                         button class=PillAction press=perform("note") disabled=(!steady or note == "") flex-shrink=0 testId="budget-note-add"
                           text t("Add")
+      if outcome != ""
+        ActionToast(status=outcome, message=(outcome == "confirmed" ? doneText(step, saved) : saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="budget-done")
       if asking and open
         ExplainPanel(about=plan.why, captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], nested=(aboutMonth != "" or aboutLine != ""), pick=narrow, up=widen, visit=visit, shut=shut, tid="budget-why")

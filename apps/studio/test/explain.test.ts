@@ -11,7 +11,7 @@ const lines = [line("sales", true, [100n, 100n, 100n, 100n, 100n, 100n], [110n, 
 const forecasts = [forecastLine(lines[0]!, 1000), forecastLine(lines[1]!, 0)], result = resultOf(lines, forecasts)
 const about = (pick: { line: string; month: string }) => explainBudget({ pick, lines, forecasts, result, pages: { lines: "months", assumptions: "assumed" },
   records: lines.flatMap(item => item.months.map(month => ({ line: item.line, month: month.month, id: item.line + month.month }))), assumptions: [{ line: "sales", id: "a1", shown: "+10%" }, { line: "staff", id: "a2", shown: "0%" }],
-  chart: item => chartData({ kind: "line", format: { style: "number" }, series: [{ id: "x", label: "x" }], points: item.months.map(month => ({ id: month.month, label: month.month, values: [Number(month.budget)] })) }),
+  chart: (item, at) => chartData({ kind: "line", at, format: { style: "number" }, series: [{ id: "x", label: "x" }], points: item.months.map(month => ({ id: month.month, label: month.month, values: [Number(month.budget)] })) }),
   cash: String, exact: String, monthName: month => month })
 const total = (rows: { value: string }[]) => rows.reduce((sum, row) => sum + BigInt(row.value.replace("−", "-").replace("+", "")), 0n)
 
@@ -45,7 +45,7 @@ describe("explaining a staff plan figure", () => {
   const problem: PlanProblem = { paths: [[8, 12], [10, 20]], current: [1, 1], most: [4, 4], locked: [false, false], perUnit: 10, unitCost: 5, changeCost: 2, maxChange: 3 }
   const current = scorePlan(problem, [1, 1]), plan = scorePlan(problem, [1, 2])
   const ask = (pick: string) => explainPlan({ pick, problem, plan, current, through: 20000, days: [{ id: "a", day: "Mon", low: 7, mid: 9, high: 11 }, { id: "b", day: "Tue", low: 11, mid: 16, high: 21 }],
-    byStep: [{ predictions: 4, absoluteError: 6, seasonalNaiveError: 9, insideP10P90: 3 }, { predictions: 0, absoluteError: 0, seasonalNaiveError: 0, insideP10P90: 0 }],
+    byStep: [{ predictions: 4, absoluteError: 6, seasonalNaiveError: 9 }, { predictions: 0, absoluteError: 0, seasonalNaiveError: 0 }], held: [{ tested: 4, inside: 3 }, { tested: 0, inside: 0 }],
     pages: { days: "days", rates: "rates", visits: "" }, rate: "r1", cash: String, dateName: String, shortDate: String, average: (sum, count) => (sum / count).toFixed(1) })
   test("the cost is the staff of each day and the changes", () => {
     const found = ask("cost")
