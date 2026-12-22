@@ -32,6 +32,14 @@ A view uses its explicit `access` policy or the domain default. The cell checks 
 
 Keep necessary reveal and declassification grants in the selected policy. For example, a cashier may use the ordinary till list while a supervisor reads a separate variance report on the same records. Check both roles against the list, exact lookup and aggregate. After changing a policy, repeat the reads under the new permissions. Existing hand-authored view IR without a named policy retains the cell's ordinary read and disclosure checks.
 
+## Asking a view for a plan, a forecast or a reason
+
+`client.analyse(view, goal)` sends a goal to an installed view. The [goal and answer types](../../tools/norn-ts/src/client/analysis.ts) cover plans within limits, forecasts, unusual values, the reasons a total changed and how long cases take. Every answer names its rows, method, assumptions and reader. Show a `blocker` as a reason, never as a zero. Say "best" only for an option marked `proved`. Label a result as an estimate when `lineage.method.estimate` is true. The [sample questions](../../fixtures/analysis/known-answers.json) have planted answers for demonstrations.
+
+An answer covers only the rows its reader may see, and two readers can get different answers. Do not pass one reader's answer to another.
+
+A grouped view can expose one person when a group is small, and no setting prevents this today. Group more widely or keep the view from readers who may not see individual records. Hiding small groups on a screen is not protection. Even with small groups removed, a reader may recover one by comparing two views that group the same records differently, by comparing the same view before and after a change, or by using outside knowledge. Review all views over the same records together before granting them.
+
 ## Relationship checks
 
 For projects using `relationshipReachability` in `norn.json`, pin release checks to a CLI build that enforces the policy. Older builds can silently ignore this key. Before upgrading or rolling back, check a negative fixture with an isolated object in a configured namespace. Require exit code 1 and the missing typed path diagnostic. Run the check on the whole project so all declared references are available.

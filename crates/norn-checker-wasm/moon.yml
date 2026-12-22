@@ -19,7 +19,7 @@ tasks:
       # Keep host build scripts out of the CLI prefetch history. Each
       # command gets its own process ID for the compiler session report.
       run_checks() {
-        bun scripts/ci/task-env.ts with-checks-cache wasm-target cargo check --locked --target wasm32-unknown-unknown -p norn-canonical -p norn-ir -p norn-cert -p norn-core -p norn-expr -p norn-checker -p norn-ui-checker -p norn-datalog -p norn-authz -p norn-kernel -p norn-builtins -p norn-projections -p norn-match -p norn-mc -p norn-api
+        bun scripts/ci/task-env.ts with-checks-cache wasm-target cargo check --locked --target wasm32-unknown-unknown -p norn-canonical -p norn-ir -p norn-cert -p norn-analysis -p norn-core -p norn-expr -p norn-checker -p norn-ui-checker -p norn-datalog -p norn-authz -p norn-kernel -p norn-builtins -p norn-projections -p norn-match -p norn-mc -p norn-api
         bun scripts/ci/task-env.ts with-checks-cache wasm-target cargo check --locked -p norn-cell --no-default-features --target wasm32-unknown-unknown
       }
       run_clippy() {

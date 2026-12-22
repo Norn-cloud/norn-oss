@@ -26,10 +26,6 @@ fn decimal() -> Value {
     json!({"kind": "decimal", "scale": 2, "lo": "-99999999.99", "hi": "99999999.99"})
 }
 
-fn text() -> Value {
-    json!({"kind": "text", "maxBytes": 64})
-}
-
 fn rows(value: Value) -> Result<Vec<Row>, serde_json::Error> {
     serde_json::from_value(value)
 }
@@ -41,42 +37,32 @@ fn run(goal: &Value, view: &ViewIrV2, rows: &[Row]) -> Result<Value, Box<dyn std
     )?)
 }
 
-fn staffing(budget: &str) -> Value {
-    json!({
-        "kind": "optimise", "population": "demo.Row", "key": "day",
-        "choices": {"min": {"from": "value", "value": "0"}, "max": {"from": "value", "value": "5"}},
-        "aim": {"name": "cost", "direction": "minimise",
-            "terms": [{"of": "choice", "perUnit": {"from": "column", "column": "cost"}}]},
-        "limits": [
-            {"name": "demand", "scope": {"over": "eachRow"}, "sense": "atLeast",
-             "terms": [{"of": "choice", "perUnit": {"from": "value", "value": "10"}}],
-             "amount": {"from": "column", "column": "demand"}},
-            {"name": "budget", "scope": {"over": "all"}, "sense": "atMost",
-             "terms": [{"of": "choice", "perUnit": {"from": "column", "column": "cost"}}],
-             "amount": {"from": "value", "value": budget}}
-        ],
-        "maxSteps": 1000
-    })
-}
-
 #[test]
-fn plan_is_proved_or_names_the_clash_and_smallest_change() -> Outcome {
-    let view = view(&[("day", text()), ("cost", decimal()), ("demand", int())])?;
-    let rows = rows(json!([
-        {"day": "a", "cost": "20.50", "demand": 15},
-        {"day": "b", "cost": "10.25", "demand": 31}
-    ]))?;
-    let plan = run(&staffing("82.00"), &view, &rows)?;
-    assert_eq!(plan.pointer("/options/0/status"), Some(&json!("proved")));
-    assert_eq!(plan.pointer("/options/0/aim"), Some(&json!("82.00")));
-    let clash = run(&staffing("81.99"), &view, &rows)?;
-    assert_eq!(clash["options"], json!([]));
-    assert_eq!(clash["conflicts"], json!(["demand", "budget"]));
-    assert_eq!(clash["conflictStatus"], json!("proved"));
-    assert_eq!(
-        clash["relax"][1],
-        json!({"limit": "budget", "by": "0.01", "from": "81.99", "to": "82.00"})
-    );
+fn planted_answers_are_found() -> Outcome {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../fixtures/analysis/known-answers.json"
+    ))?;
+    assert!(!cases.is_empty());
+    for case in cases {
+        let columns = case["columns"].as_object().ok_or("columns")?;
+        let columns = columns
+            .iter()
+            .map(|(name, ty)| (name.as_str(), ty.clone()))
+            .collect::<Vec<_>>();
+        let answer = run(
+            &case["goal"],
+            &view(&columns)?,
+            &rows(case["rows"].clone())?,
+        )?;
+        for (path, expected) in case["expect"].as_object().ok_or("expect")? {
+            assert_eq!(
+                answer.pointer(path),
+                Some(expected),
+                "{} {path}",
+                case["name"]
+            );
+        }
+    }
     Ok(())
 }
 
@@ -108,24 +94,5 @@ fn forecast_refuses_gaps_and_late_facts() -> Outcome {
     ] {
         assert_eq!(evaluate(&goal, &view, &rows), Err(blocker));
     }
-    Ok(())
-}
-
-#[test]
-fn unfinished_cases_stay_in_the_waiting_curve() -> Outcome {
-    let view = view(&[("id", text()), ("start", int()), ("end", int())])?;
-    let rows = rows(Value::Array(
-        (0..20)
-            .map(|case| {
-                let end = if case < 10 { json!(5) } else { Value::Null };
-                json!({"id": case.to_string(), "start": 0, "end": end})
-            })
-            .collect(),
-    ))?;
-    let goal = json!({"kind": "howLong", "population": "demo.Row", "key": "id",
-        "started": "start", "ended": "end", "through": 10});
-    let answer = run(&goal, &view, &rows)?;
-    assert_eq!(answer["unfinished"], json!(10));
-    assert_eq!(answer.pointer("/curve/0/openBps"), Some(&json!(5000)));
     Ok(())
 }
