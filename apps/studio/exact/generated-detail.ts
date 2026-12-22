@@ -126,7 +126,8 @@ export function detailSteps(object: GeneratedObject, state: string, events: read
 }
 
 export function detailEvents(events: readonly TraceEvent[], now: number, locale: string): TimelineData {
-  const shown = events.filter(event => event.at).slice(0, detailLimits.events)
+  const timed = events.filter(event => event.at.includes("T"))
+  const shown = events.filter(event => event.at && (event.at.includes("T") || !timed.some(other => other.title === event.title && other.by === event.by))).slice(0, detailLimits.events)
   return timelineData(shown.map((event): TimelineInput => ({ id: event.id, at: event.at.includes("T") ? Date.parse(event.at) : event.at, title: event.told || event.title, detail: event.told ? "" : event.by, initials: event.by ? recordInitials(event.by) : "",
     icon: "activity", tone: "neutral", refused: false, fold: "" })), { now, open: [], locale, foldTitle: () => "", grouped: false })
 }

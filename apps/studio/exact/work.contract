@@ -984,6 +984,7 @@ component WorkBoard
   state term = ""
   state start = 0
   state requestedFilter = ""
+  state landed = ""
   state last = ""
   state notice = ""
   state noticeStep = ""
@@ -1113,6 +1114,14 @@ component WorkBoard
     term = ""
     query = ""
     start = 0
+  action showLanded
+    landed = ""
+    requestedFilter = "all"
+    term = ""
+    query = ""
+    start = 0
+  task keepLanded when landed != "" and selected == landed and current(board) and filter == "attention" and !board.rows.map(r => r.id).includes(landed) key=landed
+    after(1, showLanded)
   action pageAt(position: number)
     list()
     last = ""
@@ -1182,6 +1191,8 @@ component WorkBoard
     else if returning
       list()
     else if after == "record" and ref != ""
+      if mode == "create"
+        landed = ref
       openRecord(ref)
     else if after == "queue" or mode == "create"
       list()

@@ -82,7 +82,7 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
   if (field?.person && typeof value === "string") return personName(value, values)
   if (Array.isArray(value)) return value.length === 1 ? "1 item" : value.length + " items"
   if (typeof value === "object") return Object.keys(value as object).length + " values"
-  return String(value)
+  return field?.values[String(value)] ?? String(value)
 }
 
 const isPlace = (object: GeneratedObject, actions: readonly GeneratedAction[], field: GeneratedField) =>
@@ -183,7 +183,7 @@ function stepped(model: MemberModel, object: GeneratedObject, row: CellRow, loca
   const kept = object.fields.filter(field => !stepFields.includes(field.key) && events.fields.some(held => held.key === field.key))
   return { steps: { reference, revision, recorded: event => Object.fromEntries(kept.flatMap(field => event[field.key] === undefined || event[field.key] === null ? []
       : [[field.key, placeText(object, model.actions, field, event[field.key], event, locale)]])),
-    stages: object.fields.find(field => field.key === "stage")?.values ?? {},
+    stages: object.fields.find(field => field.key === statusKey(object))?.values ?? {},
     ...locale && !/^en(-|$)/i.test(locale) ? { labels: { ...Object.fromEntries(model.actions.filter(action => action.id.startsWith(prefix)).map(action => [action.id.slice(prefix.length), action.label])),
       ...events.fields.find(field => field.key === "step_key")?.values } } : {} } }
 }
@@ -272,7 +272,7 @@ function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string,
 }
 
 function money_(object: GeneratedObject) {
-  const shown = object.fields.filter(field => !field.marking && ["int", "decimal"].includes(inner(field.type).kind))
+  const shown = object.fields.filter(field => !field.marking && !/_(days|hours|count)$/.test(field.key) && ["int", "decimal"].includes(inner(field.type).kind))
   return [/^amount(_minor)?$/, /^(total|balance)(_|$)/, /amount|total|balance|price|_minor$/]
     .flatMap(pattern => shown.find(field => pattern.test(field.key)) ?? [])[0]
 }
