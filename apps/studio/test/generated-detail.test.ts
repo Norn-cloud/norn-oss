@@ -76,10 +76,10 @@ test("every generated record page keeps to the limits for every role and state",
 
 test("a purchase order shows its cost against the limit, the price trend and who moved it", async () => {
   const order = (id: string, day: string, cost: number, stage: string): CellRow => ({ id, version: 1, state: "", values: { id, code: id, label: "Olive oil", reference: id, supplier: "Cedar Oils", supplier_record_ref: "cedar", product: "Olive oil", units: 1000,
-    unit_cost_minor: cost, unit_price_minor: 900, ordered_on: day, promised_on: "2027-01-01", currency: "USD", order_total_minor: cost * 1000, unit_margin_minor: 900 - cost, stage, revision: 1, created_by: "user:sam", updated_by: "user:sam", updated_at: day + "T09:00:00Z" } })
-  const rows = { "supply.Record": [order("PO-1", "2026-10-01", 420, "received"), order("PO-2", "2026-11-01", 480, "received"), order("PO-3", "2026-12-01", 546, "pending")],
-    "supply.Supplier": [{ id: "cedar", version: 1, state: "", values: { id: "cedar", display_name: "Cedar Oils", reference: "Cedar", kind: "organization", currency: "USD", on_order_minor: 0 } }] }
-  const { layers, record } = await detail(member("supply", ["supply_approver"]), ["supply_approver"], "user:kim", "supply.Record", "PO-3", rows)
+    unit_cost: (cost / 100).toFixed(2), unit_price: "9.00", ordered_on: day, promised_on: "2027-01-01", currency: "USD", order_total: (cost * 10).toFixed(2), unit_margin: ((900 - cost) / 100).toFixed(2), stage, revision: 1, created_by: "user:sam", updated_by: "user:sam", updated_at: day + "T09:00:00Z" } })
+  const rows = { "supply.PurchaseOrder": [order("PO-1", "2026-10-01", 420, "received"), order("PO-2", "2026-11-01", 480, "received"), order("PO-3", "2026-12-01", 546, "pending")],
+    "supply.Supplier": [{ id: "cedar", version: 1, state: "", values: { id: "cedar", display_name: "Cedar Oils", reference: "Cedar", kind: "organization", currency: "USD", on_order: "0.00" } }] }
+  const { layers, record } = await detail(member("supply", ["supply_approver"]), ["supply_approver"], "user:kim", "supply.PurchaseOrder", "PO-3", rows)
   expect([layers.visual, layers.limit.value, layers.limit.limit]).toEqual(["limit", "$5,460.00", "$40,000.00"])
   expect(layers.facts.find(fact => fact.trend.ready)!.trend.stops.map(stop => stop.shown)).toEqual(["$4.20", "$4.80", "$5.46"])
   expect(layers.facts.find(fact => fact.kind === "record")).toMatchObject({ label: "Supplier", value: "Cedar Oils", linkId: "cedar" })
@@ -89,14 +89,14 @@ test("a purchase order shows its cost against the limit, the price trend and who
 
 test("a record without a figure of its own lists what points at it, unfinished first, with the shared trend", async () => {
   const order = (id: string, day: string, cost: number, stage: string, received: string | null, product = "Olive oil"): CellRow => ({ id, version: 1, state: "", values: { id, code: id, label: product, reference: id, supplier: "Cedar Oils", supplier_record_ref: "cedar", product, units: 1000,
-    unit_cost_minor: cost, unit_price_minor: 900, ordered_on: day, promised_on: stage === "pending" ? "2027-01-01" : day.slice(0, 8) + "11", received_on: received, currency: "USD", order_total_minor: cost * 1000, unit_margin_minor: 900 - cost, stage, revision: 1, created_by: "user:sam", updated_by: "user:sam", updated_at: day + "T09:00:00Z" } })
-  const supplier = (id: string): CellRow => ({ id, version: 1, state: "", values: { id, display_name: id, reference: id, kind: "organization", currency: "USD", on_order_minor: 0 } })
+    unit_cost: (cost / 100).toFixed(2), unit_price: "9.00", ordered_on: day, promised_on: stage === "pending" ? "2027-01-01" : day.slice(0, 8) + "11", received_on: received, currency: "USD", order_total: (cost * 10).toFixed(2), unit_margin: ((900 - cost) / 100).toFixed(2), stage, revision: 1, created_by: "user:sam", updated_by: "user:sam", updated_at: day + "T09:00:00Z" } })
+  const supplier = (id: string): CellRow => ({ id, version: 1, state: "", values: { id, display_name: id, reference: id, kind: "organization", currency: "USD", on_order: "0.00" } })
   const orders = [order("PO-1", "2026-10-01", 420, "received", "2026-10-11"), order("PO-2", "2026-11-01", 480, "received", "2026-11-18"), order("PO-3", "2026-12-01", 546, "pending", null)]
-  const see = async (held: CellRow[], id = "cedar") => (await detail(member("supply", ["supply_approver"]), ["supply_approver"], "user:kim", "supply.Supplier", id, { "supply.Record": held, "supply.Supplier": [supplier("cedar"), supplier("field")] })).layers
+  const see = async (held: CellRow[], id = "cedar") => (await detail(member("supply", ["supply_approver"]), ["supply_approver"], "user:kim", "supply.Supplier", id, { "supply.PurchaseOrder": held, "supply.Supplier": [supplier("cedar"), supplier("field")] })).layers
   const { lines, facts, visual } = await see(orders)
-  expect([visual, lines.count, lines.page]).toEqual(["", 3, "g-supply-record"])
+  expect([visual, lines.count, lines.page]).toEqual(["", 3, "g-supply-purchase-order"])
   expect(lines.items.map(item => [item.id, item.amount, item.note])).toEqual([["PO-3", "$5,460.00", "Promised 1 Jan 2027"], ["PO-2", "$4,800.00", "Promised 11 Nov 2026 · Received 18 Nov 2026"], ["PO-1", "$4,200.00", "Promised 11 Oct 2026 · Received 11 Oct 2026"]])
-  expect(facts.map(fact => fact.label)).toEqual(["Cost per unit"])
+  expect(facts.map(fact => fact.label)).toEqual(["Cost per unit", "Approved and on order"])
   expect(facts[0]!.trend.stops.map(stop => stop.shown)).toEqual(["$4.20", "$4.80", "$5.46"])
   expect((await see([...orders, order("PO-4", "2026-12-02", 100, "received", null, "Tahini")])).facts.some(fact => fact.trend.ready)).toBe(false)
   expect((await see(Array.from({ length: 9 }, (_, i) => order("PO-" + i, "2026-10-0" + (i + 1), 420, "received", null)))).lines).toMatchObject({ count: 9, items: { length: detailLimits.lines }, more: { length: 4 } })
