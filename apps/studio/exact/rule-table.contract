@@ -342,7 +342,7 @@ component RuleEditor
               for line in drawn.past.left key=line
                 text line font="type.row" color="ink.muted" width="100%" min-width=0 overflow-wrap="anywhere" testId="rule-past-left"
           column gap="space.lg" min-width=0 min-height=0 padding=(compact ? 0 : "0px 0px space.xl")
-            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, min(height - 160, 96 + 46 * (sheet.rows.length + 1))), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
+            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, min(height - 160, 96 + (sheet.source ? 58 : 46) * (sheet.rows.length + 1))), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
             if drawn.locked != ""
               text drawn.locked font="type.meta" color="ink.muted" padding=(compact ? 0 : "0px space.xl") overflow-wrap="anywhere" testId="rule-locked"
             if drawn.notices.length > 0
@@ -515,7 +515,7 @@ component RuleMeasure
     put(left, sign, id)
   view
     column gap="space.sm" min-width=0
-      OptionPicker(items=choices.map(f => PickItem(id=f.key, label=f.label, note="")).concat(sheet.source and numbers.length > 1 and like != "text" and like != "bool" and like != "date" ? [PickItem(id="@work", label=t("Calculation…"), note="")] : []), selected=(working ? "@work" : selected), label=label, empty=empty, entry=true, optional=false, typed=false, busy=busy, hintId=hintId, pick=choose, tid=tid)
+      OptionPicker(items=choices.map(f => PickItem(id=f.key, label=f.label, note="")).concat(numbers.length > 1 and like != "text" and like != "bool" and like != "date" ? [PickItem(id="@work", label=t("Calculation…"), note="")] : []), selected=(working ? "@work" : selected), label=label, empty=empty, entry=true, optional=false, typed=false, busy=busy, hintId=hintId, pick=choose, tid=tid)
       if working
         OptionPicker(items=numbers.map(f => PickItem(id=f.key, label=f.label, note="")), selected=left, label=t("First part"), empty=t("Choose a field"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=putLeft, tid=(tid + "-left"))
         row gap="space.sm" min-width=0
@@ -657,7 +657,7 @@ component RuleLine
             RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), kind=kind, value=value, typing=typing, busy=busy, wrong=(fault != ""), hintId=(fault == "" ? "" : faultId), tid=("rule-line-value-" + part.id))
         if !wordless(sign) and other
           RuleMeasure(sheet=sheet, selected=value, like=kind, skip=field, label=t("Compare with"), empty=t("Choose a field"), busy=busy, hintId=(fault == "" ? "" : faultId), pick=typing, tid=("rule-line-other-" + part.id))
-        if sheet.source and !wordless(sign) and kind != "bool"
+        if !wordless(sign) and kind != "bool"
           RuleTurn(other=other, busy=busy, turn=turn, tid=("rule-line-turn-" + part.id))
         if fault != ""
           text fault id=faultId role="alert" font="type.meta" color="ink.rose" overflow-wrap="anywhere" testId="rule-line-problem"
@@ -745,7 +745,7 @@ component RuleStart
               RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), kind=kind, value=value, typing=typing, busy=busy, wrong=(tried and unvalued), hintId="", tid="rule-start-value")
           if !wordless(sign) and other
             RuleMeasure(sheet=sheet, selected=value, like=kind, skip=field, label=t("Compare with"), empty=t("Choose a field"), busy=busy, hintId="", pick=typing, tid="rule-start-other")
-          if sheet.source and !wordless(sign) and kind != "bool"
+          if !wordless(sign) and kind != "bool"
             RuleTurn(other=other, busy=busy, turn=turn, tid="rule-start-turn")
         if tried and unvalued
           RuleMissing(text=t("Enter a value."), tid="rule-start-value")

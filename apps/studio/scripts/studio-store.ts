@@ -296,7 +296,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       releaseGroup("People who lose access",listed("loses"),"remove"),
       releaseGroup("Removed declarations",model.removals,"remove"),
       releaseGroup("Model changes",model.changes),
-      releaseGroup("Changes",impact(live.blueprint,project)),caseSummary(actor,project),
+      releaseGroup("Changes",impact(live.blueprint,project,sources(project))),caseSummary(actor,project),
     ].filter(group=>group.rows.length)
   }
   async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession) {

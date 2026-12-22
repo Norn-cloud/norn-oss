@@ -2,7 +2,7 @@ import ts from "typescript"
 import type { SourceRule, SourceTest } from "../exact/studio-schema.ts"
 import { isCurrency } from "../exact/work-items.ts"
 import { formatNumber } from "../exact/record-model.ts"
-import { formulaKeys, formulaText, formulaWords, measureOf, comparableMeasures, numeric, parseFormula, recordCurrency, sameFormula, type Formula, type FormulaOp, type Measure } from "../exact/formula.ts"
+import { amountText, formulaKeys, formulaText, formulaWords, measureOf, comparableMeasures, numeric, parseFormula, recordCurrency, sameFormula, type Formula, type FormulaOp, type Measure } from "../exact/formula.ts"
 import type { CellOperator, RuleRow } from "../exact/rule-table.ts"
 import type { SourceModule } from "./source-modules.ts"
 
@@ -228,22 +228,28 @@ export const sameTest = (left: SourceTest, right: SourceTest) => canonical(left)
 const settledWith = (edit: SourceRule, source: SourceTest) => [edit.source, edit.next].some(known => known && sameTest(known, source))
 
 const signs = { gt: "is above", ge: "is at least", lt: "is below", le: "is at most", eq: "is", ne: "is not", present: "has a value", empty: "is empty" } as const
-export function testWords(test: SourceTest) {
-  const named = (key: string) => formulaWords(parseFormula(key), words)
-  return test.off ? "off" : test.conditions.map(item => [named(item.field), signs[item.operator], item.operator === "present" || item.operator === "empty" ? "" : item.other ? named(item.value).toLowerCase() : /^-?\d+(\.\d+)?$/.test(item.value) ? formatNumber(item.value) : item.value].filter(Boolean).join(" ")).join(test.either ? " or " : " and ")
+export function testWords(test: SourceTest, fields: readonly Measure[] = []) {
+  const known = new Map(fields.map(field => [field.key, field]))
+  const measure = (key: string) => formulaKeys(parseFormula(key)).every(field => known.has(field)) ? measureOf(parseFormula(key), known) : undefined
+  const named = (key: string) => measure(key)?.label ?? formulaWords(parseFormula(key), words)
+  const valued = (key: string, value: string) => {
+    const field = measure(key)
+    return field ? amountText(field, value) : /^-?\d+(\.\d+)?$/.test(value) ? formatNumber(value) : value
+  }
+  return test.off ? "off" : test.conditions.map(item => [named(item.field), signs[item.operator], item.operator === "present" || item.operator === "empty" ? "" : item.other ? named(item.value).toLowerCase() : valued(item.field, item.value)].filter(Boolean).join(" ")).join(test.either ? " or " : " and ")
 }
-
-export function sourceRuleChanges(before: readonly SourceRule[], after: readonly SourceRule[]): string[] {
+export function sourceRuleChanges(before: readonly SourceRule[], after: readonly SourceRule[], fields: (object: string) => readonly Measure[] | undefined = () => undefined): string[] {
+  const told = (rule: SourceRule, test: SourceTest = rule) => testWords(test, fields(rule.object))
   const same = (rule: SourceRule) => (item: SourceRule) => item.object === rule.object && item.key === rule.key
   const title = (rule: SourceRule) => "rule " + rule.label + " in " + words(rule.object.slice(rule.object.indexOf(".") + 1))
   return [
     ...after.flatMap(rule => {
       const old = before.find(same(rule)), was = old ?? rule.source
-      if (!was) return ["Add " + title(rule) + " (refuses when " + testWords(rule) + ")."]
+      if (!was) return ["Add " + title(rule) + " (refuses when " + told(rule) + ")."]
       if (old && sameTest(old, rule) && old.label === rule.label) return []
-      return ["Change " + title(rule) + ": refuses when " + testWords(was) + " → " + testWords(rule) + "."]
+      return ["Change " + title(rule) + ": refuses when " + told(rule, was) + " → " + told(rule) + "."]
     }),
-    ...before.filter(rule => !after.some(same(rule))).map(rule => rule.source ? "Use the source again for " + title(rule) + ": refuses when " + testWords(rule) + " → " + testWords(rule.source) + "." : "Remove " + title(rule) + " (refuses when " + testWords(rule) + ")."),
+    ...before.filter(rule => !after.some(same(rule))).map(rule => rule.source ? "Use the source again for " + title(rule) + ": refuses when " + told(rule) + " → " + told(rule, rule.source) + "." : "Remove " + title(rule) + " (refuses when " + told(rule) + ")."),
   ]
 }
 

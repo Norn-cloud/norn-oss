@@ -103,16 +103,18 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     [mine.elsewhere, "{count} left out: they stop before this rule is reached."],
   ]) : [])
 
-  const columned = new Set(sheet.rows.flatMap(row => row.parts.map(part => part.field))), used = sheet.measures.filter(field => columned.has(field.key))
+  const columned = new Set(sheet.rows.flatMap(row => row.parts.map(part => part.field))), used = sheet.measures.filter(field => columned.has(field.key)).sort((left, right) => Number(!!right.formula) - Number(!!left.formula))
   const choices: GridOption[] = sheet.actions.map(item => ({ value: item.id, label: behaviorText(item.label, locale) }))
   const people: GridOption[] = [["", "Anyone"], ["creator", "Who created it"], ["updater", "Who last changed it"], ["both", "Who created or changed it"]].map(([value, label]) => ({ value: value!, label: say(label!) }))
   const origins = new Map(sheet.origins.map(item => [item.row, item]))
+  const allowed = (part: RulePart) => say((measured(part.field).kind === "date" && dateAllows[part.operator]) || allows[part.operator], { name: measured(part.field).label, value: against(measured(part.field), part) })
+  const stated = (parts: RulePart[], either: boolean) => parts.length === 1 ? allowed(parts[0]!).replace(/\.$/, "") : spoken(parts, either)
   const words = sheet.rows.map((row): RuleWords => {
     const origin = origins.get(row.key), [only] = row.parts, sole = row.parts.length === 1 && !row.person && only
     const who = origin && { name: origin.person, date: origin.at }
-    const source = origin?.source.length ? spoken(origin.source, row.either) : "", before = origin?.before.length ? spoken(origin.before, row.either) : ""
+    const source = origin?.source.length ? stated(origin.source, row.either) : "", before = origin?.before.length ? stated(origin.before, row.either) : ""
     return {
-      row: row.key, state: origin?.state ?? "", needs: sole ? say((measured(only.field).kind === "date" && dateAllows[only.operator]) || allows[only.operator], { name: measured(only.field).label, value: against(measured(only.field), only) }) : "",
+      row: row.key, state: origin?.state ?? "", needs: sole ? allowed(only) : "",
       story: !origin || origin.state === "source" ? "" : origin.state === "clash" ? source ? say("The source changed this rule too. It now says: {rule}. Publishing waits until you choose.", { rule: source }) : say("The source no longer has this rule. Publishing waits until you choose.")
         : say(origin.state === "added" ? "Added by {name} on {date}." : "Changed by {name} on {date}.", who!) + (source ? " " + say("The source says: {rule}.", { rule: source }) : "") + (before && before !== source ? " " + say("Before this change: {rule}.", { rule: before }) : ""),
       money: row.parts.some(part => !part.other && measured(part.field).currency === recordCurrency) ? say("Each record keeps its own currency, so this amount is in whichever currency the record uses. Add a rule that refuses other currencies to fix it to one.") : "",
@@ -125,7 +127,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     { id: "order", label: "#", kind: "text", width: 92, editor: "custom" },
     ...((tried || looking) && !narrow ? [{ id: "past", label: say("Would refuse"), kind: "text" as const, width: 104, editor: "custom" as const }] : []),
     ...(narrow ? [outcome] : []),
-    { id: "on", label: say("Action"), kind: "text", width: choices.some(choice => choice.label.length > 12) ? 140 : 108, editor: "choice", options: choices },
+    { id: "on", label: say("Action"), kind: "text", width: choices.some(choice => choice.label.length > 24) ? 176 : choices.some(choice => choice.label.length > 12) ? 140 : 108, editor: "choice", options: choices },
     ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: field.formula || field.kind === "money" ? 152 : 112, editor: "custom" })),
     ...(personal ? [{ id: "person", label: say("And the person is"), kind: "text" as const, width: 196, editor: "choice" as const, options: people }] : []),
     { id: "add", label: say("More"), kind: "text", width: 92, editor: "custom" },
