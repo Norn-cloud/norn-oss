@@ -137,6 +137,7 @@ component GridValue
     row: string
     id: string
     first: bool
+    tall: bool
     active: bool
     selected: bool
     editing: bool
@@ -162,9 +163,9 @@ component GridValue
           GridField(cell=cell, label=cell.label, place=`${id}-field`, commit=commit, cancel=cancel, tid=`${tid}-${row}-${cell.id}`)
       else if cell.editor == "switch"
         view flex=1 display="flex" align-items="center" padding="0 space.lg" border-radius="radius.row" box-shadow=(active ? "inset 0 0 0 2px rail.focus" : "none")
-          input type="checkbox" role="switch" checked=(cell.value == "true") change=flip disabled=cell.disabled tabindex=-1 retainFocus=true aria-label=cellLabel(cell) testId=`${tid}-cell-${row}-${cell.id}`
+          input type="checkbox" role="switch" accent-color="viz.remainder" checked=(cell.value == "true") change=flip disabled=cell.disabled tabindex=-1 retainFocus=true aria-label=cellLabel(cell) testId=`${tid}-cell-${row}-${cell.id}`
       else if cell.editor != "" or cell.kind == "action" or cell.ref != ""
-        button press=pressed tabindex=-1 retainFocus=true aria-disabled=cell.disabled aria-haspopup=(cell.editor == "choice" ? "listbox" : "false") aria-busy=(cell.mark == "saving") aria-label=cellLabel(cell) display="flex" flex-direction="column" align-items=(cell.numeric ? "flex-end" : "flex-start") justify-content="center" gap="space.hair" flex=1 min-width=0 min-height=(cell.kind == "action" ? "segment.compact" : "size.row") box-sizing="border-box" padding=(cell.kind == "action" or cell.note != "" ? "space.sm space.md" : "0 space.lg") border-width=0 border-radius="radius.row" background-color=(selected ? "surface.selection" : "transparent") box-shadow=(active or selected ? "inset 0 0 0 2px rail.focus" : "none") cursor=(cell.disabled ? "default" : "pointer") text-align="start" opacity=(cell.mark == "saving" ? 0.6 : 1) testId=(cell.ref == "" ? `${tid}-cell-${row}-${cell.id}` : `${tid}-${cell.ref}`)
+        button press=pressed tabindex=-1 retainFocus=true aria-disabled=cell.disabled aria-haspopup=(cell.editor == "choice" ? "listbox" : "false") aria-busy=(cell.mark == "saving") aria-label=cellLabel(cell) display="flex" flex-direction=(tall ? "column" : "row") align-items=(!tall ? "center" : cell.numeric ? "flex-end" : "flex-start") justify-content=(tall ? "center" : cell.numeric ? "flex-end" : "flex-start") gap=(tall ? "space.hair" : "space.md") flex=1 min-width=0 min-height=(cell.kind == "action" and !tall ? "size.row" : cell.kind == "action" ? "segment.compact" : "size.row") box-sizing="border-box" padding=(cell.kind == "action" or cell.note != "" ? "space.sm space.md" : "0 space.lg") border-width=0 border-radius="radius.row" background-color=(selected ? "surface.selection" : "transparent") box-shadow=(active or selected ? "inset 0 0 0 2px rail.focus" : "none") cursor=(cell.disabled ? "default" : "pointer") text-align="start" opacity=(cell.mark == "saving" ? 0.6 : 1) testId=(cell.ref == "" ? `${tid}-cell-${row}-${cell.id}` : `${tid}-${cell.ref}`)
           :hover
             background-color="fill.hover"
           if cell.kind == "action"
@@ -182,14 +183,14 @@ component GridValue
           else
             text cell.text max-width="100%" min-width=0 font="type.row" color=(cell.ref != "" ? "ink.indigo" : cell.tone != "" ? cellInk(cell.tone) : cell.full == "" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric="tabular-nums" direction=(cell.numeric or cell.kind == "date" ? "ltr" : "inherit")
           if cell.note != ""
-            text cell.note font="type.meta" color=(cell.tone == "rose" and cell.kind != "action" ? "ink.rose" : "ink.muted") padding=(cell.kind == "action" ? "0 space.md" : "0") white-space="normal" overflow-wrap="anywhere"
+            text cell.note font="type.meta" color=(cell.tone == "rose" and cell.kind != "action" ? "ink.rose" : "ink.muted") padding=(cell.kind == "action" and tall ? "0 space.md" : "0") min-width=0 white-space=(tall ? "normal" : "inherit") overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
           if cell.reason != "" and active
             text cell.reason font="type.meta" color="ink.primary" padding=(cell.kind == "action" ? "0 space.md" : "0") white-space="normal" overflow-wrap="anywhere"
       else
         view flex=1 min-width=0 display="flex" align-items="center" gap="space.sm" padding="space.sm space.lg" border-radius="radius.row" box-shadow=(active ? "inset 0 0 0 2px rail.focus" : "none")
           if cell.tone != ""
             view width="space.sm" height="space.sm" flex-shrink=0 border-radius="radius.pill" background-color=chartInk(cell.tone) aria-hidden=true
-          column flex=1 min-width=0
+          view display="flex" flex-direction=(tall ? "column" : "row") align-items=(tall ? "stretch" : "baseline") gap=(tall ? "0px" : "space.md") flex=1 min-width=0
             text cell.text font="type.row" color=(cell.full == "" ? "ink.muted" : "ink.primary") min-width=0 white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
             if cell.note != ""
               text cell.note font="type.meta" color="ink.muted" min-width=0 white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
@@ -233,9 +234,10 @@ component GridLine
           button press=fold disabled=(row.fold == "") tabindex=-1 retainFocus=true aria-expanded=(row.fold == "open") aria-label=joined([row.label, row.note, row.tag]) display="flex" align-items="center" gap="space.md" flex="0 1 auto" min-width=0 padding="space.sm space.lg" border-width=0 background-color="transparent" color="ink.primary" cursor="pointer" text-align="start" position="sticky" inset-inline-start=0 testId=`${tid}-fold-${row.key}`
             if row.fold != ""
               image (row.fold == "open" ? glyph("dropdown") : glyphDir("forward", rtl ? "rtl" : "ltr")) class=IconControl color="ink.muted" aria-hidden=true
-            text row.label font="type.strong" color="ink.primary" overflow-wrap="anywhere"
-            if row.note != ""
-              text row.note font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"
+            row flex="0 1 auto" min-width=0 flex-wrap="wrap" align-items="center" gap="0px space.md"
+              text row.label font="type.strong" color="ink.primary" max-width="100%" overflow-wrap="anywhere"
+              if row.note != ""
+                text row.note font="type.meta" color="ink.muted" max-width="100%" overflow-wrap="anywhere"
             if row.tag != ""
               text row.tag font="type.meta" color="ink.primary" flex-shrink=0 padding="space.hair space.md" border-radius="radius.pill" background-color="viz.neutral.soft"
     else
@@ -262,14 +264,14 @@ component GridLine
                 button press=fold tabindex=-1 retainFocus=true aria-expanded=(row.fold == "open") aria-label=(row.fold == "open" ? `${t("Collapse")} ${c.full}` : `${t("Expand")} ${c.full}`) width="segment.desktop" flex-shrink=0 display="flex" align-items="center" justify-content="center" border-width=0 background-color="transparent" cursor="pointer" testId=`${tid}-fold-${row.key}`
                   image (row.fold == "open" ? glyph("dropdown") : glyphDir("forward", rtl ? "rtl" : "ltr")) class=IconControl color="ink.muted" aria-hidden=true
             if plainCell(c)
-              text c.text id=`${tid}-at-${at}-0` role="gridcell" align-self="center" flex=1 min-width=0 padding=(tree ? "space.sm space.lg space.sm 0px" : "space.sm space.lg") font="type.row" font-weight="inherit" color=(c.full == "" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" box-shadow=(active == 0 ? "inset 0 0 0 2px rail.focus" : "none") title=c.full
+              text c.text id=`${tid}-at-${at}-0` role="gridcell" align-self="center" flex=1 min-width=0 padding="space.sm space.lg" font="type.row" font-weight="inherit" color=(c.full == "" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" box-shadow=(active == 0 ? "inset 0 0 0 2px rail.focus" : "none") title=c.full
             else
-              GridValue(cell=c, row=row.key, id=`${tid}-at-${at}-0`, first=true, active=(active == 0), selected=(column == c.id), editing=(editing == c.id), act=act, edit=edit, commit=commit(row.key, c.id), cancel=cancel, tid=tid)
+              GridValue(cell=c, row=row.key, id=`${tid}-at-${at}-0`, first=true, tall=wrap, active=(active == 0), selected=(column == c.id), editing=(editing == c.id), act=act, edit=edit, commit=commit(row.key, c.id), cancel=cancel, tid=tid)
         for c, i in row.cells.slice(1) key=c.id
           if plainCell(c)
             text c.text id=`${tid}-at-${at}-${i + 1}` role="gridcell" align-self="center" flex-grow=1 flex-shrink=0 flex-basis=c.width min-width=0 box-sizing="border-box" padding="space.sm space.lg" font="type.row" font-weight="inherit" color=(c.full == "" ? "ink.muted" : "ink.primary") white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere" font-variant-numeric="tabular-nums" direction=(c.numeric or c.kind == "date" ? "ltr" : "inherit") text-align=(c.numeric == rtl ? "left" : "right") box-shadow=(active == i + 1 ? "inset 0 0 0 2px rail.focus" : "none") title=c.full
           else
-            GridValue(cell=c, row=row.key, id=`${tid}-at-${at}-${i + 1}`, first=false, active=(active == i + 1), selected=(column == c.id), editing=(editing == c.id), act=act, edit=edit, commit=commit(row.key, c.id), cancel=cancel, tid=tid)
+            GridValue(cell=c, row=row.key, id=`${tid}-at-${at}-${i + 1}`, first=false, tall=wrap, active=(active == i + 1), selected=(column == c.id), editing=(editing == c.id), act=act, edit=edit, commit=commit(row.key, c.id), cancel=cancel, tid=tid)
         if drop != ""
           view position="absolute" inset-inline-start=0 inset-inline-end=0 height="focus.ring" top=(drop == "above" ? "0px" : "auto") bottom=(drop == "above" ? "auto" : "0px") z-index=3 background-color="rail.focus" pointer-events="none" aria-hidden=true
 
@@ -577,6 +579,8 @@ component Grid
                 if i == 0 and selectable
                   view width="segment.compact" flex-shrink=0 display="flex" align-items="center" justify-content="center"
                     input type="checkbox" checked=(everything and picked.length == 0) change=toggleAll disabled=!ready aria-label=t("Select all rows") testId=`${tid}-all`
+                if i == 0 and grid.tree
+                  view width="segment.desktop" flex-shrink=0
                 button press=headed(c) aria-disabled=(!ready or (!c.sortable and !c.press)) tabindex=-1 retainFocus=true display="flex" flex-direction="column" justify-content="center" align-items=(c.numeric ? "flex-end" : "flex-start") flex=1 min-width=0 box-sizing="border-box" padding="0 space.lg" border-width=0 border-radius="radius.row" background-color="transparent" box-shadow=(marked and row == -1 and col == i ? "inset 0 0 0 2px rail.focus" : "none") cursor=(c.sortable or c.press ? "pointer" : "default") aria-label=(c.sort == "asc" ? `${c.label}, ${t("sorted ascending")}` : c.sort == "desc" ? `${c.label}, ${t("sorted descending")}` : joined([c.label, c.note])) title=c.label testId=`${tid}-head-${c.id}`
                   row gap="space.xs" align-items="center" max-width="100%" min-width=0
                     text c.label font="type.meta" font-weight=500 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color=(c.sort == "" and !c.press ? "ink.muted" : "ink.primary")
@@ -615,7 +619,7 @@ component Grid
           if growing
             button class=PillAction press=more testId=`${tid}-more`
               text t("Show more")
-      column id=`${tid}-menu` popover="auto" role="listbox" tabindex=-1 key=menuKey toggle=menuToggled aria-label=menuLabel aria-activedescendant=`${tid}-option-${menuAt}` position-area="block-end span-inline-end" position-try-fallbacks="flip-block" margin="space.xs 0px" min-width="expression.menu" max-width="90vw" max-height="50vh" overflow-y="auto" box-sizing="border-box" padding="space.xs" gap="space.hair" border-width="space.hair" border-style="solid" border-color="line.border" border-radius="radius.card" background-color="surface.raised" box-shadow="shadow.overlay" testId=`${tid}-menu`
+      column id=`${tid}-menu` popover="auto" role="listbox" tabindex=-1 outline="none" key=menuKey toggle=menuToggled aria-label=menuLabel aria-activedescendant=`${tid}-option-${menuAt}` position-area="block-end span-inline-end" position-try-fallbacks="flip-block" margin="space.xs 0px" min-width="expression.menu" max-width="90vw" max-height="50vh" overflow-y="auto" box-sizing="border-box" padding="space.xs" gap="space.hair" border-width="space.hair" border-style="solid" border-color="line.border" border-radius="radius.card" background-color="surface.raised" box-shadow="shadow.overlay" testId=`${tid}-menu`
         for o, i in menuOptions key=o.value
           button id=`${tid}-option-${i}` role="option" aria-selected=(o.value == menuValue) tabindex=-1 retainFocus=true press=pickOption(o.value) display="flex" align-items="center" gap="space.md" width="100%" min-height="segment.desktop" box-sizing="border-box" padding="space.sm space.md" border-width=0 border-radius="radius.row" background-color=(i == menuAt ? "fill.hover" : "transparent") color="ink.primary" cursor="pointer" text-align="start" testId=`${tid}-option-${o.value}`
             :hover

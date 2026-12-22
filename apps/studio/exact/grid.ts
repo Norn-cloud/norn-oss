@@ -357,7 +357,7 @@ export function gridData(source: GridSource, options: GridOptions): GridData {
     const label = source.columns[0]!
     const sum = totals.get("")
     if (!sum || label.total) throw TypeError("A total row needs a label column and a column with totals")
-    foot.push(line({ key: "@total", values: { ...sum, [label.id]: { value: options.total, text: options.total, ref: "", editor: "" as const } } }, 0, "", false))
+    foot.push(line({ key: "@total", values: { ...Object.fromEntries(source.columns.map(c => [c.id, { value: null, text: "", editor: "" as const }])), ...sum, [label.id]: { value: options.total, text: options.total, ref: "", editor: "" as const } } }, 0, "", false))
   }
   return { state, text: "text" in part ? part.text : "", retry: part.kind === "error" && part.retry, columns, rows, foot, total: flat ? flat.count : count, shown: rows.reduce((n, r) => n + (r.kind === "data" ? 1 : 0), 0),
     start, extent: options.start === undefined ? rows.length : count, hasMore: state === "ready" && end < count, sortBy, sortDir,
