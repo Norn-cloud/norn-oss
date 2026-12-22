@@ -153,7 +153,7 @@ fn rowKey(rows: ScheduleRow[], row: number): string = match first(rows.slice(max
 fn dayName(days: ScheduleDay[], col: number): string = match first(days.slice(max(0, col), max(0, col) + 1)) { case some(d) => d.full, case none => "" }
 fn plainDay(days: ScheduleDay[], col: number): string = match first(days.slice(max(0, col), max(0, col) + 1)) { case some(d) => d.plain, case none => "" }
 fn spotCol(s: ScheduleSpot, schedule: ScheduleData): number = schedule.span == 1 ? 0 : floor((s.start - schedule.low) / 86400000)
-fn spotPlace(s: ScheduleSpot, schedule: ScheduleData): string = [s.row != s.block.row ? rowName(schedule.rows, s.row) : "", s.start == s.block.start ? "" : schedule.span == 1 ? clockText(s.start) : plainDay(schedule.days, spotCol(s, schedule))].filter(part => part != "").join(", ")
+fn spotPlace(s: ScheduleSpot, schedule: ScheduleData): string = [s.row != s.block.row ? rowName(schedule.rows, s.row) : "", s.start == s.block.start ? "" : schedule.span == 1 ? clockText(s.start) : plainDay(schedule.days, spotCol(s, schedule))].filter(part => part != "").join(t(", "))
 fn personRow(rows: ScheduleRow[], row: number): bool = rows.slice(max(0, row), max(0, row) + 1).filter(r => r.mark.shape == "circle").length > 0
 fn moveSaid(s: ScheduleSpot, schedule: ScheduleData): string = !personRow(schedule.rows, s.block.row) ? (s.other != "" ? t("Swap {block} on {day} in {from} with {other}", block=s.block.label, day=plainDay(schedule.days, s.block.col), from=rowName(schedule.rows, s.block.row), other=rowName(schedule.rows, s.row)) : t("Move {block} on {day} from {from} to {place}", block=s.block.label, day=plainDay(schedule.days, s.block.col), from=rowName(schedule.rows, s.block.row), place=spotPlace(s, schedule))) : s.other != "" ? t("Swap {person}’s {block} on {day} with {other}", person=rowName(schedule.rows, s.block.row), block=s.block.label, day=plainDay(schedule.days, s.block.col), other=rowName(schedule.rows, s.row)) : t("Move {person}’s {block} on {day} to {place}", person=rowName(schedule.rows, s.block.row), block=s.block.label, day=plainDay(schedule.days, s.block.col), place=spotPlace(s, schedule))
 
@@ -242,6 +242,10 @@ component Schedule
     scrollIntoView(aimed, block="nearest", inline="nearest")
   task follows when inside and !compact key=`${aimed}:${spot}:${hereRow}:${hereCol}`
     change(settle)
+  action choose
+    focus(single ? `${tid}-to-row-trigger` : `${tid}-to-day-trigger`)
+  task asks when asked != "" key=asked
+    change(choose)
   task shows when refused and compact key=notice
     change(settle)
   action open(b: ScheduleBlock)
@@ -460,6 +464,7 @@ component Schedule
     if movable(b)
       said = ""
       asked = b.id
+      at = b.id
       toCol = `${b.col}`
       toRow = `${b.row}`
     else
@@ -474,11 +479,13 @@ component Schedule
     toRow = id
   action close
     asked = ""
+    focus(compact ? `${tid}-ask-${at}` : `${tid}-port`)
   action confirm
     match first(askedBlock)
       case some(b)
         let day = match first(schedule.days.filter(d => `${d.col}` == toCol)) { case some(d) => (d.col - b.col) * 86400000, case none => 0 }
         let row = match first(schedule.rows.filter(r => `${r.at}` == toRow)) { case some(r) => r.at, case none => b.row }
+        focus(compact ? `${tid}-ask-${b.id}` : `${tid}-port`)
         propose(b, row, b.start + day, "")
       case none
         asked = ""
@@ -598,7 +605,7 @@ component Schedule
                         row flex="1 1 0px" min-width=0 box-sizing="border-box" align-items="center" padding="0 space.md" overflow="hidden"
                           ScheduleNeedLine(seat=c, brief=true, tid=`${tid}-shift-${f.id}-${c.col}`)
         for b in askedBlock key=b.id
-          column gap="space.md" flex-shrink=0 min-width=0 padding="space.lg" border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" role="group" aria-label=`${t("Move")} ${b.label}` testId=`${tid}-panel`
+          column position=(compact ? "sticky" : "static") bottom="space.sm" z-index=4 gap="space.md" flex-shrink=0 min-width=0 padding="space.lg" border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" role="group" aria-label=`${t("Move")} ${b.label}` testId=`${tid}-panel`
             text `${rowName(schedule.rows, b.row)} · ${b.label} · ${b.hours}` font="type.strong" color="ink.primary" overflow-wrap="anywhere"
             row gap="space.md" align-items="flex-end" flex-wrap="wrap" min-width=0
               if !single
@@ -606,8 +613,8 @@ component Schedule
                   text t("Day") font="type.meta" color="ink.muted"
                   OptionControl(options=schedule.dayChoices, selected=toCol, label=t("Day"), pick=pickCol, tid=`${tid}-to-day`)
               column gap="space.xs" flex="1 1 200px" min-width=0
-                text label font="type.meta" color="ink.muted"
-                OptionControl(options=schedule.rowChoices, selected=toRow, label=label, pick=pickRow, tid=`${tid}-to-row`)
+                text t("To") font="type.meta" color="ink.muted"
+                OptionControl(options=schedule.rowChoices, selected=toRow, label=t("To"), pick=pickRow, tid=`${tid}-to-row`)
               row gap="space.sm" flex=(compact ? "1 1 100%" : "0 0 auto") justify-content="flex-end"
                 button class=PillAction press=close testId=`${tid}-cancel`
                   text t("Cancel")
@@ -680,13 +687,14 @@ component ScheduleChip
           text block.label font="type.label" color=identityInk(block.tone) text-decoration=(block.change == "was" ? "line-through" : "none") flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if block.change != "" and single
             text changeWord(block.change) font="type.meta" color=identityInk(block.tone) flex-shrink=0 white-space="nowrap"
-          else if block.change != ""
-            image glyph(changeIcon(block.change)) class=IconMicro color=identityInk(block.tone) aria-hidden=true testId=`${tid}-change-${block.id}`
           if block.locked
             image glyph("lock") class=IconSmall color=identityInk(block.tone) aria-hidden=true
           if block.problem != ""
             image glyph("alert") class=IconSmall color="viz.rose" aria-hidden=true
-        text block.hours font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" align-self="flex-start" max-width="100%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        row gap="space.xs" align-items="center" justify-content="space-between" min-width=0
+          text block.hours font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          if block.change != "" and !single
+            image glyph(changeIcon(block.change)) class=IconMicro color=identityInk(block.tone) aria-hidden=true testId=`${tid}-change-${block.id}`
 
 component ScheduleGhost
   props
@@ -794,7 +802,7 @@ component ScheduleDayRow
               if stuckNote(b, moves) != ""
                 text stuckNote(b, moves) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-stuck-${b.id}`
           if movable(b)
-            button class=PillAction press=ask(b) aria-label=`${t("Move")} ${b.label}, ${person.label}` testId=`${tid}-ask-${b.id}`
+            button id=`${tid}-ask-${b.id}` class=PillAction press=ask(b) aria-label=`${t("Move")} ${b.label}, ${person.label}` testId=`${tid}-ask-${b.id}`
               text t("Move")
           if locks and b.change != "was"
             button class=PillAction press=lock(b) aria-label=`${b.locked ? t("Unlock") : t("Lock")} ${b.label}, ${person.label}` title=(b.locked ? t("Unlock") : t("Lock")) testId=`${tid}-lock-${b.id}`
