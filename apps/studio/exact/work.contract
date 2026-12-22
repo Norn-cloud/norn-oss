@@ -2049,6 +2049,7 @@ component WorkSteps
   state gate = ""
   state seenLang = ""
   state renewing = false
+  state doubtful = false
   mutation asked as shape HeldDraft then renew
   mutation watched as shape HeldDraft then heed
   mutation kept as shape HeldDraft then store
@@ -2118,14 +2119,18 @@ component WorkSteps
           gate = "updated"
         shelve("")
   action watch
-    if confirming and !busy
+    if !busy
       send watched = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale=writing.lang))
+  action doubt
+    doubtful = true
+    watch()
   task watching when confirming and !busy
     every(5000, watch)
   action heed
     let found = match watched { case some(r) => r.gate, case none => "" }
-    if confirming and !busy and found != ""
+    if !busy and found != "" and (confirming or doubtful)
       restate(found)
+    doubtful = false
   action renew
     restate(match asked { case some(r) => r.gate, case none => "" })
   action restate(found: string)
@@ -2170,6 +2175,7 @@ component WorkSteps
       scrollIntoView("work-form", block="nearest")
     else
       focus("work-check")
+      doubt()
   action revise
     if !busy
       prepared = none
@@ -2209,6 +2215,7 @@ component WorkSteps
             prepared = none
             remember([])
             focus("work-check")
+            doubt()
           else
             shelve("")
             done(result.message, result.receipt, result.after, result.status, step.id, step.label, result.about, result.record, result.page)
