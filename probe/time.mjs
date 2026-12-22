@@ -24,7 +24,10 @@ const seen = {}
 const add = (site, k, v) => ((seen[site] ??= {})[k] ??= []).push(v)
 const title = w => `(document.querySelector('[data-testid="work-title"]')?.textContent ?? "").includes(${JSON.stringify(w)})`
 const rows = `document.querySelector('[data-testid^="order-row-"]')`
-for (let run = 0; run < 21; run++) for (const [site, port] of Object.entries(sites)) {
+servers.push(serve(here + "blank", 4874, () => null))
+sites["Blank page"] = 4874
+const turn = run => { const all = Object.entries(sites); return all.map((_, i) => all[(i + run) % all.length]) }
+for (let run = 0; run < 21; run++) for (const [site, port] of turn(run)) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
   page.setDefaultTimeout(15000)
@@ -34,7 +37,7 @@ for (let run = 0; run < 21; run++) for (const [site, port] of Object.entries(sit
   await cdp.send("Network.enable"); await cdp.send("Performance.enable"); await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 100 })
   const cost = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map(m => [m.name, m.value]))
   const split = (name, a, b) => { for (const k of ["ScriptDuration", "RecalcStyleDuration", "LayoutDuration"]) add(site, `${name}: ${k.replace("Duration", "").toLowerCase()}`, (b[k] - a[k]) * 1000); add(site, `${name}: layouts`, b.LayoutCount - a.LayoutCount) }
-  const profile = run === 20
+  const profile = false
   if (profile) await cdp.send("Profiler.start")
   cdp.on("Network.responseReceived", e => files.set(e.requestId, e.response.url.replace(/^http:..[^/]*/, "")))
   cdp.on("Network.loadingFinished", e => { bytes += e.encodedDataLength; if (run === 1 && !(files.get(e.requestId) ?? "data:").startsWith("data:")) console.log(site, Math.round(e.encodedDataLength), files.get(e.requestId)) })
@@ -63,10 +66,11 @@ for (let run = 0; run < 21; run++) for (const [site, port] of Object.entries(sit
       if (profile) report(site + " " + name, (await cdp.send("Profiler.stop")).profile)
       else if (run) split(name, before, await cost())
       const [work, painted] = await page.evaluate(() => done)
-      if (run && !profile) { add(site, name + ", work", work); add(site, name + ", painted", painted) }
+      if (run) { add(site, name + ", work", work); add(site, name + ", painted", painted) }
       await page.waitForTimeout(150)
     }
-    if (run && !profile) { add(site, "bytes received", base.bytes); add(site, "first paint", base.fcp); add(site, "rows shown", base.rows); add(site, "rows in page", base.mounted); add(site, "elements", base.elements) }
+    if (run) { add(site, "bytes received", base.bytes); add(site, "first paint", base.fcp); add(site, "rows shown", base.rows); add(site, "rows in page", base.mounted); add(site, "elements", base.elements) }
+    if (port === 4874) { await context.close(); continue }
     const nav = id => page.locator(`[data-testid="page-operations-${id}"], [data-testid="applet-${id}"], [data-testid="pin-operations-${id}"]`).first()
     await act("page switch, first", nav("Flagged"), title("lagged"))
     await shot("flagged")
