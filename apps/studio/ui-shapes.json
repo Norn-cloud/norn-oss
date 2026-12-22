@@ -35,9 +35,7 @@
       "WorkspaceFrame"
     ],
     "table": [
-      "AccessMatrixView",
       "DecisionTable",
-      "DirectDuties",
       "HairlineTable",
       "RecordTable",
       "RecordTableEntry",

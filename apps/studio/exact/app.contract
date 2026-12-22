@@ -8,7 +8,7 @@ use Viewport, Language, ShellLinks, Title from "./app-frame.contract"
 use ShellState, PageNotice, ShellBoot, SkeletonPage, PageCanvas from "./shell.contract"
 use ActionRefusal from "./action.contract"
 use Profile, SessionResult, Preferences, OrganizationSwitcher, AccountEntry from "./app-account.contract"
-use SavedPage, Book, SavedDashboards, Operations, DashboardContent, LocalScreen from "./app-dashboards.contract"
+use SavedPage, Book, SavedDashboards, Operations, DashboardContent, LocalScreen, DashboardsEmpty from "./app-dashboards.contract"
 use ActionResult, CashDesk, OrderInbox, OrderDetail from "./app-orders.contract"
 use Connectors from "./app-connectors.contract"
 use Dataset, Studio from "./app-data.contract"
@@ -756,7 +756,7 @@ component App
                                       else if !current(previews)
                                         SkeletonPage(kind=(e.name == "order" ? "detail" : e.name == "operations" or e.name == "dashboard" or (e.name == "work" and e.params.page == "@route.drafts") ? "overview" : e.name == "studio" or e.name == "studioPage" ? "table" : "list"), still=viewport.prefersReducedMotion, tid="loading-rows")
                                       else if previews.length == 0
-                                        PageNotice(title=t("No dashboards yet"), detail="", urgent=false, tid="screens-empty")
+                                        DashboardsEmpty(canCreate=(c.work.local and canInspect))
                                       else
                                         match first(previews.filter(d => currentDraft == d.page.id))
                                           case none
@@ -764,7 +764,8 @@ component App
                                           case some(draft)
                                             column gap=16
                                               row align-items="center" gap=12 flex-wrap="wrap"
-                                                Title(label=draft.title, level=2, grow=true, tid="draft-title")
+                                                column flex=1 min-width=200
+                                                  Title(label=draft.title, level=2, grow=false, tid="draft-title")
                                                 if draft.ticket != ""
                                                   text (draft.revision == 1 ? t("New draft") : t("Proposed update")) font="type.meta" color="ink.amber"
                                                 text (draft.drawer ? t("Practice mode") : t("Sample data")) font="type.meta" color="ink.muted" testId=`screen-revision-${draft.revision}`
