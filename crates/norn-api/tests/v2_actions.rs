@@ -670,13 +670,22 @@ mod confidential_outcome {
             CellCommit, CellHost as _, FactExpectation, FactKey, FactMutation, FactWrite,
         };
         let mut f = count_fixture(true, true);
-        let set = f
+        let mut set = f
             .cell
             .owner()
             .read()
             .installed_definitions(None)
             .unwrap()
             .unwrap();
+        let mut docs: Vec<Value> = serde_json::from_str(&set.canonical_set).unwrap();
+        let begin = docs
+            .iter_mut()
+            .find(|doc| doc["artifactId"] == "treasury.begin_count.action")
+            .unwrap();
+        *begin
+            .pointer_mut("/payload/extensions/norn.v2~11.0.0/action/contract/bindings/0/mode")
+            .unwrap() = json!("consume");
+        set.canonical_set = serde_json::to_string(&docs).unwrap();
         let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
         let hosted = HostedCell::from_installed(&set, &demo_scope(), key, 60_000)
             .unwrap()
@@ -2060,7 +2069,7 @@ mod confidential_outcome {
         }
     }
 
-    fn shared_change() -> HostStore<NativeEngine> {
+    fn shared_change(changed: norn_cell::FactWriteRow) -> HostStore<NativeEngine> {
         let ty = norn_kernel::ACTION_CALL_TYPE;
         let mut store = revised_store(true, &[(0, "till", 1, 70), (1, "till", 2, 70)]);
         let first = store
@@ -2079,13 +2088,7 @@ mod confidential_outcome {
                 values: call.to_values(),
             }
         };
-        let vault = put_row(
-            "treasury.Vault",
-            "till",
-            [("label", 3_i64.into()), ("balance", 70_i64.into())],
-        );
-        let ledger = put_row("treasury.Ledger", "l1", [("note", "counted".into())]);
-        let rows = vec![vault, ledger, call("kim", "till"), call("sam", "other")];
+        let rows = vec![changed, call("kim", "till"), call("sam", "other")];
         store
             .commit(&writes("org_demo/dev".into(), 2 * DAY_MS, rows))
             .unwrap();
@@ -2102,19 +2105,26 @@ mod confidential_outcome {
             };
             activity(host, "auditor", &asked).unwrap()["entries"][0]["change"].clone()
         };
-        let open = dev_host(shared_change(), demo_scope(), TreasuryAuthz).unwrap();
+        let vault = put_row(
+            "treasury.Vault",
+            "till",
+            [("label", 3_i64.into()), ("balance", 70_i64.into())],
+        );
+        let open = dev_host(shared_change(vault.clone()), demo_scope(), TreasuryAuthz).unwrap();
         let change = named(&open, None);
         assert_eq!(change["attribution"], "recorded");
         assert_eq!(change["actions"], json!([taken("kim"), taken("sam")]));
         assert_eq!(named(&open, Some("sam")), change);
 
+        let counted = put_row("treasury.Ledger", "l1", [("note", "counted".into())]);
+        let filed = dev_host(shared_change(counted), demo_scope(), TreasuryAuthz).unwrap();
         let ledger = |actor: &str| {
             let asked = ActivityParams {
                 object_type: Some("treasury.Ledger".into()),
                 id: Some("l1".into()),
                 ..ActivityParams::default()
             };
-            activity(&open, actor, &asked).unwrap()["entries"][0]["change"].clone()
+            activity(&filed, actor, &asked).unwrap()["entries"][0]["change"].clone()
         };
         assert_eq!(
             ledger("auditor")["actions"],
@@ -2126,7 +2136,7 @@ mod confidential_outcome {
             (&json!("unclear"), &json!([]))
         );
 
-        let reserved = dev_host(shared_change(), demo_scope(), Reserved).unwrap();
+        let reserved = dev_host(shared_change(vault), demo_scope(), Reserved).unwrap();
         let change = named(&reserved, None);
         assert_eq!(change["attribution"], "recorded");
         assert_eq!(change["actions"], json!([taken("kim")]));

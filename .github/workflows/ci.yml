@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('{0}-push', github.ref_name) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name == 'push' && format('{0}-push', github.ref_name) || (github.event_name == 'merge_group' || contains(fromJSON('["main","staging","ui/product-train","product/integration"]'), github.head_ref || github.ref_name)) && format('run-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('branch-{0}', github.ref_name) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
 jobs:
   plan:
     name: plan

@@ -17,6 +17,9 @@ permissions: {}
 jobs:
   sample:
     runs-on: ubuntu-24.04
+    concurrency:
+      group: ${{ inputs.from_release && format('performance-release-{0}', github.run_id) || 'performance' }}
+      queue: max
     timeout-minutes: 180
     permissions:
       contents: read # Check out the measured revision.

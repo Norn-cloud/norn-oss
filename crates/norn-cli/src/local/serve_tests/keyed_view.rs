@@ -423,7 +423,7 @@ fn activity_lists_signed_changes_and_never_a_built_in_record() -> Test {
             entries
                 .first()
                 .and_then(|entry| entry.pointer("/change/actions/0/actor")),
-            Some(&json!("clerk"))
+            Some(&json!("user:clerk"))
         );
         assert_eq!(
             entries
