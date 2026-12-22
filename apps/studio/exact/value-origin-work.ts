@@ -1,7 +1,7 @@
 import { installedCatalog } from "./installed-views.ts"
 import type { GeneratedAction, GeneratedObject, MemberModel } from "./generated-model.ts"
 import { readHistory, type History } from "./record-history.ts"
-import { formatNumber, humanize, localInstant } from "./record-model.ts"
+import { formatNumber, humanize, viewerInstant } from "./record-model.ts"
 import { displayText } from "./record-surface.ts"
 import { flatRef, known, noRef, originLimit, section, shown, unavailableOrigin, valueRef, type Known, type OriginChange, type OriginInput, type OriginSource,
   type OriginStep, type OriginUse, type ValueOrigin, type ValueRef } from "./value-origin.ts"
@@ -226,7 +226,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const held = heldValue(object, item, row, field, locale)
   if (!held) return unavailableOrigin()
   const { stored } = held
-  const at = (ms: number) => localInstant(new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, -1), locale)
+  const at = (ms: number) => viewerInstant(ms, locale)
   const guarded = item.guarded ?? !!object?.fields.some(entry => entry.marking)
   const hidden = held.value.state === "hidden"
   const { history, state } = hidden ? { history: undefined, state: "hidden" as const } : await recordChanges(work, type, item, guarded)

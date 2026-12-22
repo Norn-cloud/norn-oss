@@ -1,6 +1,6 @@
 import type { AppField } from "./blueprint.ts"
 import { historyRows, displayText, valueKind } from "./record-surface.ts"
-import { stageLabel } from "./record-model.ts"
+import { stageLabel, viewerInstant } from "./record-model.ts"
 import type { CellRow, RecordSteps, WorkItem, WorkList } from "./work-items.ts"
 import { modelNamespace } from "./blueprint.ts"
 import { openWork, record } from "./work-session.ts"
@@ -21,7 +21,7 @@ const stepLimit = 40
 const bookkeeping = new Set(["id", "code", "label", "reference", "revision", "created_by", "updated_by", "updated_at"])
 
 export function buildVersions(doc: unknown, type: string, id: string, version: number, current: readonly CurrentField[],
-  steps: readonly VersionStep[], locale: string): RecordVersions {
+  steps: readonly VersionStep[], locale: string, shown = (at: string) => displayText("instant", at, [], locale)): RecordVersions {
   const rows = historyRows(doc, type, id)
   const { truncated, partial, days } = doc as { truncated?: unknown; partial?: unknown; days?: unknown }
   if (typeof truncated !== "boolean") throw Error("Invalid history")
@@ -61,7 +61,7 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
       return known === undefined ? { ...base, value: "", state: "unknown" } : { ...base, value: known, state: known ? "value" : "empty" }
     })
   })
-  const times = ascending.map(({ row }) => displayText("instant", row.recordedAt, [], locale))
+  const times = ascending.map(({ row }) => shown(row.recordedAt))
   const stops = ascending.map(({ row, step }, index): VersionStop => ({
     position: index + 1, version: row.version,
     at: times.indexOf(times[index]!) === times.lastIndexOf(times[index]!) ? times[index]! : times[index]!.replace(/\d\d:\d\d/, "$&" + row.recordedAt.slice(16, 19)), by: step?.by ?? "", step: step?.label ?? "",
@@ -127,5 +127,5 @@ export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>,
   }
   const current = app ? appFields(app.fields, app.values, app.staged, locale) : generatedFields(selected).filter(field => !selected.steps || !bookkeeping.has(field.id))
     .map(field => selected.steps && field.id === "stage" ? { ...field, label: "", kind: "stage", value: stageLabel(field.value) } : field)
-  return [{ ...buildVersions(doc, type, id, selected.version, current, steps, locale), state: "ready" }]
+  return [{ ...buildVersions(doc, type, id, selected.version, current, steps, locale, at => viewerInstant(Date.parse(at), locale)), state: "ready" }]
 }
