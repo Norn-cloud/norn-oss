@@ -172,6 +172,9 @@ const stepFields = ["record_ref", "revision", "step_label", "from_stage", "to_st
 const stepLog = (model: MemberModel, object: GeneratedObject) =>
   model.objects.find(entry => entry.type === object.domain + ".StepEvent" && entry.links.some(link => link.target === object.type))
 
+const retold = (object: GeneratedObject) => object.type === object.domain + ".StepEvent" &&
+  object.fields.some(field => field.key === "step_key" && inner(field.type).kind === "enum") ? ["step_label"] : []
+
 function stepped(model: MemberModel, object: GeneratedObject, row: CellRow, locale?: string): Pick<WorkItem, "steps"> {
   const { reference, revision } = row.values
   const events = stepLog(model, object)
@@ -337,7 +340,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const steps = detailSteps(object, state, events, value => stateWord(object, value), locale)
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at, shown: localDate(localDayOf(event.at), locale) }))
   const dates = steps.length ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
-  const used = new Set([...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && (shown.visual || locked) ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : [],
+  const used = new Set([...retold(object), ...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && (shown.visual || locked) ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : [],
     ...object.traces.flatMap(trace => trace.type !== object.type || trace.join.length || !events.length || model.actions.find(action => action.id === trace.action)?.bindings.some(binding => binding.mode === "produce" && binding.objectType === object.type) ? [] : [trace.at, trace.by])])
   const copies = new Map<string, GeneratedField>()
   const source = (field: GeneratedField): FactSource | null => {
@@ -805,7 +808,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     reveals.push({ label: "Reveal " + field.label.toLowerCase(), subject: field.label, objectType: spot.type, id: held.id, version: held.version, property: spot.property })
   const lifecycle = lifecycleOf(model, object, state, actions, offers)
   const steps = stepped(model, object, row, context.locale)
-  const headed = new Set([...steps.steps ? ["revision"] : [], ...state ? [statusKey(object)] : [], ...amount ? [amountField!.key] : [],
+  const headed = new Set([...retold(object), ...steps.steps ? ["revision"] : [], ...state ? [statusKey(object)] : [], ...amount ? [amountField!.key] : [],
     ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical).map(field => field.key)])
   return {
     id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
