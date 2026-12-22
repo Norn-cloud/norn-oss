@@ -9,8 +9,8 @@
 #include <stdatomic.h>
 #include <errno.h>
 extern void *__libc_malloc(size_t),*__libc_calloc(size_t,size_t),*__libc_realloc(void*,size_t),*__libc_memalign(size_t,size_t); extern void __libc_free(void*);
-#define D 48
-#define NS (1<<16)
+#define D 40
+#define NS (1<<18)
 #define NP (1<<20)
 #define STEP 16384
 typedef struct{uint64_t h;long live,peak,cum;int n;void*f[D];}Site; static Site *S; static int sn;
@@ -31,6 +31,6 @@ void*calloc(size_t a,size_t b){void*p=__libc_calloc(a,b);add(p,a*b);return p;}
 void*realloc(void*o,size_t n){del(o);void*p=__libc_realloc(o,n);add(p,n);return p;}
 int posix_memalign(void**r,size_t a,size_t n){void*p=__libc_memalign(a,n);if(!p)return ENOMEM;*r=p;add(p,n);return 0;}
 void*aligned_alloc(size_t a,size_t n){void*p=__libc_memalign(a,n);add(p,n);return p;}
-void prof_dump(void){ in=1; char o[512]; snprintf(o,512,"%s.prof",getenv("MEMCTL")); FILE*f=fopen(o,"w"); FILE*m=fopen("/proc/self/maps","r"); char l[512]; if(fgets(l,512,m)) fprintf(f,"base %s",l); fclose(m); pthread_mutex_lock(&mu); fprintf(f,"totals %ld %ld %ld\n",live,peak,total); for(int i=0;i<NS;i++) if(S[i].h){fprintf(f,"%ld %ld %ld",S[i].live,S[i].peak,S[i].cum); for(int j=0;j<S[i].n;j++)fprintf(f," %lx",(long)S[i].f[j]); fputc('\n',f);} pthread_mutex_unlock(&mu); fclose(f); in=0;}
+void prof_dump(void){ in=1; char o[512]; snprintf(o,512,"%s.prof",getenv("MEMCTL")); FILE*f=fopen(o,"w"); FILE*m=fopen("/proc/self/maps","r"); char l[512]; while(fgets(l,512,m)) if(strstr(l,"/norn\n")){fprintf(f,"base %s",l);break;} fclose(m); pthread_mutex_lock(&mu); fprintf(f,"totals %ld %ld %ld\n",live,peak,total); for(int i=0;i<NS;i++) if(S[i].h){fprintf(f,"%ld %ld %ld",S[i].live,S[i].peak,S[i].cum); for(int j=0;j<S[i].n;j++)fprintf(f," %lx",(long)S[i].f[j]); fputc('\n',f);} pthread_mutex_unlock(&mu); fclose(f); in=0;}
 void prof_reset(void){ pthread_mutex_lock(&mu); peak=0; pthread_mutex_unlock(&mu);}
 __attribute__((constructor)) static void i(void){ in=1; void*f[4]; backtrace(f,4); S=__libc_calloc(NS,sizeof*S);T=__libc_calloc(NP,sizeof*T);bits=__libc_calloc(1<<20,1); in=0; if(getenv("MEMCTL"))ready=1;}

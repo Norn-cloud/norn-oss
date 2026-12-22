@@ -26,6 +26,7 @@ if(mode=="dump"){writeFileSync(`${S}/defs.json`,defs.s);console.log(rows,defs.s.
 const J=JSON.parse(defs.s); const all=(J.artifacts??J.definitions??J) as any[]
 const mine=process.env.ARTIFACTS?JSON.parse(readFileSync(process.env.ARTIFACTS,"utf8")):all.filter((x:any)=>new RegExp(process.env.NS??'^(planning|staffing|supply)\\.').test(x.artifactId))
 let v=J.version??J.definitionsVersion
+if(process.env.CPUPUB)await ctl('r')
 for(let i=0;i<N;i++){
   const set=structuredClone(mine); const x=set.find((q:any)=>q.kind=="entity"&&q.payload.objectType)!; x.payload.objectType.description=`Edited in run ${i} ${label}`
   const p=await req("/v1/cell/definitions:plan",{artifacts:set}); if(p.status!=200){console.log("plan",p.status,p.s.slice(0,1500));process.exit(1)}
@@ -34,11 +35,12 @@ for(let i=0;i<N;i++){
   await st("publish "+(i+1),p.ms+a.ms)
 }
 const med=(a:number[])=>{a.sort((x,y)=>x-y);return [a[a.length>>1],a[Math.floor(a.length*.95)]].map(x=>Math.round(x*100)/100)}
+if(process.env.CPUPUB){await ctl('d');copyFileSync(`${d}/ctl.prof`,`${S}/${label}.prof`);console.table(rows);c.kill(9);process.exit(0)}
 await Bun.sleep(10000); await st("10 s later")
 const LOAD=process.env.LOAD; const lat:any={}
 const drive=async(name:string,k:number,total:number,f:(i:number)=>Promise<any>)=>{const t:number[]=[];let i=0;await Promise.all(Array.from({length:k},async()=>{while(i<total){const j=i++;const x=await f(j);if(x.status!=200||x.s.includes('"ok":false')){console.log(name,x.status,x.s.slice(0,400));process.exit(1)}t.push(x.ms)}}));lat[name]=med(t);await st(name)}
 if(LOAD){const L=JSON.parse(LOAD); const wr=(p:string)=>(i:number)=>req("/v2/actions/"+L.act,JSON.stringify({ids:L.ids,input:L.input,idempotencyKey:p+"-$i"}).replaceAll("$i",p+i)); const rdf=(_:number)=>req(L.read)
-await drive("writes x1",1,L.n,wr("a"));await drive("reads x1",1,L.n,rdf);await drive("reads x8",8,L.n*2,rdf);await drive("writes x8",8,L.n,wr("b"));await Bun.sleep(3000);await st("settled")}
+await drive("writes x1",1,L.n,wr("a"));if(process.env.CPU)await ctl("r");await drive("reads x1",1,L.n,rdf);if(process.env.CPU){await ctl("d");copyFileSync(`${d}/ctl.prof`,`${S}/${label}.prof`);console.log(JSON.stringify(lat));c.kill(9);process.exit(0)}await drive("reads x8",8,L.n*2,rdf);await drive("writes x8",8,L.n,wr("b"));await Bun.sleep(3000);await st("settled")}
 const rd=[] as number[]; if(!LOAD) for(let i=0;i<W;i++){const x=await req("/v1/objects/staffing.Visit?limit=50"); if(x.status!=200){console.log(x.status,x.s.slice(0,300));break}; rd.push(x.ms)}
 await st("reads")
 if(process.env.WRITE){const [act,ids,input]=JSON.parse(process.env.WRITE); const w=[] as number[]; for(let i=0;i<W;i++){const x=await req("/v2/actions/"+act,JSON.stringify({ids,input,idempotencyKey:`w-${i}`}).replaceAll("$i",String(i))); if(x.status!=200||!JSON.parse(x.s).ok){console.log("write",x.status,x.s.slice(0,500));break}; w.push(x.ms)} await st("writes"); console.log("writes ms p50,p95",med(w))}

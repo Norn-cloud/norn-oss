@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-chmod +x norn; exe=$PWD/norn; cd "$(dirname "$0")"
+chmod +x norn old/norn; exe=$PWD/norn; old=$PWD/old/norn; cd "$(dirname "$0")"
 gcc -O2 -shared -fPIC -o shim.so shim.c -lpthread
 gcc -O2 -shared -fPIC -o prof.so shim.c prof.c -lpthread -ldl
 bun gen.ts 16
@@ -9,6 +9,20 @@ export SOURCE=$PWD/neutral.ts ARTIFACTS=$PWD/neutral.json ROLES=member,owner,adm
 export LOAD='{"act":"depot.receive0","ids":{"bin":"b$i"},"input":{"qty":7},"n":400,"read":"/v1/objects/depot.Bin0?limit=50"}'
 nproc
 case $1 in
+fixed)
+  for r in 1 2 3; do for e in old new; do
+    b=$exe; [[ $e == old ]] && b=$old
+    echo "=== $e run $r"; NOSHIM=1 bun probe.ts "$b" "$e-$r" none 2>&1 | tee "$e-$r.log"
+  done; done ;;
+large)
+  bun gen2.ts 20 7 big; wc -c big/*.ts | tail -1
+  "$exe" compile big --org practice --env local --no-cache --out big.json; ls -la big.json
+  export SOURCE=$PWD/big ARTIFACTS=$PWD/big.json ROLES=member,owner,admin,clerk,keeper,checker PUBLISH=3
+  export LOAD='{"act":"area0.receive0","ids":{"bin":"b$i"},"input":{"qty":7,"note":"n"},"n":100,"read":"/v1/objects/area0.Bin0?limit=50"}'
+  for r in 1 2; do for e in old new; do
+    b=$exe; [[ $e == old ]] && b=$old
+    echo "=== $e run $r"; NOSHIM=1 bun probe.ts "$b" "$e-$r" none 2>&1 | tee "$e-$r.log"
+  done; done ;;
 arenas)
   for r in 1 2 3; do for a in unset 2 1; do
     echo "=== arenas $a run $r"

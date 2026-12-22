@@ -17,7 +17,7 @@ for col,title in ((0,"LIVE AT END"),(1,"AT PEAK"),(2,"TOTAL ALLOCATED")):
         if w<=0: continue
         tot+=w; fs=[name(int(x,16)) for x in p[3:]]
         own=[f for f in fs if not skip.match(f)]
-        leaf[" < ".join(f[:110] for f in own[:3]) or fs[0][:100]]+=w
+        leaf[" < ".join(f[:110] for f in own[:3]) or (fs[0][:100] if fs else "?")]+=w
         for f in set(own): incl[f]+=w
     print(f"\n== {title} {tot/2**20:.1f} MiB\n-- by site"); [print(f"{v/2**20:8.1f} {k}") for k,v in leaf.most_common(28)]
     print("-- inclusive"); [print(f"{v/2**20:8.1f} {k[:150]}") for k,v in incl.most_common(60)]
