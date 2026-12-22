@@ -82,6 +82,7 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("forged.sqlite");
     store.backup_to_file(&path)?;
+    let copy = HostStore::open(&path, model()?, StoreOptions::default())?;
     let mut body = store
         .read()
         .receipt_at(commit)?
@@ -99,9 +100,17 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
         "UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2, world = ?3 WHERE commit_seq = ?4",
         rusqlite::params![String::from_utf8(bytes)?, hash, body.world, i64::try_from(commit)?],
     )?;
-    HostStore::open(&path, model()?, StoreOptions::default())
+    let refusal = copy
+        .read()
+        .verify_ledger()
         .err()
-        .ok_or_else(|| format!("a fork with a forged {part} opened").into())
+        .ok_or_else(|| format!("the ledger check accepted a forged {part}"))?;
+    drop(copy);
+    assert!(matches!(
+        HostStore::open(&path, model()?, StoreOptions::default()),
+        Err(CellError::LedgerCorrupt { seq, .. }) if seq == commit
+    ));
+    Ok(refusal)
 }
 
 fn forks_answer_and_reopen(tc: &TestCase) -> Run<()> {
