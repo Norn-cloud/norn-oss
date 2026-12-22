@@ -553,11 +553,11 @@ impl<E: SqlEngine> DevHost<E> {
         Reading { _pinned: pinned }
     }
 
-    pub(crate) fn prove_next_records(&self) -> Result<bool, Refusal> {
+    pub(crate) fn prove_next_records(&self, now_ms: u64) -> Result<norn_cell::ProofStep, Refusal> {
         self.let_waiting_requests_in();
         self.cell()?
             .owner()
-            .prove_next_records()
+            .prove_next_records(now_ms)
             .map_err(Refusal::host)
     }
 

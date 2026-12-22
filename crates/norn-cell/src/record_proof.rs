@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use norn_ir::RuntimeValue as Value;
@@ -5,7 +6,7 @@ use norn_ir::RuntimeValue as Value;
 use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::history::FactSnapshot;
-use crate::read::{HostReader, ObjectRecord, to_i64};
+use crate::read::{HostReader, ObjectRecord};
 use crate::record_vouch::{Commitment, Vouched, WrittenRow};
 use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, FACT_VALUES, VERSIONS};
 use crate::{HostStore, MAIN_WORLD, Receipt};
@@ -14,7 +15,21 @@ const PROVEN_RECORDS: usize = 131_072;
 const RELEASES: usize = 256;
 const SHAPES: usize = 1_024;
 const PROVE_RECORDS: usize = 32;
-const PROVE_WINDOW: usize = 1_024;
+const PROVE_WINDOW: i64 = 1_024;
+const PROVE_AGAIN_MS: u64 = 86_400_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofStep {
+    More,
+    Paced,
+    Rested,
+}
+
+struct Receipted {
+    id: String,
+    stored: String,
+    commit: i64,
+}
 
 fn commitment(text: &str) -> Option<Commitment> {
     let bytes: [u8; 32] = hex::decode(text).ok()?.try_into().ok()?;
@@ -62,7 +77,9 @@ enum Walk {
         root: String,
         id: String,
     },
-    Done,
+    Rested {
+        since: u64,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -73,6 +90,7 @@ pub(crate) struct RecordProofs {
     shapes: BTreeMap<(String, u16), Shape>,
     proven: BTreeMap<u64, (Vouched, u16)>,
     walk: Walk,
+    again: bool,
 }
 
 impl RecordProofs {
@@ -87,6 +105,7 @@ impl RecordProofs {
             model_hash.clone_into(&mut self.model_hash);
             self.shapes.clear();
             self.walk = Walk::Start;
+            self.again = false;
         }
     }
 
@@ -209,43 +228,62 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         root: &str,
         after: &str,
-    ) -> Result<(Vec<String>, Option<String>), CellError> {
+    ) -> Result<(Vec<Receipted>, Option<String>), CellError> {
         if crate::history_selection::storage_root(root, self.model.chain(root)?) != Some(root) {
             return Err(CellError::UnknownObjectType(root.to_owned()));
         }
         let rows = self.conn.query(
             &format!(
-                r#"SELECT v.id, fv.commit_seq < (SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
+                r#"SELECT v.id, fv.hash, fv.commit_seq, fv.commit_seq < (
+                    SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
                     JOIN "{DEFINITION_VERSION}" AS d ON d.version = a.version WHERE a.id = 1)
                 FROM "{VERSIONS}" AS v LEFT JOIN "{FACT_VALUES}" AS fv
                     ON fv.world = v.world AND fv.root_type = v.root_type
                     AND fv.id = v.id AND fv.version = v.version
                 WHERE v.world = ?1 AND v.root_type = ?2 AND v.id > ?3 ORDER BY v.id LIMIT ?4"#
             ),
-            params![
-                MAIN_WORLD,
-                root,
-                after,
-                to_i64(
-                    u64::try_from(PROVE_WINDOW)
-                        .map_err(|_overflow| CellError::OutOfRange("record proof window"))?,
-                    "record proof window"
-                )?
-            ],
+            params![MAIN_WORLD, root, after, PROVE_WINDOW],
         )?;
-        let full = rows.len() == PROVE_WINDOW;
-        let (mut ids, mut last) = (Vec::new(), None);
+        let mut last = None;
+        let mut found = Vec::new();
+        let full = i64::try_from(rows.len()).is_ok_and(|rows| rows == PROVE_WINDOW);
         for row in rows.into_iter().map(SqlRow) {
             let id: String = row.get(0)?;
-            if row.get::<Option<i64>>(1)? == Some(1) {
-                ids.push(id.clone());
+            last = Some(id.clone());
+            if row.get::<Option<i64>>(3)? == Some(1) {
+                found.push(Receipted {
+                    id,
+                    stored: row.get(1)?,
+                    commit: row.get(2)?,
+                });
             }
-            last = Some(id);
-            if ids.len() == PROVE_RECORDS {
-                return Ok((ids, last));
+            if found.len() == PROVE_RECORDS {
+                return Ok((found, last));
             }
         }
-        Ok((ids, last.filter(|_| full)))
+        Ok((found, last.filter(|_| full)))
+    }
+
+    fn prove_afresh(&self, root: &str, rows: &[Receipted]) -> Result<Vec<i64>, CellError> {
+        let by_id: BTreeMap<&str, &Receipted> =
+            rows.iter().map(|row| (row.id.as_str(), row)).collect();
+        let ids: Vec<&str> = by_id.keys().copied().collect();
+        let mut unproven = Vec::new();
+        for record in self.governed_objects(MAIN_WORLD, root, &ids)? {
+            let Some(row) = by_id.get(record.id.as_str()) else {
+                continue;
+            };
+            if let (Some(proofs), Some(stored)) = (self.record_proofs, commitment(&row.stored)) {
+                proofs.borrow_mut().proven.remove(&stored.words.0);
+            }
+            if !self
+                .current_record_matches(MAIN_WORLD, &record, &row.stored)
+                .unwrap_or(false)
+            {
+                unproven.push(row.commit);
+            }
+        }
+        Ok(unproven)
     }
 }
 
@@ -253,46 +291,74 @@ impl<E: SqlEngine> HostStore<E> {
     #[must_use]
     pub fn has_unproven_records(&self) -> bool {
         let proofs = self.record_proofs.borrow();
-        !proofs.serves(self.model.model_hash()) || !matches!(proofs.walk, Walk::Done)
+        !proofs.serves(self.model.model_hash())
+            || (!proofs.again && !matches!(proofs.walk, Walk::Rested { .. }))
     }
 
-    pub fn prove_next_records(&self) -> Result<bool, CellError> {
-        let reader = self.served_reader();
+    pub fn prove_next_records(&self, now_ms: u64) -> Result<ProofStep, CellError> {
+        let receipts = RefCell::default();
+        let reader = self
+            .served_reader()
+            .with_transaction_verified_receipts(&receipts);
         reader.check_live()?;
         reader.refresh_record_proofs()?;
-        let position = match &self.record_proofs.borrow().walk {
-            Walk::Done => return Ok(false),
-            Walk::Start => reader.next_root(None).map(|root| (root, String::new())),
+        let mut proofs = self.record_proofs.borrow_mut();
+        if let Walk::Rested { since } = proofs.walk {
+            if now_ms < since.saturating_add(PROVE_AGAIN_MS) {
+                return Ok(ProofStep::Rested);
+            }
+            proofs.walk = Walk::Start;
+            proofs.again = true;
+        }
+        let position = match &proofs.walk {
             Walk::After { root, id } => Some((root.clone(), id.clone())),
+            Walk::Start | Walk::Rested { .. } => {
+                reader.next_root(None).map(|root| (root, String::new()))
+            }
         };
         let Some((root, after)) = position else {
-            self.record_proofs.borrow_mut().walk = Walk::Done;
-            return Ok(false);
+            proofs.walk = Walk::Rested { since: now_ms };
+            return Ok(ProofStep::Rested);
         };
-        let proved = reader
-            .records_before_release(&root, &after)
-            .and_then(|(ids, next)| {
-                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-                let records = reader.governed_objects(MAIN_WORLD, &root, &ids)?;
-                let _classified =
-                    reader.classified_records(MAIN_WORLD, &records.iter().collect::<Vec<_>>())?;
-                Ok(next)
-            });
-        let (next, failed) = match proved {
-            Ok(next) => (next.map(|id| (root.clone(), id)), None),
-            Err(error) => (None, Some(error)),
+        drop(proofs);
+        let proved = self.conn.read_snapshot(|| {
+            let (rows, next) = reader.records_before_release(&root, &after)?;
+            Ok((reader.prove_afresh(&root, &rows)?, next))
+        });
+        let (unproven, next, failed) = match proved {
+            Ok((unproven, next)) => (unproven, next, None),
+            Err(error) => (Vec::new(), None, Some(error)),
         };
         let mut proofs = self.record_proofs.borrow_mut();
-        proofs.walk = if proofs.proven.len() >= PROVEN_RECORDS {
-            Walk::Done
-        } else {
-            next.or_else(|| {
+        proofs.walk = next
+            .map(|id| (root.clone(), id))
+            .or_else(|| {
                 reader
                     .next_root(Some(&root))
                     .map(|root| (root, String::new()))
             })
-            .map_or(Walk::Done, |(root, id)| Walk::After { root, id })
+            .map_or(Walk::Rested { since: now_ms }, |(root, id)| Walk::After {
+                root,
+                id,
+            });
+        let step = match (&proofs.walk, proofs.again) {
+            (Walk::Rested { .. }, _) => ProofStep::Rested,
+            (_, true) => ProofStep::Paced,
+            (_, false) => ProofStep::More,
         };
-        failed.map_or_else(|| Ok(!matches!(proofs.walk, Walk::Done)), Err)
+        drop(proofs);
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        if let Some(first) = unproven.iter().min() {
+            self.enforce_invariant_failed_fmt(
+                "CELL-RECORD-PROOF-1",
+                format_args!(
+                    "{} records of {root} do not match their receipts, the first at commit {first}",
+                    unproven.len()
+                ),
+            )?;
+        }
+        Ok(step)
     }
 }

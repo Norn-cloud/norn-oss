@@ -51,11 +51,15 @@ verus! {
         forall |left: R, right: R| #[trigger] commit(left) == #[trigger] commit(right) ==> left == right
     }
 
+    pub(crate) closed spec fn receipts_only_added(earlier: Set<Commitment>, later: Set<Commitment>) -> bool {
+        earlier.subset_of(later)
+    }
+
     #[verifier::verify]
     pub(crate) proof fn remembered_answer_is_the_history_answer(
         receipted: Set<Commitment>, later: Set<Commitment>, vouched: Commitment, stored: Commitment, live: Commitment,
     )
-        requires receipted.contains(vouched), receipted.subset_of(later),
+        requires receipted.contains(vouched), receipts_only_added(receipted, later),
         ensures
             admitted(vouched, stored, live) ==> proven_from_history(later, stored, live),
             vouched == stored ==> (admitted(vouched, stored, live) <==> proven_from_history(later, stored, live)),

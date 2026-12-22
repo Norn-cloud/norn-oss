@@ -52,6 +52,7 @@ mod reactive_read;
 pub mod read;
 mod read_envelope;
 mod record_proof;
+pub use record_proof::ProofStep;
 mod record_vouch;
 #[cfg(feature = "native")]
 pub mod restore;

@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
+use std::time::Duration;
 
 use norn_api::CellRuntime;
+use norn_cell::ProofStep;
 use norn_cell::engine::SqlEngine as _;
 use rivetkit::SqliteDb;
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::config::{DEFAULT_GLOBAL_INGRESS_BYTES, MAX_CONCURRENT_CELL_OPS, MAX_PENDING_PER_ACTOR};
 use crate::engine::RivetEngine;
@@ -128,6 +130,9 @@ impl std::fmt::Display for CellGone {
 
 impl std::error::Error for CellGone {}
 
+const PROVE_PACE: Duration = Duration::from_secs(1);
+const PROVE_REST: Duration = Duration::from_secs(3_600);
+
 struct Proving(Arc<AtomicBool>);
 
 impl Drop for Proving {
@@ -136,9 +141,9 @@ impl Drop for Proving {
     }
 }
 
-async fn prove_records(owner: Weak<Mutex<Slot>>, _proving: Proving) {
+async fn prove_records(owner: Weak<Mutex<Slot>>, proving: Proving, wake: Arc<Notify>) {
+    let _proving = proving;
     loop {
-        tokio::task::yield_now().await;
         let Some(slot) = owner.upgrade() else {
             return;
         };
@@ -146,16 +151,23 @@ async fn prove_records(owner: Weak<Mutex<Slot>>, _proving: Proving) {
         let Ok(permit) = Arc::clone(global_workers()).acquire_owned().await else {
             return;
         };
-        let more = tokio::task::spawn_blocking(move || {
+        let step = tokio::task::spawn_blocking(move || {
             let _worker = permit;
-            slot.runtime
-                .as_ref()
-                .is_some_and(|runtime| runtime.prove_next_records().unwrap_or(false))
+            let runtime = slot.runtime.as_ref()?;
+            let _advanced = runtime.advance_clock_to(crate::actor::now_ms());
+            Some(runtime.prove_next_records().unwrap_or(ProofStep::Paced))
         })
         .await;
-        if !more.unwrap_or(false) {
-            return;
-        }
+        let pause = match step {
+            Ok(Some(ProofStep::More)) => {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            Ok(Some(ProofStep::Paced)) => PROVE_PACE,
+            Ok(Some(ProofStep::Rested)) => PROVE_REST,
+            Ok(None) | Err(_) => return,
+        };
+        let _woken = tokio::time::timeout(pause, wake.notified()).await;
     }
 }
 
@@ -164,6 +176,7 @@ pub struct CellThread {
     slot: Arc<Mutex<Slot>>,
     pending: Arc<Semaphore>,
     proving: Arc<AtomicBool>,
+    prove: Arc<Notify>,
 }
 
 impl CellThread {
@@ -182,6 +195,7 @@ impl CellThread {
             })),
             pending: Arc::new(Semaphore::new(MAX_PENDING_PER_ACTOR)),
             proving: Arc::default(),
+            prove: Arc::default(),
         })
     }
 
@@ -200,7 +214,11 @@ impl CellThread {
             .await
             .map_err(|_closed| CellGone::Stopped)?;
         let owner = Arc::downgrade(&self.slot);
-        let prover = (Arc::downgrade(&self.slot), Arc::clone(&self.proving));
+        let prover = (
+            Arc::downgrade(&self.slot),
+            Arc::clone(&self.proving),
+            Arc::clone(&self.prove),
+        );
         tokio::task::spawn_blocking(move || {
             let opening = slot.runtime.is_none();
             let result =
@@ -227,9 +245,11 @@ impl CellThread {
                 .as_ref()
                 .is_some_and(|runtime| runtime.has_unproven_records())
             {
-                let (slot, proving) = prover;
-                if !proving.swap(true, Ordering::AcqRel) {
-                    tokio::spawn(prove_records(slot, Proving(proving)));
+                let (slot, proving, wake) = prover;
+                if proving.swap(true, Ordering::AcqRel) {
+                    wake.notify_one();
+                } else {
+                    tokio::spawn(prove_records(slot, Proving(proving), wake));
                 }
             }
             result
