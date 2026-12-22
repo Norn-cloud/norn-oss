@@ -58,7 +58,7 @@ const artifacts = [
 const shop = artifacts
 
 describe("generated surfaces", () => {
-  test("every granted action has exactly one entry point in generated navigation and records", () => {
+  test("every granted action has one entry point, and a second on the list of what it starts under a parent", () => {
     for (const roles of [["clerk"], ["lead"], ["clerk", "lead"]]) {
       const model = memberModel(artifacts, roles, "r1")
       const granted = model.actions.map(item => item.id).sort()
@@ -69,7 +69,9 @@ describe("generated surfaces", () => {
       expect(points.every(point => navigable.has(point.page))).toBe(true)
       const reachable = pages.flatMap(entry => entry.adapter.actions)
       expect([...new Set(reachable)].sort()).toEqual(granted)
-      expect(reachable.length).toBe(granted.length)
+      expect(reachable.length).toBe(points.length)
+      expect(points.filter((point, at) => points.findIndex(other => other.action === point.action) !== at)).toEqual(
+        roles.includes("clerk") ? [{ action: "shop.ship", page: generatedPageId("shop.Shipment"), object: "shop.Shipment", scope: "list" }] : [])
       for (const entry of pages) expect(entry.page.bindings.map(binding => binding.action).sort()).toEqual([...entry.adapter.actions].sort())
     }
   })
@@ -150,7 +152,7 @@ describe("generated surfaces", () => {
     const model = memberModel(artifacts, ["clerk", "lead"], "r1")
     const coverage = generatedCoverage(model)
     const acted = coverage.flatMap(item => item.covers).filter(cap => cap.startsWith("act:action:")).map(cap => cap.slice(11)).sort()
-    expect(acted).toEqual(model.actions.map(item => item.id).sort())
+    expect(acted).toEqual(entryPoints(model).map(point => point.action).sort())
     const record = coverage.find(item => item.surface === "generated.record:shop.Order")!.covers
     for (const cap of ["render:lifecycle:shop.Order", "render:marking:shop.Order", "render:value:quantity", "render:value:currency",
       "render:effect:irreversible", "render:effect:external", "render:effect:money"]) expect(record).toContain(cap)
@@ -357,6 +359,22 @@ describe("the resettable demo company", () => {
     expect(arabic.limit!("supply.over_limit", filled, command.input)).toMatchObject({ value: "\u2068$43,680.00\u2069", pass: "\u20687,326\u2069" })
   })
 
+  test("a new order starts from the orders with a supplier to choose, or from the supplier without one", async () => {
+    const { pages, list } = await opened("supply_buyer", "user:sam")
+    expect(list.offers!.map(offer => offer.label).sort()).toEqual(["Bring in a past order", "New order"])
+    const supplierOf = (offer: Offer) => offer.fields!.find(field => field.key === "x_ref_supplier")
+    const started = list.offers!.find(offer => offer.action === "supply.create")!
+    expect(supplierOf(started)).toMatchObject({ kind: "reference", required: true, value: "", options: [{ id: "cedar-oils" }, { id: "mill-lane" }] })
+    const typed = { reference: "PO-9", currency: "USD", product: "Oats", units: "5", unit_cost_minor: "1", unit_price_minor: "2", ordered_on: "2026-12-22", promised_on: "2026-12-29" }
+    await expect(Promise.resolve().then(() => started.commandFields!(typed))).rejects.toThrow("Choose Supplier")
+    expect((await started.commandFields!({ ...typed, x_ref_supplier: "mill-lane" })).ids.supplier).toBe("mill-lane")
+    const own = pages.find(entry => entry.page.source === "supply.Supplier")!
+    const from = (await own.adapter.load({ actor: "user:sam", roles: ["supply_buyer"], practice: true, clock, read: async type => type === "supply.Supplier" ? suppliers : rows })).rows[0]!
+    const offer = from.offers.find(item => item.action === "supply.create")!
+    expect(supplierOf(offer)).toBeUndefined()
+    expect((await offer.commandFields!(typed)).ids.supplier).toBe(from.id)
+  })
+
   test("a step forward waits for the person who can take it, and stepping back does not", async () => {
     const waiting = async (role: string, actor: string) => (await opened(role, actor)).list.rows.filter(row => row.attention).map(row => [row.id, row.offers.filter(offer => !offer.optional).map(offer => offer.action)])
     expect(await waiting("supply_approver", "user:kim")).toEqual([["PO-2", ["supply.approve", "supply.decline"]]])
@@ -473,7 +491,8 @@ describe("bundled demo domains", () => {
           expect([role, object.type, [...reach].filter(action => !shown.has(action))]).toEqual([role, object.type, []])
           expect(claimed.filter(action => !own.page.bindings.some(binding => binding.action === action))).toEqual([])
           const bare = await offered([{ page, adapter: silent }, ...generatedPages(model)], role)
-          const natural = entryPoints(withDesks(member, [])).filter(point => point.object === object.type && reach.has(point.action)).map(point => point.action)
+          const open = entryPoints(withDesks(member, []))
+          const natural = open.filter(point => point.object === object.type && reach.has(point.action) && open.filter(other => other.action === point.action).length === 1).map(point => point.action)
           expect(natural.filter(action => bare.has(action))).toEqual([])
           compared += natural.length
         }

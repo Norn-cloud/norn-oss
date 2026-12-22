@@ -50,7 +50,7 @@ for (const order of orders) await perform("supply-bring_in", numberOf(order.supp
   product: order.product, units: String(order.units), unit_cost_minor: money(order.cost), unit_price_minor: money(order.price), ordered_on: order.ordered,
   promised_on: order.promised, received_on: order.received, approval_asked_on: order.asked, approval_given_on: order.approved }, supplierPage)
 const { supplier: nextSupplier, ...next } = nextOrder
-await perform("supply-create", numberOf(nextSupplier), { ...next, currency: company.currency }, supplierPage)
+await perform("supply-create", "", { ...next, x_ref_supplier: numberOf(nextSupplier), currency: company.currency })
 
 const stored = await (await buyer(`/api/host/v1/objects/supply.Record?limit=200&orgId=${company.id}&environmentId=local`, {})).json() as { records: { values: Record<string, unknown> }[] }
 const rows = stored.records.map(record => record.values)

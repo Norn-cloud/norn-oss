@@ -720,9 +720,16 @@ export function entryPoints(model: MemberModel): EntryPoint[] {
     const fallback = produced?.objectType ?? own.find(type => !desks.has(type)) ?? own[0]
     return fallback ? point(action, fallback, "list") : undefined
   }
+  const started = (action: GeneratedAction, parent: string) => {
+    const held = action.bindings.filter(binding => binding.mode !== "produce")
+    const made = action.bindings.find(binding => binding.mode === "produce" && shown.has(binding.objectType))?.objectType
+    return made && made !== parent && made.split(".")[0] === action.domain && held.every(binding => binding.mode === "pin" && !action.writes.includes(binding.name) &&
+      binding.objectType.split(".")[0] === action.domain) ? [point(action, made, "list")] : []
+  }
   return model.actions.flatMap((action): EntryPoint[] => {
     const way = natural(action), source = sources.get(action.desk)
     if (!way) return []
+    if (way.scope === "record") return [way, ...started(action, way.object)]
     return way.scope === "list" && source && source !== way.object ? [way, point(action, source, "list")] : [way]
   })
 }
