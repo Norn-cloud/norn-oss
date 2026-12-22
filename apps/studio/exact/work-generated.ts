@@ -8,7 +8,7 @@ import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
   type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
-import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
+import { chosenFacts, detailBars, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
 import { walked, type Measure } from "./generated-measures.ts"
 import { brokenLimit, exactOf, type ChangeText, type LimitText } from "./rule-limits.ts"
 
@@ -351,8 +351,11 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const leadText = lead ? cellText(lead, row.values[lead.key], row.values, locale) : ""
   const steps = detailSteps(object, state, events, value => stateWord(object, value), locale)
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at, shown: localDate(localDayOf(event.at), locale) }))
-  const dates = steps.length ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
-  const used = new Set([...retold(object), ...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && (shown.visual || locked) ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : [],
+  const compared = object.detail.compare.flatMap(id => object.fields.find(field => field.key === id) ?? [])
+  const alike = new Set(compared.map(field => inner(field.type).kind + currencyIn(field, row.values))).size === 1
+  const bars = locked || !alike ? [] : detailBars(compared.map(field => ({ id: field.key, label: field.label, figure: read("", field.key) })))
+  const dates = steps.length || bars.length ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
+  const used = new Set([...retold(object), ...bars.map(bar => bar.id), ...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && (shown.visual || locked) ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : [],
     ...object.traces.flatMap(trace => trace.type !== object.type || trace.join.length || !events.length || model.actions.find(action => action.id === trace.action)?.bindings.some(binding => binding.mode === "produce" && binding.objectType === object.type) ? [] : [trace.at, trace.by])])
   const copies = new Map<string, GeneratedField>()
   const source = (field: GeneratedField): FactSource | null => {
@@ -374,7 +377,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key)
   const facts = chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], used, titleOf(object, row), source)
   const incoming = linesOf(model, object, row, held, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), locale)
-  return { icon: iconOf(model, object), lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: !locked && shown.visual ? figureField(object, measure) : "", ...shown, visual: locked ? "locked" : shown.visual, secrets: pair, steps,
+  return { icon: iconOf(model, object), lead: leadText, leadLabel: lead?.label ?? "", leadField: lead?.key ?? "", figureField: !locked && shown.visual ? figureField(object, measure) : "", ...shown, visual: locked ? "locked" : shown.visual, bars, secrets: pair, steps,
     dates,
     lines: incoming.lines,
     facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, explained: true, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
@@ -676,7 +679,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
       if (!name || !value || !bound) continue
       if (rule.held) {
         const way = step && model.actions.find(item => item.id !== action.id && item.moves.some(other => other.property === step.property && other.from === step.from && other.to !== step.to && item.bindings.some(binding => binding.name === other.binding && binding.objectType === object.type)))
-        return { kind: broken.kind + "-held", name, value: apart(value), bound: apart(bound), field: way?.label ?? "", pass: "" }
+        return { kind: broken.kind + ("op" in rule.value ? "-sum-held" : "-held"), name, value: apart(value), bound: apart(bound), field: way?.label ?? "", pass: "" }
       }
       const other = broken.pass && action.input.find(item => item.key === broken.pass!.input)
       const pass = other ? amountText(other, broken.pass!.value, answers) : ""

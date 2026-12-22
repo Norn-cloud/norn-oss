@@ -33,7 +33,7 @@ function sumOf(program: Program, id: unknown, depth = 0): Sum | null {
 
 export const leaves = (sum: Sum): Leaf[] => "op" in sum ? [...leaves(sum.left), ...leaves(sum.right)] : [sum]
 const typed = (sum: Sum) => leaves(sum).some(leaf => "input" in leaf)
-const kept = (sum: Sum) => "binding" in sum
+const kept = (sum: Sum) => leaves(sum).some(leaf => "binding" in leaf)
 
 export function limitsOf(code: string, rule: unknown, types: ReadonlyMap<string, string>): RuleLimit[] {
   const program = programOf(rule, types)

@@ -13,13 +13,14 @@ export type DetailFact = { id: string; explained: boolean; label: string; value:
 export type DetailOnward = { id: string; label: string; page: string; record: string }
 export type DetailLine = { id: string; title: string; code: string; status: string; tone: string; note: string; amount: string }
 export type DetailLines = { label: string; page: string; count: number; items: DetailLine[]; more: DetailLine[] }
+export type DetailBar = { id: string; label: string; shown: string; share: number; tone: string }
 export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailLayers = {
   icon: string; lead: string; leadLabel: string; leadField: string; figureField: string; visual: "" | "limit" | "part" | "pair" | "locked"; label: string; other: string
-  limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines
+  limit: LimitData; parts: PartsData; marks: MarksData; bars: DetailBar[]; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines
 }
 
-export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; made: string[]; stamped: string[] }
+export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; compare: string[]; made: string[]; stamped: string[] }
 export type Figure = { value: Reading; show: Show }
 
 const inner = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? inner(type.inner) : type
@@ -148,6 +149,14 @@ export function detailDates(started: readonly DateInput[], dates: readonly DateI
   const ahead = dates.filter(date => date.at && date.at.slice(0, 10) >= today).sort((a, b) => a.at! < b.at! ? -1 : 1)[0]
   const begun = started.filter(date => date.at && date.at.slice(0, 10) <= today).sort((a, b) => a.at! < b.at! ? -1 : 1).slice(0, 1)
   return ahead ? dateLine({ dates: [...begun, ...dates], now, locale, focus: ahead.id }) : emptyFigures.dates
+}
+
+const barTones = ["neutral", "indigo", "emerald", "amber"]
+
+export function detailBars(given: readonly { id: string; label: string; figure: Figure | null }[]): DetailBar[] {
+  const read = given.flatMap(({ id, label, figure }, at) => typeof figure?.value === "number" && figure.value >= 0 ? [{ id, label, value: figure.value, shown: figure.show(figure.value), tone: barTones[at]! }] : [])
+  const most = Math.max(...read.map(bar => bar.value), 0)
+  return read.length < 2 || !most ? [] : read.map(({ value, ...bar }) => ({ ...bar, share: Math.round(value / most * 1000) / 10 }))
 }
 
 export function detailFigure(measure: Measure | undefined, labels: (type: string, property: string) => string, read: (type: string, property: string) => Figure | null, most: (value: number | string) => Figure | null) {
