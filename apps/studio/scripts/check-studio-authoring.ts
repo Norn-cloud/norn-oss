@@ -12,6 +12,7 @@ import { importData, transferRecords } from "../exact/work-import.ts"
 import type { WorkCatalog, WorkPage } from "../exact/studio-boundary.ts"
 import type { Outcome, StudioPanel } from "../exact/studio-view.ts"
 import type { Send } from "../exact/work-session.ts"
+import { studioView } from "../exact/studio-client.ts"
 
 type Host = Awaited<ReturnType<typeof runOperationsHost>> & { account?: ReturnType<typeof accountService> }
 export type StudioGateway = {origin:string; forward:(destination:string,request:Request)=>Promise<Response>}
@@ -132,6 +133,19 @@ export async function login(host: Host, id: string) {
     return answer.receipt
   }
   return {pin,send,me,profile,get,run,submit,release,queue,act}
+}
+
+async function openEveryPage(client: Awaited<ReturnType<typeof login>>) {
+  const contract = await readFile(join(import.meta.dir,"../exact/designer.contract"),"utf8")
+  const shape = /^shape StudioPanel\n((?: {2}\w+: .+\n)+)/m.exec(contract)?.[1]
+  assert(shape,"Missing StudioPanel shape")
+  const needed = [...shape.matchAll(/^ {2}(\w+):/gm)].map(match=>match[1]!).filter(key=>key !== "stateTone")
+  const {appPin} = await client.profile()
+  const {tools} = await studioView(client.send,appPin,"expenses","page","")
+  for (const {id} of tools) {
+    const panel: Record<string,unknown> = await studioView(client.send,appPin,"expenses",id,"")
+    assert.deepEqual(needed.filter(key=>panel[key] === undefined),[],id+" is missing fields the screen needs")
+  }
 }
 
 async function compareAccess(host: Host, manager: Awaited<ReturnType<typeof login>>) {
@@ -519,6 +533,7 @@ async function setup(host: Host) {
   const pat = await login(host,"pat")
   assert((await pat.me()).roles.includes("company_expenses_reviewer"))
   await compareAccess(host,alex)
+  await openEveryPage(alex)
   const ownerHeaders = {...alex.pin,"x-norn-revision":(await alex.me()).revision}
   assert.equal((await alex.send("/api/host/v1/objects/company_expenses.Record" + scope,{headers:ownerHeaders})).status,403)
   assert.equal((await alex.send("/api/host/v1/objects/treasury.CashAccount/main-till/reveal" + scope,{

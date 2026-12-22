@@ -1499,6 +1499,7 @@ export const messages = {
   "1 person": "شخص واحد",
   "{count} people": "عدد الأشخاص: {count}",
   "Compare a role": "مقارنة دور",
+  "What each role can do, who has it, and why.": "ما يمكن أن يفعله كل دور، ومن يملكه، ولماذا.",
   "What each role can do": "ما يمكن أن يفعله كل دور",
   "Add a role to see what it can do.": "أضف دورًا لمعرفة ما يمكنه فعله.",
   "No roles": "بلا أدوار",

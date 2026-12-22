@@ -66,8 +66,8 @@ function financeActions(object: CompanyObject,readPolicy: FinancePolicyReader): 
     const name = id.split(".").at(-1)!
     add(id,amountActions(object).find(action=>action.id===name)?.label ?? words(name),"/v2/actions/"+id,duty)
   }
-  for (const [duty,fields] of Object.entries(policy.reveal)) for (const field of fields) add(object.source+":reveal:"+field,"Reveal "+words(field).toLowerCase(),"",duty)
-  for (const [duty,fields] of Object.entries(policy.declassify)) for (const field of fields) add(object.source+":share:"+field,"Share "+words(field).toLowerCase(),"",duty)
+  for (const [duty,fields] of Object.entries(policy.reveal)) for (const field of fields) add(object.source+":reveal:"+field,"Reveal "+words(field.split(".").at(-1)!).toLowerCase(),"",duty)
+  for (const [duty,fields] of Object.entries(policy.declassify)) for (const field of fields) add(object.source+":share:"+field,"Share "+words(field.split(".").at(-1)!).toLowerCase(),"",duty)
   const restrict = (id: string,item: AccessCondition) => {
     const action = actions.get(id)
     if (action) for (const [duty,current] of action.holders) action.holders.set(duty,[...current,item])
