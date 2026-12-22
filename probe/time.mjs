@@ -48,8 +48,8 @@ for (let run = 0; run < 21; run++) for (const [site, port] of Object.entries(sit
     }
     if (run) { add(site, "bytes received", base.bytes); add(site, "first paint", base.fcp); add(site, "rows shown", base.rows); add(site, "rows in page", base.mounted); add(site, "elements", base.elements) }
     const nav = id => page.locator(`[data-testid="page-operations-${id}"], [data-testid="applet-${id}"], [data-testid="pin-operations-${id}"]`).first()
-    await act("page switch, first", nav("Outstanding"), title("Outstanding"))
-    await shot("outstanding")
+    await act("page switch, first", nav("Flagged"), title("lagged"))
+    await shot("flagged")
     await act("page switch, later", nav("Orders"), title("Orders") + " || " + title("orders"))
     await act("record, first", page.getByText("PO-2399", { exact: true }).first(), `document.querySelector('[data-testid^="order-detail-"]')`)
     await shot("record")
