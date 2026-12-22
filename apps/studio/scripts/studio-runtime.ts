@@ -330,7 +330,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
-    const view = studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy},
+    const view = studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy,leftOut:body ? [] : await store.leftOut()},
       {app:param("app"),section:param("section"),item:param("item")})
     if (!body) return view.panel
     let command
