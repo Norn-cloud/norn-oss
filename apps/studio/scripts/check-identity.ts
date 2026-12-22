@@ -2,6 +2,8 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join, relative, resolve } from "node:path"
 import { packLooks, typeIdentities, identityTones } from "../exact/identity.ts"
 import type { Blueprint, DraftObject } from "../exact/studio-schema.ts"
+import { domainProgram } from "./domain-source.ts"
+import { domainImpact } from "./studio-domain-impact.ts"
 import { keepLooks } from "./studio-identity.ts"
 import { blank } from "./studio-project.ts"
 import { resolveBase } from "./check-ui-lint.ts"
@@ -83,6 +85,8 @@ export function keptErrors(names: readonly string[]) {
   }
   const bare = draft(names.length, new Map()), first = structuredClone(bare), extra = structuredClone(bare)
   keepLooks(bare, first)
+  if (domainProgram(first.domains!) !== domainProgram(bare.domains!)) errors.push("Saving a look changed the compiled definition")
+  if (domainImpact(bare, first).changes.length) errors.push("Saving the usual look showed up as a change to review")
   extra.domains![0]!.objects.unshift({ ...structuredClone(extra.domains![0]!.objects[0]!), name: "AddedLater" })
   keepLooks(bare, extra)
   for (const object of first.domains![0]!.objects) {

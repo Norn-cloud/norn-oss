@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import type { Blueprint, DraftObject } from "../exact/studio-schema.ts"
 import { typeSource } from "./model-source.ts"
+import { projectIdentities } from "./studio-identity.ts"
 
 function definitions(project:Blueprint) {
   const values=new Map<string,{value:unknown;detail:string}>()
@@ -12,7 +13,7 @@ function definitions(project:Blueprint) {
     for (const item of interfaces) put("interface "+ns+"."+item.name,item)
     for (const item of settings) put("setting "+ns+"."+item.key+" from "+item.effectiveFrom,item,item.effectiveTo)
     for (const item of declarations) put(item.kind+" "+ns+"."+item.id+" "+(item.owner ?? ""),item)
-    for (const object of types) {
+    for (const {identity:_,...object} of types) {
       const id=ns+"."+object.name
       objects.set(id,object)
       const {fields,links,ownedRows,unique,namingSeries,implements:anchors,...rest}=object
@@ -39,6 +40,11 @@ export function domainImpact(live:Blueprint,draft:Blueprint) {
     if (isDeepStrictEqual(prior,next)) continue
     const details=prior && prior.detail!==next.detail ? prior.detail+" → "+next.detail : next.detail
     changes.push((prior?"Change ":"Add ")+key+(details?" · "+details:""))
+  }
+  const looks=projectIdentities(live)
+  for (const [type,next] of projectIdentities(draft)) {
+    const prior=looks.get(type)
+    if (prior && (prior.icon!==next.icon || prior.tone!==next.tone)) changes.push(`Change icon and colour of ${type} · ${prior.icon}, ${prior.tone} → ${next.icon}, ${next.tone}`)
   }
   for (const [id,object] of before.objects) {
     const ns=id.slice(0,id.lastIndexOf("."))

@@ -94,7 +94,7 @@ function propertySource(field:DraftField) {
 
 const entries=(value:object)=>Object.entries(value).flatMap(([key,item])=>item===undefined?[]:[literal(key)+": "+literal(item)])
 function objectSource(domain:DraftDomain,object:DraftObject,reference:(id:string)=>string) {
-  const {fields,links,ownedRows,unique,implements:anchors,extends:parent,presentation,...options}=object
+  const {fields,links,ownedRows,unique,implements:anchors,extends:parent,presentation,identity:_,...options}=object
   const lines=[...entries({...options,fields:presentation}),...lawMembers(domain,object)]
   if (parent) lines.push("extends: "+reference(parent))
   if (anchors.length) lines.push("implements: "+literal(anchors))
