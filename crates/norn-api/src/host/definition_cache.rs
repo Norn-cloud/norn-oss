@@ -12,7 +12,7 @@ pub(super) struct CachedCatalog {
     receipt: Option<String>,
     foreign: u64,
     declared: crate::privacy::MarkingCatalog,
-    stored: Option<(u64, bool)>,
+    stored: Option<((u64, u64), bool)>,
 }
 
 pub(super) struct CachedViews {
@@ -168,11 +168,12 @@ impl<E: SqlEngine> DevHost<E> {
         };
         let mut catalog = Arc::clone(&cached.declared);
         if catalog.is_empty() {
+            let state = (local, reader.head_commit_seq().map_err(Refusal::host)?);
             let present = match cached.stored {
-                Some((at, present)) if at == local => present,
+                Some((at, present)) if at == state => present,
                 _ => reader.stores_markings().map_err(Refusal::host)?,
             };
-            cached.stored = Some((local, present));
+            cached.stored = Some((state, present));
             if present {
                 catalog = crate::privacy::built_in_catalog();
             }
