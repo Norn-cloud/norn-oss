@@ -19,9 +19,13 @@ export function previewStates(url:string):Screen[] {
       ready:page => visible(page,"theme").waitFor()},
     {role,route:"workspace",state:"overlay",enter,
       async prepare(page) {
-        return visible(page,page.viewportSize()!.width < 820 ? "switch-spaces" : "all-spaces-operations")
+        return page.viewportSize()!.width < 820 ? visible(page,"switch-spaces") : visible(page,"search-shell-operations").getByRole("textbox")
       },
-      ready:page => visible(page,page.viewportSize()!.width < 820 ? "mobile-overview" : "space-operations-studio").waitFor()},
+      async ready(page) {
+        if (page.viewportSize()!.width < 820) return visible(page,"mobile-overview").waitFor()
+        await page.keyboard.insertText("stu")
+        await visible(page,"space-operations-studio").waitFor()
+      }},
     {role,route:"operations/Overview",state:"empty-long-ar",enter,
       async prepare(page) {
         return visible(page,"order-search")

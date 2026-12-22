@@ -19,7 +19,7 @@ export const SegmentStyle = Norn.object(studio, {
   },
   invariants: {
     concentric_corners: s => E.eq(s.outer, E.add(s.inner, s.inset)),
-    full_round: s => E.and(E.ge(E.add(s.inner, s.inner), s.desktop), E.ge(E.add(s.inner, s.inner), s.compact)),
+    full_round: s => E.ge(s.inner, 512),
     desktop_target: s => E.ge(s.desktop, 32),
     compact_target: s => E.ge(s.compact, 44),
   },
