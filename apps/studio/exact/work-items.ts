@@ -124,6 +124,7 @@ export type WorkFormField = {
   code?: string
   detail?: string
   options?: WorkFieldOption[]
+  guarded?: boolean
 }
 
 export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
@@ -150,6 +151,7 @@ export type Offer = {
   effectSummary?: string
   outcomes?: WorkOutcome[]
   supplied?: string[]
+  guarded?: boolean
   elsewhere?: boolean
   lands?: { page: string; binding: string }
   told?: (values: Record<string, string>, input: Command["input"]) => string[]
@@ -195,6 +197,9 @@ export type WorkItem = {
   lifecycle?: RecordLifecycle
   lane?: string
   aside?: string
+  open?: number
+  when?: RecordDates
+  apart?: string
   icon?: string
   moves?: RecordTransition[]
   related?: RelatedGroup[]
@@ -206,6 +211,17 @@ export type WorkItem = {
   history: WorkEvent[]
   offers: Offer[]
 }
+
+const emptyWords = { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet. They appear here when someone adds them." } as const
+
+export function emptyList(held: boolean, addable: boolean) {
+  const emptyCode: keyof typeof emptyWords = held ? "attention" : addable ? "first" : "none"
+  return { emptyCode, empty: emptyWords[emptyCode] }
+}
+
+export type DateChange = { step: string; startKey: string; endKey: string; available: boolean; reason: string }
+export type RecordDates = { start: string; end: string; change: DateChange | null }
+export type DayWindow = { from: string; to: string }
 
 export type WorkList = {
   records?: CellRow[]
@@ -240,6 +256,7 @@ export type WorkAdapter = {
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   refusalMessage?: (code: string) => string | undefined
   refusalStatus?: (code: string) => RefusalStatus | undefined
+  detailed?: boolean
   load: (context: WorkContext) => Promise<WorkList>
   bind?: (command: Command, scope: "record" | "setup" | "import") => import("./work-pages.ts").WorkBinding
 }

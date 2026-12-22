@@ -305,6 +305,7 @@ describe("labels from the installed lexicon", () => {
     expect(memberLabels(labelled, ["clerk"], "r1", "billing", "ar", spec).labels).toEqual({})
     expect(memberLabels(labelled, ["clerk"], "r1", "shop", "fr", spec).labels).toEqual({})
   })
+
 })
 
 describe("default order", () => {

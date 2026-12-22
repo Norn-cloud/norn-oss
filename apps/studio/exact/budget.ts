@@ -3,9 +3,9 @@ import { aheadOf, changed, forecastLine, resultOf, stepsBetween, type BudgetLine
 import type { BudgetStep, GeneratedBudget } from "./budget-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
 import { explainBudget, unexplained, type Explanation } from "./explain.ts"
-import { apart, basisOf, localeText, Missing, openWork, type OpenWork, type PlanBase } from "./decide.ts"
+import { basisOf, localeText, Missing, openWork, type OpenWork, type PlanBase } from "./decide.ts"
 import { installedAction } from "./installed.ts"
-import { localInstant } from "./record-model.ts"
+import { apart, localInstant } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
 import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { readRows, record, type Send } from "./work-session.ts"
@@ -256,7 +256,7 @@ export async function actBudget(send: Send, adapters: readonly WorkAdapter[], pa
       const token = await digest([task.action, task.ids, task.input, book.versions, book.assumptions, known === "note" ? book.notes.length : 0])
       const result = await installedAction(submit, task.action, task.ids, task.input, token)
       if (result.kind === "committed") { saved++; receipt = result.receipt; continue }
-      if (result.kind === "unknown") return answered("unknown", { saved })
+      if (result.kind === "unknown" || result.kind === "sent") return answered("unknown", { saved })
       if (/snapshot_moved|\.stale/.test(result.code)) return answered("stale", { saved })
       if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { saved })
       const refusal = active.installed.map(adapter => adapter.refusalMessage?.(result.code)).find(Boolean)

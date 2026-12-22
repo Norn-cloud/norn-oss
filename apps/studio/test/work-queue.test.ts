@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
+import { fieldSwitch, loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
 import { openWork, readRows, workNames, workReturn, workSession, type Send } from "../exact/work-session.ts"
 import { receivables } from "../exact/receivables.ts"
 import { sessionOwner, studioIdentity } from "../exact/operations.ts"
@@ -242,6 +242,11 @@ test("a draft survives sign-in for the same person and workspace and nobody else
   for (const other of [again(parts => { parts[0] = "user:other" }), again(parts => { parts[1] = "elsewhere" }), again(parts => { parts[2] = "prod" })])
     expect(await read(other,saved)).toMatchObject({ saved:"", page:"", step:"", answers:[] })
   expect((await read(pin,saved,1000 + 12 * 60 * 60 * 1000 + 1)).saved).toBe("")
+  const onRecord = (who: string, id: string) => workReturn(send,who,saved,page.id,id,"",none,2000)
+  expect(await onRecord(pin,"ORD-201")).toMatchObject({ step:"request_evidence", gate:"", answers:form.answers })
+  expect((await onRecord(pin,"ORD-202")).answers).toEqual([])
+  expect((await onRecord(again(parts => { parts[0] = "user:other" }),"ORD-201")).answers).toEqual([])
+  expect(saved).not.toContain("|")
   for (const broken of ["","{}","not json",saved.slice(1)]) expect((await read(pin,broken)).step).toBe("")
   expect((await hold([{ key:1 }])).saved).toBe("")
   expect((await hold([{ key:"reason", value:"\"".repeat(9000) }])).saved).toBe("")

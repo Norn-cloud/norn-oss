@@ -437,10 +437,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),
-            ...(managed && !managed.modules.length ? {} : {memberModel:true}),
+            memberModel:true,
           } : {}),
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
-          ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, testing:managed.testing ? managed.person : null } : {}),
+          ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, sourceModules:managed.modules, testing:managed.testing ? managed.person : null } : {}),
           operationPages: currentPages(),
           ...(pages===null ? {viewPagesUnavailable:true} : pages.length ? {viewPages:pages} : {}),
         })
@@ -462,13 +462,13 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets))
         }
         if (path === "/api/work/people") {
-          if (managed && !managed.modules.length) return denied(404)
           const ids=url.searchParams.getAll("id")
           if (ids.length) {
             if (ids.length>40 || ids.some(id => id.length>256)) return denied(400)
             const members=new Map((managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))).map(user => [userSubject(user.id).principal as string,user.name]))
             return json({format:"norn-member-names/1",revision:currentRevision,names:Object.fromEntries(ids.flatMap(id => members.has(id) ? [[id,members.get(id)!]] : []))})
           }
+          if (managed && !managed.modules.length) return denied(404)
           const action=url.searchParams.get("action") ?? ""
           const members=managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
             .map(user => ({id:user.id,name:user.name,roles:user.workspaceRoles[workspace.id]!}))
@@ -483,7 +483,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
           return json({format:"norn-member-people/1",revision:currentRevision,action,people})
         }
-        return json(member(installed))
+        return json(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets))
       }
 
       if (gateway) {
