@@ -63,6 +63,7 @@ fn refused(error: CellError) -> Refusal {
         CellError::ComputeRefused("object.snapshot_moved") => {
             crate::object_routes::snapshot_moved()
         }
+        CellError::ComputeRefused("object.read_expired") => expired(),
         other => Refusal::host(other),
     }
 }

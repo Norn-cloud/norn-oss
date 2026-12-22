@@ -92,8 +92,13 @@ impl SnapshotSource {
                 Err(moved())
             }
             Err(error) => {
+                let expired = store.conn.snapshot_expired();
                 store.conn.end_snapshot();
-                Err(error)
+                Err(if expired {
+                    CellError::ComputeRefused("object.read_expired")
+                } else {
+                    error
+                })
             }
         }
     }

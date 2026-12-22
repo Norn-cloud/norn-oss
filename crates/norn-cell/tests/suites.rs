@@ -29,6 +29,14 @@ mod extraction_review;
 #[path = "read_envelope.rs"]
 mod read_envelope;
 #[cfg(feature = "native")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "snapshots against a counted model"
+)]
+mod snapshots;
+#[cfg(feature = "native")]
 #[path = "sod_typed_paths.rs"]
 mod sod_typed_paths;
 #[cfg(not(target_arch = "wasm32"))]
