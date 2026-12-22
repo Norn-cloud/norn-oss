@@ -36,7 +36,11 @@ export function ruleWords(locale: string, measures: readonly RuleField[]) {
     behaviorText(text, locale).replace(/\{(\w+)\}/g, (_, key: string) => "\u2068" + String(values[key] ?? "") + "\u2069")
   const amount = (value: number) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
   const bench = ruleBench(measures), measured = (key: string) => bench.measure(key)
-  const shownValue = (field: RuleField, value: string) => field.kind === "bool" ? behaviorText(value === "true" ? "Yes" : "No", locale) : amountText(field, value)
+  const shownValue = (field: RuleField, value: string) => field.kind === "bool" ? behaviorText(value === "true" ? "Yes" : "No", locale) : valueName(field, value) ?? amountText(field, value)
+  const valueName = (field: RuleField, id: string) => {
+    const value = field.values?.find(item => item.id === id)
+    return value && (locale.startsWith("ar") && value.arabic || value.label)
+  }
   const against = (field: RuleField, part: RulePart) => part.other ? measured(part.value).label : shownValue(field, part.value)
   const written = (field: RuleField, part: RulePart) => say((field.kind === "date" && dates[part.operator]) || signs[part.operator], { value: against(field, part) })
   const spoken = (parts: RulePart[], either: boolean) => parts.map(part => measured(part.field).label + " · " + written(measured(part.field), part)).join(either ? " " + say("or") + " " : ", ")

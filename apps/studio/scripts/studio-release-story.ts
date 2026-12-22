@@ -6,14 +6,14 @@ import type { ReleaseStory, RuleChange, RuleEffect, WriteFinding } from "../exac
 import { reviewRows, ruleRow, type PastReport, type RuleRow } from "../exact/rule-table.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import type { SourceModule } from "./source-modules.ts"
-import { readSourceRules, type SourceObject } from "./source-rules.ts"
+import { readSourceRules, sourceLabels, type SourceObject } from "./source-rules.ts"
 import { impact } from "./studio-compile.ts"
 import type { WriteGap } from "./studio-findings.ts"
 import { tryPastRecords, type ReadPast } from "./studio-past-records.ts"
 import { assignedRoles, designFor, type Person } from "./studio-project.ts"
 import { sourceApp, tryPast, type SourceTable } from "./studio-source-rules.ts"
 
-type Changed = { changes: RuleChange[]; app: string; object: string; actions: { id: string; label: string }[]; source: string; pair: { now: SourceObject; live: SourceObject } | null }
+type Changed = { arabic?: Record<string, string>; changes: RuleChange[]; app: string; object: string; actions: { id: string; label: string }[]; source: string; pair: { now: SourceObject; live: SourceObject } | null }
 type Watch = (row: CellRow, refused: boolean, change: string) => void
 export type StoryReaders = { past: ReadPast; pastOf: SourceTable["readPast"] }
 
@@ -32,7 +32,7 @@ function changedRules(live: Blueprint, project: Blueprint, modules: readonly Sou
     ...now.flatMap((object): Changed[] => {
       const old = then.find(item => item.id === object.id)
       if (!old) return []
-      const base = { app: sourceApp(object.id), object: object.label, actions: object.actions.map(({ id, label }) => ({ id, label })) }
+      const base = { app: sourceApp(object.id), object: object.label, actions: object.actions.map(({ id, label }) => ({ id, label })), arabic: sourceLabels(modules, object.id) }
       return [{ ...base, source: object.id, pair: { now: object, live: old }, changes: compare(old.rows, object.rows, { ...base, measures: object.fields }) }]
     }),
     ...project.objects.flatMap((object): Changed[] => {
@@ -83,12 +83,12 @@ export async function ruleEffects(live: Blueprint, project: Blueprint, modules: 
   if (!changed.length) return []
   const model = projectModel(JSON.parse(artifacts))
   const effects: RuleEffect[] = []
-  for (const { app, object, actions, source, pair, changes } of changed) {
+  for (const { app, object, actions, source, pair, changes, arabic } of changed) {
     const record = pair ? undefined : project.objects.find(item => item.source === source)!, type = pair ? source : source + ".Record"
     const access = record && recordAccess(record), touched = changes.flatMap(item => [item.before, item.after]).flatMap(row => row ? row.on.split("+") : [])
     const steps = actions.filter(action => touched.includes("all") || touched.includes(action.id))
     const allowed = new Set(steps.flatMap(step => access ? access.actions.find(item => item.key === step.id)?.roles ?? [] : model.actions.find(item => item.id === source.split(".")[0] + "." + step.id)?.roles ?? []))
-    const base = { app, object: pair ? model.objects.find(item => item.type === type)?.plural ?? object : object, steps: steps.map(step => step.label), people: people.filter(person => assignedRoles(project, person.id).some(role => allowed.has(role))).map(person => person.name) }
+    const base = { app, object: pair ? model.objects.find(item => item.type === type)?.plural ?? object : object, steps: steps.map(step => step.label), people: people.filter(person => assignedRoles(project, person.id).some(role => allowed.has(role))).map(person => person.name), ...(arabic ? { arabic } : {}) }
     const rows = pair ? pair.now.rows : record!.model.rules.map(ruleRow), shut = reviewRows(rows, pair ? pair.now.fields : fieldMeasures(record!.model.fields), steps.map(step => step.id)).blocked
     const blocked = steps.filter(step => shut.includes(step.id)).map(step => step.label)
     const open = waitingFor(model, type), waiting = { fits: [] as string[], refused: [] as string[], freed: [] as string[] }

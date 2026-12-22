@@ -1,4 +1,4 @@
-use IconControl, IconSmall, glyph from "./controls.contract"
+use IconControl, IconSmall, Writing, glyph from "./controls.contract"
 use OptionPicker, PickItem from "./registry.contract"
 use StudioInput, StudioLink, StudioPress, StudioText, StudioChoice from "./intent.contract"
 use Grid, GridData, GridEvent from "./grid.contract"
@@ -21,6 +21,11 @@ shape RuleRow
   off: bool
   parts: RulePart[]
 
+shape RuleValueName
+  id: string
+  label: string
+  arabic: string
+
 shape RuleColumn
   key: string
   label: string
@@ -31,6 +36,7 @@ shape RuleColumn
   formula: string
   lo: string
   hi: string
+  values: RuleValueName[]
 
 shape RuleOrigin
   row: string
@@ -196,6 +202,7 @@ fn plainKind(list: RuleColumn[], key: string): string = match first(list.filter(
 fn partKind(list: RuleColumn[], key: string, at: number): string = match key.split(" ").at(at) { case some(one) => plainKind(list, one), case none => "" }
 fn kindOf(list: RuleColumn[], key: string): string = plainKind(list, key) != "" ? plainKind(list, key) : workKind(partKind(list, key, 0), partKind(list, key, 2))
 fn currencyOf(list: RuleColumn[], key: string): string = match first(list.filter(f => key.split(" ").includes(f.key) and f.kind == "money" and !f.currency.startsWith("@"))) { case some(f) => f.currency, case none => "" }
+fn valuesOf(list: RuleColumn[], key: string): RuleValueName[] = match first(list.filter(f => f.key == key)) { case some(f) => f.values, case none => [] }
 fn wordless(sign: string): bool = sign == "present" or sign == "empty"
 
 component RuleEditor
@@ -402,7 +409,7 @@ component RuleEditor
             for field in inputs.filter(f => f.key == "try.action") key=field.key
               FlowField(field=field, label=t("Action"), choices=field.options.map(o => StudioChoice(o, label=ruleAction(o.id, o.label))), typed=false, empty="", changeValue=type, busy=busy)
             for field in inputs.filter(f => f.key.startsWith("try.value.")) key=field.key
-              FlowField(field=field, label=field.label, choices=field.options.map(o => StudioChoice(o, label=(o.id == "true" ? t("Yes") : t("No")))), typed=false, empty="", changeValue=type, busy=busy)
+              FlowField(field=field, label=field.label, choices=field.options.map(o => StudioChoice(o, label=(o.id == "true" ? t("Yes") : o.id == "false" ? t("No") : o.label))), typed=false, empty="", changeValue=type, busy=busy)
             for field in inputs.filter(f => f.key.startsWith("try.who.") and path.includes(f.key.slice(8))) key=field.key
               FlowField(field=field, label=(field.key == firstWho ? t("Created by") : ruleAction(field.key.slice(8), field.label)), choices=field.options, typed=false, empty="", changeValue=type, busy=busy)
           if current(drawn)
@@ -635,6 +642,7 @@ component RulePastList
 component RuleValueField
   props
     unit: string
+    values: RuleValueName[]
     kind: string
     value: string
     typing: action
@@ -642,9 +650,12 @@ component RuleValueField
     wrong: bool
     hintId: string
     tid: string
+  resource writing = exactPage() as shape Writing
   view
     column flex=1 min-width=0
-      if kind == "bool"
+      if values.length > 0
+        OptionPicker(items=values.map(v => PickItem(id=v.id, label=(writing.lang == "ar" and v.arabic != "" ? v.arabic : v.label), note="")), selected=value, label=t("Value"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId=hintId, pick=typing, tid=tid)
+      else if kind == "bool"
         OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=value, label=t("Value"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId=hintId, pick=typing, tid=tid)
       else if kind == "date"
         input class=StudioText appearance="none" type="date" value=value id=tid input=typing aria-label=t("Value") aria-invalid=wrong aria-describedby=hintId testId=tid
@@ -702,7 +713,7 @@ component RuleLine
           column flex=1 min-width=0
             OptionPicker(items=signsFor(kind).map(id => PickItem(id=id, label=signText(id, kind), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("rule-line-sign-" + part.id))
           if !wordless(sign) and !other
-            RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), kind=kind, value=value, typing=typing, busy=busy, wrong=(fault != ""), hintId=(fault == "" ? "" : faultId), tid=("rule-line-value-" + part.id))
+            RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), values=valuesOf(sheet.measures, field), kind=kind, value=value, typing=typing, busy=busy, wrong=(fault != ""), hintId=(fault == "" ? "" : faultId), tid=("rule-line-value-" + part.id))
         if !wordless(sign) and other
           RuleMeasure(sheet=sheet, selected=value, like=kind, skip=field, label=t("Compare with"), empty=t("Choose a field"), busy=busy, hintId=(fault == "" ? "" : faultId), pick=typing, tid=("rule-line-other-" + part.id))
         if !wordless(sign) and kind != "bool"
@@ -790,7 +801,7 @@ component RuleStart
             column flex=1 min-width=0
               OptionPicker(items=signsFor(kind).filter(id => id != "present").map(id => PickItem(id=id, label=signText(id, kind), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid="rule-start-sign")
             if !wordless(sign) and !other
-              RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), kind=kind, value=value, typing=typing, busy=busy, wrong=(tried and unvalued), hintId="", tid="rule-start-value")
+              RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), values=valuesOf(sheet.measures, field), kind=kind, value=value, typing=typing, busy=busy, wrong=(tried and unvalued), hintId="", tid="rule-start-value")
           if !wordless(sign) and other
             RuleMeasure(sheet=sheet, selected=value, like=kind, skip=field, label=t("Compare with"), empty=t("Choose a field"), busy=busy, hintId="", pick=typing, tid="rule-start-other")
           if !wordless(sign) and kind != "bool"

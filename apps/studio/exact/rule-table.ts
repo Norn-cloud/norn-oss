@@ -193,6 +193,10 @@ export function boundaryValues(field: Measure, values: readonly string[]): (stri
     const beside = [...known].flatMap(value => [-86_400_000, 86_400_000].map(step => new Date(Date.parse(value) + step).toISOString().slice(0, 10)))
     return [...new Set([new Date(day).toISOString().slice(0, 10), ...known, ...beside])]
   }
+  if (field.values?.length) {
+    const listed = field.values.map(value => value.id), other = listed.find(value => !known.has(value))
+    return [...(other === undefined ? [] : [other]), ...listed.filter(value => known.has(value)), ...(field.required ? [] : [""])]
+  }
   let sample = "Sample"
   for (let next = 2; known.has(sample); next++) sample = "Sample " + next
   return [sample, ...known, ...(field.required ? [] : [""])]
