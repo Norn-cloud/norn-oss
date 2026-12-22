@@ -1,0 +1,18 @@
+{
+  "format": "norn-applet/1",
+  "domain": { "id": "treasury", "label": "Treasury" },
+  "groups": [
+    { "label": "Finance", "objects": ["treasury.CashCount", "treasury.CountReview"] }
+  ],
+  "objects": {
+    "treasury.CashAccount": { "label": "Till", "desk": "cash-count", "primary": "treasury.open_shift" },
+    "treasury.CashCount": {
+      "columns": ["account_code", "shift_number", "currency", "assigned_cashier_id", "inspector_principal"],
+      "sort": { "field": "shift_number", "descending": true }
+    },
+    "treasury.CountVariance": { "hidden": true }
+  },
+  "actions": {
+    "treasury.submit_count": { "label": "Submit cash count" }
+  }
+}

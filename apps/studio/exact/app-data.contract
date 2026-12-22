@@ -2,7 +2,7 @@ use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir f
 use SegmentTrack, tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well from "./registry.contract"
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 use ProvenanceWeave from "./provenance-weave.contract"
-use Line, Language, Viewport, SectionTab, SampleChip from "./app-frame.contract"
+use Line, Viewport, SectionTab, SampleChip from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
 use ActionRefusal from "./action.contract"
 
@@ -96,8 +96,6 @@ component Studio
     selected: string
     remember: action
   resource writing = exactPage() as shape Writing
-  resource locale = exactPage() as shape Language
-  derive arabic = locale.lang.startsWith("ar")
   state query = ""
   state mappingQuery = ""
   state draft = false
@@ -180,7 +178,7 @@ component Studio
                 row class=Shell align-items="center" flex-wrap="wrap" gap=18 padding="16px 18px" box-shadow="shadow.island"
                   column flex=1 gap=6 min-width=0
                     text (ds.kind == "definition" ? ds.caption : ds.title) role="heading" aria-level=2 font="type.row" color="ink.muted"
-                    text ds.summary testId=`summary-${ds.id}` font="type.stat" letter-spacing=(arabic ? "0" : "-0.03em")
+                    text ds.summary testId=`summary-${ds.id}` font="type.stat"
                     text (ds.kind == "definition" ? `${ds.columns} mapping rules` : `${ds.count} ${ds.count == 1 ? "row" : "rows"} · ${ds.columns} ${ds.columns == 1 ? "column" : "columns"}`) font="type.meta" color="ink.muted"
                   row width=180 align-items="flex-end" height=66 gap=5
                     for mark in ds.marks key=mark.id

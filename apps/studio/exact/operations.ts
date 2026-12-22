@@ -5,7 +5,7 @@ import { signInProfile, workspaceScope } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
-import { record, workSession, type Send } from "./work-session.ts"
+import { record, withGenerated, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
 export const ordinary = { operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "",
@@ -13,7 +13,7 @@ export const ordinary = { operations: false, workspacePin:"", browserTools:false
 export const sampleOrigin = "http://127.0.0.1:8791"
 
 function workPath(path: string) {
-  return path === "/api/me" || path.startsWith("/api/host/") || path === "/api/studio" || path.startsWith("/api/studio?")
+  return path === "/api/me" || path === "/api/work/model" || path.startsWith("/api/host/") || path === "/api/studio" || path.startsWith("/api/studio?")
 }
 
 export function studioPath(origin: string, path: string) {
@@ -70,13 +70,15 @@ function scope(data: unknown) {
 
 type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
-function workEntry(profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string) {
+async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string) {
   const entry = { ...profile, ...ordinary, sample, accountUrl, appPin:profile.pin }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
-  const active = workSession(data,adapters)
+  const active = await withGenerated(send,workSession(data,adapters)).catch(() => workSession(data,adapters))
   const listed = active.pages.map(({id,title,accent}) => {
+    const generated = active.generatedApps.find(app => app.id === id)
+    if (generated) return {id,title,accent,initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}
     const design = active.designs.find(d => d.id === id)
     return {id,title,accent,initialFilter:design?.initialFilter ?? "attention",space:design?.space ?? "Finance",icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
   })
@@ -96,14 +98,14 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const browserTools = selected?.browserTools === true
   const entry = { ...profile, ...ordinary, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
   if (profile.signedOut) return entry
-  if (record(data) && data.operations === true) return workEntry(profile,data,sample,accountUrl)
+  if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)
   if (!accountUrl || !expected) return entry
   const managed = await readProfile(mountedWork(send)).catch(() => null)
   if (!managed || !record(managed.data) || managed.data.operations !== true || scope(managed.data) !== expected)
     return entry
-  const apps = workEntry(managed.profile,managed.data,false,accountUrl)
+  const apps = await workEntry(mountedWork(send),managed.profile,managed.data,false,accountUrl)
   if (!apps.designer && !apps.workApps.length) return entry
   const current = await readProfile(send)
   if (current.profile.pin !== profile.pin || JSON.stringify(workspaceScope(current.data)) !== workspacePin)

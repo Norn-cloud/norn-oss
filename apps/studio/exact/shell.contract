@@ -1,9 +1,5 @@
 use Workspace, Well, TableRow, MetricTile from "./registry.contract"
 
-shape ShellLanguage
-  lang: string
-  dir: string
-
 keyframes shellPulse
   from opacity=0
   to opacity=0.6
@@ -133,13 +129,12 @@ component PageHeader
     level: number
     tid: string
   slot
-  resource locale = exactPage() as shape ShellLanguage
   view
     row align-items="center" gap=12 min-width=0 testId=`${tid}-header`
       @media (max-width: 599px)
         flex-direction="column" align-items="stretch" gap=10
       column flex=1 min-width=0 gap=6
-        text title role="heading" aria-level=level font="type.stat" letter-spacing=(locale.lang.startsWith("ar") ? "0" : "-0.025em") overflow-wrap="anywhere" testId=tid
+        text title role="heading" aria-level=level font="type.stat" overflow-wrap="anywhere" testId=tid
         if subtitle != ""
           text subtitle font="type.meta" color="ink.muted" direction=(ltr ? "ltr" : "inherit") white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=subtitle testId=`${tid}-subtitle`
       row align-items="center" gap=8 flex-shrink=0 flex-wrap="wrap"

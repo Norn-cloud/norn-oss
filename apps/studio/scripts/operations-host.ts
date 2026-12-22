@@ -6,12 +6,13 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
+import { appletSpec, memberModel, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
-import { isAbsolute, join, relative, resolve, sep } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { homedir } from "node:os"
 
 const audience = "norn-cell"
@@ -130,7 +131,7 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
 }
 
 function allowedNativeRoute(method: string, path: string) {
-  if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|objects\/[^/]+(?:\/[^/]+)?|views\/[^/]+)$/.test(path)
+  if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
   if (method !== "POST") return false
   return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||
     /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
@@ -251,6 +252,16 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const versionedReveal = canRevealVersion(binary)
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
+  const installedModels=new Map<string,Promise<{artifacts:unknown[];applets:AppletSpec[]}>>()
+  const applets=async (workspace:OperationsWorkspace,artifacts:unknown[]) => {
+    const found=new Set(Object.values(workspace.sourcePaths).flatMap(source => [join(dirname(source),"applet.json"),join(dirname(source),"..","applet.json")]))
+    const specs:AppletSpec[]=[]
+    for (const file of found) {
+      const raw=await readFile(file,"utf8").catch(() => null)
+      if (raw!==null) specs.push(appletSpec(JSON.parse(raw),artifacts))
+    }
+    return specs
+  }
   const server = Bun.serve({
     hostname: host,
     port,
@@ -286,13 +297,14 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"
-      if (path.startsWith("/api/") && !profile && !gateway && !authoring) return denied(404)
+      const modelRead = path === "/api/work/model" && request.method === "GET"
+      if (path.startsWith("/api/") && !profile && !gateway && !authoring && !modelRead) return denied(404)
       const bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
       if (bodyBytes === null) return denied(413)
       const readPin = gateway && request.method === "GET" ? request.headers.get("x-norn-session") : null
       let session: StudioSession | null = null
-      if (profile || gateway || authoring) {
-        try { session = await readSession(request, readPin) }
+      if (profile || gateway || authoring || modelRead) {
+        try { session = await readSession(request, modelRead ? request.headers.get("x-norn-session") : readPin) }
         catch (error) { return denied(error instanceof MembershipChanged ? 403 : 503) }
         if (!session) return denied(401)
       }
@@ -382,12 +394,35 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),
+            ...(managed ? {} : {memberModel:true}),
           } : {}),
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
           ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, testing:managed.testing ? managed.person : null } : {}),
           operationPages: currentPages(),
           ...(pages===null ? {viewPagesUnavailable:true} : pages.length ? {viewPages:pages} : {}),
         })
+      }
+
+      if (modelRead && session) {
+        if (!activeUser || !workspace || !userRoles.length) return denied(403)
+        if (blocked()) return json({status:"stale"},409)
+        if (request.headers.get("x-norn-session") !== session.pin || request.headers.get("x-norn-revision") !== currentRevision)
+          return json({status:"stale"},409)
+        const origin = managed?.origin ?? cells.get(workspace.id)?.origin
+        if (!origin) return json({status:"unavailable"},503)
+        const key=JSON.stringify([workspace.id,currentRevision,origin])
+        let entry=installedModels.get(key)
+        if (!entry) {
+          const reader=signJwt(privateKey,issuer,workspace,session,[],30,true)
+          entry=readCatalog(origin,workspace,reader).then(async catalog => ({artifacts:catalog.artifacts,applets:await applets(workspace,catalog.artifacts)}))
+          if (installedModels.size>16) installedModels.clear()
+          installedModels.set(key,entry)
+          entry.catch(() => installedModels.delete(key))
+        }
+        const installed=await entry.catch(() => null)
+        if (!installed) return denied(503)
+        if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
+        return json(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets))
       }
 
       if (gateway) {

@@ -1,5 +1,6 @@
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
+import type { RecordGroup, RecordLifecycle, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
@@ -96,13 +97,25 @@ export type WorkContext = {
 
 export type Command = WorkCommand
 
+export type WorkFieldKind = "text" | "int" | "decimal" | "bool" | "date" | "instant" | "duration" | "enum" |
+  "currency" | "quantity" | "reference" | "json"
+export type WorkFieldOption = { id: string; label: string }
+
 export type WorkFormField = {
   key: string
   label: string
-  kind: "text" | "int" | "bool" | "date"
+  kind: WorkFieldKind
   required: boolean
   value: string
+  unit?: string
+  hint?: string
+  code?: string
+  detail?: string
+  options?: WorkFieldOption[]
 }
+
+export type WorkEffect = "irreversible" | "destructive" | "money" | "external" | "async"
+export type WorkOutcome = { kind: "moves" | "records" | "uses" | "starts" | "updates" | "change"; value: string; detail: string }
 
 export type WorkFormAnswer = { key: string; value: string }
 export type WorkFormValue = { value: string; answers: WorkFormAnswer[] }
@@ -116,7 +129,11 @@ export type Offer = {
   fields?: WorkFormField[]
   choices?: { id: string; name: string }[]
   optional?: boolean
+  primary?: boolean
   recovery?: boolean
+  effects?: WorkEffect[]
+  effectSummary?: string
+  outcomes?: WorkOutcome[]
   command: (value: string) => Command
   commandFields?: (values: Record<string, string>) => Command
 }
@@ -127,7 +144,7 @@ export type WorkHighlight = { id: string; label: string; value: string; tone?: T
 export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
 export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
 
-export type Reveal = { label: string; objectType: string; id: string; version: number; property: string }
+export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
 
 export type WorkItem = {
   id: string
@@ -140,6 +157,7 @@ export type WorkItem = {
   tone: Tone
   owner: string
   reason: string
+  waiting?: string
   attention: boolean
   intake?: { action: string; label: string }
   contributions: Record<string, string>
@@ -147,6 +165,10 @@ export type WorkItem = {
   highlights?: WorkHighlight[]
   progress?: WorkProgress[]
   reveals?: Reveal[]
+  groups?: RecordGroup[]
+  lifecycle?: RecordLifecycle
+  related?: RelatedGroup[]
+  activity?: string
   history: WorkEvent[]
   offers: Offer[]
 }
@@ -156,7 +178,9 @@ export type WorkList = {
   rows: WorkItem[]
   metrics: (Fact & { id: string })[]
   empty: string
+  emptyCode?: "attention" | "first" | "none"
   importHint?: string
+  table?: { columns: TableColumn[]; rows: TableRow[] }
   offers: Offer[]
 }
 
@@ -180,4 +204,5 @@ export type WorkAdapter = {
   refusalMessage?: (code: string) => string | undefined
   refusalStatus?: (code: string) => RefusalStatus | undefined
   load: (context: WorkContext) => Promise<WorkList>
+  bind?: (command: Command, scope: "record" | "setup" | "import") => import("./work-pages.ts").WorkBinding
 }

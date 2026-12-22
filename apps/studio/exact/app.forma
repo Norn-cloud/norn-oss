@@ -105,6 +105,17 @@ theme
   expression.spacing: length = 6px
   expression.toolbar: length = 8px
   expression.menu: length = 224px
+  space.hair: length = 1px
+  space.xs: length = 4px
+  space.sm: length = 6px
+  space.md: length = 8px
+  space.lg: length = 12px
+  space.xl: length = 16px
+  size.line: length = 20px
+  size.head: length = 36px
+  size.row: length = 40px
+  focus.ring: length = 2px
+  size.stroke: length = 1.5px
 
 icons
   icon.activity = icon(svg "lucide-activity.svg")

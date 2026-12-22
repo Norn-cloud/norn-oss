@@ -23,8 +23,9 @@ export async function installGeometrySources(page:Page, directory = join(import.
   }, sources)
 }
 
-export function detectGeometry(): Finding[] {
+export function detectGeometry() {
   const findings: Finding[] = []
+  const chrome = {latin:0,bound:0,unmarked:0}
   const sources = (window as Window & {studioGeometrySources?:Sources}).studioGeometrySources
   const root = document.documentElement
   const tolerance = 2
@@ -100,7 +101,7 @@ export function detectGeometry(): Finding[] {
   const overlaps = (a:DOMRect,b:DOMRect) => Math.min(a.bottom,b.bottom) > Math.max(a.top,b.top)
   const rail = 'nav,[role=navigation],[role=toolbar],[data-exact-sidebar],[data-exact-bar],[data-testid^="rail-"],[data-testid*="toolbar"]'
   const heading = "h1,h2,h3,h4,h5,h6,[role=heading]"
-  const chrome = [rail,heading,control,'label,header,footer,legend,summary,[role=banner],[role=menu],[role=menuitem],[role=tablist],[role=status],[data-chrome]'].join(",")
+  const chromeSelector = [rail,heading,control,'label,header,footer,legend,summary,[role=banner],[role=menu],[role=menuitem],[role=tablist],[role=status],[data-chrome]'].join(",")
   const data = '[data-user-data],[data-user],[data-identifier],[data-id-value],[data-fixture="data"],[data-content="user"],[translate=no],code,pre,kbd,samp,[contenteditable=true]'
   const arabic = /^ar(?:-|$)/i.test(navigator.language) || /^ar(?:-|$)/i.test(root.lang)
   const titles = new Map<string,Element>()
@@ -143,8 +144,16 @@ export function detectGeometry(): Finding[] {
     const text = node.data
     range.selectNodeContents(node)
     if (!visibleRect(el,range.getBoundingClientRect())) return
-    if (arabic && el.closest(chrome) && !el.closest(data) && /^[\p{Script=Latin}]+(?:\s+[\p{Script=Latin}]+)*$/u.test(text.trim()))
-      report(el,"untranslated-chrome",text.trim().slice(0,80))
+    if (arabic && el.closest(chromeSelector) && !el.closest(data) && /^[\p{Script=Latin}]+(?:\s+[\p{Script=Latin}]+)*$/u.test(text.trim())) {
+      chrome.latin++
+      const marker = el.closest("[data-sweep-text]")?.getAttribute("data-sweep-text")
+      const [kind,file,component,line] = marker?.split(":") ?? []
+      if (!kind) chrome.unmarked++
+      if (kind === "data" || kind === "identifier") chrome.bound++
+      else if (file && component) findings.push({kind:"untranslated-chrome",source:file+":"+component,
+        detail:kind+" line "+line+" · "+text.trim().slice(0,80)})
+      else report(el,"untranslated-chrome",text.trim().slice(0,80))
+    }
     const font = parseFloat(style(el).fontSize)
     for (const match of text.matchAll(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/gu)) {
       const i = match.index
@@ -159,7 +168,7 @@ export function detectGeometry(): Finding[] {
       range.setEnd(node,i+2)
       const right = range.getBoundingClientRect()
       if (overlaps(left,right) && visibleRect(el,left) && visibleRect(el,right))
-        report(el,"collapsed-space",label(el)+" space at "+i+" advances "+space.width.toFixed(2)+"px at "+font+"px")
+        report(el,"collapsed-space",label(el)+" space at "+i+" advances "+space.width.toFixed(2)+"px at "+font+"px · "+text.slice(Math.max(0,i-24),i+25))
     }
   }
   function checkScroll(el:HTMLElement,box:DOMRect,css:CSSStyleDeclaration) {
@@ -243,7 +252,7 @@ export function detectGeometry(): Finding[] {
       if (findings.length !== start) break
     }
   }
-  return findings
+  return {findings,chrome}
 }
 
 export async function testGeometry(page:Page) {
@@ -251,7 +260,7 @@ export async function testGeometry(page:Page) {
     ["collapsed-space",'<div style="font:20px/32px monospace;word-spacing:-11px">Test app</div>'],
     ["duplicate-title",'<div data-screen-title>My work</div><div role="heading">My work</div>'],
     ["unnamed-control",'<nav><button style="width:40px;height:40px"></button></nav>'],
-    ["untranslated-chrome",'<div role="toolbar"><button>Review changes</button></div>'],
+    ["untranslated-chrome",'<div role="toolbar"><button data-sweep-text="key:fixture.contract:Menu:12">Review changes</button></div>'],
     ["hidden-by-scroll",'<div style="width:60px;display:flex;overflow:auto;scrollbar-width:none"><button style="min-width:60px">One</button><button style="min-width:60px">Two</button></div>'],
     ["icon-scale",'<div style="display:flex"><span>Row</span><span data-icon style="width:40px;height:40px"></span></div>'],
     ["header-squeeze",'<div style="display:flex"><div style="width:70px"><strong role="heading" aria-level="1">Orders</strong><div>Sample data</div></div><button>Review</button></div>'],
@@ -267,7 +276,7 @@ export async function testGeometry(page:Page) {
   ] as const
   const render = async (html:string,arabic=false) => {
     await page.setContent('<!doctype html><html '+(arabic ? 'lang="ar" dir="rtl"' : '')+'><style>body{margin:0;font:16px/24px monospace}</style>' + html)
-    return page.evaluate(detectGeometry)
+    return (await page.evaluate(detectGeometry)).findings
   }
   for (const [kind,html] of cases) {
     const found = await render(html,kind === "untranslated-chrome")
@@ -275,7 +284,7 @@ export async function testGeometry(page:Page) {
   }
   deepStrictEqual(await render(`
     <div role="toolbar"><button aria-label="حفظ"></button><button><svg width="12" height="12"><circle r="4"/></svg></button></div>
-    <button data-identifier>Order</button><button data-user-data>Example Customer</button>
+    <button data-identifier>Order</button><button data-user-data>Example Customer</button><button data-sweep-text="data">Sample name</button><button data-sweep-text="identifier">EN</button>
     <div style="width:40px">Test app</div><div>Source and key</div>
     <div role="heading">العنوان</div><div role="heading" style="margin-top:110vh">العنوان</div>
   `,true), [])

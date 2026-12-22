@@ -4,13 +4,14 @@ import { dashboardIndex, workspace } from "./dashboard.ts"
 import { IncompletePurchase, purchasingRead, purchasingSummary, scopedPath } from "./installed.ts"
 import { admittedCatalog, objectPageLimit } from "./objects.ts"
 import { purchasingIssue, purchasingViewIds, viewSource } from "./view-sources.ts"
+import { pageWidgets } from "./view-surfaces.ts"
 import { caseView, caseObject, reportDuties, reviewBinding, reviewPermissions, reviewProjection } from "./review-binding.ts"
 import { formatBoolean, formatDate, formatInstant, formatMoney, formatNumber, humanize } from "./record-model.ts"
 import { decodeEnvelope } from "@norn/authoring/client"
 
 type Transport = Parameters<typeof workspace>[0]
-type Column = { name: string; kind: string; nullable: boolean; schema: Record<string, unknown>; source: ReturnType<typeof viewSource> }
-type View = { id: string; from: string; columns: Column[]; limit: number; orderBy: unknown; access: unknown; purchasing:boolean }
+type Column = { name: string; label: string; kind: string; nullable: boolean; schema: Record<string, unknown>; source: ReturnType<typeof viewSource> }
+type View = { id: string; title: string; from: string; columns: Column[]; limit: number; orderBy: unknown; access: unknown; purchasing:boolean }
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
 const integer = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0
 const name = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_][\w-]*$/.test(v)
@@ -20,12 +21,14 @@ export function viewLabel(id: string) {
     .replace(/^[a-z]/, c => c.toUpperCase()).replace(/\bid\b/gi, "ID")
 }
 
-function column(raw: unknown, from: string): Column {
+function column(raw: unknown, from: string, shown: unknown): Column {
   if (!record(raw) || !name(raw.name) || !record(raw.ty)) throw Error("Invalid view column")
   const nullable = raw.ty.kind === "option"
   const type = nullable ? raw.ty.inner : raw.ty
   if (!record(type) || typeof type.kind !== "string") throw Error("Missing view column type")
-  return { name: raw.name, kind: type.kind, nullable, schema: type, source: viewSource(raw, from) }
+  const entry = record(shown) ? shown[raw.name] : undefined
+  const label = record(entry) ? entry.label : undefined
+  return { name: raw.name, label: typeof label === "string" && label.trim() ? label : viewLabel(raw.name), kind: type.kind, nullable, schema: type, source: viewSource(raw, from) }
 }
 
 export function installedCatalog(text: string, org: string, env: string) {
@@ -51,9 +54,11 @@ export function installedCatalog(text: string, org: string, env: string) {
           !integer(v.defaultLimit) || !integer(v.maxLimit) || v.defaultLimit > v.maxLimit ||
           !Array.isArray(v.select) || !v.select.length) throw Error("Invalid installed view")
       const from = v.from
-      const columns = v.select.map((item: unknown) => column(item, from))
+      const shown: Record<string, unknown> = record(v.presentation) ? v.presentation : {}
+      const columns = v.select.map((item: unknown) => column(item, from, shown.fields))
       if (new Set(columns.map(c => c.name)).size !== columns.length) throw Error("Ambiguous view column")
-      views.set(v.viewId, { id: v.viewId, from: v.from, columns, limit: Math.min(objectPageLimit, v.defaultLimit), orderBy: v.orderBy, access: v.access,
+      const title = typeof shown.title === "string" && shown.title.trim() ? shown.title : viewLabel(v.viewId.slice(v.viewId.lastIndexOf(".") + 1))
+      views.set(v.viewId, { id: v.viewId, title, from: v.from, columns, limit: Math.min(objectPageLimit, v.defaultLimit), orderBy: v.orderBy, access: v.access,
         purchasing: !purchasingIssue(v) })
     }
   }
@@ -162,7 +167,7 @@ function projection(text: string, view: View) {
     if (!record(row) || Object.keys(row).length !== view.columns.length) throw Error("Invalid view row")
     const raw = view.columns.map(c => {
       if (!Object.hasOwn(row, c.name)) throw Error("Missing view field")
-      return { id: c.name, label: viewLabel(c.name), type: c.kind, source: c.source,
+      return { id: c.name, label: c.label, type: c.kind, source: c.source,
         ...display(row[c.name], c, "/rows/" + i + "/" + member(c.name), numbers),
         markings: markings.get(c.name) ?? "", purposes: purposes.get(c.name) ?? "" }
     })
@@ -188,8 +193,10 @@ export function requireCurrentViews(defs:Installed, current:Installed, ids:reado
 
 async function catalogSession(send: Transport, expected: string, requested:readonly string[] = [], optional = false) {
   const denied = Error("View read denied")
+  let profile: unknown
   const { active, query, request, pin, confirm, duties } = await workspace(async (path, init) => {
     const response = await send(path, init)
+    if (path === "/api/me" && profile === undefined && response.status === 200) profile = await response.clone().json().catch(() => null)
     const dataRead = path.startsWith(host + "views/") || path.startsWith(host + "objects/")
     if ((dataRead && (response.status === 403 || (optional && [409,413,422].includes(response.status)))) ||
         (optional && path.startsWith(host) && [403,404,501].includes(response.status))) {
@@ -203,7 +210,7 @@ async function catalogSession(send: Transport, expected: string, requested:reado
     requireCurrentViews(defs,await read(),ids)
     await confirm()
   }
-  return { active, query, request, pin, confirm, read, denied, recheck, duties }
+  return { active, query, request, pin, confirm, read, denied, recheck, duties, profile: () => profile }
 }
 
 export async function installedReport(send:Transport, pin:string, id:string) {
@@ -262,14 +269,14 @@ export async function installedViews(send: Transport, id: string, expected: stri
       (expected && (selection.length !== 3 || !selection[0]))) throw Error("Invalid view selection")
   if (workspacePin && workspacePin !== selection[0]) throw Error("Workspace changed")
   const route = host + "views/" + encodeURIComponent(id) + "?"
-  const { active, query, request, pin, confirm, read, denied, recheck, duties } =
+  const { active, query, request, pin, confirm, read, denied, recheck, duties, profile } =
     await catalogSession(send, selection[0], id === caseView ? reportDuties : [])
   if (identity !== JSON.stringify([active.user, active.org])) throw Error("Session changed")
   const defs = await read()
   const scope = JSON.stringify([pin, defs.version, defs.receipt])
   if (expected && expected !== scope) throw Error("View selection changed")
   if (!id) {
-    const choices = Array.from(defs.views.values(), v => ({ id: v.id, from: v.from, label: viewLabel(v.id.slice(v.id.lastIndexOf(".") + 1)) }))
+    const choices = Array.from(defs.views.values(), v => ({ id: v.id, from: v.from, label: v.title }))
     choices.sort((a, b) => a.id.localeCompare(b.id))
     await confirm()
     return [{ id, pin: scope, version: defs.version, denied: false, choices, from: "", snapshot: "", rows: [], limit: 0, atLimit: false }]
@@ -283,7 +290,8 @@ export async function installedViews(send: Transport, id: string, expected: stri
   })
   const result = text === null ? { snapshot: "", rows: [], limit: 0, atLimit: false } : projection(text, view)
   await recheck(defs,[id])
-  return [{ id, pin: scope, version: defs.version, denied: text === null, choices: [], from: view.from, ...result,
+  return [{ id, pin: scope, version: defs.version, denied: text === null, choices: [], from: view.from, title: view.title,
+    widgets: text === null ? [] : pageWidgets(profile(), id), ...result,
     ...(text === null ? {} : { bound: id === caseView && defs.review && !!active.revision }),
     ...(id === caseView && reviewProjection(view) ? {
       report: true, ...reviewPermissions(text !== null && defs.review && active.revision ? duties : []),

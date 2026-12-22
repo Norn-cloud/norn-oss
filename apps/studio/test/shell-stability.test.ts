@@ -14,7 +14,7 @@ test("the shell exports the names other apps compose", () => {
   expect(declared("shell.contract", "style")).toEqual(["NoticeCard", "PageCanvas"])
   expect(declared("action.contract", "component")).toEqual(["ActionStatus", "ActionConfirm", "ActionReceipt", "ActionRefusal"])
   expect(declared("action.contract", "fn")).toEqual(["shortHash", "actionTone", "actionTitle", "actionNext", "actionRetry"])
-  for (const name of ["WorkspaceFrame", "RailDock", "SpaceRail", "MobileBar", "MobileApplets", "OrgTrigger"])
+  for (const name of ["WorkspaceFrame", "FrameMain", "FrameRail", "FrameOverview", "RailDock", "SpaceRail", "MobileBar", "MobileApplets", "OrgTrigger"])
     expect(declared("registry.contract", "component")).toContain(name)
   expect(declared("work.contract", "component")).toContain("WorkInbox")
 })
@@ -41,6 +41,28 @@ test("the shell does not swap for a loading screen when identity or access is as
   expect(app.match(/ShellBoot\(/g)?.length).toBe(2)
   expect(app).toContain("if !painted and !failed(identity)\n        ShellBoot(")
   expect(app).toContain("loading=!current(pages)")
+})
+
+test("every workspace renders through the one frame, and only the frame places the rail and mobile chrome", () => {
+  for (const file of contracts) {
+    const source = read(file)
+    for (const part of ["RailDock", "SpaceRail", "MobileBar", "MobileApplets"])
+      expect([file, part, source.includes(`${part}(`)]).toEqual([file, part, file === "registry.contract"])
+  }
+  for (const file of ["app.contract", "work.contract", "designer.contract"])
+    expect([file, read(file).match(/\bWorkspaceFrame\(/g)?.length]).toEqual([file, 1])
+  expect(read("app.contract")).not.toContain("letter-spacing")
+})
+
+test("the Work list loads inside its scroller and keeps the previous rows through a refetch", () => {
+  const work = read("work.contract")
+  expect(work).toContain('scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))\n            if !ready\n              WorkLoadingRows(')
+  expect(work).toContain("derive ready = current(board) or (seen == app.id and !failed(board))")
+  expect(work).toContain('scroll flex=1 min-height=0 aria-busy=(!current(inboxes))\n              if !current(inboxes)\n                WorkLoadingRows(')
+  expect(work.match(/text "My work"/g)?.length).toBe(1)
+  expect(work).toContain('text (group.id == "inbox" ? orgName : group.title)')
+  for (const file of ["shell.contract", "app-frame.contract", "app-data.contract"])
+    expect([file, read(file).includes("letter-spacing")]).toEqual([file, false])
 })
 
 test("the boot frame and the rail share their width tokens", () => {

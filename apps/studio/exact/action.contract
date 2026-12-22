@@ -3,9 +3,9 @@ use tagInk, vizColor, softColor from "./registry.contract"
 
 fn shortHash(value: string): string = value.length > 30 ? `${value.slice(0, 19)}…${value.slice(value.length - 8)}` : value
 
-fn actionTone(status: string): string = status == "confirmed" ? "emerald" : status == "denied" or status == "refused" ? "rose" : status == "" ? "neutral" : "amber"
+fn actionTone(status: string): string = status == "confirmed" or status == "replay" or status == "replayed" ? "emerald" : status == "accepted" ? "amber" : status == "denied" or status == "refused" ? "rose" : status == "" ? "neutral" : "amber"
 
-fn actionTitle(status: string): string = status == "confirmed" ? t("Recorded") : status == "partial" ? t("Partly recorded") : status == "denied" ? t("Not allowed") : status == "refused" ? t("Not accepted") : status == "stale" ? t("Record changed") : status == "unknown" ? t("Not confirmed") : status == "unchecked" ? t("Not checked") : status == "failed" ? t("Couldn’t finish") : status == "offline" ? t("Connection problem") : status == "expired" ? t("Session ended") : status == "updating" ? t("Still updating") : status == "invalid" ? t("Check the values") : ""
+fn actionTitle(status: string): string = status == "confirmed" ? t("Recorded") : status == "replay" ? t("Already recorded") : status == "replayed" ? t("Original receipt") : status == "accepted" ? t("Accepted · pending") : status == "partial" ? t("Partly recorded") : status == "denied" ? t("Not allowed") : status == "refused" ? t("Not accepted") : status == "stale" ? t("Record changed") : status == "unknown" ? t("Not confirmed") : status == "unchecked" ? t("Not checked") : status == "failed" ? t("Couldn’t finish") : status == "offline" ? t("Connection problem") : status == "expired" ? t("Session ended") : status == "updating" ? t("Still updating") : status == "invalid" ? t("Check the values") : ""
 
 fn actionNext(status: string): string = status == "denied" ? t("Ask a workspace admin for this duty, or open another record.") : status == "refused" ? t("Change what the rule names, then check again.") : status == "stale" ? t("Refresh to see the latest record, then try again.") : status == "unknown" ? t("Refresh and check the record before retrying.") : status == "unchecked" ? t("Run the check again before confirming.") : status == "failed" ? t("Nothing was recorded. Try again.") : status == "offline" ? t("Check your connection, then try again.") : status == "expired" ? t("Reload the workspace and sign in again.") : status == "updating" ? t("Wait a moment, then refresh.") : status == "invalid" ? t("Correct the values, then check again.") : ""
 
@@ -115,13 +115,17 @@ component ActionRefusal
     tid: string
   view
     column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="alert" testId=tid
-      ActionStatus(status=status, label="", tid=`${tid}-status`)
-      if reason != ""
-        text reason font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-reason`
-      if actionNext(status) != ""
-        text actionNext(status) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-next`
+      row align-items="center" gap=8 min-width=0
+        column flex=1 min-width=0
+          ActionStatus(status=status, label="", tid=`${tid}-status`)
+        if actionRetry(status) != ""
+          button class=ActionTool press=again disabled=busy testId=`${tid}-again`
+            text actionRetry(status) font="type.meta" color="ink.primary"
+      if reason != "" or actionNext(status) != ""
+        column gap=2 min-width=0
+          if reason != ""
+            text reason font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-reason`
+          if actionNext(status) != ""
+            text actionNext(status) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-next`
       if code != ""
         text code font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr" testId=`${tid}-code`
-      if actionRetry(status) != ""
-        button class=PillAction press=again disabled=busy align-self="flex-start" testId=`${tid}-again`
-          text actionRetry(status)

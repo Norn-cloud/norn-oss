@@ -5,6 +5,7 @@ import { reviewSummary } from "./review.ts"
 import { digest } from "./work-items.ts"
 import { caseView, caseObject, projectedFields } from "./review-binding.ts"
 import { formatNumber, isTitleText } from "./record-model.ts"
+import { viewSurfaces } from "./view-surfaces.ts"
 
 type Page = Awaited<ReturnType<typeof installedViews>>[number]
 export type ViewRow = Page["rows"][number]
@@ -27,8 +28,8 @@ function objectLabel(id: string) {
   return viewLabel(id.slice(id.lastIndexOf(".") + 1))
 }
 
-function title(id: string) {
-  return id === caseView ? "Report reconciliation" : objectLabel(id)
+function title(id: string, label: string) {
+  return id === caseView ? "Report reconciliation" : label
 }
 
 const technical = (field: Field) =>
@@ -174,7 +175,7 @@ async function presentRow(page: Page, row: ViewRow, review: boolean, user: strin
     ?? normal.find(f => f.type === "enum" && shown(f) !== f.value)
   const metrics = summary?.metrics ?? normal.filter(f => numeric(f) && f !== primary).slice(0,3).map(metric)
   const subtitle = normal.find(f => f !== primary && /^(?:status|state|category|date|stage)$/.test(f.id))
-  const heading = report?.case_ref ?? (primary ? shown(primary) : page.rows.length === 1 ? title(page.id)
+  const heading = report?.case_ref ?? (primary ? shown(primary) : page.rows.length === 1 ? title(page.id,"title" in page ? page.title : objectLabel(page.id))
     : objectLabel(page.from) + " · Row " + (Number(row.id) + 1))
   const detail = summary?.summary ?? (subtitle ? shown(subtitle) : metrics[0] ? metrics[0].label + " · " + metrics[0].value : objectLabel(page.from))
   const tone = summary?.tone ?? "neutral"
@@ -244,17 +245,22 @@ export async function presentViews(pages: Page[], identity: string) {
       row.latest = highest.get(report.case_ref) === report.revision
       return !excluded.has(report.case_ref)
     })
-    const choices = page.choices.map(c => {
-      const domain = viewLabel(c.from.slice(0,c.from.lastIndexOf(".")).replaceAll("."," "))
+    const entries = page.choices.map(c => {
+      const domain = viewLabel(c.id.slice(0,c.id.indexOf(".")))
       const type = objectLabel(c.from)
       const subtitle = c.id === caseView ? "Review totals, repeated lines and corrections" :
-        c.id === "report_reconciliation.revisions_by_status" ? "Count report revisions by review status" : domain+" · "+type
-      return reviewEntry({id:c.id,title:title(c.id),subtitle,tone:"indigo",icon:"symbol:layers"},[c.id,c.from,type,domain])
-    }).sort((a,b) => a.title.localeCompare(b.title))
+        c.id === "report_reconciliation.revisions_by_status" ? "Count report revisions by review status" : type
+      return {domain,entry:reviewEntry({id:c.id,title:title(c.id,c.label),subtitle,tone:"indigo",icon:"symbol:layers"},[c.id,c.from,type,domain])}
+    }).sort((a,b) => a.domain.localeCompare(b.domain) || a.entry.title.localeCompare(b.entry.title))
+    const choices = entries.map(e => e.entry)
+    const domains = [...new Set(entries.map(e => e.domain))].map(domain =>
+      ({id:domain,title:domain,views:entries.filter(e => e.domain === domain).map(e => e.entry)}))
     const {id,pin,version,denied,from,snapshot,limit,atLimit} = page
+    const heading = title(id,"title" in page ? page.title : objectLabel(id))
+    const surfaces = review || denied ? [] : viewSurfaces(rows,"widgets" in page ? page.widgets : [],atLimit)
     const canSubmit = review && "canSubmit" in page && page.canSubmit === true
     const canDecide = review && "canDecide" in page && page.canDecide === true
-    return { id,pin,version,denied,from,snapshot,limit,atLimit,incomplete,choices,heading:title(id),type:objectLabel(from),review,rows,
+    return { id,pin,version,denied,from,snapshot,limit,atLimit,incomplete,choices,domains,surfaces,heading,type:objectLabel(from),review,rows,
       canSubmit,canDecide,writable:(canSubmit || canDecide) && "bound" in page && page.bound === true }
   }))
 }
