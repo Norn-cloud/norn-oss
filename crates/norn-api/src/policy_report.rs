@@ -30,10 +30,23 @@ pub(crate) fn scopes_reads(artifacts: &[ArtifactEnvelope]) -> bool {
     !actions::scoped_reads(artifacts).is_empty()
 }
 
-pub(crate) fn unapplied_read(model: &Model, artifacts: &[ArtifactEnvelope]) -> Option<String> {
+pub(crate) fn subject_rules(artifacts: &[ArtifactEnvelope]) -> Vec<String> {
+    actions::access_policies(artifacts)
+        .flat_map(|(_, access)| {
+            let policy_id = access.policy_id;
+            access
+                .rules
+                .into_iter()
+                .filter(AccessRule::names_subject)
+                .map(move |rule| format!("rule {} of {policy_id}", rule.rule_id))
+        })
+        .collect()
+}
+
+pub(crate) fn unapplied_reads(model: &Model, artifacts: &[ArtifactEnvelope]) -> Vec<String> {
     let reads = actions::scoped_reads(artifacts);
     if reads.is_empty() {
-        return None;
+        return Vec::new();
     }
     let skips = |bound: &str, limited: &str| {
         bound != limited
@@ -53,22 +66,29 @@ pub(crate) fn unapplied_read(model: &Model, artifacts: &[ArtifactEnvelope]) -> O
                 .decode::<ActionRoot>()
                 .ok()
         })
-        .find_map(|action| {
-            v2_contract(&action)?
-                .bindings
-                .iter()
+        .flat_map(|action| {
+            let bindings = v2_contract(&action).map(|contract| contract.bindings);
+            bindings
+                .into_iter()
+                .flatten()
                 .filter(|binding| binding.mode != BindingMode::Produce)
-                .find_map(|binding| {
+                .flat_map(|binding| {
                     let bound = binding.object_type.as_str();
-                    let (limited, rules) =
-                        reads.iter().find(|(limited, _)| skips(bound, limited))?;
-                    Some(format!(
-                        "rule {} limits who can read {limited}, but action {} takes any {bound}, and a {limited} record used as {bound} would skip that rule; put the read rule on {bound}",
-                        rules.first()?.rule_id,
-                        action.action_id
-                    ))
+                    reads
+                        .iter()
+                        .filter(|(limited, _)| skips(bound, limited))
+                        .filter_map(|(limited, rules)| {
+                            Some(format!(
+                                "rule {} limits who can read {limited}, but action {} takes any {bound}, and a {limited} record used as {bound} would skip that rule; put the read rule on {bound}",
+                                rules.first()?.rule_id,
+                                action.action_id
+                            ))
+                        })
+                        .collect::<Vec<_>>()
                 })
+                .collect::<Vec<_>>()
         })
+        .collect()
 }
 
 pub(crate) fn access_report(

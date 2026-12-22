@@ -460,6 +460,9 @@ pub(crate) fn execute_dev(args: &DevArgs) -> CommandOutput {
         args.env,
         auth.token()
     );
+    for refusal in cell.access_refusals(true) {
+        let _written = writeln!(stderr, "warning: {refusal}");
+    }
     drop(stderr);
     let resolver = auth.into_resolver();
     let dispatch = |req: &HttpRequest| {
