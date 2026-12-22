@@ -870,7 +870,7 @@ export function fittedApplet(raw: unknown, artifacts?: readonly unknown[]): { sp
     refuse("The applet names an object that is not installed: " + type)
     return []
   }))
-  if (spec.groups) spec.groups = spec.groups.map(group => ({ ...group, objects: group.objects.filter(type => objects.has(type) || void refuse("The applet groups an object that is not installed: " + type)) }))
+  if (spec.groups) spec.groups = spec.groups.map(group => ({ ...group, objects: group.objects.filter(type => objects.has(type) || void refuse("The applet groups an object that is not installed: " + type)) })).filter(group => group.objects.length)
   if (spec.actions) spec.actions = Object.fromEntries(Object.entries(spec.actions).flatMap(([id, item]) => {
     const action = actions.get(id)
     if (!action) {
