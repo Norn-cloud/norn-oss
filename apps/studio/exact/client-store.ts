@@ -74,7 +74,7 @@ export function createClientStore(options: StoreOptions = {}) {
   const entries = new Map<string, Entry>()
   const running = new Map<string, Run>()
   const owed = new Map<string, Run>()
-  let generation = 0, epoch = 0, order = 0
+  let generation = 0, epoch = 0, order = 0, newest = ""
 
   function clear() {
     accounts.clear()
@@ -105,6 +105,7 @@ export function createClientStore(options: StoreOptions = {}) {
       settle()
       try {
         const response = await transport(path, init)
+        heard(response.headers.get(accountTag) ?? "")
         if (response.status === 401) drop(true)
         else if (response.status === 403 && !refused.has(refusedAs(path))) {
           const before = refused.size < 500 ? [...refused] : []
@@ -119,13 +120,20 @@ export function createClientStore(options: StoreOptions = {}) {
     }
   }
 
+  function heard(tag: string) {
+    if (!tag || tag === newest) return
+    if (newest) drop(true)
+    newest = tag
+  }
+
   function noted(key: string, started: number, at: string, answer: Answer & { body: string }) {
     if (!answer.ok) return answer
+    const named = parsed(answer.body).accountTag, tag = typeof named === "string" ? named : ""
+    heard(tag)
     const prior = accounts.get(key), same = comparable(answer.body), late = at !== mark() || (!!prior && prior.order > started)
     if (prior && prior.same !== same) drop(true)
     if (late) return answer
-    const tag = parsed(answer.body).accountTag
-    accounts.set(key, { answer, at: now(), order: started, done: ++order, same, tag: typeof tag === "string" ? tag : "" })
+    accounts.set(key, { answer, at: now(), order: started, done: ++order, same, tag })
     return answer
   }
 
@@ -164,7 +172,6 @@ export function createClientStore(options: StoreOptions = {}) {
       const key = JSON.stringify([path, [...new Headers(init.headers)]])
       if (!isAccount(path)) {
         const answer = await joined(send, key, path, init, since)
-        if (answer.tag && [...accounts.values()].some(held => held.tag && held.tag !== answer.tag)) drop(true)
         answers++
         tags.add(answer.tag)
         return answer.response()
@@ -178,9 +185,9 @@ export function createClientStore(options: StoreOptions = {}) {
       }
       const answer = await account(send, key, path, init)
       if (!lead) {
-        const current = accounts.get(key)
+        const noted = accounts.get(key)
         since = ++order
-        leads.set(key, { answer, tag: current?.answer === answer ? current.tag : "", at: generation })
+        leads.set(key, { answer, tag: noted?.answer === answer ? noted.tag : "", at: generation })
       }
       return answer.response()
     }

@@ -96,11 +96,13 @@ async function run(seed: number, steps: number) {
   }
   const load = (owner: string, record: number) => async (): Promise<Fact> => {
     const read = store.reader(send), confirm = async (first: boolean) => {
-      const before = asked, due = first && clock - confirmed >= 60_000 && account === 0
+      const newest = known, before = asked, due = first && clock - confirmed >= 60_000 && account === 0
       account++
       const response = await read("/api/me", {}).finally(() => { account-- })
       if (due && asked === before) say("an account older than a minute was not read again")
-      if (!response.ok || (await response.json() as { pin: string }).pin !== owner) throw Error("Workspace changed")
+      const given = response.ok ? (await response.json() as { pin: string }).pin : ""
+      if (given && ageOf(given) < newest.age) say(`the account ${given} was given after ${newest.pin} was known`)
+      if (given !== owner) throw Error("Workspace changed")
     }
     await confirm(true)
     const response = await read("/data/" + record, {})
@@ -152,6 +154,7 @@ async function run(seed: number, steps: number) {
     else if (event === 46) mode = ([401, 403, 409] as const)[pick(3)]!
     else if (event < 56) mode = 200
     else if (event === 56) usable = !usable
+    else if (event < 60) all.push(store.reader(send, true)("/api/me", { headers: { "x-norn-session-projection": "1" } }).catch(() => {}))
     else if (waiting.length) waiting.splice(pick(waiting.length), 1)[0]!()
     await settle()
   }
