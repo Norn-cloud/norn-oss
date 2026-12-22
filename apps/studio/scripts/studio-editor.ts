@@ -108,8 +108,8 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     entry("@","Current draft",saved ? "Private to you" : "Matches live release",stale ? "Outdated" : ""),
     ...(review ? [entry("details","Check details","Access, object lineage and checker findings")] : []),
     ...(live.revision ? [entry("find","Find a release","Look up any published revision")] : []),
-    ...history.map(h => entry(String(h.revision),"Release " + h.revision,h.at.slice(0,10) + " · " +
-      (h.author === installer ? "Installed from source" : people.find(p => p.id === h.author)?.name ?? "Former member"),h.revision === live.revision ? "Live" : "")),
+    ...history.map(h => entry(String(h.revision),"Release " + h.revision,
+      h.author === installer ? "Installed from source" : people.find(p => p.id === h.author)?.name ?? "Former member",h.revision === live.revision ? "Live" : "",h.at)),
   ])
   if (id === "find") {
     f.heading("Find a release","Open any release from 1 to " + live.revision + ". The list shows the latest 32 by default.")
