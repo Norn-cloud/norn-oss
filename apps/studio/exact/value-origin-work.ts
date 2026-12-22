@@ -286,12 +286,14 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const made = plainly && !concealed && !failed && !act?.who && first ? await madeIn(work, object, row, stored, locale) : undefined
   const who = act?.who || made?.who || "", label = act?.label ?? made?.label ?? ""
   const typed: OriginStep[] = [...who ? [{ id: "who" as const, label: "", text: who }] : [], ...label ? [{ id: act || made?.done ? "step" as const : "filled" as const, label: "", text: label }] : []]
+  const moved = !!act?.label && !hidden && !from && !concealed && !ref.asOf && stored !== undefined && stored === item.stateField
+  const mover: OriginStep[] = moved ? [{ id: "step", label: "", text: act.label }, ...act.who ? [{ id: "doer" as const, label: "", text: act.who }] : []] : []
   const learnedAt = latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : made?.at ? shown(made.at) : known(history ? "not-recorded" : state)
   return {
     available: true, label: held.label, subject: item.title, value, trueAt: known(hidden ? "hidden" : "not-recorded"),
     learnedAt,
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
-      : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? terms.how : running ? running.inputs ? "total" : "running" : stored === undefined ? "calculated" : entered ? "entered" : "stored", name: "", version: "", steps: plainly || (entered && act) ? typed : rule },
+      : { state: watched ? "shown" : "not-recorded", kind: moved ? "step" : from ? "copied" : terms ? terms.how : running ? running.inputs ? "total" : "running" : stored === undefined ? "calculated" : entered ? "entered" : "stored", name: "", version: "", steps: moved ? mover : plainly || (entered && act) ? typed : rule },
     unseen: !plainly || failed ? "" : entered ? who ? "" : "who" : label || changes.length ? "" : "how",
     limits, asked: /\.request_/.test(act?.action ?? ""), capped: cap ? { applies: true, name: /^en(-|$)/i.test(locale) ? capName.replace(/^[A-Z](?=[a-z])/, first => first.toLowerCase()) : capName, page: work.active.pages.find(entry => entry.source === cap.by)?.id ?? "" } : noCap,
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs, (running?.inputs?.length ?? 0) > originLimit),

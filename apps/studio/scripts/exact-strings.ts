@@ -25,6 +25,8 @@ export const messages = {
   "No records match.": "لا توجد سجلات مطابقة.",
   "It starts at zero, and an action adds to it each time.": "تبدأ من الصفر، ويضيف إليها إجراء في كل مرة.",
   "Added by": "يضيفها",
+  "Done by": "نفّذها",
+  "A step set this.": "حددته خطوة.",
   "Entered in a step, not calculated.": "أُدخلت في خطوة، وليست محسوبة.",
   "Entered by": "أدخلها",
   "Who entered this isn’t shown here.": "لا يظهر هنا من أدخلها.",
