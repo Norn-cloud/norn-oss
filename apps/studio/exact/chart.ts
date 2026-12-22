@@ -24,6 +24,7 @@ export type ChartData = {
 export type Scale = { low: number; high: number; step: number; values: number[] }
 
 export const chartTones = ["indigo", "amber", "emerald", "violet", "rose", "sky", "gold", "neutral", "remainder"] as const
+export const seriesTones = ["indigo", "violet", "sky", "gold", "neutral", "remainder"] as const
 const kinds: readonly ChartKind[] = ["bar", "grouped", "stacked", "line", "area"]
 const styles: readonly ValueStyle[] = ["number", "currency", "quantity", "percent"]
 
@@ -128,9 +129,9 @@ export function chartData(input: ChartInput): ChartData {
   const series = input.series.map((s, i) => {
     if (!s.id || ids.has(s.id)) throw TypeError("Chart series need unique ids")
     ids.add(s.id)
-    const tone = s.tone ?? chartTones[i % chartTones.length]!
+    const tone = s.tone ?? seriesTones[i % seriesTones.length]!
     if (!(chartTones as readonly string[]).includes(tone)) throw TypeError("Unknown chart tone " + tone)
-    return { id: s.id, label: s.label, tone, hollow: s.hollow === true, under: "", steep: "", over: "", area: "" }
+    return { id: s.id, label: s.label, tone, hollow: s.hollow ?? (s.tone === undefined && i >= seriesTones.length), under: "", steep: "", over: "", area: "" }
   })
   if (series.length > 8) throw RangeError("A chart shows at most 8 series")
   const pointIds = new Set<string>()

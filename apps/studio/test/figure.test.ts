@@ -14,7 +14,7 @@ test("a limit bar states the room left, a full limit and what is over", () => {
 test("parts add up to the whole, name the rest and mark the whole when they pass it", () => {
   const parts = partsBar({ total: 100, parts: [{ id: "paid", label: "Paid", value: 60 }, { id: "held", label: "Held", value: 0, tone: "amber" }], show })
   expect(parts).toMatchObject({ ready: true, total: "$100.00", rest: "$40.00", over: "", mark: 100 })
-  expect(parts.parts.map(part => [part.id, part.share, part.tone, part.shown])).toEqual([["paid", 60, "emerald", "$60.00"], ["held", 0, "amber", "$0.00"]])
+  expect(parts.parts.map(part => [part.id, part.share, part.tone, part.shown])).toEqual([["paid", 60, "indigo", "$60.00"], ["held", 0, "amber", "$0.00"]])
   expect(partsBar({ total: 100, parts: [{ id: "paid", label: "Paid", value: 125 }], show })).toMatchObject({ rest: "", over: "$25.00", mark: 80 })
   expect(partsBar({ total: 0.3, parts: [{ id: "a", label: "A", value: 0.1 }, { id: "b", label: "B", value: 0.2 }], show })).toMatchObject({ rest: "", over: "" })
 })

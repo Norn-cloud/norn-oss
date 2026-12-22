@@ -497,7 +497,8 @@ function lay(feed: ActivityFeed, look: ActivityLook) {
   let left = listedRows
   for (const day of kept) if (left > 0) { days.push({ ...day, rows: day.rows.slice(0, left) }); left -= day.rows.length }
   const rows = kept.flatMap(day => day.rows)
-  const made = { key, days, cut: left < 0, rows: new Map(rows.map(row => [row.id, row])), events: rows.map((row): TimelineInput => ({ id: row.id, at: row.date || row.at, title: row.title, detail: row.note, initials: row.initials,
+  const known = new Map(rows.map(row => [row.id, row]))
+  const made = { key, days, cut: left < 0, rows: known, events: [...known.values()].map((row): TimelineInput => ({ id: row.id, at: row.date || row.at, title: row.title, detail: row.note, initials: row.initials,
     icon: row.icon, tone: row.tone, refused: row.kind === "refused", fold: row.group })) }
   laid.set(feed.days, made)
   return made

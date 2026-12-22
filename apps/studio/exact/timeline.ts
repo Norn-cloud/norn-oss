@@ -1,7 +1,7 @@
 import { chartData } from "./chart.ts"
 import { localDate } from "./record-model.ts"
 
-export type TimelineInput = { id: string; at: number | string; title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; fold: string }
+export type TimelineInput = { id: string; at: number | string; title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; fold: string; plain?: boolean }
 export type TimelineOptions = {
   now: number; open: readonly string[]; locale: string; foldTitle: (events: readonly TimelineInput[]) => string
   grouped?: boolean; quiet?: boolean; top?: number
@@ -9,7 +9,7 @@ export type TimelineOptions = {
 export type TimelineKind = "day" | "hour" | "quiet" | "event" | "fold"
 export type TimelineRow = {
   id: string; kind: TimelineKind; level: number; y: number; h: number; stop: number; near: "" | "today" | "yesterday"; day: string; time: string
-  title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; count: number; unit: "" | "hours" | "days"; open: boolean; up: boolean; down: boolean
+  title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; count: number; unit: "" | "hours" | "days"; open: boolean; plain: boolean; up: boolean; down: boolean
 }
 export type TimelineData = { grouped: boolean; height: number; from: number; to: number; count: number; rows: TimelineRow[] }
 
@@ -27,6 +27,7 @@ const localDay = (at: number) => {
   const date = new Date(at)
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`
 }
+const clock = (at: number) => two(new Date(at).getHours()) + ":" + two(new Date(at).getMinutes())
 const dayNumber = (day: string) => Date.parse(day) / dayMs
 
 type Placed = { event: TimelineInput; day: string; at: number | null; hour: number }
@@ -47,7 +48,7 @@ function runs(items: readonly Placed[]) {
   const groups: Placed[][] = []
   for (const item of items) {
     const last = groups.at(-1), before = last?.[0]
-    if (last && before && item.event.fold && before.event.fold === item.event.fold && before.event.refused === item.event.refused && before.hour === item.hour) last.push(item)
+    if (last && before && item.event.fold && !item.event.plain && !before.event.plain && before.event.fold === item.event.fold && before.event.refused === item.event.refused && before.hour === item.hour) last.push(item)
     else groups.push([item])
   }
   return groups.flatMap(group => group.length >= foldFrom ? [group] : group.map(item => [item]))
@@ -65,13 +66,15 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
   for (const item of items) if (days.at(-1)?.[0]!.day === item.day) days.at(-1)!.push(item); else days.push([item])
   days.forEach((list, d) => {
     const day = list[0]!.day, away = dayNumber(today) - dayNumber(day), near: Line["near"] = away === 0 ? "today" : away === 1 ? "yesterday" : ""
-    const label = name(day), blank = { level: 1, near, day: label, time: "", title: "", detail: "", initials: "", icon: "", tone: "", refused: false, count: 0, unit: "" as const, open: false }
+    const label = name(day), blank = { level: 1, near, day: label, time: "", title: "", detail: "", initials: "", icon: "", tone: "", refused: false, count: 0, unit: "" as const, open: false, plain: false }
     const newer = days[d - 1]?.[0]!.day, empty = newer ? dayNumber(newer) - dayNumber(day) - 1 : 0
     if (grouped && options.quiet !== false && empty > 0) lines.push({ ...blank, id: "quiet:" + day, kind: "quiet", count: empty, unit: "days" })
     if (grouped) lines.push({ ...blank, id: "day:" + day, kind: "day", count: list.length })
     const hours = new Map<number, number>()
     for (const item of list) if (item.at !== null) hours.set(item.hour, (hours.get(item.hour) ?? 0) + 1)
     const busy = grouped && list.length >= busyDay && hours.size > 1
+    const minutes = new Map<string, number>()
+    if (!grouped) for (const { at } of list) if (at !== null) minutes.set(clock(at), (minutes.get(clock(at)) ?? 0) + 1)
     let before: Placed | undefined
     for (const run of grouped ? runs(list) : list.map(item => [item])) {
       const first = run[0]!, last = run.at(-1)!
@@ -80,7 +83,8 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
       if (busy && first.at !== null && before?.hour !== first.hour) lines.push({ ...blank, id: `hour:${day}:${first.hour}`, kind: "hour", time: two(first.hour) + ":00", count: hours.get(first.hour)! })
       const line = ({ event, at }: Placed, level: number): Line => {
         const { id, title, detail, initials, icon, tone, refused } = event
-        return { ...blank, id, kind: "event", level, title, detail, initials, icon, tone, refused, time: at === null ? "" : two(new Date(at).getHours()) + ":" + two(new Date(at).getMinutes()) }
+        return { ...blank, id, kind: "event", level, title, detail, initials, icon, tone, refused, plain: event.plain === true,
+          time: at === null ? "" : clock(at) + ((minutes.get(clock(at)) ?? 0) > 1 ? ":" + two(new Date(at).getSeconds()) : "") }
       }
       if (run.length === 1) lines.push(line(first, 1))
       else {
@@ -94,7 +98,7 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
   const joins = (line: Line | undefined) => line !== undefined && line.kind !== "quiet" && line.kind !== "day"
   let y = 0, stop = 0
   const rows = lines.map((line, i): TimelineRow => {
-    const h = timelineHeights[line.kind], row = { ...line, y, h, stop: line.kind === "event" || line.kind === "fold" ? stop++ : -1,
+    const h = timelineHeights[line.kind], row = { ...line, y, h, stop: (line.kind === "event" && !line.plain) || line.kind === "fold" ? stop++ : -1,
       up: joins(line) && joins(lines[i - 1]), down: joins(line) && joins(lines[i + 1]) }
     y += h
     return row
