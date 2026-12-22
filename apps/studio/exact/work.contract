@@ -1242,10 +1242,11 @@ component WorkBoard
                   column position="sticky" top=0 z-index=1 background-color="surface.island"
                     WorkSearchRow()
                       if board.rows.length > 0 and board.views.items.length > 1
-                        row flex-shrink=0 max-width="60%"
-                          OptionControl(options=Options(board.views, items=board.views.items.map(o => Choice(o, label=viewTerm(o.id))), pills=(board.views.items.length == 2)), selected=shownView, label=t("View"), pick=chooseView, tabs=true, tid="work-view")
-                      button class=WorkIcon press=search aria-label=t("Search") title=t("Search") background-color="surface.well" disabled=(query.trim().length > 200)
-                        image glyph("search") class=IconControl aria-hidden=true
+                        row flex-shrink=0 max-width=(compact ? "60%" : "200px")
+                          OptionControl(options=Options(board.views, items=board.views.items.map(o => Choice(o, label=viewTerm(o.id))), pills=(!compact or board.views.items.length == 2)), selected=shownView, label=t("View"), pick=chooseView, tabs=true, tid="work-view")
+                      if compact or shownView != "list-detail" or board.views.items.length < 3
+                        button class=WorkIcon press=search aria-label=t("Search") title=t("Search") background-color="surface.well" disabled=(query.trim().length > 200)
+                          image glyph("search") class=IconControl aria-hidden=true
                       input id="work-query" value=query input=typeSearch submit=search flex=1 min-width=0 padding="7px 3px" color="ink.primary" font="type.row" border-width=0 placeholder=t("Search") background-color="transparent" aria-label=t("Search records") testId="work-search"
                       if query != "" or term != ""
                         button class=WorkIcon press=clearSearch aria-label=t("Clear search") title=t("Clear search")
