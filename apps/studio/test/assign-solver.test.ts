@@ -82,5 +82,5 @@ test("without pay the solver works in overtime and never returns a cost", () => 
 test("filling each place with the cheapest free person never beats the solver", () => {
   const cells = greedy(small), made = score(small, cells)
   if (!made.open) expect(solve(small).options[0]!.score.cost!).toBeLessThanOrEqual(made.cost!)
-  expect(breaks(small, cells).every(item => item.rule === "schedulesplace_counted")).toBe(true)
+  expect(breaks(small, cells).every(item => item.rule === "every_place_counted")).toBe(true)
 })
