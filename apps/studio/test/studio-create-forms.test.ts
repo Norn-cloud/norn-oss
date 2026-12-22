@@ -62,7 +62,9 @@ test("a new domain starts with the narrowest reading access and the shown ID", a
     expect([domain.name, domain.scope, domain.readerRoles]).toEqual(["Spare parts", ["org", "environment"], ["spare_parts_reader"]])
     expect(project.duties.some((duty) => duty.id === "spare_parts_reader")).toBe(false)
     const again = await studio.run("ontology", "+", "save", { name: "Spare parts" }, "site-requests").then(() => undefined, (error) => error)
-    expect([again.field, again.message]).toEqual(["namespace", "Another domain already uses this ID."])
+    expect([again.field, again.message]).toEqual(["name", "This name is already in use. Choose another one."])
+    const typedId = await studio.run("ontology", "+", "save", { name: "Other parts", namespace: "spare_parts" }, "site-requests").then(() => undefined, (error) => error)
+    expect([typedId.field, typedId.message]).toEqual(["namespace", "Another domain already uses this ID."])
   } finally { studio.close() }
 })
 
@@ -100,5 +102,20 @@ test("relationships, rows and settings take a plain name and show objects by tit
     expect(await refusal("stock/object/Parcel/link/+", "create", { name: "" })).toBe("name")
     expect(await refusal("stock/object/Parcel/link/+", "create", { name: "Return parcel" })).toBe("name")
     expect(await refusal("stock/setting/+", "add", { key: "", kind: "int" })).toBe("key")
+  } finally { studio.close() }
+})
+
+test("a name that is taken is refused on the name, not on the ID made from it", async () => {
+  const studio = await setup()
+  const refusal = async (section: string, item: string, command: string, values: Record<string, string>) =>
+    studio.run(section, item, command, values, "site-requests").then(() => undefined, (error) => error.field)
+  try {
+    expect(await refusal("apps", "+records", "create", { title: "Site requests" })).toBe("title")
+    expect(await refusal("apps", "+records", "create", { title: "Site visits", objectKey: "site_requests" })).toBe("objectKey")
+    expect(await refusal("apps", "+object", "create", { name: "Site requests" })).toBe("name")
+    expect(await refusal("transfer", "copy", "import", { title: "Site requests" })).toBe("title")
+    await studio.run("roles", "+company", "create-duty", { label: "Night shift" }, "site-requests")
+    expect(await refusal("roles", "+company", "create-duty", { label: "Night shift" })).toBe("label")
+    expect(await refusal("roles", "+", "save", { label: "Editor" })).toBe("label")
   } finally { studio.close() }
 })

@@ -1,3 +1,4 @@
+import { FormRefusal } from "./studio-form-errors.ts"
 import type { AppRole } from "../exact/blueprint.ts"
 import { modelRole } from "../exact/blueprint.ts"
 import { createFinancePolicyReader, financeRoleActions } from "./studio-finance.ts"
@@ -91,7 +92,7 @@ export function modelRoles(f: Form, ctx: Active) {
       f.field("label","Role name");f.field("key","Permanent ID","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.");f.permanent("key","key","label")
       f.action("create-duty","Create company role",values=>{
         assertCanAssign(ctx);const id="duty_"+(fieldValue(values,"key")||stableKey(fieldValue(values,"label")))
-        if(project.duties.some(item=>item.id===id))throw Error("Choose a unique company role key.")
+        if(project.duties.some(item=>item.id===id))throw new FormRefusal("Another role already uses this ID.","key")
         const duty={id,label:fieldValue(values,"label").trim()};if(!duty.label||duty.label.length>120)throw Error("Enter a role name of up to 120 characters.")
         project.duties.push(duty);checkBlueprint(project,people)
         return {item:"company:"+id,message:"Company role created. Bind it to finance actions and assign it to people or groups."}
@@ -130,7 +131,7 @@ export function modelRoles(f: Form, ctx: Active) {
     f.action("create-duty","Create company role",values=>{
       assertCanAssign(ctx)
       const id="duty_"+(fieldValue(values,"key")||stableKey(fieldValue(values,"label")))
-      if (project.duties.some(item=>item.id===id)) throw Error("Choose a unique company role key.")
+      if (project.duties.some(item=>item.id===id)) throw new FormRefusal("Another role already uses this ID.","key")
       const duty={id,label:fieldValue(values,"label").trim()};if (!duty.label||duty.label.length>120) throw Error("Enter a role name of up to 120 characters.")
       project.duties.push(duty);checkBlueprint(project,people)
       return {item:"company:"+id,message:"Company role created. Bind it to object actions and assign it to people or groups."}
@@ -142,9 +143,9 @@ export function modelRoles(f: Form, ctx: Active) {
     identify(f,"Capability name");f.select("create","Create records and import",yesNo,bool(false));f.select("edit","Edit initial records",yesNo,bool(false))
     f.action("save","Add object capability",values=>{
       assertCanAssign(ctx);const id=roleKey(values),updated:AppRole={key:id,label:fieldValue(values,"label"),create:values.create==="yes",edit:values.edit==="yes"}
-      if(roles.some(item=>item.key===id))throw Error("Choose a unique capability key.")
+      if(roles.some(item=>item.key===id))throw new FormRefusal("Another capability already uses this ID.","key")
       const dutyId=defaultDuty(app.source,id)
-      if(project.duties.some(item=>item.id===dutyId))throw Error("Choose a different capability key. The matching company role already exists.")
+      if(project.duties.some(item=>item.id===dutyId))throw new FormRefusal("Another role already uses this ID.","key")
       const duties=[...project.duties,{id:dutyId,label:updated.label}],object=project.objects.find(item=>item.source===app.source)!
       const candidate={...project,duties,objects:project.objects.map(item=>item.source===app.source?{...item,model:{...item.model,roles:[...item.model.roles,updated]},bindings:{...item.bindings,[id]:dutyId}}:item)}
       checkBlueprint(candidate,people)

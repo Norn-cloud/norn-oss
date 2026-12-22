@@ -1,3 +1,4 @@
+import { FormRefusal } from "./studio-form-errors.ts"
 import { decodeStrict, SharedPageSchema } from "../exact/studio-schema.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { appIcon, type AppDesign, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
@@ -69,9 +70,9 @@ export function checkSurfaces(project: Blueprint): void {
   if (total>24) throw Error("Keep the workspace to 24 app and shared page routes.")
   const ids=new Map<string,string>(),titles=new Map<string,string>()
   for (const app of resolveApps(project)) {
-    if (ids.has(app.id)) throw Error("Give every app and shared page a distinct route. " + app.id + " is already used by " + ids.get(app.id) + ".")
+    if (ids.has(app.id)) throw new FormRefusal("Give every app and shared page a distinct route. " + app.id + " is already used by " + ids.get(app.id) + ".","id")
     const appTitle=app.title.trim().toLowerCase()
-    if (titles.has(appTitle)) throw Error("Give every app and shared page a distinct title. " + app.title + " is already used by " + titles.get(appTitle) + ".")
+    if (titles.has(appTitle)) throw new FormRefusal("Give every app and shared page a distinct title. " + app.title + " is already used by " + titles.get(appTitle) + ".","title")
     ids.set(app.id,"another app")
     titles.set(appTitle,"another app")
     if (!Array.isArray(app.surfaces ?? [])) throw Error("Set up each app's shared pages as a list.")

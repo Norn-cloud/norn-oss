@@ -1,5 +1,5 @@
 use IconAction, IconControl, IconMicro, IconRail, IconSmall, IconTile, PillAction, PrimaryAction, RowChevron, Rule, TextField, glyph, glyphDir, iconSource, Writing from "./controls.contract"
-use Identity, IdentityMark, typeMark from "./identity-mark.contract"
+use Identity, IdentityMark, identitySide, typeMark from "./identity-mark.contract"
 
 shape PreviewBlock
   id: string
@@ -928,7 +928,8 @@ component PageMark
     if page.owner.startsWith("work-")
       Identity(mark=typeMark(page.icon.slice(7), page.tone), size="small")
     else
-      image iconSource(single ? appMark(page.owner, page.icon) : page.icon) class=IconRail color=tagInk(page.tone) aria-hidden=true
+      row width=identitySide("small") flex-shrink=0 justify-content="center"
+        image iconSource(single ? appMark(page.owner, page.icon) : page.icon) class=IconRail color=tagInk(page.tone) aria-hidden=true
 
 style RailView
   display="flex" flex-direction="row" align-items="center" height="rail.row" padding="0 11px" gap=11
@@ -1095,7 +1096,8 @@ component SpaceRail
             for destination in destinations key=destination.id
               button class=RailView press=visit(destination.id) testId=`space-${space}-${destination.id}` aria-label=destination.label aria-current=(space == destination.id ? "true" : "false")
                 background-color=(space == destination.id ? "rail.current" : "transparent") box-shadow=(space == destination.id ? "shadow.control" : "none")
-                image iconSource(destination.icon) class=IconRail color=tagInk(destination.tone) aria-hidden=true
+                row width=identitySide("small") flex-shrink=0 justify-content="center"
+                  image iconSource(destination.icon) class=IconRail color=tagInk(destination.tone) aria-hidden=true
                 text destination.label font="type.row" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                 if space == destination.id
                   image glyph("checkmark") class=IconSmall color="space.caption" aria-hidden=true

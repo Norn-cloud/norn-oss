@@ -1,3 +1,4 @@
+import { FormRefusal } from "./studio-form-errors.ts"
 import { identityChoice } from "../exact/identity.ts"
 import type { AppDesign, Blueprint, CompanyObject } from "../exact/blueprint.ts"
 import { stableKey } from "./studio-form.ts"
@@ -180,15 +181,15 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
       throw Error("Remove bindings for missing permissions.")
   }
   const apps=resolveApps(blueprint)
-  if (new Set(apps.map(app=>app.id)).size!==apps.length || new Set(apps.map(app=>app.title.toLowerCase())).size!==apps.length)
-    throw Error("Give each app its own address and title.")
+  if (new Set(apps.map(app=>app.id)).size!==apps.length) throw new FormRefusal("Another app already uses this address.","id")
+  if (new Set(apps.map(app=>app.title.toLowerCase())).size!==apps.length) throw new FormRefusal("Another app already uses this name.","title")
   const grants = new Set<string>()
   const memberIds = new Set(people.map(person => person.id))
   const groupKeys = new Set<string>(), groupLabels = new Set<string>()
   for (const group of groups) {
     const label = safeName(group.label,"group name").toLowerCase()
-    if (groupKeys.has(group.key)) throw Error("Give each group a unique stable key.")
-    if (groupLabels.has(label)) throw Error("Give each group its own name.")
+    if (groupKeys.has(group.key)) throw new FormRefusal("Another group already uses this ID.","key")
+    if (groupLabels.has(label)) throw new FormRefusal("Another group already uses this name.","label")
     groupKeys.add(group.key)
     groupLabels.add(label)
     if (group.members.length > 512 || group.duties.length > 128 || group.members.length !== new Set(group.members).size ||

@@ -1,3 +1,4 @@
+import { fixed } from "../exact/stable-name.ts"
 import type { Input, StudioPanel } from "../exact/studio-view.ts"
 
 export class FormRefusal extends Error {
@@ -23,11 +24,20 @@ function placeOf(text: string) {
   return path ?? named.exec(text)?.[0].split(/[.[\]]+/).filter(part => part && !/^\d+$/.test(part)).at(-1) ?? ""
 }
 
+function placed(refusal: FormRefusal, panel: StudioPanel, typed: (field: Input) => string) {
+  const find = (key: string) => panel.fields.find(field => field.key === key)
+  const own = find(refusal.field)
+  if (!own) return refusal.field ? new FormRefusal(refusal.message, "", refusal) : refusal
+  const made = panel.terms.find(term => term.id === own.key && term.kind.startsWith(fixed + "/"))?.kind.split("/").slice(2) ?? []
+  const source = typed(own) ? undefined : made.map(find).find(field => field && typed(field))
+  return source ? new FormRefusal("This name is already in use. Choose another one.", source.key, refusal) : refusal
+}
+
 export function formRefusal(error: unknown, panel: StudioPanel, input: unknown): Error {
-  if (error instanceof FormRefusal) return error
   const text = error instanceof Error ? error.message : ""
   const values = (input as { values?: unknown[] } | null)?.values
   const typed = (field: Input) => String(Array.isArray(values) ? values[field.index] ?? "" : field.value).trim()
+  if (error instanceof FormRefusal) return placed(error, panel, typed)
   const fields = panel.fields.filter(field => !field.options.length && !field.key.startsWith("try."))
   const find = (...ids: string[]) => ids.map(id => fields.find(field => field.key === id || field.key === "edit." + id)).find(Boolean)
   const place = placeOf(text)

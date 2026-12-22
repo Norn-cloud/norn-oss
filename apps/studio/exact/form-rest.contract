@@ -23,13 +23,14 @@ component FormRest
     rest: FormDefaults
     fields: StudioInput[]
     opened: bool
+    wide: bool
     busy: bool
     toggle: action
   derive locked = rest.fixed.map(f => opened ? fixedName(f.key) : fixedPart(StudioInput(f, value=typedIn(fields, f.key))))
   derive loose = opened ? [] : rest.open.map(f => openPart(f)).filter(part => part != "")
   derive parts = (locked.length == 0 ? [] : [t("Can’t be changed later: {what}", what=joined(locked))]).concat(loose)
   view
-    row min-width=0 max-width="35rem" align-items="baseline" gap="space.sm" testId="form-rest"
+    row min-width=0 max-width=(wide ? "100%" : "35rem") align-items="baseline" gap="space.sm" testId="form-rest"
       text (parts.length == 0 ? t("Everything else is optional") : parts.join(" · ")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" flex=1 min-width=0
       button class=StudioLink press=toggle disabled=busy aria-expanded=opened testId="form-rest-change" flex-shrink=0 padding="space.xs"
         text t("Change") font="type.strong"

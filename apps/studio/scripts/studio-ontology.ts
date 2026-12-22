@@ -1,3 +1,4 @@
+import { FormRefusal } from "./studio-form-errors.ts"
 import { modelRole, type AppDesign, type AppProjection, type Assignment, type Blueprint, type CompanyObject, type LegacyBlueprint, type LegacyAppDesign } from "../exact/blueprint.ts"
 import { adapters } from "../exact/operations.ts"
 import { decodeBlueprint, decodeLegacyBlueprint } from "../exact/studio-schema.ts"
@@ -43,7 +44,7 @@ export function objectOf(app:AppDesign):CompanyObject {
 
 export function addObject(project:Blueprint,app:CompanyObject,reuse:ReadonlyMap<string,string>=new Map()) {
   if (project.objects.some(object=>object.source===app.source))
-    throw Error("This object already exists. Select it to share its records or choose a new object key.")
+    throw new FormRefusal("Another object already uses this ID. Select that object to share its records.","objectKey")
   const roles=rolesOf(app)
   for (const [key,id] of reuse) {
     if (!roles.some(role=>role.key===key) || !project.duties.some(duty=>duty.id===id))
@@ -51,7 +52,7 @@ export function addObject(project:Blueprint,app:CompanyObject,reuse:ReadonlyMap<
   }
   const duties=roles.filter(role=>!reuse.has(role.key)).map(role=>({id:dutyOf(app,role.key),label:role.label}))
   if (duties.some(duty=>project.duties.some(existing=>existing.id===duty.id)))
-    throw Error("This object would reuse an existing role. Choose a different object key and link roles explicitly.")
+    throw new FormRefusal("An existing role already uses this ID. Choose another ID.","objectKey")
   for (const [key,id] of reuse) app.bindings[key]=id
   project.duties.push(...duties)
   project.objects.push(app)

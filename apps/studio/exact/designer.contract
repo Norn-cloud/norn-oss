@@ -366,6 +366,9 @@ component Designer
     modelPane = id
   derive directory = !canvas and !sheeted and panel.section != "access"
   derive withDirectory = directory and !compact
+  derive creating = directory and compact and !ontology and atItem.startsWith("+")
+  action leaveForm
+    goTo(panel.app, panel.section, "")
   derive fullHeight = withDirectory or splitCanvas or (sheeted and !compact)
   derive modified = edited.filter(f => !f.key.startsWith("try.") and f.value != priorValue(panel.fields.at(f.index))).length > 0
   derive board = match panel.actionOverview { case some(info) => info.item, case none => "" }
@@ -518,10 +521,8 @@ component Designer
     if values.filter(v => v.index == index and v.key.startsWith("try.")).length == 0
       expressionRevision = expressionRevision + 1
       expressionFailure = ""
-    let oldNamespace = inputText(values, "namespace")
-    let follow = editingModel and panel.item == "+" and index == 0 and (oldNamespace == "" or oldNamespace == domainKey(inputText(values, "name")))
     let changed = values.filter(v => v.index == index and v.value != value).map(v => v.key)
-    let updates = values.map(v => StudioInput(v, value=(v.index == index ? value : follow and v.key == "namespace" ? domainKey(value) : editingModel and ((changed.includes("of") and (v.key == "order" or v.key == "rowId")) or (changed.includes("currencyLinks") and v.key == "currencyProperty")) ? "" : v.value)))
+    let updates = values.map(v => StudioInput(v, value=(v.index == index ? value : editingModel and ((changed.includes("of") and (v.key == "order" or v.key == "rowId")) or (changed.includes("currencyLinks") and v.key == "currencyProperty")) ? "" : v.value)))
     edited = updates.filter(field => field.value != priorValue(panel.fields.at(field.index))).length > 0 ? updates : []
     samples = []
     checks = []
@@ -557,7 +558,7 @@ component Designer
     if panel.app != target
       sampleRow = ""
     if panel.section != area or panel.app != target
-      inspecting = compact and entry != "" and (area == "blocks" or (area == "page" and entry != "@"))
+      inspecting = compact and entry != "" and (entry == "+" or entry.endsWith("/+") or area == "blocks" or (area == "page" and entry != "@"))
       rowQuery = ""
       showHelp = false
     showApps = false
@@ -877,7 +878,7 @@ component Designer
                               case none
                                 for graph in panel.graphs key=graph.title
                                   FlowCanvas(graph=graph, pick=pickItem, compact=compact, screenWidth=screenWidth, screenHeight=screenHeight, canvasWidth=(compact ? screenWidth - 34 : max(200, editorWidth - inspectorWidth - 10)), canvasHeight=(compact ? max(300,min(650,screenHeight - 392)) : max(200, graphHeight)))
-                      else if !sheeted and (!ontology or !compact or modelPane == "outline")
+                      else if !sheeted and !creating and (!ontology or !compact or modelPane == "outline")
                         column width=(compact ? "100%" : ontology ? 244 : editorWidth > 1140 ? 322 : 273) flex-shrink=0 gap=0 min-width=0 min-height=0 box-sizing="border-box" overflow=(compact ? "visible" : "auto") padding=(compact ? 0 : "0 0 18px")
                           if withDirectory
                             row align-items="center" gap=8 padding="17px 19px" min-height=24
@@ -930,6 +931,10 @@ component Designer
                         StudioDivider()
                       column id="studio-inspector" tabindex=-1 outline="none" flex=(splitCanvas or compact or wideModel ? "none" : "1") width=(wideModel ? 340 : splitCanvas ? inspectorWidth : compact ? "100%" : "auto") box-sizing="border-box" height=(fullHeight ? "100%" : "auto") overflow=(fullHeight ? "auto" : "visible") gap=(splitCanvas ? 13 : 17) min-width=0 min-height=0 padding=(splitCanvas ? "21px 20px 30px" : withDirectory ? editorWidth > 1100 ? "27px 32px 36px" : "22px 21px 36px" : compact ? "6px 0 30px" : "3px 0 0")
                         display=(sheeted or (mobileCanvas and !inspecting) or (ontology and compact and !canvas and modelPane == "outline") ? "none" : "flex")
+                        if creating
+                          button class=StudioLink press=leaveForm disabled=busy testId="form-back" align-self="flex-start" padding=0
+                            image glyphDir("back", writing.dir) class=IconControl color="ink.muted" aria-hidden=true
+                            text t("Back") font="type.row" color="ink.muted"
                         if relating
                           if above != "" or modelForm
                             button class=StudioLink press=goUp disabled=busy testId="model-back" align-self="flex-start" padding=0
@@ -1050,7 +1055,7 @@ component Designer
                               view display="none"
                           for field in drawn key=field.key
                             if field.key == "form.rest"
-                              FormRest(rest=rest, fields=values, opened=restShown, busy=busy, toggle=toggleRest)
+                              FormRest(rest=rest, fields=values, opened=restShown, wide=!editingModel, busy=busy, toggle=toggleRest)
                             else if field.key == "exportText"
                               ExportApp(body=field.value, app=panel.app, busy=busy, primary=(primaryId == ""))
                             else if editingModel

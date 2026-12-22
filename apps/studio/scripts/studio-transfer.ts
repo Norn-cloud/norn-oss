@@ -1,3 +1,4 @@
+import { FormRefusal } from "./studio-form-errors.ts"
 import type { AppDesign } from "../exact/blueprint.ts"
 import { checkBlueprint, makeDesign, safeName, type Person } from "./studio-project.ts"
 import { bindNewObject, projectOf, separateDestinations } from "./studio-ontology.ts"
@@ -101,11 +102,11 @@ export function importStudioApp(source: string, identity: { id: string; title: s
   if (!Array.isArray(identity.existingIds) || identity.existingIds.some(existing => typeof existing !== "string")) throw Error("Check existing app addresses.")
   if (identity.existingSources !== undefined && (!Array.isArray(identity.existingSources) || identity.existingSources.some(existing => typeof existing !== "string"))) throw Error("Check existing company objects.")
   const template=validatePortable(envelope.app)
-  if (identity.existingIds.includes(id)) throw Error("Choose an app address that is not already in use.")
+  if (identity.existingIds.includes(id)) throw new FormRefusal("Another app already uses this address.","id")
   if (template.kind !== "records" && id !== template.kind) throw Error("This definition belongs to a different installed template.")
   const starter=makeDesign(template.kind,title,space,id,objectKey===undefined?undefined:{label:"Name",review:true,objectKey})
   const objectSource=starter.source
-  if (identity.existingSources?.includes(objectSource)) throw Error("Choose an object key that is not already in use.")
+  if (identity.existingSources?.includes(objectSource)) throw new FormRefusal("Another object already uses this ID.","objectKey")
   const destinations=template.kind === "records"
     ? Object.fromEntries(Object.entries(template.destinations).map(([key,value]) => [objectSource+"."+key,value]))
     : template.destinations
