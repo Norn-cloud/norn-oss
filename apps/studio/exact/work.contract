@@ -297,7 +297,7 @@ fn nextText(row: WorkRow): string = row.nextForm == "reveal" ? t("Reveal") + " "
 
 fn viewFor(remembered: string, key: string, options: Choice[]): string = match first(options.filter(o => remembered.split("|").includes(key + "=" + o.id))) { case some(o) => o.id, case none => match first(options) { case some(o) => o.id, case none => match first(remembered.split("|").filter(entry => entry.startsWith(key + "="))) { case some(entry) => entry.slice(key.length + 1), case none => "list-detail" } } }
 fn countText(count: number, lang: string): string = counted(count, lang, t("1 record"), t("2 records"), t("records (few)"), t("records (many)"), t("records"))
-fn waitingFor(groups: InboxGroup[], id: string): string = groups.filter(g => g.id == id and g.waiting + g.incoming > 0).map(g => `${g.waiting + g.incoming}`).join("")
+fn waitingFor(groups: InboxGroup[], id: string): string = groups.filter(g => g.id == id and g.waiting > 0).map(g => `${g.waiting}`).join("")
 fn filterTerm(id: string, partial: bool, waiting: number, all: number): string = (id == "attention" ? t("Needs attention") : t("All records")) + (partial ? "" : ` · ${id == "attention" ? waiting : all}`)
 fn viewTerm(id: string): string = id == "table" ? t("Table") : id == "board" ? t("Board") : id == "calendar" ? t("Calendar") : id == "timeline" ? t("Timeline") : id == "gallery" ? t("Gallery") : id == "map" ? t("Places") : t("List")
 fn stepLabel(step: WorkStep): string = step.subject != "" ? t("Reveal") + " " + step.subject : step.label
@@ -663,7 +663,7 @@ component WorkSpace
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
               if page == "@inbox" and apps.length > 0
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest)
+                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -723,6 +723,7 @@ component WorkInbox
     shelve: action
     testing: string
     manageTest: action
+    recount: action
   resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape PickerScreen
   resource inboxes = workInbox(pin, writing.lang) as shape InboxGroup[] else empty()
@@ -759,6 +760,7 @@ component WorkInbox
       reload()
     else
       refresh inboxes
+    recount()
   action retry
     clearNotice()
     refreshInbox()
@@ -784,6 +786,7 @@ component WorkInbox
       inspecting = place
       selected = ref
       refresh inboxes
+      recount()
     else
       refreshInbox()
   action openRecord(id: string, position: number)
@@ -1096,10 +1099,12 @@ component WorkBoard
     dismiss()
     clearMode()
     refresh board
+    recount()
   action refreshList(id: string)
     refreshWork()
   action reread
     refresh board
+    recount()
   action afterImport(outcome: string)
     mode = "import"
     refresh board
