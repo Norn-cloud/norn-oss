@@ -1,3 +1,4 @@
+import { formatInstant } from "./record-model.ts"
 import type { DetailLayers } from "./generated-detail.ts"
 import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
@@ -17,6 +18,7 @@ const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
 export function timestamp(iso: string) {
   const instant = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(iso) ? Date.parse(iso) : NaN
   if (!Number.isFinite(instant)) return iso
+  if (new Date(instant).getTimezoneOffset() !== 0) return formatInstant(new Date(instant).toISOString())
   const utc = new Date(instant), pad = (part: number) => String(part).padStart(2,"0")
   return utc.getUTCDate() + " " + months[utc.getUTCMonth()] + " " + utc.getUTCFullYear() + ", " +
     pad(utc.getUTCHours()) + ":" + pad(utc.getUTCMinutes()) + " UTC"

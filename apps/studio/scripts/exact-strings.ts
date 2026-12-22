@@ -1397,7 +1397,7 @@ export const messages = {
   "Saved dashboards": "لوحات المعلومات المحفوظة",
   "Local sample": "عيّنة محلية",
   "Choose a person": "اختر شخصًا",
-  "Switch people in Settings to try another part of the workflow.": "بدّل الشخص من الإعدادات لتجربة جزء آخر من سير العمل.",
+  "Change person from the organization menu to try another part of the workflow.": "غيّر الشخص من قائمة المؤسسة لتجربة جزء آخر من سير العمل.",
   "Build apps and workflows in Studio": "أنشئ التطبيقات ومسارات العمل في الاستوديو",
   "Enter records and submit work for review": "أدخل السجلات وأرسل العمل للمراجعة",
   "Review requests and confirm payments": "راجع الطلبات وأكّد المدفوعات",
