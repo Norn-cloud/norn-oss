@@ -218,6 +218,6 @@ test("a total lists the amounts it adds up, and never lists or counts anything w
   const part = await workOrigin(transport().send,programs,pin,found.inputs.items[0]!.ref)
   expect(part).toMatchObject({ available:true, label:"Order value", value:{text:"$100.00"}, method:{state:"shown",kind:"stored"}, record:{type:page.id,id:"ORD-201"} })
   const due = await workOrigin(transport().send,programs,pin,{...found.inputs.items[0]!.ref,field:"outstanding"})
-  expect([due.method.kind,due.inputs.items.map(item => item.id)]).toEqual(["difference",["amount_minor","received_minor"]])
+  expect([due.method.kind,due.inputs.items.map(item => [item.id,item.label])]).toEqual(["difference",[["amount_minor","Order value"],["received_minor","Recorded received"]]])
   await expect(workOrigin(transport({},true).send,programs,pin,total)).rejects.toThrow("Workspace changed")
 })

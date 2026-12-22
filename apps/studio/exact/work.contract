@@ -591,6 +591,7 @@ component WorkSpace
   action pick(id: string)
     visit(id, "")
   state trail: OriginRef[] = []
+  state recordsOpened = 0
   action explain(kind: string, source: string, id: string, field: string)
     trail = [OriginRef(kind=kind, source=source, type="", id=id, field=field, commit=0, at="")]
     showModal("value-origin")
@@ -604,6 +605,7 @@ component WorkSpace
     close("value-origin")
   action openOriginRecord(source: string, id: string)
     close("value-origin")
+    recordsOpened = recordsOpened + 1
     visit(source, id)
   action resumed
     taken = true
@@ -687,7 +689,7 @@ component WorkSpace
                             button class=WorkButton press=openOrganizations
                               text t("Switch organization")
                   case some(app)
-                    WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, explain=explain)
+                    WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, explain=explain, recordsOpened=recordsOpened)
 
 shape InboxGroup
   id: string
@@ -948,6 +950,7 @@ component WorkBoard
     shelf: string
     shelve: action
     explain: action
+    recordsOpened: number
   mutation kept as shape HeldDraft then store
   resource writing = exactPage() as shape Writing
   state query = ""
@@ -1049,6 +1052,8 @@ component WorkBoard
   action yieldForm
     if mode == "create"
       mode = ""
+  task showOpenedRecord when recordsOpened > 0 key=recordsOpened
+    change(clearMode)
   task followRecord when true key=selected
     change(yieldForm)
   task restore when current(board) and board.available key=selected
@@ -1461,7 +1466,7 @@ component WorkFactLine
     label: string
   slot
   view
-    row align-items="flex-start" gap=14
+    row align-items="baseline" gap=14
       text label font="type.row" color="ink.muted" width="36%" max-width=148 overflow-wrap="anywhere"
       row flex=1 min-width=0
         children
@@ -1526,6 +1531,8 @@ component WorkSummary
     else
       if other.length > 0
         column gap="space.lg"
+          @media (max-width: 819px)
+            gap=0
           text t("Record details") font="type.strong" role="heading" aria-level=2
           for fact in other key=fact.id
             WorkFactLine(label=fact.label)

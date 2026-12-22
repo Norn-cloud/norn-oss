@@ -32,6 +32,7 @@ const messages = {
   "Nothing you can see uses it.": "لا شيء مما يمكنك رؤيته يستخدمها.",
   "Now": "الآن",
   "Only the first records are listed.": "تُعرض السجلات الأولى فقط.",
+  "As": "بقيمة",
   "Counted as": "معدودة ضمن",
   "Amount added": "المبلغ المجموع",
   "The first value below, less the second.": "القيمة الأولى أدناه ناقص الثانية.",

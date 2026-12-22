@@ -109,9 +109,9 @@ fn useText(entry: OriginUse): string = entry.how == "checks" ? t("Checks it befo
 fn useIcon(kind: string): string = kind == "view" ? "chart" : kind == "action" ? "activity" : "list"
 
 style OriginLink
-  display="flex" align-items="center" gap="space.sm" padding=0 border-width=0 border-radius="radius.row" background-color="transparent" color="ink.primary" font="type.row" text-align="start" cursor="pointer" min-width=0 max-width="100%" text-decoration-line="none" text-decoration-style="dotted"
+  display="flex" align-items="center" gap="space.sm" padding=0 border-width=0 border-radius="radius.row" background-color="transparent" color="ink.primary" font="type.row" text-align="start" cursor="pointer" min-width=0 max-width="100%" text-decoration-line="underline" text-decoration-style="dotted" text-decoration-color="line.border"
   :hover
-    text-decoration-line="underline"
+    text-decoration-color="ink.primary"
   :focus-visible
     outline="2px solid rail.focus"
   @media (max-width: 819px)
@@ -168,7 +168,9 @@ component OriginChangeRow
           text change.fields font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if moved
           row gap="space.sm" align-items="baseline" flex-wrap="wrap" min-width=0
-            if change.before.state != "unavailable"
+            if change.first
+              text t("As") font="type.meta" color="ink.muted"
+            else if change.before.state != "unavailable"
               text knownText(change.before) font="type.row" color="ink.muted" overflow-wrap="anywhere"
               text t("to") font="type.meta" color="ink.muted"
             else
@@ -230,7 +232,8 @@ component ValueOriginPanel
               text knownText(origin.value) font="type.hero" color=knownInk(origin.value) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" testId="origin-value"
             OriginSection(title=t("When"), tid="origin-when")
               OriginFact(label=t("True as of"), value=(origin.trueAt.state == "shown" and origin.trueAt.text == "" ? Known(state="shown", text=t("Now")) : origin.trueAt))
-              OriginFact(label=t("Recorded here"), value=origin.learnedAt)
+              if place.kind != "count"
+                OriginFact(label=t("Recorded here"), value=origin.learnedAt)
             OriginSection(title=t("How it was worked out"), tid="origin-method")
               text methodText(origin.method) font="type.row" color="ink.primary" overflow-wrap="anywhere"
               for step in origin.method.steps key=(step.id + step.text)

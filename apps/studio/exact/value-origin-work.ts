@@ -104,6 +104,9 @@ function rawValue(object: GeneratedObject | undefined, row: CellRow | undefined,
   return plain(cellText(declared, row.values[field], row.values, locale))
 }
 
+const partName = (item: WorkItem, object: GeneratedObject | undefined, field: string) =>
+  item.facts.find(fact => fact.from?.how === "same" && fact.from.fields[0] === field)?.label ?? named(object, field)
+
 function heldValue(object: GeneratedObject | undefined, item: WorkItem, row: CellRow | undefined, field: string, locale: string): Held | undefined {
   const declared = object?.fields.find(entry => entry.key === field)
   if (field === amountPart) return { label: item.amountLabel ?? "", value: plain(item.amount), stored: undefined, terms: undefined }
@@ -114,7 +117,7 @@ function heldValue(object: GeneratedObject | undefined, item: WorkItem, row: Cel
   const raw = stored === undefined ? undefined : rawValue(object, row, stored, locale)
   if (raw?.state === "hidden") return { label: fact?.label ?? named(object, field), value: raw, stored, terms: undefined }
   if (fact) return { label: fact.label, value: plain(fact.value), stored, terms: from?.how === "minus" ? { how: from.how, fields: from.fields } : undefined }
-  if (declared && raw) return { label: declared.label, value: object?.title === field && item.activity ? plain(item.title) : raw, stored, terms: undefined }
+  if (declared && raw) return { label: partName(item, object, field), value: object?.title === field && item.activity ? plain(item.title) : raw, stored, terms: undefined }
   return undefined
 }
 
@@ -141,7 +144,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const sources = history && watched ? sourcesOf({ ...history, versions: history.versions.filter(entry => entry.commit <= limit) }, watched, object, at) : []
   const from = stored === undefined ? undefined : sources[0]
   const steps: OriginStep[] = from ? [...from.fields ? [{ id: "fields" as const, label: "", text: from.fields }] : [], ...from.rule ? [{ id: "rule" as const, label: "", text: from.rule }] : []] : []
-  const inputs = (terms && !ref.asOf ? terms.fields : []).map((key): OriginInput => ({ id: key, label: named(object, key), detail: "", value: rawValue(object, row, key, locale),
+  const inputs = (terms && !ref.asOf ? terms.fields : []).map((key): OriginInput => ({ id: key, label: partName(item, object, key), detail: "", value: rawValue(object, row, key, locale),
     ref: flatRef({ kind: "field", source: ref.source, type: "", id: ref.id, field: key, asOf: ref.asOf }) }))
   const uses = object && stored !== undefined && work.active.model ? modelUses(work.active.model, object, stored) : []
   const parts = stored === undefined ? [] : item.facts.flatMap((fact): OriginUse[] => fact.from?.how === "minus" && fact.from.fields.includes(stored) ?
@@ -157,7 +160,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs),
     sources: !history ? section(state) : section(sources.length ? "shown" : "not-recorded", sources),
     changes: !history ? section(state) : section(changes.length ? "shown" : "not-recorded", changes, history.truncated),
-    uses: hidden ? section("hidden") : section(used.length ? "shown" : views && stored !== undefined ? "empty" : "unavailable", used.slice(0, originLimit), used.length > originLimit),
+    uses: hidden ? section("hidden") : section(used.length ? "shown" : stored === undefined ? "not-recorded" : views ? "empty" : "unavailable", used.slice(0, originLimit), used.length > originLimit),
     record: { type: work.active.pages.some(page => page.id === ref.source) ? ref.source : "", id: item.id },
   }
 }
