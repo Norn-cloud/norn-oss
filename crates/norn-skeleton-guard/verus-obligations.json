@@ -99,7 +99,7 @@
     "proof:report_adds_nothing_to_the_rule": "proof fn report_adds_nothing_to_the_rule(opening: bool, rule: Seq<char>, a: Option<Seq<char>>, b: Option<Seq<char>>)\n        requires reported(opening, rule, a), reported(opening, rule, b),\n        ensures a == b, a.is_some() ==> a == Some(rule),"
   },
   "crates/norn-cell/src/count_groups.rs": {
-    "@specification": "c21d5e7172663de776dad70062604721ecdc5fad84292b10cd3eda278471a4a7",
+    "@specification": "d0296c837864584f375ebe32d518e8cbb338037d389d9507db1754dcdaf4324c",
     "count_after_write": "r => ensures\n    (r is Some) == (0 <= moved_count(count as int, was_here, is_here) <= u64::MAX && (!was_here || count > 0)),\n    r matches Some(next) ==> next as int == moved_count(count as int, was_here, is_here),",
     "counted_after_commit": "r => ensures\n    r matches Some(next) ==> next == (CountedAt { commit: next.commit, ..kept }) && next.commit == kept.commit + 1,\n    (r is None) == (kept.commit == u64::MAX),",
     "counted_now": "r => ensures\n    r == (kept == now),",
