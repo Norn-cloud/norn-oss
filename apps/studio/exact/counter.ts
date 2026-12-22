@@ -259,7 +259,7 @@ export async function actOnCounter(send: Send, adapters: readonly WorkAdapter[],
         if (done.status === "confirmed") kept.push(want)
         else if (done.status === "refused" || done.status === "denied") {
           undone.push(want.item)
-          last = { ...done, item: readsRight(ask.locale) && good.nameAr ? good.nameAr : good.name }
+          last = { ...done, item: [last.item, readsRight(ask.locale) && good.nameAr ? good.nameAr : good.name].filter(Boolean).join(readsRight(ask.locale) ? "، " : ", ") }
         } else return { ...done, kept: await stamped(kept), undone }
       }
       return { ...last, kept: await stamped(kept), undone }

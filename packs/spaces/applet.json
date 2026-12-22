@@ -1,6 +1,0 @@
-{
-  "format": "norn-applet/1",
-  "domain": { "id": "spaces", "label": { "en": "Spaces", "ar": "المساحات" } },
-  "objects": { "spaces.Space": { "columns": ["name", "fixed", "arranged_at"], "sort": { "field": "place" }, "icon": "layers" } },
-  "spaces": "spaces.Space"
-}

@@ -13,7 +13,7 @@ export const messages = {
   "{money} more is needed to cover the total.": "ينقص {money} لتغطية الإجمالي.",
   "Checking the total…": "جارٍ التحقق من الإجمالي…",
   "No item has the code {code}.": "لا يوجد منتج بالرمز {code}.",
-  "{name} was put back as it was.": "أُعيد {name} كما كان.",
+  "Put back as it was: {name}.": "أُعيد كما كان: {name}.",
   "We don’t know yet if this payment was recorded": "لا نعرف بعد إن كان هذا الدفع قد سُجّل",
   "The connection was lost. Don’t take the money again. Check the sale first.": "انقطع الاتصال. لا تستلم المبلغ مرة أخرى. تحقق من عملية البيع أولًا.",
   "Check the sale": "التحقق من عملية البيع",

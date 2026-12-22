@@ -451,7 +451,7 @@ component CounterPage
             later = ""
             outcome = r.status
             code = r.code
-            said = r.item == "" ? counterRule(r.reason, r.limit) : t("{name} was put back as it was.", name=r.item) + " " + (r.status == "denied" ? "" : counterRule(r.reason, r.limit))
+            said = r.item == "" ? counterRule(r.reason, r.limit) : t("Put back as it was: {name}.", name=r.item) + " " + (r.status == "denied" ? "" : counterRule(r.reason, r.limit))
           if wants.filter(w => w.version == 0).length > 0
             save()
           else if later != ""
