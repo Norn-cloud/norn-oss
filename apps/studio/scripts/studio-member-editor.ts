@@ -1,3 +1,4 @@
+import { installedObjects } from "./studio-declarations.ts"
 import type { DraftInterface, DraftObject, Blueprint } from "../exact/studio-schema.ts"
 import { domainTitle, objectTitle } from "../exact/model-graph.ts"
 import { choice, fieldValue, keyFor, type Form, type Result } from "./studio-form.ts"
@@ -27,9 +28,11 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
   const links = owner.links.map((item) => item.name)
   const declared = (project.domains ?? []).flatMap((domain) => domain.objects.map((item) =>
     ({ id: domain.namespace + "." + item.name, title: objectTitle(item), domain: domainTitle(domain) })))
-  const objectChoices = (chosen?: string) => {
-    const known = declared.map((item) => choice(item.id, declared.some((other) => other.id !== item.id && other.title === item.title) ? item.title + " · " + item.domain : item.title))
-    return chosen && !declared.some((item) => item.id === chosen) ? [...known, choice(chosen)] : known
+  const linkable = [...declared, ...installedObjects(project).filter((item) => !declared.some((known) => known.id === item.name))
+    .map((item) => ({ id: item.name, title: objectTitle(item), domain: "Installed" }))]
+  const objectChoices = (chosen?: string, from = declared) => {
+    const known = from.map((item) => choice(item.id, from.some((other) => other.id !== item.id && other.title === item.title) ? item.title + " · " + item.domain : item.title))
+    return chosen && !from.some((item) => item.id === chosen) ? [...known, choice(chosen)] : known
   }
   if (kind === "key" && "unique" in owner) {
     const key = rawIndex === "+" ? undefined : owner.unique[index]
@@ -155,7 +158,7 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       "Links point to a qualified object type and set the permitted number of targets.",
     )
     f.field("name", "Relationship name", current?.name ?? rawIndex!.slice(1))
-    f.select("target", "Target object", objectChoices(current?.target), current?.target)
+    f.select("target", "Target object", objectChoices(current?.target, linkable), current?.target)
     f.select(
       "cardinality",
       "How many records can be linked",

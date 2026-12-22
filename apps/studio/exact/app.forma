@@ -178,6 +178,12 @@ theme
   size.row: length = 40px
   focus.ring: length = 2px
   size.stroke: length = 1.5px
+  page.side: length = 24px
+  page.foot: length = 32px
+  page.aside: length = 400px
+  chart.names: length = 48px
+  chart.tall: length = 320px
+  chart.namesTall: length = 68px
   rule.nest: length = 22px
   rule.nestDeep: length = 44px
   rule.message: length = 220px
@@ -262,6 +268,7 @@ icons
   icon.material = icon(svg "lucide-puzzle.svg")
   icon.medicine = icon(svg "lucide-pill.svg")
   icon.minus = icon(svg "lucide-minus.svg")
+  icon.money = icon(svg "lucide-banknote.svg")
   icon.moon = icon(svg "lucide-moon.svg")
   icon.more = icon(svg "lucide-ellipsis.svg")
   icon.move = icon(svg "lucide-shuffle.svg")
@@ -290,6 +297,7 @@ icons
   icon.quote = icon(svg "lucide-file-pen-line.svg")
   icon.receipt = icon(svg "lucide-receipt.svg")
   icon.receivable = icon.collections
+  icon.quantity = icon(svg "lucide-boxes.svg")
   icon.refresh = icon(svg "lucide-refresh-cw.svg")
   icon.repair = icon(svg "lucide-hammer.svg")
   icon.requests = icon(svg "lucide-clipboard-list.svg")

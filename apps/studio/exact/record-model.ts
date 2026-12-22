@@ -34,6 +34,10 @@ export const localDate = (value: string, locale = "en") => {
   return text === value ? value : turned(text, locale)
 }
 
+export const localShortDate = (value: string, locale = "en") =>
+  english(locale) ? formatDate(value).replace(/ \d{4}$/, "")
+    : turned(new Intl.DateTimeFormat(locale + "-u-ca-gregory-nu-latn", { timeZone: "UTC", day: "numeric", month: "short" }).format(new Date(value + "T00:00:00Z")), locale)
+
 export function localInstant(value: string, locale = "en") {
   const text = formatInstant(value)
   if (english(locale) || text === value) return text
@@ -213,6 +217,8 @@ function appRole(value: AppRole, path: string): AppRole {
   return value
 }
 
+export const enforcedRules = (model: Pick<RecordModel,"rules">) => model.rules.filter(rule => !rule.off)
+
 export function supportsComparison(kind:string,operator:string) {
   if (operator === "present") return kind === "text"
   if (operator === "eq" || operator === "ne") return true
@@ -254,9 +260,13 @@ function ruleValue(rule: AppRule, field: AppField, path: string) {
     fail(`${path}.value`, "use an integer from -1000000000 through 1000000000")
 }
 
-export function appComparison(comparison: Comparison, path: string, fields: Map<string, AppField>) {
-  if (!fields.has(comparison.field)) fail(`${path}.field`, "choose a field from this model")
+function comparable(comparison: Pick<Comparison, "field" | "value">, path: string, fields: Map<string, AppField>, needsField = true) {
+  if (needsField && !fields.has(comparison.field)) fail(`${path}.field`, "choose a field from this model")
   if (controls.test(comparison.value) || !recordTextFits(comparison.value)) fail(`${path}.value`, "remove control characters and use at most 120 bytes")
+}
+
+export function appComparison(comparison: Comparison, path: string, fields: Map<string, AppField>) {
+  comparable(comparison, path, fields)
   ruleValue(comparison as unknown as AppRule, fields.get(comparison.field)!, path)
 }
 
@@ -265,8 +275,7 @@ function appRule(value: AppRule, path: string, fields: Map<string, AppField>): A
   if (fixedRefusals.has(key)) fail(`${path}.key`, "this refusal name is reserved by the model runtime")
   label(value.label, `${path}.label`)
   if (value.kind !== undefined && value.kind !== "condition" && (value.field !== "" || value.operator !== "present" || value.value !== "")) fail(path, "independent review rules use an empty primary comparison")
-  if ((value.kind === undefined || value.kind === "condition") && !fields.has(value.field)) fail(`${path}.field`, "choose a field from this model")
-  if (controls.test(value.value) || !recordTextFits(value.value)) fail(`${path}.value`, "remove control characters and use at most 120 bytes")
+  comparable(value, path, fields, value.kind === undefined || value.kind === "condition")
   if (value.kind === undefined || value.kind === "condition") ruleValue(value, fields.get(value.field)!, path)
   if (value.kind && value.kind !== "condition" && (value.conditions?.length || value.combine !== undefined)) fail(path, "independent review rules cannot have a primary condition or combine mode")
   if (value.conditions !== undefined) {

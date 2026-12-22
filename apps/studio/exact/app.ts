@@ -9,6 +9,8 @@ import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
+import { actBudget, loadPlan, previewBudget } from "./budget.ts"
+import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { workNames, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
@@ -27,7 +29,6 @@ import { type OntologyType, installedOntology, collection, evidence, fieldLineag
 import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
-import { provenanceWeave } from "./provenance-weave.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
@@ -40,6 +41,7 @@ import type { Result, Storage } from "./app.contract.d.ts"
 export const grants = "net.fetch https://studio.example.invalid"
 
 const operationsOrigin: string = ""
+const sampleRoot: string = ""
 const preview = grants.includes("http://127.0.0.1:8765")
 function localScreens() {
   if (!preview) throw Error("Local preview only")
@@ -280,7 +282,7 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 }
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
-const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
+const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + sampleRoot + path, init), studioOrigin,
   path => studioPath(operationsOrigin, path))
 
 export async function session(persisted = "", locale = "en") {
@@ -362,14 +364,14 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "studioAccess" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return installedStudio(send,args[0],args[1],shell.spaces,shellSupport).then(({types,datasets,...menu}) =>
       ({...menu,index:exploreOntology(types,limits,explorer),datasets:datasets.map(colorDataset)}))
-  if (name === "workspaceMaps" && !preview && typeof args[0] === "string" && exactHost() === "web")
-    return installedMaps(send,args[0]).then(maps => maps.map(colorDataset))
   if ((preview || exactHost() === "web") && name === "connectorCatalog" && args.length === 1 && typeof args[0] === "string")
     return preview ? {enabled:false,linked:false,scope:"",pin:"",apps:[]} : connectors(send,args[0])
   if (!preview && exactHost() === "web" && name === "connectorRequirements" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string")
     return requirements(send,args[0],args[1])
   if (!preview && exactHost() === "web" && name === "connectorChange" && args.length === 5 && args.every(x => typeof x === "string"))
     return manage(send,...args as [string,string,string,string,string])
+  if (name === "workspaceMaps" && !preview && typeof args[0] === "string" && exactHost() === "web")
+    return installedMaps(send,args[0]).then(maps => maps.map(colorDataset))
   if (!preview && exactHost() === "web") {
     if (name === "studioAppFile" && typeof args[0] === "string")
       return pickedText(storage,args[0],128000,"Studio app").then(text => ({text}))
@@ -378,8 +380,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "ruleView") return ruleView(...args as Parameters<typeof ruleView>)
     if (name === "ruleSheet") return ruleSheet(...args as Parameters<typeof ruleSheet>)
     if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
-    if (name === "formDefaults") return formDefaults(...args as Parameters<typeof formDefaults>)
-    if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
+    if (name === "studioIntent") return args[0] === "defaults" ? formDefaults(...args.slice(3, 5) as Parameters<typeof formDefaults>) : phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
         apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),
@@ -390,6 +391,12 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
   if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
+  if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
+  if (name === "previewPlan") return previewPlan(...args as [string,unknown])
+  if (name === "previewBudget") return previewBudget(...args as [string,unknown])
+  if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
+  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
+  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
@@ -528,10 +535,6 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "checkSheet" && args.length === 3) {
     const draft = checkSheet(args[0], args[1], args[2])
     return { ...draft, sources:collectionOptions(draft.columns.map(col => choice(col.id, "layers", "indigo")), limits) }
-  }
-  if (name === "provenanceWeave" && args.length === 3 && typeof args[0] === "string" &&
-      typeof args[1] === "string" && typeof args[2] === "string") {
-    return provenanceWeave(args[0], args[1], args[2])
   }
   if (name === "setOrderFlag" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "number" && typeof args[2] === "boolean") {

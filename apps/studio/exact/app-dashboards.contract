@@ -217,7 +217,7 @@ component DashboardContent
                 button class=PillAction press=pick("@route.outstanding")
                   text t("Review outstanding orders")
               else if block.kind == "chart"
-                Chart(chart=book.chart, title=t("Orders by date"), captions=[t("Received"), t("Outstanding")], height=320, inspect=inspect, tid="orders-chart")
+                Chart(chart=book.chart, title=t("Orders by date"), captions=[t("Received"), t("Outstanding")], across="", upward="", inspect=inspect, tid="orders-chart")
                 if overview
                   row align-items="center" gap=12 flex-wrap="wrap"
                     text `${book.share}% ${t("received")}` font="type.meta" color="ink.muted" testId="collection-share" flex=1

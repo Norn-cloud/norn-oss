@@ -32,6 +32,20 @@ export function viewSource(raw: unknown, from: string): ViewSource {
   return unknown
 }
 
+const properties = (value: unknown) => Array.isArray(value) ? value.filter(record) : []
+
+export const mixedCurrencies = "Not split by currency"
+
+export function currencyOf(source: ViewSource, declared: unknown): string | null {
+  if (!["field", "sum", "avg", "min", "max"].includes(source.kind)) return null
+  const all = properties(declared), type = all.find(item => item.id === source.field)?.type
+  if (record(type) && record(type.currencySource) && typeof type.currencySource.property === "string")
+    return Array.isArray(type.currencySource.links) && type.currencySource.links.length ? "" : type.currencySource.property
+  if (!/_minor$/.test(source.field)) return null
+  const own = all.find(item => typeof item.id === "string" && /(?:^|_)currency(?:_code)?$/.test(item.id))
+  return own ? String(own.id) : null
+}
+
 export const purchasingViewIds = ["purchasing.balances","purchasing.outstanding"] as const
 
 function unpaidFilter(filter:unknown) {

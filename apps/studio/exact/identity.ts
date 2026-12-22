@@ -242,6 +242,9 @@ export function personMark(person: { id: string; name: string; picture?: string 
   return { shape: "circle", picture, initials: picture ? "" : initials, icon: "person", tone: seededTone(person.id) }
 }
 
+export const sameMarks = (a: readonly IdentityMark[], b: readonly IdentityMark[]) => a.length === b.length &&
+  a.every((mark, at) => mark.initials === b[at]!.initials && mark.picture === b[at]!.picture && mark.tone === b[at]!.tone)
+
 export function recordMark(identity: TypeIdentity, record: { id: string; name: string; picture?: string; readable?: boolean }): IdentityMark {
   if (record.readable === false) return hiddenMark
   if (identity.kind === "person" && identity.icon !== "people") return personMark(record)

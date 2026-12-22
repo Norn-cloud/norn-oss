@@ -4,7 +4,6 @@ import {
   DraftTypeSchema,
   type Blueprint,
   type DraftDeclaration,
-  type DraftDomain,
   type DraftType,
 } from "../exact/studio-schema.ts"
 import { expressionSource, formatExpression, type Expression, type ExpressionScope } from "../exact/expression.ts"
@@ -19,6 +18,8 @@ import {
   objectTitle,
   saveDeclaration,
   typeSource,
+  findObject,
+  type SourceDomain,
 } from "./studio-declarations.ts"
 import { typeEditor } from "./studio-type-editor.ts"
 import { actionOverview, declarationName, refusalName, roleLabels } from "./studio-action-overview.ts"
@@ -102,33 +103,41 @@ function orderedRefusals(used: Set<string>, order: readonly string[] = []) {
 function unique(names: string[]) {
   if (new Set(names).size !== names.length) throw Error("Use a different name for each field or binding.")
 }
-export function lookup(d: DraftDomain, kind: string, id: string) {
+export function lookup(d: SourceDomain, kind: string, id: string) {
   const found = d.declarations.find((item) => item.kind === kind && item.id === id)
   if (!found) throw Error("Unknown " + kind + " " + id)
   return found
 }
-export function actionScope(d: DraftDomain, s: Action) {
+export function actionScope(d: SourceDomain, s: Action) {
   const scope = objectScope(d, "", "", "ctx.")
   unique(s.bindings.map((b) => b.name))
   unique(s.inputs.map((i) => i.name))
   for (const b of s.bindings) {
     if (["actor", "now", "input", "today", "settings"].includes(b.name)) throw Error("Reserved binding " + b.name)
+    if (d.installed?.some((o) => o.name === b.object) && b.mode !== "pin")
+      throw Error(b.object + " belongs to the installed module " + b.object.split(".")[0] + ". Use a record that already exists.")
     if (b.mode !== "produce") Object.assign(scope, objectScope(d, b.object, b.name, "ctx." + b.name))
   }
   for (const i of s.inputs) scope["input." + i.name] = { type: i.type, source: "ctx.input." + i.name }
   return scope
 }
-const symbol = (d: DraftDomain, kind: string, id: string) => domainSource(d) + "_" + kind + "_" + decodeStrict(key, id)
-function bound(d: DraftDomain, s: Action, name: string) {
+const symbol = (d: SourceDomain, kind: string, id: string) => domainSource(d) + "_" + kind + "_" + decodeStrict(key, id)
+function bound(d: SourceDomain, s: Action, name: string) {
   const binding = s.bindings.find((b) => b.name === name)
-  const object = d.objects.find((o) => o.name === binding?.object)
+  const object = binding && findObject(d, binding.object)
   if (!object) throw Error("Unknown binding " + name)
+  return object
+}
+function owned(d: SourceDomain, s: Action, name: string) {
+  const object = bound(d, s, name)
+  if (d.installed?.includes(object))
+    throw Error(object.name + " belongs to the installed module " + object.name.split(".")[0] + ". This action can read it, not change it.")
   return object
 }
 function emit(tree: object, scope: ExpressionScope) {
   return expressionSource(tree as Expression, scope)
 }
-export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
+export function actionSource(d: SourceDomain, decl: DraftDeclaration) {
   const prefix = "export const " + symbol(d, decl.kind, decl.id) + " = Norn."
   const domain = domainSource(d)
   if (decl.kind === "refusal") {
@@ -159,17 +168,17 @@ export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
     }
   }
   for (const w of s.writes) {
-    if (!bound(d, s, w.binding).fields.some((f) => f.name === w.property))
+    if (!owned(d, s, w.binding).fields.some((f) => f.name === w.property))
       throw Error("Unknown property " + w.binding + "." + w.property)
     set(w.binding, w.property, emit(w.expression, scope))
   }
   for (const link of s.links) {
-    const relation = bound(d, s, link.binding).links.find((l) => l.name === link.property)
+    const relation = owned(d, s, link.binding).links.find((l) => l.name === link.property)
     if (!relation || !["one", "optional"].includes(relation.cardinality))
       throw Error("Choose a single link for " + link.property)
     if ("target" in link) {
       const target = bound(d, s, link.target)
-      if (relation.target !== d.namespace + "." + target.name) throw Error("Check link target " + link.property)
+      if (relation.target !== (d.installed?.includes(target) ? target.name : d.namespace + "." + target.name)) throw Error("Check link target " + link.property)
       set(link.binding, link.property, "ctx." + link.target)
     } else set(link.binding, link.property, emit(link.expression, scope))
   }
@@ -219,7 +228,7 @@ export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
   if (s.ownedRows.length) {
     const rows: Record<string, Record<string, string>> = Object.create(null)
     for (const r of s.ownedRows) {
-      if (!bound(d, s, r.binding).ownedRows.some((c) => c.name === r.collection))
+      if (!owned(d, s, r.binding).ownedRows.some((c) => c.name === r.collection))
         throw Error("Unknown collection " + r.collection)
       const row = (rows[r.binding] ??= Object.create(null))
       if (Object.hasOwn(row, r.collection)) throw Error("Duplicate collection " + r.collection)
@@ -314,7 +323,7 @@ const groups = {
   commands: ["Connector command", "Connector commands"],
 } as const
 
-function rowDescription(d: DraftDomain, row: Action[keyof typeof groups][number]): [string, string] {
+function rowDescription(d: SourceDomain, row: Action[keyof typeof groups][number]): [string, string] {
   if ("connector" in row) return [row.doctype, row.connector + " · " + row.operation]
   if ("object" in row) return [names(row.name), row.mode + " · " + row.object]
   if ("name" in row) return [names(row.name), row.type.kind]
@@ -330,11 +339,11 @@ function rowDescription(d: DraftDomain, row: Action[keyof typeof groups][number]
   return [names(row.id), row.after + " · " + row.action]
 }
 
-function parameterEditor(f: Form, d: DraftDomain, old?: { name: string; type: DraftType }) {
+function parameterEditor(f: Form, d: SourceDomain, old?: { name: string; type: DraftType }) {
   f.field("name", "Name", old?.name)
   const labels = new Map<string, string>()
   const types = new Map<string, DraftType>(
-    d.objects.flatMap((o) =>
+    [...d.objects, ...(d.installed ?? [])].flatMap((o) =>
       o.fields.map((field) => {
         labels.set(o.name + "." + field.name, objectTitle(o) + " · " + fieldName(o, field.name, "").label)
         return [o.name + "." + field.name, field.type] as const
@@ -355,7 +364,7 @@ function parameterEditor(f: Form, d: DraftDomain, old?: { name: string; type: Dr
   return (v: Values) => ({ name: fieldValue(v, "name"), type: parameterType(types.get(fieldValue(v, "type"))!) })
 }
 const newRefusal = "+"
-function addRefusal(d: DraftDomain, text: string) {
+function addRefusal(d: SourceDomain, text: string) {
   const message = text.trim()
   if (!message) throw Error("Write the message people see when this is refused.")
   const stem = (/^[a-z]/.test(keyFor(message)) ? keyFor(message) : "message_" + keyFor(message)).replace(/_$/, "")
@@ -367,7 +376,7 @@ function addRefusal(d: DraftDomain, text: string) {
 }
 export function actionForm(
   f: Form,
-  d: DraftDomain,
+  d: SourceDomain,
   kind: string,
   ctx: Context,
   compile: (project: Blueprint) => Compilation,
@@ -553,7 +562,7 @@ export function actionForm(
   if (group === "bindings") {
     const b = s.bindings[position]
     f.field("name", "Binding", b?.name)
-    f.select("object", "Object", objectNames, b?.object)
+    f.select("object", "Object", [...objectNames, ...(d.installed ?? []).map((o) => choice(o.name, o.title))], b?.object)
     f.select(
       "mode",
       "Mode",
@@ -629,6 +638,7 @@ export function actionForm(
   const row = s[group][position]
   const targets = s.bindings.flatMap((b) => {
     const o = bound(d, s, b.name)
+    if (d.installed?.includes(o)) return []
     return (
       group === "writes"
         ? o.fields

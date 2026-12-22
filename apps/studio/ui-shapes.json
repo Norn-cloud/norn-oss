@@ -15,7 +15,7 @@
     ],
     "history": [
       "HistoryTimeline",
-      "TimelineStep"
+      "RecordVersions"
     ]
   },
   "existing": {
@@ -34,7 +34,6 @@
       "FlowDiagram",
       "LiveObjectGraph",
       "OntologyMap",
-      "ProvenanceWeave",
       "ReviewWire",
       "SampleObjectGraph",
       "TypeMappings",

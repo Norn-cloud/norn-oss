@@ -232,7 +232,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Co
   const base=ns+"/"+kind+"/"+name
   const needed=(error:DraftRefusal)=>{
     const place=domains.flatMap(d=>d.objects.map(item=>({id:d.namespace+"."+item.name,base:d.namespace+"/object/"+item.name}))).find(item=>item.id===error.object)
-    return place ? error.missing.map(item=>entry(place.base+"/"+item.id,item.label,"",item.wrong ? "Change" : "Add")) : []
+    return place ? error.missing.map(item=>entry(place.base+"/"+item.id,item.label,item.values.length <= 12 ? item.values.map(plainName).join(", ") : "",item.wrong ? "Change" : "Add")) : []
   }
   const missing=(object:string):Result=>{
     const {pack:_,...home}=domain

@@ -1,0 +1,219 @@
+use glyph, glyphDir, IconControl, PillAction, Panel, Rule, Writing from "./controls.contract"
+use Chart, ChartData from "./chart.contract"
+
+shape ExplainRow
+  id: string
+  label: string
+  value: string
+  note: string
+  tone: string
+  pick: string
+  page: string
+  record: string
+  count: number
+
+shape ExplainHow
+  kind: string
+  from: string
+  to: string
+  weeks: number
+  sets: number
+  goal: string
+  gap: string
+  proved: bool
+
+shape Explanation
+  state: string
+  kind: string
+  label: string
+  when: string
+  value: string
+  exact: string
+  basis: string
+  other: string
+  gap: string
+  side: number
+  tone: string
+  closed: number
+  open: number
+  trend: ChartData
+  low: string
+  high: string
+  percent: string
+  error: string
+  simple: string
+  tested: number
+  held: number
+  parts: ExplainRow[]
+  total: string
+  records: ExplainRow[]
+  more: number
+  page: string
+  how: ExplainHow
+
+fn explainTitle(e: Explanation): string = e.kind == "result" ? t("Expected result this year") : e.kind == "result-month" ? t("Result in {month}", month=e.when) : e.kind == "line" ? t("{line} this year", line=e.label) : e.kind == "line-month" ? t("{line} in {month}", line=e.label, month=e.when) : e.kind == "day" ? t("Expected visits, {day}", day=e.when) : e.kind == "cost" ? t("Cost this week") : e.kind == "covered" ? t("Past weeks fully served") : t("Missed in the worst week")
+fn explainOther(e: Explanation): string = e.kind == "day" ? (e.other == "" ? "" : e.side == 0 ? t("The same as this day last week") : e.side > 0 ? t("{count} more than this day last week", count=e.gap) : t("{count} fewer than this day last week", count=e.gap)) : e.kind == "cost" or e.kind == "covered" or e.kind == "worst" ? t("now {value}", value=e.other) : e.side == 0 ? t("On budget") : e.kind == "result" or e.kind == "result-month" ? (e.side > 0 ? t("{money} better than the budget of {budget}", money=e.gap, budget=e.other) : t("{money} worse than the budget of {budget}", money=e.gap, budget=e.other)) : e.side > 0 ? t("{money} over the budget of {budget}", money=e.gap, budget=e.other) : t("{money} under the budget of {budget}", money=e.gap, budget=e.other)
+fn explainBasis(e: Explanation): string = e.basis == "actual" ? t("This is an actual figure.") : e.basis == "mixed" ? t("{closed} months are actual figures. {open} months are an estimate.", closed=e.closed, open=e.open) : e.basis == "estimate" ? t("This is an estimate.") : e.kind == "cost" ? "" : t("Counted from the last {weeks} weeks of visits.", weeks=e.closed)
+fn howMethod(h: ExplainHow): string = h.kind == "days" ? t("The middle value of this weekday over {weeks} weeks. The range around it is as wide as 8 of 10 past misses.", weeks=h.weeks) : h.kind == "plan" ? t("All {count} ways to pick from the last {weeks} weeks were tried, each with the least staff that serves the picked weeks in full.", count=h.sets, weeks=h.weeks) : t("Closed months as they were, plus the budget for each month still to come, changed by your assumption.")
+fn howData(e: Explanation): string = e.how.kind == "months" ? t("{from} to {to}: {closed} closed months and {open} still to come", from=e.how.from, to=e.how.to, closed=e.closed, open=e.open) : e.how.kind == "plan" ? t("Visits from {from} to {to}, and staff and rates as they are now", from=e.how.from, to=e.how.to) : t("Visits from {from} to {to}", from=e.how.from, to=e.how.to)
+fn howGap(h: ExplainHow): string = h.proved ? (h.goal == "cost" ? t("None. No plan within your limits costs less.") : h.goal == "served" ? t("None. No plan within your limits serves more of these weeks in full.") : t("None. No plan within your limits changes fewer shifts.")) : h.goal == "cost" ? t("{money} above the lowest cost within your limits", money=h.gap) : h.goal == "served" ? t("{count} full weeks below the most possible", count=h.gap) : t("At most {count} shift changes above the fewest possible", count=h.gap)
+fn explainInk(tone: string): string = tone == "good" ? "ink.emerald" : tone == "bad" ? "ink.rose" : "ink.primary"
+fn partLabel(p: ExplainRow): string = p.id == "@ahead" ? (p.count == 1 ? t("1 month still to come") : t("{count} months still to come", count=p.count)) : p.id == "@changes" ? (p.count == 1 ? t("1 shift change") : t("{count} shift changes", count=p.count)) : p.label
+fn partNote(p: ExplainRow): string = p.id == "@ahead" ? (p.note == "" ? "" : t("your assumption: {change}", change=p.note)) : p.id == "@changes" ? t("{money} each", money=p.note) : p.note == "" ? "" : (p.count == 1 ? t("1 person at {money}", money=p.note) : t("{count} people at {money}", count=p.count, money=p.note))
+fn recordLabel(r: ExplainRow): string = r.id == "@rate" ? t("Staff rate") : r.note == "@assumption" ? (r.label == "" ? t("Your assumption") : t("Assumption for {line}", line=r.label)) : r.label
+fn recordNote(r: ExplainRow, kind: string): string = r.note == "@rate" ? t("for one shift") : r.note == "@now" ? t("staff now") : r.note == "@assumption" or r.note == "" ? "" : t("budget {money}", money=r.note)
+fn recordValue(r: ExplainRow, kind: string): string = kind == "covered" or kind == "worst" ? (r.count == 0 ? t("Fully served") : r.count == 1 ? t("1 missed") : t("{count} missed", count=r.count)) : r.value == "" ? t("Not closed yet") : r.value
+
+component Figure
+  props
+    value: string
+    label: string
+    strong: string
+    hint: string
+    tone: string
+    tid: string
+    about: string
+    words: bool
+    open: action
+  view
+    button id=tid press=open(about) aria-label=label title=hint background-color="transparent" border-width=0 border-bottom-width="space.hair" border-bottom-style="dotted" border-bottom-color="line.input" border-radius=0 padding=0 cursor="pointer" color=explainInk(tone) font=strong font-variant-numeric="tabular-nums" text-align="start" align-self="flex-start" testId=tid
+      :hover
+        border-bottom-color="ink.primary"
+      :focus-visible
+        outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+      @media (max-width: 819px)
+        min-height="segment.compact"
+      text value direction=(words ? "inherit" : "ltr") font-variant-numeric="tabular-nums"
+
+component ExplainRowText
+  props
+    label: string
+    note: string
+    value: string
+    tone: string
+    link: bool
+  view
+    row gap="space.md" align-items="center" width="100%" min-width=0 min-height="segment.desktop" padding="space.xs 0" box-sizing="border-box"
+      @media (max-width: 819px)
+        min-height="segment.compact"
+      column gap=0 flex=1 min-width=0
+        text label font="type.row" color="ink.primary" text-align="start" overflow-wrap="anywhere"
+        if note != ""
+          text note font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
+      text value font="type.row" color=explainInk(tone) font-variant-numeric="tabular-nums" text-align="end" white-space="nowrap" flex-shrink=0
+      if link
+        image glyph("external") class=IconControl color="ink.muted" aria-hidden=true
+
+component HowLine
+  props
+    name: string
+    said: string
+    tid: string
+  view
+    column gap=0 min-width=0
+      text name font="type.meta" color="ink.muted"
+      text said font="type.row" overflow-wrap="anywhere" testId=tid
+
+component ExplainPanel
+  props
+    about: Explanation
+    captions: string[]
+    nested: bool
+    pick: action
+    up: action
+    visit: action
+    shut: action
+    tid: string
+  resource writing = exactPage() as shape Writing
+  action pressed(k: string)
+    if k == "Escape"
+      shut()
+  action inspected(id: string)
+    if about.kind == "result" or about.kind == "line" or about.kind == "result-month" or about.kind == "line-month"
+      pick(id)
+  view
+    column role="complementary" aria-label=t("Explanation") key=pressed position="absolute" top=0 bottom=0 inset-inline-end=0 z-index=2 width="page.aside" max-width="100%" min-width=0 box-sizing="border-box" background-color="surface.ground" box-shadow="shadow.panel" testId=tid
+      @media (max-width: 819px)
+        width="100%"
+      row align-items="center" gap="space.md" padding="space.lg space.xl" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" flex-shrink=0 min-width=0
+        if nested
+          button class=PillAction press=up padding=0 aria-label=t("Back to the wider figure") title=t("Back to the wider figure") flex-shrink=0 testId=`${tid}-up`
+            @media (max-width: 819px)
+              min-width="segment.compact" min-height="segment.compact"
+            image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
+        text explainTitle(about) font="type.section" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere" testId=`${tid}-title`
+        button id=`${tid}-close` class=PillAction press=shut padding=0 aria-label=t("Close") title=t("Close") flex-shrink=0 testId=`${tid}-close`
+          @media (max-width: 819px)
+            min-width="segment.compact" min-height="segment.compact"
+          image glyph("close") class=IconControl aria-hidden=true
+      scroll flex=1 min-height=0 min-width=0
+        column gap="space.lg" padding="space.xl" min-width=0
+          column class=Panel gap="space.xs"
+            text about.value font="type.hero" direction="ltr" align-self="flex-start" font-variant-numeric="tabular-nums" title=about.exact testId=`${tid}-value`
+            if explainOther(about) != ""
+              text explainOther(about) font="type.row" color=explainInk(about.tone) overflow-wrap="anywhere" testId=`${tid}-other`
+            if explainBasis(about) != ""
+              text explainBasis(about) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-basis`
+          if about.trend.points.length > 0
+            Chart(chart=about.trend, title=(about.kind == "day" ? t("The same day in past weeks") : about.kind == "covered" or about.kind == "worst" ? t("Missed visits by week") : t("Trend")), captions=(about.kind == "day" ? [t("Visits"), t("Expected visits")] : about.kind == "covered" or about.kind == "worst" ? [t("Current schedule"), t("This plan")] : captions), across="", upward="", inspect=inspected, tid=`${tid}-trend`)
+          if about.kind == "day"
+            column class=Panel gap="space.xs" testId=`${tid}-range`
+              text t("Expected range") font="type.strong" role="heading" aria-level=3
+              text t("Between {low} and {high} visits", low=about.low, high=about.high) font="type.row" overflow-wrap="anywhere"
+              if about.percent != ""
+                text t("The expected range aimed for 80% and held {share} of {count} past days.", share=about.percent, count=about.held) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if about.error != ""
+                text t("For this day of the plan, off by {error} visits on past weeks. Repeating last week was off by {simple}.", error=about.error, simple=about.simple) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          else if about.kind == "result" or about.kind == "line" or about.basis == "estimate"
+            column class=Panel gap="space.xs" testId=`${tid}-range`
+              text t("How sure is this?") font="type.strong" role="heading" aria-level=3
+              if about.basis != "actual"
+                text t("The months still to come are what you expect, not a statistical forecast, so there is no expected range.") font="type.row" overflow-wrap="anywhere"
+              if about.error != ""
+                text t("In {count} closed months the budget was off by {error} a month. Repeating the month before was off by {simple}.", count=about.tested, error=about.error, simple=about.simple) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              else
+                text t("There are too few closed months to say how far off the budget usually is.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          if about.how.kind != ""
+            column class=Panel gap="space.md" testId=`${tid}-how`
+              text t("How this was worked out") font="type.strong" role="heading" aria-level=3
+              HowLine(name=t("Method"), said=howMethod(about.how), tid=`${tid}-method`)
+              HowLine(name=t("Data used"), said=howData(about), tid=`${tid}-data`)
+              if about.how.kind == "plan"
+                HowLine(name=t("Gap to the best possible"), said=howGap(about.how), tid=`${tid}-gap`)
+                text t("For past weeks, not the coming week.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          if about.parts.length > 0
+            column class=Panel gap=0 testId=`${tid}-parts`
+              text (about.kind == "cost" ? t("What the cost is made of") : t("Where the difference comes from")) font="type.strong" role="heading" aria-level=3
+              for p in about.parts key=p.id
+                if p.pick != ""
+                  button press=pick(p.pick) display="flex" width="100%" background-color="transparent" border-width=0 padding=0 cursor="pointer" color="ink.primary" testId=`${tid}-part-${p.id}`
+                    :hover
+                      background-color="surface.subtle"
+                    :focus-visible
+                      outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+                    ExplainRowText(label=partLabel(p), note=partNote(p), value=p.value, tone=p.tone, link=false)
+                else
+                  ExplainRowText(label=partLabel(p), note=partNote(p), value=p.value, tone=p.tone, link=false)
+              view class=Rule
+              ExplainRowText(label=t("All together"), note="", value=about.total, tone="", link=false)
+              if about.kind != "cost"
+                text t("This shows where the difference is, not why it happened.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          if about.records.length > 0 or about.more > 0
+            column class=Panel gap=0 testId=`${tid}-records`
+              text t("Records behind this figure") font="type.strong" role="heading" aria-level=3
+              for r in about.records key=r.id
+                if r.record != ""
+                  button press=visit(r.page, r.record) display="flex" width="100%" background-color="transparent" border-width=0 padding=0 cursor="pointer" color="ink.primary" testId=`${tid}-record-${r.id}`
+                    :hover
+                      background-color="surface.subtle"
+                    :focus-visible
+                      outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+                    ExplainRowText(label=recordLabel(r), note=recordNote(r, about.kind), value=recordValue(r, about.kind), tone="", link=true)
+                else
+                  ExplainRowText(label=recordLabel(r), note=recordNote(r, about.kind), value=recordValue(r, about.kind), tone="", link=false)
+              if about.more > 0
+                text t("{count} budget months. Choose a line above to see its months.", count=about.more) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              if about.page != "" and (about.more > 0 or about.kind == "day" or about.kind == "covered" or about.kind == "worst")
+                row padding-top="space.md"
+                  button class=PillAction press=visit(about.page, "") testId=`${tid}-open-list`
+                    text (about.more > 0 ? t("Open all budget months") : t("Open all visits"))

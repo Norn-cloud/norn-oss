@@ -1,7 +1,7 @@
 import type { AppDesign, DataStep, FieldMap } from "./blueprint.ts"
 import { fact, link, pill, type GraphCard, type GraphInput, type GraphLink } from "./graph.ts"
 import { pipelineTrace } from "./pipeline.ts"
-import { stageLabel } from "./record-model.ts"
+import { enforcedRules, stageLabel } from "./record-model.ts"
 import { clause } from "./workflow-graph.ts"
 
 const transforms: Record<FieldMap["transform"], string> = { copy: "", trim: "Trim spaces", upper: "Uppercase", lower: "Lowercase", constant: "Fixed value" }
@@ -59,7 +59,7 @@ export function dataGraph(app: AppDesign, origin?: AppDesign): GraphInput {
   const held = rows.filter(row => row.held).length
   cards.push(card("records", {
     tone: held ? "amber" : "emerald", title: app.title, tag: "Records",
-    facts: [fact("Checks", app.model.rules.length ? "Types and rules" : "Types"), ...(rows.length ? [fact("Matched rows", String(rows.length - held)), ...(held ? [fact("Held rows", String(held))] : [])] : [])],
+    facts: [fact("Checks", enforcedRules(app.model).length ? "Types and rules" : "Types"), ...(rows.length ? [fact("Matched rows", String(rows.length - held)), ...(held ? [fact("Held rows", String(held))] : [])] : [])],
   }))
   links.push(link("records", last, "records", { insert: "+" }))
   if (app.kind === "records") {

@@ -51,10 +51,10 @@ component HeadMenu
       else
         button id=`${tid}-trigger` class=HeadAction popovertarget=`${tid}-list` aria-label=label aria-expanded=expanded aria-controls=`${tid}-list` min-width=0 max-width="100%" flex-direction="column" align-items="flex-start" flex-shrink=1 padding="0 8px" margin-inline-start="-8px" color="ink.primary" testId=tid
           row align-items="center" gap="space.sm" min-width=0 max-width="100%"
-            text title font="type.strong" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+            text title font="type.strong" min-width=0 text-align="start" overflow-wrap="anywhere"
             image glyph("dropdown") class=IconSmall rotate=(expanded ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
           if note != ""
-            text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" min-width=0 max-width="100%" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+            text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" min-width=0 max-width="100%" text-align="start" overflow-wrap="anywhere"
       column id=`${tid}-list` popover="auto" toggle=changed position-area=(loose ? "none" : title == "" ? "block-end span-inline-start" : "block-end span-inline-end") top=(loose ? spotTop : "auto") left=(loose ? spotLeft : "auto") right="auto" bottom="auto" width="max-content" min-width="expression.menu" max-width="min(320px, calc(100vw - 16px))" max-height="min(440px, 70vh)" overflow="auto" margin="space.xs" margin-inline=0 padding="space.xs" gap="space.hair" box-sizing="border-box" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" color="ink.primary" box-shadow="shadow.overlay"
         children
 
@@ -109,18 +109,18 @@ component PageHead
     hidePopover("page-menu-list")
     openView(id)
   view
-    row testId="page-head" align-items="center" box-sizing="border-box" flex-shrink=0 min-width=0 height="size.bar" gap=(compact ? 0 : "space.xs") padding-inline=(compact ? "space.lg space.xs" : "space.xl space.lg") border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
+    row testId="page-head" align-items="center" box-sizing="border-box" flex-shrink=0 min-width=0 min-height="size.bar" gap=(compact ? 0 : "space.xs") padding-inline=(compact ? "space.lg space.xs" : "space.xl space.lg") border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
       column flex="0 1 auto" min-width=0 flex-direction=(compact ? "column" : "row") align-items=(compact ? "flex-start" : "baseline") justify-content="center" gap=(compact ? 0 : "space.md")
         row role="heading" aria-level=level testId=`page-title-${selected}` min-width=0 max-width="100%"
           if titled
             HeadMenu(icon="", title=title, note=note, label=(note == "" ? t("{name}, choose a page", name=title) : `${t("{name}, choose a page", name=title)}. ${note}`), on=false, tid="page-menu")
               SpacePages(space="menu", label="", pins=pins, selected=selected, destination=destination, pick=openPage, narrow=false)
           else
-            text title font="type.strong" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap" title=title
+            text title font="type.strong" min-width=0 overflow-wrap="anywhere"
         if note != "" and !titled
-          text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" role="status" min-width=0 max-width="100%" overflow="hidden" text-overflow="ellipsis" white-space="nowrap" testId="page-note"
+          text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" role="status" min-width=0 max-width="100%" overflow-wrap="anywhere" testId="page-note"
       if testing != ""
         button class=HeadAction press=manageTest testId="manage-test" title=(t("Testing as") + " " + testing + " · " + t("Separate data")) aria-label=(t("Testing as") + " " + testing + ". " + t("Manage test")) flex-shrink=1 min-width=0 gap="space.sm" padding="0 8px"
           view class=Dot background-color="viz.gold" aria-hidden=true
-          text (compact ? t("Test") : t("Testing as") + " " + testing) font="type.meta" color="ink.muted" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+          text (compact ? t("Test") : t("Testing as") + " " + testing) font="type.meta" color="ink.muted" min-width=0 text-align="start" overflow-wrap="anywhere"
       children

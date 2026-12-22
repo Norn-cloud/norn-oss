@@ -64,7 +64,8 @@ export const company_leave__create = Norn.action(company_leave__domain, {
   input: { reference: T.text({ maxBytes: 120 }), name: T.text({ maxBytes: 120 }), start_date: T.date(), end_date: T.date(), days: T.int({ lo: -1000000000, hi: 1000000000 }) },
   refusal: [company_leave__MissingField, company_leave__PositiveRule, company_leave__Within_yearRule],
   decide: ctx => ({
-    refuse: [Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.name)), 0), company_leave__MissingField),
+    refuse: [Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.reference)), 0), company_leave__MissingField),
+      Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.name)), 0), company_leave__MissingField),
       Norn.refuseIf((true) && (!((ctx.input.days > 0))), company_leave__PositiveRule),
       Norn.refuseIf((true) && (!((ctx.input.days <= 365))), company_leave__Within_yearRule)],
     write: { record: {

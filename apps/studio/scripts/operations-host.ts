@@ -8,9 +8,10 @@ import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
-import { appletSpec, eligiblePeople, memberLabels, memberModel, type AppletSpec } from "../exact/generated-model.ts"
+import { appletSpec, eligiblePeople, memberLabels, memberModel, ownedModel, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
+import { readSources, type FirstRoles } from "./source-modules.ts"
 import { sampleSessions } from "./operations-sample.ts"
 import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
@@ -47,6 +48,7 @@ async function boundedBytes(request: Request, limit: number) {
 export type OperationsHostUser = {
   id: string
   name: string
+  note?: string
   workspaceRoles: Record<string, string[]>
 }
 
@@ -57,6 +59,7 @@ export type OperationsWorkspace = {
   practice: boolean
   sourcePaths: Record<string, string>
   studio?: StudioAccess
+  firstRoles?: FirstRoles
 }
 
 export type OperationsHostOptions = {
@@ -71,6 +74,8 @@ export type OperationsHostOptions = {
   identity: { kind: "sample" } | ({ kind: "studio" } & StudioService)
   host?: string
   port?: number
+  origins?: readonly string[]
+  root?: string
   binary?: string
   tokenLifetimeSeconds?: number
 }
@@ -119,7 +124,7 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
   await mkdir(dir, { recursive: true, mode: 0o700 })
   if (await realpath(dir) !== dir) throw Error("Unexpected source directory")
   const files = new Set(await readdir(dir))
-  for (const [namespace, source] of Object.entries(workspace.sourcePaths)) {
+  for (const [namespace, source] of workspace.studio ? [] : Object.entries(workspace.sourcePaths)) {
     if (!safeSegment(namespace) || !isAbsolute(source) || !source.endsWith(".ts")) throw Error("Invalid typed source registry")
     const name = namespace + ".norn.ts"
     const file = join(dir, name)
@@ -136,7 +141,8 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
 function allowedNativeRoute(method: string, path: string) {
   if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
   if (method !== "POST") return false
-  return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||
+  return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot|apply-capacity))?$/.test(path) ||
+    /^\/v1\/views\/[A-Za-z0-9._~-]+\/decision$/.test(path) ||
     /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
 }
 
@@ -210,6 +216,13 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error("Invalid operations host port")
   const studio = options.identity.kind === "studio" ? options.identity : null
   const shared = studio ? studioSession(studio) : null
+  const origins = options.origins
+  if (origins && (studio || !origins.length || origins.some(origin => {
+    const parsed = URL.canParse(origin) ? new URL(origin) : null
+    return parsed?.origin !== origin || (parsed.protocol !== "https:" && (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1"))
+  }))) throw Error("List the sample's browser addresses as https or loopback origins")
+  const mount = studio ? "/work/" : options.root ?? "/"
+  if (!/^\/(?:[a-z0-9-]+\/)?$/.test(mount) || (studio && options.root)) throw Error("Mount the sample at / or at one folder such as /demo/")
   const root = resolve(options.home)
   if (options.serviceOnly ? !studio || options.assets !== undefined : !options.assets || !isAbsolute(options.assets))
     throw Error("Use the signed-in service without web assets, or supply an absolute web directory")
@@ -223,8 +236,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           new Set(roles).size !== roles.length || roles.some(role => typeof role !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/.test(role)))) ||
       options.workspaces.some(workspace => !safeSegment(workspace.id,128) || !safeSegment(workspace.environmentId) ||
         !workspace.name || typeof workspace.practice !== "boolean" ||
-        (workspace.studio ? (!options.definitions || !!Object.keys(workspace.sourcePaths).length ||
-          options.users.some(u => Object.hasOwn(u.workspaceRoles,workspace.id))) : !Object.keys(workspace.sourcePaths).length)))
+        (workspace.studio ? (!options.definitions ||
+          options.users.some(u => Object.hasOwn(u.workspaceRoles,workspace.id))) : !Object.keys(workspace.sourcePaths).length || workspace.firstRoles)))
     throw Error("Invalid operations host identity registry")
 
   await mkdir(root, { recursive: true, mode: 0o700 })
@@ -243,7 +256,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const storedPublic = createPublicKey(privateKey).export({ format: "jwk" })
   const jwks = { keys: [{ ...storedPublic, kid: "local-studio", alg: "RS256", use: "sig" }] }
 
-  const sample = options.identity.kind === "sample" ? sampleSessions(userById, workspaceById) : null
+  const sample = options.identity.kind === "sample" ? sampleSessions(userById, workspaceById, mount) : null
   const readSession = async (request: Request, readPin?: string | null) =>
     shared ? shared(request, readPin) : sample!.read(request)
   const reserve = cellWrites()
@@ -265,6 +278,18 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     }
     return specs
   }
+  const installedModel=(workspace:OperationsWorkspace,session:Parameters<typeof signJwt>[3],revision:string,origin:string) => {
+    const key=JSON.stringify([workspace.id,revision,origin])
+    let entry=installedModels.get(key)
+    if (!entry) {
+      const reader=signJwt(privateKey,issuer,workspace,session,[],30,true)
+      entry=readCatalog(origin,workspace,reader).then(async catalog => ({artifacts:catalog.artifacts,applets:await applets(workspace,catalog.artifacts)}))
+      if (installedModels.size>16) installedModels.clear()
+      installedModels.set(key,entry)
+      entry.catch(() => installedModels.delete(key))
+    }
+    return entry.catch(() => null)
+  }
   const server = Bun.serve({
     hostname: host,
     port,
@@ -272,20 +297,20 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     maxRequestBodySize: 1_048_576,
     async fetch(request) {
       const url = new URL(request.url)
-      const browserOrigin = studio?.origin ?? issuer
       const requestHost = request.headers.get("host")
+      const browserOrigin = studio?.origin ?? (origins ? origins.find(origin => new URL(origin).host === requestHost) : issuer)
       if (requestHost === new URL(issuer).host && request.method === "GET") {
         if (url.pathname === "/.well-known/openid-configuration")
           return json({ issuer, jwks_uri: issuer + "/.well-known/jwks.json", response_types_supported: [], subject_types_supported: ["public"], id_token_signing_alg_values_supported: ["RS256"] })
         if (url.pathname === "/.well-known/jwks.json") return json(jwks)
       }
-      if (sample && requestHost === "localhost:" + new URL(issuer).port && request.method === "GET" && !url.pathname.startsWith("/api/"))
+      if (sample && !origins && requestHost === "localhost:" + new URL(issuer).port && request.method === "GET" && !url.pathname.startsWith("/api/"))
         return Response.redirect(issuer + url.pathname, 307)
-      if (requestHost !== new URL(browserOrigin).host) return denied(421)
+      if (!browserOrigin || requestHost !== new URL(browserOrigin).host) return denied(421)
       if (options.serviceOnly && !url.pathname.startsWith("/work/api/")) return denied(404)
-      if (studio && url.pathname === "/work") return Response.redirect(browserOrigin + "/work/", 308)
-      if (studio && !url.pathname.startsWith("/work/")) return denied(404)
-      const path = studio ? url.pathname.slice("/work".length) : url.pathname
+      if (url.pathname + "/" === mount) return Response.redirect(browserOrigin + mount, 308)
+      if (!url.pathname.startsWith(mount)) return denied(404)
+      const path = url.pathname.slice(mount.length - 1)
       const maxBody = request.headers.get("content-length")
       if (maxBody && Number(maxBody) > 1_048_576) return denied(413)
       if (path.startsWith("/api/")) {
@@ -295,7 +320,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             (!["GET", "HEAD"].includes(request.method) && !sameOrigin(request, browserOrigin))) return denied()
       }
 
-      const local = sample?.handle(request, path)
+      const local = sample?.handle(request, path, browserOrigin.startsWith("https:"))
       if (local) return local
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
@@ -362,6 +387,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         return options.revision()===currentRevision && Object.hasOwn(activeUser.workspaceRoles,workspace.id) &&
           JSON.stringify(activeUser.workspaceRoles[workspace.id])===currentRoles
       }
+      const member=(installed:{artifacts:unknown[];applets:AppletSpec[]})=>{
+        const model=memberModel(installed.artifacts,userRoles,currentRevision,installed.applets)
+        return managed ? ownedModel(model,managed.modules) : model
+      }
       const viewPages=async ()=>{
         if (!reports || !activeUser || !workspace || !session || !userRoles.length) return []
         if (runtime) return managed?.viewPages ?? []
@@ -397,7 +426,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),
-            ...(managed ? {} : {memberModel:true}),
+            ...(managed && !managed.modules.length ? {} : {memberModel:true}),
           } : {}),
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
           ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, testing:managed.testing ? managed.person : null } : {}),
@@ -413,16 +442,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json({status:"stale"},409)
         const origin = managed?.origin ?? cells.get(workspace.id)?.origin
         if (!origin) return json({status:"unavailable"},503)
-        const key=JSON.stringify([workspace.id,currentRevision,origin])
-        let entry=installedModels.get(key)
-        if (!entry) {
-          const reader=signJwt(privateKey,issuer,workspace,session,[],30,true)
-          entry=readCatalog(origin,workspace,reader).then(async catalog => ({artifacts:catalog.artifacts,applets:await applets(workspace,catalog.artifacts)}))
-          if (installedModels.size>16) installedModels.clear()
-          installedModels.set(key,entry)
-          entry.catch(() => installedModels.delete(key))
-        }
-        const installed=await entry.catch(() => null)
+        const installed=await installedModel(workspace,session,currentRevision,origin)
         if (!installed) return denied(503)
         if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
         if (path === "/api/work/labels") {
@@ -431,15 +451,15 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets))
         }
         if (path === "/api/work/people") {
-          if (managed) return denied(404)
+          if (managed && !managed.modules.length) return denied(404)
           const ids=url.searchParams.getAll("id")
           if (ids.length) {
             if (ids.length>40 || ids.some(id => id.length>256)) return denied(400)
-            const members=new Map(options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id)).map(user => [userSubject(user.id).principal as string,user.name]))
+            const members=new Map((managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))).map(user => [userSubject(user.id).principal as string,user.name]))
             return json({format:"norn-member-names/1",revision:currentRevision,names:Object.fromEntries(ids.flatMap(id => members.has(id) ? [[id,members.get(id)!]] : []))})
           }
           const action=url.searchParams.get("action") ?? ""
-          const members=options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
+          const members=managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
             .map(user => ({id:user.id,name:user.name,roles:user.workspaceRoles[workspace.id]!}))
           const eligible=eligiblePeople(installed.artifacts,userRoles,action,members)
           if (!eligible) return denied(403)
@@ -452,7 +472,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
           return json({format:"norn-member-people/1",revision:currentRevision,action,people})
         }
-        return json(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets))
+        return json(member(installed))
       }
 
       if (gateway) {
@@ -470,10 +490,17 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const cell = cells.get(workspace.id)
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
-        if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
+        if (!allowedNativeRoute(request.method, endpoint) || (managed && !managed.modules.length && /\/(?:decision|apply-capacity)$/.test(endpoint))) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
-        if (endpoint.startsWith("/v1/views/")) {
+        const planned = /^\/v1\/views\/([^/]+)(?:\/decision)?$/.exec(endpoint) ?? /^\/v2\/actions\/([^/]+)\/apply-capacity$/.exec(endpoint)
+        const plans = planned && (!managed || managed.modules.length) ? await installedModel(workspace,session,currentRevision,cell.origin)
+          .then(installed => installed ? member(installed).decisions : null) : []
+        if (!plans) return denied(503)
+        const plannedView = plans.some(plan => planned?.[1] === plan.view)
+        if (endpoint.endsWith("/decision") && !plannedView) return denied(404)
+        if (endpoint.endsWith("/apply-capacity") && !plans.some(plan => plan.canApply && planned?.[1] === plan.action)) return denied(403)
+        if (endpoint.startsWith("/v1/views/") && !plannedView) {
           const links=(widget:{view:string})=>endpoint==="/v1/views/"+widget.view
           if (!currentPages().some(page=>page.widgets?.some(links))) {
             const pages=await viewPages().catch(()=>null)
@@ -481,7 +508,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
             if (!pages) return denied(503)
             if (!pages.some(page=>page.widgets.some(links))) return denied(403)
           }
-        } else if (runtime && !managed?.allowed(endpoint)) return denied(403)
+        } else if (runtime && !plannedView && !managed?.allowed(endpoint)) return denied(403)
         const stillCurrent=async ()=>await sameAccount() && releaseCurrent()
         const headers = forwardHeaders(request)
         const actor = managed?.testing ? { ...session, user:{...session.user,id:managed.person.id} } : session
@@ -594,6 +621,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           environmentId:workspace.environmentId,amr:"password",pin:"",
         }
         const runtime = await studioRuntime({
+          sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},
           root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),
           sign:session => signJwt(privateKey,issuer,workspace,session ?? recovery,[],30,true),
@@ -617,6 +645,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   return {
     url: issuer,
     revision: options.revision(),
+    ended: Promise.race([...cells.values()].map(cell => cell.child.exited)),
     close: async () => {
       server.stop(true)
       await Promise.all([...runtimes.values()].map(runtime => runtime.close()))

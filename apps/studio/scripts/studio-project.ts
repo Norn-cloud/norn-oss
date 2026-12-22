@@ -75,7 +75,7 @@ export function appsForGrants({blueprint,pages}:Installation, granted:readonly {
   const sources=new Set(granted.map(grant=>grant.source))
   const visible=blueprint.apps.filter(app=>sources.has(app.source))
   const used=new Set(visible.map(app=>app.source))
-  const objects=blueprint.objects.filter(object=>used.has(object.source))
+  const objects=blueprint.objects.filter(object=>used.has(object.source)).map(({independentOf,...object})=>object)
   const ids=new Set(visible.map(app=>app.id))
   const apps=visible.map(({outbound:_outbound,scenario:_,sampleCsv:__,vocabulary:___,examples:_tests,surfaces,feed,...app})=>{
     const roles=new Set(granted.filter(grant=>grant.source===app.source).map(grant=>grant.role))
@@ -128,7 +128,7 @@ export function makeDesign(kind:string,title:string,space:string,address:string,
 }
 
 function accessSignature(blueprint: Blueprint) {
-  return JSON.stringify([(blueprint.domains ?? []).map(d=>[d.namespace,d.access,d.readerRoles,d.scope,d.objects.map(o=>[o.name,o.markings,o.fields.filter(p=>p.marking).map(p=>[p.name,p.marking])])]),blueprint.assignments,blueprint.groups ?? [],blueprint.duties,blueprint.objects.map(objectPolicy),blueprint.apps.map(a => [a.id,a.source,a.feed,
+  return JSON.stringify([(blueprint.domains ?? []).map(d=>[d.namespace,d.access,d.readerRoles,d.scope,d.objects.map(o=>[o.name,o.markings,o.fields.filter(p=>p.marking).map(p=>[p.name,p.marking])])]),blueprint.assignments,blueprint.groups ?? [],blueprint.duties,blueprint.objects.map(object=>[objectPolicy(object),object.independentOf]),blueprint.apps.map(a => [a.id,a.source,a.feed,
     (a.surfaces ?? []).map(page=>[page.id,page.role] as const).sort(([a],[b])=>a.localeCompare(b)),
     a.feed ? a.pipeline : null,blueprint.apps.some(other=>other.feed?.app===a.id) ? a.views : null])])
 }
@@ -142,21 +142,29 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
   decodeBlueprint(blueprint)
   checkDomains(blueprint,publishing)
   const { assignments, objects, duties, groups=[] } = blueprint
-  if (blueprint.apps.length>12 || assignments.length>512 || groups.length>128 || (publishing && !objects.length && !blueprint.domains?.length))
+  if (blueprint.apps.length>12 || assignments.length>512 || groups.length>128 || (publishing && !objects.length && !blueprint.domains?.length && !blueprint.modules?.length))
     throw Error("Each workspace supports up to 12 apps, 512 direct assignments and 128 groups. Add a company object before publishing.")
   const sources=new Set<string>()
   const dutyIds=new Set<string>()
-  const builtIn = new Set(adapters.flatMap(adapter=>adapter.roles))
+  const sourceRoles = (blueprint.modules ?? []).flatMap(module=>module.roles)
+  const builtIn = new Set([...adapters.flatMap(adapter=>adapter.roles),...sourceRoles])
   for (const duty of duties) {
     if ((!builtIn.has(duty.id) && !/^(?:company_|app_|duty_)[a-z0-9_]+$/.test(duty.id)) || duty.id.length>64 || dutyIds.has(duty.id))
       throw Error("Give each company role a unique stable key.")
     safeName(duty.label,"role name",120)
     dutyIds.add(duty.id)
   }
+  if (sourceRoles.some(role=>!dutyIds.has(role))) throw Error("Keep the roles that installed modules use.")
   for (const object of objects) {
     if (sources.has(object.source)) throw Error("Give each company object a unique stable key.")
     sources.add(object.source)
     safeName(object.name,"object name")
+    if (object.independentOf) {
+      const {source,reason}=object.independentOf
+      if (object.kind!=="records" || source===object.source || !objects.some(peer=>peer.kind==="records" && peer.source===source))
+        throw Error("Choose a different company record type to keep separate.")
+      safeName(reason,"reason for separate records",240)
+    }
     if (object.kind==="records") {
       if (!/^(?:app_|company_)[a-z][a-z0-9_]{0,23}$/.test(object.source))
         throw Error("Use an object key starting with a letter, then lowercase letters, digits or underscores, up to 24 characters.")

@@ -277,3 +277,105 @@ test("x labels thin by a fixed step per layout tier, never by measuring", () => 
   expect([c.everyWide, c.everyMid, c.everyNarrow]).toEqual([1, 1, 1])
 })
 
+test("series without a tone never take a status colour and stay apart", () => {
+  const { series } = chartData({ kind: "line", format: { style: "number" }, points: [], series: Array.from({ length: 8 }, (_, i) => ({ id: "s" + i, label: "S" + i })) })
+  expect(series.filter(s => ["emerald", "amber", "rose"].includes(s.tone))).toEqual([])
+  expect(new Set(series.map(s => s.tone + s.hollow)).size).toBe(8)
+})
+
+const spread = { kind: "scatter" as const,
+  series: [{ id: "fits", label: "Fits" }, { id: "breaks", label: "Breaks", hollow: true, shape: "square" as const }],
+  axes: [{ label: "Cost", format: { style: "currency" as const, currency: "USD", digits: 0 } }, { label: "Weeks", format: { style: "number" as const }, whole: true }] as const,
+  points: [{ id: "b", label: "B", series: "breaks", at: [4704, 0] as const }, { id: "a", label: "A", series: "fits", at: [5376, 4] as const, picked: true }] }
+
+test("a trade-off chart keeps every mark inside the plot and names both of its values", () => {
+  const c = chartData(spread)
+  expect(c.marks.map(m => [m.id, m.shape, m.series, m.hollow, m.picked])).toEqual([["b", "square", 1, true, false], ["a", "dot", 0, false, true]])
+  for (const m of c.marks) for (const v of [m.x, m.y]) { expect(v).toBeGreaterThanOrEqual(0); expect(v).toBeLessThanOrEqual(100) }
+  expect(c.points[1]!.values.map(v => [v.series, v.shown])).toEqual([["Cost", "5,376 USD"], ["Weeks", "4"]])
+  expect(c.marks[1]!.x).toBeGreaterThan(c.marks[0]!.x)
+  expect(c.marks[1]!.y).toBeLessThan(c.marks[0]!.y)
+  expect(c.ticks.every(t => Number.isInteger(t.value))).toBe(true)
+  expect(() => chartData({ ...spread, points: [{ id: "x", label: "X", series: "none", at: [1, 1] }] })).toThrow("needs a series")
+  expect(chartData({ ...spread, points: [] }).state).toBe("empty")
+})
+
+test("a range chart keeps gaps and refuses a value outside its range", () => {
+  const point = (id: string, values: (number | null)[], low: number | null, high: number | null) => ({ id, label: id, values, low, high })
+  const input = { kind: "range" as const, format: { style: "number" as const }, series: [{ id: "e", label: "Expected" }, { id: "s", label: "Served" }] }
+  const c = chartData({ ...input, points: [point("mon", [20, 24], 18, 26), point("tue", [null, 40], null, null), point("wed", [30, 32], 30, 36)] })
+  expect(c.bands.map(b => [b.present, b.shown])).toEqual([[true, "18 – 26"], [false, "—"], [true, "30 – 36"]])
+  expect(c.points[1]!.values[0]!.present).toBe(false)
+  const step = c.points[0]!.values[1]!
+  expect(step.turn + step.drop).toBeCloseTo(step.y, 6)
+  expect(() => chartData({ ...input, points: [point("x", [40, 1], 10, 20)] })).toThrow("between its low and high")
+  expect(() => chartData({ ...input, points: [point("x", [15, 1], 20, 10)] })).toThrow("between its low and high")
+})
+
+test("a step chart adds up exactly and refuses steps that do not", () => {
+  const input = { kind: "waterfall" as const, format: { style: "currency" as const, currency: "USD", digits: 0 }, digits: 2, tones: ["emerald", "rose"] as const,
+    steps: [{ id: "sales", label: "Sales", value: 500000 }, { id: "pay", label: "Pay", value: -720000 }, { id: "rent", label: "Rent", value: 0 }], end: { id: "end", label: "Result", value: -220000 } }
+  const c = chartData(input), own = c.points.map(p => p.values.find(v => v.present)!)
+  expect(own.map(v => [v.id, v.shown])).toEqual([["up", "+5,000 USD"], ["down", "−7,200 USD"], ["up", "0 USD"], ["total", "−2,200 USD"]])
+  expect(own[1]!.y).toBeCloseTo(own[0]!.y, 6)
+  expect(own[1]!.h / own[0]!.h).toBeCloseTo(7200 / 5000, 6)
+  for (const v of own) { expect(v.y).toBeGreaterThanOrEqual(0); expect(v.y + v.h).toBeLessThanOrEqual(100.000001) }
+  expect(chartData({ ...input, start: { id: "from", label: "Budget", value: 1000000 }, end: { id: "end", label: "Result", value: 780000 } }).points.length).toBe(5)
+  expect(() => chartData({ ...input, end: { ...input.end, value: -219999 } })).toThrow("add up")
+  expect(() => chartData({ ...input, steps: [{ id: "x", label: "X", value: 0.5 }] })).toThrow("smallest unit")
+})
+
+test("a step chart between two large totals says where its scale starts", () => {
+  const input = { kind: "waterfall" as const, format: { style: "currency" as const, currency: "USD", digits: 0 }, digits: 2, tones: ["emerald", "rose"] as const, start: { id: "from", label: "Budget", value: 22920100 },
+    steps: [{ id: "sales", label: "Sales", value: 713000 }, { id: "pay", label: "Pay", value: -1616500 }], end: { id: "end", label: "Result", value: 22016600 } }
+  const c = chartData(input)
+  expect(c.cut).not.toBe("")
+  expect(c.low).toBeGreaterThan(0)
+  for (const p of c.points) for (const v of p.values) if (v.present) { expect(v.y).toBeGreaterThanOrEqual(0); expect(v.y + v.h).toBeLessThanOrEqual(100.000001) }
+  expect(c.points[0]!.values[2]!.shown).toBe("229,201 USD")
+  expect(chartData({ ...input, start: { ...input.start, value: 0 }, end: { ...input.end, value: -903500 } }).cut).toBe("")
+})
+
+test("a forecast can join the last actual month without inventing a value for it", () => {
+  const c = chartData({ kind: "line", format: { style: "number" }, totals: false, now: 60, series: [{ id: "a", label: "A" }, { id: "f", label: "F", hollow: true, joins: "a" }],
+    points: [["p0", 4, null], ["p1", 6, null], ["p2", null, 7], ["p3", null, 9]].map(([id, a, f]) => ({ id: String(id), label: String(id), values: [a as number | null, f as number | null] })) })
+  expect(c.points[1]!.values[1]!.present).toBe(false)
+  expect(c.points.every(p => p.total === "")).toBe(true)
+  expect(c.now).toBe(60)
+  expect(c.series[1]!.under + c.series[1]!.steep).toContain("37.5%")
+  expect(() => chartData({ kind: "line", format: { style: "number" }, series: [{ id: "a", label: "A" }], points: [{ id: "p", label: "p", values: [1] }], now: 101 })).toThrow("inside the plot")
+})
+
+test("a joined line starts from the other series once and leaves later gaps open", () => {
+  const input = { kind: "line" as const, format: { style: "number" as const }, series: [{ id: "a", label: "A" }, { id: "f", label: "F", joins: "a" }],
+    points: [["p0", 4, null], ["p1", 6, null], ["p2", 7, 7], ["p3", 1, null], ["p4", 9, 9]].map(([id, a, f]) => ({ id: String(id), label: String(id), values: [a as number | null, f as number | null] })) }
+  const joined = chartData(input).series[1]!.under
+  expect(joined).toContain("30% ")
+  expect(joined).not.toContain("70% ")
+  expect(joined).not.toContain("90% ")
+  expect(() => chartData({ ...input, series: [input.series[0]!, { id: "f", label: "F", joins: "none" }] })).toThrow("Unknown series to join none")
+})
+
+test("a step chart shows amounts to the unit that makes them add up", () => {
+  const steps = (...values: number[]) => chartData({ kind: "waterfall", format: { style: "currency", currency: "KWD" }, digits: 3, tones: ["sky", "violet"],
+    steps: values.map((value, i) => ({ id: "s" + i, label: "S" + i, value })), end: { id: "end", label: "End", value: values.reduce((a, b) => a + b, 0) } })
+  expect(steps(1004, 1004).points.map(p => p.values.find(v => v.present)!.shown)).toEqual(["+1.004 KWD", "+1.004 KWD", "+2.008 KWD"])
+  expect(steps(1000, 2000).points.map(p => p.values.find(v => v.present)!.shown)).toEqual(["+1 KWD", "+2 KWD", "+3 KWD"])
+  expect(steps(1000, -2000).series.map(s => s.tone)).toEqual(["sky", "violet", "indigo"])
+})
+
+test("a whole-number axis holds negatives and labels whole steps", () => {
+  const up = (...values: number[]) => chartData({ ...spread, points: values.map((value, i) => ({ id: "p" + i, label: "P" + i, series: "fits", at: [i, value] as const })) })
+  for (const values of [[-1, 4], [0, 1003], [0, 9], [-7, -3], [0]]) {
+    const c = up(...values)
+    for (const m of c.marks) { expect(m.y).toBeGreaterThanOrEqual(0); expect(m.y).toBeLessThanOrEqual(100) }
+    expect(c.ticks.every(t => Number.isInteger(t.value))).toBe(true)
+  }
+  expect(up(0, 1003).ticks.map(t => t.label)).toEqual(["0", "0.5K", "1K", "1.5K"])
+})
+
+test("a chart can start on one point and refuses a point it does not have", () => {
+  const input = { kind: "line" as const, format: { style: "number" as const }, series: [{ id: "a", label: "A" }], points: [1, 2].map(v => ({ id: "p" + v, label: "P" + v, values: [v] })) }
+  expect([chartData(input).at, chartData({ ...input, at: 1 }).at, chartData({ ...input, at: -1 }).at]).toEqual([-1, 1, -1])
+  for (const at of [2, 0.5, -2]) expect(() => chartData({ ...input, at })).toThrow("must be in the chart")
+})

@@ -4,9 +4,10 @@ import { decodeStrict } from "../exact/studio-schema.ts"
 import { chosen, derivedName, fixed, fixedFrom, type NameShape } from "../exact/stable-name.ts"
 import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
 import type { MappingSample, TraceStep, Control, Entry, Input, Pick, Selection, StudioPanel } from "../exact/studio-view.ts"
+import type { PastReport } from "../exact/rule-table.ts"
 import type { Editor, Person } from "./studio-project.ts"
 
-export type Result = Partial<Selection> & { message?: string; lines?: string[]; outcome?: string; stopped?: string; observed?: string; checks?: Entry[]; samples?: MappingSample[]; trace?: TraceStep[]; readOnly?: boolean; restart?: boolean }
+export type Result = Partial<Selection> & { message?: string; lines?: string[]; outcome?: string; stopped?: string; observed?: string; checks?: Entry[]; samples?: MappingSample[]; trace?: TraceStep[]; past?: PastReport; readOnly?: boolean; restart?: boolean }
 export type Values = Record<string,string>
 export function fieldValue(values:Values,key:string):string {
   const value=values[key]

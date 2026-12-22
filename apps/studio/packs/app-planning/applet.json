@@ -1,0 +1,24 @@
+{
+  "format": "norn-applet/1",
+  "domain": { "id": "planning", "label": { "en": "Planning", "ar": "التخطيط" } },
+  "groups": [
+    { "label": { "en": "Planning", "ar": "التخطيط" }, "objects": ["planning.PlanLine", "planning.PlanVersion", "planning.PlanAssumption", "planning.PlanNote"] }
+  ],
+  "objects": {
+    "planning.PlanLine": { "label": { "en": "Budget month", "ar": "شهر في الميزانية" }, "plural": { "en": "Budget months", "ar": "أشهر الميزانية" }, "columns": ["label", "month", "budget", "actual"], "sort": { "field": "month" }, "icon": "calendar" },
+    "planning.PlanVersion": { "label": { "en": "Plan", "ar": "خطة" }, "plural": { "en": "Plans", "ar": "الخطط" }, "columns": ["name", "stage", "locked"], "sort": { "field": "position" }, "icon": "layers" },
+    "planning.PlanAssumption": { "label": { "en": "Assumption", "ar": "افتراض" }, "plural": { "en": "Assumptions", "ar": "الافتراضات" }, "columns": ["version", "line", "change", "forecast"], "icon": "list" },
+    "planning.PlanNote": { "label": { "en": "Plan note", "ar": "ملاحظة على الخطة" }, "plural": { "en": "Plan notes", "ar": "ملاحظات الخطط" }, "columns": ["version", "text", "by", "at"], "sort": { "field": "at", "descending": true }, "icon": "document" }
+  },
+  "budgets": [
+    {
+      "id": "year-plan",
+      "label": { "en": "Year plan", "ar": "خطة السنة" },
+      "lines": { "object": "planning.PlanLine", "line": "line", "label": "label", "position": "position", "income": "income", "month": "month", "currency": "currency", "budget": "budget", "closed": "closed", "actual": "actual" },
+      "versions": { "object": "planning.PlanVersion", "name": "name", "position": "position", "stage": "stage", "locked": "locked", "by": "changed_by", "at": "changed_at" },
+      "assumptions": { "object": "planning.PlanAssumption", "version": "version", "line": "line", "currency": "currency", "base": "base", "change": "change", "low": "low", "high": "high", "forecast": "forecast" },
+      "notes": { "object": "planning.PlanNote", "version": "version", "text": "text", "by": "by", "at": "at" },
+      "actions": { "set": "planning.set_assumption", "lock": "planning.lock_plan", "unlock": "planning.unlock_plan", "send": "planning.send_plan", "approve": "planning.approve_plan", "giveBack": "planning.return_plan", "note": "planning.add_note" }
+    }
+  ]
+}

@@ -1,0 +1,260 @@
+use IconControl, IconSmall, Writing, glyph from "./controls.contract"
+use Choice, Options, OptionControl from "./registry.contract"
+use RecordTransition, WorkRow, moveReason from "./record-surface.contract"
+
+shape BoardItem
+  row: WorkRow
+  moves: RecordTransition[]
+
+shape BoardLane
+  id: string
+  label: string
+  count: number
+  items: BoardItem[]
+
+shape BoardView
+  start: string
+  choices: Options
+  lanes: BoardLane[]
+
+shape BoardEvent
+  kind: string
+  row: string
+  move: string
+
+fn openInto(moves: RecordTransition[], lane: string): RecordTransition[] = moves.filter(m => m.toId == lane and m.available)
+fn refusal(moves: RecordTransition[], lane: string): string = match first(moves.filter(m => m.toId == lane and m.reason != "")) { case some(m) => moveReason(m.reason), case none => t("No action moves this record here.") }
+fn laneTitle(lane: BoardLane): string = lane.id == "" ? t("Not set") : lane.label
+fn laneName(board: BoardView, lane: string): string = match first(board.lanes.filter(l => l.id == lane)) { case some(l) => laneTitle(l), case none => "" }
+fn laneCount(board: BoardView, lane: string): string = match first(board.lanes.filter(l => l.id == lane)) { case some(l) => l.count < 0 ? laneTitle(l) : `${laneTitle(l)} · ${formatNumber(l.count, "decimal")}`, case none => "" }
+
+component BoardCard
+  props
+    row: WorkRow
+    place: string
+    focused: bool
+    selected: bool
+    lifted: bool
+    movable: bool
+    open: action
+    grab: action
+    carry: action
+    release: action
+    ask: action
+    enter: action
+    tid: string
+  view
+    view id=place role="listitem" position="relative" display="flex" align-items="stretch" flex-shrink=0 box-sizing="border-box" min-width=0 border-radius="radius.card" border-width="space.hair" border-style="solid" border-color=(selected ? "rail.focus" : "line.border") background-color="surface.island" box-shadow="shadow.panel" opacity=(lifted ? 0.4 : 1) testId=`${tid}-card-${row.id}`
+      button id=`${place}-open` press=open(row.id) pointerdown=grab(row.id) pointermove=carry pointerup=release(true) pointercancel=release(false) focusin=enter(row.id) tabindex=(focused ? 0 : -1) aria-current=(selected ? "true" : "false") aria-label=[row.title, row.reference, row.amount, row.attention ? row.reason : ""].filter(x => x != "").join(", ") display="flex" flex-direction="column" align-items="stretch" gap="space.xs" flex=1 min-width=0 box-sizing="border-box" padding="space.md space.lg" border-width=0 border-radius="radius.card" background-color="transparent" color="ink.primary" text-align="start" cursor=(movable ? "grab" : "pointer") user-select="none" testId=`${tid}-open-${row.id}`
+        :hover
+          background-color="fill.hover"
+        text row.title font="type.strong" min-width=0 overflow-wrap="anywhere" padding-inline-end=(movable ? "segment.desktop" : "0px")
+        if row.reference != "" or row.amount != ""
+          row gap="space.md" align-items="baseline" justify-content="space-between" min-width=0
+            text row.reference font="type.meta" color="ink.muted" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" direction="ltr"
+            text row.amount font="type.row" flex-shrink=0 font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
+        if row.owner != ""
+          text row.owner font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"
+        if row.attention and row.reason != ""
+          text row.reason font="type.meta" color="ink.amber" min-width=0 overflow-wrap="anywhere"
+      if movable
+        button id=`${place}-move` press=ask(row.id, "") tabindex=(focused ? 0 : -1) aria-haspopup="menu" aria-label=`${t("Move")} ${row.title}` title=t("Move") position="absolute" top=0 inset-inline-end=0 display="flex" align-items="center" justify-content="center" width="segment.desktop" height="segment.desktop" padding=0 border-width=0 border-radius="radius.card" background-color="transparent" color="ink.muted" cursor="pointer" testId=`${tid}-move-${row.id}`
+          :hover
+            background-color="fill.hover"
+          @media (max-width: 819px)
+            width="segment.compact"
+            height="segment.compact"
+          image glyph("more") class=IconControl aria-hidden=true
+
+component Board
+  props
+    board: BoardView
+    label: string
+    selected: string
+    compact: bool
+    act: action
+    tid: string
+  resource page = exactPage() as shape Writing
+  state lane = ""
+  state at = ""
+  state held = ""
+  state lifted = ""
+  state over = -1
+  state x = 0
+  state y = 0
+  state fromX = 0
+  state fromY = 0
+  state dragged = false
+  state asked = ""
+  state askedLane = ""
+  state asking = false
+  state pointed = 0
+  state said = ""
+  derive filled = board.lanes.filter(l => l.items.length > 0)
+  derive shownLane = match first(board.lanes.filter(l => l.id == lane)) { case some(l) => l.id, case none => board.start }
+  derive lanes = compact ? board.lanes.filter(l => l.id == shownLane) : board.lanes
+  derive items = lanes.map(l => l.items).flat()
+  derive tabbed = match first(items.filter(c => c.row.id == at)) { case some(c) => c.row.id, case none => match first(items) { case some(c) => c.row.id, case none => "" } }
+  derive here = match first(items.filter(c => c.row.id == tabbed)) { case some(c) => c.row.lane, case none => "" }
+  derive raised = items.filter(c => c.row.id == lifted)
+  derive moving = raised.map(c => c.moves).flat()
+  derive leaving = match first(raised) { case some(c) => c.row.lane, case none => "" }
+  derive askedMoves = items.filter(c => c.row.id == asked).map(c => c.moves).flat().filter(m => askedLane == "" or m.toId == askedLane)
+  derive askedTitle = match first(items.filter(c => c.row.id == asked)) { case some(c) => c.row.title, case none => "" }
+  action openCard(id: string)
+    if dragged
+      dragged = false
+    else
+      said = ""
+      act(BoardEvent(kind="open", row=id, move=""))
+  action enter(id: string)
+    at = id
+  action focusAt(row: WorkRow)
+    let index = match first(lanes.map((l, i) => l.id == row.lane ? i : -1).filter(i => i >= 0)) { case some(i) => i, case none => 0 }
+    focus(`${tid}-lane-${index}-card-${row.id}-open`)
+  action grab(id: string, e: PointerEvent)
+    dragged = false
+    if e.pointerType == "mouse" and e.button == 0 and !compact and items.filter(c => c.row.id == id and c.moves.length > 0).length > 0
+      held = id
+      fromX = e.clientX
+      fromY = e.clientY
+  action carry(e: PointerEvent)
+    if held != ""
+      let far = max(e.clientX - fromX, fromX - e.clientX) + max(e.clientY - fromY, fromY - e.clientY) > 6
+      let dragging = lifted != "" or far
+      if dragging
+        lifted = held
+        said = ""
+        x = e.clientX
+        y = e.clientY
+        let box = frame(`${tid}-port`)
+        if e.clientX > box.x + box.width - 40
+          scrollBy(`${tid}-port`, 16, 0)
+        else if e.clientX < box.x + 40
+          scrollBy(`${tid}-port`, (0 - 16), 0)
+        let hit = match elementFromPoint(e.clientX, e.clientY) { case some(id) => id, case none => "" }
+        over = match first(lanes.map((l, i) => hit == `${tid}-lane-${i}` or hit.startsWith(`${tid}-lane-${i}-`) ? i : -1).filter(i => i >= 0)) { case some(i) => i, case none => -1 }
+  action choose(id: string, target: string)
+    let moves = items.filter(c => c.row.id == id).map(c => c.moves).flat()
+    let ways = openInto(moves, target)
+    if ways.length > 1
+      ask(id, target)
+    else
+      match first(ways)
+        case some(m)
+          act(BoardEvent(kind="move", row=id, move=m.id))
+        case none
+          let title = match first(items.filter(c => c.row.id == id)) { case some(c) => c.row.title, case none => "" }
+          said = `${title}: ${laneName(board, target)}. ${refusal(moves, target)}`
+  action release(done: bool)
+    if lifted != ""
+      dragged = true
+      match first(lanes.slice(max(0, over), max(0, over) + 1))
+        case some(l)
+          if done and over >= 0 and l.id != leaving
+            choose(lifted, l.id)
+        case none
+          said = ""
+    held = ""
+    lifted = ""
+    over = -1
+  action ask(id: string, target: string)
+    said = ""
+    asked = id
+    askedLane = target
+    asking = true
+  action openMenu
+    asking = false
+    pointed = 0
+    let index = match first(lanes.map((l, i) => l.items.map(c => c.row.id).includes(asked) ? i : -1).filter(i => i >= 0)) { case some(i) => i, case none => 0 }
+    showPopover(`${tid}-menu`, source=`${tid}-lane-${index}-card-${asked}-move`)
+    focus(`${tid}-pick-0`)
+  task openWhenAsked when asking key=asked
+    after(1, openMenu)
+  action roam(k: string)
+    if k == "ArrowDown" or k == "ArrowUp" or k == "Home" or k == "End"
+      preventDefault()
+      let last = askedMoves.length - 1
+      let next = k == "Home" ? 0 : k == "End" ? last : k == "ArrowDown" ? (pointed >= last ? 0 : pointed + 1) : (pointed <= 0 ? last : pointed - 1)
+      pointed = next
+      focus(`${tid}-pick-${next}`)
+  action pick(m: RecordTransition)
+    if m.available
+      hidePopover(`${tid}-menu`)
+      act(BoardEvent(kind="move", row=asked, move=m.id))
+  action showLane(id: string)
+    lane = id
+    said = ""
+  action step(by: number, across: number)
+    let mine = match first(lanes.filter(l => l.id == here)) { case some(l) => l.items, case none => [] }
+    let spot = match first(mine.map((c, i) => c.row.id == tabbed ? i : -1).filter(i => i >= 0)) { case some(i) => i, case none => 0 }
+    let now = match first(filled.map((l, i) => l.id == here ? i : -1).filter(i => i >= 0)) { case some(i) => i, case none => 0 }
+    let to = max(0, min(filled.length - 1, now + across))
+    let there = across == 0 ? mine : match first(filled.slice(to, to + 1)) { case some(l) => l.items, case none => [] }
+    let next = max(0, min(there.length - 1, spot + by))
+    match first(there.slice(next, next + 1))
+      case some(c)
+        focusAt(c.row)
+      case none
+        at = tabbed
+  action shift(across: number)
+    let now = match first(board.lanes.map((l, i) => l.id == here ? i : -1).filter(i => i >= 0)) { case some(i) => i, case none => 0 }
+    let to = now + across
+    match first(board.lanes.filter((l, i) => i == to))
+      case some(l)
+        choose(tabbed, l.id)
+      case none
+        said = ""
+  action pressed(k: string, e: KeyboardEvent)
+    let ahead = page.dir == "rtl" ? 0 - 1 : 1
+    if k == "Escape" and lifted != ""
+      preventDefault()
+      release(false)
+    else if tabbed != "" and (k == "ArrowDown" or k == "ArrowUp") and !e.altKey
+      preventDefault()
+      step(k == "ArrowDown" ? 1 : 0 - 1, 0)
+    else if tabbed != "" and !compact and (k == "ArrowRight" or k == "ArrowLeft")
+      preventDefault()
+      if e.altKey
+        shift(k == "ArrowRight" ? ahead : 0 - ahead)
+      else
+        step(0, k == "ArrowRight" ? ahead : 0 - ahead)
+  view
+    column flex=1 min-width=0 min-height=0 gap="space.md" testId=tid
+      if compact and board.lanes.length > 0
+        view padding="space.xs space.lg" min-width=0 flex-shrink=0
+          OptionControl(options=Options(board.choices, items=board.choices.items.map(o => Choice(o, label=laneCount(board, o.id)))), selected=shownLane, label=t("Status"), pick=showLane, tabs=true, tid=`${tid}-tab`)
+      row id=`${tid}-port` key=pressed role="group" aria-label=label flex=1 min-height=0 min-width=0 gap="space.lg" align-items="stretch" overflow-x="auto" overflow-y="hidden" padding=(compact ? "0 space.lg space.lg" : "space.md space.lg space.lg") testId=`${tid}-lanes`
+        for l, i in lanes key=l.id
+          column id=`${tid}-lane-${i}` role="group" aria-label=laneTitle(l) flex=(compact ? "1 1 0px" : "1 0 240px") min-width=0 max-width=(compact ? "100%" : "360px") min-height=0 box-sizing="border-box" border-radius="radius.panel" border-width="space.hair" border-style=(lifted != "" and openInto(moving, l.id).length > 0 ? "dashed" : "solid") border-color=(lifted != "" and openInto(moving, l.id).length > 0 ? "rail.focus" : "line.hairline") background-color=(lifted != "" and over == i and openInto(moving, l.id).length > 0 ? "surface.selection" : "surface.ground") testId=`${tid}-lane-${l.id}`
+            column gap="space.xs" flex-shrink=0 padding=(compact ? "space.md 0 0" : "space.lg space.lg space.md")
+              if !compact
+                row gap="space.md" align-items="baseline" min-width=0
+                  text laneTitle(l) font="type.strong" role="heading" aria-level=3 flex=1 min-width=0 overflow-wrap="anywhere"
+                  if l.count >= 0
+                    text formatNumber(l.count, "decimal") font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" testId=`${tid}-count-${l.id}`
+              if lifted != "" and openInto(moving, l.id).length == 0 and l.id != leaving
+                text refusal(moving, l.id) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-why-${l.id}`
+            column role="list" aria-label=laneTitle(l) flex=1 min-height=0 overflow-y="auto" gap="space.md" padding="0 space.md space.md" opacity=(lifted != "" and openInto(moving, l.id).length == 0 and l.id != leaving ? 0.5 : 1)
+              for c in l.items key=c.row.id
+                BoardCard(row=c.row, place=`${tid}-lane-${i}-card-${c.row.id}`, focused=(tabbed == c.row.id), selected=(selected == c.row.id), lifted=(lifted == c.row.id), movable=(c.moves.length > 0), open=openCard, grab=grab, carry=carry, release=release, ask=ask, enter=enter, tid=tid)
+              if l.items.length == 0
+                text t("Nothing here") font="type.meta" color="ink.muted" padding="space.md"
+      if said != ""
+        text said role="status" font="type.row" color="ink.primary" flex-shrink=0 margin="0 space.lg space.lg" padding="space.md space.lg" border-radius="radius.card" background-color="surface.selection" overflow-wrap="anywhere" testId=`${tid}-said`
+      for c in raised key=c.row.id
+        view position="fixed" left=0 top=0 z-index=20 width="expression.menu" translate=`${x + 8}px ${y + 8}px` box-sizing="border-box" padding="space.md space.lg" border-radius="radius.card" border-width="space.hair" border-style="solid" border-color="rail.focus" background-color="surface.raised" box-shadow="shadow.overlay" pointer-events="none" aria-hidden=true testId=`${tid}-ghost`
+          text c.row.title font="type.strong" overflow-wrap="anywhere"
+          text c.row.reference font="type.meta" color="ink.muted" direction="ltr"
+      column id=`${tid}-menu` popover="auto" role="menu" key=roam aria-label=`${t("Move")} ${askedTitle}` position-area="block-end span-inline-start" position-try-fallbacks="flip-block" margin="space.xs 0px" min-width="expression.menu" max-width="90vw" max-height="60vh" overflow-y="auto" box-sizing="border-box" padding="space.xs" gap="space.hair" border-width="space.hair" border-style="solid" border-color="line.border" border-radius="radius.card" background-color="surface.raised" box-shadow="shadow.overlay" testId=`${tid}-menu`
+        for m, i in askedMoves key=m.id
+          button id=`${tid}-pick-${i}` tabindex=-1 role="menuitem" press=pick(m) aria-disabled=(!m.available) display="flex" align-items="center" gap="space.md" width="100%" min-height="segment.desktop" box-sizing="border-box" padding="space.sm space.md" border-width=0 border-radius="radius.row" background-color="transparent" color=(m.available ? "ink.primary" : "ink.muted") cursor=(m.available ? "pointer" : "default") text-align="start" testId=`${tid}-pick-${m.id}`
+            :hover
+              background-color="fill.hover"
+            @media (max-width: 819px)
+              min-height="segment.compact"
+            column flex=1 min-width=0
+              text m.label font="type.row" overflow-wrap="anywhere"
+              text (m.available ? laneName(board, m.toId) : moveReason(m.reason)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            if !m.available
+              image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true

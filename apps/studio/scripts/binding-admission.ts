@@ -1,5 +1,4 @@
 import type { studioIntent } from "../exact/intent.ts"
-import type { formDefaults } from "../exact/stable-name.ts"
 import type { ruleValue, ruleView } from "../exact/rule-sentence.ts"
 import type { ruleSheet } from "../exact/rule-grid.ts"
 import type { layoutGraph } from "../exact/graph.ts"
@@ -17,7 +16,6 @@ const n = "number" as const
 const b = "boolean" as const
 const u = "unknown" as const
 const intentArity: Required<Parameters<typeof studioIntent>>["length"] = 6
-const defaultsArity: Parameters<typeof formDefaults>["length"] = 2
 const ruleArity: Parameters<typeof ruleView>["length"] = 4
 const ruleSheetArity: Parameters<typeof ruleSheet>["length"] = 6
 const ruleValueArity: Parameters<typeof ruleValue>["length"] = 4
@@ -29,7 +27,6 @@ const render = (...caps: string[]): Cover[] => caps.map(cap => ({ cap, mode: "re
 
 export const hostBindings: CoveredBinding[] = [
   {id:"studioLayout",name:"studioLayout",effect:"local",arity:layoutArity,min_arity:layoutArity,arguments:[u,u,t],surfaces:web,covers:[]},
-  {id:"formDefaults",name:"formDefaults",effect:"local",arity:defaultsArity,min_arity:defaultsArity,arguments:[u,u],surfaces:web,covers:[]},
   {id:"studioIntent",name:"studioIntent",effect:"local",arity:intentArity,min_arity:intentArity,arguments:[t,t,t,u,u,u],surfaces:web,covers:[]},
   {id:"drawGraph",name:"drawGraph",effect:"local",arity:graphArity,min_arity:graphArity,arguments:[u,n],surfaces:web,covers:[]},
   {id:"ruleView",name:"ruleView",effect:"local",arity:ruleArity,min_arity:ruleArity,arguments:[t,u,u,t],surfaces:web,covers:[]},
@@ -40,6 +37,12 @@ export const hostBindings: CoveredBinding[] = [
   {id:"studioEdit",name:"studioEdit",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,u],surfaces:web,covers:[]},
   {id:"workInbox",name:"workInbox",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"workQueue",name:"workQueue",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,u],surfaces:web,covers:render("property:receivables.BankCredit.entry_method")},
+  {id:"loadPlan",name:"loadPlan",effect:"read",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web,covers:[]},
+  {id:"previewPlan",name:"previewPlan",effect:"read",arity:2,min_arity:2,arguments:[t,u],surfaces:web,covers:[]},
+  {id:"previewBudget",name:"previewBudget",effect:"read",arity:2,min_arity:2,arguments:[t,u],surfaces:web,covers:[]},
+  {id:"checkPlan",name:"checkPlan",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,u],surfaces:web,covers:[]},
+  {id:"actBudget",name:"actBudget",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,u,t,t],surfaces:web,covers:[]},
+  {id:"applyPlan",name:"applyPlan",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,u,t],surfaces:web,covers:[]},
   {id:"checkStep",name:"checkStep",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},
   {id:"submitStep",name:"submitStep",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web,covers:[]},
   {id:"workNames",name:"workNames",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
@@ -48,8 +51,8 @@ export const hostBindings: CoveredBinding[] = [
   {id:"inspectImport",name:"inspectImport",effect:"read",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web,covers:[]},
   {id:"recordImport",name:"recordImport",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web,covers:[]},
   {id:"ontology",name:"ontology",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web"],covers:[]},
-  {id:"studioAccess",name:"studioAccess",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"workspaceMaps",name:"workspaceMaps",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
+  {id:"studioAccess",name:"studioAccess",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"connectorCatalog",name:"connectorCatalog",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web"],covers:[]},
   {id:"connectorRequirements",name:"connectorRequirements",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"connectorChange",name:"connectorChange",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web,covers:[]},
@@ -83,7 +86,6 @@ export const hostBindings: CoveredBinding[] = [
   {id:"saved",name:"saved",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:["preview","web"],covers:[]},
   {id:"compareInputs",name:"compareInputs",effect:"local",arity:2,min_arity:2,arguments:[u,u],surfaces:all,covers:[]},
   {id:"checkSheet",name:"checkSheet",effect:"local",arity:3,min_arity:3,arguments:[u,u,u],surfaces:all,covers:[]},
-  {id:"provenanceWeave",name:"provenanceWeave",effect:"local",arity:3,min_arity:3,arguments:[t,t,t],surfaces:all,covers:[]},
   {id:"setOrderFlag",name:"setOrderFlag",effect:"action",arity:3,min_arity:3,arguments:[t,n,b],surfaces:preview,covers:[]},
   {id:"localScreens",name:"localScreens",effect:"read",arity:0,min_arity:0,arguments:[],surfaces:preview,covers:[]},
   {id:"orderBook",name:"orderBook",effect:"read",arity:2,min_arity:2,arguments:[t,b],surfaces:all,covers:[]},

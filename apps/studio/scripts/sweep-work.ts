@@ -85,9 +85,9 @@ export async function startDemo(home:string) {
     home,definitions,assets:join(process.env.EXACT_PREVIEW_HOME!,"sweep-work"),
     pages:() => pages,revision:() => revision,identity:{kind:"sample"},
     users:[
-      {id:"sam",name:"Sam",workspaceRoles:{practice:["collector","cashier"]}},
-      {id:"kim",name:"Kim",workspaceRoles:{practice:["reviewer","supervisor"]}},
-      {id:"alex",name:"Alex",workspaceRoles:{}},
+      {id:"sam",name:"Sam",note:"record",workspaceRoles:{practice:["collector","cashier"]}},
+      {id:"kim",name:"Kim",note:"review",workspaceRoles:{practice:["reviewer","supervisor"]}},
+      {id:"alex",name:"Alex",note:"build",workspaceRoles:{}},
     ],
     workspaces:[
       {id:"practice",name:"Juniper Foods",environmentId:"local",practice:true,sourcePaths},

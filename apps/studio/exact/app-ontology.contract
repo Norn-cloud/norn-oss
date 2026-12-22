@@ -1,6 +1,7 @@
-use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
+
+use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, IconMicro, Writing, glyphDir from "./controls.contract"
 use RailView, softColor, tagInk, OptionControl, vizColor, Well from "./registry.contract"
-use ObjectGovernance from "./object-governance.contract"
+use InstalledFacts from "./type-facts.contract"
 use Viewport, Line, Island, Tool, SampleChip, PageStep, RecordLabel, GraphNode from "./app-frame.contract"
 use Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
 use RelatedType, TypeField, ObjectType, GraphLayout, OntologyIndex, SystemMark, SourceTile, mappingSummary, LinkProperty, GraphQuery, graphSlice from "./app-ontology-model.contract"
@@ -270,7 +271,7 @@ component ObjectSpace
                                     text "View all" font="type.meta" color="ink.muted"
                                     image glyphDir("forward", writing.dir) font-size="size.iconSmall" color="ink.faint" aria-hidden=true
                               TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
-                          ObjectGovernance(governance=item.governance, objectLabel=item.label, fieldCount=item.fields.length, linkCount=item.incoming.length + item.outgoing.length, mappingCount=item.mappings.length, openRecords=changeTab("Records"), openMappings=changeTab("Lineage"))
+                          InstalledFacts(facts=item.facts)
                         else if tab == "Fields"
                           text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.section" testId="field-count"
                           TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
@@ -394,7 +395,7 @@ component TypeFields
             text f.id font="type.mono" color="ink.faint" flex=1 overflow-wrap="anywhere" direction="ltr"
           if f.marking != ""
             row gap=6 align-items="center" min-height=22 padding="0 8px" border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" flex-shrink=0
-              view width=6 height=6 border-radius="radius.pill" background-color=vizColor(f.markingTone) aria-hidden=true
+              image glyph("lock") class=IconMicro color="ink.faint" aria-hidden=true
               text f.marking font="type.meta" color="ink.muted" white-space="nowrap"
           text (technical ? f.type : f.kind) font="type.meta" color="ink.faint" min-width=44 text-align="end" overflow-wrap="anywhere"
           if f.mapped > 0

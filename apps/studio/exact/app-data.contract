@@ -1,7 +1,6 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
 use FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle, PillSwitch, pill from "./registry.contract"
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
-use ProvenanceWeave from "./provenance-weave.contract"
 use Line, Viewport, SampleChip from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
 use ActionRefusal from "./action.contract"
@@ -90,6 +89,7 @@ shape Draft
 component Studio
   props
     inventory: Dataset[]
+    connect: bool
     page: string
     pick: action
     expected: string
@@ -100,11 +100,8 @@ component Studio
   state query = ""
   state mappingQuery = ""
   state draft = false
-  state lakeView = ""
-  state traceView = "fields"
   derive lake = page == "@route.datasets"
   derive trace = page == "@route.lineage"
-  derive weave = lake ? (lakeView == "weave" or (lakeView == "" and (expected == "" or inventory.length == 0))) : (trace and traceView == "weave")
   derive datasets = inventory.filter(d => query == "" or d.id.toLowerCase().includes(query.toLowerCase()) or d.caption.toLowerCase().includes(query.toLowerCase()) or d.title.toLowerCase().includes(query.toLowerCase()))
   derive visible = lake ? datasets : inventory
   derive chosen = match first(visible.filter(d => d.id == dataset)) { case some(d) => d.id, case none => match first(visible) { case some(d) => d.id, case none => "" } }
@@ -128,13 +125,7 @@ component Studio
     draft = !draft
   action datasetsPage
     query = ""
-    lakeView = "datasets"
     pick("@route.datasets")
-  action showView(id: string)
-    if lake
-      lakeView = id
-    else
-      traceView = id
   view
     column gap=20 testId="studio"
       PageHeader(title=pageTitle(page), subtitle=(lake ? t("Source files and their destinations") : trace ? t("Follow a value from the source to its destination") : t("Source fields and transformation rules")), ltr=false, level=1, tid="data-title")
@@ -143,17 +134,14 @@ component Studio
         if !lake
           button class=PillAction press=datasetsPage testId="lake"
             text t("Browse datasets")
-      if lake or trace
-        row align-items="center" gap=12 flex-wrap="wrap" min-height=38
-          PillSwitch(items=(lake ? [pill("weave", t("Provenance weave")), pill("datasets", t("Workspace datasets"))] : [pill("fields", t("Field lineage")), pill("weave", t("Provenance weave"))]), selected=(weave ? "weave" : lake ? "datasets" : "fields"), label=t("Data view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=showView, tid="data-view")
-          view flex=1 min-width=0
-          if lake and !weave and inventory.length > 0
-            column width=230 max-width="100%"
-              ReviewSearch(query=query, update=search, label=t("Find datasets"), placeholder=t("Find datasets"), tid="dataset-search", busy=false)
-      if weave
-        ProvenanceWeave()
-      else if inventory.length == 0
-        PageNotice(title=t("No source mappings are visible in this workspace."), detail="", urgent=false, tid="mappings-empty")
+      if lake and inventory.length > 0
+        column width=230 max-width="100%"
+          ReviewSearch(query=query, update=search, label=t("Find datasets"), placeholder=t("Find datasets"), tid="dataset-search", busy=false)
+      if inventory.length == 0
+        PageNotice(title=t("No data is mapped yet"), detail=(connect ? t("Connect a source. Its fields and where each one goes will appear here.") : t("When a source is connected, its fields and where each one goes will appear here.")), urgent=false, tid="mappings-empty")
+          if connect
+            button class=PrimaryAction press=pick("@route.connectors") testId="mappings-connect"
+              text t("Open connectors")
       else if visible.length == 0
         PageNotice(title=t("No matching datasets"), detail=t("Try a different name or clear the search."), urgent=false, tid="datasets-no-match")
           button class=PillAction press=search("")
@@ -215,7 +203,7 @@ component Studio
                               text cell.value font="type.row" overflow-wrap="anywhere"
               else
                 FieldExplorer(ds=ds, live=(expected != ""), trace=trace, selected=selected, selectField=selectField, query=mappingQuery, search=searchMappings, pick=pick)
-      if draft and lake and !weave and chosen != ""
+      if draft and lake and chosen != ""
         SheetEditor(label=chosen)
 
 component FieldExplorer

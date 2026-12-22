@@ -33,6 +33,8 @@ export function shellFaults(files: Readonly<Record<string, string>>, theme: stri
     else if (/flex-wrap/.test(row.text)) add("ui.shell.header_row", row, "the header stays on one row")
   }
   if (bars.filter(row => row.file === "page-head.contract").length !== 1) add("ui.shell.header_row", { file: "page-head.contract", line: 1 }, "PageHead has exactly one row of size.bar")
+  for (const name of ["HeadMenu", "PageHead"]) for (const row of block("page-head.contract", name))
+    if (/^\s+text /.test(row.text) && cut.test(row.text)) add("ui.shell.header_row", row, "a page name is never cut; the header grows")
   for (const file of Object.keys(files)) {
     const frame = lines.find(row => row.file === file && /^\s+WorkspaceFrame\(/.test(row.text))
     if (frame && !files[file]!.includes("PageHead(")) add("ui.shell.header_row", frame, "a screen in the frame names itself with PageHead")

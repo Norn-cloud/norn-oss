@@ -193,6 +193,38 @@ export async function installedAction(send: Send, action: string, ids: Record<st
     snapshot: () => send(path + "/snapshot", init) }
 }
 
+export type CapacityChoice = { viewId: string; certificateId: string; goal: { readonly [name: string]: unknown }; index: number }
+
+function capacityTransport(send: Send, path: string) {
+  let uncertain = false
+  const client = hostedTransport(hostedBase, async (target, init) => {
+    const url = new URL(target)
+    if (url.origin !== hostedBase || url.pathname !== path || url.search || url.hash || init?.method !== "POST") throw Error("Invalid plan route")
+    const response = await send(path, { ...init, credentials: "same-origin", cache: "no-store", redirect: "error" })
+    uncertain = response.status === 408 || response.status >= 500
+    return response
+  })
+  return { client, uncertain: () => uncertain }
+}
+
+export async function capacityDecision(send: Send, viewId: string, goal: CapacityChoice["goal"]): Promise<unknown> {
+  if (!/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(viewId)) throw Error("Invalid plan view")
+  const { client } = capacityTransport(send, "/v1/views/" + viewId + "/decision")
+  if (!client.decision) throw Error("Planning is unavailable")
+  return client.decision(viewId, goal)
+}
+
+export async function applyCapacity(send: Send, action: string, ids: Record<string, string>, input: Input, idempotencyKey: string, choice: CapacityChoice) {
+  const body = actionBody(action, ids, input, idempotencyKey)
+  const { client, uncertain } = capacityTransport(send, "/v2/actions/" + encodeURIComponent(action) + "/apply-capacity")
+  if (!client.applyCapacity) throw Error("Planning is unavailable")
+  const result = await client.applyCapacity(action, body, { idempotencyKey }, choice)
+  if (uncertain()) return { kind: "unknown" as const, code: result.ok ? "norn.submit.unknown" : result.refusal.code }
+  if (!result.ok) return unknownCode(result.refusal.code) ? { kind: "unknown" as const, code: result.refusal.code } : refusedBy(result.refusal)
+  if (!object(result.output) || !/^sha256:[a-f0-9]{64}$/.test(result.receiptHash)) return { kind: "unknown" as const, code: "norn.submit.unknown" }
+  return { kind: "committed" as const, receipt: result.receiptHash }
+}
+
 export async function openDrawer(send: Send, drawer: string, currency: string) {
   if (!/^[A-Za-z0-9_-]{1,36}$/.test(drawer) || !["USD", "EGP"].includes(currency))
     return { status: "invalid" }

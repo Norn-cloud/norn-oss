@@ -1,6 +1,7 @@
+
 use IdentityMark, typeMark from "./identity-mark.contract"
 use IdentityIcons, IdentityTones, IdentityPreview, usualLook from "./identity.contract"
-use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir from "./controls.contract"
+use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir, Dot from "./controls.contract"
 use PageHead from "./page-head.contract"
 use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well, OptionControl, Options, PillSwitch, PillItem, pillAs from "./registry.contract"
 
@@ -11,7 +12,7 @@ use RuleBoard, RulePhrase, ActionOverview, RuleField, RuleSet, RuleValue, TryPan
 use LayoutPreview, LayoutCanvas from "./layout.contract"
 use FlowCanvas, FlowGraph, FlowFacts from "./flow.contract"
 use DecisionRow from "./decision.contract"
-use RuleEditor, RuleSheet, RuleProof, noProof from "./rule-table.contract"
+use RuleEditor, RuleSheet, RuleProof, PastReport, noProof, noPast from "./rule-table.contract"
 use Graph, GraphInput, GraphCard, GraphFact, GraphLink from "./graph.contract"
 use StepPanel, RunPanel, TraceStep, FlowCase, flowWord, flowWords, traceMarks from "./flow-panel.contract"
 use EvidenceMap, ReviewAlert, ReviewSource, ReviewReading, ReviewReadings, ReviewSearch from "./review.contract"
@@ -129,10 +130,42 @@ shape StudioResult
   lines: string[]
   samples: MappingSample[]
   trace: TraceStep[]
+  past: PastReport
   app: string
   section: string
   item: string
   restart: bool
+
+component TestBar
+  props
+    pin: string
+    person: string
+    page: string
+    leave: action
+    manage: action
+  resource panel = studioView(pin, page, "test", "") as shape StudioPanel else empty()
+  mutation stopped as shape StudioResult then settle
+  derive failing = failed(panel) or failed(stopped) or (match stopped { case some(r) => !r.ok, case none => false })
+  action stop
+    send stopped = studioEdit(pin, page, "test", panel.item, panel.stamp, StudioCommand(command="stop", values=[], digest=panel.review))
+  action settle
+    match stopped
+      case some(r)
+        if r.ok
+          leave()
+      case none
+        refresh panel
+  view
+    column gap=0 flex-shrink=0 min-width=0 background-color="space.gold" testId="test-bar"
+      row align-items="center" gap="space.lg" flex-wrap="wrap" padding="space.lg" min-width=0
+        view class=Dot background-color="viz.gold" aria-hidden=true
+        text (t("Testing as") + " " + person + " · " + t("Separate data")) font="type.row" color="ink.primary" flex=1 min-width=160 overflow-wrap="anywhere"
+        button class=StudioPress press=manage testId="test-manage"
+          text t("Manage test")
+        button class=StudioPress press=stop disabled=(!current(panel) or panel.stamp == "" or pending(stopped)) testId="test-stop"
+          text t("Stop testing")
+      if failing
+        text t("Couldn’t stop the test. Open Manage test and try again.") role="alert" font="type.row" color="ink.amber" padding-inline="space.lg" padding-bottom="space.lg" overflow-wrap="anywhere"
 
 component Designer
   props
@@ -249,6 +282,23 @@ component Designer
   state proof = noProof()
   state proofProblem = ""
   state proofStamp = ""
+  state past = noPast()
+  state pastProblem = ""
+  mutation searched as shape StudioResult then acceptPast
+  action lookBack(inputs: string[])
+    if current(panel)
+      pastProblem = ""
+      send searched = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="past", values=inputs, digest=""))
+  action acceptPast
+    match searched
+      case some(result)
+        if result.ok and result.past.stamp == panel.stamp
+          past = result.past
+        else if !result.ok
+          past = noPast()
+          pastProblem = result.message
+      case none
+        pastProblem = t("Couldn’t check past records. Try again.")
   mutation trialled as shape StudioResult then acceptProof
   action forgetProof
     proof = noProof()
@@ -263,7 +313,7 @@ component Designer
     match trialled
       case some(result)
         if proofStamp != "" and result.section == "rules"
-          proof = result.ok ? RuleProof(outcome=result.outcome, stopped=result.stopped, at=result.observed) : noProof()
+          proof = result.ok ? RuleProof(outcome=result.outcome, stopped=result.stopped, at=result.observed, past=noPast(), looking=false) : noProof()
           proofProblem = result.ok ? "" : result.message
       case none
         proofProblem = t("Couldn’t run this test. Try again.")
@@ -442,7 +492,7 @@ component Designer
   derive actions = panel.controls.filter(c => c.id != "try" and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
   derive primaryId = discarding ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
   derive resting = restKeys(panel.terms)
-  resource rest = formDefaults(panel.terms, values.map(f => StudioInput(f, label=(editingModel ? propertyLabel(f.label) : f.label), options=f.options.filter(o => f.value.split(",").includes(o.id)).map(o => StudioChoice(o, label=(editingModel ? optionLabel(o.label) : o.label)))))) when resting.length > 0 as shape FormDefaults else empty()
+  resource rest = studioIntent("defaults", locale, "", panel.terms, values.map(f => StudioInput(f, label=(editingModel ? propertyLabel(f.label) : f.label), options=f.options.filter(o => f.value.split(",").includes(o.id)).map(o => StudioChoice(o, label=(editingModel ? optionLabel(o.label) : o.label))))), []) when resting.length > 0 as shape FormDefaults else empty()
   derive restShown = restOpen or (onField and resting.includes(faulty))
   derive asked = displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or v.key != "discard"))
   derive later = asked.filter(f => resting.includes(f.key))
@@ -708,7 +758,7 @@ component Designer
             PageHead(title=pageName, note="", level=(mobileCanvas or (heading == pageName and !fullHeight and !ontology and !sheeted) ? 1 : 2), testing="", manageTest=retry)
               if panel.apps.length > 0
                 button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose app") + " · " + title) testId="studio-app-switch" padding="5px 9px" gap="space.sm" min-width=0 flex="0 1 auto"
-                  text title font="type.row" color="ink.muted" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  text title font="type.row" color="ink.muted" min-width=0 text-align="start" overflow-wrap="anywhere"
                   image glyph("dropdown") class=IconSmall rotate=(showApps ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
               view flex=1
               row align-items="center" justify-content="flex-end" flex-shrink=0 gap="space.md" padding-inline-end="space.xs"
@@ -795,7 +845,7 @@ component Designer
                     row display=(panel.section == "access" ? "none" : "flex") gap=(fullHeight ? 0 : 20) align-items="stretch" min-width=0 min-height=0 flex=(fullHeight ? 1 : "none") width="100%" flex-direction=(compact ? "column" : "row")
                       match panel.sheet
                         case some(sheet)
-                          RuleEditor(sheet=sheet, fields=panel.fields, cases=flowCases, item=item, stamp=panel.stamp, busy=busy, problem=(error ? notice : ""), proof=proof, proving=pending(trialled), proofProblem=proofProblem, compact=compact, height=(screenHeight - 75), locale=locale, send=sendSheet, prove=proveRule, forget=forgetProof)
+                          RuleEditor(sheet=sheet, fields=panel.fields, cases=flowCases, item=item, stamp=panel.stamp, busy=busy, problem=(error ? notice : ""), proof=RuleProof(proof, past=(past.app == panel.app ? past : noPast()), looking=pending(searched)), proving=pending(trialled), proofProblem=proofProblem, pastProblem=pastProblem, compact=compact, height=(screenHeight - 75), locale=locale, send=sendSheet, prove=proveRule, forget=forgetProof, look=lookBack)
                         case none
                           view display="none"
                       if canvas
@@ -992,7 +1042,10 @@ component Designer
                               text t("Fields to add or change") font="type.meta" color="ink.muted" role="heading" aria-level=3
                               for check in checks key=check.id
                                 row align-items="center" gap=8 min-width=0
-                                  text check.label font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
+                                  column flex=1 min-width=0 gap="space.hair"
+                                    text check.label font="type.strong" overflow-wrap="anywhere"
+                                    if check.detail != ""
+                                      text (t("Allowed:") + " " + check.detail) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=("allowed-" + check.label)
                                   button class=StudioPress press=pickItem(check.id) disabled=busy aria-label=((check.tag == "Change" ? t("Change") : t("Add")) + " " + check.label) testId=("missing-" + check.label)
                                     text (check.tag == "Change" ? t("Change") : t("Add"))
                           else if checks.length > 0 and !trial and !trying and !flowing

@@ -1,5 +1,5 @@
 use IconControl, PillAction, PrimaryAction from "./controls.contract"
-use Designer from "./designer.contract"
+use Designer, TestBar from "./designer.contract"
 use InstalledViews, InstalledPage, ReportResult from "./views.contract"
 use ReviewQuickFind from "./directory.contract"
 use WorkspacePicker, WorkSpace from "./work.contract"
@@ -195,6 +195,7 @@ component App
     if routeOwner != ""
       clearLostWorkspace()
       resetSessionView()
+      workDraft = ""
     routeOwner = identity.owner
   task followOwner when ownerKnown and routeOwner != identity.owner
     after(1, claimRoute)
@@ -609,6 +610,10 @@ component App
   action openPublished(page: string)
     nav = open(nav, page == "@studio" ? appStudio : page == "@inbox" ? appInbox : page == "" ? (identity.operations ? "/" : appInbox) : path("installedApp", page))
     refresh identity
+  action leaveTest
+    openPublished("@studio")
+  action manageTest
+    visitTool(installedPage, "test", "")
   action choosePublishedSpace(id: string)
     if id == "studio" and canLaunch
       follow(appStudio)
@@ -632,7 +637,10 @@ component App
     else
       openPublished(page)
   action visitWork(page: string, id: string)
-    follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
+    if nav.tab == "studio"
+      openPublished(page)
+    else
+      follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
   action workList(page: string)
     nav = depth(nav) > 1 and top(back(nav)).name != "workDetail" ? back(nav) : open(nav, path("installedApp", page))
   derive accessSettled = (!accessReady or (!pending(access) and (scoped or failed(access)))) and (!watchingOrders or bookReady or (!pending(b) and failed(b)))
@@ -715,7 +723,7 @@ component App
           button class=PillAction press=openPreferences
             text t("Settings")
       else if identity.signedOut
-        AccountEntry(sample=identity.sample, url=identity.accountUrl)
+        AccountEntry(sample=identity.sample, people=identity.people, url=identity.accountUrl)
       else if changing
         if failed(changed)
           ShellState(title=t("Couldn’t confirm the account change."), detail=t("Reload to see which account is signed in."), urgent=true, tid="account-change-unavailable")
@@ -761,6 +769,10 @@ component App
             text t("Back to workspace")
           button class=PillAction press=openPreferences
             text t("Settings")
+      else if directWorkRoute and !installedPageAllowed and identity.testing != ""
+        TestBar(pin=identity.appPin, person=identity.testing, page=installedPage, leave=leaveTest, manage=manageTest)
+        ShellState(title=(identity.testing + " " + t("can’t open this app.")), detail=t("The draft gives this person no role here. Nothing was changed."), urgent=true, tid="test-refused")
+          view height=0
       else if directWorkRoute and !installedPageAllowed
         ShellState(title=t("This app is not available in your current workspace."), detail=t("Open a page your access includes."), urgent=true, tid="app-unavailable")
           button class=PillAction press=openPublished("@inbox") testId="return-my-work"
@@ -909,5 +921,5 @@ component App
                                       else if data == "@route.connectors"
                                         Connectors(expected=identity.workspacePin)
                                       else if inspectingData and (e.name == "studio" or e.params.page == data)
-                                        Studio(inventory=(c.work.local ? c.datasets : access.datasets), page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
+                                        Studio(inventory=(c.work.local ? c.datasets : access.datasets), connect=studioPages.map(p => p.id).includes("@route.connectors"), page=data, pick=chooseData, expected=identity.pin, dataset=studioDataset, selected=studioField, remember=rememberField)
           FrameOverview()

@@ -1,0 +1,36 @@
+import { expect, test } from "bun:test"
+import { laneData, type LaneBarInput, type LaneMarkInput } from "../exact/lanes.ts"
+
+const time = (day: number, hour = 0, minute = 0) => new Date(2026, 11, day, hour, minute).getTime()
+const lane = (id: string) => ({ id, label: id, who: [], icon: "document" })
+const mark = (id: string, at: number, more: Partial<LaneMarkInput> = {}): LaneMarkInput => ({ id, lane: "a", at, title: id, detail: "", who: [], icon: "document", tone: "sky", refused: false, ...more })
+const bar = (id: string, start: number | null, end: number | null, more: Partial<LaneBarInput> = {}): LaneBarInput => ({ id, lane: "a", label: id, tone: "neutral", start, end, ...more })
+const base = { lanes: [lane("a"), lane("b")], marks: [] as LaneMarkInput[], bars: [] as LaneBarInput[], more: 0, from: time(1), to: time(11), now: time(9), locale: "en" }
+const stops = (more: Partial<typeof base>) => laneData({ ...base, ...more }).lanes[0]!.stops
+
+test("bars are cut at the period, stay open while running and never claim a start that is not known", () => {
+  const [unknown, early, running] = stops({ bars: [bar("u", null, time(2)), bar("e", time(1) - 86400000, time(6)), bar("r", time(6), null)] })
+  expect(unknown).toMatchObject({ x: 0, width: 10, unknown: true, before: true, after: false, hours: 0, minutes: 0, when: "2 Dec 2026, 00:00" })
+  expect(early).toMatchObject({ x: 0, width: 50, unknown: false, before: true, hours: 144 })
+  expect(running).toMatchObject({ x: 50, width: 30, running: true, after: true, hours: 72, when: "6 Dec 2026, 00:00" })
+  expect(stops({ marks: [mark("m", time(3))], bars: [bar("old", time(1) - 9000, time(1) - 1000), bar("late", time(12), time(13))] }).map(stop => stop.id)).toEqual(["m"])
+})
+
+test("marks too close to tell apart join into one that opens its own time", () => {
+  const joined = stops({ marks: [mark("c", time(5)), mark("a", time(3)), mark("b", time(3, 2), { tone: "violet", refused: true })] })
+  expect(joined.map(stop => [stop.kind, stop.id, stop.count, stop.tone, stop.refused])).toEqual([["group", "", 2, "neutral", 1], ["mark", "c", 1, "sky", 0]])
+  expect(joined[0]).toMatchObject({ ids: ["a", "b"], from: time(3), to: time(3, 2), when: "3 Dec 2026, 00:00 – 02:00" })
+})
+
+test("a bar may share its id with the mark that started it, and every other id is unique", () => {
+  expect(stops({ marks: [mark("x", time(3))], bars: [bar("x", time(3), time(5))] }).map(stop => stop.key)).toEqual(["bar:x", "mark:x"])
+  expect(() => stops({ marks: [mark("x", time(3)), mark("x", time(4))] })).toThrow("unique among marks")
+  expect(() => stops({ marks: [mark("x", time(3), { lane: "none" })] })).toThrow("Unknown lane none")
+  expect(() => stops({ bars: [bar("x", time(5), time(3))] })).toThrow("ordered time")
+  expect(() => laneData({ ...base, lanes: Array.from({ length: 13 }, (_, i) => lane("l" + i)) })).toThrow("at most 12")
+})
+
+test("lanes without anything in the period draw nothing", () => {
+  expect(laneData({ ...base, more: 4, marks: [mark("m", time(20))] })).toEqual({ ready: false, more: 0, now: -1, first: "", last: "", lanes: [] })
+  expect(laneData({ ...base, marks: [mark("m", time(3))] })).toMatchObject({ ready: true, now: 80, first: "1 Dec 2026", last: "11 Dec 2026" })
+})

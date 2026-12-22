@@ -40,6 +40,16 @@
       "kind": "source-v2",
       "path": "apps/studio/packs/app-leave",
       "title": "Leave requests"
+    },
+    "app-planning": {
+      "kind": "source-v2",
+      "path": "apps/studio/packs/app-planning",
+      "title": "Year plans"
+    },
+    "app-staffing": {
+      "kind": "source-v2",
+      "path": "apps/studio/packs/app-staffing",
+      "title": "Week staff plan"
     }
   }
 }

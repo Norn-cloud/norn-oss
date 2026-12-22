@@ -1,4 +1,5 @@
 import { benchmark, sampleWindow } from "./exact-benchmark.ts"
+import { previewOrigin } from "./preview-origin.ts"
 import { admitSegments } from "./control-admission.ts"
 import { admitInterface } from "./interface-admission.ts"
 import { admission, hash } from "./screen-admission.ts"
@@ -470,14 +471,14 @@ async function serve(dir: string, path: string, source?: string) {
   if (resolve(path).startsWith(publicDir)) throw Error("Keep the database outside the web root")
   const db = catalog(path,activePolicy)
   if (realpathSync(path).startsWith(publicDir)) throw Error("Database inside web root")
-  const host = "127.0.0.1:8765"
+  const { host, port } = new URL(previewOrigin())
   const reviewQueue = pageReview(db,activePolicy,updates)
   const {list,preview} = reviewQueue
   const local = previewCell(dir)
   const proofHome = process.env.EXACT_PROOF_CELL_HOME
   const purchasing = purchasingCell(proofHome ?? dir)
   const server = Bun.serve({
-    hostname: "127.0.0.1", port: 8765,
+    hostname: "127.0.0.1", port: Number(port),
     async fetch(req, server) {
       const url = new URL(req.url)
       const origin = req.headers.get("origin")
@@ -586,7 +587,7 @@ function main([cmd, file, db, rev, ...extra]: string[]) {
     if (cmd === "preview" && !db) {
       const source = loadSource(file)
       policy().check(compileSource(source))
-      const origin = "http://127.0.0.1:8765"
+      const origin = previewOrigin()
       return fetch(origin + "/__norn/page", {method:"POST",redirect:"error",headers:{origin,"content-type":"application/json"},
         body: JSON.stringify({source})}).then(r => {
         if (!r.ok) throw Error("Preview rejected. Check the page ID and the open session.")
