@@ -186,13 +186,16 @@ fn catalog<E: SqlEngine>(
         reader.active_definitions_identity()?,
     );
     if let Some(ev) = external
-        && let Some(cached) = store.disclosure_catalog.borrow().as_ref()
+        && let Some(cached) = store
+            .disclosure_catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
         && cached.external_version == ev
         && cached.identity == identity
     {
         return Ok(Arc::clone(&cached.catalog));
     }
-    *store.disclosure_catalog.borrow_mut() = None;
     let cat = match identity.as_ref() {
         None => Arc::new(BTreeMap::new()),
         Some((ver, receipt)) => {
@@ -215,7 +218,10 @@ fn catalog<E: SqlEngine>(
         }
     };
     if let Some(ev) = external {
-        *store.disclosure_catalog.borrow_mut() = Some(CachedCatalog {
+        *store
+            .disclosure_catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedCatalog {
             identity,
             external_version: ev,
             catalog: Arc::clone(&cat),

@@ -153,7 +153,7 @@ pub(super) fn project<E: SqlEngine>(
     };
     let row = with_actor(Some(&actor), || {
         get_queried_object(
-            runtime.host(),
+            &runtime.host().reads_with_writes(),
             query,
             Some(&actor.user_id),
             object_type,

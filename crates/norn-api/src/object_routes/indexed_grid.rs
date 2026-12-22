@@ -185,7 +185,7 @@ fn position_key(query: &ObjectQuery, row: &DisclosedListed) -> Option<GridKey> {
 }
 
 fn disclose<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     actor: &str,
     candidates: Vec<super::RowWithSources>,
@@ -204,7 +204,7 @@ fn disclose<E: SqlEngine>(
 }
 
 fn resume<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
     (query, plan, id): (&ObjectQuery, &Plan, Option<&str>),
@@ -240,7 +240,7 @@ fn resume<E: SqlEngine>(
 }
 
 pub(super) fn page<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     context @ (_, object_type): (&str, &str),
     (query, digest, cursor): (&ObjectQuery, &str, Option<&Cursor>),
@@ -292,19 +292,19 @@ pub(super) fn page<E: SqlEngine>(
         )?;
     }
     locked(host, access, start, |_| Ok(()))?;
-    let (commit, revision) = start.unwrap_or_default();
+    let version = start.unwrap_or_default();
     Ok(Some(finish_page(
         host,
         context,
         (query, digest, cursor),
-        (commit, revision),
+        version,
         page,
         quarantine.count,
     )))
 }
 
 fn fill_page<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &crate::host::Reads<'_, E>,
     access: &dyn ObjectAccess,
     (actor, object_type): (&str, &str),
     (query, plan, position): (&ObjectQuery, &Plan, &mut Position),
@@ -355,7 +355,7 @@ fn finish_page<E: SqlEngine>(
     host: &DevHost<E>,
     (actor, object_type): (&str, &str),
     (query, digest, cursor): (&ObjectQuery, &str, Option<&Cursor>),
-    (commit, revision): (u64, Option<(u64, u64)>),
+    version: (u64, Option<(u64, u64)>),
     mut page: Vec<DisclosedListed>,
     quarantine: u64,
 ) -> DisclosedObjectQueryPage {
@@ -368,12 +368,11 @@ fn finish_page<E: SqlEngine>(
     page.truncate(query.limit);
     let next = page.last().filter(|_| more).map(|row| {
         Cursor {
-            v: 2,
+            v: 3,
             q: digest.to_owned(),
             s: Cursor::scope_digest(&host.scope().key()),
             a: Cursor::actor_digest(actor),
-            c: commit,
-            r: revision,
+            r: Cursor::sealed(version),
             p: format!("{POSITION_PREFIX}{}", row.id()),
         }
         .encode()

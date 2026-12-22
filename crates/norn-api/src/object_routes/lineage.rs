@@ -1,6 +1,6 @@
 use super::{
-    DevHost, HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal,
-    ScopeQuery, SqlEngine, collection, locked, not_found, permitted, row_readable,
+    HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal, ScopeQuery,
+    SqlEngine, collection, locked, not_found, permitted, row_readable,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -147,7 +147,7 @@ fn is_unmarked<E: SqlEngine>(
     )
 )]
 pub fn get_object_lineage<E: SqlEngine>(
-    host: &DevHost<E>,
+    host: &crate::host::Reads<'_, E>,
     scope: &ScopeQuery,
     actor: Option<&str>,
     object_type: &str,

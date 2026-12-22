@@ -482,8 +482,13 @@ pub fn reveal<E: SqlEngine>(
     }
     let (_epoch, actor) =
         crate::object_routes::collection(host, scope, actor, object_type, access)?;
-    let (observed, catalog) =
-        crate::object_routes::observed_object(host, access, &actor, object_type, id)?;
+    let (observed, catalog) = crate::object_routes::observed_object(
+        &host.reads_with_writes(),
+        access,
+        &actor,
+        object_type,
+        id,
+    )?;
     let crate::object_routes::ObservedRow::Projected(identity, values, markings) = observed else {
         return Err(crate::object_routes::not_found());
     };

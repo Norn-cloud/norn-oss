@@ -153,6 +153,7 @@ fn run_maintenance_loop(
         if let Some(wal) = wal {
             let _checked = wal.maybe_checkpoint(cell);
         }
+        cell.close_idle_reads();
         match maint_receiver.recv_timeout(MAINT_POLL_CAP) {
             Ok(MaintenanceEvent::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(MaintenanceEvent::Checkpoint) | Err(mpsc::RecvTimeoutError::Timeout) => {}

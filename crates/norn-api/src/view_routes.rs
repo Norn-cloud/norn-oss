@@ -738,6 +738,7 @@ fn scan_view_rows<E: SqlEngine>(
     lookup: Option<&NornViewLookup>,
     reduce: &mut impl FnMut(&[pages::SourceRow], usize, u64) -> Result<bool, Refusal>,
 ) -> Result<ViewScan, Refusal> {
+    let host = &host.reads_with_writes();
     let mut start = None;
     let mut revision: Option<Option<(u64, u64)>> = None;
     let mut rows = Vec::new();

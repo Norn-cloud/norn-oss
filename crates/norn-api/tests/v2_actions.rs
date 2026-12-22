@@ -920,7 +920,7 @@ mod confidential_outcome {
         };
         let hidden = with_actor(Some(&actor), || {
             get_queried_object(
-                &host,
+                &host.reads(),
                 &query,
                 Some("cashier"),
                 "treasury.CashCount",
@@ -938,7 +938,7 @@ mod confidential_outcome {
         let supervisor = LocalActor::new("supervisor", vec!["supervisor".into()]);
         let visible = with_actor(Some(&supervisor), || {
             get_queried_object(
-                &host,
+                &host.reads(),
                 &query,
                 Some("supervisor"),
                 "treasury.CashCount",
@@ -988,7 +988,7 @@ mod confidential_outcome {
         let outsider = LocalActor::new("outsider", vec!["outsider".into()]);
         let refused = with_actor(Some(&outsider), || {
             get_queried_object(
-                &host,
+                &host.reads(),
                 &query,
                 Some("outsider"),
                 "treasury.CashCount",
