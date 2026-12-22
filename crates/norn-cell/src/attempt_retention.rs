@@ -89,10 +89,12 @@ mod tests {
         let times = draw(&tc, VecOf(Gen(gs::integers::<u64>()), 0..64));
         let before = draw(&tc, 0u64..u64::MAX);
         let first = draw(&tc, 1u64..1_000_000);
-        let run = times.iter().take_while(|at| **at < before).count() as u64;
+        let run = times.iter().take_while(|at| **at < before).count();
         assert_eq!(
             removable_through(first, &times, before),
-            run.checked_sub(1).map(|last| first + last)
+            run.checked_sub(1)
+                .and_then(|last| u64::try_from(last).ok())
+                .and_then(|last| first.checked_add(last))
         );
     }
 }
