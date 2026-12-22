@@ -120,8 +120,9 @@ component AttachedCard
               if card.reference != ""
                 text card.reference font="type.meta" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
               if card.status != ""
-                view class=Dot background-color=vizColor(card.tone) aria-hidden=true
-                text card.status font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                row gap="space.sm" align-items="center" min-width=0
+                  view class=Dot background-color=vizColor(card.tone) aria-hidden=true
+                  text card.status font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if card.note != ""
                 text card.note font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
         image glyphDir("forward", writing.dir) class=IconSmall color="ink.muted" aria-hidden=true
@@ -180,7 +181,7 @@ component MessageLine
                 text t("Cancel")
         else
           if message.words != ""
-            text message.words font="type.row" white-space="pre-wrap" overflow-wrap="anywhere" direction=labelDirection(message.words)
+            text message.words font="type.row" align-self="flex-start" max-width="100%" white-space="pre-wrap" overflow-wrap="anywhere" direction=labelDirection(message.words)
           for card in message.cards key=card.kind
             AttachedCard(card=card, visit=visit, tid=`chat-card-${message.number}`)
           if message.edited
@@ -485,7 +486,7 @@ component ChatsPage
           for chat in all.rows key=chat.id
             button class=RailView press=open(chat.id) height="auto" min-height="rail.row" padding="space.md space.lg" testId=`chats-${chat.id}`
               column flex=1 min-width=0 gap="space.xs" align-items="flex-start"
-                text chat.title font="type.strong" text-align="start" overflow-wrap="anywhere"
+                text chat.title font="type.strong" direction=labelDirection(chat.title) text-align="start" overflow-wrap="anywhere"
                 text (chat.archived ? t("Archived") : chat.lastSender == "" ? t("No messages yet") : chat.lastSender) font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
               if chatUnread(chat, person, seen)
                 view class=Dot background-color="viz.indigo" role="img" aria-label=t("Unread")
