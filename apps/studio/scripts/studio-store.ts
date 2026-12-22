@@ -316,7 +316,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const coverage = project.objects.flatMap(object => {
       const grants = assignments.filter(a => a.source === object.source)
       const missing = rolesOf(object).filter(r => !grants.some(g => g.role === r.key))
-      const warn = missing.length ? [object.name + " · Unassigned duties · " + missing.map(r => r.label).join(", ")] : []
+      const warn = missing.length ? [object.name + " · Unassigned roles · " + missing.map(r => r.label).join(", ")] : []
       const independent = object.kind !== "records" || object.model.steps.some(s => s.independent) ||
         object.model.rules.some(rule => rule.kind && rule.kind !== "condition")
       if (independent && new Set(grants.map(g => g.user)).size < 2)

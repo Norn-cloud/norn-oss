@@ -102,7 +102,7 @@ async function install(host:Host) {
   const second=await edit(await view("+cash-count"),"create",{"person/cashier":"sam","bind/supervisor":"company_leave_reviewer"})
   assert(second.ok,second.message)
   const mixed=await edit(await view("+receivables"),"create",{"bind/collector":"company_leave_editor","person/collector":"pat"})
-  assert(!mixed.ok && mixed.message.includes("existing duty"),mixed.message)
+  assert(!mixed.ok && mixed.message.includes("existing role"),mixed.message)
   const third=await edit(await view("+receivables"),"create",{"bind/collector":"company_leave_editor","bind/reviewer":"company_leave_reviewer"})
   assert(third.ok,third.message)
   assert(!(await workspace(host,"sam").profile()).appPin)

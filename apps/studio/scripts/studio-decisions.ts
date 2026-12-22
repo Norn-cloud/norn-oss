@@ -35,9 +35,9 @@ export function decisionRows(app:AppDesign, action:string):DecisionRow[] {
   const step=app.model.steps.find(item=>item.key===action)
   const roles=action==="create"?app.model.roles.filter(role=>role.create):action==="edit"?app.model.roles.filter(role=>role.edit):app.model.roles.filter(role=>role.key===step?.role)
   const actionLabel=action==="create"?"Create":action==="edit"?"Edit":step?.label??action
-  rows.push({id:"duty",action:actionLabel,scope:"Duty",when:"",
-    requirement:roles.length ? roles.map(role=>role.label).join(" or ") : "No duty grants this action",
-    reason:"No matching duty",section:"access",item:"",code:"action.permission_denied"})
+  rows.push({id:"duty",action:actionLabel,scope:"Role",when:"",
+    requirement:roles.length ? roles.map(role=>role.label).join(" or ") : "No role grants this action",
+    reason:"No matching role",section:"access",item:"",code:"action.permission_denied"})
   if (action==="edit") rows.push({id:"edit-locked",action:actionLabel,scope:"Stage",when:"",requirement:"The record must be in "+stageLabel(app.model.initial),reason:"Only records in the starting stage can be edited",section:"workflow",item:"@",code:code(app,"edit_locked")})
   if (step) {
     rows.push({id:"wrong-stage",action:step.label,scope:"Stage",when:"",requirement:"The record must be in "+stageLabel(step.from),reason:"This action is unavailable from the current stage",section:"workflow",item:step.key,code:code(app,"wrong_stage")})
@@ -78,7 +78,7 @@ export function decisions(f:Form, ctx:Active, run:TestDecision) {
   const saved=app.examples?.find(test=>"case/"+test.key===f.panel.item)
   if (f.panel.item.startsWith("case/")&&!saved) throw Error("This case is no longer in the draft. Open Scenarios and select a saved test.")
   if (saved) actions.push(entry("case/"+saved.key,saved.label))
-  const selected=f.list("Decision table","Choose an action to see which duties, workflow conditions and rules apply. Try it with a sample record.","Action",actions,"create")
+  const selected=f.list("Decision table","Choose an action to see which roles, workflow conditions and rules apply. Try it with a sample record.","Action",actions,"create")
   const action=saved?.steps.at(-1)?.action ?? selected
   if (saved&&!actions.some(item=>item.id===action)) return f.heading("Action removed","Choose an action above or open Scenarios to review the saved steps.")
   const step=app.model.steps.find(item=>item.key===action)

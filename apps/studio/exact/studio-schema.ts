@@ -19,7 +19,7 @@ export function memberDuties(profile:unknown, requested:readonly string[]) {
   if (!requested.length || typeof profile !== "object" || !profile || !Object.hasOwn(profile,"memberDuties") || !("memberDuties" in profile)) return []
   const duties = decodeStrict(Duties,profile.memberDuties)
   if (new Set(duties).size !== duties.length || duties.some(duty => !requested.includes(duty)))
-    throw Error("Unexpected membership duties")
+    throw Error("Unexpected membership roles")
   return duties.sort()
 }
 
