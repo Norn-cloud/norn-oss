@@ -209,7 +209,7 @@ describe("generated record surfaces", () => {
     const draft = list.rows.find(row => row.id === "O-1")!
     const values = draft.groups!.flatMap(group => group.values)
     expect([draft.amount, draft.status]).toEqual(["$2,500.00", "Draft"])
-    expect(draft.groups!.map(group => group.id)).toEqual(["details"])
+    expect(draft.groups!.map(group => group.id)).toEqual(["amounts", "dates", "other"])
     expect(values.some(value => ["amount_minor", "status"].includes(value.id) || value.value === draft.id)).toBe(false)
     expect(values.every(value => value.state !== "empty")).toBe(true)
     expect(values.find(value => value.id === "note")).toMatchObject({ state: "withheld", value: "" })
@@ -380,8 +380,9 @@ describe("the resettable demo company", () => {
     expect(said("PO-1", "submit").outcomes).toEqual([{ kind: "moves", value: "Pending", detail: "" }])
     expect(said("PO-1", "edit").outcomes).toEqual([{ kind: "updates", value: "", detail: "" }])
     expect([said("PO-2", "approve").blocked, said("PO-2", "withdraw").blocked]).toEqual([true, undefined])
-    const shown = own.find(row => row.id === "PO-2")!.groups!.flatMap(group => group.values).find(value => value.id === "stage")
-    expect(shown?.value).toBe("Pending")
+    const pending = own.find(row => row.id === "PO-2")!
+    expect(pending.status).toBe("Pending")
+    expect(pending.groups!.flatMap(group => group.values).map(value => value.id)).not.toContain("stage")
     const approve = (await opened("supply_approver", "user:kim")).list.rows.find(row => row.id === "PO-2")!.offers.find(offer => offer.action === "supply.approve")!
     expect(approve.blocked).toBeUndefined()
     const arabic = (await opened("supply_buyer", "user:sam", "ar")).list.rows.find(row => row.id === "PO-1")!
@@ -680,7 +681,9 @@ describe("bundled demo domains", () => {
     const groups = Object.fromEntries(list.rows[0]!.groups!.map(group => [group.code || group.id, group.values.map(value => value.id)]))
     expect(groups.technical!.sort()).toEqual(["credit_code", "digest", "source_version"])
     expect(groups.unset).toEqual(expect.arrayContaining(["allocated_at", "allocated_by"]))
-    expect(groups.details!.every(id => !groups.unset!.includes(id) && !groups.technical!.includes(id))).toBe(true)
+    const { unset, technical, ...main } = groups
+    expect(Object.values(main).flat().length).toBeGreaterThan(0)
+    expect(Object.values(main).flat().every(id => !unset!.includes(id) && !technical!.includes(id))).toBe(true)
     expect(list.table!.columns.map(column => column.id)).not.toContain("digest")
   })
 

@@ -81,7 +81,7 @@ function instant(at: string) {
   return time
 }
 
-export function dateLine(input: { dates: readonly DateInput[]; now: string; nowShown: string }): DatesData {
+export function dateLine(input: { dates: readonly DateInput[]; now: string; nowShown: string; focus?: string }): DatesData {
   distinct(input.dates.map(date => date.id))
   const dated = input.dates.filter((date): date is DateInput & { at: string } => date.at !== null)
     .map(date => ({ ...date, tone: tone(date.tone, "indigo"), time: instant(date.at) })).sort((a, b) => a.time - b.time)
@@ -92,6 +92,6 @@ export function dateLine(input: { dates: readonly DateInput[]; now: string; nowS
   const places = dated.map(date => at(date.time)), edges = [0, ...places.slice(1).map((x, i) => round((x + places[i]!) / 2)), 100]
   const stops = dated.map((date, i): DateStop => ({ id: date.id, label: date.label, shown: date.shown, tone: date.tone, x: places[i]!, from: edges[i]!, width: round(edges[i + 1]! - edges[i]!),
     place: date.at.slice(0, 10) === today ? "today" : date.time < now ? "past" : "ahead" }))
-  const next = stops.findIndex(stop => stop.place !== "past")
+  const chosen = stops.findIndex(stop => stop.id === input.focus), next = chosen < 0 ? stops.findIndex(stop => stop.place !== "past") : chosen
   return { ready: true, now: input.nowShown, nowAt: at(now), next: next < 0 ? stops.length - 1 : next, stops }
 }

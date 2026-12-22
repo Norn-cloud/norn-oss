@@ -290,8 +290,11 @@ export function queueInput(page: string, pin: string, id: string, raw: unknown):
 const viewLabels: Partial<Record<Presentation, string>> = { "list-detail": "List", table: "Table", board: "Board", calendar: "Calendar",
   timeline: "Timeline", gallery: "Gallery", map: "Places" }
 
+const paneViews = 3
+
 function viewChoices(list?: WorkList) {
-  return collectionSwitch(list?.shape ?? { kind: "collection" }, uiLimits(), view => ({ id: view, label: viewLabels[view] ?? view, owner: "", short: "", tone: "", icon: "" }),
+  const limits = uiLimits()
+  return collectionSwitch(list?.shape ?? { kind: "collection" }, { ...limits, pills: Math.min(limits.pills, paneViews) }, view => ({ id: view, label: viewLabels[view] ?? view, owner: "", short: "", tone: "", icon: "" }),
     builtCollectionViews.filter(view => view === "table" ? !!list?.table?.columns.length : view !== "board" || !!list?.lanes?.length))
 }
 
@@ -343,6 +346,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     await recordHistory(work,list,selected) : selected?.history ?? []
   const activity = !selected?.activity ? { activity: [], activityState: "", activityMore: false } : incomplete ? { activity: [], activityState: "unavailable", activityMore: false } :
     await objectActivity(work,selected.activity,selected.id,selected.fieldNames,locale,!!selected.guarded)
+  const layers = selected?.layers ? [await selected.layers()] : []
   const versioned = selected && versions ? await recordVersions(work,list,selected,locale).catch(() => []) : []
   const opened = new Set(offers.map(offer => offer.id))
   const lifecycle = selected?.lifecycle
@@ -369,7 +373,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
       evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
-      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], related: selected.related ?? [], reveals, versions: versioned, ...activity }] : [],
+      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], layers, related: selected.related ?? [], reveals, versions: versioned, ...activity }] : [],
     offers, stamp: await stamp(work,list,selected), basis: await digest([work.active.pin, page, id, selected?.version ?? 0]), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),

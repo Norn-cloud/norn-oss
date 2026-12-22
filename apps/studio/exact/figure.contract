@@ -85,7 +85,7 @@ component FigureValue
       if label != ""
         text label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       if shown != ""
-        text shown font=(strong ? "type.strong" : "type.label") color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
+        text shown font=(strong ? "type.stat" : "type.label") color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
 
 component LimitBar
   props
