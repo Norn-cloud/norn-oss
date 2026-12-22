@@ -20,7 +20,7 @@ jobs:
     concurrency:
       group: ${{ inputs.from_release && format('performance-release-{0}', github.run_id) || 'performance' }}
       queue: max
-    timeout-minutes: 180
+    timeout-minutes: 240
     permissions:
       contents: read # Check out the measured revision.
       actions: read # Read elapsed CI times, without job logs or artifacts from other runs.
@@ -60,15 +60,19 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -yq linux-tools-azure linux-tools-common > /dev/null
           sudo sysctl kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
-          mkdir -p traces out
+          mkdir -p traces/before traces/after out
           perf --version
-          bun benchmarks/performance/reads.mjs "$RUNNER_TEMP/engines/before" 2000,30000 | tee out/before.json
-          bun benchmarks/performance/reads.mjs "$RUNNER_TEMP/engines/after" 2000,300000,30000 "$PWD/traces" | tee out/after.json
+          for size in 2000,30000 300000; do
+            for engine in before after; do
+              bun benchmarks/performance/reads.mjs "$RUNNER_TEMP/engines/$engine" "$size" "$PWD/traces/$engine" 30000 | tee "out/$engine-$size.json" || true
+            done
+          done
       - name: Fold
         if: always()
         run: |
-          for file in traces/*.data; do
-            name=$(basename "$file" .data)
+          for file in traces/*/*.data; do
+            test -f "$file" || continue
+            name=$(basename "$(dirname "$file")")-$(basename "$file" .data)
             perf report -i "$file" --stdio --no-children -g none --percent-limit 0.3 > "out/$name.self.txt" 2>/dev/null || true
             perf report -i "$file" --stdio --children -g none --percent-limit 0.5 > "out/$name.total.txt" 2>/dev/null || true
             perf script -i "$file" -F comm,ip,sym 2>/dev/null | gzip > "out/$name.stacks.gz" || true
