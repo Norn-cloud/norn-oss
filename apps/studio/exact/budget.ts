@@ -40,7 +40,7 @@ export type BudgetView = {
   versions: BudgetVersion[]; rows: BudgetRow[]; sliders: BudgetSlider[]; dirty: number; bad: boolean
   year: string; budget: string; gap: string; gapSide: number; exact: string; closedGap: string; closedSide: number; openGap: string; openSide: number; line: string; lineLabel: string; against: string; difference: string; differenceSide: number
   chart: ChartData; steps: ChartData; notes: { id: string; text: string; by: string; when: string }[]
-  canSet: boolean; canLock: boolean; canUnlock: boolean; canSend: boolean; canApprove: boolean; canReturn: boolean; canNote: boolean; sentByYou: boolean; why: Explanation
+  canSet: boolean; still: boolean; canLock: boolean; canUnlock: boolean; canSend: boolean; canApprove: boolean; canReturn: boolean; canNote: boolean; sentByYou: boolean; why: Explanation
 }
 export type BudgetResult = { status: string; receipt: string; code: string; message: string; step: string; saved: number }
 
@@ -197,7 +197,7 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
     line: at < 0 ? "" : lines[at]!.line, lineLabel: at < 0 ? "" : lines[at]!.label, against: other?.name ?? "", difference: cash(size(difference)), differenceSide: side(difference),
     chart: monthly(shown), steps: waterfall,
     notes: book.notes.filter(note => note.version === version.name).map(note => ({ id: note.id, text: note.text, by: book.names[note.by] ?? "", when: localInstant(note.at, ask.locale) })),
-    canSet: can("set") && draft && !version.locked, canLock: can("lock") && draft && !version.locked, canUnlock: can("unlock") && draft && version.locked,
+    canSet: can("set") && draft && !version.locked, still: can("set") && !(draft && !version.locked), canLock: can("lock") && draft && !version.locked, canUnlock: can("unlock") && draft && version.locked,
     canSend: can("send") && draft, canApprove: can("approve") && version.stage === "sent" && version.by !== book.actor, canReturn: can("giveBack") && version.stage === "sent",
     canNote: can("note"), sentByYou: can("approve") && version.stage === "sent" && version.by === book.actor,
     why: ask.why.open ? explainBudget({ pick: ask.why, lines, forecasts, result, pages: book.pages, chart: monthly, cash, exact: value => money(value, currency), monthName: nameMonth,
@@ -210,7 +210,7 @@ const blank = (): BudgetView => ({
   state: "missing", version: "", name: "", stage: "", locked: false, by: "", when: "", currency: "", closed: 0, open: 0, versions: [], rows: [], sliders: [], dirty: 0, bad: false, year: "", budget: "", gap: "", gapSide: 0, exact: "", closedGap: "", closedSide: 0, openGap: "", openSide: 0,
   line: "", lineLabel: "", against: "", difference: "", differenceSide: 0, chart: chartData({ kind: "line", format: { style: "number" }, series: [], points: [] }),
   steps: chartData({ kind: "waterfall", format: { style: "number" }, digits: 0, tones: ["emerald", "rose"], steps: [], end: { id: "end", label: "", value: 0 } }), notes: [],
-  canSet: false, canLock: false, canUnlock: false, canSend: false, canApprove: false, canReturn: false, canNote: false, sentByYou: false, why: unexplained(),
+  canSet: false, still: false, canLock: false, canUnlock: false, canSend: false, canApprove: false, canReturn: false, canNote: false, sentByYou: false, why: unexplained(),
 })
 
 export async function loadPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string): Promise<PlanBase> {

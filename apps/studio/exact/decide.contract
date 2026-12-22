@@ -127,6 +127,7 @@ component PlanSlider
     field: string
     hint: string
     wide: bool
+    still: bool
     tid: string
     slide: action
     settle: action
@@ -142,15 +143,15 @@ component PlanSlider
     column gap="space.sm" min-width=0 role="group" aria-label=label testId=tid
       row gap="space.sm" align-items="center" min-width=0
         text label font="type.meta" color="ink.muted" flex="1 1 0" min-width=0 overflow-wrap="anywhere"
-        input class=TextField value=field input=write submit=commit blur=commit placeholder=hint aria-label=label width=(wide ? 88 : 48) text-align="end" flex-shrink=0 direction="ltr" font-variant-numeric="tabular-nums" testId=`${tid}-field`
+        input class=TextField value=field input=write submit=commit blur=commit placeholder=hint disabled=still aria-label=label width=(wide ? 88 : 48) text-align="end" flex-shrink=0 direction="ltr" font-variant-numeric="tabular-nums" testId=`${tid}-field`
         text unit font="type.meta" color="ink.muted" white-space="nowrap" flex-shrink=0
       row gap="space.sm" align-items="center" min-width=0
-        button class=PillAction press=nudge(0 - step) disabled=(value <= low) aria-label=t("Less") padding=0 flex-shrink=0 testId=`${tid}-less`
+        button class=PillAction press=nudge(0 - step) disabled=(still or value <= low) aria-label=t("Less") padding=0 flex-shrink=0 testId=`${tid}-less`
           image glyph("minus") class=IconMicro aria-hidden=true
-        input type="range" min=low max=high step=step value=value input=slide change=finish pointerup=settle blur=settle aria-label=label aria-valuetext=shown accent-color="viz.indigo" flex=1 min-width=0 height="segment.desktop" cursor="pointer" testId=`${tid}-slider`
+        input type="range" min=low max=high step=step value=value input=slide change=finish pointerup=settle blur=settle aria-label=label aria-valuetext=shown accent-color="viz.indigo" disabled=still flex=1 min-width=0 height="segment.desktop" cursor=(still ? "default" : "pointer") testId=`${tid}-slider`
           @media (max-width: 819px)
             height="segment.compact"
-        button class=PillAction press=nudge(step) disabled=(value >= high) aria-label=t("More") padding=0 flex-shrink=0 testId=`${tid}-more`
+        button class=PillAction press=nudge(step) disabled=(still or value >= high) aria-label=t("More") padding=0 flex-shrink=0 testId=`${tid}-more`
           image glyph("plus") class=IconMicro aria-hidden=true
 
 component PlanCount
@@ -178,7 +179,7 @@ component PlanCount
         case none
           draft = ""
   view
-    PlanSlider(label=label, unit=unit, value=value, low=0, high=high, step=1, shown=`${value} ${unit}`, field=(drafting ? draft : `${value}`), hint="", wide=false, tid=tid, slide=slide, settle=settle, write=write, commit=commit)
+    PlanSlider(label=label, unit=unit, value=value, low=0, high=high, step=1, shown=`${value} ${unit}`, field=(drafting ? draft : `${value}`), hint="", wide=false, still=false, tid=tid, slide=slide, settle=settle, write=write, commit=commit)
 
 component PlanFact
   props
@@ -191,7 +192,7 @@ component PlanFact
   view
     column gap="space.xs" min-width=0 flex="1 1 7.5rem"
       text label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-      Figure(value=value, label=t("Explain {figure}", figure=label), strong="type.stat", hint="", tone="", tid=tid, about=about, open=open)
+      Figure(value=value, label=t("Explain {figure}", figure=label), strong="type.stat", hint="", tone="", tid=tid, about=about, words=true, open=open)
       text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
 
 component DecidePage
@@ -356,7 +357,7 @@ component DecidePage
                 view class=Rule
                 column gap="space.md" min-width=0
                   text t("What can’t be broken?") font="type.section" role="heading" aria-level=2
-                  PlanSlider(label=t("Most to spend this week"), unit=plan.currency, value=(spent < 0 ? plan.budgetAt : spent), low=plan.budgetLow, high=plan.budgetHigh, step=plan.budgetStep, shown=(budget == "" ? t("No limit") : `${budget} ${plan.currency}`), field=typed, hint=t("No limit"), wide=true, tid="decide-budget", slide=slideBudget, settle=settled, write=write, commit=spend)
+                  PlanSlider(label=t("Most to spend this week"), unit=plan.currency, value=(spent < 0 ? plan.budgetAt : spent), low=plan.budgetLow, high=plan.budgetHigh, step=plan.budgetStep, shown=(budget == "" ? t("No limit") : `${budget} ${plan.currency}`), field=typed, hint=t("No limit"), wide=true, still=false, tid="decide-budget", slide=slideBudget, settle=settled, write=write, commit=spend)
                   if plan.budgetBad
                     text t("Enter an amount like 5,000.") font="type.meta" color="ink.primary" role="alert"
                   PlanCount(label=t("Past weeks fully served, at least"), unit=t("of {weeks}", weeks=plan.weeks), value=weeks, high=plan.weeks, counts=plan.counts, tid="decide-weeks", slide=slideWeeks, settle=settled)
@@ -478,7 +479,7 @@ component DecidePage
                               td font="type.row" padding="space.sm space.md" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" direction="ltr"
                                 if line == "expected"
                                   row justify-content="flex-end"
-                                    Figure(value=`${d.low}–${d.high}`, label=t("Explain {figure}", figure=t("Expected visits, {day}", day=d.date)), strong="type.row", hint="", tone="", tid=`decide-day-${d.id}`, about=d.id, open=ask_about)
+                                    Figure(value=`${d.low}–${d.high}`, label=t("Explain {figure}", figure=t("Expected visits, {day}", day=d.date)), strong="type.row", hint="", tone="", tid=`decide-day-${d.id}`, about=d.id, words=false, open=ask_about)
                                 else
                                   text (line == "current" ? `${d.current}` : line == "most" ? `${d.most}` : d.units == d.current ? `${d.units}` : `${d.units} (${signed(d.units - d.current)})`) font=(line == "units" ? "type.strong" : "type.row") color=(line == "units" ? "ink.primary" : "ink.muted")
                         tr

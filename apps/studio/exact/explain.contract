@@ -59,6 +59,7 @@ component Figure
     tone: string
     tid: string
     about: string
+    words: bool
     open: action
   view
     button id=tid press=open(about) aria-label=label title=hint background-color="transparent" border-width=0 border-bottom-width="space.hair" border-bottom-style="dotted" border-bottom-color="line.input" border-radius=0 padding=0 cursor="pointer" color=explainInk(tone) font=strong font-variant-numeric="tabular-nums" text-align="start" align-self="flex-start" testId=tid
@@ -68,7 +69,7 @@ component Figure
         outline="focus.ring solid rail.focus" outline-offset="focus.ring"
       @media (max-width: 819px)
         min-height="segment.compact"
-      text value direction="ltr" font-variant-numeric="tabular-nums"
+      text value direction=(words ? "inherit" : "ltr") font-variant-numeric="tabular-nums"
 
 component ExplainRowText
   props
