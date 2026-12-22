@@ -141,6 +141,13 @@ test("the installed Cash Count pack exposes a separate report from one checked m
     await owner.run("access","person:sam","change",{duty:"cashier"}, "treasury")
     await owner.run("access","person:kim","change",{duty:"supervisor"}, "treasury")
 
+    const unassigned = await owner.get("test", "jo", "cash-count")
+    expect(unassigned.controls.map((item: { id: string }) => item.id)).toEqual(["assign"])
+    expect(unassigned.notes.join(" ")).toContain("has no role in Cash count yet")
+    expect((await owner.get("test", "", "cash-count")).item).toBe("sam")
+    expect(await owner.run("test", "jo", "assign", {}, "cash-count")).toMatchObject({ section: "access", item: "person:jo" })
+    expect((await owner.get("access", "person:jo", "treasury")).access).toMatchObject([{ view: "person", editable: true, person: [{ id: "jo" }] }])
+
     await owner.run("test", "kim", "test", {}, "cash-count")
     await check(owner, "trial")
     await owner.run("test", "kim", "stop", {}, "cash-count")

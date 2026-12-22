@@ -4,6 +4,8 @@ import { projectFile, workModule } from "./work-sources.ts"
 import { resolveApps } from "./studio-ontology.ts"
 import { quantity } from "./studio-form.ts"
 import { nativeCli } from "./native-cli.ts"
+import { formulaWords, parseFormula } from "../exact/formula.ts"
+import { applySourceRules, readSourceRules, sourceRuleChanges } from "./source-rules.ts"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,6 +20,7 @@ import { domainProgram, modelProgram, modelSource } from "./model-source.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage } from "./work-admission.ts"
+import { checkSources, namespaceOf, stagedSource, type SourceModule } from "./source-modules.ts"
 
 export type DefinitionsPlan = {
   baseVersion: number; nextVersion: number; unchanged: boolean
@@ -112,8 +115,59 @@ const inheritedInterface=Schema.is(Schema.Struct({
   }),
 }))
 
-export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[]) {
+const duplicateReport = Schema.is(Schema.Struct({
+  admitted:Schema.Literal(false),
+  diagnostics:Schema.Struct({diagnostics:Schema.Array(Schema.Struct({severity:Schema.String,code:Schema.String}))}),
+  structural:Schema.Struct({
+    format:Schema.Literal("norn-checker/structural@1"),status:Schema.Literal("complete"),
+    nonTrivialDuplicates:Schema.Array(Schema.Struct({
+      kind:Schema.Literals(["candidate_exact","candidate_near","base_duplicate"]),
+      leftId:Schema.String,rightId:Schema.String,waived:Schema.Boolean,
+    })),
+  }),
+}))
+
+export type RecordMatch = { kind:"candidate_exact"|"candidate_near"; leftId:string; rightId:string }
+
+function recordMatches(stdout:string):RecordMatch[] | undefined {
+  let report:unknown
+  try { report=JSON.parse(stdout) } catch { return }
+  if (!duplicateReport(report) || report.diagnostics.diagnostics.some(row=>
+    row.severity==="error" && row.code!=="NORN-STRUCTURAL-DUPLICATE")) return
+  return report.structural.nonTrivialDuplicates.flatMap(({kind,leftId,rightId,waived})=>
+    waived || kind==="base_duplicate" ? [] : [{kind,leftId,rightId}])
+}
+
+export function matchingPeers(matches:RecordMatch[],records:CompanyObject[],object:CompanyObject) {
+  const id=object.source+".Record",peers=new Set<string>()
+  for (const {leftId,rightId} of matches) {
+    if (leftId===id) peers.add(rightId)
+    if (rightId===id) peers.add(leftId)
+  }
+  return records.filter(other=>other.kind==="records" && other.source!==object.source && peers.has(other.source+".Record"))
+}
+
+export function matchingRecords(target:Target,records:CompanyObject[],object:CompanyObject) {
+  const others=records.filter(other=>other.kind==="records" && other.source!==object.source)
+  if (object.kind!=="records" || !others.length) return []
+  const staging=mkdtempSync(join(tmpdir(),"norn-records-"))
+  try {
+    writeFileSync(join(staging,"records.norn.ts"),modelProgram([...others,object]),{flag:"wx",mode:0o600})
+    const result=Bun.spawnSync([nativeCli(),"check","--source",".","--org",target.id,"--env",target.environmentId,
+      "--foundation","--strict-anchoring","--forbid-structural-duplicates","--json"],{cwd:staging,timeout:20_000})
+    if (result.exitCode===0) return []
+    const matches=result.exitCode===1 && recordMatches(result.stdout.toString())
+    if (!matches) throw Error("The native checker could not compare these record types. Review the draft definitions.")
+    return matchingPeers(matches,others,object)
+  } finally {
+    rmSync(staging,{recursive:true,force:true})
+  }
+}
+
+export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[],sources:readonly SourceModule[]=[],
+  onDuplicates?:(matches:RecordMatch[])=>void) {
   checkBlueprint(project,people,true)
+  checkSources(project,sources)
   const binary = nativeCli()
   const staging = mkdtempSync(join(tmpdir(),"norn-draft-"))
   try {
@@ -124,14 +178,27 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
       write(file,source)
       imports.push(`import { ${name} } from "./${file}.norn.ts"`)
     }
-    if (project.domains?.length) module("domains","domain0",domainProgram(project.domains))
+    if (project.domains?.length) module("domains","domain0",domainProgram(project.domains,project.modules))
     if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records))
     for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))
+    for (const module of applySourceRules(sources,project.sourceRules ?? [])) writeFileSync(join(staging,stagedSource(namespaceOf(module))),module.source,{flag:"wx",mode:0o600})
     if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))
     function run(...args: string[]) {
       const result = Bun.spawnSync([binary,...args,"--org",target.id,"--env",target.environmentId],
         {timeout:20_000,cwd:staging})
       if (result.exitCode !== 0) {
+        if (args[0]==="check" && result.exitCode===1) {
+          const ids=new Set(records.map(object=>object.source+".Record"))
+          const matches=recordMatches(result.stdout.toString())?.filter(row=>ids.has(row.leftId) && ids.has(row.rightId))
+          const first=matches?.[0]
+          if (matches && first) {
+            onDuplicates?.(matches)
+            const help=onDuplicates ? "In Apps, choose either company object to explain why its records must be separate." :
+              "Review the release to see matching company objects."
+            throw Error("These records have matching fields. Use the same company object to share records. "+help+
+              " NORN-STRUCTURAL-DUPLICATE ("+first.kind+") "+first.leftId+" and "+first.rightId+".")
+          }
+        }
         const cause = (result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"draft")
         throw draftRefusal(cause,project)
       }
@@ -166,7 +233,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }
 
-export function impact(live: Blueprint, draft: Blueprint): string[] {
+export function impact(live: Blueprint, draft: Blueprint, modules: readonly SourceModule[] = []): string[] {
   const items = (value: Blueprint) => new Map(resolveApps(value).map(a => [a.id,a]))
   const old = items(live), next = items(draft)
   const changes: string[] = []
@@ -174,13 +241,17 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
   const fieldLabel = (app: CompanyObject, key: string) => text(app.model.fields.find(field => field.key === key)?.label ?? key,48)
   const typeName = (kind: string) => ({text:"Text",int:"Whole number",bool:"Yes/no",date:"Date"}[kind] ?? "Unknown type")
   const opName = (operator: string) => ({eq:"equals",ne:"does not equal",gt:"greater than",ge:"at least",lt:"less than",le:"at most",present:"is present"}[operator] ?? "matches")
-  const comparison = (app: CompanyObject, condition: {field:string;operator:string;value:string}) => {
+  const comparison = (app: CompanyObject, condition: {field:string;operator:string;value:string;other?:boolean | undefined}) => {
+    const words = (formula: string) => text(formulaWords(parseFormula(formula),key => fieldLabel(app,key)),80)
+    if (condition.other) return words(condition.field) + " " + opName(condition.operator) + " " + words(condition.value)
+    if (typeof parseFormula(condition.field) !== "string") return words(condition.field) + " " + opName(condition.operator) + " " + condition.value
     const field=app.model.fields.find(candidate => candidate.key === condition.field)
+    if (field?.kind === "date") return fieldLabel(app,condition.field) + " " + opName(condition.operator) + " " + condition.value
     const limit=(field?.kind === "int" || ["gt","ge","lt","le"].includes(condition.operator)) && condition.operator !== "present" && /^-?\d{1,10}$/.test(condition.value)
       ? " " + condition.value : ""
     return fieldLabel(app,condition.field) + " " + opName(condition.operator) + limit
   }
-  const comparisonSet = (app: CompanyObject, values: {field:string;operator:string;value:string}[] = [], combine = "all") =>
+  const comparisonSet = (app: CompanyObject, values: {field:string;operator:string;value:string;other?:boolean | undefined}[] = [], combine = "all") =>
     values.length ? values.map(value => comparison(app,value)).slice(0,4).join(combine === "any" ? " or " : " and ") + (values.length > 4 ? " …" : "") : "none"
   const mappingSource = (value: {column:string;transform:string}) =>
     value.transform === "constant" ? "constant (literal hidden)" : "column “" + text(value.column,40) + "”"
@@ -191,14 +262,22 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       after.filter(item => ids.has(item.key)).map(item => item.key).join("/")
   }
   const add = (value: string) => { if (changes.length < 100) changes.push(value); else if (changes.length === 100) changes[99] = "Additional release changes omitted." }
+  const edited = draft.sourceRules?.length || live.sourceRules?.length ? readSourceRules(modules) : []
+  for (const line of sourceRuleChanges(live.sourceRules ?? [],draft.sourceRules ?? [],id => edited.find(object => object.id === id)?.fields)) add(line)
   if (moved(live.apps.map(app => ({key:app.id})),draft.apps.map(app => ({key:app.id})))) add("Change the order of apps in Work.")
   for (const object of draft.objects) {
     const before=live.objects.find(o=>o.source===object.source)
     const title=text(object.name)
     const names=draft.apps.filter(page=>page.source===object.source).map(page=>text(page.title))
+    const prior=before?.independentOf, separation=object.independentOf
+    if (prior && prior.source!==separation?.source)
+      add("Remove the separation reason for "+object.source+".Record and "+prior.source+".Record.")
+    if (!before) add("Define " + title + " in the company ontology.")
+    if (separation && (separation.source!==prior?.source || separation.reason!==prior.reason))
+      add("Keep "+object.source+".Record separate from "+separation.source+".Record · "+text(separation.reason,240))
     if (!before) {
-      add("Define " + title + " in the company ontology.")
       if (object.history) add("Record history will be saved for " + title + ".")
+      for (const rule of object.model.rules) if (rule.off) add("Rule " + text(rule.label,48) + " in " + title + " is off and left out of this release.")
       if (object.kind!=="records") for (const rule of object.model.rules)
         add("Add rule " + text(rule.label,48) + " (" + templateCondition(object,rule) + ").")
       continue
@@ -249,7 +328,9 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
     }
     for (const rule of app.model.rules) {
       const prior=rulesBefore.get(rule.key), label=text(rule.label,48), nextDescription=ruleDescription(app,rule)
-      if (!prior) add("Add rule " + label + " (" + nextDescription + ").")
+      if (rule.off && (!prior || !prior.off)) add((prior ? "Turn off rule " : "Add rule ") + label + (prior ? "" : ", turned off") + ". It stays in the table and is left out of this release.")
+      else if (!prior) add("Add rule " + label + " (" + nextDescription + ").")
+      else if (prior.off && !rule.off) add("Turn on rule " + label + " (" + nextDescription + ").")
       else if (hash(prior) !== hash(rule)) add("Change rule " + text(prior.label,48) + " to " + label + " · " + ruleDescription(before,prior) + " → " + nextDescription + ".")
     }
     for (const rule of before.model.rules) if (!rulesNext.has(rule.key)) add("Remove rule " + text(rule.label,48) + " (" + ruleDescription(before,rule) + ").")

@@ -10,6 +10,8 @@ import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
+import { actBudget, loadPlan, previewBudget } from "./budget.ts"
+import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { workNames, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
@@ -27,7 +29,6 @@ import { type OntologyType, installedOntology, collection, evidence, fieldLineag
 import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
-import { provenanceWeave } from "./provenance-weave.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
@@ -280,7 +281,7 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
 const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
-  undefined, path => studioPath(operationsOrigin, path))
+  path => studioPath(operationsOrigin, path))
 
 export async function session(persisted = "", locale = "en") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
@@ -402,6 +403,12 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
   if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
+  if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
+  if (name === "previewPlan") return previewPlan(...args as [string,unknown])
+  if (name === "previewBudget") return previewBudget(...args as [string,unknown])
+  if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
+  if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
+  if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
@@ -540,10 +547,6 @@ function respond(name: string, args: readonly unknown[], _store: unknown, storag
   if (name === "checkSheet" && args.length === 3) {
     const draft = checkSheet(args[0], args[1], args[2])
     return { ...draft, sources:collectionOptions(draft.columns.map(col => choice(col.id, "layers", "indigo")), limits) }
-  }
-  if (name === "provenanceWeave" && args.length === 3 && typeof args[0] === "string" &&
-      typeof args[1] === "string" && typeof args[2] === "string") {
-    return provenanceWeave(args[0], args[1], args[2])
   }
   if (name === "setOrderFlag" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "number" && typeof args[2] === "boolean") {

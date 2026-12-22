@@ -1,7 +1,7 @@
 import type { AppDesign, AppField, AppStep, Comparison, PageBlock } from "./blueprint.ts"
 import { appIcon, modelNamespace } from "./blueprint.ts"
 import { recordInitials, type WorkProgress } from "./work-items.ts"
-import { conditionMatches, progressForRecord, recordDisplayFields, recordHighlights, stageLabel } from "./record-model.ts"
+import { conditionMatches, enforcedRules, progressForRecord, recordDisplayFields, recordHighlights, stageLabel } from "./record-model.ts"
 import { recordBlocks, type BlockRow } from "./record-blocks.ts"
 import type { Input } from "./studio-view.ts"
 
@@ -19,7 +19,7 @@ export type LayoutScreen = { title:string; icon:string; accent:string; space:str
 
 function comparisons(app:AppDesign,field:string) {
   return [...app.model.rules.flatMap(rule => [rule,...rule.conditions ?? [],...rule.when ?? []]),...app.model.steps.flatMap(step => step.when ?? [])]
-    .filter(test => test.field === field && test.operator !== "present")
+    .filter(test => test.field === field && !test.other && test.operator !== "present")
 }
 
 function samples(field:AppField,app:AppDesign):unknown[] {
@@ -38,11 +38,11 @@ function samples(field:AppField,app:AppDesign):unknown[] {
       values.add(first+2)
     }
     const candidates=[...values].filter(value => Number.isSafeInteger(value) && Math.abs(value) <= 1_000_000_000)
-    const universal=app.model.rules.filter(rule => rule.on === "all" && (!rule.kind || rule.kind === "condition"))
+    const universal=enforcedRules(app.model).filter(rule => rule.on === "all" && (!rule.kind || rule.kind === "condition"))
     return candidates.filter(candidate => universal.every(rule => {
       const tests=[rule,...rule.conditions ?? []]
-      if (!tests.every(test => test.field === field.key)) return true
-      if ((rule.when ?? []).length && !rule.when!.every(test => test.field === field.key && conditionMatches(candidate,field,test))) return true
+      if (!tests.every(test => test.field === field.key && !test.other)) return true
+      if ((rule.when ?? []).length && !rule.when!.every(test => test.field === field.key && !test.other && conditionMatches(candidate,field,test))) return true
       const matches=tests.map(test => conditionMatches(candidate,field,test))
       return (rule.combine === "any" ? matches.some(Boolean) : matches.every(Boolean))
     })).sort((a,b) => a-b)

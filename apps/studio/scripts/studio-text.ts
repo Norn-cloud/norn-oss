@@ -6,6 +6,7 @@ import type { GraphInput } from "../exact/graph.ts"
 import type { FlowGraph } from "../exact/flow-graph.ts"
 import type { Blueprint } from "../exact/blueprint.ts"
 import { messages } from "./exact-strings.ts"
+import { stageLabel } from "../exact/record-model.ts"
 import { names } from "./studio-form.ts"
 import { projectFile, workModule } from "./work-sources.ts"
 import { messages as pageMessages } from "../exact/page-text-ar.ts"
@@ -17,6 +18,7 @@ type Visit = (text: string, place: Place) => string
 
 const structural = new Set(["Domain", "Object", "Field", "Properties", "section", "Matched", "Changed"])
 const naming = new Set(["label", "name", "title", "plural", "app", "space", "text", "message", "reason", "description", "titles", "objectName"])
+const staged = new Set(["from", "to", "initial", "stage"])
 const inputKey = /^(?:try\.|in_|id_|expect_|message[./]|bind\/|person\/)/
 
 const entries = (rows: Entry[], visit: Visit, detail: Place = "named") => rows.map(row => ({
@@ -96,6 +98,7 @@ export function authored(project: Blueprint) {
   const collect = (value: unknown, key: string, domain: boolean) => {
     if (typeof value === "string") {
       if (naming.has(key)) found.add(value)
+      if (staged.has(key)) found.add(value).add(stageLabel(value))
       if (domain && /^[A-Za-z][A-Za-z0-9_]*$/.test(value)) found.add(value).add(names(value))
     } else if (Array.isArray(value)) for (const item of value) collect(item, key, domain)
     else if (value && typeof value === "object") for (const [name, item] of Object.entries(value)) collect(item, name, domain)
@@ -127,7 +130,7 @@ export const arabicText = phraseBook(table)
 
 const edged = /^(?!.*[\n\u0590-\u08ff\u2066-\u2069])(?=.*[A-Za-z0-9])(?:[^\w\s].*|.*[^\w\s])$/
 const visitor = (words: Words): Visit => (text, place) => {
-  const said = arabicText(text, place === "named" ? words : { ...words, names: nothing.names })
+  const said = arabicText(text, { ...words, ours: place === "ours" })
   return edged.test(said) ? isolate(said) : said
 }
 

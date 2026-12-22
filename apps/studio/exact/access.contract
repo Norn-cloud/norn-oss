@@ -1,5 +1,5 @@
 use glyph, IconControl, PillAction, Writing, glyphDir from "./controls.contract"
-use Choice, Options, PanelControl, OptionPicker, PickItem from "./registry.contract"
+use Choice, Options, OptionControl, OptionPicker, PickItem from "./registry.contract"
 use ReviewSearch from "./review.contract"
 use StudioLink from "./intent.contract"
 use Grid, GridCell, GridColumn, GridData, GridEvent, GridRow, gridRow, gridTable from "./grid.contract"
@@ -206,7 +206,7 @@ component RoleGrid
   view
     column gap="space.lg" min-width=0
       row gap="space.lg" align-items="center" flex-wrap="wrap"
-        PanelControl(options=scopes, selected=scope, label=t("Roles to show"), pick=pickScope, tid="access-scope")
+        OptionControl(options=scopes, selected=scope, label=t("Roles to show"), pick=pickScope, tabs=false, tid="access-scope")
         if rest.length > 0
           OptionPicker(items=(fit == 1 ? pool : rest).map(c => PickItem(id=c.id, label=c.label, note=peopleCount(c.people))), selected=(fit == 1 ? shown.join("") : ""), label=t("Compare a role"), empty=t("Compare a role"), entry=false, optional=false, typed=false, busy=false, hintId="", pick=compare, tid="access-compare")
         if page.risks.length > 0
@@ -389,7 +389,7 @@ component AccessView
     column gap="space.xl" min-width=0 testId="access-page"
       row gap="space.lg" align-items="center" flex-wrap="wrap" min-height="segment.compact"
         if page.editable
-          PanelControl(options=views, selected=(page.view == "roles" ? "" : "people"), label=t("Show access"), pick=open, tid="access-view")
+          OptionControl(options=views, selected=(page.view == "roles" ? "" : "people"), label=t("Show access"), pick=open, tabs=true, tid="access-view")
         text (refused or (narrow and (busy or !error)) ? "" : !busy ? notice : saving == "" ? "" : t("Saving…")) font="type.row" color=(busy ? "ink.muted" : error ? "ink.rose" : "ink.emerald") role=(error ? "alert" : "status") flex="1 1 auto" min-width=0 overflow-wrap="anywhere" testId="access-status"
         if page.count > 0 or page.undo
           row gap="space.md" align-items="center" flex-shrink=0 margin-inline-start="auto"

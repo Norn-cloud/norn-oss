@@ -1,5 +1,5 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use Options, Choice, RailView, tagInk, OptionControl, StatusPill, amountLabel, pageTitle from "./registry.contract"
+use Options, Choice, RailView, tagInk, OptionControl, StatusPill, amountLabel, pageTitle, PillSwitch, pill from "./registry.contract"
 use Title, Island, RecordButton, RecordLabel from "./app-frame.contract"
 use PageNotice from "./shell.contract"
 use ActionReceipt, ActionRefusal from "./action.contract"
@@ -37,11 +37,7 @@ component CashDesk
         row align-items="center" gap=12 flex-wrap="wrap"
           text t("Cash drawer") font="type.strong" flex=1
           input class=TextField value=drawer input=edit placeholder=t("Drawer number") aria-label=t("Drawer number") disabled=pending(opened) width=150
-          row gap=4 padding=3 background-color="surface.island" border-radius="radius.pill"
-            button class=PillAction press=selectCurrency("USD") disabled=pending(opened) aria-pressed=(currency == "USD") background-color=(currency == "USD" ? "space.operations.selected" : "surface.island")
-              text "USD"
-            button class=PillAction press=selectCurrency("EGP") disabled=pending(opened) aria-pressed=(currency == "EGP") background-color=(currency == "EGP" ? "space.operations.selected" : "surface.island")
-              text "EGP"
+          PillSwitch(items=[pill("USD", "USD"), pill("EGP", "EGP")], selected=currency, label=t("Currency"), tabs=false, panel="", fill=false, rail=false, busy=pending(opened), hintId="", pick=selectCurrency, tid="drawer-currency")
           button class=PrimaryAction align-self="center" press=submit disabled=(drawer == "" or pending(opened)) testId="open-drawer"
             text (pending(opened) ? t("Opening…") : t("Open drawer"))
         if showResult and !pending(opened)
@@ -79,7 +75,7 @@ component OrderInbox
         row padding="18px 0 14px" padding-inline-start=20 padding-inline-end=16 align-items="center" gap=6 flex-wrap="wrap"
           text pageTitle(page) role="heading" aria-level=1 font="type.strong" flex=1 testId="work-title"
           if page == "@route.orders"
-            OptionControl(options=Options(book.scopes, items=book.scopes.items.map(o => Choice(o, label=scopeTerm(o)))), selected=filter, label=t("Order filter"), pick=scope, tid="order-filter")
+            OptionControl(options=Options(book.scopes, items=book.scopes.items.map(o => Choice(o, label=scopeTerm(o)))), selected=filter, label=t("Order filter"), pick=scope, tid="order-filter", tabs=false)
         row align-items="center" padding="10px 18px" gap=10 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
           image glyph("search") font-size="size.iconAction" color="ink.muted" aria-hidden=true
           input class=TextField value=query input=search placeholder=t("Order or customer") aria-label=t("Order or customer") flex=1 min-width=0

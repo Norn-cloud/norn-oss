@@ -1,3 +1,4 @@
+import { enforcedRules } from "../exact/record-model.ts"
 import type { AppRole, Blueprint, Comparison, CompanyObject } from "../exact/blueprint.ts"
 import type { AccessChange, AccessCondition, AccessGain, AccessGridCell, AccessGridColumn, AccessGridGroup, AccessPerson, AccessRisk, AccessSource, PersonAccess, PersonRole } from "../exact/access-matrix.ts"
 import { recordAccess } from "../exact/records.ts"
@@ -250,7 +251,7 @@ export function accessRisks(project: Blueprint,people: Person[],readPolicy: Fina
       }
       const step = model?.steps.find(item=>item.key===action.key)
       if (!step || !create) continue
-      const rules = model!.rules.filter(rule=>(rule.on==="all" || rule.on===step.key) && (rule.kind==="different_creator" || rule.kind==="different_both"))
+      const rules = enforcedRules(model!).filter(rule=>(rule.on==="all" || rule.on===step.key) && (rule.kind==="different_creator" || rule.kind==="different_both"))
       const both = [...users].filter(user=>creators.has(user))
       if (step.independent || rules.some(rule=>!rule.when?.length)) {
         if (creators.size===1 && users.size===1 && both.length===1) risk("stuck",both)

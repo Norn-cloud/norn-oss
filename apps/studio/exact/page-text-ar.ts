@@ -149,6 +149,8 @@ export const messages = {
   "Earlier changes are outside the available window": "التغييرات الأقدم خارج النطاق المتاح",
   "Reported": "مُبلَّغ عنه",
   "Reported for {fields}": "أُبلغ عنه للحقول {fields}",
+  "A source was reported, but you can’t see it": "أُبلغ عن مصدر، لكن لا يمكنك رؤيته",
+  "Some fields are not shared with you": "بعض الحقول غير متاحة لك",
   "No source declared": "لم يُصرَّح بمصدر",
   "Earlier changes": "تغييرات أقدم",
   "Origins outside the latest 32 versions are unknown": "المصادر خارج آخر 32 إصدارًا غير معروفة",

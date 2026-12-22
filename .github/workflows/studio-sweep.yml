@@ -24,10 +24,45 @@ on:
         description: Capture only these screens, separated by semicolons. A partial run never passes.
         type: string
         default: ""
+      cli:
+        description: Build only the release CLI of this commit and keep it as an artifact, without a release
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
+  cli:
+    if: ${{ inputs.cli }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the release CLI from this commit
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.0
+          CARGO_INCREMENTAL: "0"
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo build --locked --release -p norn-cli --bin norn
+          mkdir -p cli
+          cp -R target/release/norn registry LICENSE NOTICE cli/
+          printf '%s\n' "$GITHUB_SHA" > cli/commit.txt
+          cli/norn --version
+          tar -czf norn-cli.tar.gz -C cli .
+          sha256sum norn-cli.tar.gz | tee norn-cli.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: norn-cli-${{ github.sha }}
+          path: |
+            norn-cli.tar.gz
+            norn-cli.sha256
+          if-no-files-found: error
+          retention-days: 7
   sweep:
+    if: ${{ !inputs.cli }}
     runs-on: ubuntu-latest
     timeout-minutes: 100
     env:

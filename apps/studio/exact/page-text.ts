@@ -47,8 +47,6 @@ export const pageTexts: Readonly<Record<string, Ours>> = {
   saved: { tiles: { status: true } },
   studioLayout: { blocks: block },
   studioEdit: { message: true },
-  provenanceWeave: { roleLabel: true, matchedLabel: true, roles: labelled, fields: { evidence: true, revealLabel: true, taint: true, marking: true, value: true },
-    stats: labelled, gates: { status: true, detail: true }, notice: { title: true, detail: true } },
   workQueue: { blocks: block, empty: true, offers: { consequence: true }, detail: { reason: true, evidence: report, history: { label: true, value: true, at: true } }, rows: { reason: true } },
   checkStep: reply,
   submitStep: reply,

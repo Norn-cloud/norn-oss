@@ -12,15 +12,15 @@ function together(files: readonly { file: string; text: string }[]) {
   const dir = mkdtempSync(join(tmpdir(), "norn-apps-"))
   try {
     for (const { file, text } of files) writeFileSync(join(dir, file), text, { flag: "wx" })
-    writeFileSync(join(dir, "workspace.norn.ts"), ["import { Norn } from \"@norn/authoring/v2\"", ...files.map(({ file, text }) =>
-      `import { ${/^export const (\w+) = Norn\.domain\(/m.exec(text)![1]} } from "./${file}"`), ""].join("\n"))
+    writeFileSync(join(dir, "workspace.norn.ts"), ["import { Norn } from \"@norn/authoring/v2\"", ...files.flatMap(({ file, text }) =>
+      [...text.matchAll(/^export const (\w+) = Norn\.(?:domain|lexicon)\(/gm)].map(([, name]) => `import { ${name} } from "./${file}"`)), ""].join("\n"))
     const run = Bun.spawnSync([nativeCli(), "compile", dir, "--org", "local", "--env", "dev"], { cwd: dir, timeout: 30_000 })
     return { ok: run.exitCode === 0, output: run.stdout.toString() + run.stderr.toString() }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
 test("every sample app installs together in one draft", () => {
-  expect(sources.length).toBe(readdirSync(packs).length)
+  expect(sources.filter(item => /= Norn\.domain\(/.test(item.text)).length).toBe(readdirSync(packs).length)
   const result = together(sources)
   expect(result.ok ? "" : result.output.slice(0, 1200)).toBe("")
   const types = (JSON.parse(result.output) as { artifactId: string }[]).map(item => item.artifactId)

@@ -13,7 +13,7 @@ test("the shell exports the names other apps compose", () => {
   expect(declared("shell.contract", "component")).toEqual(["Skeleton", "SkeletonLine", "SkeletonBlock", "SkeletonHeader", "SkeletonRows",
     "SkeletonTiles", "SkeletonTable", "SkeletonChart", "SkeletonPage", "PageHeader", "PageNotice", "ShellState", "ShellBoot", "Identifier"])
   expect(declared("shell.contract", "style")).toEqual(["NoticeCard", "PageCanvas"])
-  expect(declared("action.contract", "component")).toEqual(["ActionStatus", "ActionConfirm", "ActionReceipt", "ActionRefusal"])
+  expect(declared("action.contract", "component")).toEqual(["ActionStatus", "ActionConfirm", "ReceiptLine", "ActionToast", "ActionReceipt", "ActionRefusal"])
   expect(declared("action.contract", "fn")).toEqual(["shortHash", "actionTone", "actionTitle", "actionNext", "actionRetry"])
   for (const name of ["WorkspaceFrame", "FrameMain", "FrameRail", "FrameOverview", "RailDock", "SpaceRail", "MobileBar", "MobileApplets", "OrgTrigger",
     "RailSwitcher", "RailFind", "RailSection", "FrameSpaces", "EntryOption"])
@@ -54,10 +54,24 @@ test("an address opened by one person never opens for the next", () => {
   const app = read("app.contract")
   expect(app).toContain('state routeOwner = "" persist window')
   expect(app).toContain('derive foreignRoute = ownerKnown and routeOwner != "" and routeOwner != identity.owner')
-  expect(app).toContain("derive painted = mounted and !foreignRoute")
+  expect(app).toContain("derive painted = mounted and !foreignRoute and !clearing")
   const claim = /^  action claimRoute\n([\s\S]*?)^  task /m.exec(app)![1]!
   expect(claim).toContain('if routeOwner != ""\n      clearLostWorkspace()\n      resetSessionView()')
   expect(/^  action clearLostWorkspace\n([\s\S]*?)^  task /m.exec(app)![1]).toContain('nav = open(nav, "/")')
+})
+
+test("signing out or losing access in one tab clears every other tab", () => {
+  const app = read("app.contract")
+  expect(app).toContain("state sessionNotice = 0 persist\n")
+  expect(app).toContain("derive signOutHeard = noticePending and sessionNotice % 2 == 1 and !identity.signedOut")
+  expect(app).toContain("derive clearing = signOutHeard or (rechecking and pending(identity))")
+  const body = (name: string) => new RegExp(`^  action ${name}(?:\\(.*\\))?\\n((?:    .*\\n)+)`, "m").exec(app)![1]!
+  expect(body("leaveSession")).toStartWith("    announce(leaving)\n")
+  expect(body("switchAccount")).toContain('leaving = target == ""')
+  expect(body("loseAccess")).toContain("announce(presence.signedOut)")
+  expect(body("hearNotice")).toContain("refresh identity")
+  expect(app).toContain("task watchAccount when awake and guarded\n    every(15000, askAccount)")
+  expect(app).toContain("task wake when awake and slept")
 })
 
 test("every workspace renders through the one frame, and only the frame places the rail and mobile chrome", () => {
@@ -77,7 +91,7 @@ test("the Work list loads inside its scroller and keeps the previous rows throug
   expect(work).toContain("derive ready = current(board) or (seen == app.id and !failed(board))")
   expect(work).toContain('scroll flex=1 min-height=0 aria-busy=(!current(inboxes))\n              if !current(inboxes)\n                WorkLoadingRows(')
   expect(work).toContain('text (compact ? t("My work") : t("Waiting for you"))')
-  expect(work).toContain("text group.title")
+  expect(work).toContain('text (group.id == "inbox" ? navTerm(group.title, "") : group.title)')
   for (const file of ["shell.contract", "app-frame.contract", "app-data.contract"])
     expect([file, read(file).includes("letter-spacing")]).toEqual([file, false])
 })
@@ -185,9 +199,24 @@ test("diagram controls take their own row", () => {
   expect(controls).not.toContain("absolute")
 })
 
-test("the sidebar names a group only when its first page does not, and never lists a one-page app twice", () => {
+test("the sidebar names a group only when none of its pages does, and never lists a one-page app twice", () => {
   const registry = read("registry.contract")
-  expect(registry).toContain("pin.pageIds.length > 1 and items.filter(item => item.id == pin.home and item.label == pin.label).length == 0)")
+  expect(registry).toContain("pin.pageIds.length > 1 and !namesItself(pin, items))")
   expect(registry).toContain("(item.owner == owner and !single.includes(owner))")
   expect(registry).toContain("for item in items.filter(item => !single.includes(item.owner))")
+})
+
+test("on a phone, tabs that do not fit scroll on one track and hold the chosen one in view", () => {
+  const pills = /^component PillSwitch\n([\s\S]*?)^style /m.exec(read("registry.contract"))![1]!
+  expect(pills).toContain("derive strip = tabs and tall and items.length <= 6")
+  expect(pills).toContain('overflow-x=(strip ? "auto" : "hidden")')
+  expect(pills).toContain('scroll-snap-type=(held ? "x mandatory" : "none")')
+  expect(pills).toContain('scroll-snap-align=(held and selected == o.id ? "center" : "none")')
+  expect(pills).not.toContain("flex-wrap")
+})
+
+test("a sidebar tile shows its name, in two lines at most, three across unless a word is too long", () => {
+  const registry = read("registry.contract")
+  expect(registry).toContain("derive tile = tileWidth(pins.map(pin => navTerm(pin.label, pin.id)))")
+  expect(registry).toMatch(/PinMark\(pin=pin\)\n\s+if !narrow\n\s+text navTerm\(pin\.label, pin\.id\).* line-clamp=2 /)
 })

@@ -1,7 +1,9 @@
 import type { AppField, AppRule, AppStep, Comparison, CompanyObject, RecordModel } from "../exact/blueprint.ts"
 import { modelRole, modelNamespace } from "../exact/blueprint.ts"
 import { recordAccess } from "../exact/records.ts"
-import { checkModel, recordIntLimit, recordTextBytes } from "../exact/record-model.ts"
+import { checkModel, enforcedRules, plainComparison, recordIntLimit, recordTextBytes } from "../exact/record-model.ts"
+import { fieldMeasures } from "../exact/formula.ts"
+import { conditionSource } from "./source-rules.ts"
 export { domainProgram, typeSource } from "./domain-source.ts"
 export { checkModel } from "../exact/record-model.ts"
 
@@ -12,13 +14,13 @@ const nativeType = {
   bool:"T.bool()",
   date:"T.date()",
 } satisfies Record<AppField["kind"],string>
-const fieldType = (field: AppField) => nativeType[field.kind]
+export const modelFieldType = (field: AppField) => nativeType[field.kind]
 const properties = (fields: AppField[]) => [
   `id: T.text({ maxBytes: 120 })`,
   `code: T.text({ maxBytes: 120 })`,
   `label: T.text({ maxBytes: 120 })`,
   `reference: T.text({ maxBytes: 120 })`,
-  ...fields.map(field => `${field.key}: ${fieldType(field)}`),
+  ...fields.map(field => `${field.key}: ${modelFieldType(field)}`),
   `stage: T.text({ maxBytes: 24 })`,
   `revision: T.int({ lo: 1, hi: 2000000000 })`,
   `created_by: T.text({ maxBytes: 256 })`,
@@ -36,7 +38,8 @@ function present(field: AppField, source: string) {
 }
 
 function checkedComparison(comparison: Comparison, fields: AppField[], source: string) {
-  const field = fields.find(item => item.key === comparison.field)!
+  const field = plainComparison(comparison, fields)
+  if (!field) return conditionSource({ conditions: [comparison] }, fieldMeasures(fields), key => `${source}.${key}`)
   const selected = value(field, source)
   if (comparison.operator === "present") return present(field, source)
   const literal = field.kind === "text" || field.kind === "date" ? quote(comparison.value)
@@ -48,7 +51,7 @@ function checkedComparison(comparison: Comparison, fields: AppField[], source: s
 function all(expressions: string[]) { return expressions.length ? expressions.map(expression => `(${expression})`).join(" && ") : "true" }
 function any(expressions: string[]) { return expressions.length ? expressions.map(expression => `(${expression})`).join(" || ") : "false" }
 function conditionRule(rule: AppRule, fields: AppField[], source: string) {
-  const comparisons: Comparison[] = [{ field: rule.field, operator: rule.operator, value: rule.value }, ...(rule.conditions ?? [])]
+  const comparisons: Comparison[] = [{ field: rule.field, operator: rule.operator, value: rule.value, ...(rule.other ? { other: true } : {}) }, ...(rule.conditions ?? [])]
   const expressions = comparisons.map(comparison => checkedComparison(comparison, fields, source))
   return rule.combine === "any" ? any(expressions) : all(expressions)
 }
@@ -125,7 +128,10 @@ function modelDeclarations(object: CompanyObject) {
   if (!/^[a-z][a-z0-9_]{0,63}$/.test(object.source)) throw Error("Use a stable lowercase company object key.")
   checkModel(object)
   const namespace = modelNamespace(object)
-  const { model } = object
+  const { independentOf } = object, model = { ...object.model, rules: enforcedRules(object.model) }
+  const separation = independentOf
+    ? `\n  distinctFrom: [{ target: ${quote(independentOf.source+".Record")}, reason: ${quote(independentOf.reason)} }],`
+    : ""
   const prefix = namespace + "__"
   const titleField = object.nativeLabel
     ? model.fields.find(field => field.key === object.nativeLabel && field.kind === "text")
@@ -160,6 +166,7 @@ function modelDeclarations(object: CompanyObject) {
     ...actionRules(prefix,model, "edit", false),
   ]
   const createDecisions = [
+    `Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.reference)), 0), ${prefix}MissingField)`,
     ...requiredChecks(prefix,model.fields),
     ...createRefusals,
   ]
@@ -202,7 +209,7 @@ export const ${prefix}MissingField = Norn.refusal(${prefix}domain, { code: "miss
 export const ${prefix}RouteCondition = Norn.refusal(${prefix}domain, { code: "route_condition", status: "precondition" })
 
 export const ${prefix}Record = Norn.object(${prefix}domain, {
-  name: "Record",
+  name: "Record",${separation}
   implements: [${quote(model.steps.length ? "core.Process" : "canon.Catalog")}],
   properties: {
     ${properties(model.fields)},
@@ -215,7 +222,7 @@ ${object.history ? eventDefinition(prefix) : ""}export const ${prefix}create = N
   id: "create",
   access: ${quote(namespace + ".permissions")},
   produces: { record: ${prefix}Record${object.history ? `, event: ${prefix}StepEvent` : ""} },
-  input: { reference: T.text({ maxBytes: 120 }), ${model.fields.map(field => `${field.key}: ${fieldType(field)}`).join(", ")} },
+  input: { reference: T.text({ maxBytes: 120 }), ${model.fields.map(field => `${field.key}: ${modelFieldType(field)}`).join(", ")} },
   refusal: [${prefix}MissingField${model.rules.filter(rule => rule.on === "all" || rule.on === "create").map(rule => `, ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
   decide: ctx => ({
     refuse: [${createDecisions.join(",\n      ")}],
@@ -232,7 +239,7 @@ export const ${prefix}edit = Norn.action(${prefix}domain, {
   id: "edit",
   access: ${quote(namespace + ".permissions")},
   pins: { record: ${prefix}Record },${events}
-  input: { previous: T.int({ lo: 1, hi: 2000000000 }), ${model.fields.map(field => `${field.key}: ${fieldType(field)}`).join(", ")} },
+  input: { previous: T.int({ lo: 1, hi: 2000000000 }), ${model.fields.map(field => `${field.key}: ${modelFieldType(field)}`).join(", ")} },
   refusal: [${prefix}StaleRevision, ${prefix}EditLocked, ${prefix}RevisionExhausted, ${prefix}MissingField${model.rules.filter(rule => rule.on === "all" || rule.on === "edit").map(rule => `, ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
   decide: ctx => ({
     refuse: [${editRefusals.join(",\n      ")}],

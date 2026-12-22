@@ -1,6 +1,6 @@
-use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, iconSource, Writing, glyphDir from "./controls.contract"
-use Options, Choice, RailView, softColor, tagInk, OptionControl, PanelControl, vizColor, Well from "./registry.contract"
-use ObjectGovernance from "./object-governance.contract"
+use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, iconSource, IconMicro, Writing, glyphDir from "./controls.contract"
+use Options, Choice, RailView, softColor, tagInk, OptionControl, vizColor, Well from "./registry.contract"
+use InstalledFacts from "./type-facts.contract"
 use Viewport, Line, Island, Tool, SampleChip, PageStep, RecordLabel, GraphNode from "./app-frame.contract"
 use Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
 use RelatedType, TypeField, ObjectType, GraphLayout, OntologyIndex, SystemMark, SourceTile, mappingSummary, LinkProperty, GraphQuery, graphSlice from "./app-ontology-model.contract"
@@ -189,7 +189,7 @@ component ObjectSpace
                 view flex=1
                 if expected == ""
                   SampleChip()
-                PanelControl(options=explorerOptions(catalog.tabs), selected=tab, pick=changeTab, label=t("Object view"), tid="object-view")
+                OptionControl(options=explorerOptions(catalog.tabs), selected=tab, pick=changeTab, label=t("Object view"), tid="object-view", tabs=true)
               column flex=1 min-width=0 min-height=0 role="tabpanel" aria-label=panelLabel testId="object-panel-Records"
                 children
             else
@@ -201,7 +201,7 @@ component ObjectSpace
                         if single
                           button class=Tool press=toggleDirectory aria-label=t("Close object list") testId="close-directory" width="segment.compact" height="segment.compact"
                             image glyphDir("back", writing.dir) font-size="size.iconAction" aria-hidden=true
-                        OptionControl(options=explorerOptions(catalog.modes), selected="Types", pick=chooseMode, label=t("Ontology view"), tid="ontology-view")
+                        OptionControl(options=explorerOptions(catalog.modes), selected="Types", pick=chooseMode, label=t("Ontology view"), tid="ontology-view", tabs=true)
                       TypeSearch()
                         image glyph("search") color="ink.muted" font-size="size.iconControl" aria-hidden=true
                         input class=TextField value=term input=find placeholder=t("Type or field") aria-label=t("Find object types") flex=1 min-width=0 background-color="transparent"
@@ -246,7 +246,7 @@ component ObjectSpace
                             image glyphDir("forward", writing.dir) font-size="size.iconSmall" aria-hidden=true
                       if item.description != "" and (tab == "Relationships" or tab == "Fields")
                         text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
-                      PanelControl(options=explorerOptions(catalog.tabs), selected=tab, pick=changeTab, label=t("Object view"), tid="object-view")
+                      OptionControl(options=explorerOptions(catalog.tabs), selected=tab, pick=changeTab, label=t("Object view"), tid="object-view", tabs=true)
                       column gap=14 min-width=0 role="tabpanel" aria-label=panelLabel testId=`object-panel-${tab}`
                         if (tab == "Relationships" or (tab == "Lineage" and traceTarget == "")) and item.datasets.length > 0
                           row gap=10 flex-wrap="wrap"
@@ -271,7 +271,7 @@ component ObjectSpace
                                     text t("View all") font="type.meta" color="ink.muted"
                                     image glyphDir("forward", writing.dir) font-size="size.iconSmall" color="ink.faint" aria-hidden=true
                               TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
-                          ObjectGovernance(governance=item.governance, objectLabel=item.label, fieldCount=item.fields.length, linkCount=item.incoming.length + item.outgoing.length, mappingCount=item.mappings.length, openRecords=changeTab("Records"), openMappings=changeTab("Lineage"))
+                          InstalledFacts(facts=item.facts)
                         else if tab == "Fields"
                           text (item.fields.length == 1 ? t("1 field") : t("{count} fields", count=item.fields.length)) font="type.section" testId="field-count"
                           TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
@@ -395,7 +395,7 @@ component TypeFields
             text f.id font="type.mono" color="ink.faint" flex=1 overflow-wrap="anywhere" direction="ltr"
           if f.marking != ""
             row gap=6 align-items="center" min-height=22 padding="0 8px" border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" flex-shrink=0
-              view width=6 height=6 border-radius="radius.pill" background-color=vizColor(f.markingTone) aria-hidden=true
+              image glyph("lock") class=IconMicro color="ink.faint" aria-hidden=true
               text f.marking font="type.meta" color="ink.muted" white-space="nowrap"
           text (technical ? f.type : f.kind) font="type.meta" color="ink.faint" min-width=44 text-align="end" overflow-wrap="anywhere"
           if f.mapped > 0
@@ -665,7 +665,7 @@ component OntologyMap
   view
     column class=Island flex=1 min-height=0 testId=`graph-layout-${plan.id}`
       MapBar()
-        OptionControl(options=explorerOptions(catalog.modes), selected="Map", pick=chooseMode, label=t("Ontology view"), tid="ontology-view")
+        OptionControl(options=explorerOptions(catalog.modes), selected="Map", pick=chooseMode, label=t("Ontology view"), tid="ontology-view", tabs=true)
         column gap=4 flex=1
           text `${t("{count} of {total} types", count=visible.length, total=catalog.items.length)} · ${lines.length == 1 ? t("1 relationship") : t("{count} relationships", count=lines.length)}` testId="graph-count" color="ink.muted" font="type.meta"
         if sample
@@ -680,7 +680,7 @@ component OntologyMap
           text `${index + 1} / ${slice.total}` font="type.meta" color="ink.muted" direction="ltr"
           button class=Tool press=move(index + 1) disabled=(index + 1 >= slice.total) aria-label=t("Next map page")
             image glyphDir("forward", writing.dir) font-size="size.iconAction" aria-hidden=true
-        OptionControl(options=explorerOptions(catalog.groupings), selected=plan.id, pick=group, label=t("Group objects"), tid="graph-group")
+        OptionControl(options=explorerOptions(catalog.groupings), selected=plan.id, pick=group, label=t("Group objects"), tid="graph-group", tabs=false)
         button class=PillAction gap=7 press=toggleControls aria-expanded=controls testId="graph-filters"
           image glyph("adjust") font-size="size.iconControl" aria-hidden=true
           text (hidden.length > 0 ? t("Filters · {count} hidden", count=hidden.length) : t("Filters"))

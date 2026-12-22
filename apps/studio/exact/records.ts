@@ -1,8 +1,9 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
+import { checkModel, isRecordDate, isRecordInteger, recordTextFits, comparisonHolds, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
+import type { LimitText } from "./rule-limits.ts"
 
 const actor = (value: unknown) => typeof value === "string" && value.startsWith("user:") ? value.slice(5) : ""
 const rawText = (value: unknown) => typeof value === "string" ? value : ""
@@ -78,6 +79,18 @@ export function recordAccess(object: Pick<CompanyObject,"source"|"model"|"bindin
   }
 }
 
+const edges: Partial<Record<Comparison["operator"], { kind: "most" | "least"; shift: number }>> =
+  { le: { kind: "most", shift: 0 }, lt: { kind: "most", shift: -1 }, ge: { kind: "least", shift: 0 }, gt: { kind: "least", shift: 1 } }
+
+function brokenRule(app: AppDesign, code: string, input: Command["input"]): LimitText | undefined {
+  const rule = enforcedRules(app.model).find(item => code === modelNamespace(app) + "." + item.key)
+  const field = rule && app.model.fields.find(item => item.key === rule.field), edge = rule && edges[rule.operator]
+  if (!rule || !edge || field?.kind !== "int" || rule.other || rule.conditions?.length || (rule.kind && rule.kind !== "condition")) return undefined
+  const value = input[field.key], bound = Number(rule.value) + edge.shift
+  if (typeof value !== "number" || (edge.kind === "most" ? value <= bound : value >= bound)) return undefined
+  return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "" }
+}
+
 function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
   const createRoles = app.model.roles.filter(role => role.create)
   if (!createRoles.length) return undefined
@@ -87,6 +100,7 @@ function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
     consequence: "The new record starts in " + stageLabel(app.model.initial) + ".",
     fields: [{ key: "reference", label: "Reference", kind: "text", required: true, value: "" }, ...fieldInputs(fields)],
     command: () => { throw Error("Enter the record fields") },
+    limit: (code, _values, input) => brokenRule(app, code, input),
     commandFields: ({reference: raw, ...values}) => {
       const reference = raw?.trim() ?? ""
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(reference)) throw Error("Enter a reference using letters, numbers, dashes or underscores")
@@ -104,20 +118,22 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
     action, id: "edit-record", label: "Edit record", consequence: "Update the record fields and record who made this change.",
     optional:true,
     fields: fieldInputs(app.model.fields, row.values), command: () => { throw Error("Enter the record fields") },
+    limit: (code, _values, input) => brokenRule(app, code, input),
+    changes: input => ({ calculated: [], changes: app.model.fields.map(field => ({ key: field.key, label: field.label,
+      before: displayValue(field, row.values[field.key]), after: displayValue(field, input[field.key]) })).filter(item => item.before !== item.after) }),
     commandFields: values => command(app, "edit", row.id, { previous: revision, ...inputRecord(app.model.fields, values) }),
   }
 }
 
 export function matchesRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison) {
-  const field = fields.find(f => f.key === test.field)
-  return !!field && conditionMatches(values[test.field],field,test)
+  return comparisonHolds(values,fields,test)
 }
 
 function separationReason(app: AppDesign, action: string, values: Record<string, unknown>, context: WorkContext, independent = false) {
   const creator = values.created_by === context.actor
   const updater = values.updated_by === context.actor
   if (independent && (creator || updater)) return "A different person must take this step."
-  for (const rule of app.model.rules) {
+  for (const rule of enforcedRules(app.model)) {
     if (rule.on !== action || !rule.kind || rule.kind === "condition") continue
     if (rule.when?.length && (action === "edit" || !rule.when.every(test => matchesRecord(app.model.fields,values,test)))) continue
     if ((creator && rule.kind !== "different_updater") || (updater && rule.kind !== "different_creator")) return rule.label

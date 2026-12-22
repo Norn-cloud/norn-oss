@@ -71,6 +71,7 @@ const workspaces = [{
   name:"Test company",id:"company",environmentId:"dev",practice:false,sourcePaths:{},
   studio:{members,authors:["alex","jo"],publishers:["alex"],managers:["alex","jo"]},
 }]
+const travelReason = "A trip request and an expense claim can share a reference but require independent reviews."
 const positive = "use_a_positive_amount"
 const scope = "?orgId=company&environmentId=dev"
 const panelUrl = (app: string,section: string,item: string) => "/api/studio?" + new URLSearchParams({app,section,item})
@@ -188,6 +189,10 @@ async function setup(host: Host) {
   await alex.submit(first,"create",{title:"Expenses"})
   await assert.rejects(alex.submit(first,"create",{title:"Stale"}),/access changed/)
   assert.equal((await jo.get("apps")).apps.length,0)
+  await jo.run("apps","+records","create",{title:"Expenses"})
+  await jo.run("apps","+records","create",{title:"Travel"})
+  await assert.rejects(jo.run("test","sam","test"),/NORN-STRUCTURAL-DUPLICATE.*company_expenses\.Record.*company_travel\.Record/)
+  await jo.run("releases","@","discard",{discard:"confirm"})
   await jo.run("apps","+records","create",{title:"Private",workflow:"simple",firstField:"Supplier"})
   const simple=await jo.get("page","@","private")
   assert.equal(simple.layouts[0]?.initial,"active")
@@ -362,11 +367,22 @@ async function setup(host: Host) {
   assert((await alex.run("scenarios","@","run")).lines.at(-1)?.includes("Permission denied"))
   const design=(await alex.get("transfer","export")).fields.find(f=>f.key==="exportText")!.value
   for (const privateKey of ["scenario","examples","sampleCsv","surfaces","assignments","expense-review","Approve nine","Test only"]) assert(!design.includes(privateKey))
-  const copy={title:"Travel",id:"travel",space:"Finance",importText:design}
+  const travel={title:"Travel",id:"travel",space:"Finance",importText:design}
+  const copy={...travel,separateFrom:"company_expenses",separationReason:travelReason}
+  const unrelated=(await jo.get("transfer","export","private")).fields.find(field=>field.key==="exportText")!.value
+  await assert.rejects(alex.run("transfer","import","import",{...copy,importText:unrelated}),/record type that matches/)
+  await alex.run("transfer","import","run",{...travel,importText:unrelated})
+  await assert.rejects(alex.run("transfer","import","import",travel),/matches Expenses/)
+  await assert.rejects(alex.run("transfer","import","import",{...copy,separationReason:""}),/Explain why/)
   await assert.rejects(alex.run("transfer","import","import",{...copy,importText:"{}"}),/app file envelope is invalid/)
-  assert((await alex.run("transfer","import","run",copy)).lines.some(line=>line.includes("Unassigned roles")))
+  const transferPreview=await alex.run("transfer","import","run",copy)
+  assert(transferPreview.lines.some(line=>line.includes("Unassigned roles")))
+  assert(transferPreview.lines.includes("company_travel.Record stays separate from company_expenses.Record · "+copy.separationReason))
   assert.equal((await alex.get("apps")).apps.length,3)
   await alex.run("transfer","import","import",copy)
+  await assert.rejects(alex.run("transfer","import","import",{...copy,title:"Other",id:"other"}),/also matches Travel/)
+  const reexport=(await alex.get("transfer","export","travel")).fields.find(field=>field.key==="exportText")!.value
+  assert(!reexport.includes(travelReason) && !reexport.includes("company_expenses"))
   assert((await alex.get("access","","travel")).access?.[0]?.columns.filter(role=>role.id.startsWith("company_travel_")).every(role=>role.people===0))
   await alex.run("access","person:sam","change",{duty:"company_travel_editor"},"travel")
   await alex.run("access","person:kim","change",{duty:"company_travel_reviewer"},"travel")
@@ -491,7 +507,7 @@ async function setup(host: Host) {
   assert.equal((await alex.profile()).workApps.length,0)
   assert.equal((await sam.profile()).workApps.length,3)
   assert.equal((await sam.profile()).workHome,"@inbox")
-  assert.deepEqual(Object.keys((await sam.profile()).workApps[0]!).sort(),["accent","group","id","initialFilter","space","title"])
+  assert.deepEqual(Object.keys((await sam.profile()).workApps[0]!).sort(),["accent","group","id","initialFilter","space","title","view"])
   const samMe = await (await sam.send("/api/me",{})).json() as {workCatalog:WorkCatalog;operationPages:WorkPage[]}
   assert(!JSON.stringify(samMe).includes("Approve nine"))
   assert(!JSON.stringify(samMe).includes("Test only"))
@@ -726,6 +742,8 @@ export async function checkStudioAuthoring(shared = false) {
     assert.equal(recovered.blocks[0]?.value,"35")
     const alex = await login(host,"alex")
     assert.equal((await alex.get("releases")).release,"Release 3")
+    const travel=await alex.get("source","Record","object/company_travel")
+    assert(travel.notes.some(line=>line.includes("company_expenses.Record") && line.includes(travelReason)))
     const exported = (await alex.get("transfer","export")).fields.find(field=>field.key==="exportText")!.value
     const reuse = {id:"expenses",title:"New project",space:"People",importText:exported}
     await alex.run("apps","expenses","remove")

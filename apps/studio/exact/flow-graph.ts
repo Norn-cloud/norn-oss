@@ -1,5 +1,6 @@
 import type { AppDesign, AppField, AppStep, Comparison } from "./blueprint.ts"
 import { conditionMatches, stageLabel } from "./record-model.ts"
+import { layoutFlow, type FlowStep } from "./flow-layout.ts"
 
 export type FlowNode = {
   id: string
@@ -15,7 +16,7 @@ export type FlowNode = {
   height: number
 }
 
-export type FlowEdge = { id: string; d: string; arrow: string; tone: string; active: boolean; label:string; labelX:number; labelY:number; startX:number; startY:number; endX:number; endY:number }
+export type FlowEdge = { id: string; d: string; arrow: string; tone: string; active: boolean; label:string; labelX:number; labelY:number; labelSpan:number; startX:number; startY:number; endX:number; endY:number }
 export type FlowFact = { label:string; value:string }
 export type FlowGraph = { title: string; caption: string; facts: FlowFact[]; width: number; height: number; selected: string; empty: boolean; nodes: FlowNode[]; edges: FlowEdge[] }
 
@@ -26,27 +27,22 @@ const formatSampleValue = (value: unknown): string => {
 }
 
 const node = (id: string,kind: FlowNode["kind"],title: string,detail: string,context: string,tone: string,x: number,y: number,width = 220,height = 72,key = id): FlowNode => ({id,key,kind,title,detail,context,tone,x,y,width,height})
-const arrow = (tip: {x:number;y:number},direction: {x:number;y:number}) => {
-  const length=Math.hypot(direction.x,direction.y)||1,x=direction.x/length,y=direction.y/length
-  const base={x:tip.x-12*x,y:tip.y-12*y},side={x:-y*5,y:x*5}
-  return `M${tip.x} ${tip.y} L${base.x+side.x} ${base.y+side.y} L${base.x-side.x} ${base.y-side.y} Z`
-}
-const edge = (id: string,from: FlowNode,to: FlowNode,tone: string,fromPort = 0,toPort = 0,active = false,label = "",labelX = 0,labelY = 0): FlowEdge => {
-  let start: {x:number;y:number},end: {x:number;y:number},control: string,tangent: {x:number;y:number}
-  if (from.x === to.x) {
-    start={x:from.x+from.width/2+fromPort,y:from.y+from.height}; end={x:to.x+to.width/2+toPort,y:to.y-9}
-    const bend=Math.max(26,(end.y-start.y)*0.42)
-    control=`C${start.x} ${start.y+bend} ${end.x} ${end.y-bend}`; tangent={x:0,y:1}
-  } else if (from.x < to.x) {
-    start={x:from.x+from.width,y:from.y+from.height/2+fromPort}; end={x:to.x-9,y:to.y+to.height/2+toPort}
-    const bend=Math.max(34,(end.x-start.x)*0.45)
-    control=`C${start.x+bend} ${start.y} ${end.x-bend} ${end.y}`; tangent={x:1,y:0}
-  } else {
-    start={x:from.x,y:from.y+from.height/2+fromPort}; end={x:to.x+to.width+9,y:to.y+to.height/2+toPort}
-    const bend=Math.max(34,(start.x-end.x)*0.45)
-    control=`C${start.x-bend} ${start.y} ${end.x+bend} ${end.y}`; tangent={x:-1,y:0}
+const cardHeight = (title:string,detail:string,context:string,width:number) => {
+  const lines = (value:string,available:number) => {
+    if (!value) return 0
+    const charWidth = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(value) ? 9 : 7.5
+    return Math.max(1,Math.ceil(value.length/Math.max(10,Math.floor(available/charWidth))))
   }
-  return {id,tone,active,label,labelX,labelY,startX:start.x,startY:start.y,endX:end.x,endY:end.y,d:`M${start.x} ${start.y} ${control} ${end.x} ${end.y}`,arrow:arrow(end,tangent)}
+  const titleLines=Math.max(1,lines(title,width-68)),detailLines=Math.max(1,lines(detail,width-68)),contextLines=context ? lines(context,width-48) : 0
+  return Math.max(92,26+8+Math.max(28,titleLines*22+detailLines*19)+(contextLines ? 8+contextLines*19 : 0)+24)
+}
+
+const stageWidth = 204, actionWidth = 236
+const snugHeight = (title:string,detail:string,context:string,width:number) => Math.max(68,cardHeight(title,detail,context,width)-36)
+function placed(nodes: FlowNode[],steps: { step:FlowStep; card:FlowNode }[]) {
+  const plan = layoutFlow(nodes,steps.map(({step}) => step))
+  const all = [...nodes,...steps.map(({card}) => card)].map(card => ({...card,...plan.places.get(card.id)!}))
+  return {nodes:all,edges:plan.edges,width:plan.width,height:plan.bottom+28}
 }
 
 function candidates(field:AppField,conditions:Comparison[]):unknown[] {
@@ -136,16 +132,12 @@ export function workflowDiagnostics(app:AppDesign,stage:string):string[] {
 }
 
 export function lifecycleGraph(base:string,states:string[],initial:string,transitions:{from:string;to:string;action:string;refusal:string}[],selected:string):FlowGraph {
-  const edges:FlowEdge[]=[]
-  const nodes=states.map((state,i)=>node(base+"/state/"+state,"state",stageLabel(state),state===initial?"Initial state":"State","",state===initial?"indigo":"sky",24,24+160*i,252,116,state))
-  const positions=new Map(nodes.map(n=>[n.key,n]))
-  for (const [i,t] of transitions.entries()) {
-    const source=positions.get(t.from), target=positions.get(t.to)
-    if (!source || !target) throw Error("Unknown transition state.")
-    const id=base+"/transition/"+i
-    const action=node(id,"action",t.action,t.from+" → "+t.to,t.refusal,"violet",442,24+160*i,304,132)
-    nodes.push(action)
-    edges.push(edge(id+"/from",source,action,"neutral",0,-14,selected===id),edge(id+"/to",action,target,"neutral",14,0,selected===id))
-  }
-  return {title:"Lifecycle",caption:initial,facts:transitions.map(t=>({label:t.action,value:t.from+" → "+t.to})),width:780,height:Math.max(states.length,transitions.length)*160+40,selected,empty:false,nodes,edges}
+  const nodes=states.map(state=>node(base+"/state/"+state,"state",stageLabel(state),state===initial?"Initial state":"State","",state===initial?"indigo":"sky",0,0,stageWidth,snugHeight(stageLabel(state),"State","",stageWidth),state))
+  const steps=transitions.map((t,i)=>{
+    if (!states.includes(t.from) || !states.includes(t.to)) throw Error("Unknown transition state.")
+    const id=base+"/transition/"+i,detail=t.from+" → "+t.to
+    const card=node(id,"action",t.action,detail,t.refusal,"violet",0,0,actionWidth,snugHeight(t.action,detail,t.refusal,actionWidth))
+    return {card,step:{id,width:card.width,height:card.height,from:base+"/state/"+t.from,to:base+"/state/"+t.to,label:"",active:selected===id}}
+  })
+  return {title:"Lifecycle",caption:initial,facts:transitions.map(t=>({label:t.action,value:t.from+" → "+t.to})),...placed(nodes,steps),selected,empty:false}
 }

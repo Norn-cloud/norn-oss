@@ -19,8 +19,8 @@ export function shapeProblems(shapes: Shapes, type: string, value: unknown, file
   const found = shapes.get(type) ?? [], shape = found.find(item => item.file === file) ?? found[0]
   if (!shape) return [`${at} uses unknown shape ${type}`]
   if (!value || typeof value !== "object") return [`${at} is not ${type}`]
-  return Object.entries(shape.fields).flatMap(([key, field]) => Object.hasOwn(value, key)
-    ? shapeProblems(shapes, field, (value as Record<string, unknown>)[key], shape.file, `${at}.${key}`) : [`${at}.${key} is missing`])
+  return [...Object.keys(value).filter(key => !Object.hasOwn(shape.fields, key)).map(key => `${at}.${key} is not declared`), ...Object.entries(shape.fields).flatMap(([key, field]) => Object.hasOwn(value, key)
+    ? shapeProblems(shapes, field, (value as Record<string, unknown>)[key], shape.file, `${at}.${key}`) : [`${at}.${key} is missing`])]
 }
 
 export function assertShape(root: string, type: string, value: unknown, file: string) {

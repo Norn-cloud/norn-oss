@@ -1,4 +1,4 @@
-use vizColor, softColor, tagInk, SegmentTrack, Segment from "./registry.contract"
+use vizColor, softColor, tagInk, PillSwitch, PillItem from "./registry.contract"
 use glyph, IconControl, Writing, glyphDir from "./controls.contract"
 use StudioPress from "./intent.contract"
 
@@ -24,6 +24,7 @@ shape FlowEdge
   label: string
   labelX: number
   labelY: number
+  labelSpan: number
   startX: number
   startY: number
   endX: number
@@ -85,32 +86,12 @@ component FlowCanvas
   resource writing = exactPage() as shape Writing
   state viewMode = ""
   derive showSteps = viewMode == "steps" or (viewMode == "" and compact)
-  action showStepsView()
-    viewMode = "steps"
-  action showDiagramView()
-    viewMode = "diagram"
+  action showView(id: string)
+    viewMode = id
   view
     column flex=(compact ? "none" : "1") gap=(compact ? 12 : 0) min-width=0 min-height=0
       row gap=10 align-items="center" flex-wrap="wrap" padding=(compact ? "0" : "10px 12px") border-bottom-width=(compact ? 0 : 1) border-bottom-style="solid" border-bottom-color="line.hairline" flex-shrink=0
-        row class=SegmentTrack role="group" aria-label=t("Flow view") testId="flow-mobile-view"
-          button class=Segment press=showStepsView() aria-pressed=showSteps testId="flow-view-steps" gap=6
-            background-color=(showSteps ? "segment.active" : "transparent")
-            box-shadow=(showSteps ? "shadow.control" : "none")
-            :focus-visible
-              outline="2px solid rail.focus" outline-offset=-2
-            @media (max-width: 819px)
-              min-height=44
-            image glyph("list") font-size="size.iconControl" color=(showSteps ? "ink.primary" : "ink.muted") aria-hidden=true
-            text t("Steps") font=(showSteps ? "type.strong" : "type.row") color=(showSteps ? "ink.primary" : "ink.muted")
-          button class=Segment press=showDiagramView() aria-pressed=!showSteps testId="flow-view-diagram" gap=6
-            background-color=(!showSteps ? "segment.active" : "transparent")
-            box-shadow=(!showSteps ? "shadow.control" : "none")
-            :focus-visible
-              outline="2px solid rail.focus" outline-offset=-2
-            @media (max-width: 819px)
-              min-height=44
-            image glyph("layers") font-size="size.iconControl" color=(!showSteps ? "ink.primary" : "ink.muted") aria-hidden=true
-            text t("Diagram") font=(!showSteps ? "type.strong" : "type.row") color=(!showSteps ? "ink.primary" : "ink.muted")
+        PillSwitch(items=[PillItem(id="steps", label=t("Steps"), icon=glyph("list"), tone="", tid="flow-view-steps"), PillItem(id="diagram", label=t("Diagram"), icon=glyph("layers"), tone="", tid="flow-view-diagram")], selected=(showSteps ? "steps" : "diagram"), label=t("Flow view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=showView, tid="flow-mobile-view")
       if showSteps
         column flex=(compact ? "none" : "1") min-height=0 overflow=(compact ? "visible" : "auto") min-width=0 testId="flow-mobile-picker" aria-label=t("Choose a step") border-top-width=(compact ? 1 : 0) border-top-style="solid" border-top-color="line.hairline"
           for node in graph.nodes key=node.id
@@ -190,11 +171,10 @@ component FlowDiagram
               path d=edge.d fill="none" stroke=edgeColor(edge.tone, edge.active) stroke-width=(edge.active ? 2 : 1.25)
               path d=edge.arrow fill=edgeColor(edge.tone, edge.active)
               circle cx=edge.startX cy=edge.startY r=(edge.active ? 3.2 : 2.5) fill="surface.island" stroke=edgeColor(edge.tone, edge.active) stroke-width=(edge.active ? 1.5 : 1.1)
-              circle cx=edge.endX cy=edge.endY r=(edge.active ? 3.2 : 2.5) fill="surface.island" stroke=edgeColor(edge.tone, edge.active) stroke-width=(edge.active ? 1.5 : 1.1)
           for edge in graph.edges key=`label-${edge.id}`
             if edge.label != ""
-              view position="absolute" left=edge.labelX top=edge.labelY max-width=148 box-sizing="border-box" padding="3px 7px" border-radius="radius.row" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" pointer-events="none" testId=`flow-label-${edge.id}`
-                row gap=5 align-items="center"
+              row position="absolute" left=edge.labelX top=edge.labelY width=(edge.labelSpan > 0 ? edge.labelSpan : 148) justify-content=(edge.labelSpan > 0 ? "center" : "flex-start") pointer-events="none"
+                row gap=5 align-items="center" min-width=0 box-sizing="border-box" padding="3px 7px" border-radius="radius.row" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" testId=`flow-label-${edge.id}`
                   view width=5 height=5 flex-shrink=0 border-radius="radius.chip" background-color=edgeColor(edge.tone, edge.active)
                   text edge.label font="type.meta" color=(edge.tone == "emerald" or edge.tone == "amber" ? tagInk(edge.tone) : edge.active ? "ink.primary" : "ink.muted") overflow-wrap="anywhere" line-clamp=1
           for node in graph.nodes key=node.id

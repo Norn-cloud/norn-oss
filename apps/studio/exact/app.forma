@@ -101,14 +101,13 @@ theme
   radius.island: length = 16px
   radius.panel: length = 18px
   radius.well: length = 13px
-  radius.segmentTrack: length = 14px
-  radius.segment: length = 11px
+  radius.segmentTrack: length = 25px
+  radius.segment: length = 22px
   segment.inset: length = 3px
   segment.desktop: length = 32px
   segment.compact: length = 44px
   rail.slim: length = 60px
   rail.wide: length = 256px
-  rail.tile: length = 72px
   rail.tileHeight: length = 52px
   rail.tileIcon: length = 24px
   rail.row: length = 36px
@@ -142,6 +141,12 @@ theme
   size.row: length = 40px
   focus.ring: length = 2px
   size.stroke: length = 1.5px
+  page.side: length = 24px
+  page.foot: length = 32px
+  page.aside: length = 400px
+  chart.names: length = 48px
+  chart.tall: length = 320px
+  chart.namesTall: length = 68px
   rule.nest: length = 22px
   rule.nestDeep: length = 44px
   rule.message: length = 220px
@@ -191,6 +196,7 @@ icons
   icon.mail = icon(svg "lucide-mail.svg")
   icon.mapper = icon(svg "lucide-arrow-right-left.svg")
   icon.minus = icon(svg "lucide-minus.svg")
+  icon.money = icon(svg "lucide-banknote.svg")
   icon.moon = icon(svg "lucide-moon.svg")
   icon.more = icon(svg "lucide-ellipsis.svg")
   icon.ontology = icon(svg "lucide-network.svg")
@@ -201,6 +207,7 @@ icons
   icon.person = icon(svg "lucide-user-round.svg")
   icon.plus = icon(svg "lucide-plus.svg")
   icon.purchasing = icon(svg "lucide-shopping-cart.svg")
+  icon.quantity = icon(svg "lucide-boxes.svg")
   icon.refresh = icon(svg "lucide-refresh-cw.svg")
   icon.requests = icon(svg "lucide-clipboard-list.svg")
   icon.review = icon(svg "lucide-list-checks.svg")
@@ -209,5 +216,6 @@ icons
   icon.settings = icon(svg "lucide-settings.svg")
   icon.spaces = icon(svg "lucide-briefcase-business.svg")
   icon.sun = icon(svg "lucide-sun.svg")
+  icon.tag = icon(svg "lucide-tag.svg")
   icon.timer = icon(svg "lucide-clock-3.svg")
   icon.up = icon.send

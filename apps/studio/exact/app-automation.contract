@@ -1,7 +1,7 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use RailView, SegmentTrack, tagInk, HairlineTable from "./registry.contract"
+use RailView, tagInk, HairlineTable, PillSwitch, pillAs from "./registry.contract"
 use ReviewAlert from "./review.contract"
-use Viewport, Line, SectionTab, SampleChip, RecordLabel from "./app-frame.contract"
+use Viewport, Line, SampleChip, RecordLabel from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, SkeletonHeader, SkeletonRows from "./shell.contract"
 use ActionReceipt, ActionRefusal from "./action.contract"
 use Dataset, SheetEditor from "./app-data.contract"
@@ -210,9 +210,7 @@ component Automation
         if expected == ""
           SampleChip()
         if expected == ""
-          row class=SegmentTrack role="tablist" aria-label=t("Automation view") testId="automation-view"
-            SectionTab(label=t("Mappings"), active=(section != "Forks"), choose=selectSection("Mappings"), tid="automation-mappings")
-            SectionTab(label=t("Simulation"), active=(section == "Forks"), choose=selectSection("Forks"), tid="automation-worlds")
+          PillSwitch(items=[pillAs("automation-mappings", "Mappings", t("Mappings")), pillAs("automation-worlds", "Forks", t("Simulation"))], selected=(section == "Forks" ? "Forks" : "Mappings"), label=t("Automation view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=selectSection, tid="automation-view")
       if expected == "" and section == "Forks"
         LocalWhatIf(datasets=datasets)
       else if expected == ""

@@ -1,5 +1,9 @@
+import { enforcedRules } from "../exact/record-model.ts"
 import type { AppDesign, AppField, AppRule, AppStep, Comparison } from "../exact/blueprint.ts"
 import { matchesRecord } from "../exact/records.ts"
+import { plainComparison } from "../exact/record-model.ts"
+import { compared, fieldMeasures } from "../exact/formula.ts"
+import { boundaryValues, ruleBench, turningPoints } from "../exact/rule-table.ts"
 
 type SampleValue = string | number | boolean
 type Values = Record<string,SampleValue>
@@ -37,12 +41,12 @@ export type ExampleGoal = { selectedWhen?: "match" | "miss" }
 
 export function sampleValues(app: AppDesign, actions: string[], selected?: AppRule, refuse = false, goal: ExampleGoal = {}) {
   const fields = app.model.fields
-  const rules = app.model.rules.filter(r => r.on === "all" || actions.includes(r.on))
+  const rules = enforcedRules(app.model).filter(r => r.on === "all" || actions.includes(r.on))
   if (selected && (selected.on === "all" || actions.includes(selected.on)) && !rules.some(rule => rule.key === selected.key)) rules.push(selected)
   const required = app.model.steps.filter(s => actions.includes(s.key)).flatMap(s => s.when ?? [])
   const comparisons = [...required,...rules.flatMap(rule => [...against(rule),...rule.when ?? []])]
   const values: Values = Object.create(null)
-  const accepts = (test: Comparison) => Object.hasOwn(values,test.field) ? matchesRecord(fields,values,test) : undefined
+  const accepts = (test: Comparison) => compared(test).every(key => Object.hasOwn(values,key)) ? matchesRecord(fields,values,test) : undefined
   function possible() {
     if (required.some(test => accepts(test) === false)) return false
     const applicability = selected?.when?.map(accepts) ?? []
@@ -59,8 +63,11 @@ export function sampleValues(app: AppDesign, actions: string[], selected?: AppRu
     }
     return true
   }
+  const measures = fieldMeasures(fields), joined = comparisons.filter(test => !plainComparison(test,fields))
+  const plain = comparisons.filter(test => plainComparison(test,fields)), points = turningPoints(joined.map(test => ({...test,other:!!test.other})),ruleBench(measures))
   const inputs = fields.map(field => ({
-    field,candidates:domain(field,comparisons),priority:comparisons.filter(c => c.field === field.key).length,
+    field,candidates:[...new Set([...domain(field,plain),...points.has(field.key) ? boundaryValues(measures.find(item => item.key === field.key)!,points.get(field.key)!) as SampleValue[] : []])],
+    priority:comparisons.filter(c => compared(c).includes(field.key)).length,
   })).sort((a,b) => b.priority - a.priority)
   let budget = 8192
   function choose(i: number): boolean {
@@ -111,7 +118,7 @@ export function exclusions(app: AppDesign, action: string, inputs: Record<string
     denied.add(author)
     denied.add(editor)
   }
-  for (const rule of app.model.rules) {
+  for (const rule of enforcedRules(app.model)) {
     if (rule.on !== action || rule.when?.some(c => !matchesRecord(app.model.fields,values,c))) continue
     if (rule.kind === "different_creator" || rule.kind === "different_both") denied.add(author)
     if (rule.kind === "different_updater" || rule.kind === "different_both") denied.add(editor)

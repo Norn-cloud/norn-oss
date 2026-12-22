@@ -2,7 +2,7 @@ import { fill, isolate } from "./area-text.ts"
 import { localDate, localInstant } from "./record-model.ts"
 
 export type Table = Readonly<Record<string, string>>
-export type Words = { names: ReadonlySet<string>; labels: Table }
+export type Words = { names: ReadonlySet<string>; labels: Table; ours?: boolean }
 export const noWords: Words = { names: new Set(), labels: {} }
 
 const slot = /\{([a-z]+)\}/g
@@ -28,11 +28,11 @@ const apart = (text: string, separator: string) => text.split(RegExp(separator +
 export function phraseBook(table: Table) {
   const patterns = Object.keys(table).filter(key => key.search(slot) >= 0)
     .map(key => ({ key, weight: key.replace(slot, "").length,
-      form: RegExp("^" + key.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(slot, (_, name: string, at: number, form: string) => "(?<" + name + ">" + (name === "count" ? "\\d+" : form[at - 1] === "“" ? "[^”\\n]+?" : /^(?:kinds|details)$/.test(name) ? ".+?" : /s$/.test(name) ? "[^·\\n]+?" : "[^·,\\n]+?") + ")") + "$") }))
+      form: RegExp("^" + key.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(slot, (_, name: string, at: number, form: string) => "(?<" + name + ">" + (name === "count" ? "\\d+" : form[at - 1] === "“" ? "[^”\\n]+?" : /^(?:kinds|details)$/.test(name) ? ".+?" : /s$/.test(name) ? "[^·\\n]+?" : "(?:[^·,\\n]|,(?=\\d))+?") + ")") + "$") }))
     .sort((a, b) => b.weight - a.weight)
 
-  function word(text: string, { names, labels }: Words) {
-    return names.has(text) ? undefined : Object.hasOwn(table, text) ? table[text] : Object.hasOwn(labels, text) ? labels[text] : arabicDate(text)
+  function word(text: string, { names, labels, ours }: Words) {
+    return !ours && names.has(text) ? undefined : Object.hasOwn(table, text) ? table[text] : Object.hasOwn(labels, text) ? labels[text] : arabicDate(text)
   }
 
   function paired(text: string, words: Words) {
@@ -50,7 +50,7 @@ export function phraseBook(table: Table) {
     for (const separator of [" · ", " → "]) if (apart(text, separator).length > 1) return split(text, separator, part => detail(part, words))
     for (const lead of ["only when ", "when "]) if (text.startsWith(lead) && Object.hasOwn(table, lead.trim())) return table[lead.trim()] + " " + detail(text.slice(lead.length), words)
     const parts = text.split(/ (and|or) /), said = parts.map((part, index) => say(part, index % 2 ? noWords : words))
-    return parts.length > 1 && said.every((part, index) => part !== parts[index] || words.names.has(part)) ? said.join(" ") : say(text, words)
+    return parts.length > 1 && said.every((part, index) => part !== parts[index] || words.names.has(part)) ? said.join(" ").replace(/ و (?=\S)/g, " و") : say(text, words)
   }
 
   function split(text: string, separator: string, each: (part: string) => string) {
@@ -62,7 +62,7 @@ export function phraseBook(table: Table) {
   return say
 
   function say(text: string, words: Words = noWords): string {
-    if (!text || words.names.has(text)) return text
+    if (!text || (!words.ours && words.names.has(text))) return text
     for (const lead of ["! ", "Saved. "]) if (text.startsWith(lead)) return (table[lead.trim()] ?? lead.trim()) + " " + say(text.slice(lead.length), words)
     const exact = word(text, words)
     if (exact !== undefined) return exact
@@ -79,9 +79,11 @@ export function phraseBook(table: Table) {
     return list(text, words)
   }
 
-  function shaped(text: string, words: Words) {
+  function shaped(text: string, whole: Words) {
+    const words = { ...whole, ours: false }
+    const several = /\. (?=[A-Z“])/.test(text)
     for (const { key, form } of patterns) {
-      const slots = text.endsWith(".") && key.endsWith("}") ? undefined : form.exec(text)?.groups
+      const slots = (key.endsWith("}") && text.endsWith(".")) || (several && !/\. |\{details\}/.test(key)) ? undefined : form.exec(text)?.groups
       if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : name === "details" ? detail(value, words) : name === "input" ? say(value[0]!.toUpperCase() + value.slice(1), noWords) : value.split(" · ").map(part => list(part, words)).join(" · ")])), isolate)
     }
     return undefined

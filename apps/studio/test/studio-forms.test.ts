@@ -3,7 +3,7 @@ import { FormRefusal } from "../scripts/studio-form-errors.ts"
 import { refusalText } from "../scripts/studio-text.ts"
 import { ruleHarness } from "./rule-harness.ts"
 
-const passive = ["publish", "review", "discard", "start", "stop", "export", "undo", "rebase", "restore", "try", "keep"]
+const passive = ["publish", "review", "discard", "start", "stop", "export", "undo", "rebase", "restore", "try", "keep", "past"]
 const sections = ["apps", "transfer", "model", "page", "surfaces", "blocks", "views", "data", "rules", "vocabulary", "roles", "groups"]
 const raw = /RegExp|Expected |Missing key|JSON Parse|\["|\[\d+\]|is not a function|^[a-z]+\.[a-z]|Enter a [aeiou]/
 

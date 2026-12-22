@@ -1,5 +1,5 @@
 use glyph, IconAction, IconLarge, IconSmall, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use Workspace, RailView, softColor, tagInk, StatusPill, vizColor, Well from "./registry.contract"
+use Workspace, RailView, softColor, tagInk, StatusPill, vizColor, Well, PillSwitch, pill from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use Viewport, Line, Island, Tool, PageStep, RecordButton, RecordLabel, GraphNode from "./app-frame.contract"
 use PageNotice, Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
@@ -271,7 +271,7 @@ component DetailTabs
     small: bool
   slot
   view
-    row padding=(small ? "0 14px" : "0 26px") gap=(small ? 14 : 24) border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid"
+    row padding=(small ? "0 14px" : "0 26px")
       children
 
 component DetailBody
@@ -596,11 +596,7 @@ component RecordExplorer
                       button class=Tool press=select("") aria-label=t("Close record")
                         image glyph("close") class=IconAction aria-hidden=true
                   DetailTabs(small=small)
-                    for tab in detail.tabs key=tab.id
-                      button min-height="segment.compact" press=openSection(tab.id) aria-pressed=(section == tab.id) padding="8px 0 12px" border-width=0 border-style="solid" border-bottom-width=2 border-color=(section == tab.id ? tagInk(page.tone) : "transparent") background-color="surface.island" color=(section == tab.id ? tagInk(page.tone) : "ink.muted") cursor="pointer"
-                        :focus-visible
-                          outline="2px solid rail.focus" outline-offset=-2
-                        text (!page.sample and tab.id == "History" and !page.reads.history ? t("Version") : sectionTerm(tab.id)) font="type.strong"
+                    PillSwitch(items=detail.tabs.map(tab => pill(tab.id, (!page.sample and tab.id == "History" and !page.reads.history ? t("Version") : sectionTerm(tab.id)))), selected=section, label=t("Record sections"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=openSection, tid="record-sections")
                   DetailBody(small=small)
                     if section == "Overview" and item.state != "Unknown"
                       row align-items="center" gap=8
@@ -905,9 +901,12 @@ component Evidence
               text t("No source was recorded for this value.") font="type.row" color="ink.muted"
             case some(trace)
               if trace.status == "earlier"
-                text t("Origin unknown. This field did not change in the latest 32 versions.") font="type.row" color="ink.muted"
+                text t("The origin of this value can’t be shown. Older changes may exist.") font="type.row" color="ink.muted"
               else if trace.status == "absent"
-                text t("No change to this field appears in the record history.") font="type.row" color="ink.muted"
+                text t("No origin to show.") font="type.row" color="ink.muted"
+              else if trace.status == "hidden"
+                text t("A source was reported with the latest change to this field, but you can’t see it.") font="type.row" color="ink.muted"
+                text trace.recordedAt font="type.meta" color="ink.muted"
               else if trace.status == "undeclared"
                 text t("No readable source declaration accompanies the latest change to this field.") font="type.row" color="ink.muted"
                 if trace.recordedAt != ""
@@ -1054,16 +1053,14 @@ component HistoryTimeline
         text t("Recorded history") font="type.strong" flex=1
         text t("Effective time unavailable") font="type.meta" color="ink.muted"
       if page.reads.changes
-        text t("Logical time orders commits. It does not tell you when the source event occurred. Reported sources are the writer’s declarations.") font="type.meta" color="ink.muted"
+        text t("Times show when Norn recorded each change, not when the source event occurred. Reported sources are the writer’s declarations.") font="type.meta" color="ink.muted"
       else
         text t("This cell records when each version was committed. It does not expose a separate effective-time history.") font="type.meta" color="ink.muted"
       if !current(result)
         Skeleton(still=viewport.prefersReducedMotion, tid="history-loading")
           for step in [1, 2, 3] key=step
-            TimelineStep(tone="viz.track")
-              SkeletonLine(size="strong", width=(step == 2 ? "34%" : "42%"))
-              SkeletonLine(size="meta", width="58%")
-              SkeletonLine(size="meta", width="36%")
+            SkeletonLine(size="strong", width=(step == 2 ? "34%" : "42%"))
+            SkeletonLine(size="meta", width="58%")
       else if failed(result)
         text t("History unavailable in this workspace.") font="type.row" color="ink.muted"
       else
@@ -1072,34 +1069,22 @@ component HistoryTimeline
             text t("History unavailable in this workspace.") font="type.row" color="ink.muted"
           case some(timeline)
             if timeline.events.length == 0
-              text t("No readable version history.") font="type.row" color="ink.muted"
+              text t("No changes to show.") font="type.row" color="ink.muted"
             else
               column gap=0
                 for event in timeline.events key=event.id
-                  TimelineStep(tone="viz.violet")
-                    row gap=8 align-items="center" flex-wrap="wrap"
-                      text event.writer font="type.strong" flex=1
-                      text t("Version {count}", count=event.version) font="type.mono" color="ink.muted"
-                    text t("{time} · Commit {commit}", time=event.recordedAt, commit=event.commit) font="type.meta" color="ink.muted"
+                  column gap="space.sm" min-width=0 padding-top="space.lg" padding-bottom="space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
+                    row gap="space.md" align-items="center" flex-wrap="wrap"
+                      text event.writer font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
+                    text (event.version > 0 ? t("{time} · Commit {commit}", time=event.recordedAt, commit=event.commit) : event.recordedAt) font="type.meta" color="ink.muted"
                     if event.source != "Source details unavailable"
                       text t("Source: {source}", source=event.source) font="type.row"
                       if event.document != ""
                         text t("Document: {name}", name=event.document) font="type.meta" color="ink.muted"
-                      text t("Mapping: {name}", name=event.mapping) font="type.meta" color="ink.muted"
+                      if event.mapping != ""
+                        text t("Mapping: {name}", name=event.mapping) font="type.meta" color="ink.muted"
               if timeline.truncated
-                text t("Earlier versions were omitted by the history limit.") font="type.meta" color="ink.muted"
-
-component TimelineStep
-  props
-    tone: string
-  slot
-  view
-    row gap=12 min-height=92
-      column width=18 align-items="center"
-        view width=9 height=9 border-radius="radius.chip" background-color=tone margin-top=6
-        view flex=1 width=1 background-color="line.hairline"
-      column flex=1 gap=7 padding-bottom=18
-        children
+                text t("Older changes may exist.") font="type.meta" color="ink.muted"
 
 component RecordAssistant
   props

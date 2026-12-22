@@ -1,8 +1,10 @@
+import type { DetailLayers } from "./generated-detail.ts"
 import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import { isArabic } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
-import type { RecordGroup, RecordLifecycle, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
+import type { ChangeText, LimitText } from "./rule-limits.ts"
+import type { RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
@@ -121,6 +123,7 @@ export type WorkFormField = {
   value: string
   unit?: string
   unitFrom?: string
+  now?: string
   hint?: string
   code?: string
   detail?: string
@@ -144,6 +147,7 @@ export type Offer = {
   fields?: WorkFormField[]
   choices?: { id: string; name: string }[]
   optional?: boolean
+  blocked?: boolean
   primary?: boolean
   recovery?: boolean
   effects?: WorkEffect[]
@@ -157,15 +161,19 @@ export type Offer = {
   commandFields?: (values: Record<string, string>) => Command | Promise<Command>
   supply?: (values: Record<string, string>) => Promise<Record<string, string>>
   review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
+  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => LimitText | undefined
+  changes?: (input: Command["input"]) => { changes: ChangeText[]; calculated: string[] }
 }
 
 export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"
-export type Fact = { id?: string; label: string; value: string; reading?: string }
+export type Fact = { id?: string; label: string; value: string; reading?: string; technical?: boolean }
 export type WorkHighlight = { id: string; label: string; value: string; tone?: Tone; money?: boolean }
 export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
 export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
 
 export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
+
+export type RecordSteps = { reference: string; revision: number; stages?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>> }
 
 export type WorkItem = {
   id: string
@@ -189,10 +197,15 @@ export type WorkItem = {
   reveals?: Reveal[]
   groups?: RecordGroup[]
   lifecycle?: RecordLifecycle
+  lane?: string
+  aside?: string
+  moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string
+  steps?: RecordSteps
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
+  layers?: () => Promise<DetailLayers>
   history: WorkEvent[]
   offers: Offer[]
 }
@@ -206,6 +219,7 @@ export type WorkList = {
   importHint?: string
   table?: { columns: TableColumn[]; rows: TableRow[] }
   shape?: Cardinality
+  lanes?: RecordState[]
   offers: Offer[]
 }
 

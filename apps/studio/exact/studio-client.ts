@@ -1,5 +1,6 @@
 import { studioNavigation } from "./studio-navigation.ts"
 import { accountProfile } from "./dashboard.ts"
+import { emptyPast } from "./rule-table.ts"
 import type { Outcome, StudioPanel } from "./studio-view.ts"
 import { record, type Send } from "./work-session.ts"
 
@@ -45,9 +46,9 @@ export async function studioEdit(send: Send,...args: [pin: string, app: string, 
   try {
     const data = await request(send,[pin,app,section,item,typeof locale === "string" ? locale : ""],{stamp,input})
     if (data.ok !== true || !Array.isArray(data.lines)) throw Error("Refresh to confirm whether the command completed.")
-    return {...data as Outcome,field:"",trace:(data as Outcome).trace ?? []}
+    return {...data as Outcome,field:"",trace:(data as Outcome).trace ?? [],past:(data as Outcome).past ?? emptyPast()}
   } catch (error) {
     return {ok:false,outcome:"",stopped:"",observed:"",checks:[],app,section,item,field:error instanceof Refused ? error.field : "",message:error instanceof Error ? error.message : "Check the connection and reload.",
-      restart:false,lines:[],samples:[],trace:[]}
+      restart:false,lines:[],samples:[],trace:[],past:emptyPast()}
   }
 }

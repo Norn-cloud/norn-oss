@@ -146,7 +146,7 @@ component LayoutCanvas
               for block in preview.blocks.filter(item => item.kind == "count" or item.kind == "total" or item.kind == "list") key=block.id
                 button press=pick(block.id) testId=`layout-block-${block.id}` flex=1 min-width=(compact ? 114 : 150) box-sizing="border-box" display="flex" flex-direction="column" align-items="flex-start" justify-content="center" gap=3 padding="5px 14px" border-width=0 position="relative" background-color=(block.selected ? "rail.wash" : "transparent") color="ink.primary" text-align="start" cursor="pointer"
                   view position="absolute" width=(block.selected ? 2 : 1) inset-inline-start=0 top=6 bottom=6 background-color=(block.selected ? "ink.primary" : "line.hairline")
-                  text block.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  text (block.label == "Untitled block" ? t("Untitled block") : block.label) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                   if block.kind == "list"
                     text block.value font="type.strong" overflow-wrap="anywhere"
                   else
@@ -165,7 +165,7 @@ component LayoutCanvas
                 button class=WorkListEntry press=selectRecord(row.id) aria-pressed=row.selected aria-label=t("Select sample {name}", name=row.title) testId=`layout-row-${row.id}` background-color=(row.selected ? "surface.well" : "surface.island")
                   if row.selected
                     view position="absolute" width=2 top=12 bottom=12 inset-inline-start=0 border-radius="radius.mark" background-color="ink.primary"
-                  WorkListLabel(initials=row.initials, title=row.title, amount=row.amount, amountLabel=row.amountLabel, status=row.status, tone="indigo", reference=row.id)
+                  WorkListLabel(initials=row.initials, title=row.title, amount=row.amount, amountLabel=row.amountLabel, status=row.status, tone="indigo", reference=row.id, aside="")
               if preview.next != "" or preview.previous != ""
                 row align-items="center" padding="8px 0" padding-inline-start=14 padding-inline-end=10 gap=5
                   text `${preview.start + 1}–${preview.start + preview.rows.length} / ${layout.rows.length}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" direction="ltr" flex=1
@@ -201,7 +201,7 @@ component LayoutCanvas
                   row gap=14 flex-wrap="wrap" min-width=0
                     for block in featured key=block.id
                       button class=WorkHighlightBox press=pick(block.id) testId=`layout-block-${block.id}` display="flex" flex-direction="column" align-items="flex-start" text-align="start" background-color=(block.selected ? "rail.wash" : "surface.subtle") border-color=(block.selected ? "rail.focus" : "line.hairline") color="ink.primary" cursor="pointer"
-                        text block.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                        text (block.label == "Untitled block" ? t("Untitled block") : block.label) font="type.row" color="ink.muted" overflow-wrap="anywhere"
                         text block.value font="type.value" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
                     for fact in preview.highlights key=fact.id
                       column class=WorkHighlightBox
@@ -210,7 +210,7 @@ component LayoutCanvas
                 WorkProgress(progress=preview.progress)
                 for block in preview.blocks.filter(item => item.kind == "instruction") key=block.id
                   button press=pick(block.id) testId=`layout-block-${block.id}` display="flex" flex-direction="column" gap=4 padding="12px 15px" border-radius="radius.well" text-align="start" border-width=1 border-style="solid" border-color=(block.selected ? "rail.focus" : "transparent") background-color=(block.selected ? "rail.wash" : "surface.well") color="ink.primary" cursor="pointer"
-                    text block.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                    text (block.label == "Untitled block" ? t("Untitled block") : block.label) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                     text block.value font="type.row" overflow-wrap="anywhere"
                 WorkFacts(other=facts)
               case none

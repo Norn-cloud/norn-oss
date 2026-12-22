@@ -132,7 +132,7 @@ function connector(from:FlowNode,to:FlowNode,type:string,selected:string):FlowEd
     labelX=rail-44
     labelY=(mid+entry)/2-13
   }
-  return {...ports,id:from.id+"/handoff/"+to.id,d,arrow,tone:from.tone,active:from.id===selected||to.id===selected,label:prettyKey(type),labelX,labelY}
+  return {...ports,id:from.id+"/handoff/"+to.id,d,arrow,tone:from.tone,active:from.id===selected||to.id===selected,label:prettyKey(type),labelX,labelY,labelSpan:0}
 }
 
 function graphFor(app:Active["app"],actions:ReturnType<typeof pageActions>,info:Map<string,ActionInfo>,selected:string,facts:FlowGraph["facts"],dutyLabel:(id:string)=>string):FlowGraph {

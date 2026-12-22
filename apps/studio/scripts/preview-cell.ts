@@ -1,4 +1,5 @@
 import { sampleOrders } from "../exact/samples.ts"
+import { previewOrigin } from "./preview-origin.ts"
 import { installedAction, purchasingRead, scopedPath } from "../exact/installed.ts"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
@@ -101,8 +102,8 @@ export function purchasingCell(home: string) {
   }
   return async (request: Request) => {
     const origin = request.headers.get("origin")
-    const local = "http://127.0.0.1:8765"
-    if (request.headers.get("host") !== "127.0.0.1:8765" || (origin && origin !== local) ||
+    const local = previewOrigin()
+    if (request.headers.get("host") !== new URL(local).host || (origin && origin !== local) ||
         (request.method !== "GET" && (request.method !== "POST" || origin !== local ||
           request.headers.get("content-type") !== "application/json" || Number(request.headers.get("content-length") ?? Infinity) > 512)))
       return Promise.resolve(reply(403, "refused"))
@@ -122,7 +123,7 @@ export function previewCell(home: string) {
   return async (req: Request, verb: string) => {
     const deny = (status: number) => new Response(null, { status })
     if (!existsSync(join(dir, "cash-desk.ts"))) return deny(503)
-    if (req.method !== "POST" || req.headers.get("origin") !== "http://127.0.0.1:8765" ||
+    if (req.method !== "POST" || req.headers.get("origin") !== previewOrigin() ||
         req.headers.get("content-type") !== "application/json" || Number(req.headers.get("content-length") ?? Infinity) > 1024 ||
         !["", "/preflight", "/snapshot"].includes(verb)) return deny(403)
     const raw = await req.json().catch(() => null)

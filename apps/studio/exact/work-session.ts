@@ -1,6 +1,6 @@
 import { WorkCatalogSchema } from "./studio-boundary.ts"
 import { decodeStrict, WorkClockSchema } from "./studio-schema.ts"
-import { modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
+import { appIcon, modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
 import { boundFinanceAdapter } from "./finance-adapter.ts"
 import { viewMetrics } from "./record-views.ts"
 import { recordsAdapter } from "./records.ts"
@@ -11,9 +11,14 @@ import { businessDay, pendingName, type CellRow, type WorkAdapter, type WorkCont
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { completeDesk, generatedPages } from "./work-generated.ts"
-import { hasLocale, localizeModel, withDesks, type MemberModel } from "./generated-model.ts"
+import type { GeneratedBudget } from "./budget-model.ts"
+import { hasLocale, localizeModel, withDesks, type GeneratedDecision, type MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { speaker, spoken } from "./work-words.ts"
+
+export function deskIcon(designs: readonly Pick<AppDesign, "id" | "icon" | "kind">[], id: string) {
+  return appIcon(designs.find(design => design.id === id) ?? { kind: id === "receivables" || id === "cash-count" ? id : "records" })
+}
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>
 export const record = (value: unknown): value is Record<string, unknown> =>
@@ -126,7 +131,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], say:(text: string) => text }
+    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -135,7 +140,7 @@ const labelTables = new Map<string, Promise<Record<string, string>>>()
 
 function memberModel(value: unknown, revision: string): MemberModel {
   if (!record(value) || value.format !== "norn-member-model/1" || value.revision !== revision || !Array.isArray(value.domains) ||
-      !Array.isArray(value.objects) || !Array.isArray(value.actions) || value.objects.length > 400 || value.actions.length > 2000)
+      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || value.objects.length > 400 || value.actions.length > 2000)
     throw Error("Invalid member model")
   return value as MemberModel
 }
@@ -176,7 +181,7 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   if (!model) return active
   const taken = new Set(active.pages.map(page => page.id))
   const desks = active.pages.map(page => ({ id: page.id, source: page.source, actions: page.bindings.map(binding => binding.action) }))
-  const build = (source: MemberModel) => generatedPages(withDesks(source, desks)).filter(entry => !taken.has(entry.page.id))
+  const build = (source: MemberModel) => generatedPages(withDesks(source, desks), active.pages.map(page => deskIcon(active.designs, page.id))).filter(entry => !taken.has(entry.page.id))
   let shown = model, built = build(model)
   const area = view.page === undefined ? "" : [...active.pages, ...built.map(entry => entry.page)].find(page => page.id === view.page)?.source.split(".")[0]
   const english = sameLanguage(view.locale, "en")
@@ -195,10 +200,11 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
   return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
-    generatedApps: built.map(entry => entry.app), say }
+    approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, shown.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? ""])),
+    generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, say }
 }
 
-export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false) {
+export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
@@ -221,34 +227,41 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
     for (const [index, raw] of data.records.entries()) {
       if (!record(raw) || raw.objectType !== type || raw.scope !== scope || typeof raw.withheld !== "boolean")
         throw Error("Record outside collection")
-      const id = text(raw.id)
+      const id = unreadable && typeof raw.id === "string" ? raw.id : text(raw.id)
       if (seen.has(id)) throw Error("Repeated record")
       seen.add(id)
       if (raw.withheld || raw.suppressed) {
         incomplete = true
         continue
       }
-      if (!Number.isSafeInteger(raw.version) || Number(raw.version) < 1 || !record(raw.values) ||
-          !Array.isArray(raw.withheldProperties) || (raw.masked !== undefined && !record(raw.masked)))
-        throw Error("Invalid visible record")
-      const masked = raw.masked ?? {}
-      const withheld = raw.withheldProperties.map(text)
-      if (withheld.length || (requireUnmasked && Object.keys(masked).length)) incomplete = true
-      const hidden = new Set([...withheld, ...Object.keys(masked)])
-      const revealable = Object.entries(masked).flatMap(([key, info]) =>
-        record(info) && info.revealable === true && !withheld.includes(key) ? [key] : [])
-      const values = Object.fromEntries(Object.entries(raw.values).flatMap(([key, value]) => {
-        if (hidden.has(key)) return []
-        const number = numbers.get("/records/" + index + "/values/" + member(key))
-        if (number !== undefined) {
-          if (/^-?(0|[1-9]\d*)$/.test(number) && Number.isSafeInteger(value)) return [[key, value]]
-          if (/^-?(0|[1-9]\d*)\.\d+$/.test(number)) return [[key, number]]
-          throw Error("Unrepresentable number")
-        }
-        return [[key, value]]
-      }))
-      rows.push({ id, version: Number(raw.version), values, revealable,
-        state: typeof values.status === "string" ? values.status : "" })
+      try {
+        text(id)
+        if (!Number.isSafeInteger(raw.version) || Number(raw.version) < 1 || !record(raw.values) ||
+            !Array.isArray(raw.withheldProperties) || (raw.masked !== undefined && !record(raw.masked)))
+          throw Error("Invalid visible record")
+        const masked = raw.masked ?? {}
+        const withheld = raw.withheldProperties.map(text)
+        if (withheld.length || (requireUnmasked && Object.keys(masked).length)) incomplete = true
+        const hidden = new Set([...withheld, ...Object.keys(masked)])
+        const revealable = Object.entries(masked).flatMap(([key, info]) =>
+          record(info) && info.revealable === true && !withheld.includes(key) ? [key] : [])
+        const values = Object.fromEntries(Object.entries(raw.values).flatMap(([key, value]) => {
+          if (hidden.has(key)) return []
+          const number = numbers.get("/records/" + index + "/values/" + member(key))
+          if (number !== undefined) {
+            if (/^-?(0|[1-9]\d*)$/.test(number) && Number.isSafeInteger(value)) return [[key, value]]
+            if (/^-?(0|[1-9]\d*)\.\d+$/.test(number)) return [[key, number]]
+            throw Error("Unrepresentable number")
+          }
+          return [[key, value]]
+        }))
+        rows.push({ id, version: Number(raw.version), values, revealable,
+          state: typeof values.status === "string" ? values.status : "" })
+      } catch (error) {
+        if (!unreadable) throw error
+        incomplete = true
+        unreadable.push(raw)
+      }
     }
     if (data.next === null) {
       if (approximate ? seen.size < count : seen.size !== count) throw Error("Incomplete record page")
@@ -362,6 +375,8 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
   } catch { return { gate: "", ...noDraft } }
 }
 
+export type ReadShare = Map<string, ReturnType<typeof readRows>>
+
 type NameMemory = { pin: string; known: Map<string, { name: string; until: number }>; asked: Map<string, Promise<void>> }
 let remembered: NameMemory = { pin: "", known: new Map(), asked: new Map() }
 const nameMemory = (pin: string) => remembered.pin === pin ? remembered : remembered = { pin, known: new Map(), asked: new Map() }
@@ -372,7 +387,7 @@ export async function workNames(pin: string, _shown: string) {
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
-  {snapshot,detail = "",locale = "en",settled = false}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean} = {}) {
+  {snapshot,detail = "",locale = "en",settled = false,shared}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean; shared?: ReadShare} = {}) {
   const confirm = () => currentWork(send,adapters,expected,{locale,page:id})
   let reading = 0, confirmed: ReturnType<typeof confirm> | undefined
   const check = () => {
@@ -461,7 +476,8 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     },
     read: async type => {
       if (!type.startsWith(adapter.namespace + ".")) throw Error("Wrong application")
-      const pages = readRows(read, active.org + "/" + active.env, type)
+      const pages = shared?.get(type) ?? readRows(read, active.org + "/" + active.env, type)
+      shared?.set(type,pages)
       reading++
       const data = await pages.finally(() => { reading-- })
       incomplete ||= data.incomplete
