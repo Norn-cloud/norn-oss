@@ -420,7 +420,20 @@ function placed(action: Action) {
   }
 }
 
-export function applySourceRules(modules: readonly SourceModule[], edits: readonly SourceRule[]): SourceModule[] {
+export const ruleLabels = (namespace: string) => namespace + ".rule_labels.labels"
+const labelList = ({ domain, namespace }: Reading, entries: string) => "\nexport const Rule_labels_" + namespace + " = Norn.lexicon(" + domain + ", { id: \"rule_labels\", requiredLocales: [\"en\"], reviewStatus: \"needs_review\", entries: [" + entries + "] })\n"
+
+function keepLabels(module: SourceModule, installed: ReadonlySet<string>): SourceModule {
+  const reading = read(module)
+  return !reading || !installed.has(ruleLabels(reading.namespace)) || reading.constants.has("Rule_labels_" + reading.namespace) ? module
+    : { ...module, source: module.source + labelList(reading, "") }
+}
+
+export function applySourceRules(modules: readonly SourceModule[], edits: readonly SourceRule[], installed: ReadonlySet<string> = new Set()): SourceModule[] {
+  return editedSources(modules, edits).map(module => keepLabels(module, installed))
+}
+
+function editedSources(modules: readonly SourceModule[], edits: readonly SourceRule[]): SourceModule[] {
   if (!edits.length) return [...modules]
   const left = new Set(edits)
   const changed = modules.map(module => {
@@ -465,7 +478,7 @@ export function applySourceRules(modules: readonly SourceModule[], edits: readon
       }
       if (reading.refusals.size && [...reading.refusals.values()].some(item => item.code === edit.key)) throw Error("The source already has a rule named “" + edit.key + "”.")
       if (edit.off) continue
-      const name = "Rule_" + edit.key
+      const name = "Rule_" + reading.namespace + "_" + edit.key
       if (!/^[a-z][a-z0-9_]{0,40}$/.test(edit.key) || reading.constants.has(name)) throw Error("Give the rule “" + edit.label + "” a different message.")
       declarations.push({ at: Math.min(...targets.map(action => action.statement.getStart(reading.file))), text: "export const " + name + " = Norn.refusal(" + reading.domain + ", { code: " + quote(edit.key) + ", status: \"precondition\" })\n" })
       named.push({ code: edit.key, label: edit.label })
@@ -488,7 +501,7 @@ export function applySourceRules(modules: readonly SourceModule[], edits: readon
 function relabelled(reading: Reading, named: readonly { code: string; label: string }[]) {
   const { lexicon } = reading, locales = lexicon?.locales.length ? lexicon.locales : ["en"]
   const written = named.map(({ code, label }) => "{ target: { kind: \"refusal\", code: " + quote(reading.namespace + "." + code) + " }, label: { " + locales.map(locale => quote(locale) + ": " + quote(label)).join(", ") + " } }")
-  if (!lexicon) return [{ from: reading.module.source.length, to: reading.module.source.length, text: "\nexport const Rule_labels = Norn.lexicon(" + reading.domain + ", { id: \"rule_labels\", requiredLocales: [\"en\"], reviewStatus: \"needs_review\", entries: [" + written.join(", ") + "] })\n" }]
+  if (!lexicon) return [{ from: reading.module.source.length, to: reading.module.source.length, text: labelList(reading, written.join(", ")) }]
   const fresh: string[] = [], patches: { from: number; to: number; text: string }[] = []
   for (const [at, { code }] of named.entries()) {
     const old = lexicon.refusals.get(reading.namespace + "." + code)

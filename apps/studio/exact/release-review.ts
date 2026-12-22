@@ -79,7 +79,8 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
       const { fits, refused, freed } = waiting, total = fits.length + refused.length
       if (fits.length) lines.push(line(at("fits"), say("Waiting now: {count} of {total} fit the new rule ({names}).", { count: amount(fits.length), total: amount(total), names: joined(fits) }), { tone: "good" }))
       if (refused.length) lines.push(line(at("held"), say("Waiting now: {count} of {total} do not fit the new rule ({names}).", { count: amount(refused.length), total: amount(total), names: joined(refused) }), { tone: "wrong" }))
-      lines.push(freed.length ? line(at("opened"), say("The rule in force holds these back today: {names}.", { names: joined(freed) }), { tone: "good" }) : line(at("opened"), say("The rule in force holds none of them back today."), { tone: "quiet" }))
+      if (freed.length) lines.push(line(at("opened"), say("The rule in force holds these back today: {names}.", { names: joined(freed) }), { tone: "good" }))
+      else if (past.added === past.refused) lines.push(line(at("opened"), say("The rule in force holds none of them back today."), { tone: "quiet" }))
     }
     return [...none, ...lines, ...missed(past).map((text, index) => line(at("missed/" + index), text, { tone: "quiet" }))]
   })

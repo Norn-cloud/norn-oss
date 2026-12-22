@@ -6,7 +6,7 @@ import type { CellRow } from "../exact/work-items.ts"
 import type { SourceModule } from "./source-modules.ts"
 import { applySourceRules, conditionSource, editedRow, readSourceRules, rowTest, sameTest, type SourceObject, type SourceRow } from "./source-rules.ts"
 import { choice, fieldValue, stableKey, yesNo, type Context, type Form, type Values } from "./studio-form.ts"
-import { emptyMessage, FormRefusal } from "./studio-form-errors.ts"
+import { messageText } from "./studio-form-errors.ts"
 import { observeRules, type RuleProbe } from "./studio-trace.ts"
 
 export type SourcePast = { place: "test" | "published"; person: string; rows: CellRow[]; broken: number }
@@ -200,14 +200,12 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
       case "live": return { ...row, off: value !== "true" }
       case "either": return { ...row, either: value === "yes" }
       case "label":
-        if (!value) throw Error(emptyMessage)
-        return { ...row, label: value }
+        return { ...row, label: messageText(value) }
       default: throw Error("Reload the table before changing this cell.")
     }
   }))
   f.action("add", "Add rule", v => {
-    const label = fieldValue(v, "edit.label"), on = fieldValue(v, "edit.row"), base = stableKey(label)
-    if (!label) throw new FormRefusal(emptyMessage, "edit.label")
+    const label = messageText(fieldValue(v, "edit.label")), on = fieldValue(v, "edit.row"), base = stableKey(label)
     if (!on.split("+").every(action => actions.some(entry => entry.id === action))) throw Error("Choose when this rule applies.")
     const taken = new Set([...rows, ...object.locked].map(entry => entry.key))
     let key = base
