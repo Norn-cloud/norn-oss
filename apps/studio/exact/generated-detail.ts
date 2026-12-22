@@ -17,10 +17,11 @@ export type DetailBar = { id: string; label: string; shown: string; share: numbe
 export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailLayers = {
   icon: string; lead: string; leadLabel: string; leadField: string; figureField: string; visual: "" | "limit" | "part" | "pair" | "locked"; label: string; other: string
-  limit: LimitData; parts: PartsData; marks: MarksData; bars: DetailBar[]; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines
+  limit: LimitData; parts: PartsData; marks: MarksData; bars: DetailBar[]; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines; listed: DetailLines
 }
 
-export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; compare: string[]; quiet: string[]; made: string[]; stamped: string[] }
+export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; compare: string[]; quiet: string[]; list: DetailList | null; made: string[]; stamped: string[] }
+export type DetailList = { object: string; by: string; from: string; field: string; value: string; note: string }
 export type Figure = { value: Reading; show: Show }
 
 const inner = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? inner(type.inner) : type
@@ -75,10 +76,12 @@ export type FactSource = { key: string; label: string; text: string; kind: Detai
 
 const quota = { amount: 2, date: 2, person: 2, other: 2 } as const
 
+const zero = (value: unknown) => value !== null && value !== undefined && value !== "" && Number(value) === 0
+
 export function chosenFacts(object: GeneratedObject, row: CellRow, reads: readonly string[], skip: ReadonlySet<string>, title: string, source: (field: GeneratedField) => FactSource | null): FactSource[] {
   const family = (field: GeneratedField): keyof typeof quota => field.person ? "person" : ["date", "instant"].includes(inner(field.type).kind) ? "date" : ["int", "decimal", "quantity"].includes(inner(field.type).kind) ? "amount" : "other"
   const { facts: declared, made, stamped } = object.detail
-  const usable = object.fields.filter(field => !field.technical && !(object.detail.quiet.includes(field.key) && Number(row.values[field.key] ?? 0) === 0) && !skip.has(field.key) && field.key !== object.title && !single(field) && inner(field.type).kind !== "currency" && !object.fields.some(other => other.money?.currency === field.key && !other.money.via) && (declared.includes(field.key) || !routine.test(field.key) || field.person))
+  const usable = object.fields.filter(field => !field.technical && !(object.detail.quiet.includes(field.key) && zero(row.values[field.key])) && !skip.has(field.key) && field.key !== object.title && !single(field) && inner(field.type).kind !== "currency" && !object.fields.some(other => other.money?.currency === field.key && !other.money.via) && (declared.includes(field.key) || !routine.test(field.key) || field.person))
   const order = ["amount", "date", "person", "other"]
   const wanted = [...new Set([...reads, ...made])], started = (field: GeneratedField) => field.person && field.key === "created_by"
   const place = (field: GeneratedField) => started(field) && wanted.some(key => object.fields.find(item => item.key === key)?.person) ? 0.5 : wanted.includes(field.key) ? wanted.indexOf(field.key) : stamped.includes(field.key) ? 900 : 100 + order.indexOf(family(field)) * 100 + object.fields.indexOf(field)
@@ -129,7 +132,7 @@ export function detailEvents(events: readonly TraceEvent[], now: number, locale:
   const told = (event: TraceEvent) => events.some(other => other.title === event.title && other.by === event.by && (other.at.includes("T") || other.at === event.at && source(other) < source(event)))
   const shown = events.filter(event => event.at && (event.at.includes("T") || !told(event))).slice(0, detailLimits.events)
   return timelineData(shown.map((event): TimelineInput => ({ id: event.id, at: event.at.includes("T") ? Date.parse(event.at) : event.at, title: event.title, detail: event.by, initials: event.by ? recordInitials(event.by) : "",
-    icon: "activity", tone: "neutral", refused: false, fold: "" })), { now, open: [], locale, foldTitle: () => "", grouped: false })
+    icon: "activity", tone: "neutral", refused: false, fold: "" })), { now, open: [], locale, foldTitle: () => "", grouped: false, seconds: false })
 }
 
 export function detailTrend(object: GeneratedObject, row: CellRow, rows: readonly CellRow[], currencyOf: (row: CellRow, field: GeneratedField) => string, locale: string): { field: string; data: TrendData } | null {

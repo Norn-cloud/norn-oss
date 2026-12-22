@@ -151,6 +151,7 @@ export const AppletSpecSchema = Schema.Struct({
       icons: Schema.optionalKey(Schema.Record(Field, Label)),
       trend: Schema.optionalKey(Schema.Struct({ field: Field, by: Field })),
       compare: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(2), Schema.isMaxLength(4))),
+      list: Schema.optionalKey(Schema.Struct({ object: Name, by: Field, from: Field, field: Field, value: Label, note: Field })),
       quiet: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimits.facts))),
       running: Schema.optionalKey(Schema.Struct({ field: Field, states: Schema.Record(Schema.String, Schema.Struct({ since: Field, seconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })), late: Schema.String })) })),
     })),
@@ -443,7 +444,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
       entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [],
-      detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, compare: [...override?.detail?.compare ?? []], quiet: [...override?.detail?.quiet ?? []], made: [], stamped: [] },
+      detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, compare: [...override?.detail?.compare ?? []], quiet: [...override?.detail?.quiet ?? []], list: override?.detail?.list ?? null, made: [], stamped: [] },
       running: override?.detail?.running ?? null,
     })
   }
@@ -871,7 +872,7 @@ type ObjectSpec = NonNullable<AppletSpec["objects"]>[string]
 const without = <T extends object, K extends keyof T>(value: T, ...keys: K[]): Omit<T, K> =>
   Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key as K))) as Omit<T, K>
 
-function fittedObject(type: string, item: ObjectSpec, object: GeneratedObject, actions: readonly GeneratedAction[], refuse: (problem: Error) => void): ObjectSpec {
+function fittedObject(type: string, item: ObjectSpec, object: GeneratedObject, objects: ReadonlyMap<string, GeneratedObject>, actions: readonly GeneratedAction[], refuse: (problem: Error) => void): ObjectSpec {
   const fields = new Map(object.fields.map(field => [field.key, field]))
   const held = (key: string) => fields.has(key) || void refuse(Error("The applet names a field that " + type + " does not have: " + key))
   const open = (key: string) => held(key) && (!fields.get(key)!.marking || void refuse(Error("A protected value cannot lead " + type)))
@@ -891,12 +892,22 @@ function fittedObject(type: string, item: ObjectSpec, object: GeneratedObject, a
     } else if (labels) next.entry = { ...item.entry, labels: Object.fromEntries(Object.entries(labels).filter(([key]) => held(key))) }
   }
   if (item.detail) {
-    const { lead, facts, icons, trend, running, compare, quiet } = item.detail, detail: Draft<NonNullable<ObjectSpec["detail"]>> = { ...item.detail }
+    const { lead, facts, icons, trend, running, compare, quiet, list } = item.detail, detail: Draft<NonNullable<ObjectSpec["detail"]>> = { ...item.detail }
     if (lead && !open(lead)) delete detail.lead
     if (facts) detail.facts = facts.filter(held)
     if (icons) detail.icons = Object.fromEntries(Object.entries(icons).filter(([key]) => held(key)))
     if (trend && ![trend.field, trend.by].every(open)) delete detail.trend
     if (compare && !compare.every(open)) delete detail.compare
+    if (list) {
+      const from = objects.get(list.object), told = new Map(from?.fields.map(field => [field.key, field])), keys = [list.by, list.field, list.note], own = fields.get(list.from)
+      if (!own || own.marking || keys.some(key => !told.has(key)) || !enumValues(told.get(list.field)!.type).includes(list.value)) {
+        refuse(Error("The applet cannot list " + list.object + " on " + type))
+        delete detail.list
+      } else if (keys.some(key => told.get(key)!.marking)) {
+        refuse(Error("A protected value cannot be listed on " + type))
+        delete detail.list
+      }
+    }
     if (quiet) detail.quiet = quiet.filter(open)
     if (running) {
       const told = enumValues(fields.get(running.field)?.type ?? { kind: "text" })
@@ -929,7 +940,7 @@ export function fittedApplet(raw: unknown, artifacts?: readonly unknown[]): { sp
   const full = projectModel(artifacts), objects = new Map(full.objects.map(object => [object.type, object])), actions = new Map(full.actions.map(action => [action.id, action]))
   if (spec.objects) spec.objects = Object.fromEntries(Object.entries(spec.objects).flatMap(([type, item]) => {
     const object = objects.get(type)
-    if (object) return [[type, fittedObject(type, item, object, full.actions, refuse)]]
+    if (object) return [[type, fittedObject(type, item, object, objects, full.actions, refuse)]]
     refuse(Error("The applet names an object that is not installed: " + type))
     return []
   }))

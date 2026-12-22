@@ -114,6 +114,7 @@ shape DetailLayers
   events: TimelineData
   onward: DetailOnward[]
   lines: DetailLines
+  listed: DetailLines
 
 shape WorkRow
   id: string
@@ -446,12 +447,13 @@ component RecordLines
   props
     lines: DetailLines
     openLink: action
+    tid: string
   state all = false
   action expand
     all = true
   view
     if lines.items.length > 0
-      column gap="space.sm" min-width=0 testId="record-lines"
+      column gap="space.sm" min-width=0 testId=tid
         row gap="space.md" align-items="baseline" min-width=0
           text lines.label font="type.strong" role="heading" aria-level=2 min-width=0 overflow-wrap="anywhere"
           text formatNumber(lines.count, "decimal") font="type.meta" color="ink.muted"
@@ -473,7 +475,7 @@ component RecordLines
                     view class=Dot background-color=vizColor(line.tone) aria-hidden=true
                     text line.status font="type.meta" color="ink.muted" white-space="nowrap"
         if lines.more.length > 0 and !all
-          button class=WorkLink align-self="flex-start" padding-left=0 padding-right=0 press=expand testId="record-lines-all"
+          button class=WorkLink align-self="flex-start" padding-left=0 padding-right=0 press=expand testId=`${tid}-all`
             text t("Show all")
 
 component RecordOverview
@@ -504,7 +506,8 @@ component RecordOverview
             image glyph("timer") class=IconControl color="ink.muted" aria-hidden=true
             text (waiting + " · " + t("Needs a different person.")) font="type.row" color="ink.primary" min-width=0 overflow-wrap="anywhere"
         RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal, explain=explain)
-        RecordLines(lines=layers.lines, openLink=openLink)
+        RecordLines(lines=layers.listed, openLink=openLink, tid="record-listed")
+        RecordLines(lines=layers.lines, openLink=openLink, tid="record-lines")
       if layers.facts.length > 0
         view display="grid" grid-template-columns="repeat(auto-fill, minmax(148px, 1fr))" gap="16px 14px" grid-auto-flow="dense" align-content="start" min-width=0 testId="record-facts"
           @media (min-width: 1190px)
