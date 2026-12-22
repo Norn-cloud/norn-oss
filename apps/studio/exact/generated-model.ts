@@ -1,6 +1,7 @@
 import { BudgetSpecSchema, projectBudget, readableBudgets, type GeneratedBudget } from "./budget-model.ts"
 import * as Schema from "effect/Schema"
 import { decodeStrict } from "./studio-schema.ts"
+import { workTints, type WorkPage } from "./studio-boundary.ts"
 import type { WorkEffect } from "./work-items.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
@@ -58,6 +59,7 @@ export type GeneratedObject = {
   sign: string
   desk: string
   group: string
+  tint: WorkPage["accent"]
   consumption: string
   entry: { field: string; value: string } | null
   lifecycle: GeneratedLifecycle | null
@@ -437,7 +439,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       type, domain: type.split(".")[0]!, label, plural: word("plural:" + type) ?? pluralLabel(label), fields, key, keys, title,
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
-      primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
+      primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", tint: workTints[0], consumption: text(object.consumption),
       entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [],
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
     })
@@ -550,6 +552,10 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     own.sort((a, b) => (order.indexOf(a.type) + 1 || 1e6) - (order.indexOf(b.type) + 1 || 1e6) || a.label.localeCompare(b.label))
     return { id, label: word("domain:" + id) ?? domainLabel(id), objects: own.map(object => object.type) }
   })
+  const appOf = (object: GeneratedObject) => object.group || object.domain
+  const placed = new Set([...grouped.flatMap(group => group.objects), ...domains.flatMap(domain => domain.objects)])
+  const apps = [...new Set([...placed].flatMap(type => listed.filter(object => object.type === type).map(appOf)))]
+  for (const object of listed) object.tint = workTints[apps.indexOf(appOf(object)) % workTints.length]!
   const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).flatMap(decision => attempt(() => projectDecision(decision, rows, objects, actions, word))))
   const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).flatMap(budget => attempt(() => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id)))))
   return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets, broken }

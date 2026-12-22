@@ -90,7 +90,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], pin
   const request: Send = (path, init) => send("/api/host" + scopedPath(path, query), {
     ...init, cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { ...init.headers, "x-norn-session": active.session, "x-norn-revision": active.revision } })
-  const get = async (path: string) => readText(await request(path, {}), "Read unavailable")
+  const get = async (path: string) => readText(await request(path, {}), Error("Read unavailable"))
   return { active, send, request, get }
 }
 

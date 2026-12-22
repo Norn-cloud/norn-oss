@@ -207,10 +207,10 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
 class RecordsMoved extends Error {}
 const movedWait = 5_000
 
-export async function readText(response: Response, unavailable: string) {
+export async function readText(response: Response, unavailable: Error) {
   if (response.ok) return response.text()
   const refusal: unknown = response.status === 409 ? await response.json().catch(() => null) : null
-  throw record(refusal) && refusal.code === "object.snapshot_moved" ? new RecordsMoved(unavailable) : Error(unavailable)
+  throw record(refusal) && refusal.code === "object.snapshot_moved" ? new RecordsMoved(unavailable.message) : unavailable
 }
 
 export async function readRows(...args: Parameters<typeof readOnce>) {
@@ -435,7 +435,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     return send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
   }
   async function read(path: string) {
-    return readText(await request(path, {}), "Read unavailable")
+    return readText(await request(path, {}), Error("Read unavailable"))
   }
   let incomplete = false, hideAt = 0
   const names = new Map<string, string>(), waiting = new Set<string>(), memory = nameMemory(active.pin)

@@ -184,7 +184,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
           const response=await fetch((active?.origin ?? origin)+scopedPath(path,query.toString()),{
             method:"GET",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10_000),headers:{authorization:"Bearer "+token},
           })
-          return readText(response,"The records could not be read. Try again.")
+          return readText(response,Error("The records could not be read. Try again."))
         },target.id+"/"+target.environmentId,type,undefined,false,unreadable)
         if (page.approximate) throw Error("The records could not be counted exactly. Try again.")
         return {rows:page.rows,unreadable}

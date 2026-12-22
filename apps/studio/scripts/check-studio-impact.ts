@@ -95,7 +95,7 @@ for (const page of [
 }
 for (const [code,moves,answers] of [["object.snapshot_moved",0,true],["object.snapshot_moved",3,true],["definitions.changed",1,false]] as const) {
   let left=moves
-  const read=readRows(async ()=>readText(left-->0 ? Response.json({code},{status:409}) : Response.json(snapshot),"Read unavailable"),scope,objectType,undefined,true)
+  const read=readRows(async ()=>readText(left-->0 ? Response.json({code},{status:409}) : Response.json(snapshot),Error("Read unavailable")),scope,objectType,undefined,true)
   if (answers) assert.equal((await read).rows.length,snapshot.records.length)
   else await assert.rejects(read,/Read unavailable/)
 }
