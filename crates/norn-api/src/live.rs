@@ -698,7 +698,18 @@ impl LiveSession {
         cell: &dyn LiveCell,
         actor: Option<LocalActor>,
     ) -> Vec<Outgoing> {
-        if self.actor != actor {
+        self.hold(reads, cell, actor);
+        self.pulse(reads, cell)
+    }
+
+    pub fn hold(
+        &mut self,
+        reads: &LiveReads,
+        cell: &dyn LiveCell,
+        actor: Option<LocalActor>,
+    ) -> bool {
+        let changed = self.actor != actor;
+        if changed {
             for subscription in self.subscriptions.values_mut() {
                 let question = Question {
                     actor: actor.clone(),
@@ -708,6 +719,6 @@ impl LiveSession {
             }
             self.actor = actor;
         }
-        self.pulse(reads, cell)
+        changed
     }
 }
