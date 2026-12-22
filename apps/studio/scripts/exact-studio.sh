@@ -117,6 +117,10 @@ if [[ "$mode" == prepare-native ]]; then
   '
   exit 0
 fi
+if [[ "$mode" == check || "$mode" == proof ]]; then
+  EXACT_PREVIEW_PORT=$(bun "$source_dir/../scripts/preview-origin.ts")
+  export EXACT_PREVIEW_PORT
+fi
 prebuilt=${EXACT_STUDIO_PREBUILT_ONLY:-0}
 case "$prebuilt" in
   0|1) ;;
@@ -248,7 +252,8 @@ bun -e '
     const flags = args.slice(args.indexOf("--") + 1)
     const preview = ["stage","pack","proof","check"].includes(mode) || (mode === "dev" && process.env.EXACT_LOCAL_PREVIEW === "1")
     const live = "https://studio.example.invalid"
-    const parsed = new URL(preview ? "http://127.0.0.1:8765" : process.env.EXACT_STUDIO_ORIGIN || live)
+    const { previewOrigin, usualPreview } = await import(join(dir, "../scripts/preview-origin.ts"))
+    const parsed = new URL(preview ? previewOrigin() : process.env.EXACT_STUDIO_ORIGIN || live)
     if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search ||
         parsed.hash || parsed.username || parsed.password) throw Error("EXACT_STUDIO_ORIGIN must be a bare http(s) origin")
     const origin = parsed.origin
@@ -267,7 +272,7 @@ bun -e '
         const app = readFileSync(source, "utf8")
         const grant = "net.fetch " + live
         if (app.split(grant).length !== 2) throw Error("Unexpected Studio grant")
-        writeFileSync(tmp, app.replace(grant, "net.fetch " + origin))
+        writeFileSync(tmp, app.replace(grant, "net.fetch " + origin).split(usualPreview).join(origin))
       } else if (file === "app.ts" && process.env.EXACT_STUDIO_ORIGIN) {
         const app = readFileSync(source, "utf8")
         if (!app.includes(live)) throw Error("Unexpected Studio origin")
