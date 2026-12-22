@@ -75,7 +75,7 @@ async function sameLabelDuties(alex:Client,kim:Client) {
   const right="object/company_right"
   const offersSeparation=async ()=>(await alex.get("apps",right)).controls.some(control=>control.id==="separate")
   assert(!await offersSeparation())
-  await assert.rejects(review(),/In Apps.*NORN-STRUCTURAL-DUPLICATE.*company_left\.Record.*company_right\.Record/)
+  await assert.rejects(review(),/In Pages.*NORN-STRUCTURAL-DUPLICATE.*company_left\.Record.*company_right\.Record/)
   const unrelated=await alex.get("apps","object/company_suppliers")
   assert(!unrelated.controls.some(control=>control.id==="separate"))
   assert(!unrelated.fields.some(field=>field.key==="separateFrom"))

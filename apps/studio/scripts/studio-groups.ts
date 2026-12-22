@@ -116,7 +116,7 @@ export function groups(f: Form, ctx: Active) {
 
   f.note("People · "+(group.members.map(id=>`${identity(ctx,id)} · ${id}`).join(" · ")||"None"))
   f.note("Roles · "+(group.duties.map(id=>dutyLabel(ctx,id)).join(" · ")||"None"))
-  f.note("Each role applies to every member and every app bound to that company role. Removing one source preserves direct or group access from elsewhere.")
+  f.note("Each role applies to every member and every page bound to that company role. Removing one source preserves direct or group access from elsewhere.")
   const removals=[...group.members.map(id=>choice(JSON.stringify(["member",id]),`Person · ${identity(ctx,id)}`)),
     ...remove.map(item=>choice(JSON.stringify(["duty",item.id]),`Role · ${item.label}`)),
     choice(JSON.stringify(["group"]),`Group · Delete ${group.label} and its grants`)]

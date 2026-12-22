@@ -54,7 +54,7 @@ function authorizedDesigns(app: AppDesign, roles: string[]) {
       if (!block) throw Error("Missing page block")
       return block
     })
-    designs.push({...app,id:page.id,title:page.title,accent:page.accent,space:page.space,icon:page.icon,size:page.size,
+    designs.push({...app,id:page.id,title:page.title,accent:page.accent,space:page.space,place:page.place,app:page.app,mark:page.mark ?? "app",icon:page.icon,size:page.size,
       titleField:page.titleField,summaryField:page.summaryField,blocks,sourceId:app.id,initialFilter:page.view ? "view:" + page.view : "all"})
   }
   return designs

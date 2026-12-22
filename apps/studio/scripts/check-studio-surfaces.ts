@@ -1,10 +1,11 @@
 import { projectOf, dutyOf, projectionOf } from "./studio-ontology.ts"
 import assert from "node:assert/strict"
-import type { AppDesign, Blueprint, SharedPage } from "../exact/blueprint.ts"
+import { tileOf, type AppDesign, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import { checkSurfaces, surfaces } from "./studio-surfaces.ts"
 import { makeDesign, checkAccessChange } from "./studio-project.ts"
 import { form } from "./studio-form.ts"
+import { markOf, savePlace } from "./studio-places.ts"
 
 const memberIds=["alex","sam","kim"]
 const people=memberIds.map(id=>({id,name:id}))
@@ -68,7 +69,7 @@ for (const [invalid,message] of [
 ] as Array<[SharedPage,RegExp]>) {
   assert.throws(()=>checkSurfaces({...project,apps:[{...app,surfaces:[invalid]}]}),message)
 }
-assert.throws(()=>checkSurfaces({...project,apps:[{...app,surfaces:Array.from({length:24},(_,index)=>page(app,{id:"shared-"+index,title:"Shared "+index}))}]}),/24 app and shared page routes/)
+assert.throws(()=>checkSurfaces({...project,apps:[{...app,surfaces:Array.from({length:24},(_,index)=>page(app,{id:"shared-"+index,title:"Shared "+index}))}]}),/24 pages, shared pages included/)
 assert.doesNotThrow(()=>checkSurfaces({...project,apps:[{...app,surfaces:Array.from({length:23},(_,index)=>page(app,{id:"shared-"+index,title:"Shared "+index}))}]}))
 
 const panel=panelFor(app),formForApp=form(panel)
@@ -95,4 +96,26 @@ assert.throws(()=>checkSurfaces(projectOf([{...template,surfaces:[page(template,
 const duplicates=projectWith(appDesign())
 duplicates.apps.push({...projectionOf(appDesign()),space:"Finance",id:"other-leaves"})
 assert.throws(()=>checkSurfaces(duplicates),/distinct title/)
+const company={spaces:[{id:"operations",label:"Operations"},{id:"finance",label:"Finance"}],
+  apps:[{id:"supply",label:"Supply",icon:"supply" as const,space:"operations"},{id:"group.treasury",label:"Treasury",icon:"treasury" as const,space:"finance"}]}
+const starts=[{},{place:"finance"},{app:"group.treasury",place:"finance"},{app:"gone",place:"gone"}]
+let placed=0
+for (const start of starts) for (const space of company.spaces) {
+  for (const target of [{app:"+new",name:"Rosters"},{app:"+new",name:""},{app:"+new",name:"Team"},...company.apps.filter(item=>item.space===space.id).map(item=>({app:item.id,name:""}))]) {
+    const project=projectOf([{...appDesign(),space:"Team",...start}]),mate=project.apps[0]!,next={...projectionOf(appDesign()),id:"next",title:"Next page",space:"App"}
+    const said={place:space.id,app:target.app,space:target.name,mark:"chat"}
+    project.apps.push(next)
+    savePlace({project,company},next,said)
+    const own=company.apps.find(item=>item.id===target.app),name=own?.label ?? (target.name || next.title),shares=!own && start.app!=="group.treasury" && name==="Team" && tileOf(mate,company).space===space.id
+    assert.deepEqual(tileOf(next,company),own ? {id:own.id,space:own.space} : tileOf({space:name,place:space.id},company),"a page lands in the space and app its form named")
+    assert.equal(tileOf(next,company).space,space.id)
+    assert.equal(tileOf(next,company).id===tileOf(mate,company).id,own ? own.id===start.app : shares,"pages share a tile only when the form chose it")
+    assert.equal(markOf(project,next),own ? own.icon : shares ? markOf(project,mate) : "chat","an existing app keeps its icon")
+    checkSurfaces(projectOf([{...appDesign(),surfaces:[page(app,{space:next.space,...(next.place && {place:next.place}),...(next.app && {app:next.app})})]}]))
+    placed++
+  }
+}
+assert.throws(()=>savePlace({project,company},{...projectionOf(app)},{place:"finance",app:"supply",space:"",mark:"app"}),/in this space/)
+assert.throws(()=>savePlace({project,company},{...projectionOf(app)},{place:"elsewhere",app:"+new",space:"",mark:"app"}),/company’s spaces/)
+process.stdout.write(`Page placement checked for ${placed} choices of space and app.\n`)
 process.stdout.write("Shared page checks passed for typed source, audience counts, existing roles and record fields, template limits, unique routes and titles, and save/remove-safe drafts.\n")

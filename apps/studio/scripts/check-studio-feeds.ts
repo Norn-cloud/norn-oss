@@ -104,7 +104,7 @@ assert(restrictedPanel.notes.some(note=>note.includes("Assign permission is requ
 const noSource={...target,id:"standalone",feed:undefined}
 const emptyPanel=panelFor(noSource),emptyForm=form(emptyPanel)
 feeds(emptyForm,{app:noSource,project:{...project,apps:[noSource]},people,editor,dir:""})
-assert(emptyPanel.heading.includes("No source app available"))
+assert(emptyPanel.heading.includes("No source page available"))
 assert(!emptyPanel.controls.some(control=>control.id==="save"))
 
 const brokenTarget={...target,feed:undefined}
