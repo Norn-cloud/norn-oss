@@ -204,6 +204,7 @@ export type WorkItem = {
   when?: RecordDates
   apart?: string
   icon?: string
+  initials?: string
   moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string
