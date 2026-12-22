@@ -21,7 +21,7 @@ export type OriginChange = {
 }
 export type OriginUse = { id: string; kind: "action" | "field" | "view" | "count"; label: string; how: "checks" | "reads" | "changes" | "currency" | "counts" | "shows" | "adds" | "calculates" }
 
-export type OriginDetail = { id: "type" | "record" | "field" | "action" | "version" | "commit"; text: string }
+export type OriginDetail = { id: "type" | "record" | "field" | "action" | "version" | "commit" | "limit-then" | "limit-now"; text: string }
 
 type Section<T> = { state: KnownState; items: T[]; more: boolean }
 
@@ -34,6 +34,8 @@ export type ValueOrigin = {
   learnedAt: Known
   method: { state: KnownState; kind: OriginMethod; name: string; version: string; steps: OriginStep[] }
   limits: LimitLine[]
+  asked: boolean
+  capped: { applies: boolean; kind: string }
   inputs: Section<OriginInput>
   sources: Section<OriginSource>
   changes: Section<OriginChange>
@@ -46,6 +48,7 @@ export type OriginRef = { kind: string; source: string; type: string; id: string
 
 export const noRef: OriginRef = { kind: "", source: "", type: "", id: "", field: "", commit: 0, at: "" }
 export const originLimit = 240
+export const noCap = { applies: false, kind: "" }
 
 export const shown = (text: string): Known => ({ state: "shown", text })
 export const known = (state: Exclude<KnownState, "shown">): Known => ({ state, text: "" })
@@ -77,6 +80,6 @@ export function valueRef(raw: unknown): ValueRef {
 
 export function unavailableOrigin(): ValueOrigin {
   return { available: false, label: "", subject: "", value: known("unavailable"), trueAt: known("unavailable"), learnedAt: known("unavailable"),
-    method: { state: "unavailable", kind: "stored", name: "", version: "", steps: [] }, limits: [], inputs: section("unavailable"),
+    method: { state: "unavailable", kind: "stored", name: "", version: "", steps: [] }, limits: [], asked: false, capped: noCap, inputs: section("unavailable"),
     sources: section("unavailable"), changes: section("unavailable"), uses: section("unavailable"), record: { type: "", id: "" }, technical: [] }
 }
