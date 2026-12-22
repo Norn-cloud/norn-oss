@@ -118,17 +118,18 @@ async function chatPage(send: Send, adapters: readonly WorkAdapter[], pin: strin
   const messages = await Promise.all(rows.map(async (row, index) => {
     const at = new Date(moment(row, "sent_at")), before = rows[index - 1], sender = text(row, "sender"), day = dayName(at, now, locale), kind = text(row, "attached")
     const joined = !!before && text(before, "sender") === sender && at.getTime() - moment(before, "sent_at") < together && dayName(new Date(moment(before, "sent_at")), now, locale) === day
-    return { day, id: row.id, number: count(row, "number"), sender: name(sender), initials: recordInitials(name(sender)), tone: tones[people.indexOf(sender) % tones.length]!, mine: sender === active.actor, lead: !joined,
+    const line = { id: row.id, number: count(row, "number"), sender: name(sender), initials: recordInitials(name(sender)), tone: tones[people.indexOf(sender) % tones.length]!, mine: sender === active.actor, lead: !joined,
       time: clock.format(at), words: text(row, "words"), edited: text(row, "edited_at") !== "", deleted: row.values.deleted === true,
       cards: kind === "record" || kind === "page" ? [await card({ kind, type: text(row, "attached_type"), id: text(row, "attached_id") })] : [] }
+    return { day, line }
   }))
-  const days = messages.reduce<{ id: string; label: string; messages: typeof messages }[]>((all, message) => {
-    if (all.at(-1)?.label === message.day) all.at(-1)!.messages.push(message)
-    else all.push({ id: message.id, label: message.day, messages: [message] })
+  const days = messages.reduce<{ id: string; label: string; messages: (typeof messages)[number]["line"][] }[]>((all, { day, line }) => {
+    if (all.at(-1)?.label === day) all.at(-1)!.messages.push(line)
+    else all.push({ id: line.id, label: day, messages: [line] })
     return all
   }, [])
   return { state: "ready", id, title: text(chat, "title"), canWrite: chats.canStart, opener: text(chat, "opened_by") === active.actor, archived: text(chat, "status") === "archived",
-    older: sent.incomplete, last: messages.at(-1)?.number ?? 0, lastMine: messages.at(-1)?.mine ?? false,
+    older: sent.incomplete, last: messages.at(-1)?.line.number ?? 0, lastMine: messages.at(-1)?.line.mine ?? false,
     about: text(chat, "about_id") ? [await card({ kind: "record", type: text(chat, "about_type"), id: text(chat, "about_id") })] : [], days }
 }
 
