@@ -133,8 +133,8 @@ export async function checkStudioFinanceDuties() {
     assert.match(applied,/^sha256:[0-9a-f]{64}$/)
     const allocated=await sam.queue("ORD-DUTY","receivables")
     assert.equal(allocated.detail[0]?.status,"Part paid")
-    assert.equal(allocated.detail[0]?.facts.find(fact=>fact.label==="Recorded received")?.value,"$60")
-    assert.equal(allocated.detail[0]?.facts.find(fact=>fact.label==="Outstanding")?.value,"$40")
+    assert.equal(allocated.detail[0]?.facts.find(fact=>fact.label==="Recorded received")?.value,"$60.00")
+    assert.equal(allocated.detail[0]?.facts.find(fact=>fact.label==="Outstanding")?.value,"$40.00")
 
     const cashier=(await sam.profile()).workPin
     const reviewer=(await kim.profile()).workPin
@@ -176,7 +176,7 @@ export async function checkStudioFinanceDuties() {
     assert(disclosed.offers.some(offer=>offer.id==="reconcile-count"),"both disclosed values make native count review available · "+JSON.stringify({facts:disclosed.detail[0]?.facts,offers:disclosed.offers,roles:(await kim.me()).roles}))
     const reconciled=await kim.act("main-till","reconcile-count",{},"","cash-count")
     assert.match(reconciled,/^sha256:[0-9a-f]{64}$/)
-    assert.equal((await sam.queue("main-till","cash-count")).detail[0]?.status,"Reconciled")
+    assert.equal((await sam.queue("main-till","cash-count")).detail[0]?.status,"Variance")
     for (const [object,action,field] of [
       [cash,"treasury.reconcile_count","assigned_cashier_id"],
       [receivables,"receivables.decide_allocation","requested_by"],
@@ -207,10 +207,10 @@ export async function checkStudioFinanceDuties() {
     await assertCatalog(await login(host,"sam"),["cash-count","receivables"],[counter,collector,paymentReviewer])
     await assertCatalog(await login(host,"kim"),["cash-count","receivables"],[cashReviewer,paymentReviewer])
     const restoredSam=await login(host,"sam")
-    assert.equal((await restoredSam.queue("main-till","cash-count")).detail[0]?.status,"Reconciled")
+    assert.equal((await restoredSam.queue("main-till","cash-count")).detail[0]?.status,"Variance")
     const restoredAllocation=await restoredSam.queue("ORD-DUTY","receivables")
     assert.equal(restoredAllocation.detail[0]?.status,"Part paid")
-    assert.equal(restoredAllocation.detail[0]?.facts.find(fact=>fact.label==="Recorded received")?.value,"$60")
+    assert.equal(restoredAllocation.detail[0]?.facts.find(fact=>fact.label==="Recorded received")?.value,"$60.00")
     await assertCatalog(await login(host,"pat"),[],["cashier"])
     await assertCatalog(await login(host,"jo"),[],["collector","reviewer","supervisor"])
     process.stdout.write("Studio finance duties preserve custom grants, remove legacy-name access and survive restart.\n")

@@ -32,6 +32,7 @@ use super::{BootFailure, boot_durable_cell, local_scope};
 
 mod guest;
 mod keyed_view;
+mod saved_input;
 
 const ISSUER: &str = "https://studio.test";
 const Q_DEV: &str = "orgId=org_demo&environmentId=dev";
@@ -988,6 +989,9 @@ fn check_native_replay(
         json!({"weight":mapping["fields"]["weight"]})
     );
     assert!(history["versions"][1]["reportedSource"].is_null());
+    for version in 0..2 {
+        assert_eq!(history["versions"][version]["reportedSourceHidden"], false);
+    }
     assert!(!lineage.body.contains("user:u1"));
     let historical = send("/v2/actions/serve.create", token, body);
     assert_eq!(

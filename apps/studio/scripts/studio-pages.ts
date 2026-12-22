@@ -16,6 +16,7 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
   const templates = [
     entry("+records","Record app","Start with a new company object","Custom"),
     ...available.map(pack=>entry(pack.key,pack.first.title,pack.summary,"Pack")),
+    entry("+domains","Domain model","Define types, keys and relationships","Ontology"),
     entry("+object","New company object","Define records before adding an app"),
   ]
   const key = f.list("Apps","Use a company object in as many apps as you need. Fields, rules and duties apply everywhere.","Start with",[
@@ -59,6 +60,11 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
       return {app:app.id,section:"page",item:"@",message:app.title+" now uses "+object.name+"."}
     })
     recordSeparation(f,project,object,matches)
+    return
+  }
+  if (key==="+domains") {
+    f.heading("Domain model","Compose packs and define objects independently of their screens.")
+    f.action("open","Open model",()=>({section:"ontology",item:"",readOnly:true,message:""}))
     return
   }
   if (key==="+object") {

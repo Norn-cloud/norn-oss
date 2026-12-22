@@ -10,6 +10,181 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/v1/activity": {
+      "get": {
+        "tags": [
+          "crate::object_routes::activity"
+        ],
+        "operationId": "get_activity",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "objectType",
+            "in": "query",
+            "description": "Only changes to objects of this type.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "description": "Only changes to this object; needs `objectType`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "Only changes this person or service made. Leaves out reduced records.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "actionId",
+            "in": "query",
+            "description": "Only changes this action made. Leaves out reduced records.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Only changes at or after this time, in milliseconds since 1970 UTC.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Only changes before this time, in milliseconds since 1970 UTC.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100; 50 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `nextCursor` of the page before, with the same filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recorded changes to objects the caller can read, with their sources, latest day first. An entry for a fully readable object carries `change`: who made it, the action, the time, and each current property before and after. A property that is marked now, or was at either of the two versions compared, is named with `masked` true and without values, even when the caller may reveal it; its value is read through the reveal endpoint, which records the disclosure. A value is compared with the last earlier value the caller may see. A version that the caller may not see, or that changed only withheld values, is left out without notice. An entry is named by its `objectType`, `id` and `commit`; when one commit changed an object more than once, its entries follow each other, latest first. `actions` names each action recorded with the change and who took it, in the order they were written. `attribution` is `recorded` when at least one is named, `none` when no action was recorded with the change, and `unclear` when none of those recorded can be named. When several actions were recorded with one change, an action on another object is named only if that object is fully readable, so that its own activity names the action too; an action that is not named is left out without notice. The only action of a change is never left out for access reasons. `kind` is `created` for the first version. When a current property is protected from the caller, the object is reduced: `partial` is true, `change` is absent, and there is one entry per UTC day on which a visible property changed. Reduced entries follow the others of their day, are left out when `actor` or `actionId` is given, and appear only for whole days inside `from` and `to`. A caller with the audit permission also gets `change` on reduced objects and on versions they could not otherwise see, without the protected values; `fields` may then be empty. Deleted objects are not listed. A value is compared only with the 256 versions before it, whatever they hold; when the caller may see no earlier value there, the change is listed without that property, or left out like one that changed only withheld values. With `id`, only the latest 4,096 versions are looked at, and `truncated` is true when the object has older ones. A list without `id` checks whole UTC days, so whether it is refused as too wide depends on the days asked for and not on the times within them; the count is of commits in the workspace, including those the caller may not see, so a refusal shows that these days were busy but nothing about an object; and of the versions of the objects the caller can read: those written on these days and at most 256 more each.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope or authority denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Snapshot moved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The request covers more changes than one read can check (`activity.range_too_wide`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/cell/definitions:apply": {
       "post": {
         "tags": [
@@ -1834,7 +2009,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Changes to current properties across the latest 32 proven versions, newest first. Reported sources are declarations from the same committed action, not independent source verification. Historical values are omitted.",
+            "description": "Changes to the current properties the caller may see, newest first. The answer covers the latest 256 versions of the record. `versions` lists up to 32 of them, and `truncated` is true when more were found or the record has older versions. A value is compared with the last earlier value the caller may see, and a change without one in the covered versions is not listed. A version that the caller may not see, or that changed only withheld values, is left out without notice. Reported sources are declarations from the same committed action, not independent source verification. `reportedSource` is shown when the caller may see every property it lists and every property the inputs of that action filled, on any record. Otherwise it is null, and `reportedSourceHidden` is true when the caller may see at least one of the listed properties that changed. A source can also contain a value that the action saved in no property. Treat a source as visible to everyone who may read the record. Historical values are omitted. When the caller may not see every current property, `partial` is true, `versions` is empty and `days` lists the latest 32 UTC days on which a visible property changed. `withheldProperties` names the current protected properties and is the same for every day; it does not say whether one changed. `partial` and `days` are absent otherwise.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2411,6 +2586,70 @@
   },
   "components": {
     "schemas": {
+      "ActivityEntry": {
+        "type": "object",
+        "required": [
+          "objectType",
+          "id",
+          "day",
+          "partial",
+          "changedProperties"
+        ],
+        "properties": {
+          "change": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecordChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changedProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "day": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "objectType": {
+            "type": "string"
+          },
+          "partial": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ActivityPage": {
+        "type": "object",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityEntry"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The object named by `id` has older versions than were looked at."
+          }
+        }
+      },
       "ApplyOutcome": {
         "type": "string",
         "description": "Whether an apply installed a new version.",
@@ -2418,6 +2657,61 @@
           "installed",
           "unchanged"
         ]
+      },
+      "Attribution": {
+        "type": "string",
+        "enum": [
+          "recorded",
+          "none",
+          "unclear"
+        ]
+      },
+      "ChangeAction": {
+        "type": "object",
+        "required": [
+          "actionId",
+          "actor"
+        ],
+        "properties": {
+          "actionId": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          }
+        }
+      },
+      "ChangeKind": {
+        "type": "string",
+        "enum": [
+          "created",
+          "changed"
+        ]
+      },
+      "DayChanges": {
+        "type": "object",
+        "required": [
+          "day",
+          "changedProperties",
+          "withheldProperties"
+        ],
+        "properties": {
+          "changedProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "day": {
+            "type": "string"
+          },
+          "withheldProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "DefinitionsApplied": {
         "type": "object",
@@ -2588,6 +2882,23 @@
           }
         }
       },
+      "FieldChange": {
+        "type": "object",
+        "required": [
+          "property",
+          "masked"
+        ],
+        "properties": {
+          "after": {},
+          "before": {},
+          "masked": {
+            "type": "boolean"
+          },
+          "property": {
+            "type": "string"
+          }
+        }
+      },
       "FieldChanges": {
         "type": "object",
         "required": [
@@ -2595,7 +2906,8 @@
           "commit",
           "logicalTime",
           "definitionsVersion",
-          "changedProperties"
+          "changedProperties",
+          "reportedSourceHidden"
         ],
         "properties": {
           "changedProperties": {
@@ -2628,6 +2940,9 @@
                 "type": "null"
               }
             ]
+          },
+          "reportedSourceHidden": {
+            "type": "boolean"
           },
           "version": {
             "type": "integer",
@@ -4438,11 +4753,23 @@
           "truncated"
         ],
         "properties": {
+          "days": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/DayChanges"
+            }
+          },
           "id": {
             "type": "string"
           },
           "objectType": {
             "type": "string"
+          },
+          "partial": {
+            "type": "boolean"
           },
           "truncated": {
             "type": "boolean"
@@ -4549,6 +4876,53 @@
           }
         },
         "additionalProperties": false
+      },
+      "RecordChange": {
+        "type": "object",
+        "required": [
+          "commit",
+          "at",
+          "definitionsVersion",
+          "kind",
+          "attribution",
+          "actions",
+          "fields"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangeAction"
+            }
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "attribution": {
+            "$ref": "#/components/schemas/Attribution"
+          },
+          "commit": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "definitionsVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldChange"
+            }
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChangeKind"
+          }
+        }
       },
       "Refusal": {
         "allOf": [

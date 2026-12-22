@@ -50,7 +50,8 @@ case "$mode" in
     ;;
 esac
 case "$mode" in
-  operations)
+  operations|sweep-work)
+    mode=operations
     output="$PWD/dist/work"
     export EXACT_STUDIO_ORIGIN="${EXACT_STUDIO_ORIGIN:-http://127.0.0.1:8791}"
     if [[ $EXACT_STUDIO_ORIGIN != "http://127.0.0.1:8791" && ! $EXACT_STUDIO_ORIGIN =~ ^https://[a-z0-9.-]+$ ]]; then
@@ -198,10 +199,17 @@ cp -R "$source_dir/../node_modules/@norn/authoring/src" "$client/"
 bun "$source_dir/../node_modules/typescript/bin/tsc" -p "$source_dir/../tsconfig.client.json" --outDir "$client/src"
 bun -e '
   const sdk = await Bun.file(process.argv[1]).json()
-  const entry = sdk.exports["./client"]
-  if (entry.types !== "./src/client/index.ts" || !await Bun.file("node_modules/@norn/authoring/src/client/index.d.ts").exists())
-    throw Error("Unexpected client declaration entry")
-  entry.types = "./src/client/index.d.ts"
+  await Bun.write("node_modules/@norn/authoring/src/v2/index.d.ts",
+    "export type * from \"./brand.js\"\nexport type * from \"./define.js\"\nexport type * from \"./hooks.js\"\nexport type * from \"./presentation.js\"\nexport type * from \"./view.js\"\n")
+  for (const [subpath, src, dts] of [
+    ["./client", "./src/client/index.ts", "./src/client/index.d.ts"],
+    ["./v2", "./src/v2/index.ts", "./src/v2/index.d.ts"],
+  ]) {
+    const entry = sdk.exports[subpath]
+    if (entry?.types !== src || !await Bun.file("node_modules/@norn/authoring/" + dts.slice(2)).exists())
+      throw Error("Unexpected authoring declaration entry " + subpath)
+    entry.types = dts
+  }
   await Bun.write("node_modules/@norn/authoring/package.json", JSON.stringify(sdk))
 ' "$source_dir/../node_modules/@norn/authoring/package.json"
 bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio
@@ -222,8 +230,9 @@ bun -e '
     if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.pathname !== "/" || parsed.search ||
         parsed.hash || parsed.username || parsed.password) throw Error("EXACT_STUDIO_ORIGIN must be a bare http(s) origin")
     const origin = parsed.origin
+    const template = file => file === "app.contract" || /^app-[a-z-]+\.contract$/.test(file)
     function sync(file) {
-      if (file === "app.contract" || file.endsWith(".norn.ts") || (mode === "dev" && file === "app.forma")) {
+      if (template(file) || file.endsWith(".norn.ts") || (mode === "dev" && file === "app.forma")) {
         const flags = process.env.EXACT_LOCAL_PREVIEW === "1" ? ["--include-samples"] : []
         const check = Bun.spawnSync(["bun",join(dir,"../scripts/open-screen.ts"),"--emit-overview",process.cwd(),...flags])
         if (check.exitCode !== 0) throw Error(check.stderr.toString() || "Interface refused")
@@ -280,7 +289,7 @@ bun -e '
     })
     const watcher = watch(dir, (_, file) => {
       if (["ontology.ts","navigation.ts","cardinality.ts","bindings.ts"].includes(file)) changed("app.contract")
-      if (file && (files.includes(file) || file === "app.contract" || file.endsWith(".norn.ts"))) changed(file)
+      if (file && (files.includes(file) || template(file) || file.endsWith(".norn.ts"))) changed(template(file) ? "app.contract" : file)
     })
     const web = Bun.spawn(["bun", "exact.mjs", "web", "--port", process.env.EXACT_PORT, ...flags], { stdout: "inherit", stderr: "inherit" })
     for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => web.kill())
@@ -290,7 +299,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts installed.ts installed-views.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ "$mode" == pack ]]; then
@@ -311,7 +320,7 @@ if [[ "$mode" == pack ]]; then
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
   cp controls.contract review.contract directory.contract views.contract "$generation/source/"
-  cp app.contract registry.contract work.contract designer.contract flow.contract intent.contract permissions.contract decision.contract layout.contract app.forma app.json "$generation/source/"
+  cp app.contract app-*.contract registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null
   if command -v strip >/dev/null; then strip -S "$generation/reader"; fi
@@ -321,7 +330,7 @@ if [[ "$mode" == pack ]]; then
   mkdir -p "$generation/definitions/studio-ui/exact"
   cp "$pack_dir/norn.json" "$generation/definitions/studio-ui/"
   cp "$pack_dir"/exact/*.norn.ts "$generation/definitions/studio-ui/exact/"
-  cp ui-build.json app.forma "$source_dir/app.contract" "$source_dir"/*.norn.ts "$source_dir"/*.screen.ts "$generation/definitions/"
+  cp ui-build.json app.forma "$source_dir/app.contract" "$source_dir"/app-*.contract "$source_dir"/*.norn.ts "$source_dir"/*.screen.ts "$generation/definitions/"
   printf '%s\n' "${generation##*/}" > "$home/.current-$$"
   mv "$home/.current-$$" "$home/current"
   trap 'rm -rf -- "$tool_home"' EXIT
@@ -333,6 +342,12 @@ bun exact.mjs contract types app.contract -o app.contract.d.ts
 if [[ "$mode" == operations ]]; then
   bun "$checkout/host/web-js/build.mjs" "$PWD" --production --render none --out "$work/dist"
   test -s "$work/dist/index.html"
+  if [[ $EXACT_STUDIO_MODE == sweep-work ]]; then
+    target="${EXACT_PREVIEW_HOME:?Set EXACT_PREVIEW_HOME}/sweep-work"
+    [[ ! -e "$target" ]] || { echo "Use a fresh sweep-work destination" >&2; exit 1; }
+    mv "$work/dist" "$target"
+    exit 0
+  fi
   bun "$source_dir/../scripts/pack-operations.ts" "$work/dist" "$output"
   exit 0
 fi

@@ -1,0 +1,10 @@
+{
+  "format": "norn-ui-coverage/1",
+  "model": ".",
+  "openapi": "../../sdks/openapi/norn-api.openapi.json",
+  "schemas": "../../crates/norn-ir/schema",
+  "surfaces": "scripts/binding-admission.ts",
+  "sources": ["exact"],
+  "baseline": "ui-coverage.baseline.json",
+  "base": ["oss/main", "origin/main", "oss/ui/product-train", "origin/ui/product-train"]
+}

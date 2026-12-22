@@ -8,6 +8,17 @@ export type StudioReads = Readonly<Pick<ShellReads, "flows">>
 const unsupportedReads: StudioReads = { flows: false }
 const record = (value:unknown): value is Record<string,unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 
+export class StudioUnavailable extends Error {
+  readonly reason: "studio.signed_out" | "studio.source_unavailable"
+  readonly source: string
+  readonly status: number
+  constructor(source: string, status: number) {
+    super("Studio unavailable")
+    this.reason = status === 401 ? "studio.signed_out" : "studio.source_unavailable"
+    this.source = source
+    this.status = status
+  }
+}
 export async function studioRecords(send: Send, name: string, expected: string, after = "", focus = "",
   sections?: Parameters<typeof installedObjects>[5]) {
   const denied = Error("Record read denied")
@@ -45,25 +56,27 @@ export async function installedStudio(
   })
   const scope = await workspace(send,expected)
   const {org,env} = scope.active
-  const request = async (path:string) => {
+  const request = async (path:string, source:string) => {
     const response = await send(path,{method:"GET",credentials:"same-origin",cache:"no-store",redirect:"error",
       headers:{"x-norn-expected-org":org,"x-norn-expected-env":env}})
     if (response.status === 403 || response.status === 404) {
       await response.body?.cancel()
       return null
     }
-    if (response.status !== 200 || !response.headers.get("content-type")?.includes("application/json"))
-      throw Error("Studio unavailable")
+    if (response.status !== 200 || !response.headers.get("content-type")?.includes("application/json")) {
+      await response.body?.cancel()
+      throw new StudioUnavailable(source,response.status)
+    }
     return await response.json() as unknown
   }
   const [definitions,status] = await Promise.all([
-    request("/api/host/v1/definitions?" + scope.query),
-    request("/api/connectors/status").catch(() => null),
+    request("/api/host/v1/definitions?" + scope.query,"definitions"),
+    request("/api/connectors/status","connectorCatalog"),
   ])
   const artifacts = definitions === null ? [] : admittedCatalog(definitions,org,env).artifacts
   let automation = false
   if (definitions !== null && reads.flows === true) {
-    const flows = await request("/api/host/v1/definitions:list?kind=flow&limit=1&" + scope.query).catch(() => null)
+    const flows = await request("/api/host/v1/definitions:list?kind=flow&limit=1&" + scope.query,"automationCatalog")
     automation = record(flows) && Array.isArray(flows.items) && flows.items.length === 1 && flows.items.every(item =>
       record(item) && item.kind === "flow" && typeof item.id === "string" && item.id !== "" &&
       (item.lifecycle === "active" || item.lifecycle === "retired") && Number.isSafeInteger(item.version) &&

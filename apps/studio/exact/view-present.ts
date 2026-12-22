@@ -4,6 +4,7 @@ import { reviewEntry } from "./lookup.ts"
 import { reviewSummary } from "./review.ts"
 import { digest } from "./work-items.ts"
 import { caseView, caseObject, projectedFields } from "./review-binding.ts"
+import { formatNumber, isTitleText } from "./record-model.ts"
 
 type Page = Awaited<ReturnType<typeof installedViews>>[number]
 export type ViewRow = Page["rows"][number]
@@ -35,7 +36,10 @@ const technical = (field: Field) =>
   /^(?:sha256:)?[0-9a-f]{48,}$/i.test(field.value)
 const numeric = (field: Field) => !field.missing && ["int","quantity","decimal"].includes(field.type)
 const ordinary = (field: Field) => !field.missing && !technical(field) && field.value.trim() !== ""
-const metric = (f: Field) => ({ id:f.id, label:f.label, value:f.value, tone:"neutral" })
+const shown = (f: Field) => typeof f.display === "string" && f.display !== "" ? f.display : f.value
+const metric = (f: Field) => ({ id:f.id, label:f.label, value:shown(f), tone:"neutral" })
+const titleIds = ["display_name","name","title","label","customer","reference","code"]
+const titled = (f: Field) => f.type === "text" && !/(?:^|_)(?:status|state|stage)$/.test(f.id) && isTitleText(f.value)
 const full = (v: string) => v.trim().length > 0
 const validCaseRef = (v: string) =>
   v.length > 0 && v.trim() === v && v.normalize("NFC") === v &&
@@ -82,8 +86,8 @@ function readReportColumns(row: ViewRow) {
 
 export function reportMoney(value: string, currency: string) {
   const scale = reportScale(currency)
-  if (scale === undefined) return value + " minor units · " + currency
   if (!/^-?(0|[1-9]\d*)$/.test(value)) throw Error("Invalid minor units")
+  if (scale === undefined) return formatNumber(value) + " " + currency + " (minor units)"
   const digits = value.replace(/^-/, "").padStart(scale + 1,"0")
   const whole = (scale ? digits.slice(0,-scale) : digits).replace(/\B(?=(\d{3})+(?!\d))/g,",")
   return (value.startsWith("-") ? "−" : "") + whole + (scale ? "." + digits.slice(-scale) : "") + " " + currency
@@ -163,21 +167,24 @@ async function presentRow(page: Page, row: ViewRow, review: boolean, user: strin
   const report = review ? reportRecord(row) : undefined
   const summary = report && reportSummary(report)
   const normal = row.fields.filter(ordinary)
-  const primary = normal.find(f => /^(?:title|name|label|reference|customer|description|subject|queue)$/i.test(f.id))
-    ?? normal.find(f => !numeric(f) && f.type !== "bool") ?? normal.find(f => /(?:_id|_no|_number)$/.test(f.id))
+  const candidates = normal.filter(titled)
+  const primary = titleIds.map(id => candidates.find(f => f.id === id)).find(f => f !== undefined)
+    ?? candidates.find(f => titleIds.some(id => f.id.endsWith("_" + id)))
+    ?? normal.find(f => f.type === "enum" && shown(f) !== f.value)
   const metrics = summary?.metrics ?? normal.filter(f => numeric(f) && f !== primary).slice(0,3).map(metric)
   const subtitle = normal.find(f => f !== primary && /^(?:status|state|category|date|stage)$/.test(f.id))
-  const heading = report?.case_ref ?? primary?.value ?? (page.rows.length === 1 ? title(page.id) : "Row " + (Number(row.id) + 1))
-  const detail = summary?.summary ?? subtitle?.value ?? (metrics[0] ? metrics[0].label + " · " + metrics[0].value : objectLabel(page.from))
+  const heading = report?.case_ref ?? (primary ? shown(primary) : page.rows.length === 1 ? title(page.id)
+    : objectLabel(page.from) + " · Row " + (Number(row.id) + 1))
+  const detail = summary?.summary ?? (subtitle ? shown(subtitle) : metrics[0] ? metrics[0].label + " · " + metrics[0].value : objectLabel(page.from))
   const tone = summary?.tone ?? "neutral"
-  const fields = row.fields.map(field => ({ ...field, technical:technical(field) ||
+  const fields = row.fields.map(field => ({ ...field, display:shown(field), technical:technical(field) ||
     (!!report && (["id","opened_by","decision_by","source_receipt_ref"].includes(field.id) || field.id.endsWith("_minor"))) }))
   const key = await digest([scope.org,scope.env,page.id,report ? [report.id,report.revision,report.report_digest] : [page.from,row.id,fields.map(f=>[f.id,f.type,f.missing,f.value,f.source])]])
   return {
     key, heading, detail, tone, fields, metrics, latest:true,
     subtitle:report ? "Revision " + report.revision : primary?.label ?? objectLabel(page.from),
     status:report?.status ?? "", flagged:report?.blocked ?? false,
-    search:[heading,detail,...fields.filter(f => !f.missing && !f.technical).map(f => f.value)].join(" ").toLowerCase(),
+    search:[heading,detail,...fields.filter(f => !f.missing && !f.technical).flatMap(f => f.display === f.value ? [f.value] : [f.value,f.display])].join(" ").toLowerCase(),
     evidence:summary ? [summary.evidence] : [],
     reports:report ? [{ ...report, own:[user,"user:" + user].includes(report.openedBy),
       decidedHere:[user,"user:" + user].includes(report.decidedBy) }] : [],

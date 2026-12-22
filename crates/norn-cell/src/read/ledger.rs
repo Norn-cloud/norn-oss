@@ -143,15 +143,11 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let mut labels = BTreeSet::new();
         let mut any = false;
         for (ty, key, ver) in rows {
-            let (Some(snap), Some(occ)) = (
-                self.effective_markings(world, &ty, &key, Some(ver))?,
-                self.fact_occurrence_markings(world, &ty, &key, Some(ver))?,
-            ) else {
+            let Some(committed) = self.committed_labels(world, &ty, &key, ver)? else {
                 return Ok(None);
             };
             any = true;
-            labels.extend(snap.into_values().flatten());
-            labels.extend(occ);
+            labels.extend(committed);
         }
         Ok(any.then_some(labels))
     }

@@ -692,7 +692,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         {
             if self
                 .reader()
-                .effective_markings(self.world, def.name.as_str(), key, Some(version))?
+                .lineage_markings(self.world, def.name.as_str(), key, Some(version))?
                 .is_some()
                 && found.replace(def.name.as_str().to_owned()).is_some()
             {
@@ -710,7 +710,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
     ) -> Result<Option<BTreeMap<String, Vec<String>>>, CellError> {
         if let Some(snap) =
             self.reader()
-                .effective_markings(self.world, object_type, key, Some(version))?
+                .lineage_markings(self.world, object_type, key, Some(version))?
         {
             return Ok(Some(snap));
         }
@@ -721,7 +721,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         };
         let Some(snap) = self
             .reader()
-            .effective_markings(self.world, &rt, key, Some(version))?
+            .lineage_markings(self.world, &rt, key, Some(version))?
         else {
             return Ok(None);
         };
@@ -1079,7 +1079,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
                     .fact_occurrence_markings(self.world, ty, id, ver)?
                     .unwrap_or_else(unknown_lineage),
             );
-            let Some(snap) = reader.effective_markings(self.world, ty, id, ver)? else {
+            let Some(snap) = reader.lineage_markings(self.world, ty, id, ver)? else {
                 labels.extend(unknown_lineage());
                 continue;
             };
@@ -1167,10 +1167,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         if has_marking_snapshot(self.conn, self.world, ty, key, v_sql, current)? {
             return Ok(true);
         }
-        Ok(self
-            .reader()
-            .effective_markings(self.world, ty, key, (!current).then_some(ver))?
-            .is_some())
+        self.reader()
+            .has_stored_markings(self.world, ty, key, (!current).then_some(ver))
     }
 
     fn write_marking_slot(
@@ -1376,7 +1374,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         } else {
             Some(version)
         };
-        let Some(snap) = reader.effective_markings(self.world, &concrete, key, selected)? else {
+        let Some(snap) = reader.lineage_markings(self.world, &concrete, key, selected)? else {
             return Ok(unknown_lineage());
         };
         let mut labels: BTreeSet<_> = snap.into_values().flatten().collect();
@@ -1402,7 +1400,7 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         }
         let initial: BTreeMap<_, BTreeSet<_>> = self
             .reader()
-            .effective_markings(self.world, ty, key, Some(version))?
+            .lineage_markings(self.world, ty, key, Some(version))?
             .ok_or_else(|| {
                 CellError::Engine("emitted version lacks complete marking snapshot".to_owned())
             })?
