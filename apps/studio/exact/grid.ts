@@ -49,7 +49,7 @@ const numericKinds = new Set<GridKind>(["number", "quantity", "currency"])
 const editors: readonly GridEditor[] = ["", "text", "number", "date", "choice", "switch", "custom"]
 const marks: readonly GridMark[] = ["", "added", "removed", "saving"]
 export const contentRows = 500
-const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
+export const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
 const decimal = /^[-−]?(0|[1-9]\d*)(\.\d+)?$/
 const labelled = /(?:^|_)(?:status|state|stage|phase|outcome|decision|kind|category|priority|severity)$/
 

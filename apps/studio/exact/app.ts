@@ -31,7 +31,7 @@ import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
 import { workspace } from "./dashboard.ts"
 import { chartData } from "./chart.ts"
-import { gridData, gridRanks, type GridSource } from "./grid.ts"
+import { gridData, gridRanks, months, type GridSource } from "./grid.ts"
 import type { Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
@@ -65,7 +65,7 @@ type Snapshot = Awaited<ReturnType<typeof purchasingRead>>
 
 const dateLabel = (iso: string) => {
   const [year, month, day] = iso.split("-")
-  return Number(day) + " " + "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[Number(month) - 1] + " " + year
+  return Number(day) + " " + months[Number(month) - 1] + " " + year
 }
 
 function operations(snapshot?: Snapshot, active:{catalog:boolean;purchases?:boolean} = {catalog:false},

@@ -2165,7 +2165,7 @@
   {
    "page": "exact/app-dashboards.contract#LocalComposer",
    "binding": "compose",
-   "site": "exact/app-dashboards.contract:246",
+   "site": "exact/app-dashboards.contract:247",
    "outcomes": [
     "shown",
     "committed",
@@ -2175,7 +2175,7 @@
   {
    "page": "exact/app-dashboards.contract#DashboardDraft",
    "binding": "proposeDashboard",
-   "site": "exact/app-dashboards.contract:286",
+   "site": "exact/app-dashboards.contract:287",
    "outcomes": [
     "shown",
     "committed",
@@ -2776,7 +2776,7 @@
   "4a7ddbf3d3e75516a3350f7f0a59c47cfd195078c0e325fdcdf16c0f256e5c7e": [
    "exact/app-connectors.contract"
   ],
-  "e226c53762fd77b7c2f53b5c31293b8d98f592f50f6313667e9fc1e38cd9ec74": [
+  "490e30f32e215587c25ba94ddaa22ec3e876cc070eb447e6b60ab79a23317c3c": [
    "exact/app-dashboards.contract"
   ],
   "b18203f953529ee1c61ac9747b78499ed357532d69debc4cd858b9ac32ea25be": [
@@ -2800,7 +2800,7 @@
   "bf85249de9a601dae5e3e95bf37b85baf91f9f16a23f3cd14f42cb1b86e68735": [
    "exact/app.contract"
   ],
-  "e99c4aaa5a218a88c6be62abd139df9edce76ef33817e1324c3e6e48dd6b7e4d": [
+  "c985567d2c4a3190093e6c3cc0373b062d426ded65211e8e0543181cf9a574b9": [
    "exact/app.ts"
   ],
   "b8acd2004208e2bbf123463522e7055695cd767b5ee12eb200cb1626b0a68898": [
@@ -2896,7 +2896,7 @@
   "a935ed19d0c999b8b77e8598de6cfe5f5672912dd411f2c76b9069c84901ba8b": [
    "exact/grid.contract"
   ],
-  "dfee0c4f3032e25e9beffb43afe1cb42470b13536eb5e77244b50fd544ba1cfe": [
+  "ae265ee05e0098e318f6e60d5596f54694870677b3de7ee3e07d924403a05ed0": [
    "exact/grid.ts"
   ],
   "643355a0c3c24d957da3c5f9a827857cff5cc0f5b5156fed312255c4a2c6ab84": [
@@ -2971,7 +2971,7 @@
   "09ea9bd6568b0b21035ba30fedb20eaf28af8fd3a7cbf8e9b4bfee9799e48b1d": [
    "exact/records.ts"
   ],
-  "f43fe54ebad6680ef1939271cba660746f25ff9e5be0946c18c7cb055adb58f4": [
+  "ca71de98b22a4338663b342c068f2f9efd6a5519d7ea3926ed5039565c5de107": [
    "exact/registry.contract"
   ],
   "d54b563dca458e53efe8bd42bf2ca97ec598149baac4f92a70ab8d9a39140d9b": [
@@ -3064,7 +3064,7 @@
   "d8c35c10c83bcd564206c21c9595926ead754930d1311d6f56c6f3bf080b3e4b": [
    "exact/work-import.ts"
   ],
-  "1d5d2b0ef8632094dfaca4538f04a747617671cae1e316e149889677678386b9": [
+  "7fe33a2e68995638b01952fae3641ece3f013d48a913a80c13b81bb3c873a55b": [
    "exact/work-items.ts"
   ],
   "ddf7e4fa9549791fbdcc8d181f8e5b64db677d5c639d6a93fb349f1ddf558787": [

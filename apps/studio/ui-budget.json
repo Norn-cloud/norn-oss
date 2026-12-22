@@ -1,5 +1,5 @@
 {
-  "total": {"px":2530,"styles":55,"text":440,"missingArabic":0,"identicalArabic":0,"tsText":539},
+  "total": {"px":2530,"styles":55,"text":440,"missingArabic":0,"identicalArabic":0,"tsText":538},
   "files": {
     "access.contract": {"px":0,"styles":1,"text":3,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "action.contract": {"px":26,"styles":1,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
@@ -36,10 +36,10 @@
     "view-chart.contract": {"px":17,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "views.contract": {"px":159,"styles":3,"text":10,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "work.contract": {"px":269,"styles":11,"text":18,"missingArabic":0,"identicalArabic":0,"tsText":0},
-    "exact/app.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":26},
+    "exact/app.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":25},
     "exact/automatic-steps.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":3},
     "exact/cash-count.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":58},
-    "exact/collections.screen.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":1},
+    "exact/cash-desk.screen.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":2},
     "exact/connectors.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":12},
     "exact/expression.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":19},
     "exact/flow-graph.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":8},
@@ -63,7 +63,6 @@
     "exact/view-review.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":37},
     "exact/work-actions.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":15},
     "exact/work-import.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":30},
-    "exact/work-items.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":1},
     "exact/work-session.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":1}
   }
 }

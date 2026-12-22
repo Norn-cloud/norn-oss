@@ -98,7 +98,7 @@ component DashboardContent
           for block in band.blocks key=block.id
             column flex="1 1 360px" gap=12 min-width=0
               if block.kind == "heading"
-                text block.text font="type.strong" role="heading" aria-level=3
+                text blockText(block.text) font="type.strong" role="heading" aria-level=3
               else if !book.connected and block.kind != "note"
                 text "Purchasing data unavailable" font="type.row" color="ink.muted"
               else if block.kind == "row"
@@ -129,7 +129,7 @@ component DashboardContent
                             text (trace.id == "total" ? o.amount : trace.id == "received" ? o.received : o.due) font="type.strong" direction="ltr"
                             image glyphDir("forward", writing.dir) font-size="size.iconControl" color="ink.muted" aria-hidden=true
               else if block.kind == "note"
-                text block.text color="ink.muted" font="type.row"
+                text blockText(block.text) color="ink.muted" font="type.row"
               else if block.kind == "review"
                 button class=PillAction press=pick("@route.outstanding")
                   text t("Review outstanding orders")
@@ -142,6 +142,7 @@ component DashboardContent
               else if block.kind == "orders"
                 OrderRows(limit=book.previewRows, columns=book.columns, rows=(block.text == "all" ? book.rows : block.text == "flagged" ? book.rows.filter(o => o.flagged) : openOrders), inspect=inspect, pick=pick, destination=(block.text == "all" ? "@route.orders" : block.text == "flagged" ? "@route.flagged" : "@route.outstanding"), blank=(block.text == "flagged" ? t("No flagged orders") : t("No orders")))
 
+fn blockText(raw: string): string = raw == "Waiting for payment" ? t("Waiting for payment") : raw == "Start with open orders and check receipts before following up." ? t("Start with open orders and check receipts before following up.") : raw
 fn metricLabel(id: string, fallback: string): string = id == "total" ? t("Order value") : id == "received" ? t("Received") : id == "due" ? t("Outstanding") : id == "unpaid" ? t("Open orders") : fallback
 fn orderColumn(id: string): string = id == "order" ? t("Order") : id == "customer" ? t("Customer") : id == "day" ? t("Date") : id == "status" ? t("Status") : id == "amount" ? t("Order value") : t("Balance")
 fn orderStatus(status: string): string = status == "Paid" ? t("Paid") : status == "Part paid" ? t("Part paid") : t("Awaiting receipt")

@@ -1,4 +1,5 @@
 import type { Cardinality } from "./cardinality.ts"
+import { months } from "./grid.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
 import type { RecordGroup, RecordLifecycle, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
@@ -9,8 +10,6 @@ export function businessDay(timezone:string, now:Date):string {
   }).formatToParts(now)
   return ["year","month","day"].map(type => fields.find(item => item.type === type)!.value).join("-")
 }
-
-const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
 
 export function timestamp(iso: string) {
   const instant = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(iso) ? Date.parse(iso) : NaN
