@@ -1437,7 +1437,9 @@ component RecordHeading
     lead: string
     leadLabel: string
   view
-    row gap="space.lg" align-items="center" flex=1 min-width=212
+    row gap="space.lg" align-items="center" flex=1 min-width=(lead != "" ? 340 : 212)
+      @media (max-width: 819px)
+        min-width=212
       row width="segment.compact" height="segment.compact" flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.card" background-color="surface.well" aria-hidden=true
         image glyph(icon) class=IconLarge color="ink.muted"
       column gap="space.xs" flex=1 min-width=0
@@ -1804,7 +1806,7 @@ component WorkRecord
             view flex=1
             if current(info) and info.next != ""
               button class=WorkLink press=openRecord(info.next, info.nextStart)
-                text t("Next case")
+                text t("Next record")
                 image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
         if offline
           WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
@@ -1840,7 +1842,7 @@ component WorkRecord
                         image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
                     else
                       if info.next != ""
-                        button class=WorkIcon press=openRecord(info.next, info.nextStart) aria-label=t("Next case") title=t("Next case") background-color="surface.well"
+                        button class=WorkIcon press=openRecord(info.next, info.nextStart) aria-label=t("Next record") title=t("Next record") background-color="surface.well"
                           image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
                       button id="work-back" class=WorkIcon press=back aria-label=(t("Back to") + " " + title) title=t("Back to queue overview") testId="back-to-list" background-color="surface.well"
                         image glyph("close") class=IconControl aria-hidden=true
