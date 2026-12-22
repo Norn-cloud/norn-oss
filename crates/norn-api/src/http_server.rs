@@ -470,6 +470,15 @@ pub struct ResolvedCaller {
     pub via_jwt: bool,
 }
 
+impl ResolvedCaller {
+    fn signed(principal: &Principal) -> Self {
+        Self {
+            actor: Some(LocalActor::from_principal(principal)),
+            via_jwt: true,
+        }
+    }
+}
+
 pub struct PrincipalResolver {
     pub dev_token: Option<String>,
     pub static_token: Option<StaticToken>,
@@ -542,54 +551,16 @@ impl PrincipalResolver {
         scope: &CellScope,
         now_secs: u64,
     ) -> Result<ResolvedCaller, Refusal> {
-        validate_headers(req)?;
-        let bearer = req.header("authorization").and_then(|raw| {
-            raw.strip_prefix("Bearer ")
-                .or_else(|| raw.strip_prefix("bearer "))
-        });
-        let dev_hdr = req.header("x-norn-dev-token");
-        let presented = bearer.or(dev_hdr);
-        if let Some(secret) = &self.dev_token {
-            if let Some(tok) = presented
-                && constant_time_eq(secret.as_bytes(), tok.as_bytes())
-            {
-                return Ok(ResolvedCaller {
-                    actor: extract_header_actor(req)?,
-                    via_jwt: false,
-                });
-            }
-            return Err(unauthenticated());
-        }
-        if let Some(static_tok) = &self.static_token
-            && let Some(tok) = presented
-            && static_tok.verify_for_scope(tok, scope)
-        {
-            let actor = extract_header_actor(req)?
-                .map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD));
-            return Ok(ResolvedCaller {
+        match self.presented(req, scope)? {
+            Presented::Asserted(actor) => Ok(ResolvedCaller {
                 actor,
                 via_jwt: false,
-            });
-        }
-        if let Some(jwks) = &self.jwks
-            && let Some(tok) = bearer
-        {
-            if req.header("x-norn-actor").is_some()
-                || req.header("x-norn-roles").is_some()
-                || req.header("x-norn-represents-type").is_some()
-                || req.header("x-norn-represents-key").is_some()
-            {
-                return Err(Refusal::invalid(
-                    "JWT requests may not also carry x-norn-actor/x-norn-roles headers",
-                ));
+            }),
+            Presented::Signed(jwks, token) => {
+                let principal = jwks.verify_async(token, scope, now_secs).await?;
+                Ok(ResolvedCaller::signed(&principal))
             }
-            let principal = jwks.verify_async(tok, scope, now_secs).await?;
-            return Ok(ResolvedCaller {
-                actor: Some(LocalActor::from_principal(&principal)),
-                via_jwt: true,
-            });
         }
-        Err(unauthenticated())
     }
 
     pub fn resolve(
@@ -608,55 +579,85 @@ impl PrincipalResolver {
         scope: &CellScope,
         now_secs: u64,
     ) -> Result<ResolvedCaller, Refusal> {
+        match self.presented(req, scope)? {
+            Presented::Asserted(actor) => Ok(ResolvedCaller {
+                actor,
+                via_jwt: false,
+            }),
+            Presented::Signed(jwks, token) => {
+                let principal = jwks.verify(token, scope, now_secs)?;
+                Ok(ResolvedCaller::signed(&principal))
+            }
+        }
+    }
+
+    fn presented<'a>(
+        &'a self,
+        req: &'a HttpRequest,
+        scope: &CellScope,
+    ) -> Result<Presented<'a>, Refusal> {
         validate_headers(req)?;
         let bearer = req.header("authorization").and_then(|raw| {
             raw.strip_prefix("Bearer ")
                 .or_else(|| raw.strip_prefix("bearer "))
         });
-        let dev_hdr = req.header("x-norn-dev-token");
-        let presented = bearer.or(dev_hdr);
+        let presented = bearer.or(req.header("x-norn-dev-token"));
         if let Some(secret) = &self.dev_token {
-            if let Some(tok) = presented
-                && constant_time_eq(secret.as_bytes(), tok.as_bytes())
-            {
-                return Ok(ResolvedCaller {
-                    actor: extract_header_actor(req)?,
-                    via_jwt: false,
-                });
-            }
-            return Err(unauthenticated());
+            return match presented {
+                Some(token) if constant_time_eq(secret.as_bytes(), token.as_bytes()) => {
+                    Ok(Presented::Asserted(extract_header_actor(req)?))
+                }
+                Some(_) | None => Err(unauthenticated()),
+            };
         }
-        if let Some(static_tok) = &self.static_token
-            && let Some(tok) = presented
-            && static_tok.verify_for_scope(tok, scope)
+        if let Some(shared) = &self.static_token
+            && let Some(token) = presented
+            && shared.verify_for_scope(token, scope)
         {
-            let actor = extract_header_actor(req)?
-                .map(|actor| actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD));
-            return Ok(ResolvedCaller {
-                actor,
-                via_jwt: false,
-            });
-        }
-        if let Some(jwks) = &self.jwks
-            && let Some(tok) = bearer
-        {
-            if req.header("x-norn-actor").is_some()
-                || req.header("x-norn-roles").is_some()
-                || req.header("x-norn-represents-type").is_some()
-                || req.header("x-norn-represents-key").is_some()
+            let actor = extract_header_actor(req)?;
+            if self.jwks.is_some()
+                && let Some(actor) = &actor
+                && !names_its_kind(&actor.user_id)
             {
                 return Err(Refusal::invalid(
-                    "JWT requests may not also carry x-norn-actor/x-norn-roles headers",
+                    "this server also accepts signed tokens, so x-norn-actor must be the full id a signed token gives: `user:<id>` or `service:<id>`",
                 ));
             }
-            let principal = jwks.verify(tok, scope, now_secs)?;
-            return Ok(ResolvedCaller {
-                actor: Some(LocalActor::from_principal(&principal)),
-                via_jwt: true,
-            });
+            return Ok(Presented::Asserted(actor.map(|actor| {
+                actor.with_auth_method(LEGACY_STATIC_KEY_AUTH_METHOD)
+            })));
         }
-        Err(unauthenticated())
+        let (Some(jwks), Some(token)) = (&self.jwks, bearer) else {
+            return Err(unauthenticated());
+        };
+        if [
+            "x-norn-actor",
+            "x-norn-roles",
+            "x-norn-represents-type",
+            "x-norn-represents-key",
+        ]
+        .iter()
+        .any(|name| req.header(name).is_some())
+        {
+            return Err(Refusal::invalid(
+                "JWT requests may not also carry x-norn-actor/x-norn-roles headers",
+            ));
+        }
+        Ok(Presented::Signed(jwks, token))
     }
+}
+
+enum Presented<'a> {
+    Asserted(Option<LocalActor>),
+    Signed(&'a JwksVerifier, &'a str),
+}
+
+fn names_its_kind(actor: &str) -> bool {
+    ["user:", "service:"].iter().any(|kind| {
+        actor
+            .strip_prefix(kind)
+            .is_some_and(|id| !id.trim().is_empty())
+    })
 }
 
 fn unauthenticated() -> Refusal {
@@ -1070,6 +1071,74 @@ mod tests {
             resolver.resolve(&request, &scope, 0),
             Ok(Some(actor)) if !actor.verified
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_shared_token_names_people_as_signed_tokens_do_when_both_are_accepted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("token.txt");
+        let secret = "shared-operator-token-0123456789";
+        std::fs::write(&path, format!("{secret}\n"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let scope = CellScope {
+            org_id: "org-1".to_owned(),
+            environment_id: "env-1".to_owned(),
+        };
+        let alone = PrincipalResolver::serve(Some(StaticToken::load(&path)?), None)?;
+        let both = PrincipalResolver::serve(
+            Some(StaticToken::load(&path)?),
+            Some(JwksVerifier::new(
+                "https://idp.example.com/jwks".to_owned(),
+                "https://idp.example.com".to_owned(),
+                HOST_AUDIENCE.to_owned(),
+            )?),
+        )?;
+        let parts = ["", "x", ":", "user:", "service:", "User:", " "];
+        for name in parts.iter().flat_map(|a| {
+            parts
+                .iter()
+                .flat_map(move |b| parts.iter().map(move |c| format!("{a}{b}{c}")))
+        }) {
+            let request = HttpRequest {
+                method: "GET".to_owned(),
+                path: "/v1/objects".to_owned(),
+                query: String::new(),
+                headers: [
+                    ("authorization", format!("Bearer {secret}")),
+                    ("x-norn-actor", name.clone()),
+                    ("x-norn-roles", "cashier".to_owned()),
+                ]
+                .map(|(header, value)| (header.to_owned(), vec![value]))
+                .into(),
+                body: String::new(),
+            };
+            let resolved = |resolver: &PrincipalResolver| {
+                resolver
+                    .resolve(&request, &scope, 0)
+                    .ok()
+                    .flatten()
+                    .map(|actor| actor.user_id)
+            };
+            let trimmed = name.trim();
+            assert_eq!(
+                resolved(&alone),
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            );
+            assert_eq!(
+                resolved(&both),
+                resolved(&alone).filter(|id| {
+                    id.split_once(':').is_some_and(|(kind, rest)| {
+                        matches!(kind, "user" | "service") && !rest.trim().is_empty()
+                    })
+                })
+            );
+        }
         Ok(())
     }
 
