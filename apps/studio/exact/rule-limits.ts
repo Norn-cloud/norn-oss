@@ -124,7 +124,7 @@ export function brokenLimit(limit: RuleLimit, input: Readonly<Dict>, held: Value
   const scale = Math.max(value.scale, against.scale), tried = at(value, scale), edge = at(against, scale) + BigInt(limit.shift)
   if (limit.most ? tried <= edge : tried >= edge) return null
   const kind = limit.most ? "most" : "least", said = { kind, value: shownExact({ steps: tried, scale }), bound: shownExact({ steps: edge, scale }) } as const
-  if (!("op" in limit.value)) return { ...said, pass: null }
+  if (!("op" in limit.value)) return { ...said, pass: "input" in limit.value && "value" in limit.bound ? { input: limit.value.input, value: said.bound, most: limit.most } : null }
   const used = [...leaves(limit.value), ...leaves(limit.bound)].flatMap(leaf => "input" in leaf ? [leaf.input] : [])
   const single = [...new Set(used)].filter(key => used.filter(other => other === key).length === 1)
   for (const key of [...preferred.filter(item => single.includes(item)), ...single.filter(item => !preferred.includes(item))]) {
