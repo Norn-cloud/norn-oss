@@ -422,13 +422,13 @@ fn activity_lists_signed_changes_and_never_a_built_in_record() -> Test {
         assert_eq!(
             entries
                 .first()
-                .and_then(|entry| entry.pointer("/change/actor")),
+                .and_then(|entry| entry.pointer("/change/actions/0/actor")),
             Some(&json!("clerk"))
         );
         assert_eq!(
             entries
                 .first()
-                .and_then(|entry| entry.pointer("/change/actionId")),
+                .and_then(|entry| entry.pointer("/change/actions/0/actionId")),
             Some(&json!("archive.insert"))
         );
         assert!(entries.iter().all(|entry| {

@@ -1734,8 +1734,10 @@ mod confidential_outcome {
         let newest = &entries[0]["change"];
         assert_eq!(newest["version"], 4);
         assert_eq!(newest["at"], 5 * DAY_MS + 5);
-        assert_eq!(newest["actor"], "operator");
-        assert_eq!(newest["actionId"], "treasury.disburse");
+        assert_eq!(
+            newest["actions"],
+            json!([{"actionId": "treasury.disburse", "actor": "operator"}])
+        );
         assert_eq!(
             newest["fields"],
             json!([{"property": "label", "masked": false, "before": 3, "after": 4}])
@@ -1762,7 +1764,7 @@ mod confidential_outcome {
         assert!(!sent.contains(&&json!(70)) && !sent.contains(&&json!(71)));
         assert_eq!(entries[3]["change"]["kind"], "created");
         assert_eq!(entries[3]["change"]["attribution"], "none");
-        assert!(entries[3]["change"].get("actor").is_none());
+        assert_eq!(entries[3]["change"]["actions"], json!([]));
 
         let reduced = |day: &str| {
             json!({"objectType": "treasury.Vault", "id": "till", "day": day,
@@ -1943,6 +1945,25 @@ mod confidential_outcome {
     }
 
     #[test]
+    fn a_list_does_not_tell_a_day_with_only_a_hidden_change_from_an_empty_day() {
+        let mut revisions: Vec<Revision> = (1..=300).map(|label| (0, "till", label, 70)).collect();
+        revisions.push((6, "till", 300, 71));
+        let host = revised(true, &revisions);
+        let listed = |day: u64| {
+            let asked = ActivityParams {
+                object_type: Some("treasury.Vault".into()),
+                from: Some((day * DAY_MS).to_string()),
+                to: Some(((day + 1) * DAY_MS).to_string()),
+                ..ActivityParams::default()
+            };
+            activity(&host, "operator", asked).unwrap()
+        };
+        assert_eq!(listed(6), json!({"entries": []}));
+        assert_eq!(listed(6), listed(7));
+        assert_eq!(listed(6), listed(3));
+    }
+
+    #[test]
     fn the_audit_permission_adds_who_and_when_but_no_protected_value() {
         let host = dev_host(revised_store(true, TILL), demo_scope(), AuditedTreasury).unwrap();
         let page = activity(&host, "supervisor", till()).unwrap();
@@ -1952,7 +1973,7 @@ mod confidential_outcome {
             assert_eq!(entry["partial"], true);
             assert_eq!(entry["changedProperties"], json!(["label"]));
         }
-        assert_eq!(entries[1]["change"]["actor"], "operator");
+        assert_eq!(entries[1]["change"]["actions"][0]["actor"], "operator");
         assert_eq!(entries[1]["change"]["at"], 5 * DAY_MS + 4);
         assert!(!page.to_string().contains("balance"));
         let other = activity(&host, "operator", till()).unwrap();
@@ -1963,11 +1984,121 @@ mod confidential_outcome {
         let page = activity(&host, "supervisor", till()).unwrap();
         let newest = &page["entries"][0];
         assert_eq!(newest["change"]["at"], 3 * DAY_MS + 3);
-        assert_eq!(newest["change"]["actor"], "operator");
+        assert_eq!(newest["change"]["actions"][0]["actor"], "operator");
         assert_eq!(newest["change"]["fields"], json!([]));
         assert!(!page.to_string().contains("balance"));
         let other = activity(&host, "operator", till()).unwrap();
         assert_eq!(other["entries"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_change_reads_the_same_whether_or_not_a_hidden_property_changed_with_it() {
+        let read = |balance: i64, actor: &str| {
+            let changed: &[Revision] = &[
+                (0, "till", 1, 70),
+                (2, "till", 2, balance),
+                (5, "till", 3, 70),
+            ];
+            let host = dev_host(revised_store(true, changed), demo_scope(), AuditedTreasury);
+            activity(&host.unwrap(), actor, till()).unwrap()
+        };
+        for actor in ["supervisor", "operator"] {
+            assert_eq!(read(70, actor), read(71, actor), "{actor}");
+        }
+        assert_ne!(read(70, "auditor"), read(71, "auditor"));
+    }
+
+    struct Reserved;
+    impl Authorizer for Reserved {
+        fn authorize(&self, request: &AccessRequest<'_>) -> Result<(), Refusal> {
+            TreasuryAuthz.authorize(request)
+        }
+        fn read(&self, request: &ReadRequest<'_>) -> Result<(), Refusal> {
+            if request.access.resource().id == "other" {
+                return Err(norn_api::authz::read_denied());
+            }
+            TreasuryAuthz.read(request)
+        }
+        fn reveal(&self, actor: &str, marking: &str) -> bool {
+            TreasuryAuthz.reveal(actor, marking)
+        }
+        fn audits(&self, actor: &str) -> bool {
+            actor == "supervisor"
+        }
+    }
+
+    fn shared_change() -> HostStore<NativeEngine> {
+        let ty = norn_kernel::ACTION_CALL_TYPE;
+        let mut store = revised_store(true, &[(0, "till", 1, 70), (1, "till", 2, 70)]);
+        let first = store
+            .read()
+            .object(norn_cell::MAIN_WORLD, ty, "treasury.disburse/r3")
+            .unwrap()
+            .unwrap();
+        let first = norn_kernel::ActionCallRecord::from_values(&first.values).unwrap();
+        let call = |actor: &str, vault: &str| {
+            let mut call = first.clone();
+            actor.clone_into(&mut call.actor);
+            call.object = norn_kernel::FactKey::new("treasury.Vault", vault);
+            norn_cell::FactWriteRow::Put {
+                object_type: ty.to_owned(),
+                key: format!("treasury.disburse/{actor}"),
+                values: call.to_values(),
+            }
+        };
+        let vault = put_row(
+            "treasury.Vault",
+            "till",
+            [("label", 3_i64.into()), ("balance", 70_i64.into())],
+        );
+        let ledger = put_row("treasury.Ledger", "l1", [("note", "counted".into())]);
+        let rows = vec![vault, ledger, call("kim", "till"), call("sam", "other")];
+        store
+            .commit(&writes("org_demo/dev".into(), 2 * DAY_MS, rows))
+            .unwrap();
+        store
+    }
+
+    #[test]
+    fn a_change_names_every_recorded_action_the_reader_may_see() {
+        let taken = |actor: &str| json!({"actionId": "treasury.disburse", "actor": actor});
+        let named = |host: &DevHost<NativeEngine>, by: Option<&str>| {
+            let asked = ActivityParams {
+                actor: by.map(str::to_owned),
+                ..till()
+            };
+            activity(host, "auditor", asked).unwrap()["entries"][0]["change"].clone()
+        };
+        let open = dev_host(shared_change(), demo_scope(), TreasuryAuthz).unwrap();
+        let change = named(&open, None);
+        assert_eq!(change["attribution"], "recorded");
+        assert_eq!(change["actions"], json!([taken("kim"), taken("sam")]));
+        assert_eq!(named(&open, Some("sam")), change);
+
+        let ledger = |actor: &str| {
+            let asked = ActivityParams {
+                object_type: Some("treasury.Ledger".into()),
+                id: Some("l1".into()),
+                ..ActivityParams::default()
+            };
+            activity(&open, actor, asked).unwrap()["entries"][0]["change"].clone()
+        };
+        assert_eq!(
+            ledger("auditor")["actions"],
+            json!([taken("kim"), taken("sam")])
+        );
+        let change = ledger("operator");
+        assert_eq!(
+            (&change["attribution"], &change["actions"]),
+            (&json!("unclear"), &json!([]))
+        );
+
+        let reserved = dev_host(shared_change(), demo_scope(), Reserved).unwrap();
+        let change = named(&reserved, None);
+        assert_eq!(change["attribution"], "recorded");
+        assert_eq!(change["actions"], json!([taken("kim")]));
+        assert_eq!(named(&reserved, Some("kim")), change);
+        assert_eq!(named(&reserved, Some("sam")), Value::Null);
     }
 
     #[hegel::test(crate::hegel_cases(24))]
