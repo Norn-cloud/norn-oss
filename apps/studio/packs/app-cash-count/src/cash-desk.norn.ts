@@ -278,6 +278,7 @@ export const treasuryLabels = Norn.lexicon(treasury, {
   requiredLocales: ["ar"],
   reviewStatus: "needs_review",
   entries: [
+    { target: { kind: "property", objectType: "treasury.CashAccount", property: "id" }, label: { ar: "المعرّف" } },
     { target: { kind: "objectType", objectType: "treasury.CashAccount" }, label: { ar: "خزينة نقدية" }, plural: { ar: { other: "الخزائن النقدية" } } },
     { target: { kind: "property", objectType: "treasury.CashAccount", property: "account_kind" }, label: { ar: "نوع الخزينة" } },
     { target: { kind: "enumValue", objectType: "treasury.CashAccount", property: "account_kind", value: "cash_till" }, label: { ar: "درج نقدي" } },

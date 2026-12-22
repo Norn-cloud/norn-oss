@@ -276,7 +276,7 @@ component Designer
     proofStamp = panel.stamp + inputs.join("\u0001")
     proof = noProof()
     proofProblem = ""
-    send trialled = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="try", values=inputs, digest=""))
+    send trialled = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="try", values=inputs, digest="", locale=locale))
   action acceptProof
     match trialled
       case some(result)
@@ -292,7 +292,7 @@ component Designer
       command = id
       checks = []
       notice = ""
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=inputs, digest=""))
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=inputs, digest="", locale=locale))
   derive relating = modelling and !listing
   derive canvas = (panel.graphs.length > 0 and (!lifecycle or diagram)) or panel.layouts.length > 0 or flowing or piping or relating
   state modelForm = false
