@@ -86,6 +86,20 @@ describe("generated surfaces", () => {
     expect(memberModel(artifacts, ["nobody"], "r1").domains).toEqual([])
   })
 
+  test("an approval waits for the second person, read from the rule that refuses the first", async () => {
+    const compiled = Bun.spawnSync([nativeCli(), "compile", "--no-cache", ".", "--org", "local", "--env", "dev"], { cwd: resolve(import.meta.dir, "../packs/app-planning"), timeout: 30_000 })
+    const plans = JSON.parse(compiled.stdout.toString()) as unknown[]
+    const waiting = async (role: string, actor: string) => {
+      const pages = generatedPages(memberModel(plans, [role], "r1")).filter(entry => entry.app.approves)
+      const row = (id: string, stage: string): CellRow => ({ id, version: 1, state: "", values: { name: id, position: 1, stage, locked: stage !== "draft", changed_by: "user:maya", changed_at: "2026-08-01T00:00:00Z" } })
+      const lists = await Promise.all(pages.map(entry => entry.adapter.load({ actor, roles: [role], practice: false, read: async type => type === "planning.PlanVersion" ? [row("sent", "sent"), row("draft", "draft"), row("done", "approved")] : [] })))
+      return lists.flatMap(list => list.rows.filter(item => item.attention).map(item => item.id))
+    }
+    expect(await waiting("planning_approver", "user:lina")).toEqual(["sent"])
+    expect(await waiting("planning_approver", "user:maya")).toEqual([])
+    expect(await waiting("planning_planner", "user:rana")).toEqual([])
+  })
+
   test("the backend type, its links and its declared values choose the shape, never the number of rows", () => {
     const one = (target: string) => ({ target, cardinality: { to: "one" } })
     const digest = { document_uri: { type: text }, document_digest: { type: text }, media_type: { type: text } }

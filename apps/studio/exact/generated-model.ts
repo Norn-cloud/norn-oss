@@ -1,3 +1,4 @@
+import { BudgetSpecSchema, projectBudget, readableBudgets, type GeneratedBudget } from "./budget-model.ts"
 import * as Schema from "effect/Schema"
 import { decodeStrict } from "./studio-schema.ts"
 import type { WorkEffect } from "./work-items.ts"
@@ -79,6 +80,14 @@ export type GeneratedAction = {
 
 export type GeneratedDomain = { id: string; label: string; objects: string[] }
 
+export type GeneratedDecision = {
+  id: string; label: string; domain: string; view: string; count: string; period: string; population: string
+  plan: { object: string; period: string; date: string; units: string; most: string }
+  action: string; input: string; binding: string; canApply: boolean
+  rates: { object: string; perUnit: string; unitCost: string; changeCost: string; currency: string }
+  horizon: number; history: number
+}
+
 export type MemberModel = {
   format: "norn-member-model/1"
   revision: string
@@ -87,6 +96,8 @@ export type MemberModel = {
   actions: GeneratedAction[]
   currencies: string[]
   locales: string[]
+  decisions: GeneratedDecision[]
+  budgets: GeneratedBudget[]
 }
 
 export type MemberLabels = { format: "norn-member-labels/1"; revision: string; area: string; locale: string; labels: Record<string, string> }
@@ -117,6 +128,16 @@ export const AppletSpecSchema = Schema.Struct({
     desk: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,39}$/))),
   }))),
   actions: Schema.optionalKey(Schema.Record(Name, Schema.Struct({ label: Schema.optionalKey(Text), inputs: Schema.optionalKey(Schema.Record(Field, Text)) }))),
+  decisions: Schema.optionalKey(Schema.Array(Schema.Struct({
+    id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,37}$/)),
+    label: Text, view: Name, count: Field, period: Field,
+    plan: Schema.Struct({ object: Name, period: Field, date: Field, units: Field, most: Field }),
+    action: Name, input: Field,
+    rates: Schema.Struct({ object: Name, perUnit: Field, unitCost: Field, changeCost: Field, currency: Field }),
+    horizon: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 14 })),
+    history: Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 8 })),
+  })).check(Schema.isMaxLength(8))),
+  budgets: Schema.optionalKey(Schema.Array(BudgetSpecSchema).check(Schema.isMaxLength(8))),
 })
 export type AppletSpec = typeof AppletSpecSchema.Type
 
@@ -273,6 +294,8 @@ function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Re
     ...Object.entries(item.actions ?? {}).flatMap(([id, action]) => [
       ...action.label ? [["action:" + id, action.label] as [string, typeof action.label]] : [],
       ...Object.entries(action.inputs ?? {}).map(([key, label]) => ["input:" + id + "." + key, label] as [string, typeof label])]),
+    ...(item.decisions ?? []).map(decision => ["decision:" + decision.id, decision.label] as [string, typeof decision.label]),
+    ...(item.budgets ?? []).map(budget => ["budget:" + budget.id, budget.label] as [string, typeof budget.label]),
   ])
 }
 
@@ -401,7 +424,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       needs: (evidence.actions.get(id)?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other))),
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
-      separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
+      separation: [...new Set([...access.separation.get(id) ?? [], ...(evidence.actions.get(id)?.apart ?? []).filter(place => shownPlace(objects, bindings, place)).map(place => place.property)])], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
   for (const object of objects.values()) for (const field of object.fields) if (field.marking)
     field.revealable = access.reveals.has(field.marking)
@@ -415,7 +438,9 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     own.sort((a, b) => (order.indexOf(a.type) + 1 || 1e6) - (order.indexOf(b.type) + 1 || 1e6) || a.label.localeCompare(b.label))
     return { id, label: word("domain:" + id) ?? domainLabel(id), objects: own.map(object => object.type) }
   })
-  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words) }
+  const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).map(decision => projectDecision(decision, rows, objects, actions, word)))
+  const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).map(budget => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id))))
+  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets }
 }
 
 type InputScope = {
@@ -500,6 +525,44 @@ function keyParts(objects: ReadonlyMap<string, GeneratedObject>, bindings: reado
   })
 }
 
+type DecisionSpec = NonNullable<AppletSpec["decisions"]>[number]
+
+function countView(rows: readonly Record<string, unknown>[], id: string) {
+  const found = rows.flatMap(artifact => {
+    const views = v2(artifact).ext.views
+    return Array.isArray(views) ? views.filter(view => dict(view) && view.viewId === id) : []
+  })
+  const view: unknown = found[0]
+  return found.length === 1 && dict(view) ? { from: text(view.from), select: Array.isArray(view.select) ? view.select.filter(dict) : [], groupBy: strings(view.groupBy) } : null
+}
+
+function projectDecision(spec: DecisionSpec, rows: readonly Record<string, unknown>[], objects: ReadonlyMap<string, GeneratedObject>,
+  actions: readonly GeneratedAction[], word: (key: string) => string | undefined): GeneratedDecision {
+  const broken = (part: string) => Error("The plan " + spec.id + " needs " + part)
+  const view = countView(rows, spec.view)
+  const counted = view?.select.find(column => column.name === spec.count)?.value
+  if (!view || view.select.length !== 2 || view.groupBy.join() !== spec.period || !dict(counted) || counted.kind !== "aggregate" || counted.fun !== "count")
+    throw broken("a view that counts records for each period")
+  const kind = (type: string, key: string) => {
+    const field = objects.get(type)?.fields.find(item => item.key === key)
+    return field && !field.marking ? field.type.kind : ""
+  }
+  const { plan, rates } = spec
+  if (kind(plan.object, plan.period) !== "int" || kind(plan.object, plan.date) !== "date" || kind(plan.object, plan.units) !== "int" || kind(plan.object, plan.most) !== "int")
+    throw broken("a schedule with a day, a date and whole numbers")
+  if (kind(rates.object, rates.perUnit) !== "int" || kind(rates.object, rates.unitCost) !== "decimal" || kind(rates.object, rates.changeCost) !== "decimal" || kind(rates.object, rates.currency) !== "currency")
+    throw broken("a rate with whole numbers, money and a currency")
+  const action = actions.find(item => item.id === spec.action)
+  const binding = action?.bindings.length === 1 ? action.bindings[0]! : undefined
+  if (!action || binding?.mode !== "pin" || binding.objectType !== plan.object || action.input.length !== 1 || action.input[0]!.key !== spec.input || action.input[0]!.type.kind !== "int")
+    throw broken("an action that sets one number on one day")
+  return { id: spec.id, label: word("decision:" + spec.id) ?? humanLabel(spec.id), domain: spec.view.split(".")[0]!, view: spec.view, count: spec.count, period: spec.period,
+    population: view.from, plan: { ...plan }, action: spec.action, input: spec.input, binding: binding.name, canApply: true, rates: { ...rates },
+    horizon: spec.horizon, history: spec.history }
+}
+
+const humanLabel = (id: string) => fieldLabel(id.replaceAll("-", "_"))
+
 export function memberModel(artifacts: readonly unknown[], roles: readonly string[], revision: string, spec?: AppletSpec[]): MemberModel {
   const full = projectModel(artifacts, spec)
   const held = new Set(roles)
@@ -519,7 +582,9 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   const actions = granted.map(action => ({ ...action, input: action.input.map(input => input.choice && !reads.has(input.choice.type) ? { ...input, choice: null } : input) }))
   const domains = full.domains.map(domain => ({ ...domain, objects: domain.objects.filter(type => kept.has(type)) }))
     .filter(domain => domain.objects.length)
-  return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales }
+  const decisions = full.decisions.filter(decision => [decision.population, decision.plan.object, decision.rates.object].every(type => reads.has(type)))
+    .map(decision => ({ ...decision, canApply: actions.some(action => action.id === decision.action) }))
+  return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets: readableBudgets(full.budgets, reads, actions) }
 }
 
 function inputProperty(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], key: string) {
@@ -545,6 +610,8 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
       add("domain:" + domain.id)
       for (const type of domain.objects) { name(type); add("group:" + type) }
     }
+    for (const decision of model.decisions) add("decision:" + decision.id)
+    for (const budget of model.budgets) add("budget:" + budget.id)
     return { format: "norn-member-labels/1", revision, area, locale, labels }
   }
   const objects = new Map(model.objects.map(object => [object.type, object]))
@@ -585,6 +652,8 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
     ({ ...own, ...Object.fromEntries(options.flatMap(option => Object.hasOwn(labels, prefix + "=" + option) ? [[option, labels[prefix + "=" + option]!]] : [])) })
   return { ...model,
     domains: model.domains.map(domain => ({ ...domain, label: word("domain:" + domain.id, domain.label) })),
+    decisions: model.decisions.map(decision => ({ ...decision, label: word("decision:" + decision.id, decision.label) })),
+    budgets: model.budgets.map(budget => ({ ...budget, label: word("budget:" + budget.id, budget.label) })),
     objects: model.objects.map(object => ({ ...object,
       label: word("objectType:" + object.type, object.label),
       plural: word("plural:" + object.type, word("objectType:" + object.type, object.plural)),
@@ -617,7 +686,10 @@ export function eligiblePeople(artifacts: readonly unknown[], roles: readonly st
 
 export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
   const spec = decodeStrict(AppletSpecSchema, raw)
+  const planned = [...spec.decisions ?? [], ...spec.budgets ?? []].map(item => item.id)
+  if (new Set(planned).size !== planned.length) throw Error("The applet names a plan twice")
   if (artifacts) {
+    projectModel(artifacts, [spec])
     const full = projectModel(artifacts)
     const types = new Set(full.objects.map(object => object.type))
     const ids = new Set(full.actions.map(action => action.id))

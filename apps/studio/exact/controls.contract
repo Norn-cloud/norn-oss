@@ -94,6 +94,10 @@ style TextField
 style Dot
   width=7 height=7 flex-shrink=0 border-radius="radius.pill"
 
+style Panel
+  min-width=0 box-sizing="border-box" padding="space.lg" border-radius="radius.panel" box-shadow="shadow.panel" background-color="surface.island"
+  border-width="space.hair" border-style="solid" border-color="line.border"
+
 style Rule
   height=1 flex-shrink=0 background-color="line.hairline"
 

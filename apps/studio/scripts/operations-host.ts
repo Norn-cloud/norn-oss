@@ -136,7 +136,8 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
 function allowedNativeRoute(method: string, path: string) {
   if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
   if (method !== "POST") return false
-  return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||
+  return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot|apply-capacity))?$/.test(path) ||
+    /^\/v1\/views\/[A-Za-z0-9._~-]+\/decision$/.test(path) ||
     /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
 }
 
@@ -264,6 +265,18 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (raw!==null) specs.push(appletSpec(JSON.parse(raw),artifacts))
     }
     return specs
+  }
+  const installedModel=(workspace:OperationsWorkspace,session:Parameters<typeof signJwt>[3],revision:string,origin:string) => {
+    const key=JSON.stringify([workspace.id,revision,origin])
+    let entry=installedModels.get(key)
+    if (!entry) {
+      const reader=signJwt(privateKey,issuer,workspace,session,[],30,true)
+      entry=readCatalog(origin,workspace,reader).then(async catalog => ({artifacts:catalog.artifacts,applets:await applets(workspace,catalog.artifacts)}))
+      if (installedModels.size>16) installedModels.clear()
+      installedModels.set(key,entry)
+      entry.catch(() => installedModels.delete(key))
+    }
+    return entry.catch(() => null)
   }
   const server = Bun.serve({
     hostname: host,
@@ -413,16 +426,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json({status:"stale"},409)
         const origin = managed?.origin ?? cells.get(workspace.id)?.origin
         if (!origin) return json({status:"unavailable"},503)
-        const key=JSON.stringify([workspace.id,currentRevision,origin])
-        let entry=installedModels.get(key)
-        if (!entry) {
-          const reader=signJwt(privateKey,issuer,workspace,session,[],30,true)
-          entry=readCatalog(origin,workspace,reader).then(async catalog => ({artifacts:catalog.artifacts,applets:await applets(workspace,catalog.artifacts)}))
-          if (installedModels.size>16) installedModels.clear()
-          installedModels.set(key,entry)
-          entry.catch(() => installedModels.delete(key))
-        }
-        const installed=await entry.catch(() => null)
+        const installed=await installedModel(workspace,session,currentRevision,origin)
         if (!installed) return denied(503)
         if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
         if (path === "/api/work/labels") {
@@ -470,10 +474,17 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const cell = cells.get(workspace.id)
         if (!cell) return json({ status: "unavailable" }, 503)
         const endpoint = path.slice("/api/host".length)
-        if (!allowedNativeRoute(request.method, endpoint)) return denied(404)
+        if (!allowedNativeRoute(request.method, endpoint) || (runtime && /\/(?:decision|apply-capacity)$/.test(endpoint))) return denied(404)
         if (!userRoles.length) return denied(403)
         if (blocked()) return json({status:"stale"},409)
-        if (endpoint.startsWith("/v1/views/")) {
+        const planned = /^\/v1\/views\/([^/]+)(?:\/decision)?$/.exec(endpoint) ?? /^\/v2\/actions\/([^/]+)\/apply-capacity$/.exec(endpoint)
+        const plans = planned && !runtime ? await installedModel(workspace,session,currentRevision,cell.origin)
+          .then(installed => installed ? memberModel(installed.artifacts,userRoles,currentRevision,installed.applets).decisions : null) : []
+        if (!plans) return denied(503)
+        const plannedView = plans.some(plan => planned?.[1] === plan.view)
+        if (endpoint.endsWith("/decision") && !plannedView) return denied(404)
+        if (endpoint.endsWith("/apply-capacity") && !plans.some(plan => plan.canApply && planned?.[1] === plan.action)) return denied(403)
+        if (endpoint.startsWith("/v1/views/") && !plannedView) {
           const links=(widget:{view:string})=>endpoint==="/v1/views/"+widget.view
           if (!currentPages().some(page=>page.widgets?.some(links))) {
             const pages=await viewPages().catch(()=>null)

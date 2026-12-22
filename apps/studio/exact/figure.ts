@@ -48,7 +48,7 @@ export function partsBar(input: { total: Reading; parts: readonly PartInput[]; s
     parts: input.parts.map((part, i) => ({ id: part.id, label: part.label, shown: input.show(held[i]!), tone: tones[i]!, share: round(held[i]! / reach * 100) })) }
 }
 
-const noLine: ChartSeries = { id: "", label: "", tone: "indigo", hollow: false, under: "", steep: "", over: "", area: "" }
+const noLine: ChartSeries = { id: "", label: "", tone: "indigo", hollow: false, shape: "dot", under: "", steep: "", over: "", area: "" }
 
 export function trendLine(input: { points: readonly { id: string; label: string; value: Reading }[]; current: string; show: Show }): TrendData {
   distinct(input.points.map(point => point.id))
