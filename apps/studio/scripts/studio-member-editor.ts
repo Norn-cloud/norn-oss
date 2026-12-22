@@ -1,13 +1,18 @@
 import type { DraftInterface, DraftObject, Blueprint } from "../exact/studio-schema.ts"
-import { fieldValue, type Form } from "./studio-form.ts"
+import { choice, fieldValue, type Form } from "./studio-form.ts"
+import { kindName } from "./studio-refusal.ts"
 
 type Owner = DraftObject | DraftInterface
 const text = (value: string) => value.trim()
 const validKey = (value: string) => /^[a-z][a-z0-9_]*$/.test(value)
 const qualified = (value: string) => /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*\.[A-Z][A-Za-z0-9]*$/.test(value)
+export const simpleKinds = ["core.Process","core.Exchange","core.Conversion"]
 const foundationInterfaces = ["canon.Catalog","canon.ItemizedDocument","canon.LineItem","canon.Settlement","canon.StockValuation","core.Agent","core.AgentRole","core.BalancedConversion","core.Change","core.Claim","core.Commitment","core.Conversion","core.DualityExchange","core.EconomicEvent","core.Evidence","core.Exchange","core.Hold","core.HoldableResource","core.LedgerEffect","core.Measure","core.Observation","core.Occurrence","core.Principal","core.Process","core.Resource","core.ReversibleEvent","core.TimeInterval","core.ValuedEvent","core.ValuedLedgerEffect","core.analytics.RestatementEvidence","data.Activity","data.Dataset","data.DatasetSnapshot","data.Derivation","data.Observation","data.QualityFinding","identity.Directory","location.GeoLocated","norn.SourceDocument","norn.SourceEvidence","source.Synced"]
 
-export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: string, parts: string[]) {
+export const kindOptions = (project: Blueprint, current: readonly string[] = []) =>
+  [...new Set([...simpleKinds,...foundationInterfaces,...(project.domains ?? []).flatMap(domain => domain.interfaces.map(item => domain.namespace + "." + item.name)),...current])].map(id => choice(id, kindName(id)))
+
+export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: string, parts: string[], missing: () => string) {
   const [kind, rawIndex] = parts
   const index = rawIndex === "+" ? -1 : Number(rawIndex)
   const names = owner.fields.map((item) => item.name)
@@ -247,8 +252,7 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       current ? "Implemented interface" : "Implement interface",
       "Objects inherit the required properties and links declared by each interface.",
     )
-    const interfaces = [...new Set([...foundationInterfaces,...(project.domains ?? []).flatMap(domain => domain.interfaces.map(item => domain.namespace + "." + item.name)),...(current ? [current] : [])])]
-    f.select("interface", "Interface", [{id:"",label:"Choose an interface"},...interfaces.map(id=>({id,label:id}))], current, "Foundation interfaces supply shared contracts. Draft interfaces supply contracts authored in this workspace.")
+    f.select("interface", "Interface", [choice("", "Choose an interface"), ...kindOptions(project, current ? [current] : [])], current, "Foundation interfaces supply shared contracts. Draft interfaces supply contracts authored in this workspace.")
     f.action(current ? "save" : "create", current ? "Save interface" : "Implement interface", (values) => {
       const selected = fieldValue(values, "interface")
       if (!qualified(selected)) throw Error("Enter a qualified interface name.")
@@ -256,13 +260,15 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
         throw Error("That interface is already implemented.")
       if (current) owner.implements[index] = selected
       else owner.implements.push(selected)
-      return { item: base + "/implements/" + (current ? index : owner.implements.length - 1) }
+      const message = missing()
+      return { item: base + "/implements/" + (current ? index : owner.implements.length - 1), ...(message ? { message } : {}) }
     })
     if (current)
       f.action(
         "remove",
         "Remove interface",
         () => {
+          if (owner.implements.length === 1) throw Error("Every object needs a kind. Choose a different one instead of removing it.")
           owner.implements.splice(index, 1)
           return { item: base }
         },

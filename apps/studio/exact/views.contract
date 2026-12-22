@@ -218,7 +218,7 @@ component ViewEmpty
     tid: string
   view
     column gap=8 padding="40px 18px" align-items="center" role="status" testId=tid
-      column width=40 height=40 align-items="center" justify-content="center" background-color="surface.well" border-radius=14
+      column width=40 height=40 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.island"
         image glyph(icon) class=IconLarge color="ink.muted" aria-hidden=true
       text title role="heading" aria-level=2 font="type.section" text-align="center"
       if message != ""

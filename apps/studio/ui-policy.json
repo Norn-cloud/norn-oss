@@ -33,8 +33,7 @@
     "TypeMappings",
     "OntologyMap",
     "FlowDiagram",
-    "PipelineShowcase",
-    "ProvenanceWeave",
+    "Graph",
     "ReviewWire"
   ],
   "content": [

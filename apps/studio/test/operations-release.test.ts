@@ -72,7 +72,7 @@ describe("Operations release versions", () => {
       replaceOnce(
         replaceOnce(
           replaceOnce(original, 'title: "Receivables"', 'title: "Deposit review"'),
-          'accent: "indigo"', 'accent: "emerald"'),
+          'UI.override("indigo"', 'UI.override("emerald"'),
         "UI.workQueue(12)", "UI.workQueue(16)"),
       'UI.interaction("receivables.request_evidence", "record", "record")',
       'UI.interaction("receivables.request_evidence", "record", "queue")')

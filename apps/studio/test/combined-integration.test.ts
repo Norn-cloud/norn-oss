@@ -134,7 +134,7 @@ describe("combined integration regression guards", () => {
     expect(session.viewPagesUnavailable).toBe(false)
   })
 
-  test("exact-studio.sh stages view-widgets.ts and all seven combined UI files", () => {
+  test("exact-studio.sh stages view-widgets.ts and the combined UI files", () => {
     const script = readFileSync(resolve(import.meta.dir, "../scripts/exact-studio.sh"), "utf8")
     const stageLine = script.split("\n").find(line => line.includes("registry.contract") && line.includes("-- \"$@\""))
     expect(stageLine).toBeDefined()
@@ -143,16 +143,12 @@ describe("combined integration regression guards", () => {
       "workspace-context.ts",
       "type-facts.contract",
       "type-facts.ts",
-      "provenance-weave.contract",
-      "provenance-weave.ts",
-      "pipeline-showcase.contract",
-      "pipeline-showcase.ts",
     ]) {
       expect(stageLine).toContain(file)
     }
     const packCopy = script.split("\n").find(line => line.includes("cp app.contract") && line.includes("\"$generation/source/\""))
     expect(packCopy).toBeDefined()
-    for (const contract of ["type-facts.contract", "provenance-weave.contract", "pipeline-showcase.contract"]) {
+    for (const contract of ["type-facts.contract"]) {
       expect(packCopy).toContain(contract)
     }
     expect(script).toContain("./src/v2/index.d.ts")

@@ -17,7 +17,7 @@ const orders = [
 ]
 const artifacts = JSON.stringify(orders)
 const panel = (item = ""): StudioPanel => ({ app: "", section: "answers", item, stamp: "", release: "", state: "", stale: false, saved: false, apps: [], tools: [], title: "", caption: "",
-  group: "", rows: [], heading: "", description: "", matrices: [], graphs: [], layouts: [], terms: [], vocabulary: [], fields: [], controls: [], notes: [], review: "", testing: "" })
+  group: "", rows: [], heading: "", description: "", graphs: [], layouts: [], terms: [], vocabulary: [], fields: [], controls: [], notes: [], review: "", testing: "" })
 const ctx = { dir: "", project: projectOf([makeDesign("records", "Requests", "Operations", "requests")]), people: [], editor: { id: "a", publish: true, assign: true } }
 
 test("the question form offers each record's own fields and the fields of records it links to", () => {

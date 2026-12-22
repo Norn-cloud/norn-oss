@@ -351,7 +351,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract type-facts.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts studio-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts chart.ts grid.ts view-surfaces.ts view-coverage.ts work-form.ts work-problems.ts generated-model.ts generated-inputs.ts generated-labels.ts generated-people.ts work-generated.ts work-words.ts record-surface.ts chart.contract grid.contract view-chart.contract record-surface.contract review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts type-facts.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts rule.contract rule-sentence.ts behavior-locale.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract graph.contract flow-panel.contract flow.contract intent.contract expression.contract rule.contract access.contract decision.contract layout.contract type-facts.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts rule-sentence.ts behavior-locale.ts flow-graph.ts graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts studio-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts chart.ts grid.ts view-surfaces.ts view-coverage.ts work-form.ts generated-model.ts generated-inputs.ts generated-labels.ts generated-people.ts work-generated.ts work-words.ts record-surface.ts chart.contract grid.contract view-chart.contract record-surface.contract review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts type-facts.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ $EXACT_STUDIO_MODE == sweep-work || ( $mode == pack && ${EXACT_SWEEP_BINDINGS:-0} == 1 ) ]]; then
@@ -375,7 +375,7 @@ if [[ "$mode" == pack ]]; then
   cp "$checkout/contract/cli/Cargo.toml" "$generation/contract/cli/"
   cp -R assets strings "$generation/source/"
   cp controls.contract review.contract directory.contract views.contract chart.contract grid.contract view-chart.contract record-surface.contract "$generation/source/"
-  cp app.contract app-*.contract registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract rule.contract permissions.contract decision.contract layout.contract type-facts.contract provenance-weave.contract pipeline-showcase.contract app.forma app.json "$generation/source/"
+  cp app.contract app-*.contract registry.contract shell.contract action.contract work.contract designer.contract graph.contract flow-panel.contract flow.contract intent.contract expression.contract rule.contract access.contract decision.contract layout.contract type-facts.contract app.forma app.json "$generation/source/"
   cp "$reader" "$generation/reader"
   EXACT_ROOT="$generation" "$generation/reader" design "$generation/source/app.contract" - < app.forma >/dev/null
   if command -v strip >/dev/null; then strip -S "$generation/reader"; fi
@@ -394,6 +394,7 @@ if [[ "$mode" == pack ]]; then
 fi
 bun exact.mjs forma check .
 bun exact.mjs contract types app.contract -o app.contract.d.ts
+if [[ "$mode" == check || "$mode" == proof ]]; then bun "$source_dir/../scripts/departures.ts" --check --staged "$PWD"; fi
 if [[ "$mode" == operations ]]; then
   bun "$checkout/host/web-js/build.mjs" "$PWD" --production --render none --out "$work/dist"
   test -s "$work/dist/index.html"

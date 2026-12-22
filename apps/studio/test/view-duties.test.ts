@@ -342,7 +342,7 @@ test("duty-aware review reads preserve org, env and user scope and fail closed o
     widgets: [],
     snapshot: "",
     rows: [],
-    limit: 0,
+    key: [], limit: 0,
     atLimit: false,
     report: true,
     canSubmit: false,

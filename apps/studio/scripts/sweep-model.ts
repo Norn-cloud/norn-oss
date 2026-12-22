@@ -8,10 +8,26 @@ const visible = (page: Page, id: string) => page.getByTestId(id).filter({ visibl
 
 async function openModel(page: Page) {
   await openStudioSection(page,"model")
+  const list = visible(page, "model-view-list")
+  await list.or(visible(page, "studio-item-+")).first().waitFor()
+  if (await list.isVisible()) await list.click()
   await visible(page, "studio-item-+").waitFor()
 }
 
 export const modelScreens: Screen[] = [
+  {
+    role: "builder",
+    route: "designer/model",
+    state: "diagram",
+    enter: actionScreen.enter,
+    async prepare(page) {
+      await openStudioSection(page,"model")
+      return visible(page, "graph-node-quality/object/Inspection")
+    },
+    async ready(page) {
+      await visible(page, "studio-member-quality/object/Inspection/field/0").waitFor()
+    },
+  },
   {
     role: "builder",
     route: "designer/model",

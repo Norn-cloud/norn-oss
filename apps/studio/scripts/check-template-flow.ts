@@ -13,7 +13,7 @@ const people=[{id:"cashier",name:"Cashier"},{id:"supervisor",name:"Supervisor"}]
 function makePanel(app:ReturnType<typeof makeDesign>,item:string):StudioPanel {
   return {app:app.id,section:"workflow",item,stamp:"",release:"Unpublished",state:"Private draft",stale:false,saved:true,
     apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",fields:[],controls:[],notes:[],review:"",testing:"",
-    matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[]}
+    graphs:[],layouts:[],terms:[],vocabulary:[]}
 }
 function context(app:ReturnType<typeof makeDesign>) {
   return {dir,project:projectOf([app]),people,editor:{id:"supervisor",publish:true,assign:true},app}
