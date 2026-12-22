@@ -47,8 +47,8 @@ test("an empty name or message is refused on its own field", async () => {
     studio.run(section, item, command, changes, "site-requests").then(() => undefined, (error) => [error.field, error.message])
   try {
     expect(await refusal("rules", "", "add", { "edit.row": "create", "edit.column": "amount", "edit.operator": "gt", "edit.value": "5", "edit.label": "" })).toEqual(["edit.label", "Write the message people will see."])
-    expect(await refusal("apps", "+records", "create", { title: "" })).toEqual(["title", "Write the app name."])
-    expect(await refusal("apps", "+records", "create", { title: "Visits", space: "" })).toEqual(["space", "Write the space."])
+    expect(await refusal("apps", "+records", "create", { title: "" })).toEqual(["title", "Write the page name."])
+    expect(await refusal("apps", "+records", "create", { title: "Visits", space: "Studio" })).toEqual(["space", "Choose another app name. “Studio” is already used by Norn."])
   } finally { studio.close() }
 })
 
