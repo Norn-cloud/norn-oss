@@ -852,7 +852,7 @@ component Designer
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             @media (max-width: 819px)
               padding-top="env(safe-area-inset-top)"
-            PageHead(title=pageName, note="", level=(mobileCanvas or (heading == pageName and !fullHeight and !ontology and !sheeted) ? 1 : 2), testing="", manageTest=retry)
+            PageHead(title=pageName, note="", level=(mobileCanvas or sheeted or (heading == pageName and !fullHeight and !ontology) ? 1 : 2), testing="", manageTest=retry)
               if panel.apps.length > 0
                 button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose app") + " · " + title) testId="studio-app-switch" padding="5px 9px" gap="space.sm" min-width=0 flex="0 1 auto"
                   text title font="type.row" color="ink.muted" min-width=0 text-align="start" overflow-wrap="anywhere"

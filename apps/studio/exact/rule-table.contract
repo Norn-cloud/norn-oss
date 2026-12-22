@@ -181,7 +181,7 @@ shape RulePast
 
 shape RuleGrid
   words: RuleWords[]
-  locked: string
+  locked: string[]
   grid: GridData
   verdict: RuleVerdict
   notices: RuleNotice[]
@@ -336,8 +336,7 @@ component RuleEditor
   view
     row flex=1 min-width=0 min-height=0 align-items="stretch" flex-direction=(compact ? "column" : "row") testId="rule-editor"
       column flex=(compact ? "none" : "1") min-width=0 min-height=0
-        row align-items="center" gap="space.md" flex-shrink=0 padding=(compact ? "0px 0px space.lg" : "space.md space.xl") border-bottom-width=(compact ? "0px" : "space.hair") border-bottom-style="solid" border-bottom-color="line.hairline"
-          text t("Rules") font="type.strong" role="heading" aria-level=1 flex=1 min-width=0
+        row align-items="center" justify-content="end" gap="space.md" flex-shrink=0 padding=(compact ? "0px 0px space.lg" : "space.md space.xl") border-bottom-width=(compact ? "0px" : "space.hair") border-bottom-style="solid" border-bottom-color="line.hairline"
           if busy
             text t("Saving…") font="type.meta" color="ink.muted" role="status"
           button class=StudioPress press=tryPast disabled=(busy or (looking and waited < 5)) border-radius="radius.pill" testId="rule-past"
@@ -362,9 +361,12 @@ component RuleEditor
               for line in drawn.past.left key=line
                 text line font="type.row" color="ink.muted" width="100%" min-width=0 overflow-wrap="anywhere" testId="rule-past-left"
           column gap="space.lg" min-width=0 min-height=0 padding=(compact ? 0 : "0px 0px space.xl")
-            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, height - 100 - (drawn.past.title != "" and !looking ? 88 : 0) - (drawn.locked != "" ? 36 : 0) - 28 * min(4, drawn.notices.length)), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
-            if drawn.locked != ""
-              text drawn.locked font="type.meta" color="ink.muted" padding=(compact ? 0 : "0px space.xl") overflow-wrap="anywhere" testId="rule-locked"
+            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, height - 100 - (drawn.past.title != "" and !looking ? 88 : 0) - (drawn.locked.length > 0 ? 36 + 18 * min(4, drawn.locked.length) : 0) - 28 * min(4, drawn.notices.length)), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
+            if drawn.locked.length > 0
+              column gap="space.xs" min-width=0 padding=(compact ? 0 : "0px space.xl") testId="rule-locked"
+                text t("Also checked, but not editable here:") font="type.meta" color="ink.muted"
+                for line in drawn.locked key=line
+                  text line font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"
             if drawn.notices.length > 0
               column gap="space.xs" min-width=0 padding=(compact ? 0 : "0px space.xl") testId="rule-notices"
                 for notice in drawn.notices key=notice.text
