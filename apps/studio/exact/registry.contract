@@ -469,7 +469,7 @@ style RailAction
     min-height=44 min-width=44
 
 style Favorite
-  display="flex" flex-direction="column" flex-shrink=0 min-width=0 min-height="rail.tileHeight" align-items="center" justify-content="center" gap="space.xs"
+  display="flex" flex-direction="column" box-sizing="border-box" flex-shrink=0 min-width=0 min-height="rail.tileHeight" align-items="center" justify-content="center" gap="space.xs"
   cursor="pointer" border-width=0 border-radius="rail.radius"
   transition="background-color 120ms ease, box-shadow 120ms ease"
   :hover
@@ -831,7 +831,8 @@ component MobileBar
           TileMark(page=slot)
           text slot.label font="type.meta" color=(space == slot.id ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
       button class=Favorite press=toggleSpaces aria-label=t("All apps") testId="switch-spaces" flex=1 min-height="rail.tileHeight" padding="space.xs" background-color="transparent"
-        image glyph("more") class=IconTile color="space.caption" aria-hidden=true
+        row height=identitySide("row") align-items="center"
+          image glyph("more") class=IconTile color="space.caption" aria-hidden=true
         text (spaces.length > slots.length ? t("+{count} more", count=spaces.length - slots.length) : t("More")) font="type.meta" color="space.caption" text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
 
 component MobileApplets
@@ -895,7 +896,8 @@ component TileMark
     if page.owner.startsWith("work-")
       Identity(mark=typeMark(page.icon.slice(7), page.tone), size="row")
     else
-      image iconSource(page.icon) class=IconTile color=vizColor(page.tone) aria-hidden=true
+      row height=identitySide("row") align-items="center"
+        image iconSource(page.icon) class=IconTile color=vizColor(page.tone) aria-hidden=true
 
 component PageMark
   props
@@ -1086,7 +1088,8 @@ component SpaceRail
                     text slot.label font="type.meta" color=(space == slot.id ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
               if spaces.length > slots.length
                 button class=Favorite press=browseSpaces aria-label=t("All apps") title=(narrow ? t("All apps") : "") testId=`all-spaces-${space}` aria-expanded=choosing width=(narrow ? "100%" : tile) min-height=(narrow ? "segment.compact" : "rail.tileHeight") justify-content=(narrow ? "center" : "flex-start") padding=(narrow ? "0px" : "space.sm") padding-inline="space.xs" background-color="rail.wash"
-                  image glyph("more") class=IconTile color="space.caption" aria-hidden=true
+                  row height=identitySide("row") align-items="center"
+                    image glyph("more") class=IconTile color="space.caption" aria-hidden=true
                   if !narrow
                     text t("+{count} more", count=spaces.length - slots.length) font="type.meta" color="space.caption" text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
             if pins.length > 0 and (!narrow or pins.length > 1 or items.length > 1)

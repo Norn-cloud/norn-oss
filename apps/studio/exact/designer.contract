@@ -359,6 +359,7 @@ component Designer
   derive creating = directory and compact and !ontology and atItem.startsWith("+")
   action leaveForm
     goTo(panel.app, panel.section, "")
+  derive heading = panel.section == "access" ? t("Access") : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title
   derive fullHeight = withDirectory or splitCanvas or (sheeted and !compact)
   derive modified = edited.filter(f => !f.key.startsWith("try.") and f.value != priorValue(panel.fields.at(f.index))).length > 0
   derive board = match panel.actionOverview { case some(info) => info.item, case none => "" }
@@ -704,7 +705,7 @@ component Designer
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             @media (max-width: 819px)
               padding-top="env(safe-area-inset-top)"
-            PageHead(title=pageName, note="", level=2, testing="", manageTest=retry)
+            PageHead(title=pageName, note="", level=(mobileCanvas or (heading == pageName and !fullHeight and !ontology and !sheeted) ? 1 : 2), testing="", manageTest=retry)
               if panel.apps.length > 0
                 button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose app") + " · " + title) testId="studio-app-switch" padding="5px 9px" gap="space.sm" min-width=0 flex="0 1 auto"
                   text title font="type.row" color="ink.muted" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -774,13 +775,13 @@ component Designer
                     PillSwitch(items=[pillAs("model-outline", "outline", t("Outline"))].concat(panel.starters.length > 0 ? [pillAs("model-members", "members", (board != "" ? t("Checks") : t("Declarations")))] : []).concat([pillAs("model-inspector", "inspector", (trying ? t("Try it") : t("Properties")))]), selected=modelPane, label=t("Model view"), tabs=true, panel="", fill=true, rail=false, busy=false, hintId="", pick=showModelPane, tid="model-pane")
                 if mobileCanvas
                   row align-items="center" gap=10 padding="8px 14px" flex-shrink=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
-                    text (piping ? t("Data") : relating ? t("Model") : flowing ? t("Workflow") : panel.title) font="type.strong" role="heading" aria-level=1 flex=1 min-width=0 overflow-wrap="anywhere"
                     OptionControl(options=Options(items=[Choice(id="preview-mode", label=(panel.layouts.length > 0 ? t("Preview") : charted ? t("Diagram") : hasResults ? t("Results") : t("Steps")), owner="", short="", tone="", icon=""), Choice(id="inspect-mode", label=(panel.section == "page" ? t("Edit page") : panel.layouts.length > 0 ? t("Edit block") : flowing ? t("Edit step") : t("Details")), owner="", short="", tone="", icon="")], pills=true), selected=(inspecting ? "inspect-mode" : "preview-mode"), label=t("Editor mode"), pick=pickCanvasMode, tabs=true, tid="studio")
                 scroll flex=1 min-width=0 min-height=0 testId="studio-editor-scroll"
                   column padding=(fullHeight ? 0 : screenWidth <= 999 ? "18px 17px 32px" : "26px 30px 42px") gap=(fullHeight ? 0 : screenWidth <= 999 ? 14 : 18) min-width=0 min-height=0 box-sizing="border-box" max-width=(fullHeight ? "none" : "88rem") width="100%" height=(fullHeight ? "100%" : "auto") margin-inline="auto"
                     if !fullHeight and !mobileCanvas and !ontology and !sheeted
                       column gap=7
-                        text (panel.section == "access" ? t("Access") : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title) font="type.hero" role="heading" aria-level=1
+                        if heading != pageName
+                          text heading font="type.hero" role="heading" aria-level=1
                         text (panel.section == "access" ? t("What each role can do, who has it, and why.") : panel.section == "rules" ? ruleTerm(panel.caption) : panel.caption) font="type.row" color="ink.muted" max-width="46rem"
                     if !piping and samples.length > 0
                       MappingReview(samples=samples, fresh=true)

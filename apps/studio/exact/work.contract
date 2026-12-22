@@ -1161,7 +1161,7 @@ component WorkBoard
             button id="work-find" class=WorkIcon press=openSearch aria-label=t("Search records") title=t("Search records") testId="work-find"
               image glyph("search") class=IconAction aria-hidden=true
         if ready and board.available and (board.all > 0 or board.incomplete) and (sorted or board.metrics.length > 0)
-          HeadMenu(icon="filter", title="", label=t("Filter records"), on=(filter != app.initialFilter), tid="work-views")
+          HeadMenu(icon="filter", title="", note="", label=t("Filter records"), on=(filter != "all" and filter != app.initialFilter), tid="work-views")
             if sorted
               for option in board.filters.items key=option.id
                 HeadOption(menu="work-views", id=option.id, icon="", label=(option.id == "attention" ? t("Needs attention") : t("All records")), note=(board.incomplete ? "" : `${option.id == "attention" ? board.waiting : board.all}`), chosen=(filter == option.id), busy=false, pick=chooseFilter, tid=`work-filter-${option.id}`)
@@ -1175,10 +1175,10 @@ component WorkBoard
               button class=WorkIcon press=create(offer.id) aria-label=offer.label title=offer.label testId=`offer-${offer.id}`
                 image glyph("plus") class=IconAction aria-hidden=true
           else if board.offers.length > 1
-            HeadMenu(icon="plus", title="", label=t("Add"), on=false, tid="work-add")
+            HeadMenu(icon="plus", title="", note="", label=t("Add"), on=false, tid="work-add")
               for offer in board.offers key=offer.id
                 HeadOption(menu="work-add", id=offer.id, icon="", label=stepLabel(offer), note="", chosen=false, busy=false, pick=create, tid=`offer-${offer.id}`)
-        HeadMenu(icon="more", title="", label=t("More"), on=false, tid="work-more")
+        HeadMenu(icon="more", title="", note="", label=t("More"), on=false, tid="work-more")
           if switchable and compact
             HeadSection(label=t("View"))
             for option in viewChoices.items key=option.id

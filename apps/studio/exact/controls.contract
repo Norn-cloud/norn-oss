@@ -76,7 +76,7 @@ style PillAction
 
 style HeadAction
   display="flex" flex-direction="row" align-items="center" justify-content="center" box-sizing="border-box" flex-shrink=0
-  width="segment.desktop" height="segment.desktop" padding=0 border-width=0 border-radius="radius.pill" cursor="pointer"
+  min-width="segment.desktop" height="segment.desktop" padding=0 border-width=0 border-radius="radius.pill" cursor="pointer"
   background-color="transparent" color="ink.muted"
   :hover
     background-color="fill.hover"
@@ -85,7 +85,7 @@ style HeadAction
   :disabled
     opacity=0.4
   @media (max-width: 819px)
-    width="segment.compact" height="segment.compact"
+    min-width="segment.compact" height="segment.compact"
 
 style TextField
   font="type.row" color="ink.primary" background-color="surface.well"
