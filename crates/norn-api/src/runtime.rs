@@ -3,6 +3,7 @@ mod activity;
 pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
+mod shown;
 mod startup;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1059,7 +1060,16 @@ impl<E: SqlEngine> CellRuntime<E> {
                         .or_else(|| params.get("cursor"))
                         .cloned(),
                 };
-                match self.query_objects(scope, actor, &object_type, &query) {
+                let marked = match shown::asked(params) {
+                    Ok(marked) => marked,
+                    Err(refusal) => return HttpResponse::refusal(&refusal),
+                };
+                let result = if marked {
+                    self.shown_page(scope, actor, &object_type, &query)
+                } else {
+                    self.query_objects(scope, actor, &object_type, &query)
+                };
+                match result {
                     Ok(page) => HttpResponse::disclosed(&page),
                     Err(refusal) => HttpResponse::refusal(&refusal),
                 }
@@ -1117,6 +1127,16 @@ impl<E: SqlEngine> CellRuntime<E> {
                         Ok(doc) => HttpResponse::disclosed(&doc),
                         Err(refusal) => HttpResponse::refusal(&refusal),
                     };
+                }
+                match shown::asked(params) {
+                    Ok(true) => {
+                        return match self.shown_object(scope, actor, &object_type, &id) {
+                            Ok(doc) => HttpResponse::disclosed(&doc),
+                            Err(refusal) => HttpResponse::refusal(&refusal),
+                        };
+                    }
+                    Ok(false) => {}
+                    Err(refusal) => return HttpResponse::refusal(&refusal),
                 }
                 match self.get_object(scope, actor, &object_type, &id) {
                     Ok(doc) => HttpResponse::disclosed(&doc),

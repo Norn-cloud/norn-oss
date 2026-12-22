@@ -15,6 +15,17 @@ const MAX_CLAUSES: usize = 8;
 const MAX_IN_VALUES: usize = 50;
 pub(crate) const CURSOR_KEY: &[u8] = b"norn.object-cursor/1";
 
+#[doc = " Whether a read answers with marks a later save can send back."]
+#[derive(Debug, Default, Clone, Copy, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SeenParams {
+    #[doc = " `true` adds `seen`: per record a sealed mark of what this caller was"]
+    #[doc = " shown. An action that sends it back in its own `seen` is refused when"]
+    #[doc = " a field that counts for it has changed for this caller."]
+    #[param(nullable = false)]
+    pub seen: Option<bool>,
+}
+
 #[doc = " The raw query string fields of `GET /v1/objects/{type}`."]
 #[derive(Debug, Default, Clone, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]

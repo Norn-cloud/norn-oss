@@ -569,6 +569,7 @@ fn build_timer_call<'a, E: SqlEngine>(
             consumes: Some(due.consumed()),
         },
         trace: None,
+        seen: norn_kernel::SeenRecords::NotGiven,
     })
 }
 
@@ -791,6 +792,7 @@ fn action_refusal_to_host(error: ActionRefusal<norn_cell::CellError>) -> Refusal
         | ActionRefusal::InvalidInput { .. }
         | ActionRefusal::SliceObjectMissing { .. }
         | ActionRefusal::StalePreconditionRead { .. }
+        | ActionRefusal::SeenChanged { .. }
         | ActionRefusal::ApprovedIntentChanged
         | ActionRefusal::IdempotencyConflict { .. }
         | ActionRefusal::ReceiptRefused { .. }
@@ -947,6 +949,7 @@ mod tests {
                 consumes: None,
             },
             trace: None,
+            seen: norn_kernel::SeenRecords::NotGiven,
         };
         let model = cell.owner().model().clone();
         let catalog = model.action_catalog();
