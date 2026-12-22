@@ -18,17 +18,20 @@ import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts
 import { rebaseDraft } from "./studio-rebase.ts"
 import { accessChanges } from "./studio-access-map.ts"
 import { advisorySummary, findings, isWriteGapLine, writeGaps, type WriteGap } from "./studio-findings.ts"
-import { releaseStory, ruleEffects, type StoryReaders } from "./studio-release-story.ts"
-import type { RuleEffect } from "../exact/release-review.ts"
+import { differences, releaseStory, ruleEffects, type CheckedEffect, type StoryReaders } from "./studio-release-story.ts"
+import type { ReleaseDifference } from "../exact/release-review.ts"
+import { Unpublished } from "./studio-form-errors.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
-import { Outdated, Unanswered, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
+import { Outdated, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
-export type Review = { digest: string; groups: ReleaseGroup[]; plan: DefinitionsPlan; coverage: string[]; gaps: WriteGap[]; effects: RuleEffect[] }
+export type Review = { digest: string; groups: ReleaseGroup[]; plan: DefinitionsPlan; coverage: string[]; gaps: WriteGap[]; effects: CheckedEffect[] }
 
-type Preview = Review & { checkedAt:number; binding:string; impactContext:string; artifacts:string }
+type Applied = { digest:string; snapshot:string; at:string; groups:ReleaseGroup[] }
+type Sent = { request:string; applied?:Applied }
+type Preview = Review & { recordsAt:number; answers?:string; differs?:ReleaseDifference[]; binding:string; impactContext:string; artifacts:string }
 type Row = { revision: number; content: string; digest: string }
 type DraftRow = { base: number; stamp: string; content: string }
 
@@ -39,7 +42,7 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
 }
 
 const modelGroups = {removed:"Removed declarations",changed:"Model changes"}
-const justChecked = 5000
+const attempts = 3, writeWait = 2000
 export const sentAs = (actor:string,stamp:string,digest:string) => hash([actor,stamp,digest])
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[]) {
@@ -53,6 +56,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   db.exec("CREATE TABLE IF NOT EXISTS release (revision INTEGER PRIMARY KEY, content TEXT NOT NULL, digest TEXT NOT NULL, active INTEGER NOT NULL CHECK (active IN (0,1)))")
   db.exec("CREATE TABLE IF NOT EXISTS source (digest TEXT PRIMARY KEY, content TEXT NOT NULL)")
   db.exec("CREATE TABLE IF NOT EXISTS sent (revision INTEGER PRIMARY KEY, request TEXT NOT NULL)")
+  db.exec("CREATE TABLE IF NOT EXISTS applied (revision INTEGER PRIMARY KEY, content TEXT NOT NULL)")
   const kept = db.query<{content:string},[string]>("SELECT content FROM source WHERE digest=?")
   const offered = new Map(incoming.map(module=>[hash(module.source),module.source]))
   const read = db.query<Row,[]>("SELECT revision,content,digest FROM release WHERE active=1 ORDER BY revision DESC LIMIT 1")
@@ -80,6 +84,14 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   let live = read.get() ? decode(read.get()!) : initial()
   let busy = false
   let writes = 0
+  let recordsAt = 0
+  async function recordsSettled() {
+    for (const limit=Date.now()+writeWait; writes;) {
+      if (Date.now()>limit) throw new Outdated("Records are being changed. Try again in a moment.")
+      await Bun.sleep(25)
+    }
+    return recordsAt
+  }
 
   let refused = ""
   function sources(project:Blueprint):SourceModule[] {
@@ -228,15 +240,23 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const next = hash(result.project) === hash(live.blueprint) ? null : result.project
     return save(editor,draft(editor.id).stamp,next)
   })
-  const stage = db.transaction((value:LiveVersion, sent:string) => {
+  const stage = db.transaction((value:LiveVersion, sent:Sent) => {
     db.query("INSERT INTO release VALUES (?,?,?,0)").run(value.revision,JSON.stringify(value),hash(value))
-    db.query("INSERT OR REPLACE INTO sent VALUES (?,?)").run(value.revision,sent)
+    db.query("INSERT OR REPLACE INTO sent VALUES (?,?)").run(value.revision,sent.request)
+    if (sent.applied) db.query("INSERT OR REPLACE INTO applied VALUES (?,?)").run(value.revision,JSON.stringify(sent.applied))
   })
   function settled(editor:Editor,stamp:string,digest:string,binding:string) {
     const row = db.query<{revision:number},[string]>("SELECT revision FROM sent JOIN release USING (revision) WHERE request=? AND active=1").get(sentAs(editor.id,stamp,digest))
-    return {revision:row?.revision ?? 0,ready:!row && editor.publish && draft(editor.id).stamp===stamp && activeReview(editor.id,binding)?.digest===digest}
+    const review = activeReview(editor.id,binding)
+    const outcome = row ? "published" as const : !editor.publish || draft(editor.id).stamp!==stamp ? "changed" as const :
+      review?.digest===digest ? "ready" as const : review?.answers===digest ? "differs" as const : "recheck" as const
+    return {revision:row?.revision ?? 0,outcome}
   }
-  function commit(value: LiveVersion, unchanged=false, sent="") {
+  function applied(revision:number) {
+    const row = db.query<{content:string},[number]>("SELECT content FROM applied WHERE revision=?").get(revision)
+    return row ? JSON.parse(row.content) as Applied : undefined
+  }
+  function commit(value: LiveVersion, unchanged=false, sent:Sent={request:""}) {
     db.transaction(() => {
       if (unchanged) stage(value,sent)
       const row = pending.get()
@@ -317,14 +337,16 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     checkAccessChange(live.blueprint,project,editor)
     keepPublishedObjects(live.blueprint,project)
     comparisons.delete(editor.id)
+    const from = await recordsSettled()
     const compiled = compileProject(dir,target,project,people,sources(project),matches=>comparisons.set(editor.id,{stamp,matches}))
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
       live.receipt,live.nativeVersion,live.at,hash(project),hash(compiled.artifacts),compiled.pages,
       ...(nextReports ? [nextReports.pages] : [])])
-    const effects = readers ? ruleEffects(live.blueprint,project,sources(project),compiled.artifacts,people,readers) : Promise.resolve<RuleEffect[]>([])
+    const same = prior?.recordsAt===from && prior.impactContext===impactContext && prior.artifacts===compiled.artifacts ? prior : undefined
+    const pinned = same?.plan
+    const effects = same ? Promise.resolve(same.effects) : readers ? ruleEffects(live.blueprint,project,sources(project),compiled.artifacts,people,readers) : Promise.resolve<CheckedEffect[]>([])
     effects.catch(()=>undefined)
-    const pinned = prior?.impactContext===impactContext && prior.artifacts===compiled.artifacts ? prior.plan : undefined
     const plan = pinned ?? await native("plan",compiled.artifacts,live.nativeVersion,{impactContext})
     if (plan.receiptSha256!==compiled.receipt) throw Error("The installed definitions differ from the checked project.")
     if (plan.baseVersion !== live.nativeVersion || !plan.impactSnapshot)
@@ -339,7 +361,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
         count+" visible record"+(count===1?"":"s")+" in the current workspace."))
     }
     if (!pinned && !isDeepStrictEqual(await native("plan",compiled.artifacts,plan.baseVersion,{impactContext,expectedSnapshot:plan.impactSnapshot}),plan))
-      throw Error("The reviewed inputs changed. Check the release again.")
+      throw new Outdated("The reviewed inputs changed. Check the release again.")
     assertCurrent(editor,stamp)
     const capabilities=dutyChanges(live.blueprint,project,publishedFinance,compiled,live.pages,{before:publishedReports,after:nextReports})
     const assignments = objectGrants(project)
@@ -365,52 +387,61 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       releaseGroup("Access and object lineage",details),
     ].filter(group=>group.rows.length)
     const digest = hash([impactContext,plan,evidence,groups,gaps])
-    return { reviewed:{ digest,groups,plan,gaps:gaps.own,coverage,effects:await effects,impactContext,checkedAt:Date.now(),binding:session.binding,artifacts:compiled.artifacts }, compiled, project, nextReports }
+    const checked = await effects
+    if (recordsAt!==from) throw new Outdated("Records kept changing during the check. Review the release again.")
+    return { reviewed:{ digest,groups,plan,gaps:gaps.own,coverage,effects:checked,impactContext,recordsAt:from,binding:session.binding,artifacts:compiled.artifacts }, compiled, project, nextReports }
   }
   function activeReview(actor:string,binding:string) {
     const preview=previews.get(actor)
     return preview?.binding===binding ? preview : undefined
-  }
-  async function revalidate(actor:string,binding:string,native:NativeRequest) {
-    const preview=activeReview(actor,binding)
-    if (!preview?.plan.impactSnapshot || Date.now()-preview.checkedAt<justChecked) return
-    const {artifacts,plan,impactContext}=preview
-    try {
-      const result=await native("plan",artifacts,plan.baseVersion,{impactContext,expectedSnapshot:preview.plan.impactSnapshot})
-      if (!isDeepStrictEqual(result,plan)) throw Error("The comparison changed.")
-    } catch (error) {
-      if (!(error instanceof Unanswered) && previews.get(actor)===preview) previews.delete(actor)
-    }
   }
   function story(actor:string,project:Blueprint,binding:string) {
     const review=activeReview(actor,binding), groups=draftGroups(actor,project)
     const lines=(label:string,tone?:string)=>groups.filter(group=>group.label===label && (!tone || group.tone===tone)).flatMap(group=>group.rows.map(row=>row.label))
     return releaseStory(live.blueprint,project,sources(project),{
       gains:lines("People who gain access"),losses:lines("People who lose access"),model:[...lines(modelGroups.removed),...lines(modelGroups.changed)],
-      concerns:[...review?.coverage ?? [],...review ? lines("Saved tests","caution") : []],...review ? {effects:review.effects,gaps:review.gaps} : {},
+      concerns:[...review?.coverage ?? [],...review ? lines("Saved tests","caution") : []],...review ? {effects:review.effects.map(({hits:_,...effect})=>effect),gaps:review.gaps,...review.differs ? {differs:review.differs} : {}} : {},
     })
   }
   async function review(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession,readers?:StoryReaders) {
     previews.delete(editor.id)
-    const {reviewed} = await inspect(editor,stamp,native,session,undefined,readers)
-    assertCurrent(editor,stamp)
-    previews.set(editor.id,reviewed)
-    return reviewed
+    for (let left=attempts;;) try {
+      const {reviewed} = await inspect(editor,stamp,native,session,undefined,readers)
+      assertCurrent(editor,stamp)
+      previews.set(editor.id,reviewed)
+      return reviewed
+    } catch (error) {
+      if (!(error instanceof Outdated) || !--left) throw error
+    }
   }
-  async function publish(editor: Editor, stamp: string, digest: string, native: NativeRequest, current: () => Promise<boolean>, session:ImpactSession) {
+  const steady=(groups:ReleaseGroup[])=>groups.filter(group=>!["Existing records in affected types","Review scope"].includes(group.label))
+  async function publish(editor: Editor, stamp: string, digest: string, native: NativeRequest, current: () => Promise<boolean>, session:ImpactSession, readers:StoryReaders) {
     const prior = activeReview(editor.id,session.binding)
-    if (!editor.publish || !digest || prior?.digest !== digest)
-      throw Error("Review this exact change before publishing it.")
-    const { reviewed, compiled, project, nextReports } = await inspect(editor,stamp,native,session,prior)
-    if (digest !== reviewed.digest || !await current()) throw Error("The plan or your access changed. Review it again.")
-    assertCurrent(editor,stamp)
-    if (previews.get(editor.id)?.digest !== digest) throw Error("Test results changed. Review the release again.")
-    if (writes) throw Error("A record is being updated. Review the change again after it completes.")
-    const published=await release(project,compiled,reviewed.plan,reviewed.impactContext,editor.id,native,nextReports,sentAs(editor.id,stamp,digest))
-    if (refused) refused="Your release is published. Try the update again."
-    return published
+    if (!editor.publish) throw new Unpublished("changed")
+    if (!digest || prior?.digest !== digest) throw new Unpublished("recheck")
+    const moved = () => { const now=draft(editor.id); return now.stamp!==stamp || now.base!==live.revision }
+    for (let attempt=0; attempt<attempts; attempt++) try {
+      const { reviewed, compiled, project, nextReports } = await inspect(editor,stamp,native,session,attempt ? undefined : prior,readers)
+      if (reviewed.impactContext!==prior.impactContext || !await current() || moved()) throw new Unpublished("changed")
+      assertCurrent(editor,stamp)
+      if (previews.get(editor.id)?.digest !== digest) throw new Unpublished("recheck")
+      const differs = differences(prior.effects,reviewed.effects,!isDeepStrictEqual(steady(prior.groups),steady(reviewed.groups)))
+      if (differs.length) {
+        previews.set(editor.id,{...reviewed,answers:digest,differs})
+        throw new Unpublished("differs")
+      }
+      if (writes || recordsAt!==reviewed.recordsAt) continue
+      const published=await release(project,compiled,reviewed.plan,reviewed.impactContext,editor.id,native,nextReports,{request:sentAs(editor.id,stamp,digest),
+        applied:{digest:reviewed.digest,snapshot:reviewed.plan.impactSnapshot ?? "",at:new Date().toISOString(),groups:reviewed.groups}})
+      if (refused) refused="Your release is published. Try the update again."
+      return published
+    } catch (error) {
+      if (!(error instanceof Unpublished) && moved()) throw new Unpublished("changed")
+      if (!(error instanceof Outdated)) throw error
+    }
+    throw new Unpublished("moving")
   }
-  async function release(project:Blueprint,compiled:Compilation,plan:DefinitionsPlan,impactContext:string,author:string,native:NativeRequest,nextReports?:ReportIndex,sent="") {
+  async function release(project:Blueprint,compiled:Compilation,plan:DefinitionsPlan,impactContext:string,author:string,native:NativeRequest,nextReports?:ReportIndex,sent:Sent={request:""}) {
     busy = true
     try {
       const value: LiveVersion = { blueprint:project, pages:compiled.pages, revision:live.revision+1,
@@ -429,7 +460,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
         publishedFinance=policies
         publishedReports=nextReports
       } catch (error) {
-        previews.delete(author)
+        if (!(error instanceof Outdated)) previews.delete(author)
         await recover()
         if (live.revision !== value.revision) throw error instanceof Outdated ? error : Error("Publication failed. Your saved draft is still available.",{cause:error})
       }
@@ -455,18 +486,19 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       throw Error("The cell cannot install this source on its current definitions.")
     await release(project,compiled,plan,impactContext,installer,native,reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages))
   }
-  function beginWrite() {
+  function beginWrite(changes:boolean) {
     if (busy || pending.get()) throw Error("Publication in progress")
-    previews.clear()
+    if (!changes) return () => undefined
     writes++
-    return () => { writes--; previews.clear() }
+    recordsAt++
+    return () => { writes-- }
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
     active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups, story,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, settled, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite,
-    previousAccess,saveAccess,reviewed:activeReview,revalidate,
+    previousAccess,saveAccess,reviewed:activeReview,applied,
     blocked:() => busy || !!pending.get(), save:(actor: Editor,stamp:string,project:Blueprint|null) => save.immediate(actor,stamp,project),
     close:() => db.close() }
 }

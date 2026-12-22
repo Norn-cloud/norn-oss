@@ -21,6 +21,8 @@ fn modelCommand(raw: string): string = raw == "Save rule" ? t("Save rule") : raw
 
 fn modelHint(raw: string): string = raw == "The order published with the app. Checks still run in their own order." ? t("The order published with the app. Checks still run in their own order.") : raw == "One field=reference per line, for example ticket=ids.ticket" ? t("One field=reference per line, for example ticket=ids.ticket") : raw == "Required except when creating a document." ? t("Required except when creating a document.") : raw == "Separate field names with commas." ? t("Separate field names with commas.") : raw == "Reference this object as item in the expression." ? t("Reference this object as item in the expression.") : raw == "Leave blank to expect success." ? t("Leave blank to expect success.") : raw == "Leave blank to skip." ? t("Leave blank to skip.") : raw == "Test the saved draft in a separate workspace. Use invented sample data." ? t("Test the saved draft in a separate workspace. Use invented sample data.") : raw == "Add a declaration" ? t("Add a declaration") : raw == "Choose a declaration or add one to a domain." ? t("Choose a declaration or add one to a domain.") : raw == "Separate states with commas." ? t("Separate states with commas.") : raw == "The runtime returns the refusal code and payload." ? t("The runtime returns the refusal code and payload.") : raw == "A new name creates a text field automatically." ? t("A new name creates a text field automatically.") : raw == "Add a typed field to this declaration." ? t("Add a typed field to this declaration.") : raw == "Add an effective dated domain setting." ? t("Add an effective dated domain setting.") : raw == "All available packs are in this draft." ? t("All available packs are in this draft.") : raw == "An interface name is published through the objects that implement it." ? t("An interface name is published through the objects that implement it.") : raw == "Child rows share the owner’s transactional write boundary." ? t("Child rows share the owner’s transactional write boundary.") : raw == "Choose a permanent namespace for this group of definitions." ? t("Choose a permanent namespace for this group of definitions.") : raw == "Comma-separated roles. Defaults to the namespace followed by _reader." ? t("Comma-separated roles. Defaults to the namespace followed by _reader.") : raw == "Domain properties" ? t("Domain properties") : raw == "For example, inventory" ? t("For example, inventory") : raw == "Leave blank when the collection has no declared limit." ? t("Leave blank when the collection has no declared limit.") : raw == "Links point to a qualified object type and set the permitted number of targets." ? t("Links point to a qualified object type and set the permitted number of targets.") : raw == "Norn assigns a stable sequence using this prefix and reset period." ? t("Norn assigns a stable sequence using this prefix and reset period.") : raw == "Objects inherit the required properties and links declared by each interface." ? t("Objects inherit the required properties and links declared by each interface.") : raw == "One value per line" ? t("One value per line") : raw == "Optional IANA time zone" ? t("Optional IANA time zone") : raw == "Optional qualified name" ? t("Optional qualified name") : raw == "Select a domain, object or interface to inspect its declarations." ? t("Select a domain, object or interface to inspect its declarations.") : raw == "Select an installed source pack to add its definitions and screens to this draft." ? t("Select an installed source pack to add its definitions and screens to this draft.") : raw == "Select one or more fields. Every selected field must identify a record within its scope." ? t("Select one or more fields. Every selected field must identify a record within its scope.") : raw == "Separate marking names with commas." ? t("Separate marking names with commas.") : raw == "Separate pack names with commas." ? t("Separate pack names with commas.") : raw == "Start with a capital letter, for example Parcel." ? t("Start with a capital letter, for example Parcel.") : raw == "Use a qualified name for a foundation interface such as core.Process." ? t("Use a qualified name for a foundation interface such as core.Process.") : raw == "Use a qualified name for types outside this draft." ? t("Use a qualified name for types outside this draft.") : raw
 
+fn publishNotice(result: StudioResult): string = result.outcome == "published" ? t("Published, release {number}", number=result.item) : result.outcome == "ready" ? t("Not published. Publish again.") : result.outcome == "recheck" ? t("Not published. Check the release again.") : result.outcome == "changed" ? t("Not published. The rules, this draft or your access changed after your check.") : result.outcome == "moving" ? t("Not published. Records kept changing. Publish again.") : result.outcome == "differs" ? "" : result.message
+
 fn ruleTerm(raw: string): string = raw == "Rules" ? t("Rules") : raw == "Edit rule" ? t("Edit rule") : raw == "New rule" ? t("New rule") : raw == "Add rule" ? t("Add rule") : raw == "+ Add rule" ? t("+ Add rule") : raw == "Every change" ? t("Every change") : raw == "Save rule" ? t("Save rule") : raw == "Remove rule" ? t("Remove rule") : raw == "Choose the words in the sentence. Each rule also applies to imports and direct actions." ? t("Choose the words in the sentence. Each rule also applies to imports and direct actions.") : raw
 
 fn modelTerm(raw: string): string = raw == "Scenarios" ? t("Scenarios") : raw == "Workflow" ? t("Workflow") : raw == "Actions" ? t("Actions") : raw == "Actions and rules" ? t("Actions and rules") : raw == "Binding" ? t("Record") : raw == "Guard" ? t("Guard") : raw == "Refusal" ? t("Refusal") : raw == "Write" ? t("Change") : raw == "Input" ? t("Input") : raw == "Link" ? t("Link") : raw == "Timer" ? t("Timer") : raw == "Transfer" ? t("Transfer") : raw == "Owned rows" ? t("Owned rows") : raw == "Connector command" ? t("Connector command") : raw == "Transition" ? t("Transition") : raw == "Payload" ? t("Payload") : raw == "action" ? t("Action") : raw == "refusal" ? t("Message") : raw == "invariant" ? t("Always true") : raw == "law" ? t("Law") : raw == "lifecycle" ? t("Stages") : raw == "ledger" ? t("Ledger") : raw == "scenario" ? t("Scenario") : raw == "noOverlap" ? t("No overlap") : raw == "App object" ? t("App object") : raw == "Decision table" ? t("Decision table") : raw == "Definitions" ? t("Definitions") : raw == "Domain" ? t("Domain") : raw == "Field" ? t("Field") : raw == "Implements" ? t("Implements") : raw == "Install a pack" ? t("Install a pack") : raw == "Interface" ? t("Interface") : raw == "Model" ? t("Model") : raw == "New domain" ? t("New domain") : raw == "Object" ? t("Object") : raw == "Outline" ? t("Outline") : raw == "Owned" ? t("Owned") : raw == "Pack" ? t("Pack") : raw == "Properties" ? t("Properties") : raw == "Rules" ? t("Rules") : raw == "Series" ? t("Series") : raw == "Setting" ? t("Setting") : raw == "Unique" ? t("Unique") : raw == "Vocabulary" ? t("Vocabulary") : raw
@@ -308,7 +310,7 @@ component Designer
         if lost
           error = result.outcome != "published"
           outcome = result.outcome
-          notice = result.outcome == "published" ? t("Published, release {number}", number=result.item) : result.outcome == "ready" ? t("Not published. Publish again.") : result.outcome == "changed" ? t("Not published. Check the release again.") : result.message
+          notice = publishNotice(result)
           asked = StudioAsked(at="", change=StudioCommand(command="", values=[], digest=""))
           if result.outcome == "published"
             edited = []
@@ -790,7 +792,7 @@ component Designer
         error = !result.ok
         if ontology and !result.ok and !(trying and compact and command != "try")
           modelPane = "inspector"
-        notice = result.message
+        notice = command == "publish" ? publishNotice(result) : result.message
         faulty = result.field
         faults = faults + 1
         samples = result.samples
@@ -823,6 +825,9 @@ component Designer
             settled = `${result.app}/${result.section}/${result.item}`
             visitTool(result.app, result.section, result.item)
             refresh panel
+        else if command == "publish"
+          edited = []
+          refresh panel
       case none
         error = false
   view
@@ -1198,7 +1203,7 @@ component Designer
                           if nearby
                             row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0 testId="release-problem"
                               text notice font="type.row" role="alert" color="ink.rose" overflow-wrap="anywhere" min-width=0 testId="studio-notice"
-                              if outcome != "ready"
+                              if outcome == ""
                                 button class=StudioPress press=reloadDraft
                                   text t("Reload draft")
                           if lost

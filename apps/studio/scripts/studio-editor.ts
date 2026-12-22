@@ -127,6 +127,8 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   if (previous) {
     f.heading("Release " + id,previous.titles.join(" · "))
     f.panel.releaseGroups = [releaseGroup("Published",[previous.at]),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
+    const check = store.applied(previous.revision)
+    if (check) f.panel.releaseGroups.push(releaseGroup("Checked",[check.at]),releaseGroup("Records checked",[check.snapshot],"receipt"))
     if (previous.revision < live.revision) {
       f.note("Restoring copies the earlier apps to your draft. Current assignments are retained where compatible. Stored records stay in place.")
       f.action("restore","Restore to draft",() => {
@@ -177,7 +179,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     if (stops.length) f.select("anyway","Publish anyway",[choice("no","Keep the draft"),choice("confirm","Publish anyway")])
     f.action("publish","Publish release",async v => {
       if (stops.length && fieldValue(v,"anyway") !== "confirm") throw Error(stops.join(" ") + " Confirm that you want to publish it.")
-      const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
+      const result = await store.publish(editor,stamp,review.digest,native,current,test.impact,test)
       const waited = !!store.refusedInstall()
       if (waited) await install()
       const installed = waited && !store.refusedInstall()
