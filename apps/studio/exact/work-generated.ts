@@ -334,6 +334,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
   const leadText = lead ? cellText(lead, row.values[lead.key], row.values, locale) : ""
+  const main = lead && leadText ? tally(lead, leadText, locale) : { label: "", text: "" }
   const steps = detailSteps(object, state, events, value => stateWord(object, value), locale)
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at, shown: localDate(event.at.slice(0, 10), locale) }))
   const dates = steps.length ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
@@ -359,7 +360,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key)
   const facts = chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], used, titleOf(object, row), source)
   const incoming = linesOf(model, object, row, held, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), locale)
-  return { icon: iconOf(model, object), lead: leadText, leadLabel: lead?.label ?? "", ...shown, visual: locked ? "locked" : shown.visual, secrets: pair, steps,
+  return { icon: iconOf(model, object), lead: main.text, leadLabel: main.label, ...shown, visual: locked ? "locked" : shown.visual, secrets: pair, steps,
     dates,
     lines: incoming.lines,
     facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",

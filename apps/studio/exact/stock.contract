@@ -42,7 +42,7 @@ component StockRow
         Identity(mark=item.mark, size="card")
         text item.name font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
         text stockUnits(item.total) font="type.row" color=(item.total == 0 ? "ink.muted" : "ink.primary") font-variant-numeric="tabular-nums" white-space="nowrap" flex-shrink=0
-        image glyph(open ? "up" : "down") class=IconControl color="ink.muted" flex-shrink=0 aria-hidden=true
+        image glyph("dropdown") class=IconControl color="ink.muted" flex-shrink=0 rotate=(open ? "180deg" : "0deg") aria-hidden=true
       if open
         column min-width=0 role="group" aria-label=t("Where {name} is", name=item.name) testId=`stock-places-${item.id}`
           for shelf in item.shelves key=shelf.id
@@ -63,6 +63,7 @@ component StockList
   state open: string[] = []
   state seen = 0
   state told = ""
+  state drawn = ""
   derive ask = CounterAsk(wants=[], search=search, category=category, percent="", reason="", method="card", received="", why="changed_mind", locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource answered = previewPlanning(base.facts, PlanningAsk(budget=[], schedule=[], counter=[ask])) as shape PlanningView else empty()
@@ -75,10 +76,12 @@ component StockList
     refresh base
   task follow when turn != seen
     after(1, catchUp)
+  derive look = view.stock.filter(i => i.shelves.filter(s => s.id == chosen).length > 0).map(i => i.mark.icon).join("")
   action tell
     told = view.detail
-    opened(view.detail)
-  task announce when ready and view.detail != told
+    drawn = look
+    opened(view.detail, look)
+  task announce when ready and (view.detail != told or (look != "" and look != drawn)) key=(view.detail + ":" + look)
     after(1, tell)
   action find(value: string)
     search = value
