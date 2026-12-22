@@ -4,6 +4,7 @@ import { isTyped, storedKeys, storedValue, typedText, type FieldNames } from "./
 import { stageLabel, happened } from "./record-model.ts"
 import type { CellRow, RecordSteps, WorkItem, WorkList } from "./work-items.ts"
 import { modelNamespace } from "./blueprint.ts"
+import { linkedNames } from "./records.ts"
 import { openWork, record } from "./work-session.ts"
 import { descending, utcDay } from "./record-history.ts"
 
@@ -76,7 +77,7 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
 
 const shown = (field: AppField, value: unknown, locale: string) => displayText(valueKind(field.kind), value, [], locale)
 
-export function appFields(fields: readonly AppField[], values: Readonly<Record<string, unknown>>, staged: boolean, locale: string, names?: FieldNames): CurrentField[] {
+export function appFields(fields: readonly AppField[], values: Readonly<Record<string, unknown>>, staged: boolean, locale: string, names: Required<Pick<FieldNames, "person" | "link">>): CurrentField[] {
   return [
     ...fields.map((field): CurrentField => {
       if (isTyped(field)) {
@@ -131,7 +132,7 @@ export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>,
     const events = await work.timeline(own.reference).catch(() => undefined)
     steps = appSteps(events?.rows ?? [], own.reference, own.revision, selected.version, work.context.names ?? new Map(), own)
   }
-  const current = app ? appFields(app.fields, app.values, app.staged, locale, { person: id => work.context.names?.get(id) ?? "" }) : generatedFields(selected).filter(field => !selected.steps || !bookkeeping.has(field.id))
+  const current = app ? appFields(app.fields, app.values, app.staged, locale, { person: id => work.context.names?.get(id) ?? "", link: await linkedNames(app.fields, work.context) }) : generatedFields(selected).filter(field => !selected.steps || !bookkeeping.has(field.id))
     .map(field => selected.steps && field.id === "stage" ? { ...field, label: "", kind: "stage", value: stageLabel(field.value) } : field)
   return [{ ...buildVersions(doc, type, id, selected.version, current, steps, locale), state: "ready" }]
 }

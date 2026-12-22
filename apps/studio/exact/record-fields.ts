@@ -3,7 +3,7 @@ import { currencyDigits, isCurrency, minorUnits, money } from "./work-items.ts"
 
 export type FieldInput = string | number | boolean | null | string[]
 export type FieldPart = { name: string; kind: "text" | "int" | "bool" | "date" | "decimal" | "currency" | "list"; optional: boolean }
-export type FieldNames = { person?: (id: string) => string; link?: (target: string, id: string) => string }
+export type FieldNames = { locale?: string; person?: (id: string) => string; link?: (target: string, id: string) => string }
 
 export const linkLimit = 63
 export const personBytes = 256

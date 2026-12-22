@@ -109,7 +109,7 @@ export function displayValue(field: AppField, value: unknown, names?: FieldNames
   if (field.kind === "bool") return typeof value === "boolean" ? formatBoolean(value) : ""
   if (field.kind === "int") return typeof value === "number" ? formatNumber(value) : ""
   if (typeof value !== "string") return ""
-  return field.kind === "date" ? formatDate(value) : value
+  return field.kind === "date" ? localDate(value, names?.locale) : value
 }
 
 export function conditionValue(fields: readonly AppField[], test: Comparison, names?: FieldNames): string {

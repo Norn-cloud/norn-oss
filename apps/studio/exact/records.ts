@@ -282,21 +282,31 @@ function currencyChoices(locale: string) {
   return options
 }
 
+async function linkedRecords(fields: readonly AppField[], context: Pick<WorkContext, "read">) {
+  const targets = [...new Set(fields.flatMap(field => field.kind === "link" ? [field.target!] : []))]
+  const linked = await Promise.all(targets.map(async target => [target, await context.read(target + ".Record").catch((): CellRow[] => [])] as const))
+  return new Map(linked.map(([target, rows]) => [target, rows.map(row => ({ id: row.id, label: rawText(row.values.label).trim() || row.id }))
+    .sort((left, right) => left.label.localeCompare(right.label))]))
+}
+
+const linkNames = (records: ReadonlyMap<string, readonly WorkFieldOption[]>): NonNullable<FieldNames["link"]> => {
+  const labels = new Map([...records].map(([target, options]) => [target, new Map(options.map(option => [option.id, option.label]))]))
+  return (target, id) => labels.get(target)?.get(id) ?? ""
+}
+
+export const linkedNames = async (fields: readonly AppField[], context: Pick<WorkContext, "read">) => linkNames(await linkedRecords(fields, context))
+
 async function choicesFor(app: AppDesign, context: WorkContext): Promise<Choices> {
   const { fields } = app.model, persons = fields.filter(field => field.kind === "person")
   const asking = recordAccess(app).actions.find(item => (item.key === "create" || item.key === "edit") && item.roles.some(role => context.roles.includes(role)))
-  const targets = [...new Set(fields.flatMap(field => field.kind === "link" ? [field.target!] : []))]
-  const [members, linked] = await Promise.all([
+  const [members, records] = await Promise.all([
     persons.length && asking ? context.people?.(asking.id).catch(() => null) : null,
-    Promise.all(targets.map(async target => [target, await context.read(target + ".Record").catch((): CellRow[] => [])] as const)),
+    linkedRecords(fields, context),
   ])
   const people = members?.[persons[0]!.key] ?? []
-  const records = new Map(linked.map(([target, rows]) => [target, rows.map(row => ({ id: row.id, label: rawText(row.values.label).trim() || row.id }))
-    .sort((left, right) => left.label.localeCompare(right.label))]))
-  const labels = new Map([...records].map(([target, options]) => [target, new Map(options.map(option => [option.id, option.label]))]))
   return {
     people: people.map(({ id, name }) => ({ id, label: name })), records, currencies: fields.some(field => field.kind === "money" && !field.currency) ? currencyChoices(context.locale ?? "en") : [],
-    names: { person: id => people.find(person => person.id === id)?.name ?? context.names?.get(id) ?? "", link: (target, id) => labels.get(target)?.get(id) ?? "" },
+    names: { locale: context.locale ?? "en", person: id => people.find(person => person.id === id)?.name ?? context.names?.get(id) ?? "", link: linkNames(records) },
   }
 }
 

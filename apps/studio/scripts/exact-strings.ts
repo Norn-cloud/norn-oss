@@ -2096,6 +2096,7 @@ export const messages = {
   "Refused": "مرفوض",
   "Import": "استيراد",
   "Created": "أُنشئ",
+  "Edited": "عُدّل",
   "Edit": "تعديل",
   "Imported from source": "مستورد من المصدر",
   "Updated": "حُدّث",
