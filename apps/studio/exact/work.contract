@@ -991,11 +991,13 @@ component WorkBoard
     setup = id
     mode = "create"
   action done(message: string, hash: string, after: string, status: string)
+    if mode == "create" and !["", "queue", "record"].includes(after)
+      openRecord(after)
+    else if after == "queue" or mode == "create"
+      list()
     notice = message
     receipt = hash
     outcome = status
-    if after == "queue" or mode == "create"
-      list()
     refresh board
   view
     if notice != ""
