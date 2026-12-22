@@ -16,7 +16,10 @@ export function comparison(groups:string[],runs:{side:string,timings:Timings}[])
     const values = (side:string) => runs.filter(run => run.side === side).flatMap(run => run.timings[group]?.[field]?.values ?? [])
     const base = values("base"), head = values("head")
     if (!base.length && !head.length) continue
-    const median = (list:number[]) => list.length ? [...list].sort((a,b) => a-b)[Math.floor(list.length/2)]! : "none"
+    const median = (list:number[]) => {
+      const sorted = [...list].sort((a,b) => a-b), middle = sorted.length >> 1
+      return !sorted.length ? "none" : sorted.length % 2 ? sorted[middle]! : (sorted[middle-1]!+sorted[middle]!)/2
+    }
     lines.push("| "+[group,field,base.join(" "),head.join(" "),median(base),median(head)].join(" | ")+" |")
   }
   return lines.join("\n")+"\n"
@@ -36,8 +39,11 @@ if (import.meta.main) {
   for (const name of measuring) copyFileSync(join("scripts",name),join(baseApp,"scripts",name))
   const base:Side = {name:"base",app:resolve(baseApp),preview:resolve(basePreview)}
   const head:Side = {name:"head",app:process.cwd(),preview}
+  const rounds = Number(process.env.SWEEP_ROUNDS || 2)
+  if (!Number.isSafeInteger(rounds) || rounds < 1) throw Error("Set SWEEP_ROUNDS to a whole number")
+  const order = Array.from({length:rounds},(_,i) => i % 2 ? [head,base] : [base,head]).flat()
   const runs:{side:string,timings:Timings}[] = []
-  for (const [i,side] of [base,head,head,base].entries()) {
+  for (const [i,side] of order.entries()) {
     const proof = join(compared,i+"-"+side.name)
     mkdirSync(proof,{recursive:true})
     const run = Bun.spawn([process.execPath,"scripts/check-exact-ui.ts","--sweep"],{cwd:side.app,stdout:"inherit",stderr:"inherit",

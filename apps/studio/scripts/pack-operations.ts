@@ -1,5 +1,6 @@
 import { nativeCli } from "./native-cli.ts"
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { checkFiles, fileHash, isBareServiceOrigin, pageRelease } from "./operations-files.ts"
 import { installedAdapters } from "./work-sources.ts"
@@ -94,14 +95,17 @@ try {
   const release = { version:1, ...(service ? {mode:"service",origin,nativeCli:{path:"bin/norn",sha256:hashes["bin/norn"]}} : {}),
     platform:process.platform, arch:process.arch, interface:policy.receipt, pages, hashes }
   writeFileSync(join(stage,"release.json"),JSON.stringify(release,null,2) + "\n")
-  const home = mkdtempSync(join(parent,".operations-check-"))
+  const outside = mkdtempSync(join(tmpdir(),"studio-release-"))
   try {
-    const result = Bun.spawnSync([process.execPath, join(stage,"work.js"), "verify"], {
-      cwd: stage, env: { HOME:home, TMPDIR:home, PATH:home }, timeout:60_000,
+    const installed = join(outside,"release"), home = join(outside,"home")
+    cpSync(stage,installed,{recursive:true})
+    mkdirSync(home)
+    const result = Bun.spawnSync([process.execPath, join(installed,"work.js"), "verify"], {
+      cwd: installed, env: { HOME:home, TMPDIR:home, PATH:home }, timeout:60_000,
     })
     if (result.exitCode !== 0)
       throw Error("The packaged app failed independent verification. " + result.stderr.toString().trim().slice(-800))
-  } finally { rmSync(home,{recursive:true,force:true}) }
+  } finally { rmSync(outside,{recursive:true,force:true}) }
   if (existsSync(bundleDir)) {
     if (!lstatSync(bundleDir).isDirectory()) throw Error("Choose an empty destination or an existing Work release")
     if (readdirSync(bundleDir).length) await checkFiles(bundleDir)

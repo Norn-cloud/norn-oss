@@ -1,5 +1,5 @@
 import { systemName, type OntologyType } from "./objects.ts"
-import { fixedOptions, requirePresentation, type Limits } from "./cardinality.ts"
+import { declaredShapes, fixedOptions, requirePresentation, type Limits } from "./cardinality.ts"
 import { choice } from "./navigation.ts"
 import { fieldMarking, projectObjectGovernance } from "./object-governance.ts"
 
@@ -572,7 +572,7 @@ function visibleTypes(types: OntologyType[]) {
 }
 
 export function exploreOntology(source: OntologyType[], limits: Limits, colors: ObjectColors = {}, config: ExplorerConfig = explorerDefaults) {
-  requirePresentation({kind:"collection"}, "graph", limits)
+  requirePresentation(declaredShapes.relations, "graph", limits)
   if (!Number.isSafeInteger(limits.graph) || limits.graph < 1 || limits.graph > 200 ||
       !Number.isSafeInteger(config.graph_limit) || config.graph_limit < 1 || config.graph_limit > 200) throw Error("Invalid graph window")
   const graphLimit = Math.min(limits.graph,config.graph_limit)

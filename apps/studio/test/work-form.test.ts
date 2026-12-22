@@ -170,8 +170,8 @@ test("a typed day reads day first and rejects days that do not exist", () => {
   expect(["22/12/2026 14:30", "2026-12-22T09:05", "22/12/2026 25:00"].map(readMoment)).toEqual(["2026-12-22T14:30", "2026-12-22T09:05", ""])
 })
 
-test("the day field follows the page language when the browser's picker cannot", () => {
-  const now = new Date(2026, 0, 1)
-  expect(dayEntry("ar", "en-US", now)).toEqual({ picker: false, today: "01/01/2026", yesterday: "31/12/2025" })
-  expect([dayEntry("en", "en-GB", now).picker, dayEntry("ar-EG", "ar", now).picker]).toEqual([true, true])
+test("today and yesterday fill the day field day first, across a year end", () => {
+  const day = dayEntry(new Date(2026, 0, 1))
+  expect(day).toEqual({ today: "01/01/2026", yesterday: "31/12/2025" })
+  expect([day.today, day.yesterday].map(readDay)).toEqual(["2026-01-01", "2025-12-31"])
 })

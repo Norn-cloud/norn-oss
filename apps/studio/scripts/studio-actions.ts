@@ -2,22 +2,28 @@ import * as Schema from "effect/Schema"
 import {
   decodeStrict,
   DraftTypeSchema,
+  type Blueprint,
   type DraftDeclaration,
   type DraftDomain,
   type DraftType,
 } from "../exact/studio-schema.ts"
-import { expressionSource, type Expression, type ExpressionScope } from "../exact/expression.ts"
-import { choice, entry, fieldValue, type Form, type Values } from "./studio-form.ts"
+import { expressionSource, formatExpression, type Expression, type ExpressionScope } from "../exact/expression.ts"
+import { choice, entry, fieldValue, keyFor, names, type Context, type Form, type Values } from "./studio-form.ts"
 import {
   declarationItem,
   domainSource,
   expressionField,
+  fieldName,
   objectScope,
   objectSource,
+  objectTitle,
   saveDeclaration,
   typeSource,
 } from "./studio-declarations.ts"
 import { typeEditor } from "./studio-type-editor.ts"
+import { actionOverview, declarationName, refusalName, roleLabels } from "./studio-action-overview.ts"
+import { runTrial, trialFields } from "./studio-rule-trial.ts"
+import type { Compilation } from "./studio-compile.ts"
 import { transitionsFor } from "./studio-laws.ts"
 
 export const actionKinds = ["action", "refusal", "ledger"]
@@ -26,7 +32,12 @@ const key = text.check(Schema.isPattern(/^[a-z][a-z0-9_]*$/))
 const parameter = Schema.Struct({ name: key, type: DraftTypeSchema })
 const expression = Schema.JsonObject
 const statuses = ["precondition", "permission", "conflict", "invalid", "limit", "visibility", "internal"] as const
-const refusal = Schema.Struct({ status: Schema.Literals(statuses), message: text, payload: Schema.Array(parameter) })
+const refusal = Schema.Struct({
+  label: Schema.optional(text),
+  status: Schema.Literals(statuses),
+  message: text,
+  payload: Schema.Array(parameter),
+})
 const ledger = Schema.Struct({ object: text, quantity: key, unit: text })
 const command = Schema.Struct({
   connector: text,
@@ -36,6 +47,8 @@ const command = Schema.Struct({
   name: Schema.optional(text),
 })
 const action = Schema.Struct({
+  label: Schema.optional(text),
+  refusalOrder: Schema.optional(Schema.Array(key)),
   commands: Schema.Array(command),
   bindings: Schema.Array(
     Schema.Struct({ name: key, mode: Schema.Literals(["pin", "produce", "consume"]), object: text }),
@@ -57,7 +70,7 @@ const q = JSON.stringify
 export function actionSpec(d: DraftDeclaration) {
   return decodeStrict(action, d.spec)
 }
-type Action = ReturnType<typeof actionSpec>
+export type Action = Omit<ReturnType<typeof actionSpec>, "label">
 const empty = (): Action => ({
   commands: [],
   bindings: [],
@@ -69,7 +82,7 @@ const empty = (): Action => ({
   timers: [],
   transfers: [],
 })
-function parameterType(type: DraftType): DraftType {
+export function parameterType(type: DraftType): DraftType {
   if (type.kind === "named") return parameterType(type.inner)
   if (type.kind === "decimal") {
     const { currencySource, additivity, ...value } = type
@@ -83,6 +96,9 @@ function parameterType(type: DraftType): DraftType {
 function typeMap(items: { name: string; type: DraftType }[]) {
   return "{ " + items.map((i) => q(i.name) + ": " + typeSource(i.type)).join(", ") + " }"
 }
+function orderedRefusals(used: Set<string>, order: readonly string[] = []) {
+  return [...new Set([...order.filter((code) => used.has(code)), ...used])]
+}
 function unique(names: string[]) {
   if (new Set(names).size !== names.length) throw Error("Use a different name for each field or binding.")
 }
@@ -91,7 +107,7 @@ export function lookup(d: DraftDomain, kind: string, id: string) {
   if (!found) throw Error("Unknown " + kind + " " + id)
   return found
 }
-function scopeFor(d: DraftDomain, s: Action) {
+export function actionScope(d: DraftDomain, s: Action) {
   const scope = objectScope(d, "", "", "ctx.")
   unique(s.bindings.map((b) => b.name))
   unique(s.inputs.map((i) => i.name))
@@ -126,18 +142,21 @@ export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
     return `${prefix}ledger(${domain}, { id: ${q(decl.id)}, on: ${objectSource(d, l.object)}, quantity: ${q(l.quantity)}${unit} })`
   }
   const s = actionSpec(decl),
-    scope = scopeFor(d, s)
+    scope = actionScope(d, s)
   const fields = ["id: " + q(decl.id), "input: " + typeMap(s.inputs)]
   for (const mode of ["pin", "produce", "consume"]) {
     const pairs = s.bindings.filter((b) => b.mode === mode).map((b) => q(b.name) + ": " + objectSource(d, b.object))
     if (pairs.length) fields.push(mode + "s: { " + pairs.join(", ") + " }")
   }
   const writes = new Map<string, Map<string, string>>()
-  function set(binding: string, property: string, value: string) {
+  function set(binding: string, property: string, value: string, first = false) {
     const row = writes.get(binding) ?? new Map<string, string>()
     if (row.has(property)) throw Error("Duplicate write to " + binding + "." + property)
-    row.set(property, value)
-    writes.set(binding, row)
+    if (first) writes.set(binding, new Map([[property, value], ...row]))
+    else {
+      row.set(property, value)
+      writes.set(binding, row)
+    }
   }
   for (const w of s.writes) {
     if (!bound(d, s, w.binding).fields.some((f) => f.name === w.property))
@@ -162,21 +181,28 @@ export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
     if (Object.keys(payload).length !== r.payload.length || r.payload.some((p) => !Object.hasOwn(payload, p.name)))
       throw Error("Supply every payload field for " + code)
     const args = Object.entries(payload).map(([k, v]) => q(k) + ": " + emit(v, scope))
-    refusals.add(name)
+    refusals.add(code)
     guards.push("Norn.refuseIf(" + condition + ", " + name + (args.length ? ", { " + args.join(", ") + " }" : "") + ")")
   }
-  for (const g of s.guards) guard(emit(g.expression, scope), g.refusal, g.payload)
+  const later: Array<() => void> = []
   for (const b of s.bindings) {
     const machine = transitionsFor(d, b.object, decl.id)
     if (!machine) continue
     if (b.mode === "produce") set(b.name, "status", q(machine.initial))
     else if (machine.transition) {
       const t = machine.transition
-      guard("ctx." + b.name + ".status !== " + q(t.from), t.refusal, {})
-      if (t.when) guard("E.not(" + emit(t.when, objectScope(d, b.object, "item", "ctx." + b.name)) + ")", t.refusal, {})
-      set(b.name, "status", q(t.to))
+      const checkState = () => {
+        guard("ctx." + b.name + ".status !== " + q(t.from), t.refusal, {})
+        if (t.when)
+          guard("E.not(" + emit(t.when, objectScope(d, b.object, "item", "ctx." + b.name)) + ")", t.refusal, {})
+      }
+      if (t.guardOrder === "before") checkState()
+      else later.push(checkState)
+      set(b.name, "status", q(t.to), true)
     }
   }
+  for (const g of s.guards) guard(emit(g.expression, scope), g.refusal, g.payload)
+  for (const checkState of later) checkState()
   const decision = [
     "write: { " +
       Array.from(
@@ -186,7 +212,8 @@ export function actionSource(d: DraftDomain, decl: DraftDeclaration) {
       " }",
   ]
   if (guards.length) {
-    fields.push("refusal: [" + [...refusals].join(", ") + "]")
+    const declared = orderedRefusals(refusals, s.refusalOrder)
+    fields.push("refusal: [" + declared.map((code) => symbol(d, "refusal", code)).join(", ") + "]")
     decision.push("refuse: [" + guards.join(", ") + "]")
   }
   if (s.ownedRows.length) {
@@ -259,31 +286,60 @@ function commandFields(f: Form, c: Action["commands"][number] | undefined) {
   }
 }
 
-function rowLabel(row: Action[keyof Action][number]) {
-  if ("connector" in row) return row.connector + " · " + row.operation
-  if ("name" in row) return row.name
-  if ("property" in row) return row.binding + "." + row.property
-  if ("refusal" in row) return row.refusal
-  if ("ledger" in row) return row.ledger
-  if ("collection" in row) return row.collection
-  return row.id
+const kindLabels: Record<DraftType["kind"], string> = {
+  text: "Text",
+  int: "Whole number",
+  bool: "Yes or no",
+  date: "Date",
+  enum: "Choice",
+  decimal: "Decimal number",
+  currency: "Currency",
+  instant: "Date and time",
+  duration: "Duration",
+  option: "Optional value",
+  named: "Named type",
+  list: "List",
+  record: "Group of fields",
 }
 
 const groups = {
-  bindings: "Binding",
-  inputs: "Input",
-  writes: "Write",
-  guards: "Guard",
-  links: "Link",
-  ownedRows: "Owned rows",
-  timers: "Timer",
-  transfers: "Transfer",
-  commands: "Connector command",
+  inputs: ["Input", "Inputs"],
+  bindings: ["Binding", "Bindings"],
+  writes: ["Write", "Writes"],
+  guards: ["Guard", "Guards"],
+  links: ["Link", "Links"],
+  ownedRows: ["Owned rows", "Owned rows"],
+  timers: ["Timer", "Timers"],
+  transfers: ["Transfer", "Transfers"],
+  commands: ["Connector command", "Connector commands"],
+} as const
+
+function rowDescription(d: DraftDomain, row: Action[keyof typeof groups][number]): [string, string] {
+  if ("connector" in row) return [row.doctype, row.connector + " · " + row.operation]
+  if ("object" in row) return [names(row.name), row.mode + " · " + row.object]
+  if ("name" in row) return [names(row.name), row.type.kind]
+  if ("property" in row)
+    return [
+      row.binding + "." + row.property,
+      "target" in row ? row.target : formatExpression(row.expression as Expression),
+    ]
+  if ("refusal" in row)
+    return [refusalName(d, row.refusal), row.refusal + " · " + formatExpression(row.expression as Expression)]
+  if ("ledger" in row) return [row.ledger, row.from + " → " + row.to]
+  if ("collection" in row) return [row.binding + "." + row.collection, row.input]
+  return [names(row.id), row.after + " · " + row.action]
 }
+
 function parameterEditor(f: Form, d: DraftDomain, old?: { name: string; type: DraftType }) {
   f.field("name", "Name", old?.name)
+  const labels = new Map<string, string>()
   const types = new Map<string, DraftType>(
-    d.objects.flatMap((o) => o.fields.map((field) => [o.name + "." + field.name, field.type] as const)),
+    d.objects.flatMap((o) =>
+      o.fields.map((field) => {
+        labels.set(o.name + "." + field.name, objectTitle(o) + " · " + fieldName(o, field.name, "").label)
+        return [o.name + "." + field.name, field.type] as const
+      }),
+    ),
   )
   for (const kind of ["date", "duration", "instant", "currency", "bool"] as const) types.set(kind, { kind })
   types.set("text", { kind: "text", maxBytes: 256 })
@@ -292,15 +348,33 @@ function parameterEditor(f: Form, d: DraftDomain, old?: { name: string; type: Dr
   f.select(
     "type",
     "Type",
-    [...types].map(([id, t]) => choice(id, id + " · " + t.kind)),
+    [...types].map(([id, t]) => choice(id, labels.get(id) ?? (id === "current" ? "Current · " : "") + kindLabels[t.kind])),
     old ? "current" : undefined,
     "Choose a model field to reuse its full type and bounds.",
   )
   return (v: Values) => ({ name: fieldValue(v, "name"), type: parameterType(types.get(fieldValue(v, "type"))!) })
 }
-export function actionForm(f: Form, d: DraftDomain, kind: string, current?: DraftDeclaration) {
+const newRefusal = "+"
+function addRefusal(d: DraftDomain, text: string) {
+  const message = text.trim()
+  if (!message) throw Error("Write the message people see when this is refused.")
+  const stem = (/^[a-z]/.test(keyFor(message)) ? keyFor(message) : "message_" + keyFor(message)).replace(/_$/, "")
+  const taken = (id: string) => d.declarations.some((x) => x.kind === "refusal" && x.id === id)
+  let id = stem
+  for (let n = 2; taken(id); n++) id = stem + "_" + n
+  d.declarations.push({ kind: "refusal", id, spec: { label: message, status: "precondition", message, payload: [] } })
+  return id
+}
+export function actionForm(
+  f: Form,
+  d: DraftDomain,
+  kind: string,
+  ctx: Context,
+  compile: (project: Blueprint) => Compilation,
+  current?: DraftDeclaration,
+) {
   const id = current?.id ?? ""
-  f.heading(id || "New " + kind, d.namespace)
+  f.heading(current ? declarationName(current) : "New " + kind, id || d.namespace)
   const base = declarationItem(d, { kind, id })
   const [, , , part, index, sub, ...nested] = f.panel.item.split("/")
   const objectNames = d.objects.map((o) => choice(o.name))
@@ -320,7 +394,7 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, current?: Draf
     current && kind === "refusal"
       ? decodeStrict(refusal, current.spec)
       : { status: "precondition", message: "", payload: [] }
-  const group = part && Object.hasOwn(groups, part) ? (part as keyof Action) : undefined
+  const group = part && Object.hasOwn(groups, part) ? (part as keyof typeof groups) : undefined
   const items = group ? s[group] : r.payload
   const position = index === "+" ? items.length : Number(index)
   function parameterRow(parameters: Action["inputs"]) {
@@ -354,31 +428,33 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, current?: Draf
     editRow(parameterEditor(f, d, field))
     if (field) f.action("type", "Edit type", () => ({ item: path + "/type", readOnly: true }), "quiet")
   }
+  function update(value?: unknown) {
+    if (!current || !(index === "+" || (Number.isInteger(position) && position >= 0 && position < items.length)))
+      throw Error("Select an existing row.")
+    if (value) (items as unknown[]).splice(position, 1, value)
+    else items.splice(position, 1)
+    current.spec = decodeStrict(
+      Schema.JsonObject,
+      kind === "action" ? decodeStrict(action, s) : decodeStrict(refusal, r),
+    )
+    return { item: base }
+  }
   function editRow(prepare: (v: Values) => unknown) {
-    const update = (value?: unknown) => {
-      if (!current || !(index === "+" || (Number.isInteger(position) && position >= 0 && position < items.length)))
-        throw Error("Select an existing row.")
-      if (value) (items as unknown[]).splice(position, 1, value)
-      else items.splice(position, 1)
-      current.spec = decodeStrict(
-        Schema.JsonObject,
-        kind === "action" ? decodeStrict(action, s) : decodeStrict(refusal, r),
-      )
-      return { item: base }
-    }
-    f.action("save", "Save row", (v) => update(prepare(v)))
-    if (index !== "+") f.action("remove", "Remove row", () => update(), "danger")
+    f.action("save", group === "guards" ? "Save rule" : "Save", (v) => update(prepare(v)))
+    if (index !== "+") f.action("remove", group === "guards" ? "Remove rule" : "Remove", () => update(), "danger")
   }
   if (!current && kind === "action") {
     f.field("id", "Action key")
+    f.field("label", "Display name")
     return saveDeclaration(f, d, current, (v) => ({
       kind,
       id: fieldValue(v, "id"),
-      spec: decodeStrict(Schema.JsonObject, s),
+      spec: decodeStrict(Schema.JsonObject, { ...s, ...(v.label?.trim() ? { label: v.label.trim() } : {}) }),
     }))
   }
   if (kind === "refusal") {
     if (part === "payload") return parameterRow(r.payload)
+    f.field("label", "Display name", current?.spec.label as string | undefined)
     f.select(
       "status",
       "Category",
@@ -394,22 +470,86 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, current?: Draf
     return saveDeclaration(f, d, current, (v) => ({
       kind,
       id: id || fieldValue(v, "id"),
-      spec: decodeStrict(Schema.JsonObject, decodeStrict(refusal, { ...r, status: v.status, message: v.message })),
+      spec: decodeStrict(
+        Schema.JsonObject,
+        decodeStrict(refusal, { ...r, label: v.label, status: v.status, message: v.message }),
+      ),
     }))
   }
-  for (const [k, label] of Object.entries(groups)) {
-    const rows = s[k as keyof Action]
+  if (!current) throw Error("Choose an action.")
+  const scope = actionScope(d, s)
+  scope["actor.roles"]!.name!.values = roleLabels(ctx.project)
+  const overview = actionOverview(ctx.project, d, s, current, scope)
+  f.panel.actionOverview = overview
+  function tryIt(prepare?: (v: Values) => void) {
+    trialFields(f, ctx, d, s, current!, scope, !!prepare)
+    f.action(
+      "try",
+      "Try it",
+      (v) => {
+        const before = structuredClone(d.declarations)
+        try {
+          prepare?.(v)
+          return runTrial(ctx, d.namespace, id, v, overview.checks, compile)
+        } finally {
+          d.declarations = before
+        }
+      },
+      "quiet",
+    )
+  }
+  for (const [k, [label, plural]] of Object.entries(groups)) {
+    const rows = s[k as keyof typeof groups]
     f.panel.rows.push(
-      ...rows.map((row, i) => entry(base + "/" + k + "/" + i, rowLabel(row), id, label)),
-      entry(base + "/" + k + "/+", "Add " + label.toLowerCase(), id),
+      entry(base + "/" + k + "/+", plural, String(rows.length), "section"),
+      ...rows.map((row, i) => entry(base + "/" + k + "/" + i, ...rowDescription(d, row), label)),
     )
   }
   if (!group) {
-    f.note(...Object.entries(groups).map(([k, label]) => label + " · " + s[k as keyof Action].length))
-    return saveDeclaration(f, d, current, () => current!)
+    f.field("label", "Display name", current.spec.label as string | undefined)
+    const before: string[] = []
+    const after: string[] = []
+    for (const binding of s.bindings) {
+      if (binding.mode === "produce") continue
+      const transition = transitionsFor(d, binding.object, id)?.transition
+      if (transition) {
+        const list = transition.guardOrder === "before" ? before : after
+        list.push(transition.refusal)
+      }
+    }
+    const used = new Set([...before, ...s.guards.map((g) => g.refusal), ...after])
+    const codes = orderedRefusals(used, s.refusalOrder)
+    if (codes.length > 1) {
+      const options = codes.map((code) => choice(code, refusalName(d, code)))
+      for (const [i, code] of codes.entries())
+        f.select(
+          "refusalOrder/" + i,
+          "Message " + (i + 1),
+          options,
+          code,
+          i === 0 ? "The order published with the app. Checks still run in their own order." : "",
+        )
+    }
+    tryIt()
+    return saveDeclaration(f, d, current, (v) => {
+      const spec = { ...current.spec }
+      if (v.label?.trim()) spec.label = v.label.trim()
+      else delete spec.label
+      if (codes.length > 1) {
+        const order = codes.map((_, i) => fieldValue(v, "refusalOrder/" + i))
+        if (new Set(order).size !== codes.length || order.some((code) => !used.has(code)))
+          throw Error("List each message once.")
+        spec.refusalOrder = order
+      } else delete spec.refusalOrder
+      return { ...current, spec }
+    })
   }
-  f.heading(groups[group], id)
-  const bindings = s.bindings.map((b) => choice(b.name, b.name + " · " + b.object))
+  f.heading(groups[group][0], declarationName(current))
+  const recordName = (binding: Action["bindings"][number]) => {
+    const title = objectTitle(bound(d, s, binding.name))
+    return s.bindings.filter((b) => b.object === binding.object).length > 1 ? title + " · " + names(binding.name) : title
+  }
+  const bindings = s.bindings.map((b) => choice(b.name, recordName(b)))
   if (group === "bindings") {
     const b = s.bindings[position]
     f.field("name", "Binding", b?.name)
@@ -417,7 +557,7 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, current?: Draf
     f.select(
       "mode",
       "Mode",
-      ["pin", "produce", "consume"].map((x) => choice(x)),
+      [choice("pin", "Must already exist"), choice("produce", "Created by this action"), choice("consume", "Used up by this action")],
       b?.mode,
     )
     return editRow((v) => ({ name: v.name, object: v.object, mode: v.mode }))
@@ -431,21 +571,21 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, current?: Draf
     f.select(
       "action",
       "Run",
-      d.declarations.filter((x) => x.kind === "action").map((x) => choice(x.id)),
+      d.declarations.filter((x) => x.kind === "action").map((x) => choice(x.id, declarationName(x))),
       t?.action,
     )
     return editRow((v) => ({ id: v.id, after: v.after, action: v.action }))
   }
-  const scope = scopeFor(d, s)
   if (group === "guards") {
     const g = s.guards[position]
     const codes = d.declarations.filter((x) => x.kind === "refusal")
     f.select(
       "refusal",
       "Refusal",
-      codes.map((x) => choice(x.id)),
-      g?.refusal,
+      [...codes.map((x) => choice(x.id, declarationName(x))), choice(newRefusal, "Write a new message")],
+      g?.refusal ?? newRefusal,
     )
+    f.field("message", "New message")
     const condition = expressionField(f, "condition", "Refuse when", scope, g?.expression as Expression, {
       kind: "bool",
     })
@@ -463,11 +603,15 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, current?: Draf
         ),
       })),
     )
-    return editRow((v) => ({
-      refusal: v.refusal,
+    const prepare = (v: Values) => ({
       expression: condition(v),
+      refusal: v.refusal === newRefusal ? addRefusal(d, v.message ?? "") : v.refusal,
       payload: Object.fromEntries(payload.filter((p) => p.code === v.refusal).map((p) => [p.name, p.read(v)])),
-    }))
+    })
+    tryIt((v) => {
+      update(prepare(v))
+    })
+    return editRow(prepare)
   }
   if (group === "transfers") {
     const t = s.transfers[position]
@@ -491,7 +635,7 @@ export function actionForm(f: Form, d: DraftDomain, kind: string, current?: Draf
         : group === "links"
           ? o.links.filter((l) => ["one", "optional"].includes(l.cardinality))
           : o.ownedRows
-    ).map((field) => choice(b.name + "." + field.name))
+    ).map((field) => choice(b.name + "." + field.name, recordName(b) + " · " + fieldName(o, field.name, "").label))
   })
   f.select(
     "target",
