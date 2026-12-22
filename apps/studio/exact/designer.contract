@@ -1107,8 +1107,7 @@ component Designer
                             else
                               StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : field), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)))
                           if doubted
-                            for told in panel.stories.filter(s => s.locale == locale) key=told.locale
-                              ReleaseStop(reasons=told.stops, busy=busy, keep=reset, publish=run("publish"))
+                            ReleaseStop(reasons=(match first(panel.stories.filter(s => s.locale == locale)) { case some(told) => told.stops, case none => [] }), busy=busy, keep=reset, publish=run("publish"))
                           row flex-wrap="wrap" gap=9 align-items="center"
                             for ctl in actions.filter(c => !discarding and !doubted and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or c.id != "discard")) key=ctl.id
                               button class=StudioPress press=press(ctl.id) disabled=(busy or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
