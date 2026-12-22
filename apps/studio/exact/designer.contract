@@ -297,7 +297,7 @@ component Designer
   derive elsewhere = !holding and current(panel) and atSection != "" and (panel.section != atSection or (atApp != "" and panel.app != atApp))
   mutation answer as shape StudioResult then applyAnswer
   derive busy = pending(answer)
-  state asked = StudioAsked(at="", change=StudioCommand(command="", values=[], digest=""))
+  state asked = StudioAsked(at="", change=StudioCommand(locale="en", command="", values=[], digest=""))
   derive command = asked.change.command
   derive here = `${panel.app}/${panel.section}/${panel.item}`
   derive missed = failed(answer) and !busy and asked.at == here
