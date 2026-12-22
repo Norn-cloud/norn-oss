@@ -186,6 +186,7 @@ fn an_input_takes_the_marks_of_every_field_it_is_compared_or_combined_with() -> 
     let stock = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
     let request = json!({"approval": "a", "item": "i", "requested": "n", "revision": "r"});
     let reviewed: &[&str] = &["approval", "item", "requested", "revision"];
+    let approved: &[&str] = &["approval", "item", "requested", "reviewer", "revision"];
     let balance: &[&str] = &["balance"];
     let counts: &[&str] = &["on_hand", "reserved"];
     let amount = json!({"amount": 1});
@@ -198,7 +199,7 @@ fn an_input_takes_the_marks_of_every_field_it_is_compared_or_combined_with() -> 
             "drive.Rename",
             json!({"change": "r1"}),
             &request,
-            reviewed,
+            approved,
         ),
         (
             drive,

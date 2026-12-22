@@ -151,15 +151,26 @@ fn a_snapshot_returns_a_saved_input_only_to_the_caller_who_resubmits_it() -> Tes
 
 #[test]
 fn a_result_protected_later_is_withheld_from_the_caller_who_resubmits_its_input() -> Test {
+    let secret = |open: &str| format!("marking(\"store.secret\", {open})");
+    let (label, status) = ("T.text({ maxBytes: 40 })", "T.text({ maxBytes: 8 })");
+    let price = "T.int({ lo: 0, hi: 999999 })";
     let later = STORE
         .replace("1.0.0", "1.0.1")
-        .replace(", reveal: { auditor: [\"store.secret\"] }", "");
-    let open_price = later.replace("1.0.1", "1.0.0").replace(
-        "marking(\"store.secret\", T.int({ lo: 0, hi: 999999 }))",
-        "T.int({ lo: 0, hi: 999999 })",
-    );
+        .replace(", reveal: { auditor: [\"store.secret\"] }", "")
+        .replace(
+            &format!("label: {label},"),
+            &format!("label: {label}, status: {},", secret(status)),
+        )
+        .replace(
+            "label: ctx.input.label,",
+            "label: ctx.input.label, status: \"stocked\",",
+        );
+    let earlier = later
+        .replace("1.0.1", "1.0.0")
+        .replace(&secret(price), price)
+        .replace(&secret(status), status);
     desk(|open, ask| {
-        for (source, shown) in [(&open_price, true), (&later, false)] {
+        for (source, shown) in [(&earlier, true), (&later, false)] {
             let cell = open(source)?;
             if shown {
                 ask(&cell, "kai", "clerk", ADD, &sent(4242))?;
@@ -169,7 +180,8 @@ fn a_result_protected_later_is_withheld_from_the_caller_who_resubmits_its_input(
                 saved(&own, "input").and_then(|input| input.pointer("/input/price")),
                 Some(&json!(4242))
             );
-            assert_eq!(saved(&own, "derivedValues").is_some(), shown);
+            let recorded = json!("stocked");
+            assert_eq!(saved(&own, "to"), shown.then_some(&recorded));
         }
         Ok(())
     })
