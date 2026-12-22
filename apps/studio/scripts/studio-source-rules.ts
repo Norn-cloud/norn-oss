@@ -129,14 +129,14 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   f.heading("Rules")
   for (const key of ["row", "column", "part", "operator", "value", "other"]) f.field("edit." + key, key)
   f.field("edit.label", "Refusal message")
+  const checkable = object.actions.filter(action => rows.some(row => rowApplies(row, action.id))).map(action => action.id)
+  const report = reviewRows(rows, fields, checkable), allowed = Object.values(report.passed)[0]?.record ?? {}
   const chosen = rows.find(row => row.key === item)?.on.split("+")[0] ?? actions[0]!.id
   f.select("try.action", "Action", actions, chosen)
   for (const field of inputsOf) {
-    if (field.kind === "bool") f.select("try.value." + field.key, field.label, yesNo.map(({ id, label }) => choice(id === "yes" ? "true" : "false", label)), "false")
-    else f.field("try.value." + field.key, field.label, samples[field.kind])
+    if (field.kind === "bool") f.select("try.value." + field.key, field.label, yesNo.map(({ id, label }) => choice(id === "yes" ? "true" : "false", label)), String(allowed[field.key] ?? "false"))
+    else f.field("try.value." + field.key, field.label, String(allowed[field.key] ?? samples[field.kind]))
   }
-  const checkable = object.actions.filter(action => rows.some(row => rowApplies(row, action.id))).map(action => action.id)
-  const report = reviewRows(rows, fields, checkable)
   const inputs = (changes: Record<string, string>) => f.panel.fields.map(field => changes[field.key] ?? field.value)
   const fill = (action: string, values: Record<string, string>) => inputs({ "try.action": action, ...Object.fromEntries(Object.entries(values).map(([key, value]) => ["try.value." + key, value])) })
   const sample = (example: RuleExample | undefined) => example ? fill(example.action, Object.fromEntries(Object.entries(example.record).map(([key, value]) => [key, String(value)]))) : []
