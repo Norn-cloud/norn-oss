@@ -3,7 +3,7 @@ import { programOf, type Program, type Slot } from "./generated-people.ts"
 type Dict = Record<string, unknown>
 export type Leaf = { input: string } | { binding: string; property: string } | { value: number | string }
 export type Sum = Leaf | { op: "add" | "sub" | "mul"; left: Sum; right: Sum }
-export type RuleLimit = { code: string; value: Sum; bound: Sum; shift: -1 | 0 | 1; most: boolean; field: { type: string; property: string } | null }
+export type RuleLimit = { code: string; value: Sum; bound: Sum; shift: -1 | 0 | 1; most: boolean; held?: true; field: { type: string; property: string } | null }
 export type SavedValue = { binding: string; property: string; input: string; value: string | number | boolean | null; calculated: boolean; sum?: Sum }
 export type LimitText = { kind: string; name: string; value: string; bound: string; field: string; pass: string }
 export type ChangeText = { key: string; label: string; before: string; after: string }
@@ -33,6 +33,7 @@ function sumOf(program: Program, id: unknown, depth = 0): Sum | null {
 
 export const leaves = (sum: Sum): Leaf[] => "op" in sum ? [...leaves(sum.left), ...leaves(sum.right)] : [sum]
 const typed = (sum: Sum) => leaves(sum).some(leaf => "input" in leaf)
+const kept = (sum: Sum) => "binding" in sum
 
 export function limitsOf(code: string, rule: unknown, types: ReadonlyMap<string, string>): RuleLimit[] {
   const program = programOf(rule, types)
@@ -55,7 +56,12 @@ export function limitsOf(code: string, rule: unknown, types: ReadonlyMap<string,
     if (!value || !bound) return
     const [most, shift] = compared[refuses ? op.fun : opposite[op.fun]]
     if (typed(value)) found.push({ code, value, bound, most, shift, field: null })
-    else if (typed(bound)) found.push({ code, value: bound, bound: value, most: !most, shift: shift === 0 ? 0 : shift === 1 ? -1 : 1, field: null })
+    else {
+      const turned = { code, value: bound, bound: value, most: !most, shift: shift === 0 ? 0 : shift === 1 ? -1 : 1, field: null } as const
+      if (typed(bound)) found.push(turned)
+      else if (kept(value)) found.push({ code, value, bound, most, shift, held: true, field: null })
+      else if (kept(bound)) found.push({ ...turned, held: true })
+    }
   }
   visit(program.result, true, 0)
   return found

@@ -57,7 +57,7 @@ fn lasted(s: LaneStop, lang: string): string = s.kind != "bar" or s.unknown ? ""
 fn stopTitle(s: LaneStop, lang: string): string = s.kind == "group" ? countWord(s.count, lang) : s.title
 fn stopFacts(s: LaneStop, lang: string): string = [s.unknown ? t("Start not known") : "", s.unknown and s.when != "" ? t("Until") + " " + s.when : s.when, lasted(s, lang), s.running ? t("Still running") : "", s.detail].filter(part => part != "").join(" · ")
 fn stopRefused(s: LaneStop, lang: string): string = s.refused == 0 ? "" : s.kind == "group" ? refusedWord(s.refused, lang) : t("Refused")
-fn stopSpoken(s: LaneStop, lang: string): string = [stopTitle(s, lang), stopRefused(s, lang), stopFacts(s, lang)].filter(part => part != "").join(", ")
+fn stopSpoken(s: LaneStop, lang: string): string = [stopTitle(s, lang), stopRefused(s, lang), stopFacts(s, lang)].filter(part => part != "").join(t(", "))
 fn fade(left: bool, right: bool): string = left and right ? "linear-gradient(to right, transparent, black 15%, black 85%, transparent)" : left ? "linear-gradient(to right, transparent, black 15%)" : right ? "linear-gradient(to right, black 85%, transparent)" : "none"
 
 component Lanes

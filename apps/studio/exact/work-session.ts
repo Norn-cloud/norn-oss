@@ -1,6 +1,6 @@
 import { WorkCatalogSchema } from "./studio-boundary.ts"
 import { decodeStrict, WorkClockSchema } from "./studio-schema.ts"
-import { appIcon, modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
+import { appIcon, appMark, modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
 import { boundFinanceAdapter } from "./finance-adapter.ts"
 import { viewMetrics } from "./record-views.ts"
 import { recordsAdapter } from "./records.ts"
@@ -16,8 +16,14 @@ import { hasLocale, localizeModel, ownedModel, withDesks, type GeneratedApp, typ
 import { sameLanguage } from "./generated-labels.ts"
 import { speaker, spoken } from "./work-words.ts"
 
+const deskKind = (id: string) => id === "receivables" || id === "cash-count" ? id : "records"
+
+export function deskMark(designs: readonly Pick<AppDesign, "id" | "mark" | "kind">[], id: string) {
+  return appMark(designs.find(design => design.id === id) ?? { kind: deskKind(id) })
+}
+
 export function deskIcon(designs: readonly Pick<AppDesign, "id" | "icon" | "kind">[], id: string) {
-  return appIcon(designs.find(design => design.id === id) ?? { kind: id === "receivables" || id === "cash-count" ? id : "records" })
+  return appIcon(designs.find(design => design.id === id) ?? { kind: deskKind(id) })
 }
 
 const sourceModules = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(item)) : []
@@ -340,7 +346,11 @@ async function workGate(send: Send, expected: string) {
   if (!response?.ok) return ""
   try {
     const me: unknown = await response.json(), pin = JSON.parse(expected) as unknown[]
-    if (!record(me) || me.principal !== pin[0]) return "changed"
+    if (!record(me)) return "changed"
+    const person = typeof me.principal === "string" ? me.principal : record(me.user) ? "user:" + String(me.user.id) : ""
+    if (person !== pin[0]) return "changed"
+    if (!record(me.organization)) return "expired"
+    if (me.organization.id !== pin[1]) return "changed"
     return me.revision === pin[4] && me.sessionPin === pin[5] ? "" : "updated"
   } catch { return "changed" }
 }
