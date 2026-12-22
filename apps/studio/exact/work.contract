@@ -171,6 +171,9 @@ shape WorkResult
   message: string
   proof: string
   after: string
+  page: string
+  record: string
+  about: string
   receipt: string
   problem: FieldProblem
   checked: WorkFormAnswer[]
@@ -193,6 +196,7 @@ shape WorkQueue
   blocks: WorkBlock[]
   sampleImport: bool
   available: bool
+  naming: bool
   hideAfter: number
   title: string
   accent: string
@@ -221,6 +225,9 @@ shape WorkQueue
   importHint: string
   days: DayEntry
   stepNames: StepName[]
+
+shape NamesReady
+  ready: bool
 
 shape FileRow
   detail: string
@@ -276,7 +283,7 @@ fn outcomeText(item: WorkOutcome): string = item.kind == "moves" ? t("Moves this
 fn stepConsequence(step: WorkStep): string = step.reveal ? t("This opens the protected value for this review. Access is recorded.") : step.outcomes.length > 0 ? step.outcomes.map(item => outcomeText(item)).join(" ") : step.consequence
 fn nextText(row: WorkRow): string = row.nextForm == "reveal" ? t("Reveal") + " " + row.next : row.nextForm == "count" ? row.next + " " + t("actions available") : row.next
 
-fn viewFor(remembered: string, key: string, options: Choice[]): string = match first(options.filter(o => remembered.split("|").includes(key + "=" + o.id))) { case some(o) => o.id, case none => match first(options) { case some(o) => o.id, case none => "list-detail" } }
+fn viewFor(remembered: string, key: string, options: Choice[]): string = match first(options.filter(o => remembered.split("|").includes(key + "=" + o.id))) { case some(o) => o.id, case none => match first(options) { case some(o) => o.id, case none => match first(remembered.split("|").filter(entry => entry.startsWith(key + "="))) { case some(entry) => entry.slice(key.length + 1), case none => "list-detail" } } }
 fn viewTerm(id: string): string = id == "table" ? t("Table") : id == "board" ? t("Board") : id == "calendar" ? t("Calendar") : id == "timeline" ? t("Timeline") : id == "gallery" ? t("Gallery") : id == "map" ? t("Places") : t("List")
 fn stepLabel(step: WorkStep): string = step.subject != "" ? t("Reveal") + " " + step.subject : step.label
 fn inputHint(field: WorkFormField): string = field.hint != "" ? field.hint : field.code == "account" ? t("Enter the person’s account ID, for example user:name.") : field.code == "person" ? t("Only people whose role lets them do this work are listed.") : field.code == "no-person" ? t("Nobody in this workspace has the role this needs. Ask an administrator to add someone.") : field.code == "source" ? t("This comes from the source system. It can’t be typed here.") : field.code == "duration" ? t("Hours, minutes and seconds, for example 1h 30m") : field.code == "instant" ? t("Date and time in UTC") : field.code == "list" ? (field.detail == "" ? t("A JSON list") : t("A JSON list of up to") + " " + field.detail + " " + t("items")) : field.code == "record" ? t("A JSON object with") + " " + field.detail : field.code == "json" ? "JSON" : ""
@@ -287,10 +294,10 @@ fn settledText(m: string): string = m == "Access recorded. The value is availabl
 fn importText(m: string): string = m == "Import recorded. Check the updated record details." ? t("Import recorded. Check the updated record details.") : m == "Some rows were recorded and others need review. Check the record before importing the rest." ? t("Some rows were recorded and others need review. Check the record before importing the rest.") : m == "The import wasn’t confirmed. Check the record before importing again." ? t("The import wasn’t confirmed. Check the record before importing again.") : m == "Couldn’t confirm the outcome. Refresh and check the record before retrying." ? t("Couldn’t confirm the outcome. Refresh and check the record before retrying.") : settledText(m)
 fn stepNow(names: StepName[], id: string, was: string): string = match first(names.filter(n => n.id == id)) { case some(n) => n.label, case none => was }
 fn noticeText(m: string, now: string, was: string): string = was != "" and m == was ? now : was != "" and m == was + " · Confirmed" ? now + " · " + t("Confirmed") : importText(m)
-fn aboutText(about: string, text: string): string = about == "" ? text : about + " · " + text
+fn aboutText(about: string, text: string): string = about == "" ? text : text.endsWith(".") ? about + " · " + text : text + " · " + about
 fn activityGap(state: string): string = state == "protected" ? t("History can’t be shown for this record. It has protected fields, and history isn’t available for records that have them. The current values are on the Overview tab.") : state == "denied" ? t("Your access doesn’t include this record’s history. Ask a workspace admin if you need it.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")
 fn resultText(r: WorkResult): string = r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
-fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("No records yet. Record the first one.") : code == "none" ? t("No records yet.") : fallback
+fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("No records yet. Record the first one.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
 fn eventEntries(events: WorkEvent[]): ActivityEntry[] = events.map(e => ActivityEntry(id=e.id, kind="", title=e.label, detail=(e.amount == "" ? e.value : e.value + " · " + e.amount), changed="", version=0, by=e.by, at=e.at, receipt=""))
 
@@ -387,7 +394,9 @@ component WorkMark
 component WorkSearchRow
   slot
   view
-    row align-items="center" padding="7px 0" padding-inline="15 12" gap=7 min-height=32
+    row align-items="center" padding="7px 0" padding-inline="15 12" gap=7 min-height=38
+      @media (max-width: 819px)
+        min-height=50
       children
 
 component WorkFilterRow
@@ -740,14 +749,19 @@ component WorkInbox
       reviewing = ""
       inspecting = app
       selected = id
-  action done(result: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string)
+  action done(result: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string, place: string)
     message = result
     label = was
     subject = about
     receipt = hash
     outcome = status
     focus("work-result")
-    refreshInbox()
+    if after != "queue"
+      inspecting = place
+      selected = ref
+      refresh inboxes
+    else
+      refreshInbox()
   action openRecord(id: string, position: number)
     visit(active, id)
   action openPage
@@ -942,7 +956,7 @@ component WorkBoard
   state noticeStep = ""
   state noticeWas = ""
   state noticeAbout = ""
-  state noticeRef = ""
+  state arriving = ""
   state receipt = ""
   state outcome = ""
   state mode = ""
@@ -961,9 +975,9 @@ component WorkBoard
   derive ready = current(board) or (seen == app.id and !failed(board))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
-  derive noticeTitle = match first(board.rows.filter(r => noticeAbout != "" and r.id == noticeRef)) { case some(r) => r.reference == "" ? r.title : r.id, case none => noticeAbout }
+  derive vacant = ready and board.available and board.all == 0 and !board.incomplete and !autoImport and mode == "" and activeId == "" and (startHere or board.blocks.length == 0)
   derive chosenView = viewFor(views, person + "/" + app.id, board.views.items)
-  derive table = chosenView == "table" and selected == "" and mode == "" and board.rows.length > 0
+  derive table = chosenView == "table" and selected == "" and mode == "" and (!ready or board.rows.length > 0)
   derive showPane = activeId != "" or mode != "" or autoImport
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
   action dismiss
@@ -1015,8 +1029,15 @@ component WorkBoard
     last = ""
     start = 0
     requestedFilter = ""
-    dismiss()
+    if arriving != app.id
+      dismiss()
+    arriving = ""
     clearMode()
+  resource names = workNames(pin, board.stamp) when current(board) and board.naming as shape NamesReady else empty()
+  action showNames
+    refresh board
+  task fillNames when board.naming and current(names) and names.ready key=board.stamp
+    after(1, showNames)
   task followPage when true key=app.id
     change(switchPage)
   action markSeen
@@ -1107,23 +1128,26 @@ component WorkBoard
     setup = id
     mode = "create"
     focus("work-form")
-  action done(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string)
-    if mode == "create" and !["", "queue", "record"].includes(after)
-      openRecord(after)
+  action done(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string, place: string)
+    if after == "record" and ref != "" and place != app.id
+      arriving = place
+      clearMode()
+      visit(place, ref)
+    else if after == "record" and ref != ""
+      openRecord(ref)
     else if after == "queue" or mode == "create"
       list()
     notice = message
     noticeStep = step
     noticeWas = was
     noticeAbout = about
-    noticeRef = ref
     receipt = hash
     outcome = status
     focus("work-result")
     refresh board
   view
     if notice != ""
-      WorkNotice(message=aboutText(noticeTitle, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
+      WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
     if offline
       WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
     else
@@ -1144,15 +1168,12 @@ component WorkBoard
               if board.imports and !autoImport
                 button class=WorkIcon press=pane("import") aria-label=t("Import records") aria-pressed=(mode == "import") title=t("Import records") testId="show-import"
                   image glyph("document") class=IconAction aria-hidden=true
-            button class=WorkIcon press=refreshWork aria-label=t("Refresh") title=t("Refresh") disabled=pending(board) testId="work-refresh"
-              image glyph("refresh") class=IconControl aria-hidden=true
             if ready and board.available and board.offers.length == 1 and !startHere
               for offer in board.offers key=offer.id
                 button class=WorkIcon press=create(offer.id) aria-label=offer.label title=offer.label background-color="surface.well" color="ink.primary" testId=`offer-${offer.id}`
                   image glyph("plus") class=IconAction aria-hidden=true
-          if ready and board.available and board.rows.length > 0 and board.views.items.length > 1
-            row padding="0 0 10px" padding-inline="15 12" flex-shrink=0
-              OptionControl(options=Options(board.views, items=board.views.items.map(o => Choice(o, label=viewTerm(o.id)))), selected=(table ? "table" : "list-detail"), label=t("View"), pick=chooseView, tid="work-view")
+            button class=WorkIcon press=refreshWork aria-label=t("Refresh") title=t("Refresh") disabled=pending(board) testId="work-refresh"
+              image glyph("refresh") class=IconControl aria-hidden=true
           view class=Rule
           scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))
             if !ready
@@ -1182,6 +1203,8 @@ component WorkBoard
                       if board.metrics.length > 0
                         button class=WorkIcon press=toggleViews title=t("Filter records") aria-label=t("Filter records") aria-expanded=showViews background-color=(showViews or activeMetric != "" ? "surface.well" : "transparent") testId="work-views"
                           image glyph("filter") class=IconAction aria-hidden=true
+                      if board.rows.length > 0 and board.views.items.length > 1
+                        OptionControl(options=Options(board.views, items=board.views.items.map(o => Choice(o, label=viewTerm(o.id)))), selected=(table ? "table" : "list-detail"), label=t("View"), pick=chooseView, tid="work-view")
                     if query.trim().length > 200
                       text t("Use up to 200 characters to search.") role="alert" color="ink.rose" font="type.meta" padding="0 17px 9px"
                     if app.initialFilter == "attention" or board.waiting > 0 or filter == "attention" or board.incomplete
@@ -1205,7 +1228,8 @@ component WorkBoard
                   view class=Rule
                 if board.rows.length == 0
                   column gap="space.lg" padding=20 align-items="flex-start"
-                    text (board.incomplete ? t("No matching records are visible in this partial result.") : startHere and !compact ? t("No records yet.") : emptyText(board.emptyCode, board.empty)) font="type.row" color="ink.muted" role="status"
+                    if compact or !vacant
+                      text (board.incomplete ? t("No matching records are visible in this partial result.") : emptyText(board.emptyCode, board.empty)) font="type.row" color="ink.muted" role="status"
                     if board.all > 0
                       button class=WorkButton press=chooseFilter("all")
                         text t("Show all records")
@@ -1242,7 +1266,7 @@ component WorkBoard
           else if board.available and (!compact or showPane)
             scroll flex=1 min-height=0 min-width=0 testId="work-scroll"
               column class=WorkCanvas
-                if mode != "create" and (!startHere or mode == "import")
+                if mode != "create" and !vacant
                   row align-items="center" gap="space.lg"
                     text (mode == "import" or autoImport ? board.sampleImport ? t("Import sample records") : t("Import records") : t("Queue overview")) font="type.stat" role="heading" aria-level=2 flex=1
                     if mode != "" and !autoImport
@@ -1258,18 +1282,17 @@ component WorkBoard
                       text t("This action is no longer available.") font="type.row" role="alert"
                       button class=WorkButton press=clearMode align-self="flex-start"
                         text t("Back to queue")
-                else if startHere
-                  for offer in board.offers key=offer.id
-                    column gap=16 align-items="flex-start" min-width=0 max-width=520 padding="18px 0"
-                      row width=42 height=42 border-radius="radius.island" align-items="center" justify-content="center" background-color="surface.well"
-                        image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
-                      column gap=7
-                        text app.title font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
-                        text emptyText(board.emptyCode, board.empty) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                else if vacant
+                  column gap=16 align-items="flex-start" min-width=0 max-width=520 padding="18px 0"
+                    row width=42 height=42 border-radius="radius.island" align-items="center" justify-content="center" background-color="surface.well"
+                      image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
+                    text emptyText(board.emptyCode, board.empty) font="type.row" color="ink.muted" overflow-wrap="anywhere" role="status"
+                    if startHere
                       row gap=9 align-items="center" flex-wrap="wrap"
-                        button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
-                          image glyph("plus") class=IconControl aria-hidden=true
-                          text offer.label overflow-wrap="anywhere"
+                        for offer in board.offers key=offer.id
+                          button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
+                            image glyph("plus") class=IconControl aria-hidden=true
+                            text offer.label overflow-wrap="anywhere"
                         if board.imports
                           button class=WorkButton press=pane("import")
                             image glyph("document") class=IconControl aria-hidden=true
@@ -1580,6 +1603,11 @@ component WorkRecord
     refresh info
   action reread
     refresh info
+  resource names = workNames(pin, info.stamp) when current(info) and info.naming as shape NamesReady else empty()
+  action showNames
+    refresh info
+  task fillNames when info.naming and current(names) and names.ready key=info.stamp
+    after(1, showNames)
   task conceal when current(info) and info.available and info.hideAfter > 0 key=info.stamp
     after(info.hideAfter, refreshWork)
   action nextTab(id: string)
@@ -1612,19 +1640,19 @@ component WorkRecord
   action finishIntake
     cancel()
     if importOutcome == "recorded"
-      done("Import recorded. Check the updated record details.", "", "record", "confirmed", "", "", recordId, recordId)
+      done("Import recorded. Check the updated record details.", "", "record", "confirmed", "", "", recordId, recordId, page)
       refresh info
     else if importOutcome == "partial"
-      done("Some rows were recorded and others need review. Check the record before importing the rest.", "", "record", "partial", "", "", recordId, recordId)
+      done("Some rows were recorded and others need review. Check the record before importing the rest.", "", "record", "partial", "", "", recordId, recordId, page)
       refresh info
     else if importOutcome == "unconfirmed"
-      done("The import wasn’t confirmed. Check the record before importing again.", "", "record", "unknown", "", "", recordId, recordId)
+      done("The import wasn’t confirmed. Check the record before importing again.", "", "record", "unknown", "", "", recordId, recordId, page)
       refresh info
   action inspectSummary(id: string)
     scrollIntoView("work-evidence-target-" + id, block="nearest", behavior="instant")
-  action complete(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string)
+  action complete(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string, place: string)
     cancel()
-    done(message, hash, after, status, step, was, (match first(info.detail) { case some(r) => r.reference == "" ? r.title : recordId, case none => recordId }), recordId)
+    done(message, hash, after, status, step, was, (about != "" ? about : match first(info.detail) { case some(r) => r.reference == "" ? r.title : recordId, case none => recordId }), recordId, page)
     refresh info
   action reloadApp
     reload()
@@ -1838,9 +1866,9 @@ component WorkSteps
             pauseForSignIn()
           else
             shelve("")
-            done(result.message, result.receipt, result.after, result.status, step.id, step.label, "", "")
+            done(result.message, result.receipt, result.after, result.status, step.id, step.label, result.about, result.record, result.page)
         case none
-          done("Couldn’t confirm the outcome. Refresh and check the record before retrying.", "", step.reveal ? "queue" : "", "unknown", step.id, step.label, "", "")
+          done("Couldn’t confirm the outcome. Refresh and check the record before retrying.", "", step.reveal ? "queue" : "", "unknown", step.id, step.label, "", "", "")
   view
     column gap=16 min-width=0 testId="work-steps" border-width=0 padding=(recordId == "" ? "0 0 16px" : "17px 0") border-top-width=(recordId == "" ? 0 : 1) border-bottom-width=(recordId == "" ? 0 : 1) border-style="solid" border-color="line.hairline"
       row align-items="flex-start" gap="space.lg" min-width=0

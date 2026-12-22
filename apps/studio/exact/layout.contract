@@ -154,7 +154,7 @@ component LayoutCanvas
                   if block.detail != ""
                     text block.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
         row min-width=0 align-items="stretch" flex="1 0 auto" flex-direction=(layered ? "column" : "row")
-          column width=(layered ? "100%" : "32%") max-width=(layered ? "none" : 308) flex-shrink=0 min-width=0 border-bottom-width=(layered ? 1 : 0) border-bottom-style="solid" border-bottom-color="line.hairline" box-sizing="border-box" testId="layout-queue"
+          column width=(layered ? "100%" : "42%") max-width=(layered ? "none" : 308) flex-shrink=0 min-width=0 border-bottom-width=(layered ? 1 : 0) border-bottom-style="solid" border-bottom-color="line.hairline" box-sizing="border-box" testId="layout-queue"
             row align-items="center" gap=8 padding="12px 15px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
               text "Work queue" font="type.strong" flex=1
               text (layout.rows.length == 1 ? "1 row" : `${layout.rows.length} rows`) font="type.meta" color="ink.muted" direction="ltr"

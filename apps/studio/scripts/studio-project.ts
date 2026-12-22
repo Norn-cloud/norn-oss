@@ -1,5 +1,6 @@
 import { identityChoice } from "../exact/identity.ts"
 import type { AppDesign, Blueprint, CompanyObject } from "../exact/blueprint.ts"
+import { stableKey } from "./studio-form.ts"
 import { objectGrants, objectPolicy } from "./studio-permissions.ts"
 import { WorkCatalogSchema } from "../exact/studio-boundary.ts"
 import { decodeBlueprint, decodeStrict } from "../exact/studio-schema.ts"
@@ -98,7 +99,7 @@ export function safeName(value: string, label: string, max = 64) {
 export function makeObject(kind:string,name:string,key:string,firstField="Name",review=true):CompanyObject {
   if (kind!=="records" && kind!=="receivables" && kind!=="cash-count") throw Error("Select an object type.")
   const label=safeName(name,"object name")
-  const stable=key || label.toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"").slice(0,24)
+  const stable=key || stableKey(label)
   const object:CompanyObject={
     source:kind==="records" ? "company_"+stable : pack(kind).namespace,
     name:label,kind,bindings:{},
@@ -110,7 +111,7 @@ export function makeObject(kind:string,name:string,key:string,firstField="Name",
 }
 
 export function designFor(object:CompanyObject,title:string,space:string,address:string):AppDesign {
-  const id=address || title.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")
+  const id=address || stableKey(title).replaceAll("_","-")
   const app:AppDesign={
     ...object,id,title:safeName(title,"title"),space:safeName(space,"space name",32),
     size:12,accent:object.kind==="cash-count" ? "emerald" : "indigo",destinations:{},pipeline:null,

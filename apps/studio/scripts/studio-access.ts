@@ -3,7 +3,7 @@ import { modelRole } from "../exact/blueprint.ts"
 import { createFinancePolicyReader, financeRoleActions } from "./studio-finance.ts"
 import { checkBlueprint, rolesOf } from "./studio-project.ts"
 import { companyGrants, defaultDuty, dutyOf } from "./studio-ontology.ts"
-import { bool, choice, entry, fieldValue, keyFor, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
+import { bool, choice, entry, fieldValue, stableKey, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 
 const humanize = (value: string) => value.split(/[._-]/).filter(Boolean).map(part => part[0]!.toUpperCase()+part.slice(1)).join(" ")
 function assertCanAssign({editor}: Active) {
@@ -16,7 +16,7 @@ function identify(f: Form, label: string, existing?: {key:string;label:string}) 
 }
 
 function roleKey(values: Values, existing?: AppRole) {
-  return existing?.key ?? (fieldValue(values,"key") || keyFor(fieldValue(values,"label")))
+  return existing?.key ?? (fieldValue(values,"key") || stableKey(fieldValue(values,"label")))
 }
 
 function companyDutyLabel(ctx:Active,duty:string) {
@@ -88,7 +88,7 @@ export function modelRoles(f: Form, ctx: Active) {
       f.heading("New company role","This role can bind to finance actions and be assigned across the company.")
       f.field("label","Role name");f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
       f.action("create-duty","Create company role",values=>{
-        assertCanAssign(ctx);const id="duty_"+(fieldValue(values,"key")||keyFor(fieldValue(values,"label")))
+        assertCanAssign(ctx);const id="duty_"+(fieldValue(values,"key")||stableKey(fieldValue(values,"label")))
         if(project.duties.some(item=>item.id===id))throw Error("Choose a unique company role key.")
         const duty={id,label:fieldValue(values,"label").trim()};if(!duty.label||duty.label.length>120)throw Error("Enter a role name of up to 120 characters.")
         project.duties.push(duty);checkBlueprint(project,people)
@@ -127,7 +127,7 @@ export function modelRoles(f: Form, ctx: Active) {
     f.field("label","Role name");f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
     f.action("create-duty","Create company role",values=>{
       assertCanAssign(ctx)
-      const id="duty_"+(fieldValue(values,"key")||keyFor(fieldValue(values,"label")))
+      const id="duty_"+(fieldValue(values,"key")||stableKey(fieldValue(values,"label")))
       if (project.duties.some(item=>item.id===id)) throw Error("Choose a unique company role key.")
       const duty={id,label:fieldValue(values,"label").trim()};if (!duty.label||duty.label.length>120) throw Error("Enter a role name of up to 120 characters.")
       project.duties.push(duty);checkBlueprint(project,people)

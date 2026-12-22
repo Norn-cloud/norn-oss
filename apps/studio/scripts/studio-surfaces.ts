@@ -6,7 +6,7 @@ import { checkBlocks } from "../exact/record-blocks.ts"
 import { appIcons, rolesOf, safeName } from "./studio-project.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { workModule } from "./work-sources.ts"
-import { choice, entry, fieldValue, keyFor, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, stableKey, type Active, type Form, type Values } from "./studio-form.ts"
 
 const accentNames: Readonly<Record<string,string>> = {indigo:"Blue",amber:"Orange"}
 
@@ -21,7 +21,7 @@ function appSource(dir: string, app: AppDesign) {
 }
 
 function surfaceId(values: Values, before?: SharedPage) {
-  return before?.id ?? (fieldValue(values,"id") || keyFor(fieldValue(values,"title")).replaceAll("_","-"))
+  return before?.id ?? (fieldValue(values,"id") || stableKey(fieldValue(values,"title")).replaceAll("_","-"))
 }
 
 function assignedPeople(project: Blueprint, app: AppDesign, role: string) {

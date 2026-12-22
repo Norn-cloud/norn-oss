@@ -83,11 +83,6 @@
     "stable": 64,
     "cls": 0
   },
-  "preview · studio/Automations · default · automation-mappings": {
-    "content": 14,
-    "stable": 14,
-    "cls": 0
-  },
   "preview · studio/Automations · default · automation-worlds": {
     "content": 18,
     "stable": 18,
@@ -273,16 +268,6 @@
     "stable": 497,
     "cls": 0
   },
-  "builder · designer/people · default": {
-    "content": 13,
-    "stable": 518,
-    "cls": 0
-  },
-  "builder · designer/grants · default": {
-    "content": 13,
-    "stable": 498,
-    "cls": 0
-  },
   "builder · designer/groups · default": {
     "content": 13,
     "stable": 498,
@@ -447,6 +432,39 @@
     "cls": 0
   },
   "reviewer · work/g-treasury-cash-count · cold": {
+    "cls": 0
+  },
+  "builder · designer/access · default": {
+    "cls": 0
+  },
+  "builder · designer/access · default · access-view-people": {
+    "cls": 0
+  },
+  "builder · designer/blocks · default · studio-inspect-mode": {
+    "cls": 0
+  },
+  "builder · designer/data · default · data-view-rows": {
+    "cls": 0
+  },
+  "builder · designer/data · default · studio-inspect-mode": {
+    "cls": 0
+  },
+  "builder · designer/model · default · model-view-list": {
+    "cls": 0
+  },
+  "builder · designer/model · default · studio-inspect-mode": {
+    "cls": 0
+  },
+  "builder · designer/model · diagram": {
+    "cls": 0
+  },
+  "builder · designer/page · default · studio-inspect-mode": {
+    "cls": 0
+  },
+  "builder · designer/workflow · default · flow-mode-runs": {
+    "cls": 0
+  },
+  "builder · designer/workflow · default · studio-inspect-mode": {
     "cls": 0
   }
 }
