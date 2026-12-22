@@ -58,9 +58,9 @@ A v2 preview order mirrors its source row ID. A v3 preview drawer uses the drawe
 Build an operator-only API package from the Studio source. It contains the typed app packs, the pinned native Norn binary and a `work.js` service launcher. The package omits the web shell and CSV examples. It requires no Exact SDK or frontend build.
 
 ```sh
-bun scripts/pack-operations.ts --service https://studio.example.org dist/work-service
-bun dist/work-service/work.js verify
-bun dist/work-service/work.js serve DATA
+bun scripts/pack-operations.ts --service https://studio.example.org ../../dist/work-service
+bun ../../dist/work-service/work.js verify
+bun ../../dist/work-service/work.js serve DATA
 ```
 
 The service package is separate from the offline sample release. Its HTTPS account origin is fixed in the release manifest. `verify` checks the package hashes, typed pack projections, page digests and pinned Norn binary before the host starts. In a service release, `serve` runs only the API. Demo commands are unavailable.
