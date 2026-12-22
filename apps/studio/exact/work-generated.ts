@@ -496,7 +496,7 @@ const slug = (binding: string) => binding.toLowerCase().replace(/[^a-z0-9]+/g, "
 export function actionOffer(model: MemberModel, object: GeneratedObject, declared: GeneratedAction, row: CellRow | undefined, scope: OfferScope): Offer {
   const { lookup, people } = scope
   const own = row ? declared.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type) : undefined
-  const labelOf = (binding: GeneratedBinding) => model.objects.find(item => item.type === binding.objectType)?.label ?? humanize(binding.name)
+  const labelOf = (binding: GeneratedBinding) => binding.label ?? model.objects.find(item => item.type === binding.objectType)?.label ?? humanize(binding.name)
   const automatic = (input: GeneratedInput) => !!input.supply && input.supply !== "source" &&
     !(input.follow && input.follow.binding === own?.name && blank(row!.values[input.follow.property]))
   const action: GeneratedAction = { ...declared, input: declared.input.map(input => {
@@ -527,7 +527,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const usable = usableFor(binding)
     fields.push({ ...referenceField(refKey(binding.name), labelOf(binding), usable.map(({ id, label, values }) =>
       ({ id, label, ...priced && isCurrency(values[priced]) ? { unit: values[priced] } : {} })), usable.length === 1 ? usable[0]!.id : ""),
-      ...usable.every(({ id }) => coded(id)) || opaque(model.objects.find(item => item.type === binding.objectType)) ? { code: "opaque" } : {} })
+      ...usable.length === 1 && action.mine.some(place => place.binding === binding.name) ? { code: "own" } : usable.every(({ id }) => coded(id)) || opaque(model.objects.find(item => item.type === binding.objectType)) ? { code: "opaque" } : {} })
   }
   for (const input of orderedInputs(action)) {
     if (auto.includes(input)) continue
@@ -1036,7 +1036,7 @@ export function generatedPages(model: MemberModel, used: readonly string[] = [])
     const bindings = bindingsFor(model, adapter, type)
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
       bindings }
-    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: iconOf(model, object),
+    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, app: model.apps.find(app => app.objects.includes(type))?.id ?? domain.id, icon: iconOf(model, object),
       tasks: !model.decisions.some(decision => decision.plan.object === type) && model.actions.some(action => action.bindings.some(binding => binding.mode !== "produce" && binding.objectType === type) &&
         (action.moves.some(move => !move.back) || !!transitionFor(object, action) || object.primary === action.id)),
       initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all", approves: model.actions.some(action => approves(object, action)) }
