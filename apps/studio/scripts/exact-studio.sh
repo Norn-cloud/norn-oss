@@ -280,7 +280,7 @@ bun -e '
         } else writeFileSync(tmp, configured)
       } else if (file === "behavior-locale.ts") {
         writeFileSync(tmp, readFileSync(source, "utf8").replace("../scripts/exact-strings.ts", "./studio-strings.ts"))
-      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "review-input.ts" || file === "work-session.ts") {
+      } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "review-input.ts" || file === "work-session.ts" || file === "decide.ts") {
         const module = readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts")
         if (file === "installed.ts" && module.split(live).length !== 2) throw Error("Unexpected action origin")
         writeFileSync(tmp, file === "installed.ts" ? module.replace(live,origin) : module)

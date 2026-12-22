@@ -39,9 +39,9 @@ type Forecast = NonNullable<Answer["forecast"]>
 
 export type PlanOption = { id: string; named: string[]; cost: string; covered: number; worst: number; uncovered: number; changes: number; shifts: number; current: boolean; chosen: boolean; fits: boolean }
 export type PlanDay = { id: string; day: string; date: string; current: number; units: number; most: number; low: number; mid: number; high: number; serves: number; locked: boolean }
-export type PlanFixView = { kind: string; shown: string; value: string }
+export type PlanFixView = { kind: string; shown: string; value: string; count: number }
 export type PlanView = {
-  state: "ready" | "nofit" | "unsure" | "missing" | "failed"
+  state: "ready" | "nofit" | "unsure" | "missing"
   reason: string; proof: string; canApply: boolean; currency: string; weeks: number; checked: number; until: string
   options: PlanOption[]; days: PlanDay[]; fixes: PlanFixView[]; tradeoff: ChartData; schedule: ChartData
   error: string; simple: string; inside: string; perPerson: number; budgetBad: boolean
@@ -57,8 +57,6 @@ const without = (state: PlanView["state"], reason: string, more: Partial<PlanVie
   state, reason, proof: "", canApply: false, currency: "", weeks: 0, checked: 0, until: "", options: [], days: [], fixes: [], error: "", simple: "", inside: "",
   perPerson: 0, budgetBad: false, ...blank(), ...more,
 })
-
-export const noPlan = () => without("failed", "")
 
 class Missing extends Error {}
 
@@ -147,7 +145,7 @@ async function solve(open: Awaited<ReturnType<typeof openPlan>>, ask: Ask) {
   const current = facts.schedule.map(day => day.units)
   const first = await decide(request, decision, goalFor(decision, facts, locked, { maxCost: unlimited, minCovered: 0 }, [current]))
   if (!first.forecast) throw new Missing("history")
-  if (first.forecast.blocker === "unqualified_forecast") return { facts, forecast: first.forecast }
+  if (first.forecast.blocker === "unqualified_forecast") return { kind: "unsure" as const, facts, forecast: first.forecast }
   const entered = ask.budget.trim() ? minorUnits(ask.budget.trim().replaceAll(",", ""), facts.currency) : BigInt(unlimited)
   const budgetBad = entered === undefined || entered < 0n || entered > BigInt(unlimited)
   const limits: PlanLimits = { maxCost: budgetBad ? unlimited : Number(entered), minCovered: Math.min(ask.weeks, decision.history) }
@@ -163,9 +161,9 @@ async function solve(open: Awaited<ReturnType<typeof openPlan>>, ask: Ask) {
       throw Error("The plan does not match its check")
     return { ...plan, index: item.index }
   })
-  return { facts, forecast: answer.forecast, limits, problem, plans, goal, allowed, budgetBad, certificateId: answer.certificateId }
+  return { kind: "solved" as const, facts, forecast: answer.forecast, limits, problem, plans, goal, allowed, budgetBad, certificateId: answer.certificateId }
 }
-type Solved = Extract<Awaited<ReturnType<typeof solve>>, { goal: unknown }>
+type Solved = Extract<Awaited<ReturnType<typeof solve>>, { kind: "solved" }>
 
 const chosenOf = (solved: Solved, ask: Ask) => solved.allowed.find(plan => planKey(plan.units) === ask.chosen) ?? pickPlan(solved.allowed, ask.goal)
 
@@ -204,13 +202,13 @@ function presented(open: Awaited<ReturnType<typeof openPlan>>, solved: Awaited<R
   const common = { currency: facts.currency, weeks: decision.history, perPerson: facts.perUnit, until: localDate(new Date(facts.through * 86400000).toISOString().slice(0, 10), ask.locale),
     error: perStep(validation.absoluteError, validation.predictions), simple: perStep(validation.seasonalNaiveError, validation.predictions),
     inside: validation.predictions ? Math.round(validation.insideP10P90 * 100 / validation.predictions) + "%" : "" }
-  if (!("goal" in solved)) return without("unsure", "", common)
+  if (solved.kind === "unsure") return without("unsure", "", common)
   const now = facts.schedule.map(day => day.units)
   const current = solved.plans.find(plan => planKey(plan.units) === planKey(now)) ?? scorePlan(solved.problem, now)
   const chosen = chosenOf(solved, ask)
   if (!chosen) return without("nofit", "", { ...common, checked: solved.plans.length, budgetBad: solved.budgetBad,
     fixes: planFixes(solved.problem, solved.limits, 60).map(fix => ({ kind: fix.kind, shown: fix.kind === "budget" ? money(fix.value, facts.currency) : String(fix.value),
-      value: fix.kind === "budget" ? money(fix.value, facts.currency).replace(/^[^\d]+/, "").replaceAll(",", "") : String(fix.value) })) })
+      count: fix.value, value: fix.kind === "budget" ? money(fix.value, facts.currency).replace(/^[^\d]+/, "").replaceAll(",", "") : String(fix.value) })) })
   const best = (["cost", "served", "changes"] as const satisfies readonly PlanGoal[]).map(goal => [goal, pickPlan(solved.allowed, goal)!] as const)
   const listed = [...new Map([...best.map(([, plan]) => plan), chosen].map(plan => [planKey(plan.units), plan])).values()]
   const named = (plan: PlanScore) => best.filter(([, item]) => planKey(item.units) === planKey(plan.units)).map(([goal]) => goal)
@@ -243,7 +241,7 @@ export async function applyPlan(send: Send, adapters: readonly WorkAdapter[], pa
     const open = await openPlan(send, adapters, page, pin, ask.locale)
     if (!open.decision.canApply) return answered("denied")
     const solved = await solve(open, ask).catch(error => { if (error instanceof Missing) return null; throw error })
-    if (!solved || !("goal" in solved) || solved.certificateId !== proof) return answered("stale")
+    if (!solved || solved.kind === "unsure" || solved.certificateId !== proof) return answered("stale")
     const chosen = chosenOf(solved, ask)
     if (!chosen || planKey(chosen.units) !== ask.chosen) return answered("stale")
     const { decision } = open

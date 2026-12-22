@@ -279,20 +279,21 @@ component Chart
                 for c, i in chart.columns key=c.value
                   row position="absolute" inset-inline-start=`${c.x}%` top=0 width=0 height="size.line" justify-content=(i == 0 ? "flex-start" : i == chart.columns.length - 1 ? "flex-end" : "center")
                     text c.label font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
-            view display=(scattered ? "none" : "flex") flex-direction="column" min-width=0 aria-hidden=true
-              @media (max-width: 1279px)
-                display="none"
-              ChartLabels(points=chart.points, every=chart.everyWide)
-            view display="none" flex-direction="column" min-width=0 aria-hidden=true
-              @media (max-width: 1279px)
-                display="flex"
-              @media (max-width: 819px)
-                display="none"
-              ChartLabels(points=chart.points, every=chart.everyMid)
-            view display="none" flex-direction="column" min-width=0 aria-hidden=true
-              @media (max-width: 819px)
-                display="flex"
-              ChartLabels(points=chart.points, every=chart.everyNarrow)
+            if !scattered
+              view display="flex" flex-direction="column" min-width=0 aria-hidden=true
+                @media (max-width: 1279px)
+                  display="none"
+                ChartLabels(points=chart.points, every=chart.everyWide)
+              view display="none" flex-direction="column" min-width=0 aria-hidden=true
+                @media (max-width: 1279px)
+                  display="flex"
+                @media (max-width: 819px)
+                  display="none"
+                ChartLabels(points=chart.points, every=chart.everyMid)
+              view display="none" flex-direction="column" min-width=0 aria-hidden=true
+                @media (max-width: 819px)
+                  display="flex"
+                ChartLabels(points=chart.points, every=chart.everyNarrow)
 
 component ChartScatter
   props
@@ -302,7 +303,8 @@ component ChartScatter
     view position="absolute" inset=0
       for m, i in chart.marks key=m.id
         row position="absolute" inset-inline-start=`${m.x}%` top=`${m.y}%` width=0 height=0 align-items="center" justify-content="center"
-          view flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" width=(m.picked ? 16 : 10) height=(m.picked ? 16 : 10) border-style="solid" border-width="size.stroke" border-color=(m.picked ? "surface.ground" : chartInk(m.tone)) background-color=(m.hollow ? "surface.ground" : chartInk(m.tone)) outline=(m.picked or i == active ? "2px solid ink.primary" : "none") outline-offset=1
+          row flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" padding=2 border-style="solid" border-width="size.stroke" border-color=(m.picked or i == active ? "ink.primary" : "transparent")
+            view box-sizing="border-box" border-radius="radius.pill" width=(m.picked ? 14 : 10) height=(m.picked ? 14 : 10) border-style="solid" border-width="size.stroke" border-color=chartInk(m.tone) background-color=(m.hollow ? "surface.ground" : chartInk(m.tone))
 
 component ChartRange
   props

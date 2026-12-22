@@ -43,6 +43,7 @@ shape PlanFix
   kind: string
   shown: string
   value: string
+  count: number
 
 shape PlanView
   state: string
@@ -128,7 +129,7 @@ component DecidePage
   state receipt = ""
   state message = ""
   state code = ""
-  resource plan = loadPlan(page, pin, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, locale=writing.lang)) as shape PlanView else noPlan()
+  resource plan = loadPlan(page, pin, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, locale=writing.lang)) as shape PlanView else empty()
   mutation applied as shape PlanResult then settle
   derive busy = pending(applied)
   derive ready = plan.state == "ready"
@@ -173,9 +174,9 @@ component DecidePage
       typed = fix.value
       budget = fix.value
     else if fix.kind == "weeks"
-      weeks = number(fix.value)
+      weeks = fix.count
     else
-      change = number(fix.value)
+      change = fix.count
     chosen = ""
   action again
     clearOutcome()
@@ -191,11 +192,11 @@ component DecidePage
         receipt = r.receipt
         message = r.message
         code = r.code
+        if r.status == "confirmed"
+          chosen = ""
+          refresh plan
       case none
         outcome = "unknown"
-    if outcome == "confirmed"
-      chosen = ""
-      refresh plan
   view
     scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="decide"
       column gap="space.lg" padding="20px 24px 32px" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
@@ -203,7 +204,7 @@ component DecidePage
           padding="16px 16px 32px"
         row align-items="center" gap="space.md" min-width=0 flex-wrap="wrap"
           text title font="type.stat" role="heading" aria-level=1 flex="1 1 auto" min-width=0 overflow-wrap="anywhere"
-          if !fresh and plan.state != "failed"
+          if !fresh and plan.state != ""
             text t("Updating…") font="type.meta" color="ink.muted" role="status" testId="decide-updating"
           if plan.until != ""
             text t("Visits counted to {day}", day=plan.until) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
@@ -215,10 +216,11 @@ component DecidePage
               text t("Check again")
         else if failed(plan)
           ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid="decide-failed")
-        else if plan.state == "failed"
+        else if plan.state == ""
           Skeleton(still=false, tid="decide-loading")
-            SkeletonBlock(width="100%", height="120px")
-            SkeletonBlock(width="100%", height="320px")
+            SkeletonBlock(kind="field", width="100%")
+            SkeletonBlock(kind="bar", width="62%")
+            SkeletonBlock(kind="bar", width="44%")
         else
           row gap="space.lg" align-items="flex-start" min-width=0
             @media (max-width: 1039px)
@@ -296,16 +298,16 @@ component DecidePage
                     Chart(chart=plan.tradeoff, title=t("What more service costs"), captions=[t("Fits your limits"), t("Breaks a limit"), t("Current schedule")], height=300, inspect=choose, tid="decide-tradeoff")
                   column flex="1 1 0" min-width=0
                     Chart(chart=plan.schedule, title=t("Expected visits and what this plan can serve"), captions=[t("Expected visits"), t("This plan can serve")], height=300, inspect=ignore, tid="decide-schedule")
-                scroll min-width=0 overflow-x="auto" border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
+                column min-width=0 overflow-x="auto" border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
                   table width="100%" border-spacing=0 aria-label=t("Plans to choose from") testId="decide-options"
                     thead
                       tr
-                        for head, i in [t("Plan"), t("Cost of the week"), t("Past weeks fully served"), t("Missed in the worst week"), t("Shifts"), t("Changed")] key=i
+                        for head, i in [t("Plan"), t("Cost of the week"), t("Past weeks fully served"), t("Missed in the worst week"), t("Shifts"), t("Changed")] key=head
                           th font="type.meta" padding="10px 14px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align=(i == 0 ? "start" : "end") scope="col"
                             text head color="ink.muted"
                     tbody
                       for o in plan.options key=o.id
-                        tr background-color=(o.chosen ? "fill.selected" : "transparent")
+                        tr background-color=(o.chosen ? "surface.well" : "transparent")
                           th font="type.row" padding="6px 14px" white-space="nowrap" text-align="start" scope="row"
                             row align-items="center" gap="space.sm"
                               view class=Dot background-color=vizColor(o.current ? "amber" : o.fits ? "indigo" : "neutral") aria-hidden=true
@@ -317,10 +319,17 @@ component DecidePage
                               else
                                 text t("Current schedule") font="type.row"
                                 text t("breaks a limit") font="type.meta" color="ink.muted"
-                          for cell, i in [o.cost, `${o.covered} / 8`, `${o.worst}`, `${o.shifts}`, `${o.changes}`] key=i
-                            td font="type.row" padding="6px 14px" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums" direction="ltr"
-                              text cell
-                scroll min-width=0 overflow-x="auto" border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
+                          td font="type.row" padding="6px 14px" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                            text o.cost direction="ltr"
+                          td font="type.row" padding="6px 14px" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                            text `${o.covered} / 8` direction="ltr"
+                          td font="type.row" padding="6px 14px" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                            text `${o.worst}` direction="ltr"
+                          td font="type.row" padding="6px 14px" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                            text `${o.shifts}` direction="ltr"
+                          td font="type.row" padding="6px 14px" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                            text `${o.changes}` direction="ltr"
+                column min-width=0 overflow-x="auto" border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
                   table width="100%" border-spacing=0 aria-label=t("The schedule in this plan") testId="decide-days"
                     thead
                       tr
