@@ -28,7 +28,7 @@ import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
 export type Review = { digest: string; groups: ReleaseGroup[]; plan: DefinitionsPlan; coverage: string[]; gaps: WriteGap[]; effects: RuleEffect[] }
 
-type Preview = Review & { binding:string; impactContext:string; artifacts:string }
+type Preview = Review & { checkedAt:number; binding:string; impactContext:string; artifacts:string }
 type Row = { revision: number; content: string; digest: string }
 type DraftRow = { base: number; stamp: string; content: string }
 
@@ -39,6 +39,7 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
 }
 
 const modelGroups = {removed:"Removed declarations",changed:"Model changes"}
+const justChecked = 5000
 export const sentAs = (actor:string,stamp:string,digest:string) => hash([actor,stamp,digest])
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[]) {
@@ -310,7 +311,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       releaseGroup("Changes",impact(live.blueprint,project,sources(project))),caseSummary(actor,project),
     ].filter(group=>group.rows.length)
   }
-  async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession, prior?:Preview) {
+  async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession, prior?:Preview, readers?:StoryReaders) {
     const {project} = assertCurrent(editor,stamp)
     if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
     checkAccessChange(live.blueprint,project,editor)
@@ -321,6 +322,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
       live.receipt,live.nativeVersion,live.at,hash(project),hash(compiled.artifacts),compiled.pages,
       ...(nextReports ? [nextReports.pages] : [])])
+    const effects = readers ? ruleEffects(live.blueprint,project,sources(project),compiled.artifacts,people,readers) : Promise.resolve<RuleEffect[]>([])
+    effects.catch(()=>undefined)
     const pinned = prior?.impactContext===impactContext && prior.artifacts===compiled.artifacts ? prior.plan : undefined
     const plan = pinned ?? await native("plan",compiled.artifacts,live.nativeVersion,{impactContext})
     if (plan.receiptSha256!==compiled.receipt) throw Error("The installed definitions differ from the checked project.")
@@ -362,7 +365,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       releaseGroup("Access and object lineage",details),
     ].filter(group=>group.rows.length)
     const digest = hash([impactContext,plan,evidence,groups,gaps])
-    return { reviewed:{ digest,groups,plan,gaps:gaps.own,coverage,effects:[] as RuleEffect[],impactContext,binding:session.binding,artifacts:compiled.artifacts }, compiled, project, nextReports }
+    return { reviewed:{ digest,groups,plan,gaps:gaps.own,coverage,effects:await effects,impactContext,checkedAt:Date.now(),binding:session.binding,artifacts:compiled.artifacts }, compiled, project, nextReports }
   }
   function activeReview(actor:string,binding:string) {
     const preview=previews.get(actor)
@@ -370,7 +373,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   async function revalidate(actor:string,binding:string,native:NativeRequest) {
     const preview=activeReview(actor,binding)
-    if (!preview?.plan.impactSnapshot) return
+    if (!preview?.plan.impactSnapshot || Date.now()-preview.checkedAt<justChecked) return
     const {artifacts,plan,impactContext}=preview
     try {
       const result=await native("plan",artifacts,plan.baseVersion,{impactContext,expectedSnapshot:preview.plan.impactSnapshot})
@@ -389,8 +392,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   async function review(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession,readers?:StoryReaders) {
     previews.delete(editor.id)
-    const {reviewed,project} = await inspect(editor,stamp,native,session)
-    if (readers) reviewed.effects = await ruleEffects(live.blueprint,project,sources(project),reviewed.artifacts,people,readers)
+    const {reviewed} = await inspect(editor,stamp,native,session,undefined,readers)
     assertCurrent(editor,stamp)
     previews.set(editor.id,reviewed)
     return reviewed
