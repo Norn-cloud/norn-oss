@@ -515,8 +515,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     fn object_labels(&self, saved: &SavedCall<'_>, object_type: &str) -> Result<Labels, CellError> {
         let mut labels = saved
             .policy
-            .map(|policy| policy.object_markings(object_type))
-            .unwrap_or_default();
+            .map_or_default(|policy| policy.object_markings(object_type));
         if self.model.has_type(object_type) {
             labels.extend(self.model.object_markings(object_type)?);
         }
@@ -530,8 +529,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
     ) -> Result<BTreeMap<String, Labels>, CellError> {
         let mut fields = saved
             .policy
-            .map(|policy| policy.property_markings(object_type))
-            .unwrap_or_default();
+            .map_or_default(|policy| policy.property_markings(object_type));
         if self.model.has_type(object_type) {
             for (property, labels) in self.model.effective_property_markings(object_type)? {
                 fields.entry(property).or_default().extend(labels);

@@ -120,7 +120,7 @@ mod tests {
             checked
                 .diagnostics
                 .iter()
-                .all(|finding| finding.code.to_string() == BUILT_IN_TARGET)
+                .all(|finding| finding.code == BUILT_IN_TARGET)
         );
         let mut receipt = checked.receipt;
         receipt.admitted = true;
@@ -218,7 +218,7 @@ mod tests {
                             action: &action,
                             scope: &within,
                             actor: &owner.user_id,
-                            input: &action.input_schema,
+                            input: &norn_ir::RuntimeObject::new(),
                             object_type: &object_type,
                         })
                 }))
