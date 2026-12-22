@@ -185,6 +185,164 @@
       },
       "x-norn-commits": []
     },
+    "/v1/activity/refused": {
+      "get": {
+        "tags": [
+          "crate::attempts"
+        ],
+        "operationId": "get_refused_attempts",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "Only attempts by this person or service. Without the audit permission, only the caller.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Only entries at or after this time, in milliseconds since 1970 UTC.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Only entries before this time, in milliseconds since 1970 UTC.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100; 50 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `nextCursor` of the page before, with the same filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Refused actions, reveals and definition changes, newest first: who tried, the action, the record, a general reason, when and how often. Inputs are never kept, and attempts at an action with a confidential outcome are not kept at all. `reason` is made only from the kind of refusal; the refusal's code, its message and the rule behind it are never kept. When a refusal could tell that another record is missing, hidden or already there, `reason` is absent and `partial` is true. A reason can depend on values of this or another record that the caller may not see: `rule_not_met` and `limit_exceeded` say that a rule or a limit was reached, and `not_allowed` can depend on the fields that the access rule reads. Repeats of one attempt within an hour, with the same reason or none, are one entry with a count. An attempt on a record that the caller cannot read now, or that does not exist, is left out without a count, and pages are filled after that; `nextCursor` is present only when another entry the caller may see follows. Each person has `personDayLimit` listed entries a day and each workspace `workspaceDayLimit`, counting attempts on every record; later attempts are only counted in the server's file, with the removals after `keepDays`. A caller with the declared audit permission gets everyone's attempts; every other caller gets only their own.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefusedPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter or page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Scope denied, or attempts by someone else were asked for without the audit permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This host does not keep refused attempts (`attempts.not_kept`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Snapshot moved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "More attempts were kept in this time than one read can check (`activity.range_too_wide`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/cell/definitions:apply": {
       "post": {
         "tags": [
@@ -5305,6 +5463,143 @@
             "description": "RFC 6901 JSON pointer into the submitted document."
           }
         }
+      },
+      "RefusedEntry": {
+        "type": "object",
+        "required": [
+          "kind",
+          "actor",
+          "partial",
+          "first",
+          "last",
+          "count"
+        ],
+        "properties": {
+          "actionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "first": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RefusedKind"
+          },
+          "last": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "objectType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True when no reason can be given."
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RefusedReason",
+                "description": "The general reason. Absent when it could tell that another record is missing, hidden or already there."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "RefusedKind": {
+        "type": "string",
+        "enum": [
+          "refused"
+        ]
+      },
+      "RefusedPage": {
+        "type": "object",
+        "required": [
+          "current",
+          "entries",
+          "keepDays",
+          "personDayLimit",
+          "workspaceDayLimit"
+        ],
+        "properties": {
+          "current": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefusedEntry"
+            },
+            "description": "Attempts of the current hour, still counting. Only on the first page."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefusedEntry"
+            }
+          },
+          "intact": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "False when the kept entries did not form an unbroken chain at start, when\nan attempt could not be written since, or when the file can't be read. Only\nwith the audit permission."
+          },
+          "keepDays": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "personDayLimit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Attempts by one person that are listed in one day; more are not.",
+            "minimum": 0
+          },
+          "workspaceDayLimit": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Attempts in the workspace that are listed in one day; more are not.",
+            "minimum": 0
+          }
+        }
+      },
+      "RefusedReason": {
+        "type": "string",
+        "enum": [
+          "not_allowed",
+          "rule_not_met",
+          "limit_exceeded",
+          "invalid_request"
+        ]
       },
       "ReportedRule": {
         "type": "object",

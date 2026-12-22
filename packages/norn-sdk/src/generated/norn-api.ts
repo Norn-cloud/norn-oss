@@ -88,7 +88,12 @@ const $ObjectLineage = Schema.Struct({ days: Schema.optionalKey(Schema.NullOr(Sc
 const $ProvisionOutcome = Schema.Literals(["provisioned", "replayed"])
 const $ProvisionReceipt = Schema.Struct({ baseSha256: Schema.String, cellId: Schema.String, definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), outcome: $ProvisionOutcome, receiptSha256: Schema.String })
 const $ProvisionRequest = Schema.Struct({ artifacts: Schema.mutable(Schema.Array($NornArtifactEnvelope)), baseSha256: Schema.String })
+const $RefusedKind = Schema.Literals(["refused"])
+const $RefusedReason = Schema.Literals(["not_allowed", "rule_not_met", "limit_exceeded", "invalid_request"])
+const $RefusedEntry = Schema.Struct({ actionId: Schema.optionalKey(Schema.NullOr(Schema.String)), actor: Schema.String, count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), first: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), id: Schema.optionalKey(Schema.NullOr(Schema.String)), kind: $RefusedKind, last: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), objectType: Schema.optionalKey(Schema.NullOr(Schema.String)), partial: Schema.Boolean, reason: Schema.optionalKey(Schema.NullOr($RefusedReason)) })
+const $RefusedPage = Schema.Struct({ current: Schema.mutable(Schema.Array($RefusedEntry)), entries: Schema.mutable(Schema.Array($RefusedEntry)), intact: Schema.optionalKey(Schema.NullOr(Schema.Boolean)), keepDays: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), nextCursor: Schema.optionalKey(Schema.NullOr(Schema.String)), personDayLimit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), workspaceDayLimit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 const $get_activity$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, objectType: Schema.optionalKey(Schema.String), id: Schema.optionalKey(Schema.String), actor: Schema.optionalKey(Schema.String), actionId: Schema.optionalKey(Schema.String), from: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), to: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))), cursor: Schema.optionalKey(Schema.String) })
+const $get_refused_attempts$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, actor: Schema.optionalKey(Schema.String), from: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), to: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))), cursor: Schema.optionalKey(Schema.String) })
 const $apply_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $plan_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $provision_cell$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
@@ -207,6 +212,10 @@ export const schemas = {
   RefusalDiagnostic: $RefusalDiagnostic,
   RefusalFormat: $RefusalFormat,
   RefusalSpan: $RefusalSpan,
+  RefusedEntry: $RefusedEntry,
+  RefusedKind: $RefusedKind,
+  RefusedPage: $RefusedPage,
+  RefusedReason: $RefusedReason,
   ReportedRule: $ReportedRule,
   ReportedSource: $ReportedSource,
 }
@@ -215,6 +224,17 @@ export interface paths {
   "/v1/activity": {
     parameters: { query?: never; header?: never; path?: never; cookie?: never }
     get: operations["get_activity"]
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  "/v1/activity/refused": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get: operations["get_refused_attempts"]
     put?: never
     post?: never
     delete?: never
@@ -553,6 +573,10 @@ export interface components {
     RefusalDiagnostic: typeof $RefusalDiagnostic.Type
     RefusalFormat: typeof $RefusalFormat.Type
     RefusalSpan: typeof $RefusalSpan.Type
+    RefusedEntry: typeof $RefusedEntry.Type
+    RefusedKind: typeof $RefusedKind.Type
+    RefusedPage: typeof $RefusedPage.Type
+    RefusedReason: typeof $RefusedReason.Type
     ReportedRule: typeof $ReportedRule.Type
     ReportedSource: typeof $ReportedSource.Type
   }
@@ -579,6 +603,24 @@ export interface operations {
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
+  get_refused_attempts: {
+    parameters: {
+      query: typeof $get_refused_attempts$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $RefusedPage.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      500: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   apply_cell_definitions: {
