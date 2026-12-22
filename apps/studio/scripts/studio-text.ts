@@ -17,7 +17,8 @@ export type Place = "ours" | "named"
 type Visit = (text: string, place: Place) => string
 
 const structural = new Set(["Domain", "Object", "Field", "Properties", "section", "Matched", "Changed"])
-const naming = new Set(["label", "name", "title", "plural", "app", "space", "text", "message", "reason", "description", "titles", "objectName"])
+const naming = new Set(["label", "name", "title", "plural", "app", "space", "key", "text", "message", "reason", "description", "titles", "objectName"])
+const fixed = new Set(["status", "op", "kind"])
 const staged = new Set(["from", "to", "initial", "stage"])
 const inputKey = /^(?:try\.|in_|id_|expect_|message[./]|bind\/|person\/)/
 
@@ -99,7 +100,7 @@ export function authored(project: Blueprint) {
     if (typeof value === "string") {
       if (naming.has(key)) found.add(value)
       if (staged.has(key)) found.add(value).add(stageLabel(value))
-      if (domain && /^[A-Za-z][A-Za-z0-9_]*$/.test(value)) found.add(value).add(names(value))
+      if (domain && !fixed.has(key) && /^[A-Za-z][A-Za-z0-9_]*$/.test(value)) found.add(value).add(names(value))
     } else if (Array.isArray(value)) for (const item of value) collect(item, key, domain)
     else if (value && typeof value === "object") for (const [name, item] of Object.entries(value)) collect(item, name, domain)
   }
