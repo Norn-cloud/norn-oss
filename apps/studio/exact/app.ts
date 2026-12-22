@@ -22,7 +22,7 @@ import { type OntologyType, installedOntology, collection, evidence, fieldLineag
 import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
-import { provenanceWeave } from "./provenance-weave.ts"
+import { workOrigin } from "./value-origin-work.ts"
 import { pipelineShowcase } from "./pipeline-showcase.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
@@ -369,6 +369,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
   if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
+  if (name === "valueOrigin" && typeof args[0] === "string" && typeof args[2] === "string")
+    return workOrigin(workSend,adapters,args[0],args[1],args[2])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "workReturn") return workReturn(workSend,...args as [string,string,string,string,string,unknown])
@@ -506,10 +508,6 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "checkSheet" && args.length === 3) {
     const draft = checkSheet(args[0], args[1], args[2])
     return { ...draft, sources:collectionOptions(draft.columns.map(col => choice(col.id, "layers", "indigo")), limits) }
-  }
-  if (name === "provenanceWeave" && args.length === 3 && typeof args[0] === "string" &&
-      typeof args[1] === "string" && typeof args[2] === "string") {
-    return provenanceWeave(args[0], args[1], args[2])
   }
   if (name === "pipelineShowcase" && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "string" && typeof args[2] === "string") {
