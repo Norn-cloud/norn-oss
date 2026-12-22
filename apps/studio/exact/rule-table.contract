@@ -349,7 +349,7 @@ component RuleEditor
               column gap="space.xs" min-width=0 padding=(compact ? 0 : "0px space.xl") testId="rule-notices"
                 for notice in drawn.notices key=notice.text
                   row gap="space.md" align-items="flex-start" min-width=0
-                    image glyph(notice.wrong ? "alert" : "circle") class=IconSmall color=(notice.wrong ? "ink.amber" : "ink.muted") margin-top=2 aria-hidden=true
+                    image glyph(notice.wrong ? "alert" : "circle") class=IconSmall color=(notice.wrong ? "ink.amber" : "ink.muted") margin-top="space.hair" aria-hidden=true
                     text notice.text font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
       if !compact
         view width="space.hair" flex-shrink=0 background-color="line.hairline"
