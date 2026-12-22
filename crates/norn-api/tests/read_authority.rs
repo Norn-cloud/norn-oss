@@ -896,6 +896,7 @@ fn assert_grid_bounds_snapshot_and_evidence(
                 sort: sort.map(str::to_owned),
                 filter: None,
                 after: Some(cursor),
+                total_pending: None,
             },
             &Mapping,
         )
