@@ -230,6 +230,7 @@ fn orderStatus(status: string): string = status == "Paid" ? t("Paid") : status =
 fn orderRank(o: Order, column: number): number = match first(o.ranks.slice(column, column + 1)) { case some(rank) => rank, case none => 0 }
 fn orderCells(o: Order): GridCell[] = o.cells.map(c => c.kind == "status" ? GridCell(c, text=orderStatus(o.status), full=orderStatus(o.status)) : c)
 fn orderLine(cells: GridCell[]): string = cells.map(c => `${orderColumn(c.id)}: ${c.text}`).join(", ")
+fn orderRow(key: string, cells: GridCell[]): GridRow = GridRow(key=key, label=orderLine(cells), cells=cells)
 
 component OrderRows
   props
@@ -256,13 +257,13 @@ component OrderRows
   derive place = columns.map(c => c.id).indexOf(sorted)
   derive ordered = sorted == "" ? found : falling ? sortBy(found, o => orderRank(o, place), "desc") : sortBy(found, o => orderRank(o, place))
   derive listed = ordered.slice(0, destination == "" ? reached : limit)
-  derive grid = GridData(state=(found.length == 0 ? "empty" : "ready"), columns=columns.map(c => GridColumn(c, label=orderColumn(c.id), sort=(c.id != sorted ? "" : falling ? "desc" : "asc"))), rows=listed.map(o => GridRow(key=o.id, label=orderLine(orderCells(o)), cells=orderCells(o))), total=found.length, hasMore=(destination == "" and found.length > reached), sortBy=sorted, sortDir=(falling ? "desc" : "asc"), width=828)
+  derive grid = GridData(state=(found.length == 0 ? "empty" : "ready"), columns=columns.map(c => GridColumn(c, label=orderColumn(c.id), sort=(c.id != sorted ? "" : falling ? "desc" : "asc"))), rows=listed.map(o => orderRow(o.id, orderCells(o))), total=found.length, hasMore=(destination == "" and found.length > reached), sortBy=sorted, sortDir=(falling ? "desc" : "asc"), width=828)
   derive title = destination == "@route.flagged" ? t("Flagged orders") : destination == "@route.outstanding" ? t("Outstanding orders") : t("Purchase orders")
   view
     column gap="space.md" min-width=0 testId=(found.length == 0 ? "empty-orders" : "orders-grid")
       row align-items="center" gap="space.md" flex-wrap="wrap"
         text title role="heading" aria-level=2 font="type.strong" flex="1 1 auto"
-        input class=TextField value=term input=search placeholder=t("Order or customer") aria-label=t("Order or customer") width=210 max-width="100%"
+        input class=TextField value=term input=search placeholder=t("Order or customer") aria-label=t("Order or customer") width=210 max-width="100%" testId="order-search"
       Grid(grid=grid, label=title, height=(71 + 41 * max(3, min(12, listed.length))), selectable=false, emptyLabel=t("No matching orders"), sort=sort, more=extend, open=inspect, tid="order")
       if destination != "" and found.length > limit
         button class=PillAction press=all
