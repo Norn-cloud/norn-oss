@@ -1176,7 +1176,7 @@ component SpaceRail
   derive tile = tileWidth(slots.map(app => appName(app)))
   derive count = destinations.length + matches.length
   derive aimed = min(query == "" ? step - 1 : step, count - 1)
-  derive visible = matches.some(item => item.id == selected)
+  derive visible = matches.map(item => item.id).includes(selected)
   action find(value: string)
     step = 0
     search(value)
