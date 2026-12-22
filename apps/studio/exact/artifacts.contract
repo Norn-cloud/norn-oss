@@ -399,7 +399,7 @@ component ArtifactFigureCard
               text tile.from font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           RowChevron(dir=writing.dir)
         ArtifactFigureState(tile=tile, figures=figures, loading=loading, unavailable=unavailable, again=again)
-          text count font="type.figure" color="ink.primary" font-variant-numeric="tabular-nums" testId=`figure-count-${tile.id}`
+          text count font="type.figure" color="ink.primary" padding-inline-start="space.sm" font-variant-numeric="tabular-nums" testId=`figure-count-${tile.id}`
     else
       column gap="space.md" min-width=0 flex="1 1 100%" testId=`figure-${tile.id}`
         button class=WorkLink press=show width="100%" gap="space.md" color="ink.primary" title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`

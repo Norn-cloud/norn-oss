@@ -476,7 +476,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (keeping) {
           const model=member(installed), people=managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
           const reader={workspace:workspace.id,person:managed?.person.id ?? activeUser.id,names:new Map(people.map(user => [user.id,user.name])),
-            pages:new Set([...currentPages(),...generatedPages(model).map(entry => entry.page),...model.decisions,...model.budgets].map(page => page.id))}
+            pages:new Set([...currentPages(),...generatedPages(model).map(entry => entry.page)].map(page => page.id))}
           if (request.method === "GET") return json({format:"norn-artifacts/1",revision:currentRevision,items:artifacts.list(reader)})
           if (managed?.testing) return denied(403)
           if (request.headers.get("content-type") !== "application/json" || !bodyBytes) return denied(415)
