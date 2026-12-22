@@ -251,7 +251,7 @@ fn definitions(
     let model =
         Model::from_definitions_with_interfaces(&defs, &[], &[from_value(interface.clone())?])?;
     let canonical = String::from_utf8(RuntimeValue::from_json(json!(set))?.canonical_json()?)?;
-    let input = install_input(canonical, format!("definition-limit-{at}"), json!({}), at);
+    let input = install_input(canonical, format!("{at:064x}"), json!({}), at);
     Ok((model, input))
 }
 
