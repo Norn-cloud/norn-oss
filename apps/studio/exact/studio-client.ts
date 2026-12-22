@@ -1,7 +1,8 @@
 import { studioNavigation } from "./studio-navigation.ts"
 import { accountProfile } from "./dashboard.ts"
 import { emptyPast } from "./rule-table.ts"
-import type { Outcome, StudioPanel } from "./studio-view.ts"
+import { localInstant } from "./record-model.ts"
+import type { Entry, Outcome, StudioPanel } from "./studio-view.ts"
 import { record, type Send } from "./work-session.ts"
 
 type Route = [pin: string, app: string, section: string, item: string, locale?: string]
@@ -32,12 +33,14 @@ async function request(send: Send,[pin,app,section,item,locale=""]: Route, chang
   return data
 }
 
+const dated = ({at,...entry}: Entry,locale?: string): Entry => at ? {...entry,detail:localInstant(at,locale) + " · " + entry.detail} : entry
+
 export async function studioView(send: Send,...args: Route) {
   const panel = await request(send,args)
   if (typeof panel.stamp !== "string" || !Array.isArray(panel.fields) || !Array.isArray(panel.controls))
     throw Error("Open this workspace in Studio again.")
   const view = panel as StudioPanel
-  return {...view,access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ?? null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
+  return {...view,rows:view.rows.map(entry => dated(entry,args[4])),access:view.access ?? [],actionOverview:view.actionOverview ?? null,path:view.path ?? null,sheet:view.sheet ?? null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:(view.releaseGroups ?? []).map(group => ({...group,rows:group.rows.map(row => ({...row,label:localInstant(row.label,args[4])}))})),samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 
 export async function studioEdit(send: Send,...args: [pin: string, app: string, section: string, item: string, stamp: string, input: unknown]): Promise<Outcome> {
