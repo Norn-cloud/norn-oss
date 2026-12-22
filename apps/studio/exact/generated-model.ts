@@ -118,8 +118,8 @@ export type MemberLabels = { format: "norn-member-labels/1"; revision: string; a
 const Name = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}\.[A-Za-z][A-Za-z0-9_]{0,63}$/))
 const Label = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))
 const Locale = Schema.String.check(Schema.isPattern(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/))
-const Icon = Schema.Literals(["activity", "book", "calendar", "chart", "collections", "document", "history", "layers", "list", "mail", "mapper", "package", "people", "purchasing", "requests", "review", "timer"])
-const FieldIcon = Schema.Literals(["activity", "book", "calendar", "checkmark", "compose", "document", "globe", "link", "mail", "money", "package", "people", "person", "quantity", "spaces", "tag", "timer"])
+const iconWords: readonly string[] = ["activity", "book", "calendar", "chart", "collections", "document", "gauge", "history", "layers", "list", "mail", "mapper", "money", "package", "people", "purchasing", "receipt", "requests", "review", "timer"]
+const fieldIconWords: readonly string[] = ["activity", "book", "calendar", "checkmark", "compose", "document", "globe", "link", "mail", "money", "package", "people", "person", "quantity", "spaces", "tag", "timer"]
 const Text = Schema.Union([Label, Schema.Record(Locale, Label)])
 const Field = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/))
 
@@ -134,12 +134,12 @@ export const AppletSpecSchema = Schema.Struct({
     columns: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(8))),
     sort: Schema.optionalKey(Schema.Struct({ field: Field, descending: Schema.optionalKey(Schema.Boolean) })),
     primary: Schema.optionalKey(Name),
-    icon: Schema.optionalKey(Icon),
+    icon: Schema.optionalKey(Label),
     detail: Schema.optionalKey(Schema.Struct({
       lead: Schema.optionalKey(Field),
       visual: Schema.optionalKey(Schema.Literals(["none", "limit", "part", "pair"])),
       facts: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimits.facts))),
-      icons: Schema.optionalKey(Schema.Record(Field, FieldIcon)),
+      icons: Schema.optionalKey(Schema.Record(Field, Label)),
       trend: Schema.optionalKey(Schema.Struct({ field: Field, by: Field })),
     })),
     hidden: Schema.optionalKey(Schema.Boolean),
@@ -426,6 +426,11 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
     })
   }
+  for (const log of objects.values()) {
+    const told = local(log.type) === "StepEvent" ? objects.get(log.links.find(link => link.name === "record")?.target ?? "") : undefined
+    const stages = told?.fields.find(field => field.key === (told.lifecycle?.property ?? "stage"))?.values
+    if (stages) for (const field of log.fields) if (field.type.kind === "text" && (field.key === "from_stage" || field.key === "to_stage")) field.values = { ...stages, ...field.values }
+  }
   for (const object of objects.values()) for (const field of object.fields)
     field.money = moneyOf(objects, evidence, object, field, declaredCurrency.get(object.type + "." + field.key) ?? "")
   const actionAccess = new Map<string, string>()
@@ -707,7 +712,14 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
   const actions = model.actions.filter(action => action.domain === area || action.bindings.some(binding => objects.get(binding.objectType)?.domain === area))
   const mentioned = new Set([...own.flatMap(object => [object.type, ...object.links.map(link => link.target)]),
     ...actions.flatMap(action => action.bindings.map(binding => binding.objectType))])
-  for (const type of mentioned) if (objects.has(type)) name(type)
+  for (const type of mentioned) {
+    const object = objects.get(type)
+    if (!object) continue
+    name(type)
+    if (object.domain === area) continue
+    for (const field of object.fields) if (field.key === object.title || object.columns.includes(field.key))
+      for (const option of enumValues(field.type)) add("enumValue:" + type + "." + field.key + "=" + option)
+  }
   for (const object of own) {
     for (const field of object.fields) {
       add("property:" + object.type + "." + field.key)
@@ -774,8 +786,21 @@ export function eligiblePeople(artifacts: readonly unknown[], roles: readonly st
   }))
 }
 
+export function unknownIcons(raw: unknown) {
+  return Object.entries(decodeStrict(AppletSpecSchema, raw).objects ?? {}).flatMap(([type, { icon, detail }]) => [
+    ...icon && !iconWords.includes(icon) ? [type + ": " + icon] : [],
+    ...Object.entries(detail?.icons ?? {}).filter(([, word]) => !fieldIconWords.includes(word)).map(([field, word]) => type + "." + field + ": " + word)])
+}
+
+function knownIcons(spec: AppletSpec): AppletSpec {
+  if (!spec.objects) return spec
+  return { ...spec, objects: Object.fromEntries(Object.entries(spec.objects).map(([type, { icon, detail, ...rest }]) => [type, { ...rest,
+    ...icon && iconWords.includes(icon) ? { icon } : {},
+    ...detail ? { detail: { ...detail, ...detail.icons ? { icons: Object.fromEntries(Object.entries(detail.icons).filter(([, word]) => fieldIconWords.includes(word))) } : {} } } : {} }])) }
+}
+
 export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
-  const spec = decodeStrict(AppletSpecSchema, raw)
+  const spec = knownIcons(decodeStrict(AppletSpecSchema, raw))
   const planned = [...spec.decisions ?? [], ...spec.budgets ?? []].map(item => item.id)
   if (new Set(planned).size !== planned.length) throw Error("The applet names a plan twice")
   if (artifacts) {

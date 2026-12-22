@@ -1001,6 +1001,7 @@ component WorkBoard
   state term = ""
   state start = 0
   state requestedFilter = ""
+  state landed = ""
   state last = ""
   state notice = ""
   state noticeStep = ""
@@ -1139,6 +1140,14 @@ component WorkBoard
     term = ""
     query = ""
     start = 0
+  action showLanded
+    landed = ""
+    requestedFilter = "all"
+    term = ""
+    query = ""
+    start = 0
+  task keepLanded when landed != "" and selected == landed and current(board) and filter == "attention" and !board.rows.map(r => r.id).includes(landed) key=landed
+    after(1, showLanded)
   action pageAt(position: number)
     list()
     last = ""
@@ -1201,6 +1210,8 @@ component WorkBoard
       clearMode()
       visit(place, ref)
     else if after == "record" and ref != ""
+      if mode == "create"
+        landed = ref
       openRecord(ref)
     else if after == "queue" or mode == "create"
       list()
@@ -2447,7 +2458,7 @@ component WorkLookup
     if onlyOption(field, value)
       text optionLabel(field.options, value) font="type.strong" color="ink.primary" padding-top="space.md" padding-bottom="space.md" overflow-wrap="anywhere" aria-describedby=hintId testId=`step-${field.key}-chosen`
     else
-      OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note=(plain or o.label.includes(o.id) ? "" : o.id))), selected=value, label=(field.required ? field.label : field.label + " " + t("(optional)")), empty=(field.options.length == 0 and field.code != "known" ? t("Nothing to choose from") : t("Choose")), entry=true, optional=!field.required, typed=(field.code == "known"), busy=busy, hintId=hintId, pick=pick, tid=`step-${field.key}`)
+      OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note=(plain or (field.kind == "enum" and o.unit == "") or o.label.includes(o.id) ? "" : o.id))), selected=value, label=(field.required ? field.label : field.label + " " + t("(optional)")), empty=(field.options.length == 0 and field.code != "known" ? t("Nothing to choose from") : t("Choose")), entry=true, optional=!field.required, typed=(field.code == "known"), busy=busy, hintId=hintId, pick=pick, tid=`step-${field.key}`)
 
 component WorkDay
   props
