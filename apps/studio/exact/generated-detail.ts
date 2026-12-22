@@ -12,7 +12,7 @@ export type DetailFact = { id: string; label: string; value: string; icon: strin
   linkType: string; linkId: string; trend: TrendData }
 export type DetailOnward = { id: string; label: string; page: string; record: string }
 export type DetailLine = { id: string; title: string; code: string; status: string; tone: string; note: string; amount: string }
-export type DetailLines = { label: string; page: string; count: number; items: DetailLine[]; more: DetailLine[] }
+export type DetailLines = { label: string; page: string; count: number; open: number; next: string; items: DetailLine[]; more: DetailLine[] }
 export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailVisual = "" | "limit" | "part" | "pair" | "locked" | "dates" | "steps"
 export type DetailTurn = "" | "decide" | "mine" | "other" | "done"

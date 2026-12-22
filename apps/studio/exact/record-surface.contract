@@ -2,7 +2,7 @@ use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, TextFiel
 use WorkLink from "./registry.contract"
 use vizColor, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
-use LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
+use FigureSays, LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
 use Timeline, TimelineData, TimelineEvent from "./timeline.contract"
 
 shape RecordValue
@@ -77,6 +77,8 @@ shape DetailLines
   label: string
   page: string
   count: number
+  open: number
+  next: string
   items: DetailLine[]
   more: DetailLine[]
 
@@ -415,6 +417,8 @@ component RecordDetails
           if term.trim() == ""
             children
 
+fn linesSay(lines: DetailLines): string = lines.open < 0 ? "" : lines.open == 0 ? t("Nothing still open") : `${lines.open} ${t("of")} ${lines.count} ${t("still open")}` + (lines.next == "" ? "" : `. ${lines.next}`)
+
 component RecordLines
   props
     lines: DetailLines
@@ -425,6 +429,8 @@ component RecordLines
   view
     if lines.items.length > 0
       column gap="space.sm" min-width=0 testId="record-lines"
+        if lines.open >= 0
+          FigureSays(says=linesSay(lines), alarm=false, tid="record-lines")
         row gap="space.md" align-items="baseline" min-width=0
           text lines.label font="type.strong" role="heading" aria-level=2 min-width=0 overflow-wrap="anywhere"
           text formatNumber(lines.count, "decimal") font="type.meta" color="ink.muted"

@@ -400,7 +400,7 @@ const incomingOf = (model: MemberModel, object: GeneratedObject) => object.path 
   from.type === object.type || from.domain !== object.domain || !pageOf(model, from.type) || object.traces.some(trace => trace.type === from.type) ? []
     : from.links.filter(link => link.target === object.type).slice(0, 1).map(link => ({ from, link: link.name })))
 
-const noLines: DetailLines = { label: "", page: "", count: 0, items: [], more: [] }
+const noLines: DetailLines = { label: "", page: "", count: 0, open: -1, next: "", items: [], more: [] }
 
 function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[], today: string, locale: string): { lines: DetailLines; trend: DetailFact | null } {
   const found = incomingOf(model, object).map(({ from, link }) => ({ from, rows: held(from.type).filter(item => linkedIds(item, link).includes(row.id)) })).find(item => item.rows.length)
@@ -416,11 +416,12 @@ function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held
     return { id: item.id, title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(from, state, false),
       note: told.map(date => date.label + " " + date.shown).join(" · "), amount: money ? cellText(money, item.values[money.key], item.values, locale) : "" }
   })
+  const next = found.rows.flatMap(item => days(from, item, item.id, locale)).filter(date => date.at > today).sort((a, b) => a.at < b.at ? -1 : 1)[0]
   const by = from.detail.trend?.by, newest = [...found.rows].sort((a, b) => day(a) < day(b) ? 1 : -1)[0]!
   const same = !!by && new Set(found.rows.map(item => item.values[by])).size === 1
   const trend = same ? detailTrend(from, newest, found.rows, (item, field) => currencyIn(field, item.values), locale) : null
   const field = from.fields.find(item => item.key === trend?.field)
-  return { lines: { label: from.plural, page: pageOf(model, from.type), count: rows.length, items: items.slice(0, detailLimits.lines), more: items.slice(detailLimits.lines) },
+  return { lines: { label: from.plural, page: pageOf(model, from.type), count: rows.length, open: from.path ? rows.filter(open).length : -1, next: next ? next.label + " " + next.shown : "", items: items.slice(0, detailLimits.lines), more: items.slice(detailLimits.lines) },
     trend: trend && field ? { id: from.type + ":" + field.key, label: field.label, value: cellText(field, newest.values[field.key], newest.values, locale), icon: fieldIcon(field, from.detail.icons), initials: "", kind: "text", tone: "", ltr: true, linkType: "", linkId: "", trend: trend.data } : null }
 }
 
