@@ -1834,7 +1834,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Changes to current properties across the latest 32 proven versions, newest first. Reported sources are declarations from the same committed action, not independent source verification. Historical values are omitted.",
+            "description": "Changes to current properties across the latest 32 proven versions, newest first. Reported sources are declarations from the same committed action, not independent source verification. Historical values are omitted. When the caller may not see every property, `partial` is true, `versions` is empty and `days` lists the latest 32 UTC days on which a visible property changed. `withheldProperties` names the protected properties and is the same for every day; it does not say whether one changed. Changes to protected properties are left out.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1875,6 +1875,16 @@
           },
           "409": {
             "description": "Snapshot moved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The record has more than 1024 versions and some properties are withheld from the caller (`object.history_too_long`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2418,6 +2428,31 @@
           "installed",
           "unchanged"
         ]
+      },
+      "DayChanges": {
+        "type": "object",
+        "required": [
+          "day",
+          "changedProperties",
+          "withheldProperties"
+        ],
+        "properties": {
+          "changedProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "day": {
+            "type": "string"
+          },
+          "withheldProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "DefinitionsApplied": {
         "type": "object",
@@ -4435,14 +4470,25 @@
           "objectType",
           "id",
           "versions",
-          "truncated"
+          "truncated",
+          "partial",
+          "days"
         ],
         "properties": {
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DayChanges"
+            }
+          },
           "id": {
             "type": "string"
           },
           "objectType": {
             "type": "string"
+          },
+          "partial": {
+            "type": "boolean"
           },
           "truncated": {
             "type": "boolean"

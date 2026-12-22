@@ -2,11 +2,15 @@ use super::{
     DevHost, HostReader, MAIN_WORLD, ObjectAccess, ObjectRecord, ReadCapability, Refusal,
     ScopeQuery, SqlEngine, collection, locked, not_found, permitted, row_readable,
 };
+use crate::privacy::MarkingCatalog;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use utoipa::ToSchema;
 
 const LIMIT: u64 = 32;
+const MAX_DAYS: usize = 32;
+const MAX_PARTIAL_VERSIONS: u64 = 1024;
+const DAY_MS: u64 = 86_400_000;
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +19,16 @@ pub struct ObjectLineage {
     id: String,
     versions: Vec<FieldChanges>,
     truncated: bool,
+    partial: bool,
+    days: Vec<DayChanges>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct DayChanges {
+    day: String,
+    changed_properties: Vec<String>,
+    withheld_properties: Vec<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -58,6 +72,7 @@ fn reported_source<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     receipt: &norn_cell::Receipt,
+    revealed: &BTreeSet<String>,
 ) -> Result<Option<ReportedSource>, Refusal> {
     let ty = norn_kernel::ACTION_CALL_TYPE;
     let mut writes = receipt.body.written.iter().filter(|w| w.object_type == ty);
@@ -81,8 +96,8 @@ fn reported_source<E: SqlEngine>(
             .map_err(|_error| not_found())?
             .hash
             != receipt.hash
-        || !is_unmarked(reader, &call, Some(write.version))?
-        || !is_unmarked(reader, &call, None)?
+        || !is_clear(reader, &call, Some(write.version), revealed)?
+        || !is_clear(reader, &call, None, revealed)?
     {
         return Ok(None);
     }
@@ -117,33 +132,220 @@ fn parse_source(row: &ObjectRecord, call: &ObjectRecord) -> Option<ReportedSourc
     Some(source)
 }
 
-fn is_unmarked<E: SqlEngine>(
+fn revealed_markings<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: &str,
+    catalog: &MarkingCatalog,
+) -> BTreeSet<String> {
+    catalog
+        .iter()
+        .filter(|(id, marking)| {
+            *id == marking.id.as_str() && *id != "norn.unknown-lineage" && host.reveals(actor, id)
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+fn withheld_fields<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     version: Option<u64>,
-) -> Result<bool, Refusal> {
-    let clear = reader
-        .effective_markings(MAIN_WORLD, &row.object_type, &row.id, version)
+    revealed: &BTreeSet<String>,
+) -> Result<Option<BTreeSet<String>>, Refusal> {
+    let (ty, id) = (&row.object_type, &row.id);
+    let Some(fields) = reader
+        .effective_markings(MAIN_WORLD, ty, id, version)
         .map_err(|_error| not_found())?
-        .is_some_and(|fields| fields.values().all(Vec::is_empty))
-        && reader
-            .fact_occurrence_markings(MAIN_WORLD, &row.object_type, &row.id, version)
-            .map_err(|_error| not_found())?
-            .is_some_and(|marks| marks.is_empty());
-    Ok(clear
-        && !reader
+    else {
+        return Ok(None);
+    };
+    let Some(occurrence) = reader
+        .fact_occurrence_markings(MAIN_WORLD, ty, id, version)
+        .map_err(|_error| not_found())?
+    else {
+        return Ok(None);
+    };
+    let mut withheld: BTreeSet<String> = fields
+        .iter()
+        .filter(|(_, ids)| !ids.iter().all(|id| revealed.contains(id)))
+        .map(|(field, _)| field.clone())
+        .collect();
+    withheld.extend(
+        row.values
+            .keys()
+            .filter(|field| !fields.contains_key(*field))
+            .cloned(),
+    );
+    let identity = reader
+        .identity_properties(ty)
+        .map_err(|_error| not_found())?;
+    let hidden = !occurrence.is_subset(revealed)
+        || !withheld.is_disjoint(&identity)
+        || (ty == norn_kernel::ACTION_CALL_TYPE && !withheld.is_empty())
+        || reader
             .observation_is_quarantined(MAIN_WORLD, row)
-            .map_err(|_error| not_found())?)
+            .map_err(|_error| not_found())?;
+    Ok((!hidden).then_some(withheld))
+}
+
+fn is_clear<E: SqlEngine>(
+    reader: &HostReader<'_, E>,
+    row: &ObjectRecord,
+    version: Option<u64>,
+    revealed: &BTreeSet<String>,
+) -> Result<bool, Refusal> {
+    Ok(withheld_fields(reader, row, version, revealed)?.is_some_and(|fields| fields.is_empty()))
+}
+
+fn too_long() -> Refusal {
+    Refusal::new(
+        http::StatusCode::PAYLOAD_TOO_LARGE,
+        "object.history_too_long",
+        "the record has too many versions to show a history with protected fields withheld",
+        "ask for the grant that reveals the protected fields, which reads the latest versions only",
+    )
+}
+
+fn calendar_day(day: u64) -> Result<String, Refusal> {
+    let (year, month, date) = i64::try_from(day)
+        .ok()
+        .and_then(norn_ir::calendar::civil_from_days)
+        .ok_or_else(not_found)?;
+    Ok(format!("{year:04}-{month:02}-{date:02}"))
+}
+
+fn by_day(
+    changes: Vec<FieldChanges>,
+    withheld: &BTreeSet<String>,
+) -> Result<(Vec<DayChanges>, bool), Refusal> {
+    let mut days = BTreeMap::<u64, BTreeSet<String>>::new();
+    for change in changes {
+        let mut visible = change
+            .changed_properties
+            .into_iter()
+            .filter(|field| !withheld.contains(field))
+            .peekable();
+        if visible.peek().is_some() {
+            days.entry(change.logical_time.div_euclid(DAY_MS))
+                .or_default()
+                .extend(visible);
+        }
+    }
+    let truncated = days.len() > MAX_DAYS;
+    let days = days
+        .into_iter()
+        .rev()
+        .take(MAX_DAYS)
+        .map(|(day, changed)| {
+            Ok(DayChanges {
+                day: calendar_day(day)?,
+                changed_properties: changed.into_iter().collect(),
+                withheld_properties: withheld.iter().cloned().collect(),
+            })
+        })
+        .collect::<Result<_, Refusal>>()?;
+    Ok((days, truncated))
+}
+
+struct History<'a, E: SqlEngine> {
+    host: &'a DevHost<E>,
+    access: &'a dyn ObjectAccess,
+    actor: &'a str,
+    current: &'a ObjectRecord,
+    revealed: &'a BTreeSet<String>,
+}
+
+impl<E: SqlEngine> History<'_, E> {
+    fn readable(&self, row: &ObjectRecord) -> bool {
+        row_readable(self.host, self.access, self.actor, row)
+            && permitted(
+                self.host,
+                self.access,
+                self.actor,
+                row,
+                ReadCapability::Sources,
+            )
+    }
+
+    fn scan(
+        &self,
+        start: &mut Option<(u64, Option<(u64, u64)>)>,
+        baseline: u64,
+        sources: bool,
+    ) -> Result<(Vec<FieldChanges>, BTreeSet<String>), Refusal> {
+        let current = self.current;
+        let (object_type, id) = (current.object_type.as_str(), current.id.as_str());
+        let mut withheld = BTreeSet::new();
+        let mut previous = None::<ObjectRecord>;
+        let mut versions = Vec::new();
+        for version in baseline.max(1)..=current.version {
+            let (row, body, source, hidden) = locked(self.host, self.access, start, |reader| {
+                let row = reader
+                    .object_at_version(MAIN_WORLD, object_type, id, version)
+                    .map_err(|_error| not_found())?
+                    .ok_or_else(not_found)?;
+                if row.object_type != object_type
+                    || row.id != id
+                    || row.version != version
+                    || (version == current.version && row != *current)
+                {
+                    return Err(not_found());
+                }
+                let hidden = withheld_fields(reader, &row, Some(version), self.revealed)?
+                    .ok_or_else(not_found)?;
+                let receipt = reader
+                    .receipt_for_fact_version(MAIN_WORLD, object_type, id, version)
+                    .map_err(|_error| not_found())?;
+                let source = if sources {
+                    reported_source(reader, &row, &receipt, self.revealed)?
+                } else {
+                    None
+                };
+                Ok((row, receipt.body, source, hidden))
+            })?;
+            if !self.readable(&row) {
+                return Err(not_found());
+            }
+            withheld.extend(hidden);
+            if version > baseline {
+                let changed_properties: Vec<String> = current
+                    .values
+                    .keys()
+                    .filter(|key| {
+                        row.values.get(*key) != previous.as_ref().and_then(|p| p.values.get(*key))
+                    })
+                    .cloned()
+                    .collect();
+                let reported_source = source.and_then(|mut source| {
+                    source
+                        .fields
+                        .retain(|field, _| changed_properties.binary_search(field).is_ok());
+                    (!source.fields.is_empty()).then_some(source)
+                });
+                versions.push(FieldChanges {
+                    version,
+                    commit: body.commit_seq,
+                    logical_time: body.logical_time,
+                    definitions_version: body.definitions_version,
+                    changed_properties,
+                    reported_source,
+                });
+            }
+            previous = Some(row);
+        }
+        Ok((versions, withheld))
+    }
 }
 
 #[utoipa::path(get, path = "/v1/objects/{type}/{id}/lineage", operation_id = "get_object_lineage",
     params(ScopeQuery, ("type" = String, Path), ("id" = String, Path)),
     responses(
-        (status = 200, description = "Changes to current properties across the latest 32 proven versions, newest first. Reported sources are declarations from the same committed action, not independent source verification. Historical values are omitted.", body = ObjectLineage),
+        (status = 200, description = "Changes to current properties across the latest 32 proven versions, newest first. Reported sources are declarations from the same committed action, not independent source verification. Historical values are omitted. When the caller may not see every property, `partial` is true, `versions` is empty and `days` lists the latest 32 UTC days on which a visible property changed. `withheldProperties` names the protected properties and is the same for every day; it does not say whether one changed. Changes to protected properties are left out.", body = ObjectLineage),
         (status = 400, description = "Invalid request", body = Refusal),
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "Object or its evidence unavailable", body = Refusal),
-        (status = 409, description = "Snapshot moved", body = Refusal)
+        (status = 409, description = "Snapshot moved", body = Refusal),
+        (status = 413, description = "The record has more than 1024 versions and some properties are withheld from the caller (`object.history_too_long`)", body = Refusal)
     )
 )]
 pub fn get_object_lineage<E: SqlEngine>(
@@ -156,7 +358,7 @@ pub fn get_object_lineage<E: SqlEngine>(
 ) -> Result<ObjectLineage, Refusal> {
     let (_epoch, actor) = collection(host, scope, actor, object_type, access)?;
     let mut start = None;
-    let current = locked(host, access, &mut start, |reader| {
+    let (current, revealed, protected) = locked(host, access, &mut start, |reader| {
         if !reader.model().has_type(object_type) {
             return Err(not_found());
         }
@@ -170,76 +372,44 @@ pub fn get_object_lineage<E: SqlEngine>(
                 .run_question_source_types(MAIN_WORLD, object_type, id)
                 .map_err(|_error| not_found())?
                 .is_empty()
-            || !is_unmarked(reader, &row, None)?
         {
             return Err(not_found());
         }
-        Ok(row)
+        let revealed = revealed_markings(host, &actor, &host.marking_catalog(reader)?);
+        let protected = withheld_fields(reader, &row, None, &revealed)?.ok_or_else(not_found)?;
+        Ok((row, revealed, protected))
     })?;
-    let readable = |row: &ObjectRecord| {
-        row_readable(host, access, &actor, row)
-            && permitted(host, access, &actor, row, ReadCapability::Sources)
+    let history = History {
+        host,
+        access,
+        actor: &actor,
+        current: &current,
+        revealed: &revealed,
     };
-    if !readable(&current) {
+    if !history.readable(&current) {
         return Err(not_found());
     }
-    let baseline = current.version.saturating_sub(LIMIT);
-    let mut previous = None::<ObjectRecord>;
-    let mut versions = Vec::new();
-    for version in baseline.max(1)..=current.version {
-        let (row, body, source) = locked(host, access, &mut start, |reader| {
-            let row = reader
-                .object_at_version(MAIN_WORLD, object_type, id, version)
-                .map_err(|_error| not_found())?
-                .ok_or_else(not_found)?;
-            if row.object_type != object_type
-                || row.id != id
-                || row.version != version
-                || (version == current.version && row != current)
-                || !is_unmarked(reader, &row, Some(version))?
-            {
-                return Err(not_found());
-            }
-            let receipt = reader
-                .receipt_for_fact_version(MAIN_WORLD, object_type, id, version)
-                .map_err(|_error| not_found())?;
-            let source = reported_source(reader, &row, &receipt)?;
-            Ok((row, receipt.body, source))
-        })?;
-        if !readable(&row) {
-            return Err(not_found());
-        }
-        if version > baseline {
-            let changed_properties: Vec<String> = current
-                .values
-                .keys()
-                .filter(|key| {
-                    row.values.get(*key) != previous.as_ref().and_then(|p| p.values.get(*key))
-                })
-                .cloned()
-                .collect();
-            let reported_source = source.and_then(|mut source| {
-                source
-                    .fields
-                    .retain(|field, _| changed_properties.binary_search(field).is_ok());
-                (!source.fields.is_empty()).then_some(source)
-            });
-            versions.push(FieldChanges {
-                version,
-                commit: body.commit_seq,
-                logical_time: body.logical_time,
-                definitions_version: body.definitions_version,
-                changed_properties,
-                reported_source,
-            });
-        }
-        previous = Some(row);
-    }
-    versions.reverse();
-    Ok(ObjectLineage {
+    let document = |versions, days, partial, truncated| ObjectLineage {
         object_type: object_type.into(),
         id: id.into(),
         versions,
-        truncated: baseline > 0,
-    })
+        truncated,
+        partial,
+        days,
+    };
+    if protected.is_empty() {
+        let baseline = current.version.saturating_sub(LIMIT);
+        let (mut versions, withheld) = history.scan(&mut start, baseline, true)?;
+        if withheld.is_empty() {
+            versions.reverse();
+            return Ok(document(versions, Vec::new(), false, baseline > 0));
+        }
+    }
+    if current.version > MAX_PARTIAL_VERSIONS {
+        return Err(too_long());
+    }
+    let (versions, mut withheld) = history.scan(&mut start, 0, false)?;
+    withheld.extend(protected);
+    let (days, truncated) = by_day(versions, &withheld)?;
+    Ok(document(Vec::new(), days, true, truncated))
 }
