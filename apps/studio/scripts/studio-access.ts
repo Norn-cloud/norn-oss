@@ -334,7 +334,7 @@ export function people(f: Form, ctx: Active) {
     ...grants.map(grant=>entry("grant:"+pair(grant.user,grant.duty),members.find(person=>person.id===grant.user)?.name??"Former member",
       project.duties.find(duty=>duty.id===grant.duty)?.label??grant.duty,grant.user)),
     ...(editor.assign?[entry("+","+ Assign company duty")]:[]),
-    ...(editor.assign&&testing?[entry(requested,"Assign a duty to "+(members.find(person=>person.id===requestedUser)?.name??"this person"),"For testing "+ctx.app.title)]:[]),
+    ...(editor.assign&&testing?[entry(requested,"Assign a role to "+(members.find(person=>person.id===requestedUser)?.name??"this person"),"For testing "+ctx.app.title)]:[]),
   ],editor.assign?"+":"")
   f.heading(current?"Change company assignment":"Assign a company duty",current?
     (members.find(person=>person.id===current.user)?.name??"Former member")+" · "+(project.duties.find(duty=>duty.id===current.duty)?.label??current.duty):
