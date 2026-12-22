@@ -395,7 +395,7 @@ component RecordFact
           if fact.trend.ready and fact.trend.change != ""
             row gap="space.sm" align-items="center" min-width=0 testId=`fact-trend-${fact.id}`
               if fact.notable
-                image glyph("warning") class=IconSmall color="ink.amber" aria-hidden=true
+                image glyph("alert") class=IconSmall color="ink.amber" aria-hidden=true
               text riseSays(fact) font=(fact.notable ? "type.label" : "type.meta") color=(fact.notable ? "ink.amber" : "ink.muted") min-width=0 overflow-wrap="anywhere"
             view position="relative" height="size.line" margin-top="space.xs" aria-hidden=true testId=`fact-line-${fact.id}`
               view position="absolute" inset="space.xs 0px" scale=(dir == "rtl" ? "-1 1" : "1 1")
