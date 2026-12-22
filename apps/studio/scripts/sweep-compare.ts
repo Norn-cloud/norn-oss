@@ -6,7 +6,7 @@ import { noiseBands } from "./sweep-noise.ts"
 type Side = {name:string,app:string,preview:string}
 type Runs = {side:string,timings:Timings}[]
 type Field = "content"|"stable"|"receipt"
-const measuring = ["sweep.ts","sweep-budget.ts","sweep-noise.ts","sweep-geometry.ts","sweep-record.ts"]
+const measuring = [...["sweep.ts","sweep-budget.ts","sweep-noise.ts","sweep-geometry.ts","sweep-record.ts"].map(name => "scripts/"+name),"../../tools/norn-ts/src/owned-process.ts"]
 
 export const paired = ["journey/work"]
 
@@ -49,7 +49,7 @@ if (import.meta.main) {
   const out = resolve(process.env.PROOF_DIR ?? "dist/sweep"), compared = join(out,"compare")
   const file = join(out,"timings.json")
   const groups = contested(existsSync(file) ? JSON.parse(readFileSync(file,"utf8")) : {},process.env.SWEEP_COMPARE ?? "")
-  for (const name of measuring) copyFileSync(join("scripts",name),join(baseApp,"scripts",name))
+  for (const name of measuring) copyFileSync(name,join(baseApp,name))
   const base:Side = {name:"base",app:resolve(baseApp),preview:resolve(basePreview)}
   const head:Side = {name:"head",app:process.cwd(),preview}
   const rounds = Number(process.env.SWEEP_ROUNDS || 2)
