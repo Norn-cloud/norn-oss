@@ -12,6 +12,16 @@ shape ExplainRow
   record: string
   count: number
 
+shape ExplainHow
+  kind: string
+  from: string
+  to: string
+  weeks: number
+  sets: number
+  goal: string
+  gap: string
+  proved: bool
+
 shape Explanation
   state: string
   kind: string
@@ -39,10 +49,14 @@ shape Explanation
   records: ExplainRow[]
   more: number
   page: string
+  how: ExplainHow
 
 fn explainTitle(e: Explanation): string = e.kind == "result" ? t("Expected result this year") : e.kind == "result-month" ? t("Result in {month}", month=e.when) : e.kind == "line" ? t("{line} this year", line=e.label) : e.kind == "line-month" ? t("{line} in {month}", line=e.label, month=e.when) : e.kind == "day" ? t("Expected visits, {day}", day=e.when) : e.kind == "cost" ? t("Cost this week") : e.kind == "covered" ? t("Past weeks fully served") : t("Missed in the worst week")
 fn explainOther(e: Explanation): string = e.kind == "day" ? (e.other == "" ? "" : e.side == 0 ? t("The same as this day last week") : e.side > 0 ? t("{count} more than this day last week", count=e.gap) : t("{count} fewer than this day last week", count=e.gap)) : e.kind == "cost" or e.kind == "covered" or e.kind == "worst" ? t("now {value}", value=e.other) : e.side == 0 ? t("On budget") : e.kind == "result" or e.kind == "result-month" ? (e.side > 0 ? t("{money} better than the budget of {budget}", money=e.gap, budget=e.other) : t("{money} worse than the budget of {budget}", money=e.gap, budget=e.other)) : e.side > 0 ? t("{money} over the budget of {budget}", money=e.gap, budget=e.other) : t("{money} under the budget of {budget}", money=e.gap, budget=e.other)
 fn explainBasis(e: Explanation): string = e.basis == "actual" ? t("This is an actual figure.") : e.basis == "mixed" ? t("{closed} months are actual figures. {open} months are an estimate.", closed=e.closed, open=e.open) : e.basis == "estimate" ? t("This is an estimate.") : e.kind == "cost" ? "" : t("Counted from the last {weeks} weeks of visits.", weeks=e.closed)
+fn howMethod(h: ExplainHow): string = h.kind == "days" ? t("The middle value of this weekday over {weeks} weeks. The range around it is as wide as 8 of 10 past misses.", weeks=h.weeks) : h.kind == "plan" ? t("All {count} ways to pick from the last {weeks} weeks were tried, each with the least staff that serves the picked weeks in full.", count=h.sets, weeks=h.weeks) : t("Closed months as they were, plus the budget for each month still to come, changed by your assumption.")
+fn howData(e: Explanation): string = e.how.kind == "months" ? t("{from} to {to}: {closed} closed months and {open} still to come", from=e.how.from, to=e.how.to, closed=e.closed, open=e.open) : e.how.kind == "plan" ? t("Visits from {from} to {to}, and staff and rates as they are now", from=e.how.from, to=e.how.to) : t("Visits from {from} to {to}", from=e.how.from, to=e.how.to)
+fn howGap(h: ExplainHow): string = h.proved ? (h.goal == "cost" ? t("None. No plan within your limits costs less.") : h.goal == "served" ? t("None. No plan within your limits serves more of these weeks in full.") : t("None. No plan within your limits changes fewer shifts.")) : h.goal == "cost" ? t("{money} above the lowest cost within your limits", money=h.gap) : h.goal == "served" ? t("{count} full weeks below the most possible", count=h.gap) : t("At most {count} shift changes above the fewest possible", count=h.gap)
 fn explainInk(tone: string): string = tone == "good" ? "ink.emerald" : tone == "bad" ? "ink.rose" : "ink.primary"
 fn partLabel(p: ExplainRow): string = p.id == "@ahead" ? (p.count == 1 ? t("1 month still to come") : t("{count} months still to come", count=p.count)) : p.id == "@changes" ? (p.count == 1 ? t("1 shift change") : t("{count} shift changes", count=p.count)) : p.label
 fn partNote(p: ExplainRow): string = p.id == "@ahead" ? (p.note == "" ? "" : t("your assumption: {change}", change=p.note)) : p.id == "@changes" ? t("{money} each", money=p.note) : p.note == "" ? "" : (p.count == 1 ? t("1 person at {money}", money=p.note) : t("{count} people at {money}", count=p.count, money=p.note))
@@ -89,6 +103,16 @@ component ExplainRowText
       text value font="type.row" color=explainInk(tone) font-variant-numeric="tabular-nums" text-align="end" white-space="nowrap" flex-shrink=0
       if link
         image glyph("external") class=IconControl color="ink.muted" aria-hidden=true
+
+component HowLine
+  props
+    name: string
+    said: string
+    tid: string
+  view
+    column gap=0 min-width=0
+      text name font="type.meta" color="ink.muted"
+      text said font="type.row" overflow-wrap="anywhere" testId=tid
 
 component ExplainPanel
   props
@@ -137,7 +161,7 @@ component ExplainPanel
               text t("Expected range") font="type.strong" role="heading" aria-level=3
               text t("Between {low} and {high} visits", low=about.low, high=about.high) font="type.row" overflow-wrap="anywhere"
               if about.percent != ""
-                text t("The expected range aims to hold 80% of days. It held {share} of {count} past days.", share=about.percent, count=about.held) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                text t("The expected range aimed for 80% and held {share} of {count} past days.", share=about.percent, count=about.held) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if about.error != ""
                 text t("For this day of the plan, off by {error} visits on past weeks. Repeating last week was off by {simple}.", error=about.error, simple=about.simple) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           else if about.kind == "result" or about.kind == "line" or about.basis == "estimate"
@@ -149,6 +173,14 @@ component ExplainPanel
                 text t("In {count} closed months the budget was off by {error} a month. Repeating the month before was off by {simple}.", count=about.tested, error=about.error, simple=about.simple) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               else
                 text t("There are too few closed months to say how far off the budget usually is.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          if about.how.kind != ""
+            column class=Panel gap="space.md" testId=`${tid}-how`
+              text t("How this was worked out") font="type.strong" role="heading" aria-level=3
+              HowLine(name=t("Method"), said=howMethod(about.how), tid=`${tid}-method`)
+              HowLine(name=t("Data used"), said=howData(about), tid=`${tid}-data`)
+              if about.how.kind == "plan"
+                HowLine(name=t("Gap to the best possible"), said=howGap(about.how), tid=`${tid}-gap`)
+                text t("For past weeks, not the coming week.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           if about.parts.length > 0
             column class=Panel gap=0 testId=`${tid}-parts`
               text (about.kind == "cost" ? t("What the cost is made of") : t("Where the difference comes from")) font="type.strong" role="heading" aria-level=3

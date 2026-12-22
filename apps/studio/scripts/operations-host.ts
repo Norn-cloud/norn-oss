@@ -12,6 +12,7 @@ import { appletSpec, eligiblePeople, memberLabels, memberModel, type AppletSpec 
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
+import { assignService } from "./assign-service.ts"
 import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
@@ -278,6 +279,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     }
     return entry.catch(() => null)
   }
+  const assign = assignService()
   const server = Bun.serve({
     hostname: host,
     port,
@@ -314,12 +316,13 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"
       const modelRead = ["/api/work/model","/api/work/labels","/api/work/people"].includes(path) && request.method === "GET"
-      if (path.startsWith("/api/") && !profile && !gateway && !authoring && !modelRead) return denied(404)
-      const bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
+      const assigning = path === "/api/work/assign" && request.method === "POST"
+      if (path.startsWith("/api/") && !profile && !gateway && !authoring && !modelRead && !assigning) return denied(404)
+      const bodyBytes = (gateway || authoring || assigning) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
       if (bodyBytes === null) return denied(413)
       const readPin = gateway && request.method === "GET" ? request.headers.get("x-norn-session") : null
       let session: StudioSession | null = null
-      if (profile || gateway || authoring || modelRead) {
+      if (profile || gateway || authoring || modelRead || assigning) {
         try { session = await readSession(request, modelRead ? request.headers.get("x-norn-session") : readPin) }
         catch (error) { return denied(error instanceof MembershipChanged ? 403 : 503) }
         if (!session) return denied(401)
@@ -457,6 +460,18 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json({format:"norn-member-people/1",revision:currentRevision,action,people})
         }
         return json(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets))
+      }
+
+      if (assigning) {
+        if (!activeUser || !workspace || !session || !userRoles.length || runtime) return denied(403)
+        if (request.headers.get("x-norn-session") !== session.pin || request.headers.get("x-norn-revision") !== currentRevision) return json({status:"stale"},409)
+        const cell=cells.get(workspace.id)
+        const installed=cell && await installedModel(workspace,session,currentRevision,cell.origin)
+        if (!installed) return denied(503)
+        if (!memberModel(installed.artifacts,userRoles,currentRevision,installed.applets).schedules.some(item => item.can.includes("send"))) return denied(403)
+        const solved=await assign.solve(activeUser.id,bodyBytes ?? new Uint8Array())
+        if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
+        return solved.ok ? json(solved.result) : json({status:solved.status},solved.code)
       }
 
       if (gateway) {

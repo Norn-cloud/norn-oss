@@ -41,6 +41,13 @@ export default declared
 
 export const offered = {
   Grid: "The one table; screens move onto it one at a time",
+  Identity: "Shared mark of a person or record; the schedule shows it",
+  Schedule: "Shared schedule; the shift scheduler takes it next",
+  ScheduleNeedLine: "Shared schedule; the shift scheduler takes it next",
+  ScheduleName: "Shared schedule; the shift scheduler takes it next",
+  ScheduleChip: "Shared schedule; the shift scheduler takes it next",
+  ScheduleGhost: "Shared schedule; the shift scheduler takes it next",
+  ScheduleDayRow: "Shared schedule; the shift scheduler takes it next",
   RailSwitcher: "Shell part for another app's own root, used by the second-root fixture",
   RailSection: "Shell part for another app's own root, used by the second-root fixture",
 } as const satisfies Readonly<Record<string, string>>

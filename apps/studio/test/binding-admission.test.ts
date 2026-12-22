@@ -32,6 +32,18 @@ test("native view admission refuses unsigned reads or a save described as a read
   }
 },15000)
 
+test("the planning screens refuse a write named as a read, a read named as a write and any other surface", () => {
+  const planning = { loadPlan: "read", previewPlan: "read", checkPlan: "read", applyPlan: "action", previewBudget: "read", actBudget: "action" }
+  for (const [name, effect] of Object.entries(planning)) {
+    expect(hostOperations.find(op => op.name === name)?.effect).toBe(effect as "read")
+    for (const change of [{ effect: effect === "read" ? "action" : "read" }, { surfaces: ["preview", "web"] }]) {
+      const operations = hostOperations.map(op => op.name === name ? { ...op, ...change } : op)
+      expect(() => admitDefinition(dir,"bindings","studio","configure_bindings","BindingCatalog",{operations}))
+        .toThrow("planning_screens")
+    }
+  }
+},30000)
+
 test("preview-only operations remain callable only in the local preview surface", () => {
   const { projection } = admitBindings(dir)
   expect(assertHostBinding(projection,"previewPage",["page",0],true,"web").id).toBe("previewPage")
