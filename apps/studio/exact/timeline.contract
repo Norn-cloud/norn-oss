@@ -98,7 +98,7 @@ component TimelineItem
     lang: string
     tid: string
   view
-    row id=`${tid}-at-${row.stop}` role="treeitem" aria-level=row.level aria-selected=chosen aria-expanded=(row.kind == "fold" ? some(row.open) : none) aria-label=spoken(row, lang) press=press(row) gap="space.md" align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" border-radius="radius.card" cursor="pointer" background-color=(chosen ? "surface.selection" : "transparent") position="relative" testId=`${tid}-row-${row.id}`
+    row id=`${tid}-at-${row.stop}` role="treeitem" aria-level=row.level aria-selected=chosen aria-expanded=(row.kind == "fold" ? some(row.open) : none) aria-label=spoken(row, lang) press=press(row) tabindex=-1 gap="space.md" align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" border-radius="radius.card" cursor="pointer" background-color=(chosen ? "surface.selection" : "transparent") position="relative" testId=`${tid}-row-${row.id}`
       :hover
         background-color="fill.hover"
       if marked
@@ -168,7 +168,7 @@ component TimelineHead
       else
         view width="segment.desktop" flex-shrink=0
         row width="segment.desktop" align-self="stretch" flex-shrink=0 justify-content="center" aria-hidden=true
-          view width="space.hair" margin="space.xs 0px" background-color="line.input" mask-image="repeating-linear-gradient(to bottom, black 0 3px, transparent 3px 6px)"
+          view width=0 margin="space.xs 0px" border-left-width="space.hair" border-left-style="dashed" border-left-color="line.input"
         text quietWord(row, lang) font="type.meta" color="ink.muted" flex=1 min-width=0
 
 component Timeline
@@ -294,7 +294,7 @@ component Timeline
     if data.rows.length > 0
       view id=`${tid}-port` role="tree" tabindex=0 aria-label=label aria-activedescendant=(placed ? `${tid}-at-${here}` : "") key=pressed scroll=moved focusin=entered focusout=exited position="relative" min-width=0 min-height=0 flex=(fit ? "0 1 auto" : "1 1 0px") overflow-y="auto" overflow-x="hidden" testId=tid
         :focus-visible
-          outline="focus.ring solid transparent" outline-offset="-2px"
+          outline="focus.ring solid transparent" outline-offset=0
         for row in pinned key="pinned"
           view position="sticky" top=0 height=0 z-index=2 aria-hidden=true
             TimelineHead(row=TimelineRow(row, h=40), pinned=true, lang=page.lang, tid=tid)
@@ -327,7 +327,8 @@ component ActivityStrip
   derive low = dragging ? min(start, active) : match first(data.bars.filter(b => b.to > from)) { case some(b) => b.at, case none => 0 }
   derive high = dragging ? max(start, active) : match data.bars.filter(b => b.from < to).at(-1) { case some(b) => b.at, case none => 0 }
   derive ranged = dragging or to > from
-  derive told = active >= 0 and (!dragging or low == high) ? data.bars.slice(active, active + 1) : ranged ? data.bars.slice(low, high + 1) : data.bars
+  derive told = ranged ? data.bars.slice(low, high + 1) : active >= 0 ? data.bars.slice(active, active + 1) : data.bars
+  derive heard = active >= 0 and !dragging ? data.bars.slice(active, active + 1) : told
   derive span = 100 / max(1, data.bars.length)
   action send(a: number, b: number)
     match first(data.bars.slice(min(a, b), min(a, b) + 1))
@@ -404,17 +405,17 @@ component ActivityStrip
           if to > from
             button class=PillAction press=clear testId=`${tid}-clear`
               text t("Clear")
-        view id=`${tid}-plot` position="relative" height="segment.compact" role="slider" aria-valuemin=0 aria-valuemax=last aria-valuenow=(active < 0 ? last : active) aria-valuetext=`${match first(told) { case some(b) => b.label, case none => "" }}, ${stripWord(told, page.lang)}` aria-label=label tabindex=0 cursor="crosshair" touch-action="pan-y" user-select="none" border-radius="radius.row" pointerdown=down pointermove=move pointerup=up pointercancel=cancel hover=hovered focus=enter blur=leave key=pressed testId=`${tid}-plot`
+        view id=`${tid}-plot` position="relative" height="segment.compact" role="slider" aria-valuemin=0 aria-valuemax=last aria-valuenow=(active < 0 ? last : active) aria-valuetext=`${match first(heard) { case some(b) => b.label, case none => "" }}${match heard.at(-1) { case some(b) => (heard.length > 1 ? " – " + b.label : ""), case none => "" }}, ${stripWord(heard, page.lang)}` aria-label=label tabindex=0 cursor="crosshair" touch-action="pan-y" user-select="none" border-radius="radius.row" pointerdown=down pointermove=move pointerup=up pointercancel=cancel hover=hovered focus=enter blur=leave key=pressed testId=`${tid}-plot`
           :focus-visible
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           if ranged
             view position="absolute" top=0 bottom=0 inset-inline-start=`${low * span}%` width=`${(high - low + 1) * span}%` border-radius="radius.chip" background-color="surface.selection" aria-hidden=true testId=`${tid}-range`
           row position="absolute" inset=0 aria-hidden=true
             for b, i in data.bars key=b.id
-              column flex=1 min-width=0 box-sizing="border-box" padding-inline="space.hair" opacity=(dragging and (i < min(start, active) or i > max(start, active)) ? 0.4 : !dragging and to > from and (b.to <= from or b.from >= to) ? 0.4 : 1)
+              column flex=1 min-width=0 box-sizing="border-box" padding-inline="space.hair" border-radius="radius.chip" box-shadow=(i == active ? "shadow.focus" : "none") opacity=(dragging and (i < min(start, active) or i > max(start, active)) ? 0.4 : !dragging and to > from and (b.to <= from or b.from >= to) ? 0.4 : 1)
                 view position="relative" flex=1 min-height=0
                   if b.count > 0
-                    view position="absolute" inset-inline-start=0 width="100%" bottom=0 height=`${b.h}%` min-height="focus.ring" border-top-left-radius="radius.mark" border-top-right-radius="radius.mark" background-color=(i == active ? "ink.primary" : "viz.indigo")
+                    view position="absolute" inset-inline-start=0 width="100%" bottom=0 height=`${b.h}%` min-height="focus.ring" border-top-left-radius="radius.mark" border-top-right-radius="radius.mark" background-color="viz.indigo"
                 view height="space.hair" flex-shrink=0 background-color="line.border"
                 view height="space.xs" flex-shrink=0 margin-top="focus.ring" border-radius="radius.mark" background-color=(b.refused > 0 ? "viz.rose" : "transparent")
         row gap="space.lg" justify-content="space-between" min-width=0 aria-hidden=true

@@ -90,6 +90,8 @@ export type CellRow = {
   revealable?: string[]
 }
 
+export const pendingName = "…"
+
 export type WorkContext = {
   actor: string
   roles: readonly string[]
@@ -146,6 +148,8 @@ export type Offer = {
   outcomes?: WorkOutcome[]
   supplied?: string[]
   elsewhere?: boolean
+  lands?: { page: string; binding: string }
+  told?: (values: Record<string, string>, input: Command["input"]) => string[]
   command: (value: string) => Command
   commandFields?: (values: Record<string, string>) => Command | Promise<Command>
   supply?: (values: Record<string, string>) => Promise<Record<string, string>>

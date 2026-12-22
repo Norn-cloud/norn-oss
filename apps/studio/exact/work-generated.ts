@@ -5,7 +5,7 @@ import { fieldError, formField, formInput, majorUnits, referenceField } from "./
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
-  type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome } from "./work-items.ts"
+  type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 
 const accents = ["indigo", "emerald", "amber", "violet"] as const
@@ -22,7 +22,7 @@ const personName = (value: string, values: Readonly<Record<string, unknown>> = {
 function named(object: GeneratedObject | undefined, rows: readonly CellRow[], names: ReadonlyMap<string, string> | undefined): CellRow[] {
   const people = object?.fields.filter(field => field.person) ?? []
   if (!names?.size || !people.length) return [...rows]
-  const shared = new Set([...names.values()].filter((name, at, all) => all.indexOf(name) !== at))
+  const shared = new Set([...names.values()].filter((name, at, all) => name !== pendingName && all.indexOf(name) !== at))
   return rows.map(row => ({ ...row, values: { ...row.values, ...Object.fromEntries(people.flatMap(field => {
     const id = row.values[field.key], name = typeof id === "string" ? names.get(id) : undefined
     return name ? [["person." + id, shared.has(name) ? name + " · " + personName(String(id)) : name]] : []
@@ -130,6 +130,11 @@ function pageOf(model: MemberModel, type: string) {
   const target = model.objects.find(object => object.type === type)
   return target && !target.desk && model.domains.some(domain => domain.objects.includes(type)) ? generatedPageId(type) : ""
 }
+
+const homeOf = (model: MemberModel, type: string) => model.objects.find(object => object.type === type)?.desk || pageOf(model, type)
+
+const markedIn = (model: MemberModel, place: { type: string; property: string }) =>
+  model.objects.find(object => object.type === place.type)?.fields.find(field => field.key === place.property)?.marking !== ""
 
 const linkOf = (object: GeneratedObject, key: string) => object.links.find(link => link.name === key || link.name + "_ref" === key)
 
@@ -413,6 +418,20 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
     if (input.money) return shownMoney(input, answers)
     return kind === "date" ? localDate(String(value), scope.context.locale) : kind === "instant" ? localInstant(String(value), scope.context.locale) : kind === "int" || kind === "decimal" ? formatNumber(String(value)) : input.supply === "entry" ? input.values[String(value)] ?? humanize(String(value)) : ""
   }
+  const made = row ? undefined : action.bindings.filter(binding => binding.mode === "produce").find(binding => homeOf(model, binding.objectType))
+  const landing = made && { page: homeOf(model, made.objectType), binding: made.name }
+  const told = (answers: Readonly<Record<string, string>>, input: Command["input"]) => {
+    const target = made ? model.objects.find(entry => entry.type === made.objectType)! : object
+    const written = made ? action.input.flatMap(item => item.from?.type === target.type && input[item.key] !== undefined ? [[item.from.property, input[item.key]]] : []) : []
+    const values: Record<string, unknown> = { ...row?.values, ...Object.fromEntries(written) }
+    const paid = action.input.find(item => item.money && item.from && !markedIn(model, item.from)), own = money_(target)
+    const amount = paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
+    const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row)
+    const chosen = action.input.find(item => item.choice?.unique && item.from?.type === target.type)?.from?.property
+    const named = target.fields.find(field => field.key === chosen && field.key !== target.title && scalarText(values[field.key])) ?? target.fields.find(field => /(_ref|_code|reference|number)$/.test(field.key) && field.key !== target.title && !field.technical && !field.marking && scalarText(values[field.key]) && !coded(scalarText(values[field.key])))
+    const reference = row && !unnamed(target, row.id) ? row.id : named ? scalarText(values[named.key]) : ""
+    return [amount, reference === title ? "" : reference, title]
+  }
   return {
     action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields,
     ...(row ? !transition && action.id !== object.primary : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
@@ -420,6 +439,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },
     ...own && !action.writes.includes(own.name) ? { elsewhere: true } : {},
+    ...landing ? { lands: landing } : {}, told,
     ...auto.length ? { supplied: auto.filter(input => input.supply !== "entry").map(input => input.label), supply } : {},
     review: answers => {
       const input = typed(action.input.map(item => auto.includes(item) ? { ...item, money: null } : item), answers)
@@ -535,6 +555,9 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       return binding
     },
     async load(context) {
+      const asking = used.filter(action => action.input.some(input => input.person === "member")).map(async action => [action.id, await context.people?.(action.id)] as const)
+      const members = Promise.all(asking)
+      members.catch(() => {})
       const [plain, ...rest] = await Promise.all([context.read(object.type), ...types.map(type =>
         referenced.includes(type) ? context.read(type) : context.read(type).catch((): CellRow[] => []))])
       const typed = (type: string) => model.objects.find(entry => entry.type === type)
@@ -554,10 +577,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const shared = { rows: known, currencies: currencyOptions(model.currencies, [...known.values()].flat(), context.locale) }
       const byId = new Map(rows.map(row => [row.id, row.values]))
       const people: People = {}
-      if (context.people) for (const action of used) if (action.input.some(input => input.person === "member")) {
-        const found = await context.people(action.id)
-        if (found) people[action.id] = found
-      }
+      for (const [id, found] of await members) if (found) people[id] = found
       const items = rows.map(row => item(model, object, row, recordActions, lookup, context, people, shared))
       const sort = object.sort ?? filledSort(object.dated, rows)
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || (sort

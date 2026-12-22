@@ -78,4 +78,4 @@ export type StudioPanel = Selection & {
   testing: string
 }
 export type { StudioAction } from "./studio-boundary.ts"
-export type Outcome = Selection & { outcome:string; stopped:string; observed:string; checks:Entry[]; ok: boolean; message: string; lines: string[]; samples: MappingSample[]; trace?: TraceStep[]; restart: boolean }
+export type Outcome = Selection & { field?: string; outcome:string; stopped:string; observed:string; checks:Entry[]; ok: boolean; message: string; lines: string[]; samples: MappingSample[]; trace?: TraceStep[]; restart: boolean }

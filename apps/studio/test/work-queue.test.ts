@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
-import { readRows, workReturn, workSession, type Send } from "../exact/work-session.ts"
+import { openWork, readRows, workNames, workReturn, workSession, type Send } from "../exact/work-session.ts"
 import { workOrigin } from "../exact/value-origin-work.ts"
 import { flatRef } from "../exact/value-origin.ts"
 import { receivables } from "../exact/receivables.ts"
@@ -232,4 +232,40 @@ test("a total lists the amounts it adds up, and never lists or counts anything w
   const due = await workOrigin(transport().send,programs,pin,{...found.inputs.items[0]!.ref,field:"outstanding"})
   expect([due.method.kind,due.inputs.items.map(item => [item.id,item.label])]).toEqual(["difference",[["amount_minor","Order value"],["received_minor","Recorded received"]]])
   await expect(workOrigin(transport({},true).send,programs,pin,total)).rejects.toThrow("Workspace changed")
+})
+
+function naming(answer: (path: string) => Promise<Response>) {
+  const { send } = transport(), calls: string[] = []
+  const named: Send = async (path, init) => {
+    calls.push(path.split("?")[0]!)
+    if (path.startsWith("/api/work/people?")) return answer(path)
+    const response = await send(path, init)
+    if (!path.includes("/objects/" + objectType)) return response
+    const body = await response.json() as { records: { values: Record<string, unknown> }[] }
+    body.records[0]!.values.last_applied_by = "user:lee"
+    return Response.json(body)
+  }
+  return { send: named, calls }
+}
+const lee = () => Response.json({ format: "norn-member-names/1", revision: me.revision, names: { "user:lee": "Lee" } })
+
+test("records never wait for a name, and a known name is not asked for again", async () => {
+  let arrive = (_: Response) => {}
+  const { send, calls } = naming(() => new Promise(done => { arrive = done }))
+  const early = await openWork(send, programs, page.id, pin)
+  await early.context.read(objectType)
+  expect([early.context.names!.get("user:lee"), early.naming]).toEqual(["…", true])
+  expect(calls.slice(-2)).toEqual(["/api/work/people", "/api/me"])
+  const before = calls.length
+  await early.check()
+  expect(calls.length).toBe(before)
+  await early.check()
+  expect(calls.length).toBe(before + 1)
+  const waiting = workNames(pin, "")
+  arrive(lee())
+  expect(await waiting).toEqual({ ready: true })
+  const later = await openWork(send, programs, page.id, pin)
+  await later.context.read(objectType)
+  expect([later.context.names!.get("user:lee"), later.naming]).toEqual(["Lee", false])
+  expect(calls.filter(path => path === "/api/work/people")).toHaveLength(1)
 })

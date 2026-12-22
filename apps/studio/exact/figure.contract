@@ -75,6 +75,7 @@ shape DatesData
 
 fn limitWord(data: LimitData): string = data.state == "over" ? t("Over by") : data.state == "at" ? t("At the limit") : t("Remaining")
 fn marksWord(data: MarksData): string = data.state == "more" ? t("More than expected by") : data.state == "less" ? t("Less than expected by") : t("Matches what was expected")
+fn allowedWord(data: MarksData): string = data.allowed == "" ? "" : ". " + t("Allowed difference") + " " + data.allowed + (data.broken ? ". " + t("Outside what is allowed") : "")
 fn dateWord(place: string): string = place == "past" ? t("Past") : place == "today" ? t("Today") : t("Upcoming")
 fn stepTo(k: string, rtl: bool, at: number, last: number): number = k == "Home" ? 0 : k == "End" ? last : k == (rtl ? "ArrowLeft" : "ArrowRight") ? min(last, at + 1) : k == (rtl ? "ArrowRight" : "ArrowLeft") ? max(0, at - 1) : -1
 
@@ -207,7 +208,7 @@ component TwoMarks
     tid: string
   view
     if data.ready
-      column gap="space.sm" min-width=0 role="group" aria-label=[label, `${expectedLabel} ${data.expected}`, `${actualLabel} ${data.actual}`, `${marksWord(data)} ${data.gap}`, data.allowed == "" ? "" : `${t("Allowed difference")} ${data.allowed}`, data.broken ? t("Outside what is allowed") : ""].filter(part => part != "").join(". ") testId=tid
+      column gap="space.sm" min-width=0 role="group" aria-label=`${label}. ${expectedLabel} ${data.expected}. ${actualLabel} ${data.actual}. ${marksWord(data)} ${data.gap}${allowedWord(data)}` testId=tid
         row gap="space.lg" justify-content="space-between" align-items="flex-end" flex-wrap="wrap" min-width=0
           row gap="space.sm" align-items="center" min-width=0
             view width="size.iconMicro" height="size.iconMicro" flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" border-style="solid" border-width="focus.ring" border-color="ink.muted" aria-hidden=true
