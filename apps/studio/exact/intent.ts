@@ -34,7 +34,6 @@ const english = {
   
   condition:"Add condition",guard:"Only when",remove:"Remove",comparison:"choose a comparison",value:"value",editing:"edit",
   from:"from",to:"to",step:"name this action",
-  assign:"Assign the",duty:"duty to",companyScope:"across the company",person:"Choose a person and duty.",
   incomplete:"Complete this sentence by choosing a field, operator, value and action, or remove the unfinished condition.",
   invalid:"Choose Edit or a workflow action. A new record has no previous creator or editor.",
   duplicate:"This step already checks for a different creator and last editor first. Remove this duplicate rule or turn off the step's built-in check.",
@@ -56,7 +55,6 @@ const french: Wording = {
   
   condition:"Ajouter une condition",guard:"Uniquement si",remove:"Retirer",comparison:"choisir une comparaison",value:"valeur",editing:"modifier",
   from:"de l’étape",to:"à l’étape",step:"nommer cette action",
-  assign:"Attribuer le rôle",duty:"à",companyScope:"dans toute l’entreprise",person:"Choisissez une personne et un rôle.",
   incomplete:"Complétez la phrase : choisissez chaque champ, opérateur, valeur et action requis, ou retirez la condition inachevée.",
   invalid:"Choisissez Modifier ou une action du processus. Un nouveau dossier n’a pas encore d’auteur ni de dernier éditeur.",
   duplicate:"Cette étape vérifie déjà que l’auteur et le dernier éditeur sont différents. Retirez cette règle en double ou désactivez la vérification intégrée.",
@@ -78,7 +76,6 @@ const spanish: Wording = {
   
   condition:"Añadir condición",guard:"Solo si",remove:"Quitar",comparison:"elige una comparación",value:"valor",editing:"editar",
   from:"desde la etapa",to:"hasta la etapa",step:"nombra esta acción",
-  assign:"Asignar el rol",duty:"a",companyScope:"en toda la empresa",person:"Elige una persona y un rol.",
   incomplete:"Completa la frase: elige cada campo, operador, valor y acción necesarios, o quita la condición incompleta.",
   invalid:"Elige Editar o una acción del flujo. Un registro nuevo todavía no tiene creador ni último editor.",
   duplicate:"Este paso ya comprueba que la persona sea distinta del creador y del último editor. Quita esta regla duplicada o desactiva la comprobación integrada.",
@@ -100,7 +97,6 @@ const arabic: Wording = {
   
   condition:"إضافة شرط",guard:"فقط عندما",remove:"إزالة",comparison:"اختر المقارنة",value:"قيمة",editing:"التعديل",
   from:"من المرحلة",to:"إلى المرحلة",step:"سمّ هذا الإجراء",
-  assign:"إسناد مهمة",duty:"إلى",companyScope:"على مستوى الشركة",person:"اختر شخصًا ومهمة.",
   incomplete:"أكمل العبارة: اختر كل حقل وعامل وقيمة وإجراء مطلوب، أو أزل الشرط غير المكتمل.",
   invalid:"اختر التعديل أو إجراءً في سير العمل. لا يملك السجل الجديد منشئًا أو محررًا سابقًا.",
   duplicate:"يتحقق هذا الإجراء بالفعل من اختلاف المنفّذ عن منشئ السجل وآخر محرر له. أزل القاعدة المكررة أو عطّل الفحص المدمج.",
@@ -360,22 +356,6 @@ export function studioIntent(section: string, locale: string, title: string, ter
     })
     for (const key of ["label","key"]) if (source.has(key)) visible.set(key,field(key))
     if (operation==="replace") visible.set("replacement",field("replacement"))
-  } else if (section === "people" && source.has("user") && source.has("duty")) {
-    const user = field("user")
-    const duty = field("duty")
-    const users = user.options.filter(item => item.id)
-    const duties = duty.options.filter(item => item.id)
-    const list = source.has("members") && get("members").trim() !== ""
-    if (!list) visible.set("user",user)
-    visible.set("duty",{...duty,options:duties.map(item=>option(item.id,localized("duty/"+item.id,item.label)))})
-    if ((!list && !users.some(item=>item.id===get("user"))) || !duties.some(item=>item.id===get("duty"))) warn(t.person)
-    say(t.assign)
-    choose("duty",duty.options.filter(item=>item.id).map(item=>option(item.id,localized("duty/"+item.id,item.label))))
-    say(t.duty)
-    if (list) say({en:"the people listed below",fr:"la liste ci-dessous",es:"las personas de la lista",ar:"الأشخاص في القائمة أدناه"}[language])
-    else choose("user",users,{en:"choose a person",fr:"choisir une personne",es:"elegir una persona",ar:"اختر شخصًا"}[language])
-    say(t.companyScope)
-    if (source.has("members")) visible.set("members",field("members"))
   } else return {label:"",words,add,fields,warning:warning || t.incomplete}
   append(guards,t.guard)
   const last = words.at(-1)

@@ -10,12 +10,12 @@ export type ChartInput = {
   formatter?: (value: number) => string
 }
 export type ChartValue = {
-  id: string; series: string; tone: string; value: number; base: number; shown: string; present: boolean; top: boolean; hollow: boolean
-  x: number; w: number; y: number; h: number; corners: string; edge: string
+  id: string; series: string; tone: string; value: number; base: number; shown: string; present: boolean; lone: boolean; top: boolean; hollow: boolean
+  x: number; w: number; y: number; h: number; cap: number; foot: number; edge: string
 }
 export type ChartPoint = { id: string; label: string; total: string; values: ChartValue[] }
 export type ChartTick = { value: number; label: string; y: number; zero: boolean }
-export type ChartSeries = { id: string; label: string; tone: string; hollow: boolean }
+export type ChartSeries = { id: string; label: string; tone: string; hollow: boolean; under: string; steep: string; over: string; area: string }
 export type ChartData = {
   kind: ChartKind; state: "ready" | "loading" | "empty"; unit: string; summary: string
   low: number; high: number; gutter: number; everyWide: number; everyMid: number; everyNarrow: number; lined: boolean; group: string
@@ -114,7 +114,7 @@ function stacks(points: ChartInput["points"]) {
       if (v >= 0) up = exact(up + v); else down = exact(down + v)
       return { value: v, base, present: true }
     })
-    const tops = values.map((v, i) => v.present && !values.slice(i + 1).some(o => o.present && (o.value >= 0) === (v.value >= 0)))
+    const tops = values.map((v, i) => v.present && !values.slice(i + 1).some(o => o.present && o.value !== 0 && (o.value >= 0) === (v.value >= 0)))
     return { values, tops, up, down }
   })
 }
@@ -130,7 +130,7 @@ export function chartData(input: ChartInput): ChartData {
     ids.add(s.id)
     const tone = s.tone ?? chartTones[i % chartTones.length]!
     if (!(chartTones as readonly string[]).includes(tone)) throw TypeError("Unknown chart tone " + tone)
-    return { id: s.id, label: s.label, tone, hollow: s.hollow === true }
+    return { id: s.id, label: s.label, tone, hollow: s.hollow === true, under: "", steep: "", over: "", area: "" }
   })
   if (series.length > 8) throw RangeError("A chart shows at most 8 series")
   const pointIds = new Set<string>()
@@ -164,6 +164,7 @@ export function chartData(input: ChartInput): ChartData {
       const from = at(stacked ? base : level), to = at(stacked ? base + value : value)
       return {
         id: series[s]!.id, series: series[s]!.label, tone: series[s]!.tone, hollow: series[s]!.hollow, value, base, present: v !== null,
+        lone: lined && v !== null && (input.points[i - 1]?.values[s] ?? null) === null && (input.points[i + 1]?.values[s] ?? null) === null,
         shown: v === null ? "—" : show(v), top, ...barShape(groups, stacked ? 0 : s, Math.min(from, to), Math.abs(from - to), value >= 0, top, series[s]!.hollow, stacked && base !== 0),
       }
     })
@@ -171,25 +172,62 @@ export function chartData(input: ChartInput): ChartData {
     return { id: p.id, label: p.label, total: series.length > 1 && values.some(v => v.present) ? show(sum) : "", values }
   })
   const first = points[0], last = points[points.length - 1]
-  const summary = state === "loading" ? "Loading chart" : state === "empty" ? "No data" :
-    `${input.kind === "line" || input.kind === "area" ? "Line" : "Bar"} chart of ${series.map(s => s.label).join(", ")}` +
-    `, ${points.length} ${points.length === 1 ? "point" : "points"} from ${first!.label} to ${last!.label}` +
-    `, scale ${show(scale.low)} to ${show(scale.high)}`
+  const summary = state === "ready" ? `${first!.label} – ${last!.label}, ${show(scale.low)} – ${show(scale.high)}` : ""
   return {
     kind: input.kind, state, unit, summary, low: scale.low, high: scale.high, lined, group: (groups === 1 ? 44 : groups * 22) + "px",
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10),
     ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
-    series, points, ticks,
+    series: lined && state === "ready" ? series.map((s, i) => ({ ...s, ...curve(input.points.map(p => p.values[i]!), at, at(level), input.kind === "area", s.hollow) })) : series,
+    points, ticks,
   }
+}
+
+const percent = (value: number) => Number(value.toFixed(3)) + "%"
+const corner = (x: number, y: number) => percent(x) + " " + percent(y)
+const beyond = 200
+const plotShape = 3
+
+type Spot = { x: number; y: number }
+
+function slopes(lines: readonly Spot[][]) {
+  const flat: Spot[][] = [], steep: Spot[][] = []
+  for (const line of lines) {
+    let current: Spot[][] | undefined
+    for (let i = 1; i < line.length; i++) {
+      const from = line[i - 1]!, to = line[i]!
+      const next = Math.abs(to.y - from.y) > Math.abs(to.x - from.x) * plotShape ? steep : flat
+      if (next === current) next[next.length - 1]!.push(to)
+      else next.push([from, to])
+      current = next
+    }
+  }
+  return { flat, steep }
+}
+
+function curve(values: readonly (number | null)[], at: (value: number) => number, level: number, filled: boolean, dashed: boolean) {
+  const runs: Spot[][] = []
+  values.forEach((value, i) => {
+    if (value === null) return
+    if (i === 0 || values[i - 1] === null) runs.push([])
+    runs[runs.length - 1]!.push({ x: (i + 0.5) * 100 / values.length, y: at(value) })
+  })
+  const lines = runs.filter(run => run.length > 1)
+  if (!lines.length) return { under: "", steep: "", over: "", area: "" }
+  const down = (floor: number, parts = lines) => !parts.length ? "" : "polygon(" + parts.map(run =>
+    [corner(run[0]!.x, floor), ...run.map(p => corner(p.x, p.y)), corner(run[run.length - 1]!.x, floor)].join(", ")).join(", ") + ")"
+  const all = lines.flat(), first = all[0]!, last = all[all.length - 1]!
+  const over = [corner(-beyond, -beyond), corner(-beyond, first.y), ...all.map(p => corner(p.x, p.y)), corner(beyond, last.y), corner(beyond, -beyond)]
+  const { flat, steep } = dashed ? slopes(lines) : { flat: lines, steep: [] }
+  return { under: down(beyond, flat), steep: down(beyond, steep), over: "polygon(" + over.join(", ") + ")", area: filled ? down(level) : "" }
 }
 
 const hollowStroke = 1.5
 
 function barShape(groups: number, slot: number, y: number, h: number, up: boolean, top: boolean, hollow: boolean, cut: boolean) {
-  const corner = top ? 3 : 0
+  const round = top ? 3 : 0
   return {
     x: exact(slot * 100 / groups), w: exact(100 / groups), y, h,
-    corners: up ? `${corner}px ${corner}px 0 0` : `0 0 ${corner}px ${corner}px`,
+    cap: up ? round : 0, foot: up ? 0 : round,
     edge: hollow ? `${hollowStroke}px` : !cut ? "0" : up ? "0 0 1px 0" : "1px 0 0 0",
   }
 }
@@ -199,91 +237,4 @@ export const plotWidths = { wide: 860, mid: 420, narrow: 260 }
 export function labelSteps(count: number, label: number) {
   const step = (width: number) => Math.max(1, Math.ceil(count * label / width))
   return { everyWide: step(plotWidths.wide), everyMid: step(plotWidths.mid), everyNarrow: step(plotWidths.narrow) }
-}
-
-export const plotInset = { top: 8, bottom: 1 }
-
-export function plotY(chart: Pick<ChartData, "low" | "high">, value: number, height: number) {
-  const span = height - plotInset.top - plotInset.bottom
-  return plotInset.top + (chart.high - value) / (chart.high - chart.low) * span
-}
-
-export function bandCenter(index: number, count: number, width: number, rtl: boolean) {
-  const band = width / count
-  return rtl ? width - (index + 0.5) * band : (index + 0.5) * band
-}
-
-type Ctx = {
-  clearRect(x: number, y: number, w: number, h: number): void
-  beginPath(): void
-  moveTo(x: number, y: number): void
-  lineTo(x: number, y: number): void
-  closePath(): void
-  arc(x: number, y: number, r: number, start: number, end: number): void
-  setLineDash(segments: number[]): void
-  fill(): void
-  stroke(): void
-  fillStyle: unknown
-  strokeStyle: unknown
-  lineWidth: number
-  lineJoin: string
-  lineCap: string
-  globalAlpha: number
-}
-type Frame = { width: number; height: number }
-type DrawChart = Pick<ChartData, "kind" | "state" | "low" | "high" | "series" | "points" | "ticks">
-
-export const chartSurfaces = { chartSeries: 4 }
-
-function drawLine(chart: DrawChart, index: number, active: number, rtl: boolean, ctx: Ctx, frame: Frame) {
-  const count = chart.points.length
-  const zero = plotY(chart, Math.min(chart.high, Math.max(chart.low, 0)), frame.height)
-  const runs: { x: number; y: number }[][] = [[]]
-  chart.points.forEach((point, i) => {
-    const value = point.values[index]
-    if (!value?.present) { if (runs[runs.length - 1]!.length) runs.push([]); return }
-    runs[runs.length - 1]!.push({ x: bandCenter(i, count, frame.width, rtl), y: plotY(chart, value.value, frame.height) })
-  })
-  ctx.fillStyle = "currentColor"
-  ctx.strokeStyle = "currentColor"
-  for (const run of runs.filter(r => r.length)) {
-    if (chart.kind === "area" && run.length > 1) {
-      ctx.globalAlpha = 0.14
-      ctx.beginPath()
-      ctx.moveTo(run[0]!.x, zero)
-      for (const p of run) ctx.lineTo(p.x, p.y)
-      ctx.lineTo(run[run.length - 1]!.x, zero)
-      ctx.closePath()
-      ctx.fill()
-      ctx.globalAlpha = 1
-    }
-    ctx.lineWidth = 2
-    ctx.setLineDash(chart.series[index]?.hollow ? [5, 4] : [])
-    ctx.lineJoin = "round"
-    ctx.lineCap = "round"
-    ctx.beginPath()
-    run.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y))
-    ctx.stroke()
-    if (run.length === 1) dot(ctx, run[0]!.x, run[0]!.y, 2.5)
-  }
-  const focus = chart.points[active]?.values[index]
-  if (focus?.present) dot(ctx, bandCenter(active, count, frame.width, rtl), plotY(chart, focus.value, frame.height), 4)
-}
-
-function dot(ctx: Ctx, x: number, y: number, r: number) {
-  ctx.beginPath()
-  ctx.arc(x, y, r, 0, Math.PI * 2)
-  ctx.fill()
-}
-
-export function drawChart(surface: string, args: unknown, ctx: Ctx, frame: Frame) {
-  ctx.clearRect(0, 0, frame.width, frame.height)
-  const list = args as readonly unknown[]
-  const chart = list[0] as DrawChart
-  if (chart.state !== "ready" || frame.width <= 0 || frame.height <= 0) return false
-  if (surface === "chartSeries" && (chart.kind === "line" || chart.kind === "area")) {
-    const [, index, active, rtl] = list as [unknown, number, number, boolean]
-    drawLine(chart, index, active, rtl, ctx, frame)
-  }
-  return false
 }

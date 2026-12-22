@@ -1,3 +1,4 @@
+import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import { isArabic } from "./area-text.ts"
 import type { WorkClock } from "./studio-schema.ts"
@@ -200,6 +201,7 @@ export type WorkList = {
   emptyCode?: "attention" | "first" | "none"
   importHint?: string
   table?: { columns: TableColumn[]; rows: TableRow[] }
+  shape?: Cardinality
   offers: Offer[]
 }
 

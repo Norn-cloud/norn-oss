@@ -2,7 +2,6 @@ import { fill, isolate } from "../exact/area-text.ts"
 import type { Entry, Outcome, StudioPanel } from "../exact/studio-view.ts"
 import type { GraphInput } from "../exact/graph.ts"
 import type { FlowGraph } from "../exact/flow-graph.ts"
-import type { AccessMatrix } from "../exact/access-matrix.ts"
 import type { Blueprint } from "../exact/blueprint.ts"
 import { messages } from "./exact-strings.ts"
 import { names } from "./studio-form.ts"
@@ -38,15 +37,6 @@ const flows = (graph: FlowGraph, visit: Visit): FlowGraph => ({
   edges: graph.edges.map(edge => ({ ...edge, label: visit(edge.label, "named") })),
 })
 
-const matrix = (grid: AccessMatrix, visit: Visit): AccessMatrix => ({
-  ...grid, title: visit(grid.title, "named"), caption: visit(grid.caption, "ours"), scope: visit(grid.scope, "named"), count: visit(grid.count, "ours"),
-  actions: grid.actions.map(action => ({ ...action, label: visit(action.label, "named"), detail: visit(action.detail, "named") })),
-  rows: grid.rows.map(row => ({
-    ...row, label: visit(row.label, "named"), detail: visit(row.detail, "named"), tag: visit(row.tag, "named"),
-    cells: row.cells.map(cell => ({ ...cell, label: visit(cell.label, "ours"), detail: visit(cell.detail, "named") })),
-  })),
-})
-
 export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
   return {
     ...panel,
@@ -58,7 +48,6 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     })),
     controls: panel.controls.map(control => ({ ...control, label: visit(control.label, "ours") })),
     notes: panel.notes.map(line => visit(line, "named")),
-    matrices: panel.matrices.map(grid => matrix(grid, visit)),
     graphs: panel.graphs.map(graph => flows(graph, visit)),
     ...(panel.starters ? { starters: entries(panel.starters, visit) } : {}),
     ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),

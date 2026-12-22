@@ -425,7 +425,7 @@ component LocalWhatIf
                             text record.id font="type.strong"
                             text `${field.from} · ${cell.value}` font="type.mono" color="ink.muted" direction="ltr"
                           button class=PillAction press=pin(dataset.id, field.id, record.id, cell.value) testId=`pin-${record.id}`
-                            text "Pin baseline"
+                            text t("Pin baseline")
       if baseRecord != ""
         row gap=16 flex-wrap="wrap" align-items="stretch"
           column flex=1 min-width=220 gap=10 padding=16 border-radius="radius.well" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"

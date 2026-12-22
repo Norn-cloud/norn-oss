@@ -35,7 +35,7 @@ component ViewChart
               column flex=1 width="100%" min-height=0 justify-content="flex-end" align-items="center"
                 if signed
                   if point.value >= 0
-                    view width="56%" max-width=40 height=`${point.share}%` border-radius="4px 4px 0 0" background-color=vizColor(point.tone)
+                    view width="56%" max-width=40 height=`${point.share}%` border-top-left-radius="radius.chip" border-top-right-radius="radius.chip" background-color=vizColor(point.tone)
                 else
                   column height=`${point.value < 0 ? 0 : point.share}%` align-items="center" min-height=8
                     view class=Dot background-color=vizColor(point.tone)
@@ -44,7 +44,7 @@ component ViewChart
                 view height=1 width="100%" flex-shrink=0 background-color="line.hairline"
                 column flex=1 width="100%" min-height=0 justify-content="flex-start" align-items="center"
                   if point.value < 0
-                    view width="56%" max-width=40 height=`${point.share}%` border-radius="0 0 4px 4px" background-color=vizColor(point.tone)
+                    view width="56%" max-width=40 height=`${point.share}%` border-bottom-left-radius="radius.chip" border-bottom-right-radius="radius.chip" background-color=vizColor(point.tone)
         row gap=4 min-width=0 padding-inline=2
           for point in points key=point.id
             column flex=1 min-width=0 gap=2 align-items="center"

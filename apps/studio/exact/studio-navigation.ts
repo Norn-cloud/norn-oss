@@ -7,12 +7,12 @@ const groups = [
   ["ontology","Model and rules","ontology","emerald",["model","rules","decisions","vocabulary","source"]],
   ["mapper","Data","lake","violet",["data","feeds"]],
   ["flows","Workflow","flows","amber",["workflow","declarations","scenarios"]],
-  ["access","People and duties","people","sky",["people","grants","groups","roles"]],
+  ["access","Access","people","sky",["access","roles","groups"]],
   ["releases","Test and publish","review","emerald",["test","releases"]],
 ] as const
 const icons: Record<string,string> = {
   apps:"layers",transfer:"mapper",page:"document",surfaces:"dashboards",blocks:"chart",views:"list",model:"ontology",rules:"adjust",decisions:"review",vocabulary:"book",source:"document",data:"lake",feeds:"connections",
-  workflow:"activity",declarations:"list",scenarios:"history",people:"person",grants:"lock",groups:"people",roles:"bookmark",test:"timer",releases:"send",
+  workflow:"activity",declarations:"list",scenarios:"history",access:"lock",groups:"people",roles:"bookmark",test:"timer",releases:"send",
 }
 
 export function studioNavigation(tools: Section[]) {

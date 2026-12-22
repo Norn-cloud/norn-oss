@@ -1,6 +1,6 @@
 import type { ReviewReading, ReviewSource } from "./review.ts"
 import type { AppTerm } from "./blueprint.ts"
-import type { AccessMatrix } from "./access-matrix.ts"
+import type { AccessPage } from "./access-matrix.ts"
 import type { LayoutPreview } from "./layout-preview.ts"
 import type { FlowGraph } from "./flow-graph.ts"
 import type { GraphInput } from "./graph.ts"
@@ -66,7 +66,7 @@ export type StudioPanel = Selection & {
   description: string
   samples?: MappingSample[]
   decisions?: DecisionRow[]
-  matrices: AccessMatrix[]
+  access?: AccessPage[]
   graphs: FlowGraph[]
   layouts: LayoutPreview[]
   terms: Term[]

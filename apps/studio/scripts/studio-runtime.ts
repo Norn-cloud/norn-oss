@@ -1,3 +1,4 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
 import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
 import { projectWidgets } from "./view-access.ts"
@@ -5,7 +6,7 @@ import { StudioRequestSchema } from "../exact/studio-boundary.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
 import { resolveApps, dutyOf } from "./studio-ontology.ts"
 import { randomUUID } from "node:crypto"
-import { mkdtemp, rm } from "node:fs/promises"
+import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
@@ -135,7 +136,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         if (home) await rm(home,{recursive:true,force:true})
       }
       try {
-        home = await mkdtemp(join(root,"cache","trial-"))
+        home = ownedScratch(join(root,"cache","trial-"))
         cell = await launch(home)
         if (cell.origin===origin || !/^http:\/\/127\.0\.0\.1:\d+$/.test(cell.origin)) throw Error("An isolated test cell is required.")
         const admit = native(cell.origin,session)
