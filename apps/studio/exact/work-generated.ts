@@ -192,7 +192,7 @@ function surfaceValues(object: GeneratedObject, row: CellRow, actions: readonly 
   for (const field of object.fields) {
     const raw = row.values[field.key], type = inner(field.type)
     if (field.person && typeof raw === "string") values[field.key] = personName(raw, row.values)
-    else if (type.kind === "text" && typeof raw === "string" && raw && isPlace(object, actions, field)) values[field.key] = field.values[raw] ?? stageLabel(raw)
+    else if (type.kind === "text" && typeof raw === "string" && raw && (Object.hasOwn(field.values, raw) || isPlace(object, actions, field))) values[field.key] = field.values[raw] ?? stageLabel(raw)
     else if (field.money && raw !== undefined && raw !== null) {
       const currency = currencyIn(field, row.values)
       const minor = !currency ? undefined : type.kind === "int" ? minorOf(raw) : minorUnits(raw, currency)
