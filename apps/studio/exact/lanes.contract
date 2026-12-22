@@ -180,7 +180,7 @@ component LaneBar
     press: action
     tid: string
   view
-    row id=`${tid}-at-${stop.key}` role="option" aria-selected=chosen aria-label=stopSpoken(stop, lang) press=press(stop) pointermove=pick(stop.key) position="absolute" top=0 bottom=0 inset-inline-start=`${stop.x}%` width=`${stop.width}%` min-width="space.md" align-items="center" cursor="pointer" testId=`${tid}-${stop.key}`
+    row id=`${tid}-at-${stop.key}` role="option" aria-selected=chosen aria-label=stopSpoken(stop, lang) press=press(stop) tabindex=-1 pointermove=pick(stop.key) position="absolute" top=0 bottom=0 inset-inline-start=`${stop.x}%` width=`${stop.width}%` min-width="space.md" align-items="center" cursor="pointer" testId=`${tid}-${stop.key}`
       view position="relative" flex=1 height=(chosen or active ? "size.iconMicro" : "space.md") border-radius="radius.pill" background-color=chartInk(stop.tone) mask-image=fade(rtl ? stop.after : stop.before, rtl ? stop.before : stop.after)
 
 component LaneMark
@@ -194,7 +194,7 @@ component LaneMark
     tid: string
   derive tall = stop.kind == "group" or stop.initials != ""
   view
-    row id=`${tid}-at-${stop.key}` role="option" aria-selected=chosen aria-label=stopSpoken(stop, lang) press=press(stop) pointermove=pick(stop.key) position="absolute" top=0 bottom=0 inset-inline-start=`${stop.x}%` width=0 z-index=1 align-items="center" justify-content="center" cursor="pointer" testId=`${tid}-${stop.key}`
+    row id=`${tid}-at-${stop.key}` role="option" aria-selected=chosen aria-label=stopSpoken(stop, lang) press=press(stop) tabindex=-1 pointermove=pick(stop.key) position="absolute" top=0 bottom=0 inset-inline-start=`${stop.x}%` width=0 z-index=1 align-items="center" justify-content="center" cursor="pointer" testId=`${tid}-${stop.key}`
       row flex-shrink=0 width="size.iconHero" height="100%" align-items="center" justify-content="center"
         row flex-shrink=0 min-width=(tall ? "size.line" : "size.iconSmall") height=(tall ? "size.line" : "size.iconSmall") padding-inline=(tall ? "focus.ring" : "0px") box-sizing="border-box" align-items="center" justify-content="center" border-radius=(stop.refused > 0 and !tall ? "radius.mark" : "radius.pill") border-style="solid" border-width="focus.ring" border-color=(chosen or active ? "ink.primary" : stop.refused > 0 ? "viz.rose" : "surface.island") background-color=(tall ? softColor(stop.tone) : stop.refused > 0 ? "surface.island" : chartInk(stop.tone))
           if tall
