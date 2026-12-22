@@ -1,7 +1,7 @@
 import type { AppField, AppRule, Comparison } from "../exact/blueprint.ts"
 import { checkExamples } from "./studio-counterexample.ts"
 import type { Pick } from "../exact/studio-view.ts"
-import { choice, entry, fieldValue, keyFor, option, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, stableKey, option, type Active, type Form, type Values } from "./studio-form.ts"
 
 const operators = [
   choice("present","Has a value"),choice("eq","Equals"),choice("ne","Differs from"),
@@ -61,7 +61,7 @@ export function modelRules(f: Form, {app}: Active) {
     if (kind !== "condition" && ["all","create"].includes(on))
       throw Error("Choose Edit or a workflow action for an independent review.")
     const next: AppRule = {
-      key:rule?.key ?? (fieldValue(v,"key") || keyFor(fieldValue(v,"label"))),label:fieldValue(v,"label"),on,
+      key:rule?.key ?? (fieldValue(v,"key") || stableKey(fieldValue(v,"label"))),label:fieldValue(v,"label"),on,
       ...(guard.length ? {when:guard} : {}),
       ...(kind === "condition" ? {
         ...comparison(v),...(extra.length ? {conditions:extra,combine:fieldValue(v,"combine") as "all" | "any"} : {}),

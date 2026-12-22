@@ -1325,7 +1325,8 @@ component WorkBoard
                       row width=42 height=42 border-radius="radius.island" align-items="center" justify-content="center" background-color="surface.well"
                         image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
                       column gap=7
-                        text app.title font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
+                        if compact
+                          text app.title font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
                         text emptyText(board.emptyCode, board.empty) font="type.row" color="ink.muted" overflow-wrap="anywhere"
                       row gap=9 align-items="center" flex-wrap="wrap"
                         button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
