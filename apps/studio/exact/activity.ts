@@ -309,7 +309,7 @@ const statusOf = (object: GeneratedObject | undefined) => object?.lifecycle?.pro
 
 const finalState = (object: GeneratedObject | undefined, state: unknown) => {
   const life = object?.lifecycle
-  return !life || typeof state !== "string" || life.terminal.includes(state) || !life.transitions.some(step => step.from.includes(state))
+  return typeof state !== "string" || !!life && (life.terminal.includes(state) || !life.transitions.some(step => step.from.includes(state)))
 }
 
 export function leadingLine(lines: readonly ActivityLine[], object: GeneratedObject | undefined, by = ""): ActivityLine | undefined {

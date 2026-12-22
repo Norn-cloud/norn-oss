@@ -404,7 +404,7 @@ component RecordChanges
 component ActivityFilter
   slot
   view
-    column flex="0 0 auto" width="10.25rem"
+    column flex="0 1 10.25rem" min-width="7rem"
       children
 
 component ActivityScreen
