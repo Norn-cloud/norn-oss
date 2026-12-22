@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
+import { describeSources, installer, installModules, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { domainImpact } from "./studio-domain-impact.ts"
 import { impactGroups, releaseGroup } from "./studio-impact-view.ts"
 import { dutyChanges, type ImpactSession } from "./studio-impact.ts"
@@ -19,7 +20,7 @@ import { accessChanges } from "./studio-access-map.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
-import { type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
+import { type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
@@ -35,7 +36,7 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
     throw Error("Keep the published company object "+object.name+" even when no app uses it.")
 }
 
-export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog) {
+export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,sources:readonly SourceModule[]=[]) {
   const path = join(home,"studio.sqlite")
   if (existsSync(path) && (!lstatSync(path).isFile() || realpathSync(path) !== path))
     throw Error("Use a private Studio database.")
@@ -127,7 +128,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     }
     return rows.map(row => {
       const {revision,author,at,blueprint,receipt} = decode(row)
-      return {revision,author,at,receipt,titles:[...(blueprint.domains ?? []).map(d=>d.namespace),...blueprint.apps.map(a => a.title)]}
+      return {revision,author,at,receipt,titles:[...(blueprint.modules ?? []).map(m=>m.namespace),...(blueprint.domains ?? []).map(d=>d.namespace),...blueprint.apps.map(a => a.title)]}
     })
   }
   function previous(revision: number) {
@@ -160,6 +161,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     if (project === null) db.query("DELETE FROM draft WHERE actor=?").run(editor.id)
     else {
       checkAccessChange(current.project,project,editor)
+      if (!isDeepStrictEqual(project.modules,live.blueprint.modules)) throw Error("Installed modules change through an installation.")
       checkBlueprint(project,people)
       if (typeof input !== "number") checkAddresses(current.project,project)
       const content = JSON.stringify(decodeBlueprint(project))
@@ -247,7 +249,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     } else validate(live)
   }
   function compilation(project: Blueprint) {
-    return compileProject(dir,target,project,people)
+    return compileProject(dir,target,project,people,sources)
   }
   function recordCase(editor:Editor,stamp:string,app:string,key:string,state:"matched"|"changed"|"unavailable") {
     const {project}=assertCurrent(editor,stamp)
@@ -291,7 +293,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     checkAccessChange(live.blueprint,project,editor)
     keepPublishedObjects(live.blueprint,project)
     comparisons.delete(editor.id)
-    const compiled = compileProject(dir,target,project,people,matches=>comparisons.set(editor.id,{stamp,matches}))
+    const compiled = compileProject(dir,target,project,people,sources,matches=>comparisons.set(editor.id,{stamp,matches}))
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
       live.receipt,live.nativeVersion,live.at,hash(project),hash(compiled.artifacts),compiled.pages,
@@ -363,31 +365,43 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     assertCurrent(editor,stamp)
     if (previews.get(editor.id)?.digest !== digest) throw Error("Test results changed. Review the release again.")
     if (writes) throw Error("A record is being updated. Review the change again after it completes.")
+    return release(project,compiled,reviewed.plan,reviewed.impactContext,editor.id,native,nextReports)
+  }
+  async function release(project:Blueprint,compiled:Compilation,plan:DefinitionsPlan,impactContext:string,author:string,native:NativeRequest,nextReports?:ReportIndex) {
     busy = true
     try {
-      const {plan} = reviewed
       const value: LiveVersion = { blueprint:project, pages:compiled.pages, revision:live.revision+1,
-        author:editor.id, at:new Date().toISOString(), nativeVersion:plan.nextVersion, receipt:plan.receiptSha256,
+        author, at:new Date().toISOString(), nativeVersion:plan.nextVersion, receipt:plan.receiptSha256,
         digest:hash([project,compiled.pages]) }
       const policies=installedFinance(project,JSON.parse(compiled.artifacts))
       if (!plan.impactSnapshot) throw Error("Review this release with a snapshot before publishing.")
       if (!plan.unchanged) stage(value)
       try {
         const applied = await native("apply",compiled.artifacts,plan.baseVersion,
-          {impactContext:reviewed.impactContext,expectedSnapshot:plan.impactSnapshot})
+          {impactContext,expectedSnapshot:plan.impactSnapshot})
         if (applied.nextVersion !== value.nativeVersion || applied.receiptSha256 !== value.receipt ||
             applied.impactSnapshot!==plan.impactSnapshot || applied.unchanged!==plan.unchanged)
           throw Error("The installed definitions differ from the review.")
         commit(value,plan.unchanged)
         publishedFinance=policies
         publishedReports=nextReports
-      } catch {
-        previews.delete(editor.id)
+      } catch (error) {
+        previews.delete(author)
         await recover()
-        if (live.revision !== value.revision) throw Error("Publication failed. Your saved draft is still available.")
+        if (live.revision !== value.revision) throw Error("Publication failed. Your saved draft is still available.",{cause:error})
       }
       return live
     } finally { busy = false }
+  }
+  async function install(native:NativeRequest,firstRoles:FirstRoles) {
+    const project=installModules(live.blueprint,describeSources(target,sources),firstRoles,people)
+    if (!project) return
+    const compiled=compilation(project)
+    const impactContext=hash([target.id,target.environmentId,installer,live.revision,live.digest,live.receipt,live.nativeVersion,hash(project),hash(compiled.artifacts)])
+    const plan=await native("plan",compiled.artifacts,live.nativeVersion,{impactContext})
+    if (plan.receiptSha256!==compiled.receipt || plan.baseVersion!==live.nativeVersion)
+      throw Error("The cell cannot install this source on its current definitions.")
+    await release(project,compiled,plan,impactContext,installer,native,reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages))
   }
   function beginWrite() {
     if (busy || pending.get()) throw Error("Publication in progress")
@@ -399,7 +413,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
     active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
-    rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,
+    rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, install, sources, recover, beginWrite,
     previousAccess,saveAccess,reviewed:activeReview,revalidate,
     blocked:() => busy || !!pending.get(), save:(actor: Editor,stamp:string,project:Blueprint|null) => save.immediate(actor,stamp,project),
     close:() => db.close() }

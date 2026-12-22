@@ -1,0 +1,92 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { readFile } from "node:fs/promises"
+import { isAbsolute, join } from "node:path"
+import { tmpdir } from "node:os"
+import { isDeepStrictEqual } from "node:util"
+import type { Blueprint, InstalledModule } from "../exact/studio-schema.ts"
+import { plainName } from "../exact/model-graph.ts"
+import { nativeCli } from "./native-cli.ts"
+import { hash } from "./screen-admission.ts"
+
+export type SourceModule = { path:string; source:string }
+export type FirstRoles = Record<string,string[]>
+type Target = { id:string; environmentId:string }
+
+const suffix = ".norn.ts"
+const owned = /^[a-z][a-z0-9_]{0,63}$/
+export const installer = "@source"
+export const namespaceOf = (module:SourceModule) => module.path.slice(0,-suffix.length)
+export const rootOf = (id:string) => id.split(".")[0]!
+
+const record = (value:unknown):value is Record<string,unknown> => !!value && typeof value==="object" && !Array.isArray(value)
+const names = (value:unknown) => Array.isArray(value) ? value.filter(item=>typeof item==="string") : []
+
+export async function readSources(paths:Record<string,string>):Promise<SourceModule[]> {
+  return Promise.all(Object.entries(paths).sort(([a],[b])=>a<b ? -1 : 1).map(async ([namespace,file]) => {
+    if (!owned.test(namespace) || !isAbsolute(file) || !file.endsWith(".ts")) throw Error("Invalid typed source registry")
+    return {path:namespace+suffix,source:await readFile(file,"utf8")}
+  }))
+}
+
+export function checkSources(project:Blueprint,sources:readonly SourceModule[]) {
+  const expected=(project.modules ?? []).map(({namespace,digest})=>[namespace,digest])
+  if (!isDeepStrictEqual(expected,sources.map(module=>[namespaceOf(module),hash(module.source)])))
+    throw Error("The installed source differs from this release. Restart the workspace to install it.")
+}
+
+export function describeSources(target:Target,sources:readonly SourceModule[]):InstalledModule[] {
+  if (!sources.length) return []
+  const staging=mkdtempSync(join(tmpdir(),"norn-source-"))
+  try {
+    for (const {path,source} of sources) writeFileSync(join(staging,path),source,{flag:"wx",mode:0o600})
+    const result=Bun.spawnSync([nativeCli(),"compile",staging,"--org",target.id,"--env",target.environmentId],{timeout:20_000,cwd:staging})
+    if (result.exitCode!==0) throw Error("The installed source does not compile. "+
+      (result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"source").trim().slice(0,600))
+    const artifacts:unknown=JSON.parse(result.stdout.toString())
+    if (!Array.isArray(artifacts)) throw Error("The installed source has no compiled definitions.")
+    const roles=new Map(sources.map(module=>[namespaceOf(module),new Set<string>()]))
+    const found=new Set<string>()
+    for (const artifact of artifacts) {
+      if (!record(artifact) || typeof artifact.artifactId!=="string" || !record(artifact.payload)) throw Error("The installed source has an invalid definition.")
+      const extensions=record(artifact.payload.extensions) ? artifact.payload.extensions["norn.v2/1.0.0"] : undefined
+      if (record(extensions) && extensions.synthesizedStub===true) continue
+      const namespace=rootOf(artifact.artifactId), held=roles.get(namespace)
+      if (!held) throw Error("The installed source declares "+artifact.artifactId+", but no installed module owns the name "+namespace+".")
+      found.add(namespace)
+      const access=record(extensions) && record(extensions.access) ? extensions.access : {}
+      for (const role of [...names(access.roles),...record(access.grants) ? Object.keys(access.grants) : [],...record(access.reveal) ? Object.keys(access.reveal) : []]) held.add(role)
+    }
+    return sources.map(module=>{
+      const namespace=namespaceOf(module)
+      if (!found.has(namespace)) throw Error("The installed module "+namespace+" does not declare its own name.")
+      return {namespace,digest:hash(module.source),roles:[...roles.get(namespace)!].sort()}
+    })
+  } finally { rmSync(staging,{recursive:true,force:true}) }
+}
+
+export function installModules(live:Blueprint,modules:InstalledModule[],firstRoles:FirstRoles,people:readonly {id:string}[]):Blueprint | undefined {
+  const before=live.modules ?? []
+  if (isDeepStrictEqual(before,modules)) return
+  const known=new Map(before.map(module=>[module.namespace,module]))
+  for (const {namespace} of before) if (!modules.some(module=>module.namespace===namespace))
+    throw Error("Keep the installed module "+namespace+". Its records and roles are in use in this workspace.")
+  const project=structuredClone(live)
+  const was=new Set(before.flatMap(module=>module.roles)), now=new Set(modules.flatMap(module=>module.roles))
+  const bound=new Set(project.objects.flatMap(object=>Object.values(object.bindings)))
+  const gone=new Set([...was].filter(role=>!now.has(role) && !bound.has(role)))
+  project.modules=modules
+  project.duties=project.duties.filter(duty=>!gone.has(duty.id))
+  project.assignments=project.assignments.filter(grant=>!gone.has(grant.duty))
+  for (const group of project.groups ?? []) group.duties=group.duties.filter(duty=>!gone.has(duty))
+  for (const id of now) if (!project.duties.some(duty=>duty.id===id)) project.duties.push({id,label:plainName(id)})
+  const fresh=new Set(modules.filter(module=>!known.has(module.namespace)).flatMap(module=>module.roles).filter(role=>!was.has(role)))
+  for (const [user,roles] of Object.entries(firstRoles)) for (const duty of roles) {
+    if (!people.some(person=>person.id===user)) throw Error("First roles name someone outside this workspace.")
+    if (!now.has(duty)) {
+      if (was.has(duty)) continue
+      throw Error("No installed module uses the first role "+duty+".")
+    }
+    if (fresh.has(duty) && !project.assignments.some(grant=>grant.user===user && grant.duty===duty)) project.assignments.push({user,duty})
+  }
+  return project
+}

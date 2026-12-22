@@ -214,7 +214,7 @@ export function rebaseDraft(base:Blueprint,live:Blueprint,draft:Blueprint,readPo
   const assignments=mergeAssignments(base.assignments,live.assignments,draft.assignments,ctx)
   const groups=mergeGroups(base.groups??[],live.groups??[],draft.groups??[],ctx)
   const domains=mergeKeyed(base.domains ?? [],live.domains ?? [],draft.domains ?? [],item=>item.namespace,"domains",ctx)
-  const project:Blueprint={domains,objects,duties,apps,assignments,groups}
+  const project:Blueprint={...live.modules ? {modules:clone(live.modules)} : {},domains,objects,duties,apps,assignments,groups}
   changed(ctx,"domains",base.domains ?? [],domains)
   const validDuties=new Set(duties.map(item=>item.id))
   const checkGrant=(duty:string,path:string)=>{

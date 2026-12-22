@@ -34,6 +34,7 @@ import { reuse } from "./studio-reuse.ts"
 import { feeds } from "./studio-feeds.ts"
 import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
+import { installer } from "./source-modules.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -105,7 +106,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     ...(review ? [entry("details","Check details","Access, object lineage and checker findings")] : []),
     ...(live.revision ? [entry("find","Find a release","Look up any published revision")] : []),
     ...history.map(h => entry(String(h.revision),"Release " + h.revision,h.at.slice(0,10) + " · " +
-      (people.find(p => p.id === h.author)?.name ?? "Former member"),h.revision === live.revision ? "Live" : "")),
+      (h.author === installer ? "Installed from source" : people.find(p => p.id === h.author)?.name ?? "Former member"),h.revision === live.revision ? "Live" : "")),
   ])
   if (id === "find") {
     f.heading("Find a release","Open any release from 1 to " + live.revision + ". The list shows the latest 32 by default.")

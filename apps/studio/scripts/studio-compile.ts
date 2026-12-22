@@ -18,6 +18,7 @@ import { domainProgram, modelProgram, modelSource } from "./model-source.ts"
 import { hash, type load } from "./screen-admission.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage } from "./work-admission.ts"
+import { checkSources, type SourceModule } from "./source-modules.ts"
 
 export type DefinitionsPlan = {
   baseVersion: number; nextVersion: number; unchanged: boolean
@@ -161,9 +162,10 @@ export function matchingRecords(target:Target,records:CompanyObject[],object:Com
   }
 }
 
-export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[],
+export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[],sources:readonly SourceModule[]=[],
   onDuplicates?:(matches:RecordMatch[])=>void) {
   checkBlueprint(project,people,true)
+  checkSources(project,sources)
   const binary = nativeCli()
   const staging = mkdtempSync(join(tmpdir(),"norn-draft-"))
   try {
@@ -177,6 +179,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     if (project.domains?.length) module("domains","domain0",domainProgram(project.domains))
     if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records))
     for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))
+    for (const {path,source} of sources) writeFileSync(join(staging,"source_"+path),source,{flag:"wx",mode:0o600})
     if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))
     function run(...args: string[]) {
       const result = Bun.spawnSync([binary,...args,"--org",target.id,"--env",target.environmentId],

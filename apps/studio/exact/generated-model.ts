@@ -666,6 +666,14 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets: readableBudgets(full.budgets, reads, actions) }
 }
 
+export function ownedModel(model: MemberModel, namespaces: readonly string[]): MemberModel {
+  const owned = (id: string) => namespaces.includes(id.split(".")[0]!)
+  const actions = model.actions.filter(action => owned(action.id))
+  const bound = new Set(actions.flatMap(action => action.bindings.map(binding => binding.objectType)))
+  return { ...model, actions, domains: model.domains.filter(domain => owned(domain.id)), objects: model.objects.filter(object => owned(object.type) || bound.has(object.type)),
+    decisions: model.decisions.filter(decision => owned(decision.view)), budgets: model.budgets.filter(plan => owned(plan.versions.object)) }
+}
+
 function inputProperty(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], key: string) {
   for (const binding of bindings) {
     const field = objects.get(binding.objectType)?.fields.find(item => item.key === key)

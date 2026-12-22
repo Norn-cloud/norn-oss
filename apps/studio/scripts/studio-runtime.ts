@@ -20,6 +20,7 @@ import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { openStudioStore } from "./studio-store.ts"
+import { namespaceOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
@@ -27,6 +28,7 @@ import type { StudioSession } from "./studio-session.ts"
 
 type Runtime = {
   reports?:ReportCatalog
+  sources:readonly SourceModule[]; firstRoles:FirstRoles
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
   launch:(home:string) => Promise<{ origin:string; close:() => Promise<void> }>
   sign:(session:StudioSession | null) => string
@@ -49,18 +51,18 @@ export async function readCatalog(origin:string,target:Target,bearer:string):Pro
   return data
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
-  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports)
+  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources)
   const trials = new Map<string,Trial>()
   const starting = new Set<string>()
   let closing = false
 
   function native(cell: string, session: StudioSession | null): NativeRequest {
     return async (op,artifacts,version,review) => {
-      if (op === "apply" && (!session || !Number.isSafeInteger(version) || (cell===origin && !review?.expectedSnapshot)))
+      if (op === "apply" && (!Number.isSafeInteger(version) || (cell===origin && !review?.expectedSnapshot)))
         throw Error("A checked publication is required.")
       const options=JSON.stringify({expectedVersion:version,...review})
       const response = await fetch(cell + "/v1/cell/definitions:" + op + "?" + query,{
@@ -98,7 +100,10 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     }
   }
 
-  try { await store.recover() }
+  try {
+    await store.recover()
+    await store.install(native(origin,null),firstRoles)
+  }
   catch (error) { store.close(); throw error }
 
   async function stop(pin: string) {
@@ -277,6 +282,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       },
     }
   }
+  const installed=sources.map(namespaceOf)
   function context(session: StudioSession) {
     const member = people.find(p => p.id === session.user.id)
     if (!member) return null
@@ -297,7 +303,8 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const allowed=allowedEndpoints(blueprint,roles,policy,assigned.pages)
     const visible=assigned.pages.map(page=>projectWidgets(page,view=>allowed("/v1/views/"+view)))
     const viewPages=test ? [] : store.reportPages(roles)
-    return { person,roles,editor,assignees,catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
+    const members=people.map(member=>({...member,roles:assignedRoles(blueprint,member.id)}))
+    return { person,roles,editor,assignees,members,modules:installed,catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
       revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
