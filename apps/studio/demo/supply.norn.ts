@@ -8,6 +8,7 @@ const Margin = T.int({ lo: -100000000, hi: 100000000 })
 const Revision = T.int({ lo: 1, hi: 2000000000 })
 const Person = T.text({ maxBytes: 256 })
 const Stage = T.enum(["draft", "pending", "approved", "declined", "received"])
+const Step = T.enum(["create", "bring_in", "edit", "submit", "withdraw", "approve", "decline"])
 const Word = T.text({ maxBytes: 24 })
 
 export const supply = Norn.domain({
@@ -63,7 +64,7 @@ export const StepEvent = Norn.object(supply, {
   name: "StepEvent",
   implements: ["core.Process"],
   properties: {
-    record_ref: Text, revision: Revision, step_key: Word, step_label: Text,
+    record_ref: Text, revision: Revision, step_key: Step, step_label: Text,
     from_stage: Word, to_stage: Word, actor_id: Person, occurred_at: T.instant(),
   },
   links: { record: T.link(Order, "one") },
@@ -281,6 +282,13 @@ export const labels = Norn.lexicon(supply, {
     { target: { kind: "enumValue", objectType: "supply.Record", property: "stage", value: "approved" }, label: { en: "Approved", ar: "تمت الموافقة" } },
     { target: { kind: "enumValue", objectType: "supply.Record", property: "stage", value: "declined" }, label: { en: "Declined", ar: "مرفوض" } },
     { target: { kind: "enumValue", objectType: "supply.Record", property: "stage", value: "received" }, label: { en: "Received", ar: "تم الاستلام" } },
+    { target: { kind: "enumValue", objectType: "supply.StepEvent", property: "step_key", value: "create" }, label: { en: "Created", ar: "أُنشئ" } },
+    { target: { kind: "enumValue", objectType: "supply.StepEvent", property: "step_key", value: "bring_in" }, label: { en: "Brought in", ar: "إضافة طلب سابق" } },
+    { target: { kind: "enumValue", objectType: "supply.StepEvent", property: "step_key", value: "edit" }, label: { en: "Edited", ar: "تعديل" } },
+    { target: { kind: "enumValue", objectType: "supply.StepEvent", property: "step_key", value: "submit" }, label: { en: "Send for approval", ar: "إرسال للموافقة" } },
+    { target: { kind: "enumValue", objectType: "supply.StepEvent", property: "step_key", value: "withdraw" }, label: { en: "Withdraw", ar: "سحب" } },
+    { target: { kind: "enumValue", objectType: "supply.StepEvent", property: "step_key", value: "approve" }, label: { en: "Approve", ar: "موافقة" } },
+    { target: { kind: "enumValue", objectType: "supply.StepEvent", property: "step_key", value: "decline" }, label: { en: "Decline", ar: "رفض" } },
     { target: { kind: "property", objectType: "supply.Record", property: "reference" }, label: { en: "Order number", ar: "رقم الطلب" } },
     { target: { kind: "property", objectType: "supply.Record", property: "created_by" }, label: { en: "Bought by", ar: "المشتري" } },
     { target: { kind: "action", actionId: "supply.create" }, label: { en: "New order", ar: "طلب جديد" } },

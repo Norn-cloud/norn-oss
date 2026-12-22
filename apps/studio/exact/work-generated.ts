@@ -159,7 +159,8 @@ function stepped(model: MemberModel, object: GeneratedObject, row: CellRow, loca
       typeof revision !== "number" || object.fields.some(field => field.marking)) return {}
   const prefix = object.domain + "."
   return { steps: { reference, revision, stages: object.fields.find(field => field.key === "stage")?.values ?? {},
-    ...locale && !/^en(-|$)/i.test(locale) ? { labels: Object.fromEntries(model.actions.filter(action => action.id.startsWith(prefix)).map(action => [action.id.slice(prefix.length), action.label])) } : {} } }
+    ...locale && !/^en(-|$)/i.test(locale) ? { labels: { ...Object.fromEntries(model.actions.filter(action => action.id.startsWith(prefix)).map(action => [action.id.slice(prefix.length), action.label])),
+      ...events.fields.find(field => field.key === "step_key")?.values } } : {} } }
 }
 
 function surfaceValues(object: GeneratedObject, row: CellRow, actions: readonly GeneratedAction[]) {

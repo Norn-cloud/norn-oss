@@ -380,6 +380,8 @@ describe("the resettable demo company", () => {
     const arabic = (await opened("supply_buyer", "user:sam", "ar")).list.rows.find(row => row.id === "PO-1")!
     expect(arabic.offers.find(offer => offer.action === "supply.submit")!.outcomes).toEqual([{ kind: "moves", value: "بانتظار الموافقة", detail: "" }])
     expect(arabic.steps!.labels!.submit).toBe("إرسال للموافقة")
+    const approver = (await opened("supply_approver", "user:kim", "ar")).list.rows.find(row => row.id === "PO-2")!
+    expect([approver.steps!.labels!.submit, approver.steps!.labels!.bring_in]).toEqual(["إرسال للموافقة", "إضافة طلب سابق"])
     expect(arabic.groups!.flatMap(group => group.values).some(value => value.id === "revision")).toBe(false)
     expect(approve.fields!.find(field => field.key === "x_ref_supplier")!.options!.map(option => option.id)).toEqual(["cedar-oils"])
   })

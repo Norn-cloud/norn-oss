@@ -75,12 +75,12 @@ describe("record versions", () => {
     expect(() => buildVersions({ ...partial, versions: history }, type, id, 4, now, [], "en")).toThrow()
   })
 
-  test("gives one stop to each returned row and never guesses an earlier value", () => {
+  test("gives one stop to each returned row and keeps values no later row changed", () => {
     const built = buildVersions(doc([history[0], history[2], history[3]]), type, id, 4, now, appSteps(events, id, 4, 4, names), "en")
     expect(built.stops.map(stop => [stop.position, stop.step])).toEqual([[1, "Created"], [2, "Edited"], [3, "Edited"]])
     expect(built.stops.map(values)).toEqual([
-      { name: "unknown", days: "unknown", note: "empty", stage: "Draft" },
-      { name: "unknown", days: "unknown", note: "unknown", stage: "Draft" },
+      { name: "Mona", days: "unknown", note: "empty", stage: "Draft" },
+      { name: "Mona", days: "unknown", note: "Family", stage: "Draft" },
       { name: "Mona", days: "9", note: "Family", stage: "Draft" },
     ])
     expect(built.stops[2]!.fields.map(field => field.touched)).toEqual([3, 2, 1, 1])
@@ -90,7 +90,22 @@ describe("record versions", () => {
     const built = buildVersions(doc(history.slice(2)), type, id, 6, now, [], "en")
     expect(built.stops).toHaveLength(2)
     expect(values(built.stops[1])).toEqual({ name: "Mona", days: "9", note: "Family", stage: "Draft" })
-    expect(values(built.stops[0])).toEqual({ name: "unknown", days: "unknown", note: "empty", stage: "unknown" })
+    expect(values(built.stops[0])).toEqual({ name: "Mona", days: "unknown", note: "empty", stage: "Draft" })
+  })
+
+  test("depends only on the rows and their changes, not on how versions are numbered", () => {
+    const rows = [change(3, ["days"]), change(2, ["days", "note"]), change(1, ["name", "days", "note"])]
+    const numbered = (versions: number[], newest: number) => buildVersions(doc(rows.map((row, index) => ({ ...row, version: versions[index]! }))), type, id, newest, now, [], "en")
+      .stops.map(({ version: _version, ...stop }) => stop)
+    expect(numbered([9, 4, 1], 12)).toEqual(numbered([3, 2, 1], 3))
+  })
+
+  test("names stages and steps in the reader's language when the model has words for them", () => {
+    const words = { stages: { draft: "مسودة", pending: "بانتظار الموافقة" }, labels: { submit: "إرسال للموافقة", create: "طلب جديد" } }
+    const [sent, made] = [event(2, "draft", "pending", "Send for approval"), event(1, "", "draft", "Created")]
+      .map((row, at) => ({ ...row, values: { ...row.values, step_key: at ? "create" : "submit" } }))
+    expect(appSteps([sent!, made!], id, 2, 2, names, words).map(step => [step.label, step.from, step.to]))
+      .toEqual([["إرسال للموافقة", "مسودة", "بانتظار الموافقة"], ["Created", "", "مسودة"]])
   })
 
   test("accepts a record with no changes to show", () => {
