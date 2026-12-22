@@ -8,7 +8,9 @@ use http::StatusCode;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::{HistoricalEvidence, KnowledgeCutoff, MAIN_WORLD, Receipt, engine::SqlEngine};
 use norn_cell_wasm::ActionMsg;
+use norn_ir::v2::claims::{ActionContractV2, BindingMode};
 use norn_ir::{ResourceLimitProfile, RuntimeObject, RuntimeValue};
+use norn_kernel::action_commit::v2_exec::V2_EXTENSION;
 use norn_kernel::{
     ActionAuthorizer as _, ActionAuthzRequest, ActionCall, ActionOutcome, CellHost as _,
     DecisionTurn, FactKey, LogicalTime, Refusable as _, World, commit_action,
@@ -99,6 +101,73 @@ impl ScenarioActions {
         *slot = Some(Arc::clone(&retained));
         Ok(retained)
     }
+}
+
+pub(crate) enum Attempted {
+    Undeclared,
+    Recordless,
+    Unplaced,
+    On { object_type: String, id: String },
+}
+
+pub(crate) fn attempted<E: SqlEngine>(
+    host: &DevHost<E>,
+    action: &str,
+    verb: &str,
+    body: &str,
+) -> Option<Attempted> {
+    let retained = {
+        let mut mount = host.hosted_v2.lock().ok()?;
+        let cell = host.cell().ok()?;
+        installed(&mut mount, &cell, None).ok()?
+    };
+    let Some((_artifact, declared)) = retained.actions.get(action) else {
+        return Some(Attempted::Undeclared);
+    };
+    if confidential::confidential_outcome_markings(declared).is_some() {
+        return None;
+    }
+    let contract = declared
+        .extensions
+        .as_ref()?
+        .get(V2_EXTENSION)?
+        .as_object()?
+        .get("action")?
+        .as_object()?
+        .get("contract")?
+        .decode::<ActionContractV2>()
+        .ok()?;
+    let primary = BindingMode::PRIMARY_ORDER.into_iter().find_map(|mode| {
+        contract
+            .bindings
+            .iter()
+            .find(|binding| binding.mode == mode)
+    });
+    let Some(binding) = primary else {
+        return Some(Attempted::Recordless);
+    };
+    let placed = target(verb, body, &binding.name, binding.object_type.as_str());
+    Some(
+        placed.map_or(Attempted::Unplaced, |(object_type, id)| Attempted::On {
+            object_type,
+            id,
+        }),
+    )
+}
+
+fn target(verb: &str, body: &str, binding: &str, object_type: &str) -> Option<(String, String)> {
+    let body: serde_json::Value = serde_json::from_str(body).ok()?;
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+    if verb == "accept-review" {
+        let evidence = body.get("evidence")?;
+        return text(evidence.get("objectType")?).zip(text(evidence.get("key")?));
+    }
+    let call = if verb == "apply-capacity" {
+        body.get("call")?
+    } else {
+        &body
+    };
+    text(call.get("ids")?.get(binding)?).map(|id| (object_type.to_owned(), id))
 }
 
 fn installed<E: SqlEngine>(

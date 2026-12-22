@@ -98,6 +98,11 @@
     "at_open": "result => ensures\n    reported(opening, rule@, match result { Some(line) => Some(line@), None => None }),",
     "proof:report_adds_nothing_to_the_rule": "proof fn report_adds_nothing_to_the_rule(opening: bool, rule: Seq<char>, a: Option<Seq<char>>, b: Option<Seq<char>>)\n        requires reported(opening, rule, a), reported(opening, rule, b),\n        ensures a == b, a.is_some() ==> a == Some(rule),"
   },
+  "crates/norn-cell/src/attempt_retention.rs": {
+    "@specification": "39d5efde7326e4ea3b8fca1858eb47b7fa6a3c8e3ff25601edd578294f97f1ed",
+    "proof:an_attempt_within_the_kept_time_is_never_removed": "proof fn an_attempt_within_the_kept_time_is_never_removed(\n        first: u64,\n        times: Seq<u64>,\n        before: u64,\n        through: u64,\n        kept: int,\n    )\n        requires\n            expired_through(first, times, before, Some(through)),\n            0 <= kept < times.len(),\n            times[kept] >= before,\n        ensures first as int + kept > through as int,",
+    "removable_through": "result => ensures\n    expired_through(first, times@, before, result),"
+  },
   "crates/norn-cell/src/history_selection.rs": {
     "@specification": "3040d7a24b070b29ebb5e927eb6b725c3634eb66c834f4fdeaa2645e3d05f4ec",
     "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",

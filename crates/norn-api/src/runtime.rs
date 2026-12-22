@@ -1,4 +1,5 @@
 mod activity;
+mod attempts;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
@@ -147,6 +148,7 @@ pub struct CellRuntime<E: SqlEngine> {
     trusted_base: Option<TrustedBase>,
     issue_disclosure: Option<Arc<dyn IssueDisclosure>>,
     definitions_epoch: RwLock<()>,
+    attempts: Option<attempts::Attempts<E>>,
     pub(crate) guests: std::sync::Mutex<crate::guest::Journal>,
 }
 
@@ -435,6 +437,7 @@ impl<E: SqlEngine> CellRuntime<E> {
             trusted_base: None,
             issue_disclosure: None,
             definitions_epoch: RwLock::new(()),
+            attempts: None,
             guests: std::sync::Mutex::default(),
         })
     }
@@ -832,6 +835,12 @@ impl<E: SqlEngine> CellRuntime<E> {
 
     #[must_use]
     pub fn dispatch(&self, req: &HttpRequest, actor: Option<&LocalActor>) -> HttpResponse {
+        let answer = self.answer(req, actor);
+        self.note_refused(req, actor, &answer);
+        answer
+    }
+
+    fn answer(&self, req: &HttpRequest, actor: Option<&LocalActor>) -> HttpResponse {
         let method = req.method.as_str();
         let path = req.path.as_str();
         if path == "/healthz" {
@@ -993,6 +1002,9 @@ impl<E: SqlEngine> CellRuntime<E> {
         }
         if path == crate::object_routes::activity::ACTIVITY_PATH {
             return self.dispatch_activity(req, scope, params, actor);
+        }
+        if path == crate::attempts::ATTEMPTS_PATH {
+            return self.dispatch_refused_attempts(req, scope, params, actor);
         }
         if let Some(rest) = path.strip_prefix("/v1/objects/") {
             return self.dispatch_objects(req, rest, scope, params, actor);
@@ -1527,6 +1539,18 @@ impl CellRuntime<norn_cell::engine::NativeEngine> {
         let engine =
             norn_cell::engine::NativeEngine::open(db_path, options).map_err(Refusal::host)?;
         Self::open_engine(engine, scope, clock_ms, packs, seal)
+    }
+
+    #[must_use]
+    pub fn keep_refused_attempts_in(
+        self,
+        path: &std::path::Path,
+        keep_days: u32,
+        now_ms: u64,
+    ) -> Self {
+        let options = norn_cell::StoreOptions::default();
+        let engine = norn_cell::engine::NativeEngine::open(path, options).ok();
+        self.keep_refused_attempts(engine, keep_days, now_ms)
     }
 
     pub fn backup_file(source: &std::path::Path, target: &std::path::Path) -> Result<(), Refusal> {

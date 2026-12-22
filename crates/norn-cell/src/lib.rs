@@ -1,6 +1,8 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 pub mod analytics;
+pub mod attempt_log;
+mod attempt_retention;
 pub mod cell_identity;
 pub mod classification;
 mod codec;

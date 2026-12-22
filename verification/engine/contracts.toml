@@ -152,12 +152,13 @@ gap = "Atomic publication and ownership across facts, links, classifications, re
 [layers.durable]
 requires = ["commit"]
 laws = ["strict-serializability", "classification-version", "acknowledged-durability", "recovery", "migration", "restore", "fork-isolation", "retention", "stored-number-range"]
-sources = ["crates/norn-cell/src/read/mod.rs", "crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs"]
-units = ["crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/review_subjects.rs", "spock:traces"]
+sources = ["crates/norn-cell/src/read/mod.rs", "crates/norn-cell/src/attempt_log.rs", "crates/norn-cell/src/system.rs", "crates/norn-cell/src/store/guest.rs", "crates/norn-cell/src/host.rs", "crates/norn-cell/src/host/v2_commit.rs", "crates/norn-cell/src/host/helpers.rs", "crates/norn-cell/src/store.rs", "crates/norn-cell/src/write.rs", "crates/norn-cell/src/read/objects.rs", "crates/norn-cell/src/read/markings_batch.rs", "crates/norn-cell/src/model.rs", "crates/norn-cell/src/observation_quality.rs", "crates/norn-cell/src/history.rs", "crates/norn-cell/src/flow_run.rs", "crates/norn-cell/src/engine.rs", "crates/norn-cell/src/restore.rs", "crates/norn-cell/src/migration.rs", "crates/norn-cell/src/fork.rs", "crates/norn-cell/src/read/ledger.rs"]
+units = ["crates/norn-cell/src/attempt_retention.rs", "crates/norn-cell/src/history_selection.rs", "crates/norn-cell/src/marking_evidence.rs", "crates/norn-cell/src/review_subjects.rs", "spock:traces"]
 gap = "Legacy omission, historical labels, corrupt or rolled-back media, WAL, schema transitions and recovery correspondence"
 
 [layers.durable.callers]
-"crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/read/objects.rs::HostReader::high_water", "crates/norn-cell/src/read/mod.rs::HostReader::definition_installs_before"]
+"crates/norn-cell/src/attempt_retention.rs#removable_through" = ["crates/norn-cell/src/attempt_log.rs::AttemptLog::prune_page"]
+"crates/norn-cell/src/history_selection.rs#decode_high_water" = ["crates/norn-cell/src/attempt_log.rs::AttemptLog::append", "crates/norn-cell/src/attempt_log.rs::AttemptLog::head", "crates/norn-cell/src/attempt_log.rs::AttemptLog::place", "crates/norn-cell/src/attempt_log.rs::AttemptLog::close_hours", "crates/norn-cell/src/attempt_log.rs::AttemptLog::count", "crates/norn-cell/src/attempt_log.rs::AttemptLog::forget_days", "crates/norn-cell/src/attempt_log.rs::AttemptLog::latest_note", "crates/norn-cell/src/attempt_log.rs::AttemptLog::open", "crates/norn-cell/src/attempt_log.rs::AttemptLog::open_rows", "crates/norn-cell/src/attempt_log.rs::AttemptLog::page", "crates/norn-cell/src/attempt_log.rs::AttemptLog::prune_page", "crates/norn-cell/src/attempt_log.rs::AttemptLog::repeat", "crates/norn-cell/src/attempt_log.rs::AttemptLog::use_row", "crates/norn-cell/src/attempt_log.rs::AttemptLog::used", "crates/norn-cell/src/attempt_log.rs::AttemptLog::verify", "crates/norn-cell/src/read/objects.rs::HostReader::high_water", "crates/norn-cell/src/read/mod.rs::HostReader::definition_installs_before"]
 "crates/norn-cell/src/history_selection.rs#receipt_last_sequence" = ["crates/norn-cell/src/read/ledger.rs::HostReader::verify_ledger_streaming", "crates/norn-cell/src/store.rs::HostStore::commit_guarded_inner"]
 "crates/norn-cell/src/history_selection.rs#select_known_version" = ["crates/norn-cell/src/history.rs::HostReader::fact_evidence_known_at_with_budget"]
 "crates/norn-cell/src/history_selection.rs#storage_root" = ["crates/norn-cell/src/read/objects.rs::HostReader::root_type"]
@@ -273,6 +274,120 @@ layer = "authority"
 unit = "crates/norn-api/src/guest/admission.rs"
 law = "default-denial"
 guard = "crate::guest::admission::permits"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::prune_page -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/attempt_retention.rs"
+law = "retention"
+guard = "crate::attempt_retention::removable_through"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::place -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::head -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::page -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::verify -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::latest_note -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::open -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::open -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::close_hours -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::forget_days -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::use_row -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::append -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::open_rows -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::prune_page -> query"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::prune_page -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::repeat -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::repeat -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::count -> execute"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
+
+[mediation."crates/norn-cell/src/attempt_log.rs::AttemptLog::used -> query_optional"]
+layer = "durable"
+unit = "crates/norn-cell/src/history_selection.rs"
+law = "stored-number-range"
+guard = "crate::history_selection::decode_high_water"
 
 [mediation."crates/norn-cell/src/history.rs::HostReader::load_snapshot_row -> query_optional"]
 layer = "durable"
@@ -602,10 +717,19 @@ profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable", "derived"]
 entries = ["GET /v1/activity CellAuthz Reads", "sdk get_activity"]
 
+[features.refused-attempts]
+role = "Declared auditor, or a person asking for their own attempts"
+when = "The host keeps refused attempts, and the caller holds the declared audit permission or asks only for their own"
+success = "Return refused actions, reveals and definition changes, newest first, with the person, action, record, general reason, time and count, from a separate hash-linked file. Leave out an attempt on a record that the caller cannot read now or that does not exist, without a count, and fill the page after that"
+forbid = "Keeping or returning inputs, keeping an attempt at an action with a confidential outcome, keeping or returning a refusal's code, message or rule, giving a reason for a refusal that could tell that another record is missing, hidden or already there, telling anyone without the audit permission whether the file is intact, returning a file position or chain hash, naming or confirming a record the caller cannot read, showing by a page size, cursor or count that an attempt was left out, giving another person's attempts to anyone without the audit permission, or letting repeated refusals grow storage past the daily limits for a person and a workspace"
+profiles = ["cell"]
+layers = ["delivery", "authority", "durable"]
+entries = ["GET /v1/activity/refused CellAuthz Reads", "sdk get_refused_attempts"]
+
 [features.definition-changes]
 role = "Definition author or declared auditor"
 when = "The caller may change definitions or holds the declared audit permission"
-success = "Return installed definition versions, newest first, with the person, reason and changed artifacts recorded in the same signed commit"
+success = "Return installed definition versions, newest first, with the person, reason and changed artifacts recorded in the same commit"
 forbid = "Disclosing a person or reason to anyone else, or naming a person for a version that recorded none"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable"]

@@ -25,6 +25,7 @@ const MAX_WORK: u32 = 20_000;
 const MAX_VERSIONS: u64 = 100_000;
 const DEPTH: u64 = 4_096;
 const BATCH: u8 = 64;
+const LAST_COMMIT: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Default, Clone, utoipa::IntoParams)]
 #[into_params(parameter_in = Query, rename_all = "camelCase")]
@@ -518,7 +519,7 @@ impl Position {
         let day = parts.next()?.parse().ok()?;
         let commit = match parts.next()? {
             "-" => None,
-            commit => Some(commit.parse().ok()?),
+            commit => Some(commit.parse().ok().filter(|commit| *commit < LAST_COMMIT)?),
         };
         let nth = parts.next()?.parse().ok()?;
         Some(Self {
@@ -530,17 +531,8 @@ impl Position {
         })
     }
 
-    fn cursor(&self, [q, s, a]: [String; 3]) -> String {
-        let cursor = Cursor {
-            v: 2,
-            q,
-            s,
-            a,
-            c: 0,
-            r: None,
-            p: self.text(),
-        };
-        cursor.encode()
+    fn cursor(&self, bound: [String; 3]) -> String {
+        after(self.text(), bound)
     }
 
     fn follows(&self, last: &Self) -> bool {
@@ -863,7 +855,39 @@ impl Feed<'_> {
     }
 }
 
-fn too_wide() -> Refusal {
+pub(crate) fn bound<E: SqlEngine>(
+    host: &DevHost<E>,
+    actor: &str,
+    asked: &impl std::fmt::Debug,
+) -> [String; 3] {
+    [
+        format!("{asked:?}"),
+        Cursor::scope_digest(&host.scope().key()),
+        Cursor::actor_digest(actor),
+    ]
+}
+
+pub(crate) fn after(last: String, [q, s, a]: [String; 3]) -> String {
+    let cursor = Cursor {
+        v: 2,
+        q,
+        s,
+        a,
+        c: 0,
+        r: None,
+        p: last,
+    };
+    cursor.encode()
+}
+
+pub(crate) fn place(
+    cursor: Option<&str>,
+    [asked, cell, reader]: &[String; 3],
+) -> Result<Option<String>, Refusal> {
+    Ok(continued(cursor, [asked, cell, reader])?.map(|cursor| cursor.p))
+}
+
+pub(crate) fn too_wide() -> Refusal {
     Refusal::new(
         http::StatusCode::PAYLOAD_TOO_LARGE,
         "activity.range_too_wide",
@@ -910,14 +934,9 @@ pub fn get_activity<E: SqlEngine>(
         return Err(Refusal::invalid("limit must be 1 to 100"));
     }
     let filters = Filters::parse(params)?;
-    let bound = [
-        format!("{filters:?}"),
-        Cursor::scope_digest(&host.scope().key()),
-        Cursor::actor_digest(actor),
-    ];
-    let [asked, cell, reader_digest] = &bound;
-    let after = continued(params.cursor.as_deref(), [asked, cell, reader_digest])?
-        .map(|cursor| Position::parse(&cursor.p).ok_or_else(cursor_invalid))
+    let bound = bound(host, actor, &filters);
+    let after = place(params.cursor.as_deref(), &bound)?
+        .map(|text| Position::parse(&text).ok_or_else(cursor_invalid))
         .transpose()?;
     let mut reader = ChangeReader::open(host, actor, access)?;
     let mut feed = Feed {
@@ -1034,6 +1053,7 @@ mod tests {
             "3/9/2/store.Item",
             "x/9/2/store.Item/a",
             "3//2/store.Item/a",
+            "3/9007199254740991/2/store.Item/a",
         ] {
             assert_eq!(Position::parse(text), None, "{text}");
         }

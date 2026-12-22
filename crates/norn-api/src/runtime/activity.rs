@@ -22,7 +22,7 @@ const KNOWN: [&str; 10] = [
     "cursor",
 ];
 
-fn only(req: &HttpRequest, params: &BTreeMap<String, String>, known: &[&str]) -> bool {
+pub(super) fn only(req: &HttpRequest, params: &BTreeMap<String, String>, known: &[&str]) -> bool {
     let given = req.query.split('&').filter(|field| !field.is_empty());
     given.count() == params.len() && params.keys().all(|name| known.contains(&name.as_str()))
 }

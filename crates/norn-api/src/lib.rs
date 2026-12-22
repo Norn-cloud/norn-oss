@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod attempts;
 pub mod authz;
 pub mod cell_definitions;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]

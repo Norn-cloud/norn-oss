@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
+use norn_api::attempts::DEFAULT_KEEP_DAYS;
 use norn_api::local_cell::LocalCell;
 use serde_json::json;
 
@@ -29,6 +30,7 @@ mod drive;
 pub(super) const DEFAULT_BIND: &str = "127.0.0.1:4040";
 pub(super) const CELL_DB: &str = "cell.db";
 pub(super) const BACKUPS_DIR: &str = "backups";
+pub(super) const ATTEMPTS_DB: &str = "attempts.db";
 
 #[doc = " Arguments for `norn serve`."]
 #[derive(Debug, Args)]
@@ -79,12 +81,16 @@ struct ServeRunArgs {
 
 #[derive(Debug, Args)]
 struct ServeStorage {
-    #[doc = " Durable state directory (`cell.db` and `backups/`)."]
+    #[doc = " Durable state directory (`cell.db`, `attempts.db` and `backups/`)."]
     #[arg(long, required = true)]
     data_dir: Option<PathBuf>,
     #[doc = " Optional operator pack-seal JSON file."]
     #[arg(long)]
     pack_seal: Option<PathBuf>,
+    #[doc = " Days to keep refused attempts, 30 to 3650. They are in `attempts.db`;"]
+    #[doc = " a backup keeps those it was made with."]
+    #[arg(long, default_value_t = DEFAULT_KEEP_DAYS, value_parser = clap::value_parser!(u32).range(30..=3650))]
+    refused_attempts_days: u32,
 }
 
 #[derive(Debug, Args)]
@@ -185,6 +191,11 @@ pub(super) fn prepare_data_dir(data_dir: &Path) -> Result<PathBuf, String> {
     Ok(data_dir.join(CELL_DB))
 }
 
+fn keep_refused(cell: LocalCell, data_dir: &Path, days: u32) -> Result<LocalCell, String> {
+    let now = wall_clock_ms().ok_or("the wall clock is before 1970")?;
+    Ok(cell.keep_refused_attempts_in(&data_dir.join(ATTEMPTS_DB), days, now))
+}
+
 fn wall_clock_secs() -> u64 {
     wall_clock_ms().map_or(u64::MAX, |ms| Duration::from_millis(ms).as_secs())
 }
@@ -280,6 +291,21 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         Ok(cell) => cell,
         Err(failure) => return failure.into_output(),
     };
+    let cell = match keep_refused(cell, data_dir, run.storage.refused_attempts_days) {
+        Ok(cell) => cell,
+        Err(err) => return CommandOutput::usage_or_io_error(&err),
+    };
+    if !cell.refused_attempts_readable() {
+        log(&format!(
+            "norn serve can't read {}. Refused attempts are not kept until the file is replaced from a backup or moved away and the server is started again",
+            data_dir.join(ATTEMPTS_DB).display()
+        ));
+    } else if !cell.refused_attempts_intact() {
+        log(&format!(
+            "norn serve found changed or missing entries in {}. New refused attempts are still kept; compare the file with a backup",
+            data_dir.join(ATTEMPTS_DB).display()
+        ));
+    }
     for rule in cell.ignored_read_rules() {
         log(&format!(
             "norn serve ignored an installed rule: {rule}. Remove this rule from the policy and install it again; other definition changes are refused until then"

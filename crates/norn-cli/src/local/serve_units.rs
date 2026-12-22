@@ -8,7 +8,7 @@ use norn_api::local_cell::LocalCell;
 use crate::authoring::CommandOutput;
 
 use super::dev_server::{parse_bind, wall_clock_ms};
-use super::serve::{BACKUPS_DIR, CELL_DB, DEFAULT_BIND, prepare_data_dir};
+use super::serve::{ATTEMPTS_DB, BACKUPS_DIR, CELL_DB, DEFAULT_BIND, prepare_data_dir};
 
 #[doc = " Arguments for `norn serve init-systemd`."]
 #[derive(Debug, Args)]
@@ -42,12 +42,12 @@ pub(super) struct InitSystemdArgs {
 #[doc = " Arguments for `norn serve backup`."]
 #[derive(Debug, Args)]
 pub(super) struct BackupArgs {
-    #[doc = " Durable state directory holding `cell.db`."]
+    #[doc = " Durable state directory holding `cell.db` and `attempts.db`."]
     #[arg(long)]
-    data_dir: PathBuf,
-    #[doc = " Newest backups kept; older ones are deleted."]
+    pub(super) data_dir: PathBuf,
+    #[doc = " Newest backups of each file kept; older ones are deleted."]
     #[arg(long, default_value_t = 28)]
-    keep: usize,
+    pub(super) keep: usize,
 }
 
 pub(super) struct Units<'a> {
@@ -221,32 +221,43 @@ fn backup(args: &BackupArgs) -> Result<String, String> {
     prepare_data_dir(&args.data_dir)?;
     let dir = args.data_dir.join(BACKUPS_DIR);
     let stamp = wall_clock_ms().ok_or("the wall clock is before 1970")?;
-    let partial = dir.join(format!(".cell-{stamp:020}.db.partial"));
-    let target = dir.join(format!("cell-{stamp:020}.db"));
-    let copied = LocalCell::backup_file(&db, &partial)
-        .map_err(|refusal| format!("backup of {} failed: {}", db.display(), refusal.message))
-        .and_then(|()| {
-            std::fs::rename(&partial, &target).map_err(|err| format!("{}: {err}", target.display()))
-        });
-    if let Err(message) = copied {
-        let _removed = std::fs::remove_file(&partial);
-        return Err(message);
+    let mut out = String::new();
+    for (source, name) in [(db, "cell"), (args.data_dir.join(ATTEMPTS_DB), "attempts")] {
+        if !source.is_file() {
+            continue;
+        }
+        let partial = dir.join(format!(".{name}-{stamp:020}.db.partial"));
+        let target = dir.join(format!("{name}-{stamp:020}.db"));
+        let copied = LocalCell::backup_file(&source, &partial)
+            .map_err(|refusal| {
+                format!("backup of {} failed: {}", source.display(), refusal.message)
+            })
+            .and_then(|()| {
+                std::fs::rename(&partial, &target)
+                    .map_err(|err| format!("{}: {err}", target.display()))
+            });
+        if let Err(message) = copied {
+            let _removed = std::fs::remove_file(&partial);
+            return Err(message);
+        }
+        let prefix = format!("{name}-");
+        let mut kept: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map_err(|err| format!("{}: {err}", dir.display()))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension().is_some_and(|ext| ext == "db")
+                    && path
+                        .file_name()
+                        .and_then(std::ffi::OsStr::to_str)
+                        .is_some_and(|file| file.starts_with(&prefix))
+            })
+            .collect();
+        kept.sort_unstable();
+        for stale in kept.iter().rev().skip(args.keep) {
+            std::fs::remove_file(stale).map_err(|err| format!("{}: {err}", stale.display()))?;
+        }
+        let _written = writeln!(out, "{}", target.display());
     }
-    let mut kept: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .map_err(|err| format!("{}: {err}", dir.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension().is_some_and(|ext| ext == "db")
-                && path
-                    .file_name()
-                    .and_then(std::ffi::OsStr::to_str)
-                    .is_some_and(|name| name.starts_with("cell-"))
-        })
-        .collect();
-    kept.sort_unstable();
-    for stale in kept.iter().rev().skip(args.keep) {
-        std::fs::remove_file(stale).map_err(|err| format!("{}: {err}", stale.display()))?;
-    }
-    Ok(format!("{}\n", target.display()))
+    Ok(out)
 }
