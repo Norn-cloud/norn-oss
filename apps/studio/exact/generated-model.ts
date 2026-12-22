@@ -629,6 +629,8 @@ function labelKeys(model: MemberModel, area: string): LabelKey[] {
   const mentioned = new Set([...own.flatMap(object => [object.type, ...object.links.map(link => link.target)]),
     ...actions.flatMap(action => action.bindings.map(binding => binding.objectType))])
   for (const type of mentioned) if (objects.has(type)) name(type)
+  for (const domain of model.domains) if (domain.id === area) add("domain:" + domain.id, domain.label)
+  for (const object of own) add("group:" + object.type, object.group)
   for (const object of own) {
     for (const field of object.fields) {
       add("property:" + object.type + "." + field.key, field.label)

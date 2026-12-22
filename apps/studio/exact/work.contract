@@ -664,7 +664,7 @@ component WorkSpace
                 if compact
                   OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact")
                 else
-                  text group.title color="ink.primary" font="type.strong" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+                  text (group.id == "inbox" ? navTerm(group.title, "") : group.title) color="ink.primary" font="type.strong" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
               if !compact and (narrow or floating) and group.id != "inbox" and group.pages.length > 1 and group.pages.length <= 4
                 row role="group" aria-label=t("Apps in this space") gap=2 padding=3 border-radius="radius.pill" background-color="surface.well" min-width=0 max-width="45%"
                   for tab in group.pages key=tab.id
