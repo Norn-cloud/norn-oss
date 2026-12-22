@@ -15,7 +15,7 @@ export type LiveChangesClientMessage =
   | { readonly type: "renew"; readonly id: string; readonly token: string }
   | { readonly type: "confirmed" }
 
-/** Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `seq`, `at`. */
+/** Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `seq`, `at`, `keep`. */
 export interface LiveSnapshot {
   readonly status: number
   readonly digest: string
@@ -24,6 +24,13 @@ export interface LiveSnapshot {
   readonly refusal?: Refusal
   readonly seq?: number
   readonly at?: number
+  readonly keep?: "device" | "memory" | "none"
+}
+
+/** Required fields: `scope`, `model`. */
+export interface LiveAccess {
+  readonly scope: string
+  readonly model: number | null
 }
 
 /** Required fields: `seq`, `at`. */
@@ -66,7 +73,7 @@ export interface SocketLike {
   addEventListener(type: "open" | "close" | "message" | "error", listener: (event: { readonly code?: number; readonly data?: unknown }) => void): void
 }
 
-/** Required fields: `url`. Optional fields: `connect`, `maxFailures`, `delay`, `schedule`, `onState`, `onRefused`, `onCurrent`. */
+/** Required fields: `url`. Optional fields: `connect`, `maxFailures`, `delay`, `schedule`, `onState`, `onRefused`, `onCurrent`, `onAccess`. */
 export interface LiveOptions {
   readonly url: () => string | Promise<string>
   readonly connect?: (url: string) => SocketLike
@@ -76,6 +83,7 @@ export interface LiveOptions {
   readonly onState?: (state: LiveState) => void
   readonly onRefused?: (refusal: LiveClientRefusal) => void
   readonly onCurrent?: (point: LivePoint) => void
+  readonly onAccess?: (access: LiveAccess) => void
 }
 
 interface Subscriber extends LiveSubscribeOptions {
@@ -126,6 +134,7 @@ export class LiveClient {
   #watch: unknown = null
   #heard = 0
   #point: LivePoint | undefined
+  #access: LiveAccess | undefined
   #reading: Promise<void> | null = null
 
   constructor(options: LiveOptions) {
@@ -138,6 +147,10 @@ export class LiveClient {
 
   get current(): LivePoint | undefined {
     return this.#point
+  }
+
+  get access(): LiveAccess | undefined {
+    return this.#access
   }
 
   snapshot(path: string, fields?: readonly string[]): LiveSnapshot | undefined {
@@ -381,7 +394,20 @@ export class LiveClient {
     const seq = typeof message.seq === "number" ? message.seq : undefined
     const at = typeof message.at === "number" ? message.at : undefined
     const point = seq === undefined || at === undefined ? undefined : { seq, at }
+    const keep: NonNullable<LiveSnapshot["keep"]> = message.keep === "device" || message.keep === "none" ? message.keep : "memory"
+    const version = point === undefined ? undefined : { ...point, keep }
     if (message.type === "confirm") return this.#send({ type: "confirmed" })
+    if (message.type === "access" && typeof message.scope === "string") {
+      const access = { scope: message.scope, model: typeof message.model === "number" ? message.model : null }
+      const moved = this.#access !== undefined && this.#access.scope !== access.scope
+      this.#access = access
+      if (moved) {
+        for (const entry of this.#entries.values()) entry.held = undefined
+        this.#forgetSnapshots()
+      }
+      this.#options.onAccess?.(access)
+      return
+    }
     if (message.type === "current") {
       this.#point = point
       if (point !== undefined) this.#options.onCurrent?.(point)
@@ -413,7 +439,7 @@ export class LiveClient {
       const held = entry.held
       const changed = held === undefined || message.from !== held.digest ? undefined : applyLiveChanges(held, message.ops, frame?.ops)
       if (held === undefined || changed === undefined) return this.#startAgain(entry)
-      this.#publish(socket, entry, { ...held, ...point, digest: message.digest, body: changed.body, exact: changed.exact })
+      this.#publish(socket, entry, { ...held, ...version, digest: message.digest, body: changed.body, exact: changed.exact })
       return
     }
     if (message.type !== "snapshot" || typeof message.status !== "number") return
@@ -421,7 +447,7 @@ export class LiveClient {
     const exact = frame.body ?? null
     const { status, digest, body } = message
     const refusal = status >= 200 && status < 300 ? null : routeRefusalOf(status, body, () => exact)
-    this.#publish(socket, entry, { status, digest, body, exact, ...point, ...refusal === null ? {} : { refusal } })
+    this.#publish(socket, entry, { status, digest, body, exact, ...version, ...refusal === null ? {} : { refusal } })
   }
 
   #publish(socket: SocketLike, entry: Entry, snapshot: LiveSnapshot) {

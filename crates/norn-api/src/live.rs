@@ -42,12 +42,20 @@ pub struct Question {
     pub query: String,
     pub fields: Option<BTreeSet<String>>,
     pub actor: Option<LocalActor>,
+    pub scope: Arc<str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
     pub status: u16,
     pub body: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rules {
+    pub cell: String,
+    pub policy: Option<(u64, String)>,
+    pub model: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +67,7 @@ pub struct Written {
 pub trait LiveCell {
     fn now_ms(&self) -> u64;
     fn head(&self) -> u64;
+    fn rules(&self) -> Rules;
     fn written_after(&self, seq: u64) -> Vec<(u64, Written)>;
     fn ask(&self, question: &Question) -> Reply;
 }
@@ -78,25 +87,39 @@ const EXPIRED: Outgoing = Outgoing::Close {
 struct Answer {
     status: u16,
     digest: String,
+    keep: &'static str,
     seq: u64,
     at: u64,
     body: Option<String>,
 }
 
+fn short_digest(text: &str) -> String {
+    let full = sha256_hex(text.as_bytes());
+    full.get(..24).unwrap_or(&full).to_owned()
+}
+
 impl Answer {
-    fn new(reply: Reply, fields: Option<&BTreeSet<String>>, seq: u64, at: u64) -> Self {
+    fn new(reply: Reply, question: &Question, seq: u64, at: u64) -> Self {
         let Reply { status, mut body } = reply;
-        if let Some(fields) = fields
-            && let Some(mut document) = Document::parse(&body)
+        let mut document = Document::parse(&body);
+        if let Some(fields) = &question.fields
+            && let Some(document) = &mut document
         {
             document.keep_fields(fields);
             body.clear();
             document.write(&mut body);
         }
-        let full = sha256_hex(format!("{status}\n{body}").as_bytes());
+        let records = question.pathname.starts_with("/v1/objects/");
+        let keep = match document {
+            _ if status != 200 => "none",
+            Some(document) if records && !document.holds_restricted_values() => "device",
+            Some(_) | None => "memory",
+        };
+        let scope = &question.scope;
         Self {
             status,
-            digest: full.get(..24).unwrap_or(&full).to_owned(),
+            digest: short_digest(&format!("{scope}\n{status}\n{body}")),
+            keep,
             seq,
             at,
             body: serde_json::from_str::<&RawValue>(&body)
@@ -113,6 +136,7 @@ impl Answer {
         let Self {
             status,
             digest,
+            keep,
             seq,
             at,
             body,
@@ -120,7 +144,7 @@ impl Answer {
         let id = quoted(id);
         let body = body.as_deref().unwrap_or("null");
         let version = if changes {
-            format!(r#""seq":{seq},"at":{at},"#)
+            format!(r#""seq":{seq},"at":{at},"keep":"{keep}","#)
         } else {
             String::new()
         };
@@ -131,11 +155,15 @@ impl Answer {
 
     fn change(&self, id: &str, from: &str, ops: &str) -> String {
         let Self {
-            digest, seq, at, ..
+            digest,
+            keep,
+            seq,
+            at,
+            ..
         } = self;
         let id = quoted(id);
         format!(
-            r#"{{"type":"change","id":{id},"from":"{from}","digest":"{digest}","seq":{seq},"at":{at},"ops":{ops}}}"#
+            r#"{{"type":"change","id":{id},"from":"{from}","digest":"{digest}","seq":{seq},"at":{at},"keep":"{keep}","ops":{ops}}}"#
         )
     }
 }
@@ -325,7 +353,7 @@ impl LiveReads {
                 retries = retries.saturating_sub(1);
                 continue;
             }
-            let answer = Arc::new(Answer::new(reply, line.question.fields.as_ref(), seq, now));
+            let answer = Arc::new(Answer::new(reply, &line.question, seq, now));
             held.read = Some(Read {
                 epoch,
                 seq,
@@ -351,6 +379,14 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
 
     fn head(&self) -> u64 {
         self.head_commit_seq().unwrap_or(0)
+    }
+
+    fn rules(&self) -> Rules {
+        Rules {
+            cell: self.scope().key(),
+            policy: self.host().authorizer.authority_identity(),
+            model: self.active_definitions_version().ok().flatten(),
+        }
     }
 
     fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
@@ -411,6 +447,8 @@ struct Subscription {
 pub struct LiveSession {
     changes: bool,
     actor: Option<LocalActor>,
+    rules: Option<Rules>,
+    scope: Arc<str>,
     glanced: u64,
     unconfirmed: usize,
     asked: bool,
@@ -479,6 +517,8 @@ impl LiveSession {
         Self {
             changes: protocol == Some(CHANGES_PROTOCOL),
             actor,
+            rules: None,
+            scope: Arc::from(""),
             glanced: 0,
             unconfirmed: 0,
             asked: false,
@@ -513,6 +553,48 @@ impl LiveSession {
                 reason: "not JSON",
             }];
         };
+        let mut out = if self.rules.as_ref() == Some(&cell.rules()) {
+            Vec::new()
+        } else {
+            self.refresh(reads, cell)
+        };
+        out.extend(self.take_message(reads, cell, message));
+        out
+    }
+
+    fn rebind(
+        &mut self,
+        reads: &LiveReads,
+        cell: &dyn LiveCell,
+        actor: Option<LocalActor>,
+        rules: Rules,
+    ) -> Vec<Outgoing> {
+        self.scope = Arc::from(short_digest(&format!("{actor:?}\n{rules:?}")));
+        self.actor = actor;
+        for subscription in self.subscriptions.values_mut() {
+            let question = Question {
+                actor: self.actor.clone(),
+                scope: Arc::clone(&self.scope),
+                ..subscription.line.question.clone()
+            };
+            subscription.line = reads.line(question, cell.now_ms());
+            subscription.sent = None;
+        }
+        let access = json!({ "type": "access", "scope": &*self.scope, "model": rules.model });
+        self.rules = Some(rules);
+        if self.changes {
+            vec![Outgoing::Message(access.to_string())]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn take_message(
+        &mut self,
+        reads: &LiveReads,
+        cell: &dyn LiveCell,
+        message: Value,
+    ) -> Vec<Outgoing> {
         let kind = message.get("type").and_then(Value::as_str);
         if self.changes && kind == Some("confirmed") {
             self.asked = false;
@@ -600,12 +682,13 @@ impl LiveSession {
             query,
             fields: request.fields.filter(|_| self.changes),
             actor: self.actor.clone(),
+            scope: Arc::clone(&self.scope),
         };
         let line = reads.line(question, cell.now_ms());
-        let sent = request
-            .since
-            .filter(|_| self.changes)
-            .and_then(|digest| line.since(&digest));
+        let sent = request.since.filter(|_| self.changes).and_then(|digest| {
+            line.since(&digest)
+                .or_else(|| Some(reads.answer(&line, cell)).filter(|now| now.digest == digest))
+        });
         let mut subscription = Subscription { line, sent };
         let resumed = subscription.sent.is_some();
         let mut out = self.update(reads, cell, &id, &mut subscription);
@@ -666,10 +749,17 @@ impl LiveSession {
         cell: &dyn LiveCell,
         wanted: impl Fn(&Question) -> bool,
     ) -> Vec<Outgoing> {
+        let rules = cell.rules();
+        let moved = self.rules.as_ref() != Some(&rules);
+        let mut out = if moved {
+            let actor = self.actor.clone();
+            self.rebind(reads, cell, actor, rules)
+        } else {
+            Vec::new()
+        };
         let mut subscriptions = std::mem::take(&mut self.subscriptions);
-        let mut out = Vec::new();
         for (id, subscription) in &mut subscriptions {
-            if !wanted(&subscription.line.question) {
+            if !moved && !wanted(&subscription.line.question) {
                 continue;
             }
             out.extend(self.update(reads, cell, id, subscription));
@@ -698,8 +788,9 @@ impl LiveSession {
         cell: &dyn LiveCell,
         actor: Option<LocalActor>,
     ) -> Vec<Outgoing> {
-        self.hold(reads, cell, actor);
-        self.pulse(reads, cell)
+        let mut out = self.hold(reads, cell, actor);
+        out.extend(self.pulse(reads, cell));
+        out
     }
 
     pub fn hold(
@@ -707,18 +798,12 @@ impl LiveSession {
         reads: &LiveReads,
         cell: &dyn LiveCell,
         actor: Option<LocalActor>,
-    ) -> bool {
-        let changed = self.actor != actor;
-        if changed {
-            for subscription in self.subscriptions.values_mut() {
-                let question = Question {
-                    actor: actor.clone(),
-                    ..subscription.line.question.clone()
-                };
-                subscription.line = reads.line(question, cell.now_ms());
-            }
-            self.actor = actor;
+    ) -> Vec<Outgoing> {
+        if self.actor == actor && self.rules.is_some() {
+            return Vec::new();
         }
-        changed
+        let mut out = self.rebind(reads, cell, actor, cell.rules());
+        out.extend(self.refresh(reads, cell));
+        out
     }
 }

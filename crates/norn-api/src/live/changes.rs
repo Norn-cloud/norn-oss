@@ -116,6 +116,27 @@ impl Document {
         }
     }
 
+    pub(super) fn holds_restricted_values(&self) -> bool {
+        match self {
+            Self::Object(members) => members.iter().any(|(name, value)| match name.as_str() {
+                "masked" | "withheldProperties" => !value.is_empty(),
+                "withheld" => *value != Self::Scalar("false".to_owned()),
+                "values" => false,
+                _ => value.holds_restricted_values(),
+            }),
+            Self::List(items) => items.iter().any(Self::holds_restricted_values),
+            Self::Scalar(_) => false,
+        }
+    }
+
+    const fn is_empty(&self) -> bool {
+        match self {
+            Self::Object(members) => members.is_empty(),
+            Self::List(items) => items.is_empty(),
+            Self::Scalar(_) => false,
+        }
+    }
+
     fn keep_record_fields(&mut self, fields: &BTreeSet<String>, quoted_fields: &BTreeSet<String>) {
         let Self::Object(members) = self else {
             return;

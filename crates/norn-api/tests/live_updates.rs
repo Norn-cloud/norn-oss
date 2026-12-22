@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hegel::generators as gs;
 use norn_api::LocalActor;
 use norn_api::live::{
-    CHANGES_PROTOCOL, LiveCell, LiveReads, LiveSession, Outgoing, Question, Reply, Written,
+    CHANGES_PROTOCOL, LiveCell, LiveReads, LiveSession, Outgoing, Question, Reply, Rules, Written,
 };
 use serde_json::{Value, json};
 
@@ -23,6 +23,7 @@ struct World {
     rows: Vec<Row>,
     barred: BTreeSet<usize>,
     named: bool,
+    model: u64,
 }
 
 struct Cell(RefCell<World>);
@@ -83,6 +84,14 @@ impl LiveCell for Cell {
         self.0.borrow().seq
     }
 
+    fn rules(&self) -> Rules {
+        Rules {
+            cell: "demo".to_owned(),
+            policy: None,
+            model: Some(self.0.borrow().model),
+        }
+    }
+
     fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
         let world = self.0.borrow();
         let row = |kind: &str| Written {
@@ -112,6 +121,7 @@ struct Screen {
     person: usize,
     session: LiveSession,
     held: Option<(String, u16, Value)>,
+    scope: Option<String>,
     seq: u64,
 }
 
@@ -187,6 +197,7 @@ impl Screen {
                 Some(LocalActor::new(PEOPLE[person], vec![])),
             ),
             held: None,
+            scope: None,
             seq: 0,
         }
     }
@@ -196,11 +207,8 @@ impl Screen {
             json!({ "type": "subscribe", "id": "s", "path": "/v1/objects/demo.Row?limit=50" });
         if resume && let Some((digest, _, _)) = &self.held {
             message["since"] = json!(digest);
-        } else {
-            self.held = None;
         }
         let out = self.session.receive(reads, cell, &message.to_string());
-        assert_eq!(out.len(), 1);
         self.settle(cell, out);
     }
 
@@ -220,6 +228,17 @@ impl Screen {
                 assert!(!text.contains(&hidden), "{text} shows {hidden}");
             }
             let message: Value = serde_json::from_str(&text).unwrap();
+            if message["type"] == "access" {
+                let scope = message["scope"].as_str().unwrap().to_owned();
+                if self
+                    .scope
+                    .replace(scope.clone())
+                    .is_some_and(|held| held != scope)
+                {
+                    self.held = None;
+                }
+                continue;
+            }
             self.seq = message["seq"].as_u64().unwrap();
             let digest = || message["digest"].as_str().unwrap().to_owned();
             match message["type"].as_str().unwrap() {
@@ -253,7 +272,7 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
     let steps = tc.draw(crate::ints(1_usize, 24));
     let mut created = 0_u8;
     for _ in 0..steps {
-        let action = tc.draw(crate::ints(0_u8, 9));
+        let action = tc.draw(crate::ints(0_u8, 10));
         let slot = tc.draw(crate::ints(0_usize, 3));
         let who = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
         let pick = tc.draw(crate::ints(0_usize, 15));
@@ -300,6 +319,10 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
                 }
                 true
             }
+            (10, _) => {
+                world.model += 1;
+                true
+            }
             _ => false,
         };
         world.seq += u64::from(committed);
@@ -315,9 +338,9 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
             }
             8 => {
                 if let Some(screen) = screens.get_mut(&slot) {
-                    let held = screen.held.take();
                     let mut again = Screen::open(screen.person);
-                    again.held = held;
+                    again.held = screen.held.take();
+                    again.scope = screen.scope.take();
                     again.subscribe(&cell, &reads, true);
                     *screen = again;
                 }
