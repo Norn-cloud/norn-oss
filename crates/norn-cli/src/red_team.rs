@@ -127,7 +127,7 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
         serde_json::from_str(artifacts_json).map_err(|error| error.to_string())?;
     let context: AdvisoryContext =
         serde_json::from_str(context_json).map_err(|error| error.to_string())?;
-    let conflict = scope_conflict(&artifacts, &context.base);
+    let conflict = access_conflict(&artifacts, &context.base);
     let admitted = conflict.is_none();
     if let Some(reason) = conflict {
         refuse_report(&mut value, vec![reason]);
@@ -147,17 +147,30 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
     Ok((checked, admitted))
 }
 
-fn scope_conflict(
+fn access_conflict(
     artifacts: &[norn_ir::ArtifactEnvelope],
     base: &[norn_ir::ArtifactEnvelope],
 ) -> Option<Value> {
-    let message = norn_api::kernel_set::project_scope_conflict(artifacts, base)?;
+    use norn_api::kernel_set::{project_scope_conflict, project_unapplied_read};
+    let (code, message, fix) = if let Some(message) = project_scope_conflict(artifacts, base) {
+        (
+            "access.scope_conflict",
+            message,
+            "Change one of the two rules so that they do not overlap, then check again.",
+        )
+    } else {
+        (
+            "access.unapplied_read",
+            project_unapplied_read(artifacts, base)?,
+            "Move the read rule to the type the action takes, then check again.",
+        )
+    };
     Some(serde_json::json!({
         "severity": "error",
-        "code": "access.scope_conflict",
+        "code": code,
         "artifactId": Value::Null,
         "message": message,
-        "fix": "Change one of the two rules so that they do not overlap, then check again.",
+        "fix": fix,
     }))
 }
 
@@ -440,6 +453,7 @@ mod tests {
     use crate::test_support::{flag, rx};
     use norn_authoring::{EnvelopeOptions, v2};
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     #[test]
     fn unavailable_ancestry_survives_scope_order_and_only_refuses_strict_checks()
@@ -622,6 +636,43 @@ export const settle = Norn.action(floor, { id: "settle", pins: { slip: Slip }, d
             })
             .collect();
         assert_eq!(wide, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn a_read_rule_that_a_parent_binding_skips_is_refused() -> Result<(), String> {
+        let source = format!(
+            "{}{}",
+            include_str!("../tests/fixtures/v2/scoped.ts"),
+            "\nexport const Refund = Norn.object(floor, { name: \"Refund\", extends: Expense, properties: { reason: name } })\n"
+        );
+        let artifacts =
+            fixture_envelopes("scoped.ts", &source).map_err(|error| error.to_string())?;
+        for (object, refused) in [("Expense", false), ("Refund", true)] {
+            let mut set: Vec<serde_json::Value> =
+                serde_json::from_str(&artifacts).map_err(|error| error.to_string())?;
+            set.push(serde_json::json!({
+                "irVersion": "0.1", "artifactId": "floor.review.policy", "kind": "policy",
+                "namespace": "floor", "name": "review", "version": "1.0.0", "lifecycle": "active",
+                "scope": {"orgId": "org_demo", "environmentId": "dev"}, "provenance": {"source": "system"},
+                "dependencies": [{"artifactId": format!("floor.{object}.entity"), "kind": "entity", "version": "1.0.0", "required": true}],
+                "payload": {"accessVersion": "0.1", "policyId": "floor.review", "rules": [{
+                    "ruleId": "own", "actions": ["norn.read"], "resourceType": format!("floor.{object}"),
+                    "scope": {"dimensions": ["org", "environment"]},
+                    "allOf": [
+                        {"role": {"anyOf": ["inspector"]}},
+                        {"resource": {"name": "company", "op": "eq", "value": {"principalAttribute": "company"}}}
+                    ]
+                }]}
+            }));
+            let (report, admitted) = foundation_check(&serde_json::Value::from(set).to_string())?;
+            assert_eq!(admitted, !refused, "{report}");
+            assert_eq!(
+                report.contains("access.unapplied_read"),
+                refused,
+                "{report}"
+            );
+        }
         Ok(())
     }
 

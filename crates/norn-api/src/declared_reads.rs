@@ -578,6 +578,9 @@ impl DeclaredReads {
         if let Some(reason) = crate::kernel_set::scope_conflict(artifacts) {
             return Err(reason);
         }
+        if let Some(reason) = crate::policy::unapplied_read(model, artifacts) {
+            return Err(reason);
+        }
         let types: Vec<_> = model.object_types().cloned().collect();
         let interfaces: Vec<_> = model.interfaces().cloned().collect();
         let property_types = model.property_types();

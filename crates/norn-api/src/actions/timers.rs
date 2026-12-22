@@ -92,7 +92,7 @@ pub fn v2_timer_spec(
     Some((spec, timezone))
 }
 
-fn v2_contract(action: &ActionRoot) -> Option<ActionContractV2> {
+pub(crate) fn v2_contract(action: &ActionRoot) -> Option<ActionContractV2> {
     v2_declaration(action).map(|decl| decl.contract)
 }
 

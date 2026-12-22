@@ -2,13 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::Model;
 use norn_ir::access::{AccessCondition, AccessRule};
+use norn_ir::v2::claims::BindingMode;
 use norn_ir::v2::core::RulePayloadV3;
-use norn_ir::{ArtifactEnvelope, ArtifactKind};
+use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind};
 use norn_kernel::authz::ScopeKey;
 use serde::Deserialize as _;
 use serde_json::Value;
 
 use super::actions;
+use crate::actions::timers::v2_contract;
 use crate::authz::ReadCapability;
 use crate::declared_reads::{
     DeclaredReads, READ_ACTION, ReadCaller, ReadStage, has_read_or_slice_action,
@@ -26,6 +28,47 @@ struct Probe<'a> {
 
 pub(crate) fn scopes_reads(artifacts: &[ArtifactEnvelope]) -> bool {
     !actions::scoped_reads(artifacts).is_empty()
+}
+
+pub(crate) fn unapplied_read(model: &Model, artifacts: &[ArtifactEnvelope]) -> Option<String> {
+    let reads = actions::scoped_reads(artifacts);
+    if reads.is_empty() {
+        return None;
+    }
+    let skips = |bound: &str, limited: &str| {
+        bound != limited
+            && !model.is_a(bound, limited)
+            && model.object_types().any(|object| {
+                let object = object.name.as_str();
+                model.is_a(object, bound) && model.is_a(object, limited)
+            })
+    };
+    artifacts
+        .iter()
+        .filter(|artifact| artifact.kind() == ArtifactKind::Action)
+        .filter_map(|artifact| {
+            artifact
+                .payload
+                .to_json_value()
+                .decode::<ActionRoot>()
+                .ok()
+        })
+        .find_map(|action| {
+            v2_contract(&action)?
+                .bindings
+                .iter()
+                .filter(|binding| binding.mode != BindingMode::Produce)
+                .find_map(|binding| {
+                    let bound = binding.object_type.as_str();
+                    let (limited, rules) =
+                        reads.iter().find(|(limited, _)| skips(bound, limited))?;
+                    Some(format!(
+                        "rule {} limits who can read {limited}, but action {} takes any {bound}, and a {limited} record used as {bound} would skip that rule; put the read rule on {bound}",
+                        rules.first()?.rule_id,
+                        action.action_id
+                    ))
+                })
+        })
 }
 
 pub(crate) fn access_report(
