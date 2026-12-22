@@ -70,10 +70,18 @@ pub(super) fn scoped_reads(artifacts: &[ArtifactEnvelope]) -> ScopedReads {
 
 fn stays_in_scope(model: &Model, reads: &ScopedReads, rule: &AccessRule) -> bool {
     let target = rule.resource_type.as_str();
-    reads
+    let mut related = reads
         .iter()
-        .filter(|(governor, _)| model.is_a(target, governor) || model.is_a(governor, target))
-        .all(|(_, reads)| reads.iter().any(|read| rule.stays_within(read)))
+        .filter(|(governor, _)| {
+            *governor == target
+                || model.object_types().any(|object| {
+                    let object = object.name.as_str();
+                    model.is_a(object, target) && model.is_a(object, governor)
+                })
+        })
+        .peekable();
+    related.peek().is_some()
+        && related.all(|(_, reads)| reads.iter().any(|read| rule.stays_within(read)))
 }
 
 pub(super) fn unconfined_rules(
@@ -431,4 +439,59 @@ fn project_scalar_attributes(
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Model, ScopedReads, stays_in_scope};
+    use norn_ir::access::AccessRule;
+    use serde_json::{from_value, json};
+
+    #[test]
+    fn a_rule_is_confined_only_by_every_related_read() -> Result<(), Box<dyn std::error::Error>> {
+        let text = json!([{"id": "company", "type": {"kind": "text"}}]);
+        let types = [
+            from_value(json!({"name": "floor.Expense", "properties": text,
+                "implements": ["floor.Filed", "floor.Paid"]}))?,
+            from_value(json!({"name": "floor.Note", "properties": text}))?,
+        ];
+        let interfaces = [
+            from_value(json!({"name": "floor.Filed"}))?,
+            from_value(json!({"name": "floor.Paid"}))?,
+        ];
+        let model = Model::from_definitions_with_interfaces(&types, &[], &interfaces)?;
+        let rule = |action: &str, target: &str, own: bool| -> serde_json::Result<AccessRule> {
+            let mut all_of = vec![json!({"role": {"anyOf": ["manager"]}})];
+            if own {
+                all_of.push(json!({"resource": {"name": "company", "op": "eq",
+                    "value": {"principalAttribute": "company"}}}));
+            }
+            from_value(
+                json!({"ruleId": "rule", "actions": [action], "resourceType": target,
+                "scope": {"dimensions": ["org"]}, "allOf": all_of}),
+            )
+        };
+        let (expense, filed, paid) = ("floor.Expense", "floor.Filed", "floor.Paid");
+        for (governor, target, related) in [
+            (filed, filed, true),
+            (expense, expense, true),
+            (filed, expense, true),
+            (expense, filed, true),
+            (filed, paid, true),
+            (filed, "floor.Note", false),
+        ] {
+            let reads = ScopedReads::from([(
+                governor.to_owned(),
+                vec![rule("norn.read", governor, true)?],
+            )]);
+            for own in [false, true] {
+                assert_eq!(
+                    stays_in_scope(&model, &reads, &rule("floor.approve", target, own)?),
+                    own && related,
+                    "{governor} {target} {own}"
+                );
+            }
+        }
+        Ok(())
+    }
 }

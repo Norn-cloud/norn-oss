@@ -691,7 +691,6 @@ mod confidential_outcome {
                 .unwrap(),
                 now_ms: 10_000,
                 permitted: true,
-                sliced: std::collections::BTreeSet::new(),
                 readable: &|_, _| readable,
             };
             let mut done = hosted.commit(cell, &caller, &msg).unwrap();
