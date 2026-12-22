@@ -1526,7 +1526,7 @@ component WorkListLabel
       WorkMark(initials=initials, icon=icon, large=false)
       column flex=1 min-width=0 gap=2
         row gap="space.md" align-items="baseline" min-width=0
-          text title font="type.strong" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+          text title font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
           if amount != ""
             row gap=5 align-items="baseline" min-width=0 max-width="48%" flex-shrink=0
               if amountLabel != ""
@@ -1537,9 +1537,9 @@ component WorkListLabel
             view class=Dot background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
             text status class=WorkMuted testId=`state-${reference}` flex=1
           if reference != ""
-            text reference class=WorkMuted max-width="46%" direction="ltr"
+            text reference class=WorkMuted max-width=(status == "" ? "100%" : "46%") direction="ltr"
           else if aside != ""
-            text aside class=WorkMuted max-width="46%"
+            text aside class=WorkMuted max-width=(status == "" ? "100%" : "46%")
 
 component WorkRecordLabel
   props
