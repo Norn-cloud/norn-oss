@@ -88,19 +88,19 @@ export function layoutGraph({ cards, links, forks }: GraphInput, room = Infinity
   for (const card of joined) if (!flows.some(link => link.to === card.id)) place(card.id, ++row)
   for (const card of joined) if (!placed.has(card.id)) place(card.id, ++row)
 
-  const columns: { width: number; gap: number; tail: number; pills: boolean }[] = []
+  const columns: { width: number; gap: number; tail: number; compact: boolean }[] = []
   for (const id of order) {
     const col = depth(id), leaving = flows.filter(link => link.from === id), split = leaving.length > 1
     const label = forks.find(fork => fork.from === id)?.label ?? ""
     const branch = Math.max(0, ...leaving.map(link => link.label ? measure(link.label) + 26 : 0))
-    const pills = leaving.length > 0 && leaving.every(link => byId.get(link.to)!.form === "pill")
+    const compact = leaving.length > 0 && leaving.every(link => byId.get(link.to)!.form === "pill")
     const tail = Math.max(64, label ? measure(label) + 32 : 0)
-    const gap = !leaving.length ? 0 : split ? tail + Math.max(60, branch) : Math.max(tail, branch) - (pills && !leaving.some(link => link.insert) ? 32 : 0)
-    const slot = columns[col] ??= { width: 0, gap: 0, tail: 0, pills: true }
+    const gap = !leaving.length ? 0 : split ? tail + Math.max(60, branch) : Math.max(tail, branch) - (compact && !leaving.some(link => link.insert) ? 32 : 0)
+    const slot = columns[col] ??= { width: 0, gap: 0, tail: 0, compact: true }
     slot.width = Math.max(slot.width, sizes.get(id)!.width)
     slot.gap = Math.max(slot.gap, gap)
     slot.tail = Math.max(slot.tail, leaving.length ? tail : 0)
-    if (byId.get(id)!.form !== "pill") slot.pills = false
+    if (byId.get(id)!.form !== "pill") slot.compact = false
   }
   const breaks = new Set<number>()
   let start = 0, x = edge
@@ -108,8 +108,8 @@ export function layoutGraph({ cards, links, forks }: GraphInput, room = Infinity
     const { width, gap, tail } = columns[col]!
     if (col > start && x + width + tail > room) {
       let from = col
-      while (columns[from]!.pills && from - 1 > start) from--
-      if (!columns[from]!.pills) {
+      while (columns[from]!.compact && from - 1 > start) from--
+      if (!columns[from]!.compact) {
         breaks.add(from)
         start = from
         x = edge + returnGap
