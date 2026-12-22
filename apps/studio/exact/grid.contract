@@ -328,6 +328,7 @@ component Grid
   derive mounted = grid.rows.slice(begin - grid.start, end - grid.start)
   derive marked = keyed and inside
   derive current = row < 0 ? [] : row >= grid.extent ? rowAt(grid.foot, row - grid.extent) : rowAt(grid.rows, row - grid.start)
+  derive placed = marked and (row < 0 or current.length > 0)
   derive spot = match first(current) { case some(r) => r.kind == "group" ? 0 : col, case none => col }
   derive rowCount = grid.extent + grid.foot.length
   derive growing = grid.extent == grid.rows.length and grid.hasMore
@@ -567,9 +568,9 @@ component Grid
           children
           button class=PillAction press=clear testId=`${tid}-clear`
             text t("Clear selection")
-      view id=`${tid}-port` flex=(tall ? "0 1 auto" : "1 1 0px") min-height=0 overflow="auto" position="relative" scroll=moved key=pressed focusin=entered focusout=exited tabindex=0 role="grid" aria-label=label aria-rowcount=(rowCount + 1) aria-busy=(grid.state == "loading") aria-activedescendant=(marked ? `${tid}-at-${row}-${spot}` : "") scroll-padding-top=head scroll-padding-bottom=(grid.foot.length * 41) testId=`${tid}-scroller`
+      view id=`${tid}-port` flex=(tall ? "0 1 auto" : "1 1 0px") min-height=0 overflow="auto" position="relative" scroll=moved key=pressed focusin=entered focusout=exited tabindex=0 role="grid" aria-label=label aria-rowcount=(rowCount + 1) aria-busy=(grid.state == "loading") aria-activedescendant=(placed ? `${tid}-at-${row}-${spot}` : "") scroll-padding-top=head scroll-padding-bottom=(grid.foot.length * 41) box-shadow=(marked and !placed ? "inset 0 0 0 2px rail.focus" : "none") testId=`${tid}-scroller`
         :focus-visible
-          outline="focus.ring solid rail.focus" outline-offset="-2px"
+          outline="focus.ring solid transparent" outline-offset="-2px"
         column min-width=span testId=`${tid}-rows`
           row position="sticky" top=0 z-index=4 height=head align-items="stretch" box-sizing="border-box" background-color="surface.ground" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" role="row"
             for c, i in grid.columns key=c.id
