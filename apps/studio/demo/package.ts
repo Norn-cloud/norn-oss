@@ -1,13 +1,12 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 
-const [address, ...paths] = process.argv.slice(2), [target, studio, norn, runtime, first] = paths.map(path => resolve(path))
-if (!address?.startsWith("https://") || !URL.canParse(address) || new URL(address).origin !== address || !target || !studio || !norn || !runtime) throw Error("Usage: bun demo/package.ts <https address> <new directory> <built Studio> <Norn CLI> <Bun> [first step folder]")
+const [target, studio, norn, runtime, first] = process.argv.slice(2).map(path => resolve(path))
+if (!target || !studio || !norn || !runtime) throw Error("Usage: bun demo/package.ts <new directory> <built Studio> <Norn CLI> <Bun> [first step folder]")
 if (existsSync(target)) throw Error("Choose a new directory")
 if (!existsSync(join(studio, "web/index.html"))) throw Error("Build Studio first: web/index.html is missing")
 const root = join(import.meta.dir, "../../..")
 const { base = "/" } = JSON.parse(readFileSync(join(studio, "web/routes.json"), "utf8")) as { base?: string }
-const built = "demo.example.invalid"
 const git = (...args: string[]) => {
   const result = Bun.spawnSync(["git", "-C", root, ...args])
   if (!result.success) throw Error(result.stderr.toString())
@@ -21,14 +20,6 @@ for (const path of git("ls-files", "apps/studio", ":!apps/studio/test", "tools/n
 }
 for (const path of ["apps/studio/node_modules", "tools/norn-ts/node_modules"]) cpSync(join(root, path), join(target, path), { recursive: true, dereference: true })
 cpSync(studio, join(target, "studio"), { recursive: true })
-let placed = 0
-for (const name of new Bun.Glob("**/*.{js,json,html}").scanSync(join(target, "studio/web"))) {
-  const path = join(target, "studio/web", name), text = readFileSync(path, "utf8")
-  if (!text.includes(built)) continue
-  writeFileSync(path, text.replaceAll(built, new URL(address).host))
-  placed += 1
-}
-if (!placed) throw Error("Build Studio with EXACT_STUDIO_ORIGIN=https://" + built)
 cpSync(runtime, join(target, "runtime/bun"))
 cpSync(norn, join(target, "runtime/norn"))
 cpSync(join(dirname(norn), "registry"), join(target, "runtime/registry"), { recursive: true })
