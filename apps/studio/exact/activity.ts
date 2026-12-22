@@ -476,7 +476,8 @@ export async function loadActivityChange(send: Send, adapters: readonly WorkAdap
 }
 
 export type ActivityLook = { open: string[]; top: number; from: number; to: number; sure: boolean; grouped: boolean; view: string; locale: string }
-export type ActivityShown = { line: TimelineData; strip: StripData; days: ActivityDay[]; cut: boolean; count: number; views: ReturnType<typeof choices>; view: string }
+export type ActivityPage = Omit<ActivityFeed, "days"> & { key: string; count: number }
+export type ActivityShown = { line: TimelineData; strip: StripData; days: ActivityDay[]; first: string; cut: boolean; count: number; views: ReturnType<typeof choices>; view: string }
 
 const viewChoice = (id: string, label: string) => ({ id, label, icon: "", owner: "", short: "", tone: "" })
 const choices = (locale: string) => fixedOptions(uiLimits(), viewChoice("timeline", say(locale, "Timeline")), viewChoice("list", say(locale, "List")))
@@ -485,6 +486,18 @@ const span = (row: ActivityRow): [number, number] => row.date ? [Date.parse(row.
 export function foldTitle(rows: readonly ActivityRow[], locale: string): string {
   const steps = [...new Set(rows.toReversed().map(row => row.step))], comma = /^ar(-|$)/i.test(locale) ? "، " : ", "
   return rows[0]!.group.slice(rows[0]!.group.indexOf("/") + 1) + ": " + steps.slice(0, 4).join(comma) + (steps.length > 4 ? comma + "…" : "")
+}
+
+const strips = new WeakMap<readonly ActivityDay[], { locale: string; strip: StripData }>()
+
+function overTime(feed: ActivityFeed, locale: string): StripData {
+  const held = strips.get(feed.days)
+  if (held?.locale === locale) return held.strip
+  const wide = feed.to - feed.from > 2 * dayMs
+  const counted = feed.days.flatMap(day => day.rows).flatMap(row => row.date && !wide ? [] : [{ at: row.date ? Date.parse(row.date) + dayMs / 2 : row.at, refused: row.kind === "refused" }])
+  const strip = feed.from > 0 && feed.from < feed.to ? stripData({ events: counted, from: feed.from, to: feed.to, locale }) : { ready: false, from: 0, to: 0, first: "", last: "", bars: [] }
+  strips.set(feed.days, { locale, strip })
+  return strip
 }
 
 const laid = new WeakMap<readonly ActivityDay[], { key: string; rows: ReadonlyMap<string, ActivityRow>; events: TimelineInput[]; days: ActivityDay[]; cut: boolean }>()
@@ -505,10 +518,26 @@ function lay(feed: ActivityFeed, look: ActivityLook) {
 }
 
 export function activityView(feed: ActivityFeed, look: ActivityLook): ActivityShown {
-  const { rows, events, days, cut } = lay(feed, look), wide = feed.to - feed.from > 2 * dayMs
+  const { rows, events, days, cut } = lay(feed, look)
   const line = timelineData(events, { now: feed.to - 1, open: look.open, locale: look.locale, grouped: look.grouped, foldTitle: list => foldTitle(list.map(item => rows.get(item.id)!), look.locale),
     quiet: look.sure && !feed.stopped && !events.some(event => typeof event.at === "string"), ...events.length > drawnRows ? { top: look.top } : {} })
-  const counted = feed.days.flatMap(day => day.rows).flatMap(row => row.date && !wide ? [] : [{ at: row.date ? Date.parse(row.date) + dayMs / 2 : row.at, refused: row.kind === "refused" }])
-  const strip = feed.from > 0 && feed.from < feed.to ? stripData({ events: counted, from: feed.from, to: feed.to, locale: look.locale }) : { ready: false, from: 0, to: 0, first: "", last: "", bars: [] }
-  return { line, strip, days, cut, count: events.length, views: choices(look.locale), view: look.view || "timeline" }
+  return { line, strip: overTime(feed, look.locale), days: look.view === "list" ? days : [], first: days[0]?.rows[0]?.id ?? "", cut, count: events.length, views: choices(look.locale), view: look.view || "timeline" }
+}
+
+const feeds = new Map<string, ActivityFeed>(), keptFeeds = 8
+let feedCount = 0
+
+export function keepFeed(feed: ActivityFeed): ActivityPage {
+  const { days, ...page } = feed, key = "feed-" + ++feedCount
+  feeds.set(key, feed)
+  for (const old of feeds.keys()) if (feeds.size > keptFeeds) feeds.delete(old)
+  return { ...page, key, count: days.reduce((sum, day) => sum + day.rows.length, 0) }
+}
+
+export function keptView(key: string, look: ActivityLook): ActivityShown {
+  const feed = feeds.get(key)
+  if (!feed) throw Error("Activity is no longer loaded")
+  feeds.delete(key)
+  feeds.set(key, feed)
+  return activityView(feed, look)
 }

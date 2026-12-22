@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { activityView, changeLines, currencyAt, leadingLine, foldTitle, outcomeLine, loadActivity, loadActivityChange, pastAction, readActivity, readKey, readRefused, recordedType, type ActivityEntry, type ActivityFeed, type ActivityLook, type ActivityQuery, type ActivityRow } from "../exact/activity.ts"
+import { activityView, keepFeed, keptView, changeLines, currencyAt, leadingLine, foldTitle, outcomeLine, loadActivity, loadActivityChange, pastAction, readActivity, readKey, readRefused, recordedType, type ActivityEntry, type ActivityFeed, type ActivityLook, type ActivityQuery, type ActivityRow } from "../exact/activity.ts"
 import type { GeneratedObject } from "../exact/generated-model.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
 import { workSession, type Send } from "../exact/work-session.ts"
@@ -222,7 +222,7 @@ test("later pages continue from the last one and a refresh starts over", async (
 
 test("the strip counts what is listed and a chosen period filters both views", () => {
   const rows = [at("c", 100.8 * day), at("b", 100.5 * day, { kind: "refused" }), at("a", 100.1 * day)]
-  const all = activityView(feedOf(rows), look), some = activityView(feedOf(rows), { ...look, from: 100.4 * day, to: 100.6 * day })
+  const all = activityView(feedOf(rows), look), some = activityView(feedOf(rows), { ...look, from: 100.4 * day, to: 100.6 * day, view: "list" })
   expect(all.strip.bars.reduce((sum, bar) => sum + bar.count, 0)).toBe(3)
   expect(all.strip.bars.reduce((sum, bar) => sum + bar.refused, 0)).toBe(1)
   expect(some.strip).toEqual(all.strip)
@@ -245,8 +245,18 @@ test("the steps on one record are named oldest first", () => {
 
 test("ten thousand entries draw only what is near", () => {
   const rows = Array.from({ length: 10000 }, (_, place) => at("e" + place, 100.9 * day - place * 5000, { group: "" })), feed = feedOf(rows)
-  const first = activityView(feed, look), later = activityView(feed, { ...look, top: 300000 })
+  const first = activityView(feed, { ...look, view: "list" }), later = activityView(feed, { ...look, top: 300000 })
   expect([first.count, first.cut, first.days[0]!.rows.length]).toEqual([10000, true, 500])
   expect(Math.max(first.line.rows.length, later.line.rows.length)).toBeLessThan(150)
   expect(later.line.from).toBeGreaterThan(290000)
+  expect([later.days, later.first]).toEqual([[], "e0"])
+})
+
+test("a loaded page stays with its key and an old one is reported as gone", () => {
+  const feed = feedOf([at("a", 100.1 * day)]), page = keepFeed(feed)
+  expect([page.count, "days" in page, keptView(page.key, look).first]).toEqual([1, false, "a"])
+  for (let more = 0; more < 7; more++) keepFeed(feed)
+  expect(keptView(page.key, look).count).toBe(1)
+  for (let more = 0; more < 8; more++) keepFeed(feed)
+  expect(() => keptView(page.key, look)).toThrow("no longer loaded")
 })

@@ -50,8 +50,9 @@ shape ActivityDay
   rows: ActivityRow[]
 
 shape ActivityFeed
+  key: string
+  count: number
   state: string
-  days: ActivityDay[]
   more: bool
   stopped: string
   type: string
@@ -77,6 +78,7 @@ shape ActivityShown
   line: TimelineData
   strip: StripData
   days: ActivityDay[]
+  first: string
   cut: bool
   count: number
   views: Options
@@ -356,7 +358,7 @@ component ActivityChange
     else
       ActivityPane(detail=detail, busy=pending(detail), retry=retry, openRecord=openRecord, explain=explain)
 
-fn brokenFeed(): ActivityFeed = ActivityFeed(state="unavailable", days=[], more=false, stopped="", type="", whole=false, refusals=false, from=0, to=0, objects=[], actions=[], people=[])
+fn brokenFeed(): ActivityFeed = ActivityFeed(key="", count=0, state="unavailable", more=false, stopped="", type="", whole=false, refusals=false, from=0, to=0, objects=[], actions=[], people=[])
 
 component RecordChanges
   props
@@ -368,7 +370,7 @@ component RecordChanges
   state top = 0
   resource writing = exactPage() as shape Writing
   resource feed = workActivity(pin, ActivityQuery(type=type, id=record, person="", action="", result="", period="", pages=pages, locale=writing.lang)) as shape ActivityFeed else empty()
-  resource shown = activityView(feed, ActivityLook(open=[], top=top, from=0, to=0, sure=false, grouped=false, view="", locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
+  resource shown = activityView(feed.key, ActivityLook(open=[], top=top, from=0, to=0, sure=false, grouped=false, view="", locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
   action older
     pages = min(100, pages * 2)
   action retry
@@ -382,11 +384,11 @@ component RecordChanges
       top = e.at
   view
     column min-width=0 margin-inline="-1rem" testId="record-activity"
-      if failed(feed) or (feed.state != "" and feed.state != "ready")
-        ActivityList(feed=(failed(feed) ? brokenFeed() : feed), days=[], cut=false, chosen="", busy=pending(feed), open=open, older=older, retry=retry)
+      if failed(feed) or failed(shown) or (feed.state != "" and feed.state != "ready")
+        ActivityList(feed=(failed(feed) or failed(shown) ? brokenFeed() : feed), days=[], cut=false, chosen="", busy=pending(feed), open=open, older=older, retry=retry)
       else if feed.state == ""
         ActivityLoading()
-      else if feed.days.length == 0
+      else if feed.count == 0
         text t("No changes to show.") font="type.row" color="ink.muted" role="status" padding="space.xl" testId="activity-empty"
       else
         Timeline(data=shown.line, label=t("Activity"), selected="", against="", follow=false, fit=true, act=event, tid="record-line")
@@ -421,10 +423,9 @@ component ActivityScreen
   resource writing = exactPage() as shape Writing
   resource feed = workActivity(pin, ActivityQuery(type=type, id="", person=person, action=act, result=result, period=period, pages=pages, locale=writing.lang)) as shape ActivityFeed else empty()
   derive plain = person == "" and act == "" and type == "" and result == ""
-  resource shown = activityView(feed, ActivityLook(open=folds, top=top, from=from, to=to, sure=plain, grouped=true, view=mode, locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
+  resource shown = activityView(feed.key, ActivityLook(open=folds, top=top, from=from, to=to, sure=plain, grouped=true, view=mode, locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
   derive listing = mode == "list" and !compact
-  derive firstKey = match first(shown.days) { case some(day) => match first(day.rows) { case some(entry) => entry.id, case none => "" }, case none => "" }
-  derive chosen = selected != "" ? selected : compact ? "" : firstKey
+  derive chosen = selected != "" ? selected : compact ? "" : shown.first
   derive filtered = type != "" or person != "" or act != "" or result != "" or period != ""
   action settle
     pages = 1
@@ -549,9 +550,9 @@ component ActivityScreen
               text t("Changes with hidden details are left out while you filter by person or action.") font="type.meta" color="ink.muted" role="status" padding="space.md space.xl" flex-shrink=0 overflow-wrap="anywhere"
             if !failed(feed) and feed.state == ""
               ActivityLoading()
-            else if failed(feed) or feed.state != "ready" or listing or (current(shown) and shown.count == 0)
+            else if failed(feed) or failed(shown) or feed.state != "ready" or listing or (current(shown) and shown.count == 0)
               scroll flex=1 min-height=0 min-width=0
-                ActivityList(feed=(failed(feed) ? brokenFeed() : feed), days=shown.days, cut=shown.cut, chosen=chosen, busy=pending(feed), open=open, older=older, retry=retry)
+                ActivityList(feed=(failed(feed) or failed(shown) ? brokenFeed() : feed), days=shown.days, cut=shown.cut, chosen=chosen, busy=pending(feed), open=open, older=older, retry=retry)
             else
               Timeline(data=shown.line, label=t("Activity"), selected=chosen, against="", follow=false, fit=false, act=event, tid="activity-line")
               ActivityMore(feed=feed, cut=false, busy=pending(feed), older=older)
