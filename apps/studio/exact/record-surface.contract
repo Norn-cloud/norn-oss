@@ -80,6 +80,13 @@ shape DetailLines
   items: DetailLine[]
   more: DetailLine[]
 
+shape DetailBar
+  id: string
+  label: string
+  shown: string
+  share: number
+  tone: string
+
 shape DetailSecret
   id: string
   label: string
@@ -95,6 +102,7 @@ shape DetailLayers
   limit: LimitData
   parts: PartsData
   marks: MarksData
+  bars: DetailBar[]
   secrets: DetailSecret[]
   steps: DetailStep[]
   dates: DatesData
@@ -310,12 +318,27 @@ component RecordSteps
               if step.by != "" or step.at != ""
                 text [step.by, step.at].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
+component CompareBars
+  props
+    bars: DetailBar[]
+  view
+    column gap="space.md" min-width=0 role="list" testId="record-bars"
+      for bar in bars key=bar.id
+        column gap="space.xs" min-width=0 role="listitem" testId=`record-bar-${bar.id}`
+          row gap="space.lg" justify-content="space-between" align-items="baseline" min-width=0
+            text bar.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            text bar.shown font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr"
+          view height="space.md" border-radius="radius.pill" overflow="hidden" background-color="viz.track" aria-hidden=true
+            view width=`${bar.share}%` height="space.md" border-radius="radius.pill" background-color=vizColor(bar.tone)
+
 component RecordFigure
   props
     layers: DetailLayers
     canReveal: string[]
     reveal: action
   view
+    if layers.bars.length > 0
+      CompareBars(bars=layers.bars)
     if layers.visual == "limit"
       LimitBar(data=layers.limit, label=layers.label, limitLabel=t("Limit"), tid="record-figure")
     else if layers.visual == "part"

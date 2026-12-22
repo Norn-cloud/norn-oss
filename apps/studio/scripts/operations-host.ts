@@ -50,6 +50,7 @@ export type OperationsHostUser = {
   name: string
   note?: string
   opens?: boolean
+  listed?: boolean
   workspaceRoles: Record<string, string[]>
 }
 

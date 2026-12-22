@@ -80,6 +80,7 @@ export type GeneratedAction = {
   writes: string[]
   refusals: { code: string; message: string }[]
   limits: RuleLimit[]
+  standing: RuleLimit[]
   saved: SavedValue[]
   moves: { binding: string; property: string; from: string; to: string; back: boolean }[]
   effects: WorkEffect[]
@@ -142,6 +143,7 @@ export const AppletSpecSchema = Schema.Struct({
       facts: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimits.facts))),
       icons: Schema.optionalKey(Schema.Record(Field, Label)),
       trend: Schema.optionalKey(Schema.Struct({ field: Field, by: Field })),
+      compare: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(2), Schema.isMaxLength(4))),
       running: Schema.optionalKey(Schema.Struct({ field: Field, states: Schema.Record(Schema.String, Schema.Struct({ since: Field, seconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })), late: Schema.String })) })),
     })),
     hidden: Schema.optionalKey(Schema.Boolean),
@@ -425,7 +427,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
       entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [],
-      detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
+      detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, compare: [...override?.detail?.compare ?? []], made: [], stamped: [] },
       running: override?.detail?.running ?? null,
     })
   }
@@ -459,14 +461,15 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const known = evidence.actions.get(id)
     const saved = (known?.saved ?? []).filter(item => shownPlace(objects, bindings, item))
     const needs = (known?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other)))
-    const limits = (known?.limits ?? []).filter(limit => [...leaves(limit.value), ...leaves(limit.bound)].every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) &&
-      (!limit.field || objects.get(limit.field.type)?.fields.some(field => field.key === limit.field!.property && !field.marking)))
+    const readable = (limit: RuleLimit) => [...leaves(limit.value), ...leaves(limit.bound)].every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) &&
+      (!limit.field || objects.get(limit.field.type)?.fields.some(field => field.key === limit.field!.property && !field.marking))
+    const limits = (known?.limits ?? []).filter(readable), standing = (known?.standing ?? []).filter(limit => limit.field && readable(limit))
     const moves = saved.flatMap(({ binding, property, value }) => {
       const from = needs.find(need => need.binding === binding && need.property === property && !need.other && !need.not)?.value
       return typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : []
     })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
-      needs, limits, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
+      needs, limits, standing, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
@@ -827,12 +830,12 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
         if (!enumValues(object.fields.find(entry => entry.key === field)?.type ?? { kind: "text" }).includes(value)) throw Error("The applet cannot mark how " + type + " was entered with " + field)
         if (Object.keys(labels ?? {}).some(key => !fields.has(key))) throw Error("The applet names a field that " + type + " does not have")
       }
-      const { lead, visual, facts = [], icons = {}, trend, running } = item.detail ?? {}
-      if ([...lead ? [lead] : [], ...facts, ...Object.keys(icons), ...trend ? [trend.field, trend.by] : []].some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
+      const { lead, visual, facts = [], icons = {}, trend, compare = [], running } = item.detail ?? {}
+      if ([...lead ? [lead] : [], ...facts, ...compare, ...Object.keys(icons), ...trend ? [trend.field, trend.by] : []].some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
       if (visual && visual !== "none" && !object.measures.some(measure => measure.kind === visual)) throw Error("Nothing in " + type + " can be drawn as " + visual)
       const told = running ? enumValues(object.fields.find(field => field.key === running.field)?.type ?? { kind: "text" }) : []
       if (running && Object.entries(running.states).some(([state, { since, late }]) => !told.includes(state) || !told.includes(late) || Object.hasOwn(running.states, late) || plain(object.fields.find(field => field.key === since)?.type ?? { kind: "text" }).kind !== "instant")) throw Error("The applet cannot tell when " + type + " is running from " + running.field)
-      if ([lead, trend?.field, trend?.by].some(key => object.fields.find(field => field.key === key)?.marking)) throw Error("A protected value cannot lead " + type)
+      if ([lead, trend?.field, trend?.by, ...compare].some(key => object.fields.find(field => field.key === key)?.marking)) throw Error("A protected value cannot lead " + type)
       if ([...item.columns ?? [], ...item.sort ? [item.sort.field] : []].some(field => !fields.has(field)))
         throw Error("The applet names a field that " + type + " does not have")
       if (item.primary && !full.actions.some(action => action.id === item.primary && action.bindings.some(b => b.objectType === type)))
