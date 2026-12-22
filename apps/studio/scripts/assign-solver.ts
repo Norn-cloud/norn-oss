@@ -83,7 +83,7 @@ export class AssignModel {
       if (!hit.length) return
       const refused = "refused_" + at
       this.binary.add(refused)
-      wishes.push([1, refused])
+      wishes.push([wish.strength, refused])
       if (wish.want) this.add("known_people", "wish_" + at, [...hit.map((group): Term => [1, work(wish.person, group.key)]), [1, refused]], 1, null, wish.person)
       else this.add("known_people", "wish_" + at, [...hit.map((group): Term => [1, work(wish.person, group.key)]), [-hit.length, refused]], null, 0, wish.person)
     })
@@ -144,8 +144,9 @@ export function assignSolver(highs: Runtime, clock = () => performance.now()) {
       } finally { native.dispose() }
     }
     const model = new AssignModel(p), money = p.people.every(person => person.rate !== null), spend: AssignAim = money ? "cost" : "overtime"
-    const size = { variables: model.binary.size + model.whole.size + model.aims.get("overtime")!.length + 1, integers: model.binary.size + model.whole.size, rows: model.rows.length, entries: model.rows.reduce((sum, row) => sum + row.terms.length, 0) }
-    const ends = (state: AssignResult["state"], more: Partial<AssignResult> = {}): AssignResult => ({ state, options: [], tradeoff: [], conflict: [], irreducible: false, fixes: [], size, seconds: (clock() - started) / 1000, solves, engine: "HiGHS " + highs.version.string, model: model.text(model.aims.get(spend)!), ...more })
+    const size = { variables: model.binary.size + model.whole.size + model.aims.get("overtime")!.length + 1, integers: model.binary.size + model.whole.size, rows: model.rows.length, entries: model.rows.reduce((sum, row) => sum + row.terms.length, 0),
+      families: [...Map.groupBy(model.rows, row => row.group.rule === "known_people" ? "measure" as const : row.group.rule)].map(([rule, rows]) => ({ rule, rows: rows.length })) }
+    const ends = (state: AssignResult["state"], more: Partial<AssignResult> = {}): AssignResult => ({ state, options: [], tradeoff: [], conflict: [], irreducible: false, fixes: [], size, seconds: (clock() - started) / 1000, solves, engine: "HiGHS " + highs.version.string, method: "Mixed-integer linear program, branch and bound, one aim after another", model: model.text(model.aims.get(spend)!), ...more })
     const option = (id: AssignOption["id"], order: AssignAim[]): AssignOption | Run => {
       const phases: AssignPhase[] = [], limits: Limit[] = []
       let cells: AssignCell[] = [], first: Run | null = null
@@ -161,7 +162,7 @@ export function assignSolver(highs: Runtime, clock = () => performance.now()) {
       if (!phases.length) return first!
       const wrong = breaks(p, cells)
       if (wrong.length) throw Error("The solver returned a schedule that breaks " + wrong[0]!.rule)
-      return { id, standing: phases.length === order.length && phases.every(phase => phase.status === "Optimal") ? "proved" : "found", cells, score: score(p, cells), phases }
+      return { id, standing: phases.length === order.length && phases.every(phase => phase.status === "Optimal") ? "proved" : "found", gap: phases.find(phase => phase.status !== "Optimal")?.gap ?? 0, cells, score: score(p, cells), phases }
     }
     const options: AssignOption[] = []
     for (const [id, order] of [["cheapest", [spend, "changes", "wishes"]], ["calmest", ["changes", spend, "wishes"]], ["fairest", ["burden", "wishes", spend]]] as const) {
@@ -173,10 +174,10 @@ export function assignSolver(highs: Runtime, clock = () => performance.now()) {
     const low = options.find(item => item.id === "calmest"), cheap = options.find(item => item.id === "cheapest"), tradeoff: AssignResult["tradeoff"] = []
     if (money && low && cheap) {
       const span = cheap.score.changes - low.score.changes, steps = Math.min(5, Math.max(0, span - 1))
-      const points = new Map([[low.score.changes, { cost: low.score.cost!, standing: low.standing }], [cheap.score.changes, { cost: cheap.score.cost!, standing: cheap.standing }]])
+      const points = new Map([[low.score.changes, { cost: low.score.cost!, standing: low.standing, cells: low.cells }], [cheap.score.changes, { cost: cheap.score.cost!, standing: cheap.standing, cells: cheap.cells }]])
       for (let at = 1; at <= steps && left() > 0.3; at++) {
         const most = low.score.changes + Math.round(span * at / (steps + 1)), found = points.has(most) ? null : run(model, model.aims.get("cost")!, [{ aim: "changes", most }])
-        if (found?.solved) { const made = score(p, found.cells), held = points.get(made.changes); if (!held || made.cost! < held.cost) points.set(made.changes, { cost: made.cost!, standing: found.proved ? "proved" : "found" }) }
+        if (found?.solved) { const made = score(p, found.cells), held = points.get(made.changes); if (!held || made.cost! < held.cost) points.set(made.changes, { cost: made.cost!, standing: found.proved ? "proved" : "found", cells: found.cells }) }
       }
       tradeoff.push(...[...points].map(([changes, point]) => ({ changes, ...point })).sort((a, b) => a.changes - b.changes))
     }

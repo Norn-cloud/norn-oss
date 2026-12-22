@@ -4,6 +4,7 @@ use OptionControl, OptionPicker, Options, PickItem, Workspace, WorkspaceFrame, P
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
 use DecidePage from "./decide.contract"
+use SchedulePage from "./assign.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
@@ -721,6 +722,8 @@ component WorkSpace
                   case some(app)
                     if app.view == "plan"
                       DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit)
+                    else if app.view == "schedule"
+                      SchedulePage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected)
                     else if app.view == "budget"
                       BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit)
                     else

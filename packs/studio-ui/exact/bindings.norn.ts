@@ -47,9 +47,9 @@ export const BindingCatalog = Norn.object(studio, {
         : true)),
     planning_screens: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
       ok && (op.name === "loadPlan" || op.name === "previewPlan" || op.name === "checkPlan" || op.name === "applyPlan" ||
-        op.name === "loadBudget" || op.name === "previewBudget" || op.name === "actBudget"
+        op.name === "loadBudget" || op.name === "previewBudget" || op.name === "actPlan"
         ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
-          (op.name === "applyPlan" || op.name === "actBudget" ? op.effect === "action" : op.effect === "read")
+          (op.name === "applyPlan" || op.name === "actPlan" ? op.effect === "action" : op.effect === "read")
         : true)),
     signed_in_views: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
       ok && (op.name === "studioAccess" || op.name === "installedViews" || op.name === "reportEvidence" ||

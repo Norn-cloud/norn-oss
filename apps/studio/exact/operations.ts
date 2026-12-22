@@ -81,8 +81,8 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
   const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
-  const plans = [...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) => ({id,title:label,accent:"indigo",initialFilter:"",view,
-    space:active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))?.space ?? label,icon:view === "budget" ? "chart" : "flows"}))
+  const plans = [...active.schedules.map(item => ({...item,view:"schedule"})),...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) => ({id,title:label,accent:"indigo",initialFilter:"",view,
+    space:active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))?.space ?? label,icon:view === "schedule" ? "calendar" : view === "budget" ? "chart" : "flows"}))
   const listed = [...plans,...active.pages.map(({id,title,accent}) => {
     const generated = active.generatedApps.find(app => app.id === id)
     if (generated) return {id,title,accent,view:"",initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}

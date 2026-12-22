@@ -14,19 +14,19 @@ export type AssignProblem = {
 }
 export type AssignRule = "right_skill" | "not_away" | "not_unavailable" | "enough_rest" | "weekly_hours" | "night_limit" | "rest_between_weeks" | "one_person_per_place" | "every_place_counted" | "known_people"
 export type AssignBreak = { rule: AssignRule; person: number; place: number; other: number; is: number; limit: number }
-export type AssignScore = { cost: number | null; overtime: number; changes: number; burden: number; wishes: number; refused: number; open: number }
+export type AssignScore = { cost: number | null; overtime: number; changes: number; burden: number; wishes: number; refused: number; missed: number; open: number }
 export type AssignStanding = "proved" | "found"
 export type AssignPhase = { aim: AssignAim; status: string; value: number; bound: number; gap: number; seconds: number; nodes: number }
 export type AssignAim = "cost" | "overtime" | "changes" | "burden" | "wishes"
-export type AssignOption = { id: "cheapest" | "calmest" | "fairest"; standing: AssignStanding; cells: AssignCell[]; score: AssignScore; phases: AssignPhase[] }
+export type AssignOption = { id: "cheapest" | "calmest" | "fairest"; standing: AssignStanding; gap: number; cells: AssignCell[]; score: AssignScore; phases: AssignPhase[] }
 export type AssignGroup = { rule: "cover" | AssignRule; person: number; day: number; shift: number; skill: number }
 export type AssignFix = { kind: "open" | "hours" | "nights" | "rest" | "ask"; amount: number; standing: AssignStanding; cells: AssignCell[]; where: AssignBreak[]; open: number[] }
-export type AssignSize = { variables: number; integers: number; rows: number; entries: number }
+export type AssignSize = { variables: number; integers: number; rows: number; entries: number; families: { rule: AssignGroup["rule"] | "measure"; rows: number }[] }
 export type AssignResult = {
   state: "solved" | "impossible" | "unknown"
-  options: AssignOption[]; tradeoff: { changes: number; cost: number; standing: AssignStanding }[]
+  options: AssignOption[]; tradeoff: { changes: number; cost: number; standing: AssignStanding; cells: AssignCell[] }[]
   conflict: AssignGroup[]; irreducible: boolean; fixes: AssignFix[]
-  size: AssignSize; seconds: number; solves: number; engine: string; model: string
+  size: AssignSize; seconds: number; solves: number; engine: string; method: string; model: string
 }
 
 export const placeGroup = (place: AssignPlace) => `${place.day}-${place.shift}-${place.skill}`
@@ -96,8 +96,8 @@ export function score(p: AssignProblem, cells: readonly AssignCell[]): AssignSco
     burden = Math.max(burden, places.filter(place => place.shift === p.nightShift || place.day > 4).length)
     cost = cost === null || person.rate === null ? null : cost + Math.round(person.rate * (worked * 10000 + extra * p.overtime + night * p.nightBonus) / 600000)
   }
-  const refused = p.wishes.filter(wish => wishRefusal(wish, (byPerson.get(wish.person) ?? []).map(cell => p.places[cell.place]!))).length
-  return { cost, overtime, changes: cells.length - kept(p, cells), burden, wishes: p.wishes.length, refused, open: p.places.length - new Set(cells.map(cell => cell.place)).size }
+  const refused = p.wishes.filter(wish => wishRefusal(wish, (byPerson.get(wish.person) ?? []).map(cell => p.places[cell.place]!)))
+  return { cost, overtime, changes: cells.length - kept(p, cells), burden, wishes: p.wishes.length, refused: refused.length, missed: refused.reduce((sum, wish) => sum + wish.strength, 0), open: p.places.length - new Set(cells.map(cell => cell.place)).size }
 }
 
 export function greedy(p: AssignProblem): AssignCell[] {

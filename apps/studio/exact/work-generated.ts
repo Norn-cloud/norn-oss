@@ -274,9 +274,9 @@ const memberOptions = (people: Readonly<Record<string, readonly { id: string; na
 
 type Rows = ReadonlyMap<string, readonly CellRow[]>
 export function approves(object: GeneratedObject, action: GeneratedAction) {
-  const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
-  return !!own && [...action.separation, ...action.apart.map(place => place.property)].some(property => object.fields.some(field => field.key === property)) &&
-    (!!transitionFor(object, action)?.from.length || action.needs.some(need => need.binding === own.name && !need.other))
+  const own = action.bindings.filter(binding => binding.mode !== "produce" && binding.objectType === object.type).map(binding => binding.name)
+  return !!own.length && [...action.separation, ...action.apart.map(place => place.property)].some(property => object.fields.some(field => field.key === property)) &&
+    (!!transitionFor(object, action)?.from.length || action.needs.some(need => own.includes(need.binding) && !need.other))
 }
 
 export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "clock" | "locale"> }

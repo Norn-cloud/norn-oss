@@ -1,3 +1,4 @@
+import { AssignSpecSchema, projectAssign, readableAssigns, type GeneratedAssign } from "./assign-model.ts"
 import { BudgetSpecSchema, projectBudget, readableBudgets, type GeneratedBudget } from "./budget-model.ts"
 import * as Schema from "effect/Schema"
 import { decodeStrict } from "./studio-schema.ts"
@@ -103,6 +104,7 @@ export type MemberModel = {
   locales: string[]
   decisions: GeneratedDecision[]
   budgets: GeneratedBudget[]
+  schedules: GeneratedAssign[]
 }
 
 export type MemberLabels = { format: "norn-member-labels/1"; revision: string; area: string; locale: string; labels: Record<string, string> }
@@ -143,6 +145,7 @@ export const AppletSpecSchema = Schema.Struct({
     history: Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 8 })),
   })).check(Schema.isMaxLength(8))),
   budgets: Schema.optionalKey(Schema.Array(BudgetSpecSchema).check(Schema.isMaxLength(8))),
+  schedules: Schema.optionalKey(Schema.Array(AssignSpecSchema).check(Schema.isMaxLength(8))),
 })
 export type AppletSpec = typeof AppletSpecSchema.Type
 
@@ -301,6 +304,7 @@ function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Re
       ...Object.entries(action.inputs ?? {}).map(([key, label]) => ["input:" + id + "." + key, label] as [string, typeof label])]),
     ...(item.decisions ?? []).map(decision => ["decision:" + decision.id, decision.label] as [string, typeof decision.label]),
     ...(item.budgets ?? []).map(budget => ["budget:" + budget.id, budget.label] as [string, typeof budget.label]),
+    ...(item.schedules ?? []).map(schedule => ["schedule:" + schedule.id, schedule.label] as [string, typeof schedule.label]),
   ])
 }
 
@@ -455,7 +459,8 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   })
   const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).map(decision => projectDecision(decision, rows, objects, actions, word)))
   const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).map(budget => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id))))
-  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets }
+  const schedules = (spec ?? []).flatMap(item => (item.schedules ?? []).map(schedule => projectAssign(schedule, objects, actions, word("schedule:" + schedule.id) ?? humanLabel(schedule.id))))
+  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets, schedules }
 }
 
 type InputScope = {
@@ -617,7 +622,7 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
     .filter(domain => domain.objects.length)
   const decisions = full.decisions.filter(decision => [decision.population, decision.plan.object, decision.rates.object].every(type => reads.has(type)))
     .map(decision => ({ ...decision, canApply: actions.some(action => action.id === decision.action) }))
-  return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets: readableBudgets(full.budgets, reads, actions) }
+  return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets: readableBudgets(full.budgets, reads, actions), schedules: readableAssigns(full.schedules, reads, actions, objects) }
 }
 
 function inputProperty(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], key: string) {
@@ -645,6 +650,7 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
     }
     for (const decision of model.decisions) add("decision:" + decision.id)
     for (const budget of model.budgets) add("budget:" + budget.id)
+    for (const schedule of model.schedules) add("schedule:" + schedule.id)
     return { format: "norn-member-labels/1", revision, area, locale, labels }
   }
   const objects = new Map(model.objects.map(object => [object.type, object]))
@@ -687,6 +693,7 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
     domains: model.domains.map(domain => ({ ...domain, label: word("domain:" + domain.id, domain.label) })),
     decisions: model.decisions.map(decision => ({ ...decision, label: word("decision:" + decision.id, decision.label) })),
     budgets: model.budgets.map(budget => ({ ...budget, label: word("budget:" + budget.id, budget.label) })),
+    schedules: model.schedules.map(schedule => ({ ...schedule, label: word("schedule:" + schedule.id, schedule.label) })),
     objects: model.objects.map(object => ({ ...object,
       label: word("objectType:" + object.type, object.label),
       plural: word("plural:" + object.type, word("objectType:" + object.type, object.plural)),
@@ -719,7 +726,7 @@ export function eligiblePeople(artifacts: readonly unknown[], roles: readonly st
 
 export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
   const spec = decodeStrict(AppletSpecSchema, raw)
-  const planned = [...spec.decisions ?? [], ...spec.budgets ?? []].map(item => item.id)
+  const planned = [...spec.decisions ?? [], ...spec.budgets ?? [], ...spec.schedules ?? []].map(item => item.id)
   if (new Set(planned).size !== planned.length) throw Error("The applet names a plan twice")
   if (artifacts) {
     projectModel(artifacts, [spec])

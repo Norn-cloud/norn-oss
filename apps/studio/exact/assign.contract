@@ -1,0 +1,551 @@
+use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
+use OptionControl, Options, Choice, StatusPill from "./registry.contract"
+use ActionToast, ActionRefusal, ActionStatus from "./action.contract"
+use Skeleton, SkeletonBlock from "./shell.contract"
+use Chart, ChartData from "./chart.contract"
+use PlanCount, PlanBase from "./decide.contract"
+use Schedule, ScheduleData, ScheduleAnswer, ScheduleEvent from "./schedule.contract"
+
+shape ScheduleWords
+  open: string
+  away: string
+  cost: string
+  changes: string
+  plan: string
+  broken: string
+
+shape ScheduleAsk
+  week: string
+  chosen: string
+  cells: string
+  out: string[]
+  most: number
+  answer: string
+  reason: string
+  words: ScheduleWords
+  locale: string
+
+shape ScheduleOption
+  id: string
+  standing: string
+  gap: string
+  cost: string
+  costMore: string
+  costLess: string
+  changes: number
+  refused: number
+  wishes: number
+  burden: number
+  overtime: string
+  open: number
+  chosen: bool
+  edited: bool
+
+shape ScheduleFigure
+  id: string
+  text: string
+
+shape SchedulePhase
+  option: string
+  aim: string
+  status: string
+  figures: ScheduleFigure[]
+
+shape ScheduleRule
+  key: string
+  rule: string
+  name: string
+  day: string
+  shift: string
+  skill: string
+  otherDay: string
+  otherShift: string
+  hours: string
+  limit: string
+  busy: bool
+  count: number
+
+shape ScheduleFix
+  kind: string
+  amount: number
+  proved: bool
+  usable: bool
+  cells: string
+  where: ScheduleRule[]
+
+shape ScheduleWeek
+  id: string
+  label: string
+
+shape ScheduleFamily
+  rule: string
+  rows: number
+
+shape SchedulePerson
+  id: string
+  name: string
+  out: bool
+
+shape SchedulePlan
+  state: string
+  week: string
+  weeks: ScheduleWeek[]
+  stage: string
+  by: string
+  when: string
+  returned: string
+  gapReason: string
+  title: string
+  people: number
+  places: number
+  schedule: ScheduleData
+  current: ScheduleOption
+  shown: ScheduleOption
+  options: ScheduleOption[]
+  outcome: string
+  proved: bool
+  phases: SchedulePhase[]
+  variables: number
+  integers: number
+  rows: number
+  entries: number
+  families: ScheduleFamily[]
+  seconds: string
+  solves: number
+  engine: string
+  method: string
+  model: string
+  conflict: ScheduleRule[]
+  irreducible: bool
+  fixes: ScheduleFix[]
+  tradeoff: ChartData
+  problems: ScheduleRule[]
+  crew: SchedulePerson[]
+  most: number
+  reach: number
+  counts: number[]
+  rest: string
+  canMake: bool
+  canEdit: bool
+  canSend: bool
+  canPublish: bool
+  canReturn: bool
+  sentByYou: bool
+  seesPay: bool
+  paid: bool
+  planable: bool
+
+shape ScheduleSolved
+  status: string
+  answer: string
+
+shape ScheduleMoved
+  status: string
+  cells: string
+  code: string
+  block: string
+  rule: ScheduleRule
+
+shape ScheduleResult
+  status: string
+  receipt: string
+  code: string
+  message: string
+  step: string
+  rule: ScheduleRule
+
+fn scheduleMissing(reason: string): string = reason == "site" ? t("Add one site with its shifts first.") : reason == "people" ? t("Add the people who work here first.") : reason == "weeks" ? t("Open a week first.") : t("Some records are hidden from you, so a complete schedule can’t be shown.")
+fn weekStage(stage: string): string = stage == "published" ? t("Published") : stage == "sent" ? t("Waiting for approval") : t("Being planned")
+fn weekTone(stage: string): string = stage == "published" ? "emerald" : stage == "sent" ? "amber" : "neutral"
+fn wayName(id: string, paid: bool): string = id == "cheapest" ? (paid ? t("Lowest cost") : t("Least overtime")) : id == "calmest" ? t("Fewest changes") : id == "fairest" ? t("Fairest share") : id == "own" ? t("Your version") : id == "now" ? t("Schedule now") : t("Between cost and changes")
+fn wayNote(id: string, paid: bool): string = id == "cheapest" ? (paid ? t("Then fewest changes, then wishes") : t("Then fewest changes, then wishes")) : id == "calmest" ? (paid ? t("Then lowest cost, then wishes") : t("Then least overtime, then wishes")) : id == "fairest" ? (paid ? t("Fewest nights and weekends for any one person, then wishes, then cost") : t("Fewest nights and weekends for any one person, then wishes, then overtime")) : ""
+fn standingText(o: ScheduleOption): string = o.standing == "proved" ? t("Best possible") : o.standing == "found" ? t("Best found, up to {gap} from the best possible", gap=o.gap) : o.edited ? t("Checked by the rules, not compared with the best") : ""
+fn aimName(aim: string): string = aim == "cost" ? t("Cost") : aim == "overtime" ? t("Overtime hours") : aim == "changes" ? t("Changed shifts") : aim == "burden" ? t("Most nights and weekends on one person") : t("Wishes not met, by weight")
+fn statusName(status: string): string = status == "Optimal" ? t("Optimal") : status == "Infeasible" ? t("Infeasible") : status == "Time limit" ? t("Time limit") : status
+fn familyName(rule: string): string = rule == "cover" ? t("Every place filled") : rule == "not_away" ? t("Leave") : rule == "not_unavailable" ? t("Unavailable times") : rule == "enough_rest" ? t("Rest between shifts") : rule == "rest_between_weeks" ? t("Rest next to the other weeks") : rule == "weekly_hours" ? t("Weekly hours") : rule == "night_limit" ? t("Night limit") : t("Overtime, fairness and wishes, measured")
+fn ruleText(r: ScheduleRule): string = r.rule == "not_away" or r.rule == "not_unavailable" ? t("{name} is not available on {day}.", name=r.name, day=r.day) : r.rule == "right_skill" ? t("{name} is not trained for {skill}.", name=r.name, skill=r.skill) : r.rule == "enough_rest" and r.busy ? t("{name} already works at that time on {day}.", name=r.name, day=r.day) : r.rule == "enough_rest" ? t("{name} would have {hours} hours of rest between {otherDay} {otherShift} and {day} {shift}. The rule is {limit}.", name=r.name, hours=r.hours, otherDay=r.otherDay, otherShift=r.otherShift, day=r.day, shift=r.shift, limit=r.limit) : r.rule == "weekly_hours" ? t("{name} would work {hours} hours this week. The limit is {limit}.", name=r.name, hours=r.hours, limit=r.limit) : r.rule == "night_limit" ? t("{name} would work {hours} nights. The limit is {limit}.", name=r.name, hours=r.hours, limit=r.limit) : r.rule == "rest_between_weeks" ? t("{name} would have too little rest next to the week before or after.", name=r.name) : r.rule == "one_person_per_place" ? t("Two people are on the same place.") : r.rule == "every_place_counted" ? t("Every place needs a person, or a reason to stay open.") : r.rule == "gaps_need_a_reason" ? t("Say why places stay open.") : r.rule == "safe_transport" ? t("A late shift has no transport home.") : r.rule == "too_soon" ? t("Someone would have too little rest next to the week before or after.") : t("A rule does not allow this.")
+fn clashText(r: ScheduleRule): string = r.rule == "cover" ? t("{day}, {shift}, {skill}: {count} needed", day=r.day, shift=r.shift, skill=r.skill, count=r.count) : r.rule == "not_away" or r.rule == "not_unavailable" ? t("{name}: not available", name=r.name) : r.rule == "weekly_hours" ? t("{name}: at most {limit} hours a week", name=r.name, limit=r.limit) : r.rule == "night_limit" ? t("{name}: at most {limit} nights", name=r.name, limit=r.limit) : r.rule == "enough_rest" ? t("{name}: at least {limit} hours between shifts", name=r.name, limit=r.limit) : t("{name}: rest next to the other weeks", name=r.name)
+fn fixTitle(f: ScheduleFix): string = f.kind == "open" ? (f.amount == 1 ? t("Leave 1 place open") : t("Leave {count} places open", count=f.amount)) : f.kind == "hours" ? (f.amount == 1 ? t("Allow 1 hour over the weekly limit") : t("Allow {count} hours over the weekly limit", count=f.amount)) : f.kind == "nights" ? (f.amount == 1 ? t("Allow 1 more night") : t("Allow {count} more nights", count=f.amount)) : f.kind == "ask" ? (f.amount == 1 ? t("Ask 1 person to work when not available") : t("Fill {count} shifts with people who are not available", count=f.amount)) : f.amount == 1 ? t("Allow 1 shorter rest") : t("Allow {count} shorter rests", count=f.amount)
+fn fixWhere(f: ScheduleFix): string = f.where.slice(0, 5).map(r => f.kind == "open" ? `${r.day} ${r.shift}, ${r.skill}` : `${r.name}, ${r.day} ${r.shift}`).join(" · ")
+fn solveProblem(status: string): string = status == "stale" ? t("The people, leave or week changed. Load the new facts and make the schedule again.") : status == "busy" ? t("Another schedule is being made. Try again in a moment.") : status == "unknown" ? t("No schedule was found in the time allowed, and none was ruled out. Nothing changed.") : status == "denied" ? t("You can view this schedule but not make one.") : t("The schedule couldn’t be made. Nothing changed.")
+fn stepDone(step: string): string = step == "send" ? t("The week was sent for approval. Someone else must publish it.") : step == "publish" ? t("The week is published.") : t("The week was returned to the planner.")
+
+component ScheduleFact
+  props
+    label: string
+    value: string
+    note: string
+    tid: string
+  view
+    column gap="space.xs" min-width=0 flex="1 1 7.5rem"
+      text label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      text value font="type.stat" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" testId=tid
+      text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
+
+component ScheduleTable
+  props
+    plan: SchedulePlan
+    choose: action
+  view
+    column class=Panel padding=0 overflow-x="auto"
+      table width="100%" border-spacing=0 aria-label=t("Schedules to choose from") testId="schedule-options"
+        thead
+          tr
+            for head, i in [t("Schedule")].concat(plan.paid ? [t("Cost")] : []).concat([t("Overtime hours"), t("Changed shifts"), t("Wishes met"), t("Most nights and weekends on one person")]) key=head
+              th font="type.meta" padding="space.md space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" text-align=(i == 0 ? "start" : "end") scope="col"
+                text head color="ink.muted"
+        tbody
+          for o in plan.options.concat(plan.shown.edited or plan.options.filter(x => x.chosen).length == 0 and plan.shown.id != "now" ? [plan.shown] : []) key=o.id
+            tr background-color=(o.chosen ? "surface.well" : "transparent") testId=`schedule-row-${o.id}`
+              th font="type.row" padding="space.md space.lg" text-align="start" scope="row" min-width="15rem"
+                column gap=0 min-width=0 align-items="flex-start"
+                  button press=choose(o.id) aria-pressed=o.chosen disabled=o.edited background-color="transparent" border-width=0 padding=0 cursor="pointer" color="ink.primary" font="type.strong" text-align="start" testId=`schedule-option-${o.id}`
+                    :focus-visible
+                      outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+                    text wayName(o.id, plan.paid)
+                  text [standingText(o), wayNote(o.id, plan.paid)].filter(x => x != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`schedule-standing-${o.id}`
+              if plan.paid
+                td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                  column gap=0 align-items="flex-end"
+                    text o.cost direction="ltr" color="ink.primary"
+                    text (o.costMore != "" ? t("{money} more than now", money=o.costMore) : o.costLess != "" ? t("{money} less than now", money=o.costLess) : t("same as now")) font="type.meta" color="ink.muted"
+              td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                text o.overtime direction="ltr"
+              td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                text `${o.changes}` direction="ltr"
+              td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                text `${o.wishes - o.refused} / ${o.wishes}` direction="ltr"
+              td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                text `${o.burden}` direction="ltr"
+
+component ScheduleClash
+  props
+    plan: SchedulePlan
+    take: action
+  view
+    column class=Panel gap="space.lg" role="status" testId="schedule-clash"
+      column gap="space.xs" min-width=0
+        text t("No schedule can keep every rule") font="type.stat" role="heading" aria-level=2
+        text (plan.irreducible ? t("These {count} rules clash. Take any one away and a schedule exists.", count=plan.conflict.length) : t("These {count} rules clash. A smaller set may exist: the time ran out.", count=plan.conflict.length)) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="schedule-clash-size"
+      view display="grid" grid-template-columns="repeat(auto-fill, minmax(15rem, 1fr))" gap="space.xs space.lg" min-width=0 role="list" aria-label=t("Rules that clash") testId="schedule-clash-rules"
+        for r in plan.conflict key=r.key
+          text clashText(r) font="type.row" role="listitem" min-width=0 overflow-wrap="anywhere"
+      view class=Rule
+      column gap="space.md" min-width=0
+        text t("The least that would have to change, one way at a time") font="type.section" role="heading" aria-level=3
+        for f in plan.fixes key=f.kind
+          row gap="space.md" align-items="center" min-width=0 flex-wrap="wrap" testId=`schedule-fix-${f.kind}`
+            column gap=0 min-width=0 flex="1 1 16rem"
+              text fixTitle(f) font="type.strong" overflow-wrap="anywhere"
+              text (f.proved ? fixWhere(f) : `${fixWhere(f)} · ${t("best found")}`) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            if f.usable and plan.canEdit
+              button class=PillAction press=take(f.cells) testId="schedule-fix-use"
+                text t("Use this schedule")
+        if plan.fixes.length == 0
+          text t("No single kind of change is enough.") font="type.row" color="ink.muted"
+
+component ScheduleProof
+  props
+    plan: SchedulePlan
+  state open = false
+  state copied = false
+  action toggle
+    open = !open
+  action copy
+    copyText(plan.model)
+    copied = true
+  view
+    column class=Panel gap="space.lg" min-width=0 testId="schedule-proof"
+      column gap="space.xs" min-width=0
+        text t("How it was solved") font="type.section" role="heading" aria-level=2
+        text `${plan.method} · ${plan.engine}` font="type.meta" color="ink.muted" overflow-wrap="anywhere" direction="ltr" text-align="start" testId="schedule-method"
+        text t("Data used: {people} people, {places} places, their leave, limits and wishes as they are now, and the weeks before and after.", people=plan.people, places=plan.places) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      row gap="space.lg" flex-wrap="wrap" min-width=0
+        ScheduleFact(label=t("Time"), value=t("{seconds} s", seconds=plan.seconds), note=t("{count} solves", count=plan.solves), tid="schedule-seconds")
+        ScheduleFact(label=t("Variables"), value=`${plan.variables}`, note=t("{count} whole numbers", count=plan.integers), tid="schedule-variables")
+        ScheduleFact(label=t("Rules as rows"), value=`${plan.rows}`, note=t("{count} non-zero entries", count=plan.entries), tid="schedule-rows")
+      if plan.phases.length > 0
+        column min-width=0 overflow-x="auto"
+          table width="100%" border-spacing=0 aria-label=t("Each aim the solver finished") testId="schedule-phases"
+            thead
+              tr
+                for head, i in [t("Schedule"), t("Aim"), t("Status"), t("Value"), t("Bound"), t("Gap"), t("Nodes"), t("Seconds")] key=head
+                  th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" text-align=(i < 3 ? "start" : "end") white-space="nowrap" scope="col"
+                    text head color="ink.muted"
+            tbody
+              for p in plan.phases key=`${p.option}-${p.aim}`
+                tr
+                  td font="type.row" padding="space.sm space.md" white-space="nowrap"
+                    text wayName(p.option, plan.paid)
+                  td font="type.row" padding="space.sm space.md"
+                    text aimName(p.aim)
+                  td font="type.row" padding="space.sm space.md" white-space="nowrap"
+                    text statusName(p.status)
+                  for cell in p.figures key=cell.id
+                    td font="type.row" padding="space.sm space.md" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                      text cell.text direction="ltr"
+      if plan.families.length > 0
+        view display="grid" grid-template-columns="repeat(auto-fill, minmax(14rem, 1fr))" gap="space.xs space.lg" min-width=0 role="list" aria-label=t("Rows by rule")
+          for f in plan.families key=f.rule
+            row gap="space.sm" justify-content="space-between" min-width=0 role="listitem"
+              text familyName(f.rule) font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere"
+              text `${f.rows}` font="type.meta" font-variant-numeric="tabular-nums" direction="ltr"
+      if plan.model != ""
+        row gap="space.md" align-items="center" flex-wrap="wrap"
+          button class=PillAction press=toggle aria-expanded=open testId="schedule-model-toggle"
+            text (open ? t("Hide the model") : t("Show the model"))
+          button class=PillAction press=copy testId="schedule-model-copy"
+            text (copied ? t("Copied") : t("Copy the model")) aria-live="polite"
+        if open
+          scroll max-height="24rem" min-width=0 border-radius="radius.well" background-color="surface.well" padding="space.lg" tabindex=0 role="region" aria-label=t("The model in LP format") testId="schedule-model"
+            :focus-visible
+              outline="focus.ring solid rail.focus" outline-offset=-2
+            text plan.model font="type.mono" white-space="pre" direction="ltr"
+
+component SchedulePage
+  props
+    page: string
+    title: string
+    pin: string
+    compact: bool
+    record: string
+  resource writing = exactPage() as shape Writing
+  state week = ""
+  state chosen = ""
+  state cells = ""
+  state past: string[] = []
+  state out: string[] = []
+  state most = -1
+  state answer = ""
+  state trouble = ""
+  state reason = ""
+  state checking = ""
+  state stopped = ""
+  state said = ""
+  state outcome = ""
+  state step = ""
+  state receipt = ""
+  state message = ""
+  state code = ""
+  derive words = ScheduleWords(open=t("Open places"), away=t("Not available"), cost=t("Cost"), changes=t("Changed shifts"), plan=t("Schedule"), broken=t("Breaks a rule now"))
+  derive ask = ScheduleAsk(week=(week == "" ? record : week), chosen=chosen, cells=cells, out=out, most=most, answer=answer, reason=reason, words=words, locale=writing.lang)
+  resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
+  resource plan = previewPlan(base.facts, ask) as shape SchedulePlan else empty()
+  mutation solved as shape ScheduleSolved then settleSolve
+  mutation moved as shape ScheduleMoved then settleMove
+  mutation acted as shape ScheduleResult then settleAct
+  derive making = pending(solved)
+  derive busy = pending(acted) or making or pending(moved)
+  derive ready = base.state == "ready" and plan.state == "ready"
+  derive steady = ready and current(base) and !busy
+  action clearOutcome
+    outcome = ""
+    receipt = ""
+    message = ""
+    code = ""
+    trouble = ""
+  action hush
+    checking = ""
+    stopped = ""
+    said = ""
+  action forget
+    cells = ""
+    past = []
+    hush()
+    clearOutcome()
+  action show(id: string)
+    week = id
+    chosen = ""
+    answer = ""
+    forget()
+  action choose(id: string)
+    if id != "own"
+      chosen = id
+      forget()
+  action take(next: string)
+    out = []
+    past = []
+    cells = next
+    hush()
+  action undo
+    match past.at(-1)
+      case some(last)
+        cells = last
+        past = past.slice(0, past.length - 1)
+      case none
+        cells = ""
+    hush()
+  action slideMost(value: number)
+    most = value >= plan.reach ? -1 : value
+  action settled
+    trouble = ""
+  action leaveOut(id: string)
+    out = out.includes(id) ? out.filter(x => x != id) : out.concat([id])
+    trouble = ""
+  action write(value: string)
+    reason = value
+  action again
+    forget()
+    chosen = ""
+    answer = ""
+    refresh base
+  action make
+    if steady and plan.canMake
+      forget()
+      send solved = actPlan(page, pin, base.facts, ask, "solve", "")
+  action openCost
+    if steady
+      clearOutcome()
+      send solved = actPlan(page, pin, base.facts, ask, "pay", "")
+  action settleSolve
+    match solved
+      case some(r)
+        if r.status == "solved" or r.status == "impossible" or r.status == "opened"
+          answer = r.answer
+          if r.status == "solved"
+            chosen = "calmest"
+          else if r.status == "impossible"
+            chosen = ""
+        else
+          trouble = r.status
+      case none
+        trouble = "failed"
+  action act(event: ScheduleEvent)
+    if event.kind == "move" and steady
+      hush()
+      checking = event.id
+      send moved = actPlan(page, pin, base.facts, ask, "move", `${event.id} ${event.row} ${event.start}`)
+  action settleMove
+    checking = ""
+    match moved
+      case some(r)
+        if r.status == "allowed"
+          past = past.concat([cells])
+          cells = r.cells
+          stopped = ""
+          said = ""
+        else
+          stopped = r.block
+          said = r.status == "refused" ? `${ruleText(r.rule)} ${r.code}` : r.status == "elsewhere" ? t("This shift stays on {day}. Move it to another person.", day=r.rule.day) : r.status == "stale" ? t("The people, leave or week changed. Load the new facts and try again.") : r.status == "denied" ? t("You are not allowed to change this week.") : t("The move couldn’t be checked, so it was not made.")
+      case none
+        stopped = ""
+        said = ""
+        outcome = "failed"
+  action perform(id: string)
+    if steady
+      step = id
+      send acted = actPlan(page, pin, base.facts, ask, id, "")
+  action settleAct
+    match acted
+      case some(r)
+        outcome = r.status
+        receipt = r.receipt
+        code = r.code
+        message = r.status == "refused" ? (r.rule.rule == "" and r.message != "" ? r.message : ruleText(r.rule)) : ""
+        if r.status == "confirmed"
+          week = plan.week
+          chosen = ""
+          cells = ""
+          past = []
+          reason = ""
+          hush()
+          refresh base
+      case none
+        outcome = "unknown"
+  view
+    column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
+      scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="schedule"
+        column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="110rem" margin-inline="auto" box-sizing="border-box"
+          @media (max-width: 819px)
+            padding="space.xl space.xl page.foot"
+          row align-items="center" gap="space.md" min-width=0 flex-wrap="wrap"
+            text title font="type.stat" role="heading" aria-level=1 min-width=0 overflow-wrap="anywhere"
+            if ready
+              StatusPill(label=weekStage(plan.stage), tone=weekTone(plan.stage), tid="schedule-stage")
+              OptionControl(options=Options(items=plan.weeks.map(w => Choice(owner="", short="", tone="", id=w.id, label=w.label, icon="")), pills=true), selected=plan.week, label=t("Week to show"), pick=show, tid="schedule-week")
+              row gap="space.sm" align-items="center" flex-wrap="wrap" margin-inline-start="auto" min-width=0
+                if plan.seesPay and !plan.paid and !plan.canMake
+                  button class=PillAction press=openCost disabled=!steady testId="schedule-cost"
+                    text (making ? t("Opening pay rates…") : t("Show the cost"))
+                if past.length > 0
+                  button class=PillAction press=undo disabled=!steady testId="schedule-undo"
+                    text t("Undo the move")
+                if plan.canMake
+                  button class=(plan.canSend ? PillAction : PrimaryAction) press=make disabled=!steady testId="schedule-make"
+                    text (making ? t("Making the schedule…") : plan.outcome == "" ? t("Make a schedule") : t("Make it again"))
+                if plan.canSend
+                  button class=PrimaryAction press=perform("send") disabled=(!steady or plan.shown.open > 0 and reason == "") testId="schedule-send"
+                    text (pending(acted) ? t("Sending…") : t("Send for approval"))
+                if plan.canReturn
+                  button class=PillAction press=perform("giveBack") disabled=(!steady or reason == "") testId="schedule-return"
+                    text t("Return to the planner")
+                if plan.canPublish
+                  button class=PrimaryAction press=perform("publish") disabled=!steady testId="schedule-publish"
+                    text (pending(acted) and step == "publish" ? t("Publishing…") : t("Publish the week"))
+          if base.state == "missing"
+            column gap="space.md" padding="size.row 0" align-items="center"
+              text t("A schedule needs a bit more first") font="type.stat" role="heading" aria-level=2 text-align="center"
+              text scheduleMissing(base.reason) font="type.row" color="ink.muted" text-align="center" role="status" testId="schedule-missing"
+              button class=PillAction press=again
+                text t("Check again")
+          else if failed(base) or failed(plan)
+            ActionRefusal(status="failed", reason=t("The schedule couldn’t be loaded."), code="", busy=false, again=again, tid="schedule-failed")
+          else if !ready
+            Skeleton(still=false, tid="schedule-loading")
+              SkeletonBlock(kind="field", width="100%")
+              SkeletonBlock(kind="bar", width="62%")
+              SkeletonBlock(kind="bar", width="44%")
+          else
+            if plan.returned != ""
+              text t("Returned: {reason}", reason=plan.returned) font="type.row" overflow-wrap="anywhere" role="status" testId="schedule-returned"
+            if trouble != ""
+              ActionRefusal(status=(trouble == "stale" or trouble == "denied" ? trouble : "failed"), reason=solveProblem(trouble), code="", busy=busy, again=(trouble == "stale" ? again : make), tid="schedule-trouble")
+            if plan.canMake
+              row class=Panel gap="space.xl" align-items="flex-start" flex-wrap="wrap" role="group" aria-label=t("What the schedule may do")
+                column gap="space.sm" flex="1 1 18rem" min-width=0
+                  PlanCount(label=t("Shifts that may change, at most"), unit=(most < 0 ? t("no limit") : t("of {count}", count=plan.reach)), value=(most < 0 ? plan.reach : most), high=plan.reach, counts=plan.counts, tid="schedule-most", slide=slideMost, settle=settled)
+                column gap="space.sm" flex="1 1 18rem" min-width=0
+                  text t("What if someone can’t work this week?") font="type.meta" color="ink.muted"
+                  OptionControl(options=Options(items=plan.crew.map(c => Choice(owner="", short="", tone="", id=c.id, label=c.name, icon="")), pills=false), selected="", label=t("Choose a person to leave out"), pick=leaveOut, tid="schedule-out")
+                  if out.length > 0
+                    row gap="space.sm" flex-wrap="wrap" min-width=0
+                      for c in plan.crew.filter(x => x.out) key=c.id
+                        button class=PillAction press=leaveOut(c.id) aria-label=t("Put {name} back", name=c.name) testId=`schedule-back-${c.id}`
+                          row gap="space.sm" align-items="center"
+                            text c.name
+                            image glyph("close") class=IconMicro aria-hidden=true
+                    text t("Only a trial: a schedule made this way can’t be sent.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                column gap="space.xs" flex="1 1 18rem" min-width=0
+                  text t("Always kept: {rest} hours of rest, weekly and night limits, skills, leave and unavailable times.", rest=plan.rest) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  text (plan.seesPay ? t("Making a schedule opens {count} pay rates to work out the cost. Each opening is recorded.", count=plan.people) : t("You can’t see pay, so schedules are compared by overtime hours.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-pay-note"
+            if plan.outcome == "impossible" and cells == ""
+              ScheduleClash(plan=plan, take=take)
+            else if plan.outcome == "solved"
+              ScheduleTable(plan=plan, choose=choose)
+            if plan.stage == "sent"
+              column class=Panel gap="space.lg" testId="schedule-sent"
+                text (plan.sentByYou ? t("You sent this week, so someone else must publish it.") : plan.by == "" ? t("Sent {when}. Publishing puts the whole week in place at once.", when=plan.when) : t("Sent by {name}, {when}. Publishing puts the whole week in place at once.", name=plan.by, when=plan.when)) font="type.row" overflow-wrap="anywhere" testId="schedule-sent-by"
+                row gap="space.lg" flex-wrap="wrap" min-width=0
+                  if plan.paid
+                    ScheduleFact(label=t("Cost"), value=plan.shown.cost, note=(plan.shown.costMore != "" ? t("{money} more than now", money=plan.shown.costMore) : plan.shown.costLess != "" ? t("{money} less than now", money=plan.shown.costLess) : t("same as now")), tid="schedule-sent-cost")
+                  ScheduleFact(label=t("Changed shifts"), value=`${plan.shown.changes}`, note=t("of {count}", count=plan.places), tid="schedule-sent-changes")
+                  ScheduleFact(label=t("Overtime hours"), value=plan.shown.overtime, note=t("now {value}", value=plan.current.overtime), tid="schedule-sent-overtime")
+                  ScheduleFact(label=t("Open places"), value=`${plan.shown.open}`, note=plan.gapReason, tid="schedule-sent-open")
+                if plan.canReturn
+                  input class=TextField value=reason input=write placeholder=t("Why it goes back") aria-label=t("Why it goes back") maxlength=300 min-width=0 testId="schedule-return-reason"
+            if plan.canSend and plan.shown.open > 0
+              row class=Panel gap="space.md" align-items="center" flex-wrap="wrap" min-width=0
+                text (plan.shown.open == 1 ? t("1 place stays open. Say why before you send it.") : t("{count} places stay open. Say why before you send it.", count=plan.shown.open)) font="type.row" min-width=0 overflow-wrap="anywhere"
+                input class=TextField value=reason input=write placeholder=t("Why these places stay open") aria-label=t("Why these places stay open") maxlength=300 flex="1 1 14rem" min-width=0 testId="schedule-gap-reason"
+            if plan.problems.length > 0 and plan.outcome != "impossible"
+              column class=Panel gap="space.xs" role="status" testId="schedule-problems"
+                text (plan.problems.length == 1 ? t("1 shift breaks a rule now") : t("{count} shifts break a rule now", count=plan.problems.length)) font="type.strong"
+                for r in plan.problems.slice(0, 4) key=r.key
+                  text ruleText(r) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            Schedule(schedule=plan.schedule, label=t("Shifts by person, {week}", week=plan.title), selected="", compact=compact, answer=ScheduleAnswer(id=(checking != "" ? checking : stopped), state=(checking != "" ? "checking" : stopped != "" ? "refused" : ""), text=said), act=act, tid="schedule-grid")
+            if plan.outcome != ""
+              if plan.paid and plan.outcome == "solved"
+                Chart(chart=plan.tradeoff, title=t("What fewer changes cost"), captions=[t("Schedule")], across=t("Changed shifts"), upward=t("Cost"), inspect=choose, tid="schedule-tradeoff")
+              ScheduleProof(plan=plan)
+      if outcome != ""
+        ActionToast(status=outcome, message=(outcome == "confirmed" ? stepDone(step) : outcome == "stale" ? t("The people, leave or week changed while you had this open. Nothing was saved. Load it again to go on.") : message), code=code, receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="schedule-done")
