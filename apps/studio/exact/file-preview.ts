@@ -10,7 +10,7 @@ export function fileSize(bytes: number | undefined, locale = "en"): string {
   if (bytes === undefined || !Number.isSafeInteger(bytes) || bytes < 0) return ""
   let amount = bytes, unit = 0
   while (amount >= 1000 && unit < units.length - 1) { amount /= 1000; unit++ }
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: amount < 10 && unit ? 1 : 0, numberingSystem: "latn" }).format(amount) + " " + units[unit]
+  return "\u2066" + new Intl.NumberFormat(locale, { maximumFractionDigits: amount < 10 && unit ? 1 : 0, numberingSystem: "latn" }).format(amount) + "\u00a0" + units[unit] + "\u2069"
 }
 
 export function ownPath(path: string | undefined): string {

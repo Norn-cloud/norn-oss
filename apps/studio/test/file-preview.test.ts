@@ -12,10 +12,10 @@ test("a file the reader may not open leaves nothing behind", () => {
 test("only this site's own paths are ever loaded or linked", () => {
   for (const path of ["https://elsewhere.example/a.png", "//elsewhere.example/a.png", "javascript:alert(1)", "/a\\b", "data:image/png;base64,AA"])
     expect(fileItem({ ...photo, preview: path, original: path })).toMatchObject({ preview: "", original: "" })
-  expect(fileItem(photo)).toEqual({ id: "a", name: "Crate.png", kind: "image", size: "1.2 MB", preview: "/files/a/small", original: "/files/a" })
+  expect(fileItem(photo)).toEqual({ id: "a", name: "Crate.png", kind: "image", size: "\u20661.2\u00a0MB\u2069", preview: "/files/a/small", original: "/files/a" })
 })
 
 test("a size is short and an unknown size stays blank", () => {
-  expect([fileSize(0), fileSize(999), fileSize(24_000), fileSize(5_000_000_000)]).toEqual(["0 B", "999 B", "24 KB", "5 GB"])
+  expect([0, 999, 24_000, 5_000_000_000].map(bytes => fileSize(bytes).replace(/[\u2066\u2069]/g, "").replace("\u00a0", " "))).toEqual(["0 B", "999 B", "24 KB", "5 GB"])
   expect([fileSize(undefined), fileSize(-1), fileSize(1.5)]).toEqual(["", "", ""])
 })

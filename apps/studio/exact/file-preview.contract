@@ -1,5 +1,5 @@
 use glyph, glyphDir, Writing, IconAction, IconControl, IconSmall from "./controls.contract"
-use WorkLink from "./registry.contract"
+use WorkLink, labelDirection from "./registry.contract"
 
 shape FileItem
   id: string
@@ -20,7 +20,7 @@ component RecordPicture
     icon: string
     large: bool
   state broken = ""
-  action failed
+  action failed(message: string)
     broken = picture
   view
     row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" overflow="hidden" border-radius=(picture != "" and broken != picture ? "radius.row" : "radius.pill") background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.hairline") border-width=1 border-style="solid" aria-hidden=true
@@ -43,10 +43,10 @@ component FileImage
       near = true
   action loaded
     ready = true
-  action failed
+  action failed(message: string)
     broken = true
   view
-    row position="relative" width="100%" height=(whole ? "100%" : "6rem") min-height=0 align-items="center" justify-content="center" overflow="hidden" border-radius="radius.well" background-color=(whole and ready and !broken ? "transparent" : "surface.well") intersect=seen intersect-margin="200px"
+    row position="relative" width="100%" height=(whole ? "100%" : "6rem") min-height=0 align-items="center" justify-content="center" overflow="hidden" border-radius=(whole ? 0 : "radius.well") border-width=(whole ? 0 : 1) border-style="solid" border-color="line.hairline" box-sizing="border-box" background-color=(whole and ready and !broken ? "transparent" : "surface.well") intersect=seen intersect-margin="200px"
       if file.preview != "" and near and !broken
         image file.preview width="100%" height="100%" object-fit=(whole ? "contain" : "cover") object-position=(file.kind == "pdf" ? "top" : "center") opacity=(ready ? 1 : 0) load=loaded error=failed alt=(whole ? file.name : "") testId=(whole ? "file-viewer-image" : "file-thumbnail")
       else if file.preview == "" or broken
@@ -80,15 +80,15 @@ component FilePreviews
     if files.length > 0
       row gap="space.xl" flex-wrap="wrap" min-width=0 role="list" aria-label=label testId=tid
         for file in files key=file.id
-          view role="listitem" min-width=0 max-width="100%"
-            button display="flex" flex-direction="column" gap="space.sm" width="9rem" max-width="100%" min-width=0 padding=0 border-width=0 border-radius="radius.well" background-color="transparent" color="ink.primary" text-align="start" cursor="pointer" press=show(file.id) aria-haspopup="dialog" aria-label=(file.name + ". " + fileWord(file.kind)) title=file.name testId=`file-${file.id}`
+          view role="listitem" flex="1 1 8rem" min-width=0 max-width="11rem"
+            button display="flex" flex-direction="column" gap="space.sm" width="100%" min-width=0 padding=0 border-width=0 border-radius="radius.well" background-color="transparent" color="ink.primary" text-align="start" cursor="pointer" press=show(file.id) aria-haspopup="dialog" aria-label=(file.name + ". " + fileWord(file.kind)) title=file.name testId=`file-${file.id}`
               :hover
                 opacity=0.85
               :focus-visible
                 outline="2px solid rail.focus" outline-offset=2
               FileImage(file=file, whole=false)
               column width="100%" min-width=0
-                text file.name font="type.row" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                text file.name direction=labelDirection(file.name) text-align=(writing.dir == "rtl" ? "right" : "left") font="type.row" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                 text (file.size == "" ? fileWord(file.kind) : fileWord(file.kind) + " · " + file.size) font="type.meta" color="ink.muted"
       dialog id=`${tid}-viewer` close=closed closedby="any" aria-label=label width="60rem" max-width="calc(100% - 2rem)" height="calc(100% - 4rem)" max-height="56rem" box-sizing="border-box" padding=0 border-width=0 border-radius="radius.island" overflow="hidden" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel" testId="file-viewer"
         @media (max-width: 819px)
@@ -97,8 +97,8 @@ component FilePreviews
           column width="100%" height="100%" min-height=0
             row align-items="center" gap="space.md" padding="space.md space.lg" flex-shrink=0 min-width=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
               column flex=1 min-width=0
-                text file.name font="type.section" role="heading" aria-level=2 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=file.name
-                text (files.length > 1 ? `${at + 1} / ${files.length}` : file.size == "" ? fileWord(file.kind) : fileWord(file.kind) + " · " + file.size) font="type.meta" color="ink.muted"
+                text file.name direction=labelDirection(file.name) text-align=(writing.dir == "rtl" ? "right" : "left") font="type.section" role="heading" aria-level=2 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=file.name
+                text (files.length > 1 ? `⁦${at + 1} / ${files.length}⁩` : file.size == "" ? fileWord(file.kind) : fileWord(file.kind) + " · " + file.size) font="type.meta" color="ink.muted"
               if files.length > 1
                 button class=WorkLink press=choose(at - 1) disabled=(at <= 0) aria-label=t("Previous file") title=t("Previous file") testId="file-previous"
                   image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
