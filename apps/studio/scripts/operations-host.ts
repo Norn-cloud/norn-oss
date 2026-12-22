@@ -59,6 +59,7 @@ export type OperationsWorkspace = {
   environmentId: string
   practice: boolean
   timezone?: string
+  zoneGap?: string
   sourcePaths: Record<string, string>
   studio?: StudioAccess
   firstRoles?: FirstRoles
@@ -646,7 +647,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         }
         const runtime = await studioRuntime({
           sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},publishWaitSeconds,
-          root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
+          root,dir:definitions!,target:workspace,zoneGap:workspace.zoneGap ?? "",users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),
           sign:session => signJwt(privateKey,issuer,workspace,session ?? recovery,[],30,true),
           launch:async home => {

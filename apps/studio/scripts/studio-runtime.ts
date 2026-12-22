@@ -28,7 +28,7 @@ import type { StudioSession } from "./studio-session.ts"
 
 type Runtime = {
   reports?:ReportCatalog
-  sources:readonly SourceModule[]; firstRoles:FirstRoles; publishWaitSeconds:number
+  sources:readonly SourceModule[]; firstRoles:FirstRoles; publishWaitSeconds:number; zoneGap:string
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
   launch:(home:string) => Promise<{ origin:string; close:() => Promise<void> }>
   sign:(session:StudioSession | null) => string
@@ -58,7 +58,7 @@ async function answered(url:string,init:RequestInit) {
   } catch (cause) { throw new Unanswered("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,publishWaitSeconds}: Runtime) {
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,publishWaitSeconds,zoneGap}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
@@ -329,7 +329,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
-    const view = studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy},
+    const view = studioEditor({dir,zoneGap,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy},
       {app:param("app"),section:param("section"),item:param("item")})
     if (!body) return view.panel
     let command

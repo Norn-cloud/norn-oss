@@ -16,7 +16,7 @@ const Workspace = Schema.Struct({
   people: Schema.Array(Schema.Struct({ id: Name, name: Label, note: Schema.optionalKey(Label), roles: Schema.Array(Schema.String), studio: Schema.optionalKey(Schema.Array(Duty)) })).check(Schema.isMinLength(1)),
 })
 const Project = Schema.Struct({ format: Schema.Literal("norn-project/1"), sources: Schema.Array(Schema.String).check(Schema.isMinLength(1)) })
-export type WorkspaceFolder = { root: string; id: string; name: string; opens?: string; timezone: string; people: readonly { id: string; name: string; note?: string; roles: readonly string[]; studio?: readonly string[] }[]; folders: string[]; sourcePaths: Record<string, string> }
+export type WorkspaceFolder = { root: string; id: string; name: string; opens?: string; timezone: string; zoneGap: string; people: readonly { id: string; name: string; note?: string; roles: readonly string[]; studio?: readonly string[] }[]; folders: string[]; sourcePaths: Record<string, string> }
 
 function read<S extends Schema.ConstraintDecoder<unknown>>(schema: S, file: string, excess: "error" | "ignore"): S["Type"] {
   if (!existsSync(file)) throw Error(file + " is missing")
@@ -42,11 +42,11 @@ function declaredDomain(file: string) {
 }
 
 function companyZone(file: string, declared: string | undefined, zones: ReadonlyMap<string, string>) {
-  const [first, ...others] = new Set(zones.values()), listed = [...zones].map(([namespace, zone]) => namespace + " " + zone).join(", ")
-  if (!declared && others.length) throw Error(`${file} needs a "timezone", because its modules use different ones: ${listed}`)
+  const [first = "UTC", ...others] = new Set(zones.values()), zoneGap = !declared && others.length ? [...zones].map(([namespace, zone]) => namespace + " " + zone).join(", ") : ""
   const apart = [...zones].filter(([, zone]) => zone !== declared).map(([namespace, zone]) => namespace + " " + zone).join(", ")
-  if (declared && apart) console.warn(`${file}: screens show times in ${declared}, but these modules decide what today is in another time zone: ${apart}`)
-  return declared ?? first ?? "UTC"
+  if (zoneGap) console.warn(`${file} needs a "timezone". Until it has one, times are shown in UTC, because its modules use different time zones: ${zoneGap}`)
+  if (declared && apart) console.warn(`${file}: times are shown in ${declared}, but these modules decide what today is in another time zone: ${apart}`)
+  return { timezone: declared ?? (zoneGap ? "UTC" : first), zoneGap }
 }
 
 function projectFiles(folder: string) {
@@ -75,14 +75,14 @@ export function readWorkspace(path: string): WorkspaceFolder {
     }
     catch (error) { throw Error(file + ": " + (error instanceof Error ? error.message : "is not valid")) }
   }
-  return { root, id, name, people, folders, sourcePaths, timezone: companyZone(join(root, "workspace.json"), timezone, zones), ...opens ? { opens } : {} }
+  return { root, id, name, people, folders, sourcePaths, ...companyZone(join(root, "workspace.json"), timezone, zones), ...opens ? { opens } : {} }
 }
 
 type Place = Pick<OperationsHostOptions, "home" | "port" | "origins" | "root" | "publishWaitSeconds"> & { assets: string }
-export function openWorkspace({ id: workspace, name: title, people, sourcePaths, opens, timezone }: WorkspaceFolder, { assets, ...place }: Place) {
+export function openWorkspace({ id: workspace, name: title, people, sourcePaths, opens, timezone, zoneGap }: WorkspaceFolder, { assets, ...place }: Place) {
   const holding = (duty: string) => people.filter(person => person.studio?.includes(duty)).map(person => person.id)
   return runOperationsHost({ ...place, assets: resolve(assets), definitions: join(import.meta.dir, "../exact"), pages: () => [], revision: () => workspace,
     identity: { kind: "sample" }, users: people.map(({ id, name, note, studio }) => ({ id, name, note: note ?? (studio?.includes("author") ? "build" : ""), workspaceRoles: {}, ...id === opens ? { opens: true } : {} })),
-    workspaces: [{ id: workspace, name: title, environmentId: "local", practice: true, sourcePaths, timezone, firstRoles: Object.fromEntries(people.map(({ id, roles }) => [id, [...roles]])),
+    workspaces: [{ id: workspace, name: title, environmentId: "local", practice: true, sourcePaths, timezone, zoneGap, firstRoles: Object.fromEntries(people.map(({ id, roles }) => [id, [...roles]])),
       studio: { members: people.map(person => person.id), authors: holding("author"), publishers: holding("publisher"), managers: holding("manager") } }] })
 }

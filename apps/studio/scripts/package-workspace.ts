@@ -9,6 +9,7 @@ if (!existsSync(join(studio, "web/index.html"))) throw Error("Build Studio first
 const root = join(import.meta.dir, "../../..")
 const { base = "/" } = JSON.parse(readFileSync(join(studio, "web/routes.json"), "utf8")) as { base?: string }
 const workspace = readWorkspace(company)
+if (workspace.zoneGap) throw Error("Add a \"timezone\" to " + join(workspace.root, "workspace.json") + " before you package it. Its modules use different time zones: " + workspace.zoneGap)
 let shared = workspace.root
 while (workspace.folders.some(folder => folder !== shared && !folder.startsWith(shared + "/"))) shared = dirname(shared)
 const placedCompany = "source/" + relative(shared, workspace.root)

@@ -52,6 +52,7 @@ export type TestSession = {
 
 export type StudioHost = {
   dir: string
+  zoneGap: string
   people: Person[]
   editor: Editor
   store: StudioStore
@@ -99,7 +100,9 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
   },"quiet")
 }
 
-function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install}: StudioHost) {
+const unzoned = (gap: string) => "Set one time zone for the company before you publish: add \"timezone\" to its workspace.json. Times are shown in UTC until then, because its modules use different time zones: " + gap + "."
+
+function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install,zoneGap}: StudioHost) {
   const live = store.active()
   const history = store.history(f.panel.item)
   const review = store.reviewed(editor.id,test.impact.binding)
@@ -176,7 +179,9 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
+  if (zoneGap && editor.publish) f.note(unzoned(zoneGap))
   if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
+    if (zoneGap) throw Error(unzoned(zoneGap))
     const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
     const waited = !!store.refusedInstall()
     if (waited) await install()
