@@ -1979,27 +1979,29 @@ component WorkRecord
               button class=WorkButton press=back align-self="flex-start"
                 text t("Return to queue")
             case some(record)
-              row gap="space.lg" align-items="center" min-width=0 flex-wrap="wrap"
-                match first(record.layers)
-                  case some(l)
-                    RecordHeading(icon=l.icon, says=(working and l.turn == "decide" ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel, leadField=l.leadField, explain=explainField)
-                  case none
-                    WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, owner=record.owner, sample=false)
-                      if record.status != ""
-                        OriginValue(label=(t("Status") + ": " + record.status), press=explainField("@status"), tid="origin-of-status")
-                          view class=Dot background-color=vizColor(record.tone) flex-shrink=0 aria-hidden=true
-                          text record.status font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" testId="work-status"
-                row gap=9 align-items="center" flex-wrap="wrap" min-width=0
-                  if !importing and (offer == "" or chosenAt != info.stamp)
-                    if record.intake != ""
-                      button class=WorkPrimary press=intake testId="request-import"
-                        text record.intake
-                    match first(record.layers)
-                      case some(l)
-                        RecordActions(steps=(working ? [] : info.offers.filter(o => !o.reveal)), onward=(working ? [] : l.onward), tryable=(tryable.length > 0 and tab != "whatif"), choose=choose, visit=visit, explore=nextTab("whatif"))
-                      case none
-                        WorkOffers(steps=info.offers, choose=choose)
-                  if !compact
+              row gap="space.lg" align-items="flex-start" min-width=0
+                row gap="space.lg" align-items="center" min-width=0 flex-wrap="wrap" flex=1
+                  match first(record.layers)
+                    case some(l)
+                      RecordHeading(icon=l.icon, says=(working and l.turn == "decide" ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel, leadField=l.leadField, explain=explainField)
+                    case none
+                      WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, owner=record.owner, sample=false)
+                        if record.status != ""
+                          OriginValue(label=(t("Status") + ": " + record.status), press=explainField("@status"), tid="origin-of-status")
+                            view class=Dot background-color=vizColor(record.tone) flex-shrink=0 aria-hidden=true
+                            text record.status font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" testId="work-status"
+                  row gap=9 align-items="center" flex-wrap="wrap" min-width=0
+                    if !importing and (offer == "" or chosenAt != info.stamp)
+                      if record.intake != ""
+                        button class=WorkPrimary press=intake testId="request-import"
+                          text record.intake
+                      match first(record.layers)
+                        case some(l)
+                          RecordActions(steps=(working ? [] : info.offers.filter(o => !o.reveal)), onward=(working ? [] : l.onward), tryable=(tryable.length > 0 and tab != "whatif"), choose=choose, visit=visit, explore=nextTab("whatif"))
+                        case none
+                          WorkOffers(steps=info.offers, choose=choose)
+                if !compact
+                  row gap=9 align-items="center" flex-shrink=0 min-height=44
                     if inbox
                       button class=WorkLink press=back aria-label=(t("Open in") + " " + title) title=(t("Open in") + " " + title)
                         text title font="type.meta" overflow-wrap="anywhere"

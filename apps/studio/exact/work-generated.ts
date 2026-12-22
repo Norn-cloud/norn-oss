@@ -1,7 +1,7 @@
 import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
-import { formatNumber, humanize, localDate, localDayOf, localInstant, stageLabel } from "./record-model.ts"
+import { formatNumber, humanize, localDate, localDayOf, localInstant, localShortDate, stageLabel } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
@@ -342,7 +342,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
     return field ? figure(most, inner(field.type).kind, currencyIn(field, row.values), locale) : null
   })
   const pair: DetailSecret[] = secrets.map(item => ({ id: item.spot.property, label: item.field.label, held: item.hidden }))
-  const today = localDayOf(context.clock?.asOf ?? new Date().toISOString())
+  const today = todayOf(context)
   const events = traceEvents(row, object.traces, held, (id, from) => personName(id, from.values), today)
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
@@ -832,11 +832,17 @@ function whenOf(dated: Dated, row: CellRow, offers: readonly Offer[], context: W
     available: !!offer && !offer.blocked, reason: offer && !offer.blocked ? "" : offer || separated(action, row, context) ? "separation" : "stage" } }
 }
 
-function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefined, locale?: string) {
+const todayOf = (context: WorkContext) => localDayOf(context.clock?.asOf ?? new Date().toISOString())
+
+function listText(field: GeneratedField | undefined, row: CellRow, value: unknown, today: string, locale?: string) {
+  return field && inner(field.type).kind === "date" && typeof value === "string" && value.slice(0, 5) === today.slice(0, 5) ? localShortDate(value, locale) : cellText(field, value, row.values, locale)
+}
+
+function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefined, today: string, locale?: string) {
   const status = statusKey(object)
   for (const key of object.columns) {
     const field = object.fields.find(entry => entry.key === key)
-    const text = [object.title, status, amount].includes(key) ? "" : cellText(field, row.values[key], row.values, locale)
+    const text = [object.title, status, amount].includes(key) ? "" : listText(field, row, row.values[key], today, locale)
     if (text && !field?.money && text !== row.id && !coded(text)) return text
   }
   return ""
@@ -847,7 +853,7 @@ function apartRank(object: GeneratedObject, field: GeneratedField) {
   return linkOf(object, field.key) ? 4 : field.person ? 2 : kind === "text" ? 3 : ["enum", "date", "instant", "bool"].includes(kind) ? 2 : ["int", "decimal", "quantity"].includes(kind) ? 1 : 0
 }
 
-export function toldApart(object: GeneratedObject, items: readonly WorkItem[], rows: readonly CellRow[], known: ReadonlyMap<string, readonly CellRow[]>, typed: (type: string) => GeneratedObject | undefined, locale = "en"): WorkItem[] {
+export function toldApart(object: GeneratedObject, items: readonly WorkItem[], rows: readonly CellRow[], known: ReadonlyMap<string, readonly CellRow[]>, typed: (type: string) => GeneratedObject | undefined, today: string, locale = "en"): WorkItem[] {
   const held = new Map(rows.map(row => [row.id, row])), alike = new Map<string, WorkItem[]>()
   for (const entry of items) alike.set(entry.title, [...alike.get(entry.title) ?? [], entry])
   const groups = [...alike.values()].filter(group => group.length > 1)
@@ -859,7 +865,7 @@ export function toldApart(object: GeneratedObject, items: readonly WorkItem[], r
       const row = held.get(id), raw = row?.values[field.key]
       if (!row || blank(raw)) continue
       const there = target && known.get(target.target)?.find(other => other.id === raw), own = target && typed(target.target)
-      const text = target ? there && own ? titleOf(own, there) : "" : cellText(field, raw, row.values, locale)
+      const text = target ? there && own ? titleOf(own, there) : "" : listText(field, row, raw, today, locale)
       if (!text || text.length > 40 || text === id || text === title || coded(text)) continue
       told.set(id, ["text", "enum"].includes(inner(field.type).kind) || field.person || target ? text : field.label + " " + text)
     }
@@ -941,9 +947,9 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
     status: state ? stateWord(object, state) : "", tone: toneOf(object, state), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
-    attention, open: openLines(model, object, row, rowsOf, localDayOf(context.clock?.asOf ?? new Date().toISOString())), contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
+    attention, open: openLines(model, object, row, rowsOf, todayOf(context)), contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
-    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale), icon: goodsOf(object, row),
+    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, todayOf(context), context.locale), icon: goodsOf(object, row),
     ...shared.dated ? { when: whenOf(shared.dated, row, offers, context) } : {},
     layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks.find(offer => offer.primary) ?? tasks[0] ?? offers[0])?.action), turnOf(object, actions, state, tasks, waiting), state, context, rowsOf),
     activity: object.type, ...steps, ...amount ? { amountField: amountField!.key } : {}, ...state ? { stateField: object.lifecycle?.property ?? "status" } : {}, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
@@ -1008,7 +1014,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const dated = datedOf(object, recordActions)
       const items = rows.map(row => item(model, object, row, recordActions, lookup, context, people, { ...shared, own: rows, dated }))
       const sort = object.sort ?? filledSort(object.dated, rows)
-      const ongoing = new Set(object.path ? rows.filter(row => isOpen(object, row, localDayOf(context.clock?.asOf ?? new Date().toISOString()))).map(row => row.id) : [])
+      const ongoing = new Set(object.path ? rows.filter(row => isOpen(object, row, todayOf(context))).map(row => row.id) : [])
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || Number(ongoing.has(b.id)) - Number(ongoing.has(a.id)) || (sort
         ? compareValues(byId.get(a.id)![sort.field], byId.get(b.id)![sort.field], sort.descending)
         : a.title.localeCompare(b.title, undefined, { numeric: true })) || a.id.localeCompare(b.id))
@@ -1025,7 +1031,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         for (const key of withheld) values[key] = "Not shared"
         return { id: row.id, values, tone: shown.get(row.id)!.tone, status: shown.get(row.id)!.status }
       }), "", false, statusKey(object), context.locale) }
-      return { rows: toldApart(object, items, rows, known, typed, context.locale), records: plain, metrics, offers, table, ...emptyList(rows.length > 0, offers.length > 0),
+      return { rows: toldApart(object, items, rows, known, typed, todayOf(context), context.locale), records: plain, metrics, offers, table, ...emptyList(rows.length > 0, offers.length > 0),
         ...object.lifecycle?.states.length ? { lanes: lifecycleStates(object.lifecycle.states.map(id => ({ id, label: stateWord(object, id) })),
           object.lifecycle.initial[0] ?? "", object.lifecycle.terminal, "") } : {},
         shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)) }
@@ -1080,7 +1086,7 @@ function sameStatus(lines: readonly TableRow[], rows: readonly WorkItem[]): Tabl
 }
 
 const apartIn = (object: GeneratedObject, items: readonly WorkItem[], extra: WorkList, context: WorkContext) =>
-  toldApart(object, items, named(object, extra.records ?? [], context.names), new Map(), () => undefined, context.locale)
+  toldApart(object, items, named(object, extra.records ?? [], context.names), new Map(), () => undefined, todayOf(context), context.locale)
 
 export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAdapter): { page: WorkPage; adapter: WorkAdapter } {
   const object = model.objects.find(item => item.type === page.source)

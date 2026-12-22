@@ -684,11 +684,10 @@ component RecordActivity
           row gap=11 align-items="flex-start" min-width=0 padding="12px 0" border-top-width=(index == 0 ? 0 : 1) border-top-style="solid" border-top-color="line.hairline" role="listitem" testId=`activity-${entry.id}`
             column flex=1 min-width=0 gap=3
               row gap=10 align-items="baseline" flex-wrap="wrap" min-width=0
-                if entry.kind != ""
+                if entry.kind != "" and entry.title != ""
                   row gap="space.sm" align-items="center" flex-shrink=0
                     view class=Dot background-color=vizColor(activityTone(entry.kind)) aria-hidden=true
-                    if entry.title != ""
-                      text activityWord(entry.kind) font="type.meta" color="ink.muted" white-space="nowrap"
+                    text activityWord(entry.kind) font="type.meta" color="ink.muted" white-space="nowrap"
                 text activityTitle(entry) font="type.strong" color="ink.primary" flex=1 min-width=120 overflow-wrap="anywhere"
               if activityDetail(entry) != ""
                 text activityDetail(entry) font="type.row" color="ink.muted" overflow-wrap="anywhere"
