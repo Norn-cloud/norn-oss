@@ -60,7 +60,7 @@ test("the frame places a root's rail parts without importing them", () => {
   expect(spaceRail).toContain('parts.includes("find")\n              column id=`rail-find-${space}`')
   expect(spaceRail).toContain('if brand != ""\n          OrgMark(initials="", logo=brand, tone="", size=28)')
   expect(spaceRail).toContain('role=(panels != "" ? "tab" : "button") aria-controls=(panels != "" ? `${panels}${destination.id}` : "")')
-  expect(block(registry, "component", "FrameSpaces")).toContain('button class=SpaceChoice role="tab" aria-controls=`${panels}${destination.id}`')
+  expect(block(registry, "component", "FrameSpaces")).toMatch(/PillSwitch\(.*tid=`tab-\$\{o\.id\}`.* tabs=true, panel=panels, .*rail=true/)
 })
 
 test("Studio uses the same extension points with its built-in content", () => {
@@ -80,7 +80,7 @@ test("Studio uses the same extension points with its built-in content", () => {
 test("the account dialog does not reach into the Work app", () => {
   const account = read("app-account.contract")
   expect(imports(account)).not.toContain("work.contract")
-  expect(account).toMatch(/^use EntryOption, WorkApp, .* from "\.\/registry\.contract"$/m)
+  expect(account).toMatch(/^use EntryList, EntryItem, WorkApp, .* from "\.\/registry\.contract"$/m)
   expect(read("work.contract")).not.toMatch(/^(?:component EntryOption|shape WorkApp|style WorkLink)$/m)
   const preferences = block(account, "component", "Preferences")
   expect(preferences).toContain("if memberships.length > 0\n")

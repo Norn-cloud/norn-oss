@@ -208,7 +208,7 @@ describe("generated record surfaces", () => {
     expect(values.find(value => value.id === "weight")).toMatchObject({ kind: "number", value: "1.5 kg" })
     expect(values.some(value => value.id === "customer")).toBe(false)
     expect(draft.lifecycle!.states.map(state => [state.id, state.state])).toEqual([["draft", "current"], ["open", "upcoming"], ["closed", "terminal"]])
-    expect(draft.lifecycle!.transitions).toEqual([{ id: "shop-submit", label: "Submit", from: "Draft", to: "Open", available: true, reason: "" }])
+    expect(draft.lifecycle!.transitions).toEqual([{ id: "shop-submit", label: "Submit", from: "Draft", fromId: "draft", to: "Open", toId: "open", available: true, reason: "" }])
     expect(draft.offers.map(offer => offer.id)).toContain("shop-submit")
     expect(draft.lifecycle!.timers).toEqual([])
     expect(draft.activity).toBe("shop.Order")
@@ -315,6 +315,19 @@ describe("default order", () => {
           { id: "S-2", version: 1, state: "", values: { code: "S-2", carrier: "Alpha" } }, { id: "S-3", version: 1, state: "", values: { code: "S-3", carrier: "Beta" } }] })
       expect(list.rows.map(row => row.id)).toEqual(descending ? ["S-3", "S-2", "S-1"] : ["S-2", "S-3", "S-1"])
     }
+  })
+
+  test("each tile has its own icon, and adding a type leaves the others alone", () => {
+    const icons = (items: readonly unknown[]) => new Map(generatedPages(memberModel(items, ["auditor", "clerk"], "r1")).map(({ app, page }) => [page.source, app.icon]))
+    const extra = ["Aisle", "Basket", "Crate"].flatMap(name => [entity("shop." + name, { code: { type: text } }), action("shop.add_" + name.toLowerCase(), [["produce", "item", "shop." + name]], { code: text })])
+    const own = icons(artifacts), more = icons([...artifacts, ...extra])
+    expect(more.size).toBe(own.size + 3)
+    expect(new Set(more.values()).size).toBe(more.size)
+    expect(new Set(own.values()).size).toBe(own.size)
+    expect(own.size).toBeGreaterThan(1)
+    for (const [type, icon] of own) expect([type, more.get(type)]).toEqual([type, icon])
+    const beside = generatedPages(memberModel(artifacts, ["auditor", "clerk"], "r1"), [...own.values()]).map(({ app }) => app.icon)
+    expect(beside.filter(icon => [...own.values()].includes(icon))).toEqual([])
   })
 })
 
@@ -426,7 +439,7 @@ describe("bundled demo domains", () => {
     const { artifacts, specs } = demo.get("treasury")!
     const supervisor = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), desks)
     expect(supervisor.domains[0]!.objects).not.toContain("treasury.CountVariance")
-    expect(generatedPages(supervisor).map(({ app }) => [app.space, app.title])).toEqual([["Finance", "Cash counts"], ["Finance", "Count reviews"]])
+    expect(generatedPages(supervisor).map(({ app }) => [app.space, app.title])).toEqual([["Finance", "Submitted counts"], ["Finance", "Count reviews"]])
     expect(entryPoints(supervisor).every(point => point.page === "cash-count")).toBe(true)
     expect(entryPoints(supervisor).filter(point => point.scope === "list").map(point => point.action)).toEqual(["treasury.register_account"])
     const counts = supervisor.objects.find(object => object.type === "treasury.CashCount")!
