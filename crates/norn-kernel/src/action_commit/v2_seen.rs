@@ -20,6 +20,7 @@ pub enum SeenRecords {
     #[default]
     NotGiven,
     Given(BTreeMap<String, SeenRecord>),
+    Unread(String),
 }
 
 pub(super) struct Counted(BTreeMap<String, BTreeSet<String>>);
@@ -55,8 +56,14 @@ pub(super) fn unchanged<X>(
     bound: &[Bound],
     counted: &Counted,
 ) -> Result<(), Refused<X>> {
-    let SeenRecords::Given(records) = seen else {
-        return Ok(());
+    let records = match seen {
+        SeenRecords::NotGiven => return Ok(()),
+        SeenRecords::Given(records) => records,
+        SeenRecords::Unread(code) => {
+            return Err(ActionRefusal::V2Refused {
+                reason: format!("the shown record can't be compared: {code}"),
+            });
+        }
     };
     if records.values().any(|record| *record == SeenRecord::Gone) {
         return Err(ActionRefusal::TargetNotFound);

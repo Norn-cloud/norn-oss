@@ -62,7 +62,7 @@ fn stored(sight: &RecordSight) -> StoredRecord<'_> {
         written: sight
             .written
             .iter()
-            .map(|(property, changed)| (property.as_str(), u8::from(*changed)))
+            .map(|(property, in_the_clear)| (property.as_str(), u8::from(*in_the_clear)))
             .collect(),
     }
 }

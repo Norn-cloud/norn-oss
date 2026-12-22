@@ -399,9 +399,12 @@ fn execute<E: SqlEngine>(
             let mut shown = crate::seen::ShownNow::new(host, cell.owner(), &subject);
             let (seen, versions) = match seen {
                 Some(given) => {
-                    let marks = crate::seen::SeenMarks::new(host, &key, retained.version)?;
                     let given = named_marks(action, &msg.ids, given);
-                    crate::seen::compared(&mut shown, &marks, given)?
+                    crate::seen::SeenMarks::new(host, &key, retained.version)
+                        .and_then(|marks| crate::seen::compared(&mut shown, &marks, given))
+                        .unwrap_or_else(|refusal| {
+                            (SeenRecords::Unread(refusal.code), BTreeMap::new())
+                        })
                 }
                 None => (SeenRecords::NotGiven, BTreeMap::new()),
             };
