@@ -377,7 +377,9 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     assertCurrent(editor,stamp)
     if (previews.get(editor.id)?.digest !== digest) throw Error("Test results changed. Review the release again.")
     if (writes) throw Error("A record is being updated. Review the change again after it completes.")
-    return release(project,compiled,reviewed.plan,reviewed.impactContext,editor.id,native,nextReports)
+    const published=await release(project,compiled,reviewed.plan,reviewed.impactContext,editor.id,native,nextReports)
+    if (refused) refused="Your release is published. Try the update again."
+    return published
   }
   async function release(project:Blueprint,compiled:Compilation,plan:DefinitionsPlan,impactContext:string,author:string,native:NativeRequest,nextReports?:ReportIndex) {
     busy = true
