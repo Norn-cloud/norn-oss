@@ -210,15 +210,15 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
     generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, apps: shown.apps, spaces: shown.spaces, chats: shown.chats, say }
 }
 
-export type Newest = { property: string; value: string; sort: string }
+export type Newest = { property: string; value: string; sort: string; after?: number }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string | Newest, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
-  const newest = typeof timeline === "string" ? { property: "record_ref", value: timeline, sort: "revision" } : timeline
+  const newest = typeof timeline === "string" ? { property: "record_ref", value: timeline, sort: "revision", after: undefined } : timeline
   const where = newest === undefined ? "" : "&sort=" + newest.sort + ":desc&filter=" +
-    encodeURIComponent(JSON.stringify({all:[{property:newest.property,op:"eq",value:newest.value}]}))
+    encodeURIComponent(JSON.stringify({all:[{property:newest.property,op:"eq",value:newest.value},...newest.after === undefined ? [] : [{property:newest.sort,op:"gt",value:newest.after}]]}))
   let after = "", count = 0, approximate = false, incomplete = false
   for (let page = 0; page < maxPages; page++) {
     const path = "/v1/objects/" + type + "?limit=" + pageSize + where + (after ? "&after=" + encodeURIComponent(after) : "")

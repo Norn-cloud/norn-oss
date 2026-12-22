@@ -1,4 +1,4 @@
-use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted from "./controls.contract"
+use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted, WorkMark from "./controls.contract"
 use OptionControl, OptionPicker, Options, PickItem, PickerScreen, WorkspaceFrame, PublishedSpace, PageCount, SpaceArtifacts, SpaceChats, ChatRow, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
 use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
 use Island from "./app-frame.contract"
@@ -338,20 +338,6 @@ style WorkListEntry
 style WorkMuted
   font="type.meta" color="ink.muted" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
 
-component WorkMark
-  props
-    initials: string
-    icon: string
-    large: bool
-  view
-    row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.hairline") border-width=1 border-style="solid" aria-hidden=true
-      if icon != ""
-        image glyph(icon) class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
-      else if initials == ""
-        image glyph("document") class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
-      else
-        text initials color="ink.muted" font=(large ? "type.strong" : "type.meta")
-
 component WorkGroupBox
   slot
   view
@@ -587,6 +573,7 @@ component WorkSpace
   resource presence = exactPage() as shape Presence
   derive chatSource = chatSpaces.filter(c => c.space == spaceId).map(c => c.source).join("")
   resource recent = chats(chatSource, pin, "", ChatAsk(ask="latest", page="", record="", locale=writing.lang)) when chatSource != "" as shape ChatAnswer else empty()
+  derive openPage = lastPage != "@inbox" and apps.filter(a => a.id == lastPage and a.space == spaceId).length > 0 ? lastPage : current(recent) and !failed(recent) ? recent.rows.filter(c => c.id == chat).map(c => c.page).join("") : ""
   derive talks = apps.filter(a => chatSpaces.filter(c => c.canStart).map(c => c.space).includes(a.space)).map(a => a.id)
   state lastPage = ""
   state lastRecord = ""
@@ -661,7 +648,7 @@ component WorkSpace
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
       case some(group)
-        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=(chat == "" ? page : chat == "new" ? "@chat-new" : chat == "all" ? "@chats" : "@chat:" + chat), items=group.pages.concat(groups.filter(g => g.id != group.id).map(g => g.pages).flat()), pins=group.pins, counts=group.pages.map(p => PageCount(id=p.id, count=waitingFor(tallies, p.id))), artifacts=SpaceArtifacts(items=[], total=0), chats=(current(recent) and !failed(recent) and chatSource != "" ? SpaceChats(canStart=recent.canStart, rows=recent.rows.map(c => ChatRow(id=c.id, title=c.title, lastSender=c.lastSender, when=c.when, unread=(c.id != chat and chatUnread(c, person, seenChats)))), more=recent.more) : SpaceChats(canStart=false, rows=[], more=0)), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=(chat != "" and group.pages.map(p => p.id).includes(lastPage) ? lastPage : page), readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
+        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=(chat == "" ? page : chat == "new" ? "@chat-new" : chat == "all" ? "@chats" : "@chat:" + chat), items=group.pages.concat(groups.filter(g => g.id != group.id).map(g => g.pages).flat()), pins=group.pins, counts=group.pages.map(p => PageCount(id=p.id, count=waitingFor(tallies, p.id))), artifacts=SpaceArtifacts(items=[], total=0), chats=(current(recent) and !failed(recent) and chatSource != "" ? SpaceChats(canStart=recent.canStart, rows=recent.rows.map(c => ChatRow(id=c.id, title=c.title, lastSender=c.lastSender, when=c.when, unread=(c.id != chat and chatUnread(c, person, seenChats)))), more=recent.more) : SpaceChats(canStart=false, rows=[], more=0)), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=(chat == "" ? page : openPage), readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
               if chat != "" and chatSource != ""

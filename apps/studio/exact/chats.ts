@@ -2,14 +2,15 @@ import { chatAction, type ChatVerb, type GeneratedChats } from "./generated-mode
 import { installedAction } from "./installed.ts"
 import { formValue, response } from "./work-actions.ts"
 import { recordInitials, type CellRow, type WorkAdapter } from "./work-items.ts"
+import { clock } from "./timeline.ts"
 import { currentWork, hostRequest, memberNames, openWork, readRows, type Newest, type ReadShare, type Send } from "./work-session.ts"
 
 const shownChats = 8
 const together = 5 * 60_000
-const tones = ["violet", "sky", "emerald", "amber"] as const
+const cardsLast = 30_000
 
 type Target = { kind: string; type: string; id: string }
-const noCard = { kind: "", state: "", title: "", status: "", tone: "neutral", note: "", label: "", reference: "", page: "", record: "" }
+const noCard = { kind: "", state: "", title: "", status: "", tone: "neutral", note: "", label: "", reference: "", page: "", record: "", icon: "document" }
 type Card = typeof noCard
 const refusedCard = (kind: string): Card => ({ ...noCard, kind, state: "denied" })
 
@@ -35,6 +36,9 @@ async function room(send: Send, adapters: readonly WorkAdapter[], pin: string, s
 }
 type Room = Awaited<ReturnType<typeof room>>
 
+const pageOf = (active: Room["active"], type: string) => type ? active.pages.find(page => page.source === type)?.id ?? "" : ""
+const iconOf = (active: Room["active"], page: string, otherwise: string) => active.generatedApps.find(app => app.id === page)?.icon || otherwise
+
 async function chatList(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, which: string, locale: string) {
   const { active, chats, read } = await room(send, adapters, pin, source, locale), every = which === "all"
   const open = (await read(chats.chat)).rows.filter(row => every || text(row, "status") === "open")
@@ -43,7 +47,7 @@ async function chatList(send: Send, adapters: readonly WorkAdapter[], pin: strin
   const name = await memberNames(send, active, shown.flatMap(({ row }) => text(row, "last_sender") || []))
   return { canStart: chats.canStart, more: open.length - shown.length, rows: shown.map(({ row, at }) => ({
     id: row.id, title: text(row, "title"), lastSender: name(text(row, "last_sender")), when: whenName(new Date(at), now, locale),
-    number: count(row, "messages"), mine: text(row, "last_sender") === active.actor, archived: text(row, "status") === "archived",
+    page: pageOf(active, text(row, "about_type")), number: count(row, "messages"), mine: text(row, "last_sender") === active.actor, archived: text(row, "status") === "archived",
   })) }
 }
 
@@ -66,14 +70,14 @@ function cards(send: Send, adapters: readonly WorkAdapter[], { active }: Room, l
     if (kind === "page") {
       const plan = [...active.budgets, ...active.decisions].find(item => item.id === id)
       const title = plan?.label ?? active.pages.find(page => page.id === id)?.title
-      return title ? { ...noCard, kind, state: "ready", title, page: id } : refusedCard(kind)
+      return title ? { ...noCard, kind, state: "ready", title, page: id, icon: iconOf(active, id, "layers") } : refusedCard(kind)
     }
     for (const page of active.pages.filter(page => page.source === type)) {
       if (!lists.has(page.id)) lists.set(page.id, listed(page.id))
       const list = await lists.get(page.id)!.catch(() => undefined)
       const row = list?.rows.find(row => row.id === id)
       if (list && row) return { kind, state: "ready", title: row.title, status: row.status, tone: row.tone, note: row.amountDetailOnly ? "" : row.amount, label: list.label,
-        reference: row.coded || row.title.split(" · ").includes(id) ? "" : id, page: page.id, record: id }
+        reference: row.coded || row.title.split(" · ").includes(id) ? "" : id, page: page.id, record: id, icon: iconOf(active, page.id, "document") }
     }
     return refusedCard(kind)
   }
@@ -90,9 +94,9 @@ const daysAgo = (at: Date, now: Date) => Math.round((midnight(now) - midnight(at
 
 function whenName(at: Date, now: Date, locale: string) {
   const ago = daysAgo(at, now)
-  if (ago <= 0) return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(at)
+  if (ago <= 0) return clock(at.getTime())
   if (ago === 1) return dayName(at, now, locale)
-  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", ...at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" as const } }).format(at)
+  return new Intl.DateTimeFormat(locale + "-u-ca-gregory-nu-latn", { day: "numeric", month: "short", ...at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" as const } }).format(at)
 }
 
 function dayName(at: Date, now: Date, locale: string) {
@@ -101,25 +105,41 @@ function dayName(at: Date, now: Date, locale: string) {
     const word = new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-ago, "day")
     return word.charAt(0).toLocaleUpperCase(locale) + word.slice(1)
   }
-  return new Intl.DateTimeFormat(locale, { weekday: "long", day: "numeric", month: "long", ...at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" as const } }).format(at)
+  return new Intl.DateTimeFormat(locale + "-u-ca-gregory-nu-latn", { weekday: "long", day: "numeric", month: "long", ...at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" as const } }).format(at)
 }
 
-const noPage = { state: "missing", id: "", title: "", canWrite: false, opener: false, archived: false, older: false, last: 0, lastMine: false, about: [] as Card[], days: [] as { id: string; label: string; messages: unknown[] }[] }
+const noPage = { state: "missing", id: "", title: "", canWrite: false, opener: false, archived: false, older: false, last: 0, lastMine: false, broughtIn: "", about: [] as Card[], days: [] as { id: string; label: string; messages: unknown[] }[] }
+
+type Rows = Awaited<ReturnType<typeof readRows>>["rows"]
+type Held = { key: string; rows: Rows; older: boolean; changes: number; locale: string; until: number; card: ReturnType<typeof cards> }
+let held: Held | undefined
+
+async function messagesOf({ chats, read }: Room, key: string, id: string, chat: CellRow | undefined) {
+  const all = { property: "chat_ref", value: id, sort: "number" }, kept = held?.key === key ? held : undefined
+  if (!chat || !kept || kept.changes !== count(chat, "changes")) {
+    const { rows, incomplete } = await read(chats.message, all)
+    return { rows: [...rows].reverse(), older: incomplete, fresh: true }
+  }
+  const last = kept.rows.length ? count(kept.rows.at(-1)!, "number") : 0
+  if (count(chat, "messages") <= last) return { rows: kept.rows, older: kept.older, fresh: false }
+  const { rows, incomplete } = await read(chats.message, { ...all, after: last })
+  return { rows: [...kept.rows, ...[...rows].reverse()], older: kept.older || incomplete, fresh: true }
+}
 
 async function chatPage(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, id: string, locale: string) {
-  const place = await room(send, adapters, pin, source, locale), { active, chats, read } = place
-  const [found, sent] = await Promise.all([read(chats.chat, { property: "chat_ref", value: id, sort: "opened_at" }), read(chats.message, { property: "chat_ref", value: id, sort: "number" })])
-  const chat = found.rows.find(row => row.id === id)
+  const place = await room(send, adapters, pin, source, locale), { active, chats, read } = place, key = JSON.stringify([pin, source, id])
+  const chat = (await read(chats.chat, { property: "chat_ref", value: id, sort: "opened_at" })).rows.find(row => row.id === id)
+  const { rows, older, fresh } = await messagesOf(place, key, id, chat)
   if (!chat) return noPage
-  const card = cards(send, adapters, place, locale), rows = [...sent.rows].reverse()
-  const name = await memberNames(send, active, rows.map(row => text(row, "sender")))
-  const clock = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }), now = new Date()
-  const people = [...new Set(rows.map(row => text(row, "sender")))]
+  const kept = !fresh && held?.key === key && held.locale === locale && held.until > Date.now() ? held : { card: cards(send, adapters, place, locale), until: Date.now() + cardsLast }
+  const { card } = kept
+  held = { key, rows, older, changes: count(chat, "changes"), locale, until: kept.until, card }
+  const name = await memberNames(send, active, rows.map(row => text(row, "sender"))), now = new Date()
   const messages = await Promise.all(rows.map(async (row, index) => {
-    const at = new Date(moment(row, "sent_at")), before = rows[index - 1], sender = text(row, "sender"), day = dayName(at, now, locale), kind = text(row, "attached")
-    const joined = !!before && text(before, "sender") === sender && at.getTime() - moment(before, "sent_at") < together && dayName(new Date(moment(before, "sent_at")), now, locale) === day
-    const line = { id: row.id, number: count(row, "number"), sender: name(sender), initials: recordInitials(name(sender)), tone: tones[people.indexOf(sender) % tones.length]!, mine: sender === active.actor, lead: !joined,
-      time: clock.format(at), words: text(row, "words"), edited: text(row, "edited_at") !== "", deleted: row.values.deleted === true,
+    const at = moment(row, "sent_at"), before = rows[index - 1], sender = text(row, "sender"), day = dayName(new Date(at), now, locale), kind = text(row, "attached")
+    const joined = !!before && text(before, "sender") === sender && at - moment(before, "sent_at") < together && dayName(new Date(moment(before, "sent_at")), now, locale) === day
+    const line = { id: row.id, number: count(row, "number"), sender: name(sender), initials: recordInitials(name(sender)), mine: sender === active.actor, lead: !joined,
+      time: clock(at), words: text(row, "words"), edited: text(row, "edited_at") !== "", deleted: row.values.deleted === true,
       cards: kind === "record" || kind === "page" ? [await card({ kind, type: text(row, "attached_type"), id: text(row, "attached_id") })] : [] }
     return { day, line }
   }))
@@ -128,8 +148,10 @@ async function chatPage(send: Send, adapters: readonly WorkAdapter[], pin: strin
     else all.push({ id: line.id, label: day, messages: [line] })
     return all
   }, [])
+  const brought = rows.filter(row => text(row, "imported_at") !== "").at(-1)
   return { state: "ready", id, title: text(chat, "title"), canWrite: chats.canStart, opener: text(chat, "opened_by") === active.actor, archived: text(chat, "status") === "archived",
-    older: sent.incomplete, last: messages.at(-1)?.line.number ?? 0, lastMine: messages.at(-1)?.line.mine ?? false,
+    older, last: messages.at(-1)?.line.number ?? 0, lastMine: messages.at(-1)?.line.mine ?? false,
+    broughtIn: brought ? new Intl.DateTimeFormat(locale + "-u-ca-gregory-nu-latn", { day: "numeric", month: "long", year: "numeric" }).format(moment(brought, "imported_at")) : "",
     about: text(chat, "about_id") && !rows.some(row => text(row, "attached_id") === text(chat, "about_id") && text(row, "attached_type") === text(chat, "about_type")) ? [await card({ kind: "record", type: text(chat, "about_type"), id: text(chat, "about_id") })] : [], days }
 }
 
