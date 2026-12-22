@@ -521,8 +521,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const left = settled[binding.name] ? [] : usableFor(binding)
     if (left.length === 1) settled[binding.name] = left[0]!.values
   }
-  const tied = (binding: GeneratedBinding) => !!own && !!model.objects.find(item => item.type === binding.objectType)?.keys.some(parts => parts.every(part => action.needs.some(({ property, other, not, ...need }) => !not && other &&
-    (need.binding === binding.name && property === part && other.binding === own.name || other.binding === binding.name && other.property === part && need.binding === own.name))))
+  const tied = (binding: GeneratedBinding) => !!own && action.needs.some(need => !need.not && need.other && (need.binding === binding.name && need.other.binding === own.name || need.binding === own.name && need.other.binding === binding.name))
   for (const binding of action.bindings) {
     if (binding === own || binding.mode === "produce") continue
     const priced = action.input.find(input => input.money?.binding === binding.name)?.money?.property
