@@ -7,9 +7,9 @@ writeFileSync(`${d}/token`,"a".repeat(64),{mode:0o600})
 spawnSync("mkfifo",[`${d}/ctl.in`,`${d}/ctl.out`])
 const shim=process.env.NOSHIM?(process.env.PRE?{LD_PRELOAD:process.env.PRE}:{}):{LD_PRELOAD:process.env.SHIM??`${S}/shim.so`,MEMCTL:`${d}/ctl`}
 const t0=performance.now()
-const c=Bun.spawn([exe,"serve","--base","foundation",...(process.env.SOURCE?["--source",process.env.SOURCE]:[]),"--org","practice","--env","local","--data-dir",d,"--token-file",`${d}/token`,"--bind","127.0.0.1:0","--no-cache"],{env:{...process.env,...shim},stdout:"ignore",stderr:"pipe"})
+const c=Bun.spawn([exe,"serve","--base","foundation",...(process.env.SOURCE?["--source",process.env.SOURCE]:[]),"--org","practice","--env","local","--data-dir",d,"--token-file",`${d}/token`,"--bind","127.0.0.1:0","--no-cache"],{env:{...process.env,...shim},stdout:"inherit",stderr:"pipe"})
 process.on("exit",()=>{try{c.kill(9)}catch{}})
-let b="",base:any; const r=c.stderr.getReader(); while(!base){const {done,value}=await r.read(); if(done){console.error(b);process.exit(1)} b+=new TextDecoder().decode(value); base=b.match(/listening on (http:\S+)/)?.[1]}
+let b="",base:any; const r=c.stderr.getReader(); while(!base){const {done,value}=await r.read(); if(done){console.error(b,"exit",await c.exited);process.exit(1)} b+=new TextDecoder().decode(value); base=b.match(/listening on (http:\S+)/)?.[1]}
 ;(async()=>{while(1){const {done,value}=await r.read(); if(done)break; writeFileSync(`${d}/err`,value,{flag:"a"})}})()
 const ready=performance.now()-t0
 const Q="orgId=practice&environmentId=local"

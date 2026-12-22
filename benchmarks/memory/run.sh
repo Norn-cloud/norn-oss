@@ -60,9 +60,12 @@ allocators)
     done
     for c in 10 0; do echo "=== mimalloc purge $c run $r"; MIMALLOC_PURGE_DELAY=$c NOSHIM=1 PRE=$M bun probe.ts "$exe" "mi-$r" none 2>&1 | tee "mi-$r-$c.log"; done
   done ;;
-history-old|history-new)
-  b=$exe; [[ $1 == history-old ]] && b=$old
+history-restart)
   export NOSHIM=1 PUBLISH=1
-  MANY=30000 KEEP=$PWD/many.db bun probe.ts "$b" h1 none 2>&1 | tee h1.log; ls -la many.db*
-  MANY=10 LOAD="${LOAD//b\$i/z\$i}" bun probe.ts "$b" h3 many.db 2>&1 | tee h3.log ;;
+  MANY=30000 KEEP=$PWD/many.db bun probe.ts "$old" h1 none 2>&1 | tee h1.log; ls -la many.db*
+  unset SOURCE
+  for e in old new; do
+    b=$exe; [[ $e == old ]] && b=$old
+    echo "=== restart on $e"; MANY=10 LOAD="${LOAD//b\$i/z$e\$i}" bun probe.ts "$b" "h3-$e" many.db 2>&1 | tee "h3-$e.log"
+  done ;;
 esac
