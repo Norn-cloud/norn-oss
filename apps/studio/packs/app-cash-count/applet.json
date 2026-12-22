@@ -6,7 +6,7 @@
   ],
   "objects": {
     "treasury.CashAccount": { "label": { "en": "Till", "ar": "درج نقدي" }, "plural": { "en": "Tills", "ar": "الأدراج النقدية" },
-      "columns": ["resource_code", "assigned_cashier_id", "shift_number", "currency"], "desk": "cash-count", "icon": "collections", "primary": "treasury.open_shift" },
+      "columns": ["resource_code", "assigned_cashier_id", "shift_number", "currency"], "desk": "cash-count", "primary": "treasury.open_shift" },
     "treasury.CashCount": {
       "label": { "en": "Submitted count", "ar": "جرد مقدَّم" },
       "plural": { "en": "Submitted counts", "ar": "عمليات الجرد المقدَّمة" },

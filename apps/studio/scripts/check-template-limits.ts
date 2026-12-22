@@ -74,4 +74,4 @@ if (process.argv.includes("--examples")) {
   assert.equal(checked,6)
   assert.equal(rebound,6)
 }
-console.log("Template amount rules · protected checks retained · bounded amounts, contradictions, grants and impact checked · native example pairs",checked,"custom duty pairs",rebound)
+console.log("Template amount rules · protected checks retained · bounded amounts, contradictions, grants and impact checked · native example pairs",checked,"custom role pairs",rebound)

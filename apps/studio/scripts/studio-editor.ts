@@ -62,7 +62,7 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost) {
   const id = f.list("Test as","Try the draft in a separate workspace with fresh data. Switch people to test a handoff without changing live records.","Workspace members",
     people.map(p => {
       const grants = effective.filter(g => g.user === p.id)
-      return entry(p.id,p.name,quantity(grants.length,"company duty","company duties"),p.id === test.person ? "In test" : "")
+      return entry(p.id,p.name,quantity(grants.length,"company role","company roles"),p.id === test.person ? "In test" : "")
     }),test.person)
   const person = people.find(p => p.id === id)!
   const grants = effective.filter(g => g.user === id)

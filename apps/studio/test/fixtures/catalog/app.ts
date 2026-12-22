@@ -3,6 +3,7 @@ import { calendarView } from "./calendar.ts"
 import { chartData, type ChartKind, type RangeInput, type ScatterInput, type WaterfallInput } from "./chart.ts"
 import { gridData, type GridSource, type SortDir } from "./grid.ts"
 import { dateLine, limitBar, partsBar, trendLine, twoMarks } from "./figure.ts"
+import { personMark } from "./identity.ts"
 import { laneData } from "./lanes.ts"
 import { stripData, timelineData } from "./timeline.ts"
 
@@ -29,13 +30,14 @@ const orders: GridSource = {
     state: i % 3 ? { value: "part_paid", tone: "amber" } : { value: "paid", tone: "emerald" }, lines: 1 + (i % 9) } })),
 }
 const show = (value: number) => "$" + value, now = Date.UTC(2026, 11, 22, 12)
-const events = [{ id: "e1", at: now - 3600000, title: "Mona Adel changed PO-1", detail: "Quantity: 40 → 55", initials: "MA", icon: "document", tone: "violet", refused: false, fold: "" }]
+const mona = personMark({ id: "user:mona", name: "Mona Adel" })
+const events = [{ id: "e1", at: now - 3600000, title: "Mona Adel changed PO-1", detail: "Quantity: 40 → 55", mark: mona, refused: false, fold: "" }]
 const sources: Sources = {
   loadFigures: (): Result<"loadFigures"> => ({
     limit: limitBar({ value: 40, limit: 50, show }), parts: partsBar({ total: 50, parts: [{ id: "paid", label: "Paid", value: 20 }], show }),
     trend: trendLine({ points: [1, 3, 2].map((value, i) => ({ id: "p" + i, label: String(i), value })), current: "p2", show }), marks: twoMarks({ expected: 50, actual: 48, show }),
     dates: dateLine({ now: "2026-12-22T12:00:00Z", locale: "en", dates: [{ id: "a", label: "Ordered", at: "2026-12-01" }, { id: "b", label: "Ships", at: "2026-12-28" }] }),
-    line: timelineData(events, { now, open: [], locale: "en", foldTitle: list => String(list.length) }), lanes: laneData({ lanes: [{ id: "mona", label: "Mona Adel", initials: "MA", icon: "" }], more: 0, from: now - 86400000, to: now, now, locale: "en", bars: [], marks: events.map(event => ({ ...event, lane: "mona" })) }),
+    line: timelineData(events, { now, open: [], locale: "en", foldTitle: list => String(list.length) }), lanes: laneData({ lanes: [{ id: "mona", label: "Mona Adel", mark: mona }], more: 0, from: now - 86400000, to: now, now, locale: "en", bars: [], marks: events.map(event => ({ ...event, lane: "mona" })) }),
     calendar: calendarView({ rows: [{ row: { id: "PO-1", title: "PO-1", status: "Draft", tone: "neutral" }, start: "2026-12-10", end: "2026-12-12", change: null }], month: "2026-12", today: "2026-12-22", weekStart: 1, locale: "en" }), strip: stripData({ events, from: now - 86400000, to: now, locale: "en" }) }),
   loadCharts: (): Result<"loadCharts"> => ({ items: [...kinds.map(kind => chartData({ kind, format: { style: "currency", currency: "USD" },
     series: [{ id: "received", label: "Received" }, { id: "due", label: "Outstanding", tone: "remainder" }],

@@ -49,7 +49,7 @@ async function setup(alex:Client) {
   assert(preview.lines.some(line=>line.includes("company_leave")))
   await alex.run("transfer","copy","import",copy,first)
   const previewPerson=await alex.get("test","kim",second)
-  assert.equal(previewPerson.rows.find(row=>row.id==="kim")?.detail,"1 company duty")
+  assert.equal(previewPerson.rows.find(row=>row.id==="kim")?.detail,"1 company role")
   assert.equal(previewPerson.notes.filter(note=>note.includes(duty)).length,1)
   await alex.run("model","+","save",{label:"Reason",kind:"text",required:"no"},second)
   await alex.run("rules","+","save",{key:"positive",label:"Choose at least one day",field:"days",operator:"gt",value:"0"},first)
@@ -144,7 +144,7 @@ export async function checkCompanyOntology() {
     assert.equal(row.detail[0]?.status,"Approved")
     assert.equal(row.detail[0]?.history.length,3)
     assert.equal((await (await login(host,"kim")).profile()).workApps.length,0)
-    console.log("Company ontology · 2 objects · 1 shared duty · approvals, revocation, app removal, restart and history passed")
+    console.log("Company ontology · 2 objects · 1 shared role · approvals, revocation, app removal, restart and history passed")
   } finally {
     await host?.close()
     await rm(home,{recursive:true,force:true})

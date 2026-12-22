@@ -46,7 +46,7 @@ function validatePortable(app: unknown): PortableApp {
   const model = row.model
   if (row.kind !== "records" && (model.initial !== "" || list(model.fields,"model.fields",0).length ||
       list(model.roles,"model.roles",0).length || list(model.steps,"model.steps",0).length))
-    throw Error("Keep the pack’s fields, permissions and steps. Bind company duties in Studio.")
+    throw Error("Keep the pack’s fields, permissions and steps. Bind company roles in Studio.")
   if ((row.kind === "cash-count") !== (row.pipeline === null) && row.kind !== "records") throw Error("Use the import settings of the supplied template.")
   const allowedDestinations=row.kind === "records"
     ? new Set(["create","edit",...model.steps.map(step => step.key)])
@@ -64,7 +64,7 @@ function portable(app: AppDesign): PortableApp {
     }))
     : app.destinations
   return structuredClone({
-    kind:app.kind, accent:app.accent, size:app.size, ...(app.titleField === undefined ? {} : {titleField:app.titleField}),
+    kind:app.kind, accent:app.accent, size:app.size, ...(app.identity === undefined ? {} : {identity:app.identity}), ...(app.titleField === undefined ? {} : {titleField:app.titleField}),
     ...(app.summaryField === undefined ? {} : {summaryField:app.summaryField}), ...(app.history === undefined ? {} : {history:app.history}),
     ...(app.icon === undefined ? {} : {icon:app.icon}), ...(app.blocks === undefined ? {} : {blocks:app.blocks}),
     ...(app.views === undefined ? {} : {views:app.views}), ...(app.vocabulary === undefined ? {} : {vocabulary:app.vocabulary}),

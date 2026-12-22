@@ -1,5 +1,5 @@
 use Dot, IconControl, IconSmall, PillAction, Writing, counted, glyph, glyphDir from "./controls.contract"
-use softColor, tagInk from "./registry.contract"
+use Identity, IdentityMark, identityRadius from "./identity.contract"
 
 shape TimelineRow
   id: string
@@ -13,9 +13,7 @@ shape TimelineRow
   time: string
   title: string
   detail: string
-  initials: string
-  icon: string
-  tone: string
+  mark: IdentityMark
   refused: bool
   count: number
   unit: string
@@ -70,6 +68,8 @@ fn refusedWord(count: number, lang: string): string = count == 0 ? "" : counted(
 fn stripWord(bars: StripBar[], lang: string): string = [countWord(sum(bars.map(b => b.count)), lang), refusedWord(sum(bars.map(b => b.refused)), lang)].filter(part => part != "").join(" · ")
 fn barAt(x: number, left: number, width: number, count: number, rtl: bool): number = max(0, min(count - 1, floor((rtl ? left + width - x : x - left) / max(1, width) * count)))
 
+fn hasMark(mark: IdentityMark): bool = mark.picture != "" or mark.initials != "" or mark.icon != ""
+
 component TimelineNode
   props
     row: TimelineRow
@@ -78,11 +78,11 @@ component TimelineNode
   view
     column align-self="stretch" align-items="center" width="segment.desktop" flex-shrink=0 aria-hidden=true
       view width="space.hair" height="space.lg" flex-shrink=0 background-color=(row.up and row.level == 1 ? "line.border" : "transparent")
-      row width="segment.desktop" height="segment.desktop" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" border-style="solid" border-width="focus.ring" border-color=(chosen ? "rail.focus" : compared ? "ink.muted" : "transparent") background-color=(compared and !chosen ? "transparent" : softColor(row.tone))
-        if row.initials != ""
-          text row.initials font="type.label" color=tagInk(row.tone)
+      row width="segment.desktop" height="segment.desktop" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius=identityRadius(row.mark.shape, "row") border-style="solid" border-width="focus.ring" border-color=(chosen ? "rail.focus" : compared ? "ink.muted" : "transparent")
+        if hasMark(row.mark)
+          Identity(mark=row.mark, size="row")
         else
-          image glyph(row.icon) class=IconControl color=tagInk(row.tone)
+          view class=Dot background-color="viz.neutral"
       view width="space.hair" flex=1 background-color=(row.down and row.level == 1 ? "line.border" : "transparent")
 
 component TimelineItem

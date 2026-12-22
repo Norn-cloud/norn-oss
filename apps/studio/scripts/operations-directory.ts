@@ -18,7 +18,7 @@ const Directory = Schema.Struct({
 export function hostedDirectory(input:unknown) {
   let directory
   try { directory=decodeStrict(Directory,input) }
-  catch { throw Error("Provide an account directory with Studio access. Configure apps and company duties in Studio.") }
+  catch { throw Error("Provide an account directory with Studio access. Configure apps and company roles in Studio.") }
   const users=directory.users.map(({id,name})=>({id,name,workspaceRoles:{}}))
   const workspaces=directory.workspaces.map(({id,name,environmentId,practice,studio})=>{
     studioMembers(studio,users)

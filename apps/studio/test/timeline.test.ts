@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
-import { stripData, timelineData, timelineHeights, type TimelineInput } from "../exact/timeline.ts"
+import { hiddenMark, personMark } from "../exact/identity.ts"
+import { noMark, stripData, timelineData, timelineHeights, type TimelineInput } from "../exact/timeline.ts"
 
 const time = (day: number, hour = 9, minute = 0) => new Date(2026, 11, day, hour, minute).getTime()
 const event = (id: string, at: number | string, more: Partial<TimelineInput> = {}): TimelineInput =>
-  ({ id, at, title: id, detail: "", initials: "", icon: "document", tone: "neutral", refused: false, fold: "", ...more })
+  ({ id, at, title: id, detail: "", mark: hiddenMark, refused: false, fold: "", ...more })
 const base = { locale: "en", now: time(22, 18), open: [] as string[], foldTitle: (events: readonly TimelineInput[]) => "Changed " + events.length }
 const outline = (events: TimelineInput[], more = {}) => timelineData(events, { ...base, ...more }).rows.map(row => row.kind + ":" + (row.title || row.time || row.count))
 
@@ -26,10 +27,10 @@ test("events with one key fold while each is within an hour of the next, whateve
   expect(outline(same)).toEqual(["day:4", "fold:Changed 4"])
   expect(outline(same, { open: ["fold:s4"] })).toEqual(["day:4", "fold:Changed 4", "event:s1", "event:s2", "event:s3", "event:s4"])
   expect(outline(same.map((item, i) => i === 1 ? { ...item, refused: true } : item))).toEqual(["day:4", "fold:Changed 3", "event:s2"])
-  const mixed = [event("a", time(22, 11, 2), { fold: "till", initials: "MA", tone: "violet" }), event("x", time(22, 11), { fold: "other" }), event("b", time(22, 10, 2), { fold: "till", initials: "SR", tone: "sky" }), event("c", time(22, 9, 1), { fold: "till" })]
+  const mixed = [event("a", time(22, 11, 2), { fold: "till", mark: personMark({ id: "user:mona", name: "Mona Adel" }) }), event("x", time(22, 11), { fold: "other" }), event("b", time(22, 10, 2), { fold: "till", mark: personMark({ id: "user:sam", name: "Sam Reed" }) }), event("c", time(22, 9, 1), { fold: "till" })]
   expect(outline(mixed)).toEqual(["day:4", "fold:Changed 2", "event:x", "event:c"])
   const fold = timelineData(mixed, base).rows[1]!
-  expect([fold.time, fold.count, fold.initials, fold.tone]).toEqual(["11:02", 2, "", "neutral"])
+  expect([fold.time, fold.count, fold.mark]).toEqual(["11:02", 2, noMark])
 })
 
 test("a quiet gap counts from the oldest event above it, and an hour heading counts what stands under it", () => {

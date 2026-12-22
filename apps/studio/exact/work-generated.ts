@@ -707,7 +707,7 @@ export function generatedPages(model: MemberModel) {
     const bindings = bindingsFor(model, adapter, type)
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
       bindings }
-    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: object.icon || (object.lifecycle ? "activity" : "list"),
+    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: object.identity.icon,
       initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all", approves: model.actions.some(action => approves(object, action)) }
     return [{ adapter, page, app }]
   })

@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test"
+import { personMark, recordMark, typeIdentity } from "../exact/identity.ts"
 import { laneData, type LaneBarInput, type LaneMarkInput } from "../exact/lanes.ts"
 
 const time = (day: number, hour = 0, minute = 0) => new Date(2026, 11, day, hour, minute).getTime()
-const lane = (id: string) => ({ id, label: id, initials: "", icon: "document" })
-const mark = (id: string, at: number, more: Partial<LaneMarkInput> = {}): LaneMarkInput => ({ id, lane: "a", at, title: id, detail: "", initials: "", icon: "document", tone: "sky", refused: false, ...more })
+const till = recordMark(typeIdentity({ type: "treasury.CashAccount", label: "Till" }), { id: "till", name: "Till" })
+const mona = personMark({ id: "user:mona", name: "Mona Adel" })
+const lane = (id: string) => ({ id, label: id, mark: till })
+const mark = (id: string, at: number, more: Partial<LaneMarkInput> = {}): LaneMarkInput => ({ id, lane: "a", at, title: id, detail: "", mark: mona, refused: false, ...more })
 const bar = (id: string, start: number | null, end: number | null, more: Partial<LaneBarInput> = {}): LaneBarInput => ({ id, lane: "a", label: id, tone: "neutral", start, end, ...more })
 const base = { lanes: [lane("a"), lane("b")], marks: [] as LaneMarkInput[], bars: [] as LaneBarInput[], more: 0, from: time(1), to: time(11), now: time(9), locale: "en" }
 const stops = (more: Partial<typeof base>) => laneData({ ...base, ...more }).lanes[0]!.stops
@@ -17,8 +20,8 @@ test("bars are cut at the period, stay open while running and never claim a star
 })
 
 test("marks too close to tell apart join into one that opens its own time", () => {
-  const joined = stops({ marks: [mark("c", time(5)), mark("a", time(3)), mark("b", time(3, 2), { tone: "violet", refused: true })] })
-  expect(joined.map(stop => [stop.kind, stop.id, stop.count, stop.tone, stop.refused])).toEqual([["group", "", 2, "neutral", 1], ["mark", "c", 1, "sky", 0]])
+  const joined = stops({ marks: [mark("c", time(5)), mark("a", time(3)), mark("b", time(3, 2), { refused: true })] })
+  expect(joined.map(stop => [stop.kind, stop.id, stop.count, stop.mark.initials, stop.refused])).toEqual([["group", "", 2, "", 1], ["mark", "c", 1, "MA", 0]])
   expect(joined[0]).toMatchObject({ ids: ["a", "b"], from: time(3), to: time(3, 2), when: "3 Dec 2026, 00:00 – 02:00" })
 })
 
@@ -33,4 +36,9 @@ test("a bar may share its id with the mark that started it, and every other id i
 test("lanes without anything in the period draw nothing", () => {
   expect(laneData({ ...base, more: 4, marks: [mark("m", time(20))] })).toEqual({ ready: false, more: 0, now: -1, first: "", last: "", lanes: [] })
   expect(laneData({ ...base, marks: [mark("m", time(3))] })).toMatchObject({ ready: true, now: 80, first: "1 Dec 2026", last: "11 Dec 2026" })
+})
+
+test("a mark that repeats its own lane keeps the colour and leaves the name to the lane", () => {
+  const own = laneData({ ...base, lanes: [{ id: "a", label: "Mona Adel", mark: mona }], marks: [mark("m", time(3))] }).lanes[0]!
+  expect([own.mark.initials, own.stops[0]!.mark.initials, own.stops[0]!.mark.tone]).toEqual(["MA", "", mona.tone])
 })

@@ -132,7 +132,7 @@ async function reviewAccess(page:Page) {
   const lines = await heading.locator("../..").locator("[data-exact-text]").allInnerTexts()
   assert.equal(lines.shift(),"Access widens")
   assertSampleAccess(lines)
-  await page.getByText("Expenses · Unassigned duties · Editor, Reviewer",{exact:true}).waitFor()
+  await page.getByText("Expenses · Unassigned roles · Editor, Reviewer",{exact:true}).waitFor()
   const radio = (name:string) => wider.getByRole("radio",{name,exact:true})
   assert.equal(await radio("Not confirmed").getAttribute("aria-checked"),"true")
   const confirm = radio("I confirm these people gain access")

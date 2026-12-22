@@ -1,7 +1,8 @@
 use Dot, IconSmall, Writing, counted, glyph from "./controls.contract"
 use chartInk from "./chart.contract"
 use softColor, tagInk from "./registry.contract"
-use countWord, refusedWord from "./timeline.contract"
+use Identity, IdentityMark, identityFill, identityRadius from "./identity.contract"
+use countWord, hasMark, refusedWord from "./timeline.contract"
 
 shape LaneStop
   key: string
@@ -20,8 +21,7 @@ shape LaneStop
   count: number
   hours: number
   minutes: number
-  initials: string
-  icon: string
+  mark: IdentityMark
   tone: string
   refused: number
   unknown: bool
@@ -32,8 +32,7 @@ shape LaneStop
 shape Lane
   id: string
   label: string
-  initials: string
-  icon: string
+  mark: IdentityMark
   stops: LaneStop[]
 
 shape LanesData
@@ -147,10 +146,8 @@ component Lanes
           for l, i in data.lanes key=l.id
             row role="group" aria-label=l.label height="segment.compact" align-items="center" gap="space.lg" min-width=0 border-top-width=(i == 0 ? "0px" : "space.hair") border-top-style="solid" border-top-color="line.hairline" testId=`${tid}-lane-${l.id}`
               row flex="0 0 30%" max-width="rail.wide" min-width=0 gap="space.sm" align-items="center" aria-hidden=true
-                if l.initials != ""
-                  text l.initials font="type.meta" color="ink.muted" flex-shrink=0
-                else if l.icon != ""
-                  image glyph(l.icon) class=IconSmall color="ink.muted" flex-shrink=0
+                if hasMark(l.mark)
+                  Identity(mark=l.mark, size="small")
                 text l.label font="type.row" color="ink.primary" flex=1 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=l.label
               view position="relative" flex=1 min-width=0 height="100%"
                 view position="absolute" top="50%" inset-inline-start=0 width="100%" height="space.hair" background-color="line.hairline" aria-hidden=true
@@ -192,10 +189,13 @@ component LaneMark
     pick: action
     press: action
     tid: string
-  derive tall = stop.kind == "group" or stop.initials != ""
+  derive own = stop.kind != "group" and (stop.mark.initials != "" or stop.mark.picture != "")
+  derive tall = stop.kind == "group" or own
   view
     row id=`${tid}-at-${stop.key}` role="option" aria-selected=chosen aria-label=stopSpoken(stop, lang) press=press(stop) tabindex=-1 pointermove=pick(stop.key) position="absolute" top=0 bottom=0 inset-inline-start=`${stop.x}%` width=0 z-index=1 align-items="center" justify-content="center" cursor="pointer" testId=`${tid}-${stop.key}`
       row flex-shrink=0 width="size.iconHero" height="100%" align-items="center" justify-content="center"
-        row flex-shrink=0 min-width=(tall ? "size.line" : "size.iconSmall") height=(tall ? "size.line" : "size.iconSmall") padding-inline=(tall ? "focus.ring" : "0px") box-sizing="border-box" align-items="center" justify-content="center" border-radius=(stop.refused > 0 and !tall ? "radius.mark" : "radius.pill") border-style="solid" border-width="focus.ring" border-color=(chosen or active ? "ink.primary" : stop.refused > 0 ? "viz.rose" : "surface.island") background-color=(tall ? softColor(stop.tone) : stop.refused > 0 ? "surface.island" : chartInk(stop.tone))
-          if tall
-            text (stop.kind == "group" ? formatNumber(stop.count, "decimal") : stop.initials) font="type.meta" color=tagInk(stop.tone) white-space="nowrap" font-variant-numeric="tabular-nums"
+        row flex-shrink=0 min-width=(own ? "size.iconHero" : tall ? "size.line" : "size.iconSmall") height=(own ? "size.iconHero" : tall ? "size.line" : "size.iconSmall") padding-inline=(tall and !own ? "focus.ring" : "0px") box-sizing="border-box" align-items="center" justify-content="center" border-radius=(own ? identityRadius(stop.mark.shape, "small") : stop.refused > 0 and !tall ? "radius.mark" : "radius.pill") border-style="solid" border-width="focus.ring" border-color=(chosen or active ? "ink.primary" : stop.refused > 0 ? "viz.rose" : "surface.island") background-color=(own ? "surface.island" : tall ? softColor(stop.tone) : stop.refused > 0 ? "surface.island" : identityFill(stop.mark.tone))
+          if own
+            Identity(mark=stop.mark, size="small")
+          else if tall
+            text formatNumber(stop.count, "decimal") font="type.meta" color=tagInk(stop.tone) white-space="nowrap" font-variant-numeric="tabular-nums"

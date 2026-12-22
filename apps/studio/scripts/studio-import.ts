@@ -41,7 +41,7 @@ export async function testImport(app:AppDesign, page:WorkPage, user:Person, role
     if (answer.kind === "refused") {
       held++
       const rule = records?.refusalMessage?.(answer.code) ?? templateRefusal(app,answer.code)
-      result("Held",rule ?? "Check this row against the current rules and the selected person’s duties.")
+      result("Held",rule ?? "Check this row against the current rules and the selected person’s roles.")
       continue
     }
     if (command.action === "receivables.open_receivable" && command.ids.receivable) acceptedOrders.add(command.ids.receivable)

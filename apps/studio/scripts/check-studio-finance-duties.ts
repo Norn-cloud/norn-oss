@@ -187,17 +187,17 @@ export async function checkStudioFinanceDuties() {
       assert(permission?.conditions.some(item=>item.kind==="requester" && item.field===field),action)
     }
     const grid=await alex.get("access","","cash-count")
-    assert(grid.access?.[0]?.columns.some(column=>column.id===cashReviewer),"cash-count access grid names company duty IDs")
+    assert(grid.access?.[0]?.columns.some(column=>column.id===cashReviewer),"cash-count access grid names company role IDs")
     const role=await alex.get("roles","role:supervisor",cash)
     assert.equal(role.fields.find(field=>field.key==="binding")?.value,cashReviewer,"cash role editor preserves the independent company binding")
     const receivableGrid=await alex.get("access","","receivables")
     assert(receivableGrid.access?.[0]?.columns.some(column=>column.id===collector)&&
       receivableGrid.access[0].columns.some(column=>column.id===paymentReviewer),
-      "receivables access grid names each company duty")
+      "receivables access grid names each company role")
     const collectorRole=await alex.get("roles","role:collector",receivables)
     const reviewerRole=await alex.get("roles","role:reviewer",receivables)
-    assert.equal(collectorRole.fields.find(field=>field.key==="binding")?.value,collector,"collector editor preserves the company duty")
-    assert.equal(reviewerRole.fields.find(field=>field.key==="binding")?.value,paymentReviewer,"reviewer editor preserves the company duty")
+    assert.equal(collectorRole.fields.find(field=>field.key==="binding")?.value,collector,"collector editor preserves the company role")
+    assert.equal(reviewerRole.fields.find(field=>field.key==="binding")?.value,paymentReviewer,"reviewer editor preserves the company role")
 
     await host.close()
     host=undefined
@@ -212,7 +212,7 @@ export async function checkStudioFinanceDuties() {
     assert.equal(restoredAllocation.detail[0]?.facts.find(fact=>fact.label==="Recorded received")?.value,"$60.00")
     await assertCatalog(await login(host,"pat"),[],["cashier"])
     await assertCatalog(await login(host,"jo"),[],["collector","reviewer","supervisor"])
-    process.stdout.write("Studio finance duties preserve custom grants, remove legacy-name access and survive restart.\n")
+    process.stdout.write("Studio finance roles preserve custom grants, remove legacy-name access and survive restart.\n")
   } finally {
     await host?.close()
     await rm(home,{recursive:true,force:true})
