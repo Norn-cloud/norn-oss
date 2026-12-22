@@ -17,7 +17,8 @@ type Test = { either?: boolean | undefined; conditions: Condition[] }
 type Place = { node: ts.CallExpression; condition: ts.Expression; code: string; list: ts.ArrayLiteralExpression }
 type Action = { name: string; id: string; spec: ts.ObjectLiteralExpression; ctx: string; bindings: Map<string, { object: string; mode: string }>; inputs: Map<string, ts.Expression>; own: string; refusal: ts.ArrayLiteralExpression | undefined; places: Place[]; names: Map<string, string>; statement: ts.Statement }
 type Refusal = { name: string; code: string; label: string; status: string }
-type Reading = { module: SourceModule; file: ts.SourceFile; namespace: string; domain: string; constants: Map<string, ts.Expression>; refusals: Map<string, Refusal>; objects: Map<string, { name: string; spec: ts.ObjectLiteralExpression }>; actions: Action[]; words: Map<string, string> }
+type Reading = { module: SourceModule; file: ts.SourceFile; namespace: string; domain: string; constants: Map<string, ts.Expression>; refusals: Map<string, Refusal>; objects: Map<string, { name: string; spec: ts.ObjectLiteralExpression }>; actions: Action[]; words: Map<string, string>; lexicon: Lexicon | undefined }
+type Lexicon = { entries: ts.ArrayLiteralExpression; locales: string[]; refusals: Map<string, ts.Expression> }
 
 const comparing = { gt: "gt", ge: "ge", lt: "lt", le: "le", eq: "eq", ne: "ne" } as const
 const flipped = { gt: "lt", ge: "le", lt: "gt", le: "ge", eq: "eq", ne: "ne" } as const
@@ -70,7 +71,7 @@ function read(module: SourceModule): Reading | undefined {
   })
   if (domains.length !== 1) return undefined
   const { name: domain, namespace } = domains[0]!
-  const reading: Reading = { module, file, namespace, domain, constants, refusals: new Map(), objects: new Map(), actions: [], words: new Map() }
+  const reading: Reading = { module, file, namespace, domain, constants, refusals: new Map(), objects: new Map(), actions: [], words: new Map(), lexicon: undefined }
   for (const [name, node] of constants) {
     const call = called(node, "Norn"), spec = call?.args[1]
     if (!call || !spec || !ts.isObjectLiteralExpression(spec) || path(call.args[0]!)?.join(".") !== domain) continue
@@ -82,10 +83,15 @@ function read(module: SourceModule): Reading | undefined {
       const type = text(member(spec, "name"))
       if (type) reading.objects.set(name, { name: type, spec })
     }
-    if (call.name === "lexicon") for (const entry of (member(spec, "entries") as ts.ArrayLiteralExpression | undefined)?.elements ?? []) {
+    const listed = call.name === "lexicon" ? member(spec, "entries") : undefined, locales = member(spec, "requiredLocales")
+    if (!listed || !ts.isArrayLiteralExpression(listed)) continue
+    const lexicon: Lexicon = { entries: listed, refusals: new Map(), locales: locales && ts.isArrayLiteralExpression(locales) ? locales.elements.flatMap(item => text(bare(item)) ?? []) : [] }
+    reading.lexicon ??= lexicon
+    for (const entry of listed.elements) {
       const item = bare(entry)
       if (!ts.isObjectLiteralExpression(item)) continue
       const target = new Map(entries(member(item, "target")).map(([key, value]) => [key, text(value) ?? ""])), label = text(entries(member(item, "label")).find(([key]) => key === "en")?.[1])
+      if (target.get("kind") === "refusal") lexicon.refusals.set(target.get("code") ?? "", entry)
       if (label) reading.words.set([target.get("kind"), target.get("objectType") ?? target.get("actionId") ?? target.get("code"), target.get("property")].filter(Boolean).join("/"), label)
     }
   }
@@ -359,7 +365,7 @@ export function applySourceRules(modules: readonly SourceModule[], edits: readon
       if (!listed) own.names.push(name)
       added.set(action, own)
     }
-    const declarations: { text: string; at: number }[] = []
+    const declarations: { text: string; at: number }[] = [], named: { code: string; label: string }[] = []
     for (const edit of mine) {
       const type = edit.object.slice(reading.namespace.length + 1)
       if (![...reading.objects.values()].some(object => object.name === type)) throw Error("The source no longer has “" + words(type) + "”. Remove its rule “" + edit.label + "”.")
@@ -377,6 +383,7 @@ export function applySourceRules(modules: readonly SourceModule[], edits: readon
         const match = found.find(item => item.row.key === edit.key)
         if (!match) throw Error("The source no longer has the rule “" + edit.label + "” that was changed here. Remove the change first.")
         if (!sameTest(match.row.source!, edit.source)) throw Error("The source has changed the rule “" + edit.label + "” since it was edited here. Open Rules and choose which one to keep.")
+        if (edit.label !== match.row.label && !edit.off) named.push({ code: match.refusal.code, label: edit.label })
         if (sameTest(edit, match.row.source!)) continue
         for (const { action, place } of match.places) {
           if (edit.off || !targets.includes(action)) patches.push(without(place.list, place.node))
@@ -391,8 +398,10 @@ export function applySourceRules(modules: readonly SourceModule[], edits: readon
       const name = "Rule_" + edit.key
       if (!/^[a-z][a-z0-9_]{0,40}$/.test(edit.key) || reading.constants.has(name)) throw Error("Give the rule “" + edit.label + "” a different message.")
       declarations.push({ at: Math.min(...targets.map(action => action.statement.getStart(reading.file))), text: "export const " + name + " = Norn.refusal(" + reading.domain + ", { code: " + quote(edit.key) + ", status: \"precondition\" })\n" })
+      named.push({ code: edit.key, label: edit.label })
       for (const action of targets) append(action, "Norn.refuseIf(" + source(action) + ", " + name + ")", name, false)
     }
+    if (named.length) patches.push(...relabelled(reading, named))
     for (const { at, text } of declarations) patches.push({ from: at, to: at, text })
     for (const [action, { checks, names }] of added) {
       const list = action.places[0]?.list
@@ -404,6 +413,19 @@ export function applySourceRules(modules: readonly SourceModule[], edits: readon
   })
   if (left.size) throw Error("The source for the rule “" + [...left][0]!.label + "” is not installed in this workspace.")
   return changed
+}
+
+function relabelled(reading: Reading, named: readonly { code: string; label: string }[]) {
+  const { lexicon } = reading, locales = lexicon?.locales.length ? lexicon.locales : ["en"]
+  const written = named.map(({ code, label }) => "{ target: { kind: \"refusal\", code: " + quote(reading.namespace + "." + code) + " }, label: { " + locales.map(locale => quote(locale) + ": " + quote(label)).join(", ") + " } }")
+  if (!lexicon) return [{ from: reading.module.source.length, to: reading.module.source.length, text: "\nexport const Rule_labels = Norn.lexicon(" + reading.domain + ", { id: \"rule_labels\", requiredLocales: [\"en\"], reviewStatus: \"needs_review\", entries: [" + written.join(", ") + "] })\n" }]
+  const fresh: string[] = [], patches: { from: number; to: number; text: string }[] = []
+  for (const [at, { code }] of named.entries()) {
+    const old = lexicon.refusals.get(reading.namespace + "." + code)
+    if (old) patches.push({ from: old.getStart(reading.file), to: old.getEnd(), text: written[at]! })
+    else fresh.push(written[at]!)
+  }
+  return fresh.length ? [...patches, extended(lexicon.entries, fresh)] : patches
 }
 
 const extended = (list: ts.ArrayLiteralExpression, items: string[]) => {
