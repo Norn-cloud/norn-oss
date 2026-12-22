@@ -9,7 +9,7 @@ on:
         description: What to run
         type: choice
         required: true
-        options: [studio, studio-build, studio-checks, bun-test, rust-check, norn-check, binaries]
+        options: [studio, studio-build, studio-checks, studio-verify, bun-test, rust-check, norn-check, binaries]
       branch:
         description: Pushed branch the commit belongs to
         type: string
@@ -19,7 +19,7 @@ on:
         type: string
         required: true
       args:
-        description: Test files for bun-test, build mode for studio-build
+        description: Test files for bun-test, build mode for studio-build, check names for studio-verify
         type: string
         default: ""
       port:
@@ -93,7 +93,7 @@ jobs:
 
       - name: Find the CLI for this commit
         id: cli
-        if: ${{ contains(fromJSON('["studio","studio-build","studio-checks","bun-test","norn-check"]'), inputs.task) }}
+        if: ${{ contains(fromJSON('["studio","studio-build","studio-checks","studio-verify","bun-test","norn-check"]'), inputs.task) }}
         run: |
           set -euo pipefail
           sources=(crates Cargo.toml Cargo.lock .cargo)
@@ -205,6 +205,28 @@ jobs:
           bash "$script" "$mode"
           if [[ $mode == operations ]]; then cp -R ../../dist/work "$OUT/files/work" 2> /dev/null || cp -R dist/work "$OUT/files/work"
           else cp -R "$EXACT_PREVIEW_HOME/." "$OUT/files/"; fi
+
+      - name: Check Studio against a running engine
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && inputs.task == 'studio-verify' }}
+        working-directory: apps/studio
+        run: |
+          exec > >(tee -a "$OUT/log.txt") 2>&1
+          known=(verify-operations verify-generated check-studio-authoring check-studio-projections check-studio-view-pages check-studio-finance-duties)
+          read -ra names <<< "${ARGS:-${known[*]}}"
+          failed=() ran=0
+          for name in "${names[@]}"; do
+            [[ " ${known[*]} " == *" $name "* ]] || { echo "error: studio-verify takes ${known[*]}"; exit 2; }
+            if [[ ! -f scripts/$name.ts ]]; then
+              [[ -z $ARGS ]] || { echo "error: $name is not in this commit"; exit 2; }
+              echo "skipped $name, it is not in this commit"
+              continue
+            fi
+            began=$SECONDS ran=$((ran + 1))
+            echo "== $name"
+            if timeout 900 bun "scripts/$name.ts"; then echo "ok $name $((SECONDS - began))s"; else failed+=("$name"); echo "error: $name failed after $((SECONDS - began))s"; fi
+          done
+          (( ran )) || { echo "error: none of these checks is in this commit"; exit 1; }
+          if (( ${#failed[@]} )); then echo "Failed: ${failed[*]}"; exit 1; fi
 
       - name: Run bun tests
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && inputs.task == 'bun-test' }}
