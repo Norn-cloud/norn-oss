@@ -282,7 +282,7 @@ struct ExtractedRules {
     generic: Vec<AccessIr>,
 }
 
-fn has_read_or_slice_action(actions: &[String]) -> bool {
+pub(crate) fn has_read_or_slice_action(actions: &[String]) -> bool {
     actions
         .iter()
         .any(|id| id == READ_ACTION || id == SLICE_READ_ACTION)

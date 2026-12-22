@@ -140,6 +140,7 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
             object.insert("obligations".into(), obligations);
             object.insert("verification".into(), Value::Array(verification));
         }
+        report_diagnostics(&mut value, unusable_grants(&artifacts, &context.base));
     }
     let checked = serde_json::to_string(&value).map_err(|error| error.to_string())?;
     Ok((checked, admitted))
@@ -157,6 +158,30 @@ fn scope_conflict(
         "message": message,
         "fix": "Change one of the two rules so that they do not overlap, then check again.",
     }))
+}
+
+fn unusable_grants(
+    artifacts: &[norn_ir::ArtifactEnvelope],
+    base: &[norn_ir::ArtifactEnvelope],
+) -> Vec<Value> {
+    let found =
+        norn_api::kernel_set::project_unusable_grants(artifacts, base).unwrap_or_else(|error| {
+            BTreeSet::from([format!(
+                "action grants without a read rule were not checked: {error}"
+            )])
+        });
+    found
+        .into_iter()
+        .map(|message| {
+            serde_json::json!({
+                "severity": "warning",
+                "code": "access.unusable_grant",
+                "artifactId": Value::Null,
+                "message": message,
+                "fix": "Give the role a read rule for these records, or remove the grant.",
+            })
+        })
+        .collect()
 }
 
 fn run_advisory_analyses(
@@ -272,6 +297,14 @@ pub(crate) fn refuse_report(report: &mut Value, added: Vec<Value>) {
         object.insert("admitted".to_owned(), Value::Bool(false));
         object.insert("receipt".to_owned(), Value::Null);
         object.insert("receiptSha256".to_owned(), Value::Null);
+    }
+    report_diagnostics(report, added);
+}
+
+fn report_diagnostics(report: &mut Value, added: Vec<Value>) {
+    if let Some(object) = report.as_object_mut()
+        && !added.is_empty()
+    {
         let diagnostics = object
             .entry("diagnostics".to_owned())
             .or_insert_with(|| Value::Array(Vec::new()));
@@ -506,18 +539,46 @@ mod tests {
         Ok(())
     }
 
-    fn count_fixture_admission(src: &str) -> Result<(String, bool), String> {
-        let artifacts = match fixture_envelopes("count_recording.ts", src) {
-            Ok(artifacts) => artifacts,
-            Err(error) => return Ok((error.to_string(), false)),
-        };
+    fn foundation_check(artifacts: &str) -> Result<(String, bool), String> {
         let base: Vec<norn_ir::ArtifactEnvelope> =
             serde_json::from_str(crate::authoring::base_packs::foundation_artifacts_json())
                 .map_err(|error| error.to_string())?;
         let context = serde_json::json!({"base": base}).to_string();
         let artifacts =
-            crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&artifacts, &context)?;
-        let (report, admitted) = check_with_red_team(&artifacts, &context)?;
+            crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(artifacts, &context)?;
+        check_with_red_team(&artifacts, &context)
+    }
+
+    #[test]
+    fn an_action_grant_without_a_read_rule_is_reported_and_admitted() -> Result<(), String> {
+        let source = include_str!("../tests/fixtures/v2/scoped.ts");
+        let artifacts =
+            fixture_envelopes("scoped.ts", source).map_err(|error| error.to_string())?;
+        let (report, admitted) = foundation_check(&artifacts)?;
+        assert!(admitted, "{report}");
+        let report: serde_json::Value =
+            serde_json::from_str(&report).map_err(|error| error.to_string())?;
+        let found: Vec<_> = report
+            .pointer("/diagnostics/diagnostics")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|diagnostic| diagnostic["code"] == "access.unusable_grant")
+            .filter_map(|diagnostic| diagnostic["message"].as_str())
+            .collect();
+        assert!(
+            matches!(found[..], [only] if only.contains("role \"approver\"") && only.contains("floor.approve")),
+            "{found:?}"
+        );
+        Ok(())
+    }
+
+    fn count_fixture_admission(src: &str) -> Result<(String, bool), String> {
+        let artifacts = match fixture_envelopes("count_recording.ts", src) {
+            Ok(artifacts) => artifacts,
+            Err(error) => return Ok((error.to_string(), false)),
+        };
+        let (report, admitted) = foundation_check(&artifacts)?;
         if !admitted {
             let details: serde_json::Value =
                 serde_json::from_str(&report).map_err(|e| e.to_string())?;

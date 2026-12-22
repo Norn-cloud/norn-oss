@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use http::StatusCode;
 use norn_cell::due_retry;
 use norn_cell::engine::SqlEngine;
-use norn_ir::v2::claims::{ActionContractV2, BindingMode};
+use norn_ir::v2::claims::{ActionContractV2, BindingMode, ResourceBinding};
 use norn_ir::v2::timer::{
     ACTION_TIMER_PAYLOAD_TYPE, ActionTimerDeadline, ActionTimerSchedule, ActionTimerSpec,
 };
@@ -94,6 +94,14 @@ pub fn v2_timer_spec(
 
 fn v2_contract(action: &ActionRoot) -> Option<ActionContractV2> {
     v2_declaration(action).map(|decl| decl.contract)
+}
+
+pub(crate) fn primary_binding(action: &ActionRoot) -> Option<ResourceBinding> {
+    let bindings = v2_contract(action)?.bindings;
+    BindingMode::PRIMARY_ORDER
+        .into_iter()
+        .find_map(|mode| bindings.iter().find(|binding| binding.mode == mode))
+        .cloned()
 }
 
 fn v2_declaration(action: &ActionRoot) -> Option<V2ActionDecl> {

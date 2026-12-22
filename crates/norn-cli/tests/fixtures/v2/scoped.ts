@@ -102,6 +102,12 @@ export const desk = Norn.access(floor, {
         reads: Expense,
         resource: { company: { principal: "company" }, branch: { principal: "branch" } },
       },
+      { roles: ["approver"], actions: [approve], resource: { company: "north" } },
+      {
+        roles: ["courier"],
+        actions: [approve],
+        resource: { company: { principal: "company" }, branch: { principal: "branch" } },
+      },
     ],
   },
 })
