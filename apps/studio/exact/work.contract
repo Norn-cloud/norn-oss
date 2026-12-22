@@ -1,5 +1,5 @@
 use glyph, iconSource, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, Track, TabAction from "./controls.contract"
-use OptionPicker, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk, EntryOption, WorkApp, WorkLink, navTerm from "./registry.contract"
+use OptionControl, OptionPicker, Options, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk, EntryOption, WorkApp, WorkLink, navTerm from "./registry.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
@@ -205,6 +205,7 @@ shape WorkQueue
   waiting: number
   rows: WorkRow[]
   metrics: WorkDatum[]
+  views: Options
   columns: TableColumn[]
   table: TableLine[]
   empty: string
@@ -275,6 +276,8 @@ fn outcomeText(item: WorkOutcome): string = item.kind == "moves" ? t("Moves this
 fn stepConsequence(step: WorkStep): string = step.reveal ? t("This opens the protected value for this review. Access is recorded.") : step.outcomes.length > 0 ? step.outcomes.map(item => outcomeText(item)).join(" ") : step.consequence
 fn nextText(row: WorkRow): string = row.nextForm == "reveal" ? t("Reveal") + " " + row.next : row.nextForm == "count" ? row.next + " " + t("actions available") : row.next
 
+fn viewFor(remembered: string, key: string, options: Choice[]): string = match first(options.filter(o => remembered.split("|").includes(key + "=" + o.id))) { case some(o) => o.id, case none => match first(options) { case some(o) => o.id, case none => "list-detail" } }
+fn viewTerm(id: string): string = id == "table" ? t("Table") : id == "board" ? t("Board") : id == "calendar" ? t("Calendar") : id == "timeline" ? t("Timeline") : id == "gallery" ? t("Gallery") : id == "map" ? t("Places") : t("List")
 fn stepLabel(step: WorkStep): string = step.subject != "" ? t("Reveal") + " " + step.subject : step.label
 fn inputHint(field: WorkFormField): string = field.hint != "" ? field.hint : field.code == "account" ? t("Enter the person’s account ID, for example user:name.") : field.code == "person" ? t("Only people whose role lets them do this work are listed.") : field.code == "no-person" ? t("Nobody in this workspace has the role this needs. Ask an administrator to add someone.") : field.code == "source" ? t("This comes from the source system. It can’t be typed here.") : field.code == "duration" ? t("Hours, minutes and seconds, for example 1h 30m") : field.code == "instant" ? t("Date and time in UTC") : field.code == "list" ? (field.detail == "" ? t("A JSON list") : t("A JSON list of up to") + " " + field.detail + " " + t("items")) : field.code == "record" ? t("A JSON object with") + " " + field.detail : field.code == "json" ? "JSON" : ""
 fn problemVerb(code: string): string = code == "choose" ? t("Choose") : code == "shorten" ? t("Shorten") : t("Enter")
@@ -550,6 +553,9 @@ component WorkspacePicker
 
 component WorkSpace
   props
+    views: string
+    person: string
+    rememberView: action
     apps: WorkApp[]
     spaces: Choice[]
     groups: PublishedSpace[]
@@ -663,7 +669,7 @@ component WorkSpace
                             button class=WorkButton press=openOrganizations
                               text t("Switch organization")
                   case some(app)
-                    WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
+                    WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
 
 shape InboxGroup
   id: string
@@ -912,6 +918,9 @@ component SourceReview
 
 component WorkBoard
   props
+    views: string
+    person: string
+    rememberView: action
     app: WorkApp
     pin: string
     selected: string
@@ -941,19 +950,20 @@ component WorkBoard
   state draftOf = ""
   state draft: WorkFormAnswer[] = []
   state showViews = false
-  state table = false
   state sortColumn = ""
   state sortDown = false
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang)) as shape WorkQueue else empty()
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
-  derive activeId = mode != "" ? "" : selected != "" ? selected : compact ? "" : firstId
+  derive activeId = mode != "" ? "" : selected != "" ? selected : compact or viewFor(views, person + "/" + app.id, board.views.items) == "table" ? "" : firstId
   state seen = ""
   derive offline = failed(board) or (current(board) and !board.available)
   derive ready = current(board) or (seen == app.id and !failed(board))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
   derive noticeTitle = match first(board.rows.filter(r => noticeAbout != "" and r.id == noticeRef)) { case some(r) => r.reference == "" ? r.title : r.id, case none => noticeAbout }
+  derive chosenView = viewFor(views, person + "/" + app.id, board.views.items)
+  derive table = chosenView == "table" and selected == "" and mode == "" and board.rows.length > 0
   derive showPane = activeId != "" or mode != "" or autoImport
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
   action dismiss
@@ -1005,7 +1015,6 @@ component WorkBoard
     last = ""
     start = 0
     requestedFilter = ""
-    table = false
     dismiss()
     clearMode()
   task followPage when true key=app.id
@@ -1050,7 +1059,7 @@ component WorkBoard
     clearMode()
     if selected != ""
       returnToList(app.id)
-    if !compact
+    if !compact and chosenView != "table"
       mode = "overview"
   action chooseFilter(name: string)
     list()
@@ -1079,24 +1088,22 @@ component WorkBoard
     start = 0
   action toggleViews
     showViews = !showViews
-  action toggleTable
-    table = !table
+  action chooseView(view: string)
+    rememberView(app.id, view)
+    dismiss()
+    if view != "list-detail"
+      list()
   action sortTable(column: string)
     sortDown = sortColumn == column and !sortDown
     sortColumn = column
-  action openRow(id: string)
-    table = false
-    openRecord(id)
   action pane(name: string)
     dismiss()
     showViews = false
-    table = false
     setup = ""
     mode = mode == name ? "" : name
   action create(id: string)
     dismiss()
     showViews = false
-    table = false
     setup = id
     mode = "create"
     focus("work-form")
@@ -1137,15 +1144,15 @@ component WorkBoard
               if board.imports and !autoImport
                 button class=WorkIcon press=pane("import") aria-label=t("Import records") aria-pressed=(mode == "import") title=t("Import records") testId="show-import"
                   image glyph("document") class=IconAction aria-hidden=true
-            if ready and board.available and board.columns.length > 0 and (table or board.rows.length > 0)
-              button class=WorkLink press=toggleTable aria-pressed=table title=(table ? t("Show as list") : t("Show as table")) testId="work-table-toggle"
-                text (table ? t("List") : t("Table")) font="type.meta"
             button class=WorkIcon press=refreshWork aria-label=t("Refresh") title=t("Refresh") disabled=pending(board) testId="work-refresh"
               image glyph("refresh") class=IconControl aria-hidden=true
             if ready and board.available and board.offers.length == 1 and !startHere
               for offer in board.offers key=offer.id
                 button class=WorkIcon press=create(offer.id) aria-label=offer.label title=offer.label background-color="surface.well" color="ink.primary" testId=`offer-${offer.id}`
                   image glyph("plus") class=IconAction aria-hidden=true
+          if ready and board.available and board.rows.length > 0 and board.views.items.length > 1
+            row padding="0 0 10px" padding-inline="15 12" flex-shrink=0
+              OptionControl(options=Options(board.views, items=board.views.items.map(o => Choice(o, label=viewTerm(o.id)))), selected=(table ? "table" : "list-detail"), label=t("View"), pick=chooseView, tid="work-view")
           view class=Rule
           scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))
             if !ready
@@ -1208,7 +1215,7 @@ component WorkBoard
                           image glyph("plus") class=IconControl aria-hidden=true
                           text offer.label
                 else if table
-                  RecordTable(columns=board.columns, rows=board.table, sortColumn=sortColumn, sortDescending=sortDown, selected=activeId, sort=sortTable, open=openRow)
+                  RecordTable(columns=board.columns, rows=board.table, sortColumn=sortColumn, sortDescending=sortDown, selected=last, sort=sortTable, open=openRecord)
                 else
                   for item in board.rows key=item.id
                     button class=WorkListEntry id=("work-item-" + item.id) press=openRecord(item.id) testId=`work-${item.id}` aria-current=(activeId == item.id ? "true" : "false") background-color=(activeId == item.id ? "surface.well" : "surface.island") title=(item.title + " · " + item.id)
