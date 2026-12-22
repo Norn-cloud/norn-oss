@@ -28,7 +28,7 @@ jobs:
       - run: |
           set +e -uo pipefail
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
           bad=0
           if [[ $PART == forks ]]; then
             cargo clippy --locked -p norn-cell --all-targets -- -D warnings 2>&1 | tail -60; [[ ${PIPESTATUS[0]} == 0 ]] || bad=1

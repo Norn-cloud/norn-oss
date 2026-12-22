@@ -97,7 +97,7 @@ fn forge(store: &HostStore, commit: u64, part: &str) -> Run<CellError> {
     let hash = norn_ir::canonical::HashProfile::Norn1.hash_canonical_bytes(&bytes);
     rusqlite::Connection::open(&path)?.execute(
         "UPDATE _norn_receipt SET receipt = ?1, receipt_hash = ?2 WHERE commit_seq = ?3",
-        rusqlite::params![String::from_utf8(bytes)?, hash, commit],
+        rusqlite::params![String::from_utf8(bytes)?, hash, i64::try_from(commit)?],
     )?;
     HostStore::open(&path, model()?, StoreOptions::default())
         .err()
