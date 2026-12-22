@@ -340,8 +340,8 @@ async function workGate(send: Send, expected: string) {
   if (!response?.ok) return ""
   try {
     const me: unknown = await response.json(), pin = JSON.parse(expected) as unknown[]
-    if (!record(me) || me.principal !== pin[0] || me.sessionPin !== pin[5]) return "changed"
-    return me.revision === pin[4] ? "" : "updated"
+    if (!record(me) || me.principal !== pin[0]) return "changed"
+    return me.revision === pin[4] && me.sessionPin === pin[5] ? "" : "updated"
   } catch { return "changed" }
 }
 
@@ -353,6 +353,8 @@ function draftOwner(pin: string) {
   const [actor, org, env] = JSON.parse(pin) as unknown[]
   return JSON.stringify([text(actor), text(org), text(env)])
 }
+
+const draftRules = (pin: string) => text((JSON.parse(pin) as unknown[])[4])
 
 function draftFields(raw: unknown) {
   if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 32) throw Error("Invalid draft")
@@ -367,7 +369,9 @@ function heldDraft(pin: string, saved: string, now: number): typeof noDraft {
     const draft: unknown = JSON.parse(decodeURIComponent(saved))
     if (!record(draft) || draft.owner !== draftOwner(pin) || typeof draft.at !== "number" || now - draft.at > draftLife ||
         typeof draft.record !== "string") return noDraft
-    return { saved, page: text(draft.page), record: draft.record, step: text(draft.step), ...draftFields(draft) }
+    const { value, answers } = draftFields(draft)
+    return { saved, page: text(draft.page), record: draft.record, step: text(draft.step), value,
+      answers: draft.rules === draftRules(pin) ? answers : [...answers.filter(item => item.key !== "@rules"), { key: "@rules", value: "changed" }] }
   } catch { return noDraft }
 }
 
@@ -378,7 +382,7 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
     return { gate: "", ...draft.page === page && draft.record === id ? draft : noDraft }
   }
   try {
-    const next = JSON.stringify({ owner: draftOwner(pin), at: now, page: text(page), record: id, step: text(step), ...draftFields(form) })
+    const next = JSON.stringify({ owner: draftOwner(pin), rules: draftRules(pin), at: now, page: text(page), record: id, step: text(step), ...draftFields(form) })
     if (new TextEncoder().encode(next).length > draftLimit) return { gate: "", ...noDraft }
     return { gate: "", ...heldDraft(pin, encodeURIComponent(next), now) }
   } catch { return { gate: "", ...noDraft } }

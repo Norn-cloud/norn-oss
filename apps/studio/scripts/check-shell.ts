@@ -46,7 +46,7 @@ export function shellFaults(files: Readonly<Record<string, string>>, theme: stri
   }
   if (!block("registry.contract", "SpaceContents").some(row => /^\s+SpacePages\(/.test(row.text))) add("ui.shell.submenu", { file: "registry.contract", line: 1 }, "SpaceContents lists the pages of the open app with SpacePages")
   for (const row of lines) if (/\bTileMark\(/.test(row.text) && !/\bTileMark\(page=tileOf\(/.test(row.text)) add("ui.shell.app_tile", row, "a tile is an app, never a page or a space")
-  const roots = new Set(block("registry.contract", "FrameSpaces").map(row => row.line))
+  const roots = new Set(["FrameSpaces", "SpaceStrip"].flatMap(name => block("registry.contract", name)).map(row => row.line))
   for (const row of lines) {
     if (/\bPillSwitch\(/.test(row.text) && pages.test(row.text) && !(row.file === "registry.contract" && roots.has(row.line)))
       add("ui.shell.submenu", row, "pages and apps are in the sidebar; a switch only changes the view of the same records")

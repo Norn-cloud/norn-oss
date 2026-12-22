@@ -320,7 +320,7 @@ const permitted = (moves: readonly RecordTransition[], opened: ReadonlySet<strin
 
 export function unavailableQueue() {
   return { available: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), board: boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() }), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), board: boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() }), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, prior: "", priorStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
 const longestWindow = 62
@@ -369,6 +369,9 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const target = following >= 0 ? following : matching.findIndex((row,index) => index < position && row.attention)
   const next = matching[target]?.id ?? ""
   const nextStart = target < 0 ? start : Math.floor(target / size) * size
+  const before = matching.findLastIndex((row, index) => index < position && row.attention)
+  const back = before >= 0 ? before : matching.findLastIndex((row, index) => index > position && row.attention)
+  const prior = position < 0 ? "" : matching[back]?.id ?? "", priorStart = back < 0 ? start : Math.floor(back / size) * size
   const design = work.active.designs.find(a => a.id === page)
   const origin = design?.feed && work.active.designs.find(d=>d.id===design.feed!.app && d.id===d.sourceId)
   const selector = origin?.views?.find(view=>view.key===design?.feed?.view)
@@ -406,7 +409,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
       evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
       transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], layers, related: selected.related ?? [], reveals, versions: versioned, ...activity }] : [],
-    offers, stamp: await stamp(work,list,selected), basis: await digest([work.active.pin, page, id, selected?.version ?? 0]), next, nextStart,
+    offers, stamp: await stamp(work,list,selected), basis: await digest([work.active.pin, page, id, selected?.version ?? 0]), next, nextStart, prior, priorStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
