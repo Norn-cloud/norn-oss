@@ -1,4 +1,4 @@
-import { chartData, chartTones, niceScale, type ChartSeries } from "./chart.ts"
+import { chartData, chartTones, niceScale, seriesTones, type ChartSeries } from "./chart.ts"
 
 export type Reading = number | null
 export type Show = (value: number) => string
@@ -35,12 +35,10 @@ export function limitBar(input: { value: Reading; limit: Reading; show: Show }):
     gap: gap ? input.show(Math.abs(gap)) : "", fill: round(value / reach * 100), mark: round(limit / reach * 100) }
 }
 
-const partTones = ["emerald", "indigo", "amber", "violet", "sky", "gold"] as const
-
 export function partsBar(input: { total: Reading; parts: readonly PartInput[]; show: Show }): PartsData {
   distinct(input.parts.map(part => part.id))
-  if (input.parts.length > partTones.length) throw RangeError("A parts bar shows at most " + partTones.length + " parts")
-  const tones = input.parts.map((part, i) => tone(part.tone, partTones[i]!))
+  if (input.parts.length > seriesTones.length) throw RangeError("A parts bar shows at most " + seriesTones.length + " parts")
+  const tones = input.parts.map((part, i) => tone(part.tone, seriesTones[i]!))
   const values = [input.total, ...input.parts.map(part => part.value)]
   if (!input.parts.length || !known(values) || values[0]! <= 0 || values.some(value => value! < 0))
     return { ready: false, total: "", rest: "", over: "", mark: 0, parts: [] }
