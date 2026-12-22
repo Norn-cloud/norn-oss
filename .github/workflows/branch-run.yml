@@ -1,5 +1,5 @@
 name: Branch run
-run-name: ${{ inputs.task || 'warm' }} ${{ inputs.branch || github.ref_name }} ${{ inputs.ticket }}
+run-name: ${{ inputs.task || 'warm' }} ${{ inputs.branch || github.ref_name }} ${{ inputs.sha }}
 on:
   push:
     branches: [ci/branch-run]
@@ -31,12 +31,12 @@ on:
         type: string
         default: ""
       ticket:
-        description: Caller mark used to find this run
+        description: Unused, kept for callers started before this version
         type: string
         default: ""
 permissions: {}
 concurrency:
-  group: branch-run-${{ inputs.task || 'warm' }}-${{ inputs.branch || github.ref_name }}-${{ inputs.key }}
+  group: branch-run-${{ inputs.task || 'warm' }}-${{ inputs.branch || github.ref_name }}-${{ inputs.key }}${{ contains(fromJSON('["main","staging","ui/product-train","product/integration"]'), inputs.branch) && github.run_id || '' }}
   cancel-in-progress: true
 jobs:
   run:
@@ -159,30 +159,12 @@ jobs:
           python3 scripts/tools/install-exact.py --archive "$RUNNER_TEMP/exact-tools/exact-tools.tar.gz" \
             --sha256 ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76846527 --checkout "$sdk"
 
-      - name: Build Studio
-        if: ${{ inputs.task == 'studio' || inputs.task == 'studio-build' }}
-        working-directory: apps/studio
-        run: |
-          set -euo pipefail
-          exec > >(tee -a "$OUT/log.txt") 2>&1
-          mode=${ARGS:-sweep-work}
-          case "$mode" in operations|sweep-work|pack) ;; *) echo "error: studio-build takes operations, sweep-work or pack"; exit 2 ;; esac
-          script=scripts/exact-studio.sh
-          if [[ -n $PORT ]]; then
-            [[ $mode != pack ]] || { echo "error: pack has no port"; exit 2; }
-            grep -q 8791 "$script"
-            sed -i "s/8791/$PORT/g" "$script"
-            sed -i "s#^bun exact.mjs forma check \\.\$#sed -i s/8791/$PORT/ operations.ts; bun exact.mjs forma check .#" "$script"
-          fi
-          bash "$script" "$mode"
-          if [[ $mode == operations ]]; then cp -R ../../dist/work "$OUT/files/work" 2> /dev/null || cp -R dist/work "$OUT/files/work"
-          else cp -R "$EXACT_PREVIEW_HOME/." "$OUT/files/"; fi
-
       - name: Check Studio
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && (inputs.task == 'studio' || inputs.task == 'studio-checks') }}
+        id: checks
+        if: ${{ steps.tools.outcome == 'success' && (inputs.task == 'studio' || inputs.task == 'studio-checks') }}
         working-directory: apps/studio
         run: |
-          exec > >(tee -a "$OUT/log.txt") 2>&1
+          exec > >(tee -a "$OUT/log.txt" "$OUT/checks.txt") 2>&1
           failed=()
           step() {
             local name=$1 began=$SECONDS; shift
@@ -201,8 +183,28 @@ jobs:
           step contract contract
           if (( ${#failed[@]} )); then echo "Failed: ${failed[*]}"; exit 1; fi
 
+      - name: Build Studio
+        id: build
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && (inputs.task == 'studio' || inputs.task == 'studio-build') }}
+        working-directory: apps/studio
+        run: |
+          set -euo pipefail
+          exec > >(tee -a "$OUT/log.txt" "$OUT/build.txt") 2>&1
+          mode=${ARGS:-sweep-work}
+          case "$mode" in operations|sweep-work|pack) ;; *) echo "error: studio-build takes operations, sweep-work or pack"; exit 2 ;; esac
+          script=scripts/exact-studio.sh
+          if [[ -n $PORT ]]; then
+            [[ $mode != pack ]] || { echo "error: pack has no port"; exit 2; }
+            grep -q 8791 "$script"
+            sed -i "s/8791/$PORT/g" "$script"
+            sed -i "s#^bun exact.mjs forma check \\.\$#sed -i s/8791/$PORT/ operations.ts; bun exact.mjs forma check .#" "$script"
+          fi
+          bash "$script" "$mode"
+          if [[ $mode == operations ]]; then cp -R ../../dist/work "$OUT/files/work" 2> /dev/null || cp -R dist/work "$OUT/files/work"
+          else cp -R "$EXACT_PREVIEW_HOME/." "$OUT/files/"; fi
+
       - name: Run bun tests
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && (inputs.task == 'studio' || inputs.task == 'bun-test') }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && inputs.task == 'bun-test' }}
         run: |
           set -euo pipefail
           exec > >(tee -a "$OUT/log.txt") 2>&1
@@ -311,10 +313,13 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           STATUS: ${{ job.status }}
+          CHECKS: ${{ steps.checks.outcome }}
+          BUILD: ${{ steps.build.outcome }}
         run: |
           set -euo pipefail
           touch "$OUT/log.txt"
           printf '%s\n' "$STATUS" > "$OUT/status"
+          [[ $TASK != studio ]] || printf 'checks=%s\nbuild=%s\n' "$CHECKS" "$BUILD" > "$OUT/parts"
           {
             echo "## $TASK $STATUS"
             echo "\`$BRANCH\` at \`$SHA\`"
