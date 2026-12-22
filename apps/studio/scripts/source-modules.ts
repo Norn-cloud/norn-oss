@@ -68,9 +68,9 @@ export function describeSources(target:Target,sources:readonly SourceModule[]):I
   if (!sources.length) return []
   const staging=mkdtempSync(join(tmpdir(),"norn-source-"))
   try {
-    for (const {path,source} of sources) writeFileSync(join(staging,path),source,{flag:"wx",mode:0o600})
+    for (const module of sources) writeFileSync(join(staging,stagedSource(namespaceOf(module))),module.source,{flag:"wx",mode:0o600})
     const result=Bun.spawnSync([nativeCli(),"compile",staging,"--org",target.id,"--env",target.environmentId],{timeout:20_000,cwd:staging})
-    if (result.exitCode!==0) throw Error("The source does not compile. "+compileFailure((result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"source")))
+    if (result.exitCode!==0) throw Error("The source does not compile. "+compileFailure((result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"source").replace(/\bsource_(?=[a-z0-9_]+\.norn\.ts)/g,"")))
     const artifacts:unknown=JSON.parse(result.stdout.toString())
     if (!Array.isArray(artifacts)) throw Error("The installed source has no compiled definitions.")
     const roles=new Map(sources.map(module=>[namespaceOf(module),new Set<string>()]))
