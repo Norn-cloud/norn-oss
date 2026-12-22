@@ -125,7 +125,7 @@ impl<E: SqlEngine> ReadPool<E> {
         }
     }
 
-    fn lease(&self, rules: DefinitionsIdentity) -> Result<Lease<'_, E>, Refusal> {
+    fn lease(&self, rules: Option<&(u64, String)>) -> Result<Lease<'_, E>, Refusal> {
         let mut lease = Lease {
             pool: self,
             store: self.claim()?,
@@ -136,7 +136,7 @@ impl<E: SqlEngine> ReadPool<E> {
         };
         let store = lease.store.insert(store);
         let identity = self.source.begin(store, LONGEST_READ).map_err(refused)?;
-        if rules.is_some() && rules != identity {
+        if rules.is_some() && rules != identity.as_ref() {
             return Err(crate::object_routes::snapshot_moved());
         }
         Ok(lease)
@@ -232,7 +232,7 @@ impl<E: SqlEngine> Reads<'_, E> {
             return read(cell.owner());
         };
         if self.lease.borrow().is_none() {
-            let lease = pool.lease(self.host.authorizer.authority_identity())?;
+            let lease = pool.lease(self.host.authorizer.authority_identity().as_ref())?;
             self.lease.replace(Some(lease));
         }
         let held = self.lease.borrow();
