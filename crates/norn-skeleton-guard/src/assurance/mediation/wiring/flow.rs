@@ -243,7 +243,7 @@ mod tests {
             source,
             "change read role",
             "DisclosureRole::Read,",
-            "DisclosureRole::Export,",
+            "DisclosureRole::Declassify,",
             clearance,
         );
     }
