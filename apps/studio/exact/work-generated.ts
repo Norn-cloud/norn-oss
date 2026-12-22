@@ -357,7 +357,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const visual: DetailVisual = locked ? "locked" : figured ? shown.visual : dates.ready ? "dates" : incoming.lines.count ? "" : steps.length > 1 ? "steps" : ""
   const onward = onwardOf(model, object, row, held, context)
   const acts: { kind: DetailTurn; step: string } = turn.kind === "mine" || turn.kind === "decide" || !onward.length ? turn : { kind: "mine", step: onward[0]!.label }
-  return { icon: iconOf(model, object), kind: row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (settled && object.path && visual !== "dates" ? "done" : ""), step: acts.step, lead: leadText, leadLabel: lead?.label ?? "",
+  return { icon: iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (settled && object.path && visual !== "dates" ? "done" : ""), step: acts.step, lead: leadText, leadLabel: lead?.label ?? "",
     ...figured && !locked ? shown : detailFigure(undefined, label, read, () => ""), visual, secrets: pair, steps: visual === "steps" ? steps : [],
     dates,
     lines: incoming.lines,
