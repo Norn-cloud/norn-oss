@@ -1,4 +1,5 @@
 import type { AppField } from "../exact/blueprint.ts"
+import { compared } from "../exact/formula.ts"
 import { defaultPipeline } from "../exact/pipeline.ts"
 import { bool, choice, entry, fieldValue, stableKey, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
 
@@ -49,7 +50,7 @@ export function modelFields(f: Form, {app,project}: Active) {
   if (target) {
     f.reorder(fields,target,"Field")
     remove(f,fields,target,"field",sync)
-    const uses = (c: {field:string}) => c.field === target.key
+    const uses = (c: {field:string;value?:string | undefined;other?:boolean | undefined}) => c.field === target.key || compared({field:c.field,value:c.value ?? "",other:c.other}).includes(target.key)
     const rules = app.model.rules.filter(r => uses(r) || r.conditions?.some(uses) || r.when?.some(uses))
     const actions = app.model.steps.filter(s => s.when?.some(uses))
     const transforms = app.pipeline?.steps?.filter(s => uses(s) || s.when?.some(uses) || (s.operation==="copy" && s.value===target.key))
