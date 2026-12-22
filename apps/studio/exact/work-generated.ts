@@ -270,7 +270,7 @@ function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string,
 }
 
 function money_(object: GeneratedObject) {
-  const shown = object.fields.filter(field => !field.marking && ["int", "decimal"].includes(inner(field.type).kind))
+  const shown = object.fields.filter(field => !field.marking && !/_(days|hours|count)$/.test(field.key) && ["int", "decimal"].includes(inner(field.type).kind))
   return [/^amount(_minor)?$/, /^(total|balance)(_|$)/, /amount|total|balance|price|_minor$/]
     .flatMap(pattern => shown.find(field => pattern.test(field.key)) ?? [])[0]
 }
