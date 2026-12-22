@@ -325,7 +325,7 @@ export const count${i} = Norn.action(depot, { id:"count${i}", pins:{bin:Bin${i}}
 function resident(pid) {
   const status = readFileSync(`/proc/${pid}/status`, "utf8")
   const kib = (k) => Number(status.match(new RegExp(`^${k}:\\s+(\\d+) kB`, "m"))[1])
-  return { privateKiB: mem(pid).privateKiB, peakPrivateKiB: kib("VmHWM") - kib("RssFile") }
+  return { rssKiB: kib("VmRSS"), privateKiB: kib("RssAnon"), peakPrivateKiB: kib("VmHWM") - kib("RssFile") }
 }
 async function publishing() {
   const secret = randomBytes(32).toString("hex")
@@ -400,7 +400,7 @@ async function publishing() {
     }
     const { peakPrivateKiB } = resident(child.pid)
     await Bun.sleep(SETTLE_MS)
-    const { privateKiB: settledPrivateKiB } = resident(child.pid)
+    const { privateKiB: settledPrivateKiB, rssKiB: settledRssKiB } = resident(child.pid)
     child.kill("SIGTERM")
     assert.equal(await child.exited, 0)
     await drain
@@ -411,6 +411,7 @@ async function publishing() {
       idlePrivateKiB: idle.privateKiB,
       peakPrivateKiB,
       settledPrivateKiB,
+      settledRssKiB,
       publishMs: summary(times),
     }
   } finally {

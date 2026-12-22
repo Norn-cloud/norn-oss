@@ -30,6 +30,7 @@ const metrics = {
   "Private memory before publishing (KiB)": "publish.idlePrivateKiB",
   "Peak private memory while publishing (KiB)": "publish.peakPrivateKiB",
   "Private memory 10 s after 10 publishes (KiB)": "publish.settledPrivateKiB",
+  "Resident memory 10 s after 10 publishes (KiB)": "publish.settledRssKiB",
   "Core rule eval/s": "core.simple_rule_evaluations_per_second",
   "Octagon domains/s": "checker.octagon_domains_per_second",
   "Bounded models/s": "checker.model_checks_per_second",
@@ -131,7 +132,7 @@ if (mode === "collect") {
 } else if (mode === "budget") {
   const { live, publish } = read(files[0])
   assert.equal(publish.publications, 10)
-  for (const [key, limit] of Object.entries({ peakPrivateKiB: 256 * 1024, settledPrivateKiB: 100 * 1024 })) {
+  for (const [key, limit] of Object.entries({ peakPrivateKiB: 256 * 1024, settledPrivateKiB: 64 * 1024 })) {
     assert.ok(
       publish[key] > 0 && publish[key] <= limit,
       `${key} is ${publish[key]} KiB, above ${limit} KiB, or is missing`,
