@@ -3,7 +3,7 @@ use Designer, TestBar from "./designer.contract"
 use InstalledViews, InstalledPage, ReportResult from "./views.contract"
 use ReviewQuickFind from "./directory.contract"
 use WorkspacePicker, WorkSpace from "./work.contract"
-use Workspace, WorkspaceFrame, FrameMain, FrameRail, FrameOverview, RailFind, PreviewScreen, Applet, Choice, PublishedSpace, SwitchResult from "./registry.contract"
+use Workspace, WorkspaceFrame, FrameMain, FrameRail, FrameOverview, RailFind, PreviewScreen, Applet, Choice, PublishedSpace, SpaceArtifacts, SpaceChats, SwitchResult from "./registry.contract"
 use PageHead from "./page-head.contract"
 use Viewport, Language, ShellLinks, Title from "./app-frame.contract"
 use ShellState, PageNotice, ShellBoot, SkeletonPage, PageCanvas from "./shell.contract"
@@ -23,8 +23,7 @@ font "Geist" = "assets/geist.woff2"
 
 font "Geist Mono" = "assets/geist-mono.woff2"
 
-fn spaceFace(space: Choice, groups: PublishedSpace[]): Choice = match first(groups.filter(g => g.id == space.id and g.id != "inbox")) { case some(g) => match first(g.pins) { case some(p) => Choice(space, icon=p.icon, tone=p.tone, owner=p.id), case none => space }, case none => space }
-fn workSpaceLabel(id: string, label: string): string = id == "inbox" and label == "My work" ? t("My work") : id == "studio" and label == "Studio" ? t("Studio") : label
+fn workSpaceLabel(id: string, label: string): string = id == "work" and label == "Work" ? t("Work") : id == "studio" and label == "Studio" ? t("Studio") : label
 
 fn spaceLabel(id: string, label: string): string = id == "studio" ? "@space.studio.label" : id == "operations" ? "@space.operations.label" : label
 
@@ -377,7 +376,7 @@ component App
   derive canLaunch = canInspect or identity.designer
   derive workspaceHome = accessKnown ? access.home : "@route.datasets"
   derive shellSpaces = c.spaces.filter(s => s.id != "studio" or canLaunch).map(s => Choice(s, label=spaceLabel(s.id, s.label)))
-  derive workSpaces = identity.spaces.map(s => spaceFace(Choice(s, label=workSpaceLabel(s.id, s.label)), identity.workspaces))
+  derive workSpaces = identity.spaces.map(s => Choice(s, label=workSpaceLabel(s.id, s.label)))
   derive publishedSpaces = accessKnown and canInspect and !identity.designer ? workSpaces.concat(access.spaces) : workSpaces
   action retryAccess
     refresh identity
@@ -792,7 +791,7 @@ component App
         column flex=1 min-height=0 min-width=0 inert=!identityShown
           WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
       column flex=1 min-height=0 min-width=0 display=(coreShell ? "flex" : "none") inert=!identityShown
-        WorkspaceFrame(title=(nav.tab == "studio" ? c.title : workBook.title), tint=tint, space=nav.tab, spaces=shellSpaces, selected=(nav.tab == "studio" ? data : currentWork), destination=(nav.tab == "studio" ? data : work), items=(nav.tab == "studio" ? studioPages : workPages), pins=(nav.tab == "studio" ? studioPins : workBook.pins), pick=chooseShellPage, switchSpace=switchSpace, account=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), sample=(c.work.local and (identity.pin == "" or identity.sample)), readOnly=!c.work.local, workspaceLabel=(c.work.local ? "" : identity.org), orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, floating=floating, compact=compact, narrow=slim, dark=dark, ready=current(c), bare=(!coreShell or top(nav).name == "order"), route=`${top(nav).id}`, composed=true, pillLimit=c.pillLimit, settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")
+        WorkspaceFrame(title=(nav.tab == "studio" ? c.title : workBook.title), tint=tint, space=nav.tab, spaces=shellSpaces, selected=(nav.tab == "studio" ? data : currentWork), destination=(nav.tab == "studio" ? data : work), items=(nav.tab == "studio" ? studioPages : workPages), pins=(nav.tab == "studio" ? studioPins : workBook.pins), counts=[], artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=chooseShellPage, switchSpace=switchSpace, account=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), sample=(c.work.local and (identity.pin == "" or identity.sample)), readOnly=!c.work.local, workspaceLabel=(c.work.local ? "" : identity.org), orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, floating=floating, compact=compact, narrow=slim, dark=dark, ready=current(c), bare=(!coreShell or top(nav).name == "order"), route=`${top(nav).id}`, composed=true, pillLimit=c.pillLimit, settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")
           FrameMain()
             if coreShell
               FrameRail()

@@ -1,7 +1,8 @@
-import { choice, navigation, type Applet, type View } from "./navigation.ts"
+import { choice, markIcon, navigation, type Applet, type AppMark, type View } from "./navigation.ts"
 
-export type AuthorizedApp = { id:string; title:string; accent:string; space:string; icon:string }
-export type WorkLabels = { work:string; studio:string }
+export type AuthorizedPage = { id:string; title:string; accent:string; app:string; icon:string }
+export type WorkPlaces = { apps: readonly { id:string; label:string; icon:AppMark | ""; space:string }[]; spaces: readonly { id:string; label:string; icon:string }[] }
+export type WorkLabels = { work:string; studio:string; space:string }
 
 export function group(id: string,label: string,icon: string,tone: string,pages: View[],caption = ""): Applet {
   const [first,...rest] = pages
@@ -9,31 +10,21 @@ export function group(id: string,label: string,icon: string,tone: string,pages: 
   return {id,label,icon,tone,pages:[first,...rest],...(caption ? {preview:{caption,values:[]}} : {})}
 }
 
-const markers = ["spaces","layers","package","globe","bookmark","calendar","document","chart","book","flows","people"]
-
-function distinct(taken: Set<string>) {
-  const icon = markers.find(name => !taken.has(name)) ?? markers[0]!
-  taken.add(icon)
-  return icon
-}
-
-export function workNavigation(apps: AuthorizedApp[],designer: boolean,labels: WorkLabels = {work:"My work",studio:"Studio"}) {
-  const inbox = choice(labels.work,"inbox","indigo",labels.work,"@inbox")
-  const taken = new Set(["inbox",...(designer ? ["layers"] : []),...apps.map(app => app.icon)])
-  const spaceNames = [...new Set(apps.map(app => app.space))]
-  const groups = spaceNames.map(name => {
-    const pages = apps.filter(a => a.space === name)
-    const home = pages[0]!
-    const short = Array.from(name.trim())[0]?.toUpperCase() ?? ""
-    return {name,pages,home,space:choice(name,distinct(taken),home.accent,short,"group-" + home.id)}
+export function workNavigation(pages: readonly AuthorizedPage[],places: WorkPlaces,designer: boolean,labels: WorkLabels = {work:"My work",studio:"Studio",space:"Work"}) {
+  const mine = group("inbox",labels.work,markIcon("work"),"indigo",[choice(labels.work,"inbox","indigo",labels.work,"@inbox")])
+  const apps = places.apps.flatMap(app => {
+    const own = pages.filter(page => page.app === app.id), first = own[0]
+    return first ? [{space:app.space,applet:group("work-" + app.id,app.label,markIcon(app.icon || undefined),first.accent,
+      own.map(page => choice(page.title,page.icon,page.accent,page.title,page.id)))}] : []
   })
-  const spaces = [choice(labels.work,"inbox","indigo",labels.work,"inbox"),...groups.map(g => g.space),
+  const placed = new Set(apps.map(app => app.space))
+  const known = places.spaces.filter(space => placed.has(space.id))
+  const open = known.length ? known : [{id:"work",label:labels.space,icon:"spaces"}]
+  const workspaces = open.map((space,at) => {
+    const menu = navigation(...(at ? [] : [mine]),...apps.filter(app => app.space === space.id).map(app => app.applet))
+    return {id:space.id,title:space.label,home:menu.pages[0]!.id,...menu}
+  })
+  const spaces = [...open.map(space => choice(space.label,space.icon || "spaces","indigo",space.label,space.id)),
     ...(designer ? [choice(labels.studio,"layers","violet",labels.studio,"studio")] : [])]
-  const applet = (app: AuthorizedApp) => group("work-" + app.id,app.title,app.icon,app.accent,
-    [choice(app.title,app.icon,app.accent,app.title,app.id)])
-  const workspaces = [
-    {id:"inbox",title:labels.work,home:"@inbox",...navigation(group("inbox",labels.work,"inbox","indigo",[inbox]),...apps.map(applet))},
-    ...groups.map(g => ({id:g.space.id,title:g.name,home:g.home.id,...navigation(...g.pages.map(applet))})),
-  ]
   return {spaces,workspaces}
 }

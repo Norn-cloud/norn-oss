@@ -1190,7 +1190,7 @@ export function generatedPages(model: MemberModel, used: readonly string[] = [])
     const bindings = bindingsFor(model, adapter, type)
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
       bindings }
-    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: iconOf(model, object),
+    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, app: model.apps.find(app => app.objects.includes(type))?.id ?? domain.id, icon: iconOf(model, object),
       tasks: !model.decisions.some(decision => decision.plan.object === type) && model.actions.some(action => action.bindings.some(binding => binding.mode !== "produce" && binding.objectType === type) &&
         (action.moves.some(move => !move.back) || !!transitionFor(object, action) || object.primary === action.id)),
       initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all", approves: model.actions.some(action => approves(object, action)) }

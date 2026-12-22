@@ -129,18 +129,15 @@ test("every build keeps one app id, so saved choices survive a release", () => {
   expect(script).toContain('--name "Norn Studio" --bundle-id "$bundle_id"')
 })
 
-test("adjacent spaces never share an icon", () => {
-  const page = (id: string, space: string) => ({ id, title: id, accent: "indigo", space, icon: "list" })
-  const { spaces } = workNavigation([page("a", "One"), page("b", "Two"), page("c", "Three")], true)
-  expect(new Set(spaces.map(space => space.icon)).size).toBe(spaces.length)
-})
-
 test("an app passes its pages to workNavigation and lands on the attention queue", () => {
-  const page = (id: string, space: string) => ({ id, title: id, accent: "indigo", space, icon: "list" })
-  const model = workNavigation([page("claims", "Finance"), page("refunds", "Finance"), page("visits", "Field")], true)
-  expect(model.spaces.map(space => space.id)).toEqual(["inbox", "group-claims", "group-visits", "studio"])
-  expect(model.workspaces.map(space => [space.id, space.home])).toEqual([["inbox", "@inbox"], ["group-claims", "claims"], ["group-visits", "visits"]])
-  expect(model.workspaces[0]!.pages.map(item => item.id)).toEqual(["@inbox", "claims", "refunds", "visits"])
+  const page = (id: string, app: string) => ({ id, title: id, accent: "indigo", app, icon: "list" })
+  const app = (id: string, space: string) => ({ id, label: id, icon: "" as const, space })
+  const space = (id: string) => ({ id, label: id, icon: "" })
+  const model = workNavigation([page("claims", "finance"), page("refunds", "finance"), page("visits", "field")],
+    { spaces: [space("office"), space("empty"), space("road")], apps: [app("finance", "office"), app("unread", "empty"), app("field", "road")] }, true)
+  expect(model.spaces.map(space => space.id)).toEqual(["office", "road", "studio"])
+  expect(model.workspaces.map(space => [space.id, space.home])).toEqual([["office", "@inbox"], ["road", "visits"]])
+  expect(model.workspaces[0]!.pages.map(item => item.id)).toEqual(["@inbox", "claims", "refunds"])
   expect(readFileSync(join(dir, "operations.ts"), "utf8")).toContain('workHome: workApps.length ? "@inbox" : ""')
 })
 
@@ -155,13 +152,6 @@ test("initials skip the Arabic article", () => {
   expect(recordInitials("Northwind Trading")).toBe("NT")
 })
 
-test("a space never borrows the icon of an app inside it", () => {
-  const { spaces } = workNavigation([{ id: "receivables", title: "Receivables", accent: "indigo", space: "Finance", icon: "spaces" }], true)
-  expect(spaces.map(space => space.icon)).not.toContain("spaces")
-  const plain = workNavigation([{ id: "receivables", title: "Receivables", accent: "indigo", space: "Finance", icon: "chart" }], true)
-  expect(plain.spaces.map(space => space.icon)).not.toContain("chart")
-})
-
 test("every Studio page has its own address and unsaved edits hold their place", () => {
   const app = read("app.contract"), designer = read("designer.contract")
   for (const route of ["/studio/company/:section", "/studio/company/:section/:item", "/studio/apps/:app/:section", "/studio/apps/:app/:section/:item"])
@@ -174,7 +164,7 @@ test("every Studio page has its own address and unsaved edits hold their place",
 
 test("built-in workspace names are translated and company names are not", () => {
   const app = read("app.contract")
-  expect(app).toContain('id == "inbox" and label == "My work" ? t("My work") : id == "studio" and label == "Studio" ? t("Studio") : label')
+  expect(app).toContain('id == "work" and label == "Work" ? t("Work") : id == "studio" and label == "Studio" ? t("Studio") : label')
   expect(app).not.toContain("spaces=identity.spaces")
 })
 
