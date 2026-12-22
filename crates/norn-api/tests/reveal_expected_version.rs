@@ -155,6 +155,18 @@ impl VaultCell {
         Ok(self.reveals()?.len())
     }
 
+    fn put_reveal(&self, reveal: &MarkingReveal, key: &str) -> Test {
+        let mut batch = writes(
+            self.scope.key(),
+            DEFAULT_LOCAL_CLOCK_MS.saturating_add(15),
+            vec![],
+        );
+        batch.idempotency_key = Some(format!("reveal:{}:{key}", reveal.actor));
+        batch.events = vec![reveal.ledger_event()?];
+        drop(commit_owned(self.reopen_store()?, &batch)?);
+        Ok(())
+    }
+
     fn provisioned(documents: &str) -> Test<Self> {
         let dir = tempfile::tempdir()?;
         let cell = Self {
@@ -613,7 +625,7 @@ fn version_checks_never_disclose_the_state_of_an_inaccessible_row_or_field() -> 
     cell.assert_reveal_keys(&[])
 }
 
-fn first_answer_is_kept(changes: &[i64], repeats: usize) -> Test {
+fn first_answer_is_kept(changes: &[i64], repeats: usize, untimed: bool) -> Test {
     let cell = VaultCell::with_private_note()?;
     let runtime = cell.runtime(&[])?;
     let body = reveal_body("kept", None);
@@ -627,9 +639,27 @@ fn first_answer_is_kept(changes: &[i64], repeats: usize) -> Test {
         )
     };
     let now = runtime.advance_clock_to(DEFAULT_LOCAL_CLOCK_MS.saturating_add(15));
-    let first = ask(&runtime, false)?;
-    drop(runtime);
-    assert_eq!(cell.last_commit_ms()?, Some(now));
+    let mut times = vec![(!untimed).then_some(now)];
+    let mut first = if untimed {
+        drop(runtime);
+        let reveal = MarkingReveal {
+            object_type: "treasury.Vault".to_owned(),
+            key: "v1".to_owned(),
+            property: "balance".to_owned(),
+            version: 1,
+            markings: vec!["treasury.balance".to_owned()],
+            actor: auditor().user_id,
+            purpose: "audit".to_owned(),
+            revealed_at: None,
+        };
+        cell.put_reveal(&reveal, "kept")?;
+        None
+    } else {
+        let first = ask(&runtime, false)?;
+        drop(runtime);
+        assert_eq!(cell.last_commit_ms()?, Some(now));
+        Some(first)
+    };
     for (tick, change) in (20_u64..).zip(changes) {
         let (label, balance, note) = match change {
             0 => ("side", INITIAL_BALANCE.into(), "first"),
@@ -646,11 +676,19 @@ fn first_answer_is_kept(changes: &[i64], repeats: usize) -> Test {
     for count in 1..=repeats {
         let runtime = cell.runtime(&[])?;
         let now = runtime.advance_clock(100);
-        assert_eq!(ask(&runtime, true)?, first);
+        let repeated = ask(&runtime, true)?;
+        assert_eq!(*first.get_or_insert_with(|| repeated.clone()), repeated);
         drop(runtime);
         assert_eq!(cell.last_commit_ms()?, Some(now));
+        times.push(Some(now));
         assert_eq!(cell.reveal_entries()?, count.saturating_add(1));
     }
+    let kept: Vec<_> = cell
+        .reveals()?
+        .iter()
+        .map(|entry| entry.revealed_at)
+        .collect();
+    assert_eq!(kept, times);
     let runtime = cell.runtime(&[])?;
     let demoted = LocalActor::new(auditor().user_id, vec!["operator".to_owned()]);
     assert_refused(
@@ -674,8 +712,9 @@ fn a_repeated_reveal_gives_the_first_answer_after_any_later_change(tc: hegel::Te
             .max_size(4),
     );
     let repeats = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+    let untimed = tc.draw(gs::booleans());
     assert_eq!(
-        first_answer_is_kept(&changes, repeats).map_err(|error| error.to_string()),
+        first_answer_is_kept(&changes, repeats, untimed).map_err(|error| error.to_string()),
         Ok(())
     );
 }
@@ -766,7 +805,7 @@ impl ReviewDesk {
         ))
     }
 
-    fn entry(&self) -> MarkingReveal {
+    fn entry(&self, revealed_at: Option<u64>) -> MarkingReveal {
         MarkingReveal {
             object_type: "sample.Scan".to_owned(),
             key: "e1".to_owned(),
@@ -775,7 +814,14 @@ impl ReviewDesk {
             markings: vec!["sample.restricted".to_owned()],
             actor: REVIEWER.to_owned(),
             purpose: "Opened the review of sample.from_scan".to_owned(),
+            revealed_at,
         }
+    }
+
+    fn opened_in(&self, entries: &[MarkingReveal]) -> bool {
+        entries
+            .iter()
+            .any(|entry| *entry == self.entry(entry.revealed_at))
     }
 
     fn hidden(&self, opened: bool, runtime: &CellRuntime<NativeEngine>) -> Test<String> {
@@ -834,7 +880,7 @@ fn opened_reviews_are_recorded(steps: &[ReviewStep], changed: Option<i64>) -> Te
     let mut code_bytes = None;
     let role = |cleared| if cleared { "reviewer" } else { "clerk" };
     for (tick, step) in (20_u64..).zip(steps) {
-        let opened = expected.contains(&desk.entry());
+        let opened = desk.opened_in(&expected);
         match *step {
             ReviewStep::Change(amount) => desk.put_evidence(amount, tick)?,
             ReviewStep::Show {
@@ -860,7 +906,7 @@ fn opened_reviews_are_recorded(steps: &[ReviewStep], changed: Option<i64>) -> Te
                     assert_eq!(answer.body.contains(&amount), shown, "{}", answer.body);
                 }
                 if marked && cleared {
-                    expected.push(desk.entry());
+                    expected.push(desk.entry(Some(now)));
                     assert_eq!(desk.cell.last_commit_ms()?, Some(now));
                 }
             }
@@ -881,7 +927,7 @@ fn opened_reviews_are_recorded(steps: &[ReviewStep], changed: Option<i64>) -> Te
         }
         assert_eq!(desk.cell.reveals()?, expected);
     }
-    let opened = expected.contains(&desk.entry());
+    let opened = desk.opened_in(&expected);
     let runtime = desk.cell.runtime(&[])?;
     let now = runtime.advance_clock_to(DEFAULT_LOCAL_CLOCK_MS.saturating_add(90));
     let code = desk.hidden(opened, &runtime)?;

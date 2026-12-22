@@ -560,6 +560,7 @@ pub fn reveal<E: SqlEngine>(
         markings: ids,
         actor: wanted.actor.to_owned(),
         purpose: wanted.purpose.to_owned(),
+        revealed_at: None,
     };
     first_reveal(host, &row, &wanted.key, value, reveal)
 }
@@ -761,6 +762,7 @@ impl Opening<'_> {
             markings,
             actor: self.actor.to_owned(),
             purpose,
+            revealed_at: None,
         };
         let outcome = if first {
             cell.record_reveal(&self.key()?, &reveal)

@@ -212,6 +212,10 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         reveal: &MarkingReveal,
     ) -> Result<CommitOutcome, CellError> {
         let t = self.idempotent_time(idempotency_key)?;
+        let reveal = MarkingReveal {
+            revealed_at: Some(t),
+            ..reveal.clone()
+        };
         self.store.apply_system(
             &at(&self.scope, MAIN_WORLD, t),
             SystemWrite::Privacy {

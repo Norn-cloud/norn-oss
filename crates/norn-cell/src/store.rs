@@ -167,6 +167,7 @@ store_dto! {
     pub struct MarkingReveal {
         pub object_type: String, pub key: String, pub property: String,
         pub version: u64, pub markings: Vec<String>, pub actor: String, pub purpose: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub revealed_at: Option<u64>,
     }
     #[derive(Eq)]
     #[serde(deny_unknown_fields)]
