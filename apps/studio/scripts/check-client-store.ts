@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { accountTag, createClientStore, type Send } from "../exact/client-store.ts"
 import { joinedReads, keptReads, serverReads } from "../exact/kept-reads.ts"
 import { hostBindings } from "./binding-admission.ts"
@@ -18,6 +20,22 @@ function checkReads() {
   for (const [name, { owner, purpose }] of Object.entries(keptReads)) for (const binding of hostBindings.filter(item => item.name === name)) {
     if (binding.arguments[owner] !== "text") fault(`${binding.id}: argument ${owner} is not the account its answer belongs to`)
     if (purpose && (binding.arguments.at(-1) !== "text" || binding.arity !== binding.min_arity)) fault(`${binding.id}: the last argument is not the reason for the read`)
+  }
+}
+
+function checkDecisions() {
+  const lines = readFileSync(join(import.meta.dir, "../exact/work.contract"), "utf8").split("\n")
+  const first = lines.indexOf("component WorkSteps"), last = lines.findIndex((text, at) => at > first && text.startsWith("component "))
+  const decisions = lines.flatMap((text, at) => at > first && at < last && /^\s+send \w+ = (?:checkStep|submitStep|showProtected)\(/.test(text) ? [at] : [])
+  if (decisions.length < 3) fault("work.contract: a step is no longer checked, submitted and revealed in WorkSteps")
+  for (const at of decisions) {
+    let guard = at
+    while (guard > 0 && !/^\s+(?:else )?if |^ {2}action /.test(lines[guard]!)) guard--
+    if (!/\bif fresh and /.test(lines[guard]!)) fault(`work.contract:${at + 1}: a decision waits until the record was read again`)
+  }
+  for (const [at, text] of lines.entries()) if (/^\s+WorkSteps\(/.test(text)) {
+    const stamp = /\bstamp=(\w+)\.stamp\b/.exec(text)?.[1]
+    if (!stamp || !text.includes(`fresh=!${stamp}.held,`)) fault(`work.contract:${at + 1}: a step is fresh only when its record is not a kept answer`)
   }
 }
 
@@ -148,6 +166,7 @@ async function run(seed: number, steps: number) {
 }
 
 checkReads()
+checkDecisions()
 const total = { held: 0, landed: 0, drops: 0 }, runs = 1000
 for (let seed = 1; seed <= runs && !faults.length; seed++) {
   const seen = await run(seed, 160)

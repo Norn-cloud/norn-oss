@@ -385,18 +385,6 @@ component App
   derive shellSpaces = c.spaces.filter(s => s.id != "studio" or canLaunch).map(s => Choice(s, label=spaceLabel(s.id, s.label)))
   derive workSpaces = identity.spaces.map(s => spaceFace(Choice(s, label=workSpaceLabel(s.id, s.label)), identity.workspaces))
   derive publishedSpaces = accessKnown and canInspect and !identity.designer ? workSpaces.concat(access.spaces) : workSpaces
-  mutation warmedViews as shape InstalledPage[]
-  mutation warmedSaved as shape SavedPage[]
-  state near = ""
-  action loadNear
-    if near == "@route.views"
-      send warmedViews = installedViews("", "", identity.workspacePin, "ahead")
-    else
-      send warmedSaved = saved("", identity.workspacePin, "ahead")
-  task approach when accessReady and (near == "@route.views" or near == "@route.saved") key=near
-    after(80, loadNear)
-  action warm(kind: string, id: string, on: bool)
-    near = on and kind == "page" and id != currentWork ? id : ""
   action retryAccess
     refresh identity
     refresh access

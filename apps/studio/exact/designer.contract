@@ -513,15 +513,6 @@ component Designer
     showApps = !showApps
   action pickTool(id: string)
     goTo(panel.app, id == "model" ? "ontology" : id, "")
-  mutation warmed as shape StudioPanel
-  action warm(kind: string, id: string, on: bool)
-    let area = id == "model" ? "ontology" : id
-    near = on and kind == "page" and area != panel.section and !holding ? area : ""
-  state near = ""
-  action loadNear
-    send warmed = studioView(pin, panel.app, near, "", "ahead")
-  task approach when near != "" and !holding key=near
-    after(80, loadNear)
   action openSpace(id: string)
     if id == "inbox"
       work("@inbox")
