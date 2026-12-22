@@ -342,10 +342,13 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const installed = scoped(target,(await catalog()).artifacts)
     const compiled = compileProject(dir,target,project,people,sources(project),matches=>comparisons.set(editor.id,{stamp,matches}),
       new Set(installed.map(item=>item.artifactId)))
-    if (live.revision) checkKept(installed,JSON.parse(compiled.artifacts))
-    for (const {type,name,field} of labelChanges(installed,JSON.parse(compiled.artifacts))) if (await session.visibleCount?.(live.blueprint,type)!==0)
-      throw Error("Choose who may see "+(field ? "“"+field.replaceAll("_"," ")+"” on " : "")+"“"+name+"” before its first record is saved. "+
+    for (const {type,name,field,removed} of labelChanges(installed,JSON.parse(compiled.artifacts))) {
+      const place=(field ? "“"+field.replaceAll("_"," ")+"” on " : "")+"“"+name+"”"
+      if (removed) throw Error("The information label of "+place+" is published and cannot be removed. Put it back, then review the release again.")
+      if (await session.visibleCount?.(live.blueprint,type)!==0) throw Error("Choose who may see "+place+" before its first record is saved. "+
         (field ? "Add a new optional field instead." : "Create a new object instead."))
+    }
+    if (live.revision) checkKept(installed,JSON.parse(compiled.artifacts))
     await checkPages(project,JSON.parse(compiled.artifacts))
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
