@@ -1,6 +1,7 @@
 use Chart, ChartData from "./chart.contract"
 use Grid, GridData, GridEvent from "./grid.contract"
 use LimitBar, LimitData, PartsBar, PartsData, TrendLine, TrendData, TwoMarks, MarksData, DateLine, DatesData from "./figure.contract"
+use Lanes, LanesData, LaneEvent from "./lanes.contract"
 use Timeline, TimelineData, TimelineEvent, ActivityStrip, StripData, StripEvent from "./timeline.contract"
 
 routes nav
@@ -17,6 +18,7 @@ shape Figures
   dates: DatesData
   line: TimelineData
   strip: StripData
+  lanes: LanesData
 
 component Catalog
   resource charts = loadCharts() as shape Charts else empty()
@@ -39,6 +41,8 @@ component Catalog
       picked = e.value
   action event(e: TimelineEvent)
     picked = e.id
+  action lane(e: LaneEvent)
+    picked = e.kind
   action period(e: StripEvent)
     picked = e.kind
   view
@@ -54,6 +58,7 @@ component Catalog
           TrendLine(data=figures.trend, label="Price", tid="trend")
           TwoMarks(data=figures.marks, label="Cash", expectedLabel="Expected", actualLabel="Counted", tid="marks")
           DateLine(data=figures.dates, label="Dates", tid="dates")
+          Lanes(data=figures.lanes, label="Lanes", selected="", act=lane, tid="lanes")
           ActivityStrip(data=figures.strip, label="Activity over time", from=0, to=0, act=period, tid="strip")
           Timeline(data=figures.line, label="Activity", selected=picked, against="", follow=false, fit=true, act=event, tid="line")
           text picked testId="picked"

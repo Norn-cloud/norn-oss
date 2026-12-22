@@ -2,6 +2,7 @@ import type { Answer, Result, Sources } from "./app.contract.d.ts"
 import { chartData, type ChartKind } from "./chart.ts"
 import { gridData, type GridSource, type SortDir } from "./grid.ts"
 import { dateLine, limitBar, partsBar, trendLine, twoMarks } from "./figure.ts"
+import { laneData } from "./lanes.ts"
 import { stripData, timelineData } from "./timeline.ts"
 
 export const grants = ""
@@ -23,7 +24,7 @@ const sources: Sources = {
     limit: limitBar({ value: 40, limit: 50, show }), parts: partsBar({ total: 50, parts: [{ id: "paid", label: "Paid", value: 20 }], show }),
     trend: trendLine({ points: [1, 3, 2].map((value, i) => ({ id: "p" + i, label: String(i), value })), current: "p2", show }), marks: twoMarks({ expected: 50, actual: 48, show }),
     dates: dateLine({ now: "2026-12-22T12:00:00Z", locale: "en", dates: [{ id: "a", label: "Ordered", at: "2026-12-01" }, { id: "b", label: "Ships", at: "2026-12-28" }] }),
-    line: timelineData(events, { now, open: [], locale: "en", foldTitle: list => String(list.length) }), strip: stripData({ events, from: now - 86400000, to: now, locale: "en" }) }),
+    line: timelineData(events, { now, open: [], locale: "en", foldTitle: list => String(list.length) }), lanes: laneData({ lanes: [{ id: "mona", label: "Mona Adel", initials: "MA", icon: "" }], more: 0, from: now - 86400000, to: now, now, locale: "en", bars: [], marks: events.map(event => ({ ...event, lane: "mona" })) }), strip: stripData({ events, from: now - 86400000, to: now, locale: "en" }) }),
   loadCharts: (): Result<"loadCharts"> => ({ items: kinds.map(kind => chartData({ kind, format: { style: "currency", currency: "USD" },
     series: [{ id: "received", label: "Received" }, { id: "due", label: "Outstanding", tone: "remainder" }],
     points: days.map((d, i) => ({ ...d, values: [1000 + i * 120, i % 5 === 0 ? null : 400 + (i % 4) * 90] })) })) }),
