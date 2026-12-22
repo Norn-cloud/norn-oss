@@ -2,6 +2,7 @@ pub(crate) mod structural;
 
 use std::collections::BTreeSet;
 
+use norn_api::kernel_set::AccessFinding;
 use serde_json::Value;
 
 use crate::authoring::{CommandOutput, ExplicitScope};
@@ -140,7 +141,7 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
             object.insert("obligations".into(), obligations);
             object.insert("verification".into(), Value::Array(verification));
         }
-        report_diagnostics(&mut value, unusable_grants(&artifacts, &context.base));
+        report_diagnostics(&mut value, access_warnings(&artifacts, &context.base));
     }
     let checked = serde_json::to_string(&value).map_err(|error| error.to_string())?;
     Ok((checked, admitted))
@@ -160,26 +161,42 @@ fn scope_conflict(
     }))
 }
 
-fn unusable_grants(
+fn access_warnings(
     artifacts: &[norn_ir::ArtifactEnvelope],
     base: &[norn_ir::ArtifactEnvelope],
 ) -> Vec<Value> {
-    let found =
-        norn_api::kernel_set::project_unusable_grants(artifacts, base).unwrap_or_else(|error| {
-            BTreeSet::from([format!(
-                "action grants without a read rule were not checked: {error}"
-            )])
-        });
+    let warning = |code: &str, message: String, fix: &str| {
+        serde_json::json!({
+            "severity": "warning",
+            "code": code,
+            "artifactId": Value::Null,
+            "message": message,
+            "fix": fix,
+        })
+    };
+    let found = match norn_api::kernel_set::project_access_report(artifacts, base) {
+        Ok(found) => found,
+        Err(error) => {
+            return vec![warning(
+                "access.not_checked",
+                format!("grants, wide reads and linked reads were not checked: {error}"),
+                "Correct the access rules, then check again.",
+            )];
+        }
+    };
     found
         .into_iter()
-        .map(|message| {
-            serde_json::json!({
-                "severity": "warning",
-                "code": "access.unusable_grant",
-                "artifactId": Value::Null,
-                "message": message,
-                "fix": "Give the role a read rule for these records, or remove the grant.",
-            })
+        .map(|(finding, message)| match finding {
+            AccessFinding::UnusableGrant => warning(
+                "access.unusable_grant",
+                message,
+                "Give the role a read rule for these records, or remove the grant.",
+            ),
+            AccessFinding::ReadsEveryRecord => warning(
+                "access.reads_every_record",
+                message,
+                "Keep it if the role should see everything, or give the role a read rule with a condition.",
+            ),
         })
         .collect()
 }
@@ -550,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn an_action_grant_without_a_read_rule_is_reported_and_admitted() -> Result<(), String> {
+    fn unusable_grants_and_wide_reads_are_reported_and_admitted() -> Result<(), String> {
         let source = include_str!("../tests/fixtures/v2/scoped.ts");
         let artifacts =
             fixture_envelopes("scoped.ts", source).map_err(|error| error.to_string())?;
@@ -558,18 +575,36 @@ mod tests {
         assert!(admitted, "{report}");
         let report: serde_json::Value =
             serde_json::from_str(&report).map_err(|error| error.to_string())?;
-        let found: Vec<_> = report
-            .pointer("/diagnostics/diagnostics")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|diagnostic| diagnostic["code"] == "access.unusable_grant")
-            .filter_map(|diagnostic| diagnostic["message"].as_str())
-            .collect();
+        let messages = |code: &str| -> Vec<&str> {
+            report
+                .pointer("/diagnostics/diagnostics")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|diagnostic| diagnostic["code"] == code)
+                .filter_map(|diagnostic| diagnostic["message"].as_str())
+                .collect()
+        };
+        let unusable = messages("access.unusable_grant");
         assert!(
-            matches!(found[..], [only] if only.contains("role \"approver\"") && only.contains("floor.approve")),
-            "{found:?}"
+            matches!(unusable[..], [only] if only.contains("role \"approver\"") && only.contains("floor.approve")),
+            "{unusable:?}"
         );
+        let wide: BTreeSet<String> = messages("access.reads_every_record")
+            .into_iter()
+            .filter_map(|message| message.split_once(':'))
+            .map(|(claim, _)| claim.to_owned())
+            .collect();
+        let expected: BTreeSet<String> = ["auditor", "owner"]
+            .into_iter()
+            .flat_map(|role| {
+                [
+                    format!("{role} can see every company and branch of floor.Expense"),
+                    format!("{role} can see every holder of floor.Mandate"),
+                ]
+            })
+            .collect();
+        assert_eq!(wide, expected);
         Ok(())
     }
 

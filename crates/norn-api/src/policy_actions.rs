@@ -36,7 +36,9 @@ pub(super) struct DeclaredActions {
     creating: BTreeSet<String>,
 }
 
-fn access_policies(artifacts: &[ArtifactEnvelope]) -> impl Iterator<Item = (&str, AccessIr)> {
+pub(super) fn access_policies(
+    artifacts: &[ArtifactEnvelope],
+) -> impl Iterator<Item = (&str, AccessIr)> {
     artifacts
         .iter()
         .filter(|artifact| artifact.kind() == ArtifactKind::Policy)

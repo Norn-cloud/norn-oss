@@ -252,10 +252,16 @@ pub fn project_scope_conflict(
     project_views(artifacts, base, &[ArtifactKind::Policy]).find_map(|view| scope_conflict(&view))
 }
 
-pub fn project_unusable_grants(
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AccessFinding {
+    UnusableGrant,
+    ReadsEveryRecord,
+}
+
+pub fn project_access_report(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
-) -> Result<BTreeSet<String>, String> {
+) -> Result<BTreeSet<(AccessFinding, String)>, String> {
     const KINDS: &[ArtifactKind] = &[
         ArtifactKind::Policy,
         ArtifactKind::Entity,
@@ -269,7 +275,7 @@ pub fn project_unusable_grants(
             continue;
         }
         let model = kernel_model(&view).map_err(|error| format!("{error:?}"))?;
-        found.extend(crate::policy::unusable_grants(&model, &view)?);
+        found.extend(crate::policy::access_report(&model, &view)?);
     }
     Ok(found)
 }
