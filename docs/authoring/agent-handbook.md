@@ -67,6 +67,8 @@ For an authorized same-person blind count, use the [paired count example](../../
 
 A terminal archive that only withdraws operations may use the [restrictive stop declaration](../../crates/norn-authoring/README.md#close-a-thread-or-archive-a-revision). Keep completion costs, approvals and restoration outside it. Check the original grants and every remaining action on a pending proposal after archive.
 
+An action with a `review` clause is accepted against what the reviewer was shown: the claims in the evidence, the fields of the bound records that the action reads or writes, and the resulting values. If one of these changes, the reviewer reviews again. A field on a linked record counts only through the result. If the action uses it only in a `refuse` rule, the acceptance stands as long as the rule still passes. A field used only by a type's invariant doesn't count either; the invariant is checked again when the action commits. If such a field must count, add it to the evidence as a claim. An acceptance belongs to one person, one action and one evidence record, and lasts eight hours.
+
 ## Typed Core (`@norn/authoring/v2`)
 
 Produces `norn-core/1` (`RuleIR v3`, `ActionContract v2`, `EntityIR v2`).
