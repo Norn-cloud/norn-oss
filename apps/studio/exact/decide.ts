@@ -7,7 +7,7 @@ import type { GeneratedDecision } from "./generated-model.ts"
 import { applyCapacity, capacityDecision, scopedPath } from "./installed.ts"
 import { localDate, localShortDate } from "./record-model.ts"
 import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
-import { currentWork, readRows, record, type Send } from "./work-session.ts"
+import { currentWork, readRows, readText, record, type Send } from "./work-session.ts"
 import { decodeStrict } from "./studio-schema.ts"
 
 export const localeText = Schema.String.check(Schema.isPattern(/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/))
@@ -90,11 +90,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], pin
   const request: Send = (path, init) => send("/api/host" + scopedPath(path, query), {
     ...init, cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { ...init.headers, "x-norn-session": active.session, "x-norn-revision": active.revision } })
-  const get = async (path: string) => {
-    const response = await request(path, {})
-    if (!response.ok) throw Error("Read unavailable")
-    return response.text()
-  }
+  const get = async (path: string) => readText(await request(path, {}), "Read unavailable")
   return { active, send, request, get }
 }
 
