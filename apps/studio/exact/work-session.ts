@@ -336,7 +336,11 @@ async function workGate(send: Send, expected: string) {
   if (!response?.ok) return ""
   try {
     const me: unknown = await response.json(), pin = JSON.parse(expected) as unknown[]
-    if (!record(me) || me.principal !== pin[0] || !record(me.organization) || me.organization.id !== pin[1]) return "changed"
+    if (!record(me)) return "changed"
+    const person = typeof me.principal === "string" ? me.principal : record(me.user) ? "user:" + String(me.user.id) : ""
+    if (person !== pin[0]) return "changed"
+    if (!record(me.organization)) return "expired"
+    if (me.organization.id !== pin[1]) return "changed"
     return me.revision === pin[4] && me.sessionPin === pin[5] ? "" : "updated"
   } catch { return "changed" }
 }
