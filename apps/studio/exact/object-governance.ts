@@ -1,4 +1,4 @@
-import { accessRelation, declaredClaims, type AccessRelation, type Condition, type DeclaredClaim } from "./access-relation.ts"
+import { accessRelation, declaredClaims, settled, type AccessRelation, type Condition, type DeclaredClaim } from "./access-relation.ts"
 
 type Row = Record<string, unknown>
 type Field = { id: string; label: string; markings?: readonly string[] }
@@ -48,9 +48,10 @@ function invariants(artifacts: readonly unknown[], type: string) {
   })
 }
 
-const requester = (condition: Condition) => !("raw" in condition) && condition.binding === undefined && condition.principal && condition.op === "ne" && condition.value === "subject_id" ? condition.field : ""
-const clause = (condition: Condition, hoisted: ReadonlySet<string>) => {
+const requester = (condition: Condition) => !("raw" in condition || "marking" in condition) && condition.binding === undefined && condition.principal && condition.op === "ne" && condition.value === "subject_id" ? condition.field : ""
+const clause = (condition: Condition, hoisted: ReadonlySet<string>, marking: (id: string) => string) => {
   if ("raw" in condition) return ["a native condition holds"]
+  if ("marking" in condition) return [`the caller may see ${marking(condition.marking)}`]
   const field = humanize(condition.field).toLowerCase() + (condition.binding === undefined ? "" : ` on the ${humanize(condition.binding).toLowerCase()}`)
   const subject = requester(condition)
   if (subject && hoisted.has(subject)) return []
@@ -60,10 +61,12 @@ const clause = (condition: Condition, hoisted: ReadonlySet<string>) => {
   if (condition.op === "ne") return [`${field} is not ${value}`]
   return [`${field} ${condition.op} ${value}`]
 }
-const conditionOf = (conditions: readonly Condition[], hoisted: ReadonlySet<string>) => sentenceList(conditions.flatMap(item => clause(item, hoisted)))
 
 export function projectObjectGovernance(artifacts: readonly unknown[], type: GovernanceType, relation: AccessRelation = accessRelation(artifacts)): ObjectGovernanceData {
   const definitions = new Map(relation.markings.map(marking => [marking.id, marking]))
+  const conditionOf = (conditions: readonly Condition[], hoisted: ReadonlySet<string>) =>
+    sentenceList(conditions.flatMap(item => clause(item, hoisted, id => definitions.get(id)?.label ?? id)))
+  const effective = settled(relation)
   const compiled = relation.objects.find(object => object.id === type.id)
   const inherited = new Map(compiled?.fields.map(field => [field.id, field.markings]))
   const known = new Set(type.fields.map(field => field.id))
@@ -90,7 +93,7 @@ export function projectObjectGovernance(artifacts: readonly unknown[], type: Gov
   const makers: { action: string; field: string }[] = []
   const duties: Row[] = []
   const membership = new Map<string, Set<string>>()
-  for (const held of relation.grants) {
+  for (const held of effective) {
     if (held.capability === "read" && held.target === type.id) {
       columns.set("read", { id: "read", label: "Read", kind: "read" })
       grant(held.role, "read", conditionOf(held.conditions, new Set()))
@@ -103,7 +106,7 @@ export function projectObjectGovernance(artifacts: readonly unknown[], type: Gov
   }
   for (const action of bound) {
     columns.set(action.id, { id: action.id, label: humanize(action.id), kind: "action" })
-    const own = relation.grants.filter(held => held.capability === "run" && held.target === action.id)
+    const own = effective.filter(held => held.capability === "run" && held.target === action.id)
     const hoisted = new Set(own.length ? own[0]!.conditions.map(requester).filter(field => field &&
       own.every(held => held.conditions.some(condition => requester(condition) === field))) : [])
     for (const field of hoisted) makers.push({ action: action.id, field })

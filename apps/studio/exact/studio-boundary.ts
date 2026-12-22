@@ -51,7 +51,8 @@ export function boundCommandSchema(binding:WorkBinding) {
 const {outbound:_outbound,scenario:_scenario,sampleCsv:_sample,vocabulary:_words,examples:_examples,...publicFields} = AppProjectionSchema.fields
 export const WorkAccessSchema = Schema.Struct({
   source:Text,
-  grants:Schema.Array(Schema.Struct({role:Text,action:Text,when:Schema.Array(Schema.Struct({field:Text,equals:Text})).check(Schema.isMaxLength(8))})).check(Schema.isMaxLength(256)),
+  grants:Schema.Array(Schema.Struct({role:Text,action:Text,when:Schema.Array(Schema.Struct({field:Text,equals:Text})).check(Schema.isMaxLength(8)),
+    cleared:Schema.optional(Schema.Array(Names).check(Schema.isMaxLength(16)))})).check(Schema.isMaxLength(256)),
   separate:Schema.Array(Schema.Struct({action:Text,fields:Names.check(Schema.isMaxLength(8))})).check(Schema.isMaxLength(64)),
 })
 export type WorkAccess = typeof WorkAccessSchema.Type

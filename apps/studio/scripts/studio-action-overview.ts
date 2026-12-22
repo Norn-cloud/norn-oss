@@ -1,5 +1,5 @@
 import { dutyName, readSecurity } from "../exact/security-model.ts"
-import { claimLabels, claimWording, type Condition, type Grant } from "../exact/access-relation.ts"
+import { claimLabels, claimWording, sealedBy, settled, type Condition, type Grant } from "../exact/access-relation.ts"
 import { draftRelation } from "./studio-compile.ts"
 import type { Blueprint, DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
 import type { Expression } from "../exact/expression.ts"
@@ -51,7 +51,7 @@ function compiledRelation(dir: string, project: Blueprint) {
   }
 }
 
-const canonicalCondition = (c: Condition) => JSON.stringify("raw" in c ? [c.raw] : [c.field, c.op, c.value, c.principal, c.binding])
+const canonicalCondition = (c: Condition) => JSON.stringify("raw" in c ? [c.raw] : "marking" in c ? [c.marking, c.field, c.binding] : [c.field, c.op, c.value, c.principal, c.binding])
 
 export function actionSummary(project: Blueprint, dir: string, d: DraftDomain, action: Action, id: string, arabic: boolean) {
   const text = (en: string, ar: string) => (arabic ? ar : en)
@@ -66,12 +66,14 @@ export function actionSummary(project: Blueprint, dir: string, d: DraftDomain, a
     const suffix = project.duties.some((d) => d.id === role) ? dutyName(project, role).slice(title.length) : ""
     return (arabic && preset ? behaviorText(title, "ar") : title) + suffix
   }
+  const markingName = (id: string) => security.markings.find((m) => m.marking === id)?.spec.label ?? names(id)
   const relation = compiledRelation(dir, project)
-  const grants = relation?.grants.filter((g) => g.capability === "run" && g.target === actionId) ?? []
-  const requester = (c: Condition) => !("raw" in c) && c.principal && c.op === "ne" && c.value === "subject_id"
+  const grants = (relation ? settled(relation) : []).filter((g) => g.capability === "run" && g.target === actionId)
+  const requester = (c: Condition) => !("raw" in c || "marking" in c) && c.principal && c.op === "ne" && c.value === "subject_id"
   const hoisted = (c: Condition) => requester(c) && grants.every((g) => g.conditions.some((x) => canonicalCondition(x) === canonicalCondition(c)))
   const condition = (c: Condition) => {
     if ("raw" in c) return text("a native condition", "شرط أصلي")
+    if ("marking" in c) return text("you may see ", "يمكنك رؤية ") + markingName(c.marking)
     if (requester(c)) return (c.binding === undefined ? "" : c.binding + ".") + c.field + text(" is not you", " ليس أنت")
     const value = c.principal ? text("your ", "") + c.value : c.value
     return c.field + (c.op === "eq" ? " = " : " " + (operators[c.op]?.[arabic ? 1 : 0] ?? c.op) + " ") + value
@@ -155,7 +157,11 @@ export function actionSummary(project: Blueprint, dir: string, d: DraftDomain, a
         refusalName(d, guard.refusal) +
         ")",
     )
-  const who = roles.length
+  const sealed = relation?.grants.filter((g) => g.capability === "run" && g.target === actionId).map((g) => sealedBy(g.conditions)).find(Boolean)
+  const who = sealed
+    ? text("The cell refuses everyone, because the separation rule reads ", "ترفض الخلية الجميع لأن قاعدة الفصل تقرأ ") + names(sealed.field) +
+      text(", marked ", " المميز بعلامة ") + markingName(sealed.marking) + text(", and the action writes unmarked fields", " والإجراء يكتب حقولًا بلا علامة")
+    : roles.length
     ? text("Available to ", "متاح لـ ") + list(roles)
     : relation?.actions.some((a) => a.id === actionId)
       ? text("No role has this action", "لم تُمنح صلاحية هذا الإجراء لأي دور")

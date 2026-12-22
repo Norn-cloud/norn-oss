@@ -25,6 +25,7 @@ const panel = (namespace: string) => namespace === "company_requests" ? "request
 const apps = { register: "company_register", requests: "company_requests", till: "treasury" } as const
 const namespaces = new Set<string>([...typed, "depot", ...Object.values(apps)])
 const persons = ["sam", "kim", "pat", "jo"]
+const authored = new Set(["opened_by", "logged_by", "packed_by", "created_by"])
 const scope = "?orgId=company&environmentId=dev"
 
 function random(state: number) {
@@ -138,7 +139,7 @@ function planner(oracle: AccessOracle, roles: string[], client: Cell, seeders: r
     }
     return input
   }
-  type Chain = { keys: Map<string, string>; revisions: Map<string, number> }
+  type Chain = { keys: Map<string, string>; revisions: Map<string, number>; makers: Map<string, string> }
   const prepare = async (action: string, chain: Chain, overrides: Values = {}): Promise<Staged> => {
     const spec = oracle.actions.get(action)
     if (!spec) throw Error("Unknown action " + action)
@@ -156,7 +157,8 @@ function planner(oracle: AccessOracle, roles: string[], client: Cell, seeders: r
         if (!key) throw Error("No staged " + binding.object + " for " + action)
         ids[binding.name] = key
         const seen = await client.read(seeders[0], roles, binding.object, key)
-        if (seen.status === 200) bound[binding.name] = seen.values ?? {}
+        const masked = Object.keys((seen.data.masked ?? {}) as Values).filter(field => authored.has(field) && chain.makers.has(key))
+        if (seen.status === 200) bound[binding.name] = { ...seen.values, ...Object.fromEntries(masked.map(field => [field, "user:" + chain.makers.get(key)])) }
       }
       target ??= { type: binding.object, key: ids[binding.name]! }
     }
@@ -196,11 +198,12 @@ function planner(oracle: AccessOracle, roles: string[], client: Cell, seeders: r
       : before.slice(0, before.indexOf(name)).map((step, index) => ({ action: namespace + "." + step, actor: index ? seeders[index % seeders.length]! : maker }))
   }
   async function stage(action: string, prober: string, maker: string = seeders[0]): Promise<Staged | Skip> {
-    const chain: Chain = { keys: new Map(), revisions: new Map() }
+    const chain: Chain = { keys: new Map(), revisions: new Map(), makers: new Map() }
     for (const step of steps(action, prober, maker)) {
       const staged = await prepare(step.action, chain, step.overrides)
       const answer = await client.act(step.actor, roles, step.action, staged.ids, staged.input)
       if (answer.status !== 200) return { step: step.action, answer: answer.status + " " + answer.code, expected: oracle.runs(step.action, roles, staged.bound, "user:" + step.actor) }
+      for (const binding of oracle.actions.get(step.action)!.bindings) if (binding.mode === "produce" && staged.ids[binding.name]) chain.makers.set(staged.ids[binding.name]!, step.actor)
       advance(step.action, chain)
     }
     return prepare(action, chain, action === apps.till + ".register_account" ? { assigned_cashier_id: "user:" + prober } : {})
@@ -208,7 +211,7 @@ function planner(oracle: AccessOracle, roles: string[], client: Cell, seeders: r
   async function plant(type: string, field: string): Promise<{ key: string; secret: string } | undefined> {
     const maker = [...oracle.actions.values()].find(action => action.bindings[0]?.object === type && action.schema[field]?.kind === "text" && action.bindings.every(binding => binding.mode === "produce"))
     if (!maker) return undefined
-    const secret = fresh("secret"), staged = await prepare(maker.id, { keys: new Map(), revisions: new Map() }, { [field]: secret })
+    const secret = fresh("secret"), staged = await prepare(maker.id, { keys: new Map(), revisions: new Map(), makers: new Map() }, { [field]: secret })
     const answer = await client.act(seeders[0], roles, maker.id, staged.ids, staged.input)
     return answer.status === 200 ? { key: staged.target!.key, secret } : undefined
   }
@@ -346,6 +349,9 @@ function operations(alex: Session, draft: () => Blueprint, next: () => number) {
       () => toggle("quality", access("quality"), "read:inspector")],
     [() => separate("quality", "quality.review", "makerChecker"),
       () => ({ name: "delete the access policy of quality", run: () => alex.run("security", "policy:" + access("quality"), "delete", {}, app("quality")) })],
+    [() => ({ name: "mark quality opened_by", run: () => alex.run("markings", "+", "save", { label: "Opener", key: "opener", "field:Inspection:opened_by": "yes" }, app("quality")) })],
+    [() => toggle("quality", access("quality"), "reveal:inspector:opener"),
+      () => ({ name: "mark depot.north packed_by with the parcel code marking", run: () => alex.run("markings", "marking:parcel_code", "save", { "field:Crate:packed_by": "yes" }, app("depot.north")) })],
     [() => setAccess("quality", "quality.sub.desk"), () => setAccess("quality", "depot.north." + access("depot.north")), () => setAccess("depot.north", "quality." + access("quality")),
       () => ({ name: "access of quality → new policy sub.desk", run: () => alex.run("ontology", "quality", "save", { access: "__new__", accessId: "sub.desk" }, "") }),
       () => ({ name: "domain depot with access north.desk, the policy of depot.north", run: async () => {
@@ -380,7 +386,7 @@ export async function accessProperty() {
   const { start, home } = await studioFixture(false)
   const host = await start()
   const next = random(seed)
-  const tally = { rounds: 0, unchanged: 0, published: 0, applied: 0, refusedOps: 0, probes: 0, personalProbes: 0, primaryRefusals: 0, secondRefusals: 0, workflowRefusals: 0,
+  const tally = { rounds: 0, unchanged: 0, published: 0, applied: 0, refusedOps: 0, probes: 0, personalProbes: 0, primaryRefusals: 0, secondRefusals: 0, unclearedRefusals: 0, workflowRefusals: 0,
     reads: 0, planted: 0, masked: 0, reveals: 0, revealed: 0, revealRefusals: 0, cells: 0, constrainedCells: 0, skipped: 0 }
   const report = { tally, log: [] as string[], skips: new Map<string, number>(), publishRefused: [] as string[], unprobed: [] as string[], unexpected: [] as string[],
     mismatches: [] as string[], surfaceMismatches: [] as string[], roleActionPairs: new Set<string>(), roleTypePairs: new Set<string>() }
@@ -453,7 +459,8 @@ export async function accessProperty() {
         tally.probes++
         if (principal.kind === "role") report.roleActionPairs.add(principal.roles[0] + " " + action)
         const workflow = domainRefusal.test(answer.code)
-        const actual = answer.status === 200 || workflow ? true : answer.status === 403 && answer.code === "action.permission_denied" ? false : undefined
+        const actual = answer.status === 200 || workflow ? true : answer.status === 403 && ["action.permission_denied", "ifc.v2.uncleared"].includes(answer.code) ? false : undefined
+        if (answer.code === "ifc.v2.uncleared") tally.unclearedRefusals++
         if (personal) {
           tally.personalProbes++
           if (workflow) tally.workflowRefusals++
@@ -512,7 +519,7 @@ export async function accessProperty() {
     await host.close()
     await rm(home, { recursive: true, force: true })
   }
-  for (const name of ["constrainedCells", "primaryRefusals", "secondRefusals", "workflowRefusals", "planted", "masked", "revealed", "revealRefusals"] as const)
+  for (const name of ["constrainedCells", "primaryRefusals", "secondRefusals", "unclearedRefusals", "workflowRefusals", "planted", "masked", "revealed", "revealRefusals"] as const)
     if (!tally[name]) report.unexpected.push("no probe reached " + name)
   return report
 }

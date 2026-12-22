@@ -1,7 +1,7 @@
 type Row = Record<string, unknown>
 
 export type Capability = "run" | "read" | "reveal" | "declassify" | "view" | "unmask"
-export type Condition = { field: string; op: string; value: string; principal: boolean; binding?: string } | { raw: string }
+export type Condition = { field: string; op: string; value: string; principal: boolean; binding?: string } | { raw: string } | { marking: string; field: string; sealed: boolean; binding?: string }
 export type Grant = {
   role: string; capability: Capability; target: string; namespace: string; policy: string
   conditions: Condition[]; member: boolean
@@ -114,6 +114,7 @@ export function accessRelation(artifacts: readonly unknown[]): AccessRelation {
   const objects: RelationObject[] = []
   const marked = new Map(all.flatMap(({ kind, payload }) => kind === "entity" && dict(payload.objectType) && text(payload.objectType.name)
     ? [[payload.objectType.name, markedObject(payload)] as const] : []))
+  const markingsOn = (object: string, field: string) => [...new Set([...marked.get(object)?.markings ?? [], ...marked.get(object)?.fields.get(field) ?? []])]
   const views: RelationView[] = all.flatMap(({ kind, payload }) => kind === "entity" ? rows(v2(payload).views) : []).flatMap(view => text(view.viewId) && text(view.from)
     ? [{ id: view.viewId, namespace: namespaceOf(view.viewId), source: view.from, access: text(view.access) ? view.access : "", markings: viewMarkings(view, view.from, marked) }] : [])
   const makers = new Map<string, Condition[]>()
@@ -127,8 +128,14 @@ export function accessRelation(artifacts: readonly unknown[]): AccessRelation {
         .map(item => ({ name: item.name as string, mode: item.mode as string, object: item.objectType as string }))
       actions.push({ id: payload.actionId, namespace: namespaceOf(payload.actionId), access, confidential, bindings })
       const primary = primaryBinding(bindings)?.name
-      makers.set(payload.actionId, rows(v2(payload).makerChecker).filter(item => text(item.binding) && text(item.requesterField)).map(item =>
-        ({ field: item.requesterField as string, op: "ne", value: "subject_id", principal: true, ...(item.binding === primary ? {} : { binding: item.binding as string }) })))
+      makers.set(payload.actionId, rows(v2(payload).makerChecker).filter(item => text(item.binding) && text(item.requesterField)).flatMap((item): Condition[] => {
+        const field = item.requesterField as string, at = item.binding === primary ? {} : { binding: item.binding as string }
+        const carried = markingsOn(bindings.find(binding => binding.name === item.binding)?.object ?? "", field)
+        return [{ field, op: "ne", value: "subject_id", principal: true, ...at }, ...carried.flatMap((marking): Condition[] => {
+          const sealed = rows(declared.writes).some(write => text(write.objectType) && text(write.property) && !markingsOn(write.objectType, write.property).includes(marking))
+          return sealed || !confidential.includes(marking) ? [{ marking, field, sealed, ...at }] : []
+        })]
+      }))
       for (const guard of rows(declared.preconditions)) constraints.push({ kind: "guard", target: payload.actionId, detail: canonical(guard), label: text(guard.refusal) ? guard.refusal : "" })
       for (const marking of confidential) constraints.push({ kind: "confidential", target: payload.actionId, detail: marking, label: marking })
     }
@@ -202,17 +209,26 @@ export function unconditional(relation: AccessRelation, role: string, capability
   return holds(relation, role, capability, target).some(grant => !grant.conditions.length)
 }
 
+export const clearedBy = (relation: AccessRelation, marking: string) =>
+  [...new Set(relation.grants.filter(grant => grant.capability === "reveal" && grant.target === marking && !grant.conditions.length).map(grant => grant.role))]
+
+export const sealedBy = (conditions: readonly Condition[]) => conditions.flatMap(item => "marking" in item && item.sealed ? [item] : [])[0]
+
+export function settled(relation: AccessRelation, roles?: readonly string[]): Grant[] {
+  const clearing = new Map(relation.markings.map(marking => [marking.id, new Set(clearedBy(relation, marking.id))]))
+  const held = roles && new Set(roles)
+  return relation.grants.filter(grant => (!held || held.has(grant.role)) && !sealedBy(grant.conditions)).map(grant => !grant.conditions.some(item => "marking" in item) ? grant
+    : { ...grant, conditions: grant.conditions.filter(item => !("marking" in item) || !(roles ?? [grant.role]).some(role => clearing.get(item.marking)?.has(role))) })
+}
+
 export function tuples(relation: AccessRelation, principals: readonly Principal[]): Tuple[] {
   const out = new Map<string, Tuple>()
   const add = (principal: string, grant: Grant) => {
     const key = [principal, grant.capability, grant.target, conditionKey(grant.conditions)].join("|")
     if (!out.has(key)) out.set(key, { principal, capability: grant.capability, target: grant.target, conditions: grant.conditions })
   }
-  for (const grant of relation.grants) add("role:" + grant.role, grant)
-  for (const person of principals) {
-    const held = new Set(person.roles)
-    for (const grant of relation.grants) if (held.has(grant.role)) add("person:" + person.id, grant)
-  }
+  for (const grant of settled(relation)) add("role:" + grant.role, grant)
+  for (const person of principals) for (const grant of settled(relation, person.roles)) add("person:" + person.id, grant)
   return [...out.values()]
 }
 
@@ -267,6 +283,7 @@ type Values = Readonly<Record<string, unknown>>
 
 export function conditionHolds(condition: Condition, row: Values, caller: string, bound: Readonly<Record<string, Values>> = {}) {
   if ("raw" in condition) return undefined
+  if ("marking" in condition) return false
   const subject = condition.binding === undefined ? row : bound[condition.binding]
   const expected = condition.principal ? condition.value === "subject_id" ? caller : undefined : condition.value
   if (!subject || expected === undefined) return undefined
@@ -279,10 +296,9 @@ export function conditionHolds(condition: Condition, row: Values, caller: string
 
 export function admits(relation: AccessRelation, roles: readonly string[], capability: Capability, target: string, row: Values, caller: string,
   bound: Readonly<Record<string, Values>> = {}) {
-  const held = new Set(roles)
   let unknown = false
-  for (const grant of relation.grants) {
-    if (!held.has(grant.role) || grant.capability !== capability || grant.target !== target) continue
+  for (const grant of settled(relation, roles)) {
+    if (grant.capability !== capability || grant.target !== target) continue
     const results = grant.conditions.map(condition => conditionHolds(condition, row, caller, bound))
     if (results.every(result => result === true)) return true
     if (!results.includes(false)) unknown = true

@@ -89,7 +89,7 @@ describe("People and Duties render the compiled access relation", () => {
       const column = matrix.actions.findIndex(action => action.id === "treasury.close_shift")
       const sam = matrix.rows.find(row => row.id === "user:sam")!.cells[column]!
       expect(sam.state).toBe("constrained")
-      expect(sam.detail).toContain("a different person from Assigned cashier")
+      expect(sam.detail).toContain("the caller is not the person in Assigned Cashier")
       expect(matrix.rows.find(row => row.id === "user:kim")!.cells[column]!.state).toBe("none")
       const open = matrix.actions.findIndex(action => action.id === "treasury.open_shift")
       expect(matrix.rows.find(row => row.id === "user:sam")!.cells[open]!.state).toBe("granted")

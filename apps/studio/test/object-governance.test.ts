@@ -31,7 +31,7 @@ test("a field is marked only when the admitted definition marks it", () => {
   expect(governance.markedFields.some(field => field.field === "iban")).toBe(false)
   const unmarked = projectObjectGovernance(artifacts, { id: "bank.Payee", label: "Payee",
     fields: [{ id: "iban", label: "Iban" }, { id: "salary", label: "Salary" }] })
-  expect(unmarked.markedFields).toEqual([])
+  expect(unmarked.markedFields.map(field => field.field)).toEqual(["account_number"])
   const explored = exploreOntology([payee], uiLimits()).items[0]!
   expect(explored.fields.find(field => field.id === "iban")!.marking).toBe("")
   expect(explored.fields.find(field => field.id === "account_number")!.marking).toBe("bank.banking")

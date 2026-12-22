@@ -178,8 +178,8 @@ export async function checkStudioFinanceDuties() {
     assert.match(reconciled,/^sha256:[0-9a-f]{64}$/)
     assert.equal((await sam.queue("main-till","cash-count")).detail[0]?.status,"Variance")
     for (const [object,action,field] of [
-      [cash,"treasury.reconcile_count","assigned_cashier_id"],
-      [receivables,"receivables.decide_allocation","requested_by"],
+      [cash,"treasury.reconcile_count","the caller is not the person in Assigned Cashier"],
+      [receivables,"receivables.decide_allocation","the caller is not the person in Requested By"],
     ] as const) {
       const people=await alex.get("people","@",object)
       const reviewer=people.matrices[0]?.rows.find(row=>row.id==="user:kim")

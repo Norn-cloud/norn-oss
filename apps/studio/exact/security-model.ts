@@ -4,7 +4,7 @@ import { decodeStrict } from "./studio-schema.ts"
 import { modelNamespace } from "./blueprint.ts"
 import { recordAccess } from "./records.ts"
 import { recordTextBytes } from "./record-model.ts"
-import { claimText, primaryBinding as relationPrimary, viewMarking, type AccessRelation, type Condition as RelationCondition, type Grant } from "./access-relation.ts"
+import { claimText, primaryBinding as relationPrimary, sealedBy, viewMarking, type AccessRelation, type Condition as RelationCondition, type Grant } from "./access-relation.ts"
 
 export const securityKinds = ["policy", "separation", "marking"] as const
 export type SecurityKind = typeof securityKinds[number]
@@ -334,9 +334,18 @@ export function relationText(project: Blueprint, relation: AccessRelation) {
     if (grant.capability === "view") return relation.views.find(item => item.id === grant.target)?.source ?? ""
     return grant.capability === "run" ? relationPrimary(relation.actions.find(item => item.id === grant.target)?.bindings ?? [])?.object ?? "" : ""
   }
-  const field = (type: string, name: string) => objectOf(type)?.fields.find(item => item.name === name)?.label ?? humanize(name)
+  const field = (type: string, name: string) => objectOf(type)?.fields.find(item => item.name === name)?.label ?? humanize(name.replace(/_id$/, ""))
+  const sealed = (item: { marking: string; field: string; binding?: string }, grant: Pick<Grant, "capability" | "target">) => {
+    const object = item.binding === undefined ? subject(grant) : relation.actions.find(action => action.id === grant.target)?.bindings.find(binding => binding.name === item.binding)?.object ?? ""
+    return "its separation rule reads " + field(object, item.field) + ", which carries " + marking(item.marking) + ", and it writes fields without that marking, so the cell refuses everyone"
+  }
+  const blocked = (target: string) => {
+    const item = relation.grants.filter(grant => grant.capability === "run" && grant.target === target).map(grant => sealedBy(grant.conditions)).find(Boolean)
+    return item ? "Nobody can " + action(target).toLowerCase() + ": " + sealed(item, { capability: "run", target }) + "." : ""
+  }
   const condition = (item: RelationCondition, grant: Pick<Grant, "capability" | "target">) => {
     if ("raw" in item) return "a native check holds"
+    if ("marking" in item) return "the caller may see " + marking(item.marking)
     const other = item.binding === undefined ? undefined : relation.actions.find(action => action.id === grant.target)?.bindings.find(binding => binding.name === item.binding)
     const name = item.binding === undefined ? field(subject(grant), item.field) : field(other?.object ?? "", item.field) + " on the " + humanize(item.binding).toLowerCase()
     if (item.principal && item.value === "subject_id") return item.op === "ne" ? "the caller is not the person in " + name : "the caller is the person in " + name
@@ -352,7 +361,7 @@ export function relationText(project: Blueprint, relation: AccessRelation) {
   const phrase = (grant: Pick<Grant, "capability" | "target" | "conditions"> & { member?: boolean; policy?: string }) => capability(grant) +
     (grant.member && grant.policy ? " as a member of " + grant.policy + ", which runs every action it admits" : "") +
     (grant.conditions.length ? " only when " + conditions(grant.conditions, grant) : "")
-  return { role, action, object, marking, area, field, condition, conditions, capability, phrase, subject }
+  return { role, action, object, marking, area, field, blocked, condition, conditions, capability, phrase, subject }
 }
 
 export function securityDamage(project: Blueprint) {

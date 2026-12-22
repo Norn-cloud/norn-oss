@@ -6,7 +6,7 @@ import {
 } from "../exact/security-model.ts"
 import { checkBlueprint } from "./studio-project.ts"
 import { draftRelation } from "./studio-compile.ts"
-import { claimLabels, declaredClaims, type AccessRelation, type Grant } from "../exact/access-relation.ts"
+import { claimLabels, declaredClaims, sealedBy, settled, type AccessRelation, type Grant } from "../exact/access-relation.ts"
 import { disclosurePreview } from "./security-disclosure.ts"
 import { choice, entry, fieldValue, keyFor, names, quantity, type Active, type Form, type Values } from "./studio-form.ts"
 import { createHash } from "node:crypto"
@@ -61,7 +61,7 @@ const named = (values: Values, field = "label") => {
 export function securityMatrix(project: Blueprint, relation: AccessRelation, catalog: SecurityCatalog, selected = ""): AccessMatrix {
   const words = relationText(project, relation)
   const own = (id: string) => id.slice(0, Math.max(0, id.lastIndexOf("."))) === catalog.namespace
-  const all = relation.grants.filter(grant => own(grant.target))
+  const all = settled(relation).filter(grant => own(grant.target))
   const security = readSecurity(project)
   const declared = security.markings.filter(item => item.namespace === catalog.namespace)
   const markings = [...new Set([...declared.map(marking => marking.marking), ...nativeMarkings(project, catalog.namespace).map(entry => catalog.namespace + "." + entry.id),
@@ -71,7 +71,7 @@ export function securityMatrix(project: Blueprint, relation: AccessRelation, cat
   const actions = [...new Set([...relation.actions.map(action => action.id).filter(own), ...all.filter(grant => grant.capability === "run").map(grant => grant.target)])]
   const columns = [
     ...objects.map(id => ({ id: "read:" + id, label: "Read " + words.object(id), detail: id, capability: "read" as const, target: id })),
-    ...actions.map(id => ({ id, label: words.action(id), detail: id, capability: "run" as const, target: id })),
+    ...actions.map(id => ({ id, label: words.action(id), detail: words.blocked(id) || id, capability: "run" as const, target: id })),
     ...markings.map(marking => ({ id: "reveal:" + marking.id, label: "See " + marking.label, detail: marking.mask + " for everyone else", capability: "reveal" as const, target: marking.id })),
     ...markings.map(marking => ({ id: "share:" + marking.id, label: "Share " + marking.label, detail: "Declassify " + marking.label + " into outcomes others can read", capability: "declassify" as const, target: marking.id })),
   ]
@@ -103,7 +103,12 @@ function relationOf(f: Form, ctx: Scope) {
 
 function grantLines(project: Blueprint, relation: AccessRelation, keep: (grant: Grant) => boolean) {
   const words = relationText(project, relation)
-  return [...new Set(relation.grants.filter(keep).map(grant => words.role(grant.role) + " " + words.phrase(grant) + "."))]
+  return [...new Set(settled(relation).filter(keep).map(grant => words.role(grant.role) + " " + words.phrase(grant) + "."))]
+}
+
+const blockedLines = (project: Blueprint, relation: AccessRelation | undefined, keep: (action: string) => boolean) => {
+  const words = relation && relationText(project, relation)
+  return relation?.actions.flatMap(action => keep(action.id) ? words!.blocked(action.id) || [] : []) ?? []
 }
 
 export function securityPolicies(f: Form, ctx: Scope) {
@@ -130,7 +135,7 @@ export function securityPolicies(f: Form, ctx: Scope) {
   if (relation) f.panel.matrices.push(securityMatrix(project, relation, catalog, item.startsWith("role:") ? item : ""))
   if (item === "@") {
     f.heading("Who can do what", "Plain-language summary of every authored rule on " + catalog.label + ".")
-    const lines = relation ? grantLines(project, relation, inNamespace) : []
+    const lines = relation ? [...blockedLines(project, relation, action => action.startsWith(catalog.namespace + ".")), ...grantLines(project, relation, inNamespace)] : []
     f.note(...(lines.length ? lines : ["No role can read or act on " + catalog.label + " yet. Add a policy to grant access."]))
     const domain = catalog.generated ? undefined : (project.domains ?? []).find(entry => entry.namespace === catalog.namespace)
     const access = domain?.access.startsWith(catalog.namespace + ".") ? domain.access.slice(catalog.namespace.length + 1) : ""
@@ -328,7 +333,7 @@ export function securitySeparation(f: Form, ctx: Scope) {
     f.action("choose", "Continue", values => {
       const action = catalog.actions.find(entry => entry.id === fieldValue(values, "action"))
       if (!action) throw Error("Choose an action of " + catalog.label + ".")
-      return { item: "new:" + action.id }
+      return { item: "new:" + action.id, readOnly: true, message: "" }
     })
     return
   }
@@ -379,6 +384,7 @@ export function securitySeparation(f: Form, ctx: Scope) {
   const rule = rules.find(entry => "rule:" + entry.id === item)
   if (!rule) return
   f.heading(ruleLabels[rule.spec.rule], separationSummary(rule, catalog))
+  f.note(...blockedLines(project, relationOf(f, ctx), action => action === rule.action))
   if (!editor.assign) return f.note("Access management permission required.")
   f.action("delete", "Delete rule", () => {
     change(ctx, catalog.namespace, declarations => {
@@ -408,7 +414,8 @@ export function securityMarkings(f: Form, ctx: Scope) {
     f.note(maskSummary(marking.spec.mask) + " for every role without a reveal grant.",
       "Can see it unmasked on request · " + holders("reveal"),
       "Can share it · " + holders("declassify"),
-      ...(marking.spec.confidentialOutcomes.length ? ["Outcomes of " + marking.spec.confidentialOutcomes.map(id => catalog.actions.find(action => action.id === id)?.label ?? id).join(", ") + " stay confidential."] : []))
+      ...(marking.spec.confidentialOutcomes.length ? ["Outcomes of " + marking.spec.confidentialOutcomes.map(id => catalog.actions.find(action => action.id === id)?.label ?? id).join(", ") + " stay confidential."] : []),
+      ...blockedLines(project, relation, action => relation!.grants.some(grant => grant.target === action && sealedBy(grant.conditions)?.marking === marking.marking)))
   }
   f.note(markingGap)
   if (!editor.assign) return f.note("Access management permission required.")

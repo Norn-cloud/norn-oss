@@ -4,7 +4,7 @@ import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { CellRow, Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
 import type { WorkAccess } from "./studio-boundary.ts"
-import type { AccessRelation, Condition } from "./access-relation.ts"
+import { clearedBy, type AccessRelation, type Condition } from "./access-relation.ts"
 
 const actor = (value: unknown) => typeof value === "string" && value.startsWith("user:") ? value.slice(5) : ""
 const rawText = (value: unknown) => typeof value === "string" ? value : ""
@@ -80,7 +80,7 @@ export function recordAccess(object: Pick<CompanyObject,"source"|"model"|"bindin
   }
 }
 
-const requester = (condition: Condition) => !("raw" in condition) && condition.binding === undefined && condition.principal && condition.op === "ne" && condition.value === "subject_id" ? condition.field : ""
+const requester = (condition: Condition) => !("raw" in condition || "marking" in condition) && condition.binding === undefined && condition.principal && condition.op === "ne" && condition.value === "subject_id" ? condition.field : ""
 
 export function relationAccess(source: string, relation: AccessRelation): WorkAccess | undefined {
   const runs = new Map<string, AccessRelation["grants"]>()
@@ -100,8 +100,9 @@ export function relationAccess(source: string, relation: AccessRelation): WorkAc
     if (fields.length) separate.push({ action, fields })
     for (const grant of held) {
       const rest = grant.conditions.filter(item => !apart.includes(requester(item)))
-      const when = rest.flatMap(item => "raw" in item || item.principal || item.op !== "eq" ? [] : [{ field: item.field, equals: item.value }])
-      if (when.length === rest.length) grants.set(JSON.stringify([grant.role, action, when]), { role: grant.role, action, when })
+      const when = rest.flatMap(item => "raw" in item || "marking" in item || item.principal || item.op !== "eq" ? [] : [{ field: item.field, equals: item.value }])
+      const cleared = rest.flatMap(item => "marking" in item && !item.sealed ? [clearedBy(relation, item.marking)] : [])
+      if (when.length + cleared.length === rest.length) grants.set(JSON.stringify([grant.role, action, when]), { role: grant.role, action, when, ...(cleared.length ? { cleared } : {}) })
     }
   }
   return grants.size || separate.length ? { source, grants: [...grants.values()], separate } : undefined
@@ -109,6 +110,7 @@ export function relationAccess(source: string, relation: AccessRelation): WorkAc
 
 function declared(app: AppDesign, access: WorkAccess | undefined, context: WorkContext, key: string, values?: Record<string, unknown>) {
   return !!access?.grants.some(grant => grant.action === modelNamespace(app) + "." + key && context.roles.includes(grant.role) &&
+    (grant.cleared ?? []).every(roles => roles.some(role => context.roles.includes(role))) &&
     (values ? grant.when.every(test => values[test.field] === test.equals) : !grant.when.length))
 }
 

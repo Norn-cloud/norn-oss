@@ -1,5 +1,5 @@
 import type { Blueprint } from "../exact/studio-schema.ts"
-import type { AccessRelation, Grant } from "../exact/access-relation.ts"
+import { settled, type AccessRelation, type Grant } from "../exact/access-relation.ts"
 import { relationText } from "../exact/security-model.ts"
 import { draftRelation } from "./studio-compile.ts"
 
@@ -9,7 +9,8 @@ export function dutyAccess(dir: string, project: Blueprint) {
   let relation: AccessRelation | undefined
   try { relation = draftRelation(dir, project) } catch { relation = undefined }
   const words = relation && relationText(project, relation)
-  const held = (duty: string, keep: (grant: Grant) => boolean = () => true) => relation?.grants.filter(grant => grant.role === duty && keep(grant)) ?? []
+  const grants = relation && settled(relation)
+  const held = (duty: string, keep: (grant: Grant) => boolean = () => true) => grants?.filter(grant => grant.role === duty && keep(grant)) ?? []
   const areas = (duty: string) => unique(held(duty).map(grant => words!.area(grant.namespace)))
   const reach = (duty: string) => !relation ? "access unknown until the draft compiles" : areas(duty).join(", ") || "no access"
   const label = (duty: string) => [project.duties.find(item => item.id === duty)?.label ?? duty, duty, reach(duty)].join(" · ")

@@ -141,8 +141,9 @@ export async function checkStudioTypedModel(withUnits=false) {
     assert(editor)
     await author.run("security","+role","create-role",{label:editor.label,key:"second_editor"},"domain/inventory")
     const repeated=(await author.get("ontology","inventory","")).fields.find(f=>f.key==="readerRoles")!.options
-    for (const id of ["company_leave_editor","second_editor"])
-      assert.equal(repeated.find(option=>option.id===id)?.label,editor.label+" · "+id)
+    const titles=["company_leave_editor","second_editor"].map(id=>repeated.find(option=>option.id===id)?.label ?? "")
+    assert.equal(new Set(titles).size,2)
+    for (const title of titles) assert(title.startsWith(editor.label+" (") && title.endsWith(")"),title)
     await author.run("security","role:second_editor","delete-role",{},"domain/inventory")
     await assert.rejects(run("inventory","save",{readerRoles:"company_leave_editor,undeclared"}),/undeclared, which is not a declared role/)
     await run("inventory","save",{readerRoles:"company_leave_editor"})

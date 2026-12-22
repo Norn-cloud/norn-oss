@@ -1,7 +1,7 @@
 import type { AppRole, Blueprint } from "../exact/blueprint.ts"
 import { modelRole } from "../exact/blueprint.ts"
 import type { AccessAction, AccessCell, AccessMatrix, AccessRow } from "../exact/access-matrix.ts"
-import { declaredClaims, type AccessRelation, type Capability } from "../exact/access-relation.ts"
+import { declaredClaims, settled, type AccessRelation, type Capability } from "../exact/access-relation.ts"
 import { draftRelation } from "./studio-compile.ts"
 import { dutyAccess } from "./duty-access.ts"
 import { dutyName, relationText } from "../exact/security-model.ts"
@@ -29,15 +29,16 @@ function columns(relation: AccessRelation, namespace: string, words: Words): Col
     ...relation.objects.filter(object => object.namespace === namespace).map(object => ({id:"read:"+object.id,label:"Read "+words.object(object.id),
       detail:object.id,capability:"read" as const,target:object.id})),
     ...relation.actions.filter(action => action.namespace === namespace).map(action => ({id:action.id,label:words.action(action.id),
-      detail:detail(action.id,checks(action.id)),capability:"run" as const,target:action.id})),
+      detail:words.blocked(action.id) || detail(action.id,checks(action.id)),capability:"run" as const,target:action.id})),
     ...markings.map(marking => ({id:"reveal:"+marking.id,label:"See "+words.marking(marking.id),detail:marking.id+" · reveal on request",capability:"reveal" as const,target:marking.id})),
     ...markings.map(marking => ({id:"declassify:"+marking.id,label:"Share "+words.marking(marking.id),detail:marking.id+" · declassify",capability:"declassify" as const,target:marking.id})),
   ]
 }
 
 function cellsFor(relation: AccessRelation, words: Words, list: Column[], roles: ReadonlySet<string>): AccessCell[] {
+  const grants = settled(relation, [...roles])
   return list.map(column => {
-    const held = relation.grants.filter(grant => roles.has(grant.role) && grant.capability === column.capability && grant.target === column.target)
+    const held = grants.filter(grant => grant.capability === column.capability && grant.target === column.target)
     const open = held.find(grant => !grant.conditions.length)
     if (open) return {id:column.id,state:"granted",label:"Granted",detail:column.detail+" · granted by "+open.policy}
     if (!held.length) return {id:column.id,state:"none",label:"—",detail:column.detail}

@@ -54,7 +54,7 @@ type DutyChange = { role:string; capability:string; change:"gained"|"lost" }
 const verbs:Record<Capability,string>={run:"run",read:"read",reveal:"reveal",declassify:"share",view:"view",unmask:"unmask"}
 const principal=(id:string)=>id.startsWith("role:") ? id.slice(5) : "person "+id.slice(id.indexOf(":")+1)
 const place=(item:{field:string;binding?:string})=>item.binding===undefined ? item.field : item.binding+"."+item.field
-const when=(conditions:readonly Condition[])=>conditions.map(item=>"raw" in item ? "a native condition"
+const when=(conditions:readonly Condition[])=>conditions.map(item=>"raw" in item ? "a native condition" : "marking" in item ? "the actor may see "+item.marking
   : item.principal && item.value==="subject_id" && item.op==="ne" ? "the actor is not "+place(item)
   : item.principal && item.value==="subject_id" && item.op==="eq" ? "the actor is "+place(item)
   : place(item)+" "+item.op+" "+(item.principal ? "actor "+item.value : item.value)).join(" and ")
