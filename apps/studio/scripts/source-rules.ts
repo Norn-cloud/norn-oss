@@ -1,6 +1,6 @@
 import ts from "typescript"
 import type { SourceRule, SourceTest } from "../exact/studio-schema.ts"
-import { currencyDigits, isCurrency } from "../exact/work-items.ts"
+import { isCurrency } from "../exact/work-items.ts"
 import { formulaKeys, formulaText, measureOf, comparableMeasures, numeric, parseFormula, recordCurrency, sameFormula, type Formula, type FormulaOp, type Measure } from "../exact/formula.ts"
 import type { CellOperator, RuleRow } from "../exact/rule-table.ts"
 import type { SourceModule } from "./source-modules.ts"
@@ -152,7 +152,7 @@ function typeOf(reading: Reading, node: ts.Expression | undefined, depth = 0): T
     case "int": return { kind: "int", scale: 0, currency: "", lo: literal("lo"), hi: literal("hi") }
     case "named": return typeOf(reading, call.args[1], depth + 1)
     case "decimal": {
-      const source = spec && ts.isObjectLiteralExpression(spec) ? member(spec, "currencySource") : undefined
+      const given = spec && ts.isObjectLiteralExpression(spec) ? member(spec, "currencySource") : undefined, source = given && ts.isIdentifier(given) ? reading.constants.get(given.text) ?? given : given
       const property = source && ts.isObjectLiteralExpression(source) && !member(source, "links") ? text(member(source, "property")) : undefined
       return { kind: source ? "money" : "decimal", scale: Number(literal("scale")), currency: property ? "@" + property : source ? "@linked" : "", lo: literal("lo"), hi: literal("hi") }
     }
@@ -259,10 +259,10 @@ function objectRules(reading: Reading, type: string) {
       parts: test.conditions.map((item, at) => ({ id: "need" + at, field: item.field, operator: item.operator, value: item.value, other: !!item.other, need: true })), edited: false, clash: false,
       source: { on: [action.id], conditions: test.conditions, ...(test.either && test.conditions.length > 1 ? { either: true } : {}) } } })
   }
-  return { id, type, actions, found, locked: [...locked.values()], fields: named(reading, id, actions, known, used) , used }
+  return { id, type, actions, found, locked: [...locked.values()], fields: named(actions, known, used) }
 }
 
-function named(reading: Reading, id: string, actions: Action[], known: Map<string, Measure>, used: Set<string>) {
+function named(actions: Action[], known: Map<string, Measure>, used: Set<string>) {
   const fields = new Map([...known].filter(([key]) => used.has(key)))
   for (const action of actions) for (const [property, node] of entries(entries(member((bare((member(action.spec, "decide") as ts.ArrowFunction).body as ts.Expression)) as ts.ObjectLiteralExpression, "write")).find(([key]) => key === action.own)?.[1])) {
     const tree = termOf(action, node)
@@ -291,7 +291,7 @@ export function readSourceRules(modules: readonly SourceModule[], edits: readonl
         const edit = own.find(item => item.key === row.key)
         return edit ? { ...editedRow(edit), source: row.source, clash: !edit.source || !sameTest(edit.source, row.source!) } : row
       })
-      const all = [...rows, ...own.filter(edit => !edit.source).map(editedRow)]
+      const all = [...rows, ...own.filter(edit => !found.some(({ row }) => row.key === edit.key)).map(edit => ({ ...editedRow(edit), source: null, clash: !!edit.source }))]
       return { id, label: reading.words.get("objectType/" + id) ?? words(object.name), path: module.path, fields: settled(fields, all, creatingOf(actions)), rows: all, locked,
         actions: actions.map(action => ({ id: action.id, label: reading.words.get("action/" + reading.namespace + "." + action.id) ?? words(action.id), creates: action.bindings.get(action.own)!.mode === "produces" })) }
     })

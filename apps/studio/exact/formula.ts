@@ -1,3 +1,4 @@
+import type { AppField } from "./blueprint.ts"
 import { currencyDigits, isCurrency, money } from "./work-items.ts"
 
 export type FormulaOp = "add" | "sub" | "mul"
@@ -51,7 +52,14 @@ function written(tree: Formula, name: (key: string) => string, sign: Readonly<Re
 }
 
 export const formulaText = (tree: Formula) => written(tree, key => key, signs)
-export const formulaWords = (tree: Formula, name: (key: string) => string) => written(tree, name, words)
+export function formulaWords(tree: Formula, name: (key: string) => string) {
+  let first = true
+  return written(tree, key => {
+    const word = name(key), shown = first ? word : word.replace(/^[A-Z](?=[a-z\s])/, letter => letter.toLowerCase())
+    first = false
+    return shown
+  }, words)
+}
 export const formulaKeys = (tree: Formula): string[] => typeof tree === "string" ? [tree] : [...new Set([...formulaKeys(tree.left), ...formulaKeys(tree.right)])]
 
 export function sameFormula(tree: Formula): string {
@@ -59,6 +67,9 @@ export function sameFormula(tree: Formula): string {
   const parts = [sameFormula(tree.left), sameFormula(tree.right)]
   return tree.op + "(" + (tree.op === "sub" ? parts : parts.sort()).join(",") + ")"
 }
+
+export const fieldMeasures = (fields: readonly AppField[]): Measure[] => fields.map(({ key, label, kind, required }) => ({
+  key, label, kind, required, scale: 0, currency: "", formula: "", lo: kind === "int" ? "-1000000000" : "", hi: kind === "int" ? "1000000000" : "" }))
 
 const unit = (currency: string) => currency === recordCurrency ? "the record’s own currency" : currency
 
@@ -152,7 +163,7 @@ export function typedAmount(measure: Measure, typed: string): string {
   const digits = typed.replace(/[\u0660-\u0669]/g, digit => String(digit.charCodeAt(0) - 0x660)).replace(/[\u200e\u200f\u2066-\u2069]/g, "").replace(/\u066b/g, ".").replace(/[\u2212\u2013]/g, "-").trim()
   const match = /^([-+]?)\s*([^\d\s.,+-]{0,4})\s*([-+]?)\s*(\d[\d\s,\u066c\u060c]*(?:\.\d+)?|\.\d+)\s*([^\d\s.,+-]{0,4})$/u.exec(digits)
   const example = measure.kind === "int" ? "500" : amountText(measure, "500.00")
-  if (!match) throw Error((measure.kind === "money" ? "Enter an amount for " : measure.kind === "int" ? "Enter a whole number for " : "Enter a number for ") + label + ", such as " + example + ".")
+  if (!match || (match[1] && match[3])) throw Error((measure.kind === "money" ? "Enter an amount for " : measure.kind === "int" ? "Enter a whole number for " : "Enter a number for ") + label + ", such as " + example + ".")
   const marks = [match[2]!, match[5]!].filter(Boolean)
   if (marks.length) {
     const named = [...new Set(marks.map(mark => symbols[mark] ?? mark.toUpperCase()))]
@@ -161,7 +172,6 @@ export function typedAmount(measure: Measure, typed: string): string {
     if (currency === recordCurrency) throw Error(label + " uses each record’s own currency, so one fixed currency cannot be its limit. Refuse other currencies in a rule first.")
     if (named[0] !== currency) throw Error(label + " is in " + currency + ", so it cannot be compared with an amount in " + named[0] + ".")
   }
-  if (match[1] && match[3]) throw Error("Enter one minus sign.")
   const parsed = exactValue(match[4]!.replace(/[\s,\u066c\u060c]/g, "").replace(/^\./, "0."))!
   const { units, scale } = trimmed(parsed, measure.scale)
   if (scale > measure.scale) throw Error(measure.scale ? "Use at most " + measure.scale + " decimal places for " + label + "." : "Enter a whole number for " + label + ", such as " + example + ".")
