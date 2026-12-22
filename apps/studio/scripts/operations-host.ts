@@ -1,6 +1,6 @@
 import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { createPublicKey, generateKeyPairSync } from "node:crypto"
-import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
+import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken, type WorkClaims } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { FormRefusal } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
@@ -82,7 +82,7 @@ export type OperationsHostOptions = {
 
 type Cell = { origin: string; child: ReturnType<typeof Bun.spawn> }
 
-function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number) {
+function tokenClaims(issuer: string, workspace: OperationsWorkspace, session: StudioSession, roles: string[], now: number, lifetime: number): WorkClaims {
   const subject = userSubject(session.user.id)
   return {
     iss: issuer,
