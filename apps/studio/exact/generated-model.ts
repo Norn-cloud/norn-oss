@@ -723,7 +723,14 @@ function labelKeys(model: MemberModel, area: string): LabelKey[] {
   const actions = model.actions.filter(action => action.domain === area || action.bindings.some(binding => objects.get(binding.objectType)?.domain === area))
   const mentioned = new Set([...own.flatMap(object => [object.type, ...object.links.map(link => link.target)]),
     ...actions.flatMap(action => action.bindings.map(binding => binding.objectType))])
-  for (const type of mentioned) if (objects.has(type)) name(type)
+  for (const type of mentioned) {
+    const object = objects.get(type)
+    if (!object) continue
+    name(type)
+    if (object.domain === area) continue
+    for (const field of object.fields) if (field.key === object.title || object.columns.includes(field.key))
+      for (const option of enumValues(field.type)) add("enumValue:" + type + "." + field.key + "=" + option, field.values[option] ?? option)
+  }
   for (const domain of model.domains) if (domain.id === area) add("domain:" + domain.id, domain.label)
   for (const object of own) add("group:" + object.type, object.group)
   for (const object of own) {
