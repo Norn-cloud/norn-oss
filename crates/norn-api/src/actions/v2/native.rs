@@ -405,9 +405,12 @@ fn execute<E: SqlEngine>(
                 }
                 None => (SeenRecords::NotGiven, BTreeMap::new()),
             };
+            let records = subjects(&cell, action, &msg.ids)
+                .and_then(|subjects| shown.sights(subjects, &versions))
+                .map_err(|refusal| refusal.code);
             let sight = ActionSight {
                 call: format!("{action_id}/{}", msg.idempotency_key),
-                records: shown.sights(subjects(&cell, action, &msg.ids)?, &versions)?,
+                records,
             };
             let kept = cell.owner().keep_sight(sight).map_err(Refusal::host)?;
             (seen, Some(kept))
@@ -475,32 +478,42 @@ fn subjects<E: SqlEngine>(
         .max_canonical_bytes;
     let mut keys = BTreeMap::<String, FactKey>::new();
     let mut found = Vec::new();
-    for declared in crate::actions::timers::existing_bindings(action) {
-        let id = match (ids.get(&declared.binding), &declared.link) {
-            (Some(id), _) => Some(id.clone()),
-            (None, Some((from, link))) => match keys.get(from) {
-                Some(source) => cell
-                    .read_link_targets(source, link, 1, max_bytes)
-                    .map_err(Refusal::host)?
-                    .and_then(|mut targets| targets.pop())
-                    .map(|target| target.key.target.key),
-                None => None,
-            },
-            (None, None) => None,
-        };
-        let Some(key) = id
-            .map(|id| FactKey::new(declared.object_type.as_str(), id))
-            .filter(|key| norn_kernel::check_fact_key_identity::<()>(key).is_ok())
-        else {
-            continue;
-        };
-        found.push(crate::seen::Subject {
-            binding: declared.binding.clone(),
-            object_type: declared.object_type,
-            id: key.key.clone(),
-            written: declared.written,
-        });
-        keys.insert(declared.binding, key);
+    let mut waiting = crate::actions::timers::existing_bindings(action);
+    while !waiting.is_empty() {
+        let before = waiting.len();
+        let mut unresolved = Vec::new();
+        for declared in waiting {
+            let id = match (ids.get(&declared.binding), &declared.link) {
+                (Some(id), _) => Some(id.clone()),
+                (None, Some((from, link))) => match keys.get(from) {
+                    Some(source) => cell
+                        .read_link_targets(source, link, 1, max_bytes)
+                        .map_err(Refusal::host)?
+                        .and_then(|mut targets| targets.pop())
+                        .map(|target| target.key.target.key),
+                    None => None,
+                },
+                (None, None) => None,
+            };
+            let Some(key) = id
+                .map(|id| FactKey::new(declared.object_type.as_str(), id))
+                .filter(|key| norn_kernel::check_fact_key_identity::<()>(key).is_ok())
+            else {
+                unresolved.push(declared);
+                continue;
+            };
+            found.push(crate::seen::Subject {
+                binding: declared.binding.clone(),
+                object_type: declared.object_type,
+                id: key.key.clone(),
+                written: declared.written,
+            });
+            keys.insert(declared.binding, key);
+        }
+        if unresolved.len() == before {
+            return Err(Refusal::host("a record of the action is not resolved"));
+        }
+        waiting = unresolved;
     }
     Ok(found)
 }

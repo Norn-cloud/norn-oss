@@ -33,7 +33,7 @@ pub struct RecordSight {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionSight {
     pub call: String,
-    pub records: BTreeMap<String, RecordSight>,
+    pub records: Result<BTreeMap<String, RecordSight>, String>,
 }
 
 pub(crate) type SightSlot = Arc<Mutex<Option<ActionSight>>>;
@@ -81,12 +81,15 @@ impl<E: SqlEngine> HostStore<E> {
         }) else {
             return Ok(());
         };
+        let records = sight.records.as_ref().map_err(|reason| {
+            CellError::Engine(format!("the action's sight is unavailable: {reason}"))
+        })?;
         self.conn.execute(
             r#"INSERT INTO "_norn_action_sight" ("commit_seq","call","body") VALUES (?1,?2,?3)"#,
             params![
                 to_i64(commit_seq, "sight commit")?,
                 sight.call,
-                canonical_json(&sight.records)?
+                canonical_json(records)?
             ],
         )
     }
