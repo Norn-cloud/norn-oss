@@ -3,7 +3,7 @@ import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { choice, studioModule, workspaceNavigation, type Applet } from "../exact/navigation.ts"
-import { automationCatalog } from "../exact/automation.ts"
+import { automaticSteps } from "../exact/automatic-steps.ts"
 import { connectors } from "../exact/connectors.ts"
 import { installedObjects } from "../exact/objects.ts"
 import { installedStudio } from "../exact/studio-access.ts"
@@ -161,10 +161,10 @@ test("installed Studio only advertises successful workspace reads and keeps the 
   expect(source.types).toEqual([])
   const app = await read(catalog,200,false,"")
   expect(app.home).toBe("Ontology")
-  expect(app.pages.map(p=>p.id)).toEqual(["Data lake","Ontology","Mappings","Lineage"])
+  expect(app.pages.map(p=>p.id)).toEqual(["Data lake","Ontology","Mappings","Lineage","Automations"])
   expect(app.spaces.map(s=>s.id)).toEqual(["studio"])
   const directory = await read(catalog,200,true,"@workspace")
-  expect(directory.pages).toHaveLength(5)
+  expect(directory.pages).toHaveLength(6)
   expect(directory.types).toEqual([])
   expect(directory.datasets).toEqual([])
   for (const invalid of [{...catalog,admitted:false},{...catalog,version:0},{...catalog,receiptSha256:""},
@@ -185,7 +185,7 @@ test("installed Studio only advertises successful workspace reads and keeps the 
     return Response.json({...actor,sessionBinding:{...actor.sessionBinding,revision:"e".repeat(64)}})
   }
   await expect(connectors(changed,pin)).rejects.toThrow("Workspace changed")
-  await expect(automationCatalog(changed,pin,"")).rejects.toThrow("Workspace changed")
+  await expect(automaticSteps(changed,pin)).rejects.toThrow("Workspace changed")
   await expect(installedObjects(changed,"ops.Order",pin)).rejects.toThrow("Workspace changed")
   expect(hosts).toBe(0)
 })

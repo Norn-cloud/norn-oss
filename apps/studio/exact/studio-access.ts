@@ -1,12 +1,9 @@
 import { choice, sessionSources, studioModule, type Applet, type ShellSpace } from "./navigation.ts"
 import { connectorGateway } from "./connectors.ts"
-import { workspace, type ShellReads } from "./dashboard.ts"
+import { workspace } from "./dashboard.ts"
 import { admittedCatalog, collection, installedObjects, projectMaps, projectOntology } from "./objects.ts"
 
 type Send = Parameters<typeof workspace>[0]
-export type StudioReads = Readonly<Pick<ShellReads, "flows">>
-const unsupportedReads: StudioReads = { flows: false }
-const record = (value:unknown): value is Record<string,unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 
 export class StudioUnavailable extends Error {
   readonly reason: "studio.signed_out" | "studio.source_unavailable"
@@ -44,7 +41,6 @@ export async function installedStudio(
   expected: string,
   requested: string,
   spaces: readonly ShellSpace[],
-  reads: StudioReads = unsupportedReads,
 ) {
   if (!expected) throw Error("Missing Studio scope")
   const definition = spaces.find(space => space.id === "studio")
@@ -74,15 +70,7 @@ export async function installedStudio(
     request("/api/connectors/status","connectorCatalog"),
   ])
   const artifacts = definitions === null ? [] : admittedCatalog(definitions,org,env).artifacts
-  let automation = false
-  if (definitions !== null && reads.flows === true) {
-    const flows = await request("/api/host/v1/definitions:list?kind=flow&limit=1&" + scope.query,"automationCatalog")
-    automation = record(flows) && Array.isArray(flows.items) && flows.items.length === 1 && flows.items.every(item =>
-      record(item) && item.kind === "flow" && typeof item.id === "string" && item.id !== "" &&
-      (item.lifecycle === "active" || item.lifecycle === "retired") && Number.isSafeInteger(item.version) &&
-      Number(item.version) > 0 && typeof item.canStart === "boolean")
-  }
-  const sources = sessionSources({catalog:definitions !== null, connectors:!!connectorGateway(status), automation})
+  const sources = sessionSources({catalog:definitions !== null, connectors:!!connectorGateway(status)})
   await scope.confirm()
   const pages = new Map<string,string>()
   for (const app of definition.apps) for (const page of app.pages) {

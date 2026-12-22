@@ -114,7 +114,7 @@ async function installedSources(send:Send, expected:string) {
   return {...scope,artifacts,counts:dict(document) && dict(document.objectCounts) ? document.objectCounts : {}}
 }
 
-async function installedProjection<T>(send:Send, expected:string, project:(artifacts:unknown[])=>T) {
+export async function installedProjection<T>(send:Send, expected:string, project:(artifacts:unknown[])=>T) {
   const {artifacts,confirm} = await installedSources(send,expected)
   const result = project(artifacts)
   await confirm()

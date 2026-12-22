@@ -6,13 +6,13 @@ const groups = [
   ["applications","Apps","layers","indigo",["apps","page","blocks","views","surfaces","transfer"]],
   ["ontology","Model and rules","ontology","emerald",["model","rules","decisions","vocabulary","source"]],
   ["mapper","Data","lake","violet",["data","feeds","answers"]],
-  ["flows","Workflow","flows","amber",["workflow","declarations","scenarios"]],
+  ["flows","Workflow","flows","amber",["workflow","declarations","automatic","scenarios"]],
   ["access","Access","people","sky",["access","roles","groups"]],
   ["releases","Test and publish","review","emerald",["test","releases"]],
 ] as const
 const icons: Record<string,string> = {
   apps:"layers",transfer:"mapper",page:"document",surfaces:"dashboards",blocks:"chart",views:"list",model:"ontology",rules:"adjust",decisions:"review",vocabulary:"book",source:"document",data:"lake",feeds:"connections",answers:"filter",
-  workflow:"activity",declarations:"list",scenarios:"history",access:"lock",groups:"people",roles:"bookmark",test:"timer",releases:"send",
+  workflow:"activity",declarations:"list",automatic:"timer",scenarios:"history",access:"lock",groups:"people",roles:"bookmark",test:"timer",releases:"send",
 }
 
 export function studioNavigation(tools: Section[]) {

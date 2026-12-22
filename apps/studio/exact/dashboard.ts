@@ -8,7 +8,6 @@ function text(v: unknown): string {
   return v
 }
 
-export type ShellReads = { flows: boolean }
 export type SessionFailureReason = "signed-out" | "denied" | "limited" | "unavailable"
 
 export class SessionFailure extends Error {
@@ -51,21 +50,6 @@ export function responseSupport(api: unknown) {
       return !!entry && required.every(field => Object.hasOwn(entry,field))
     })
   }
-}
-
-export function shellReads(api: unknown): ShellReads {
-  const supports = responseSupport(api)
-  const list = supports("/v1/definitions:list", "get", ["items", "cursor"])
-  const detail = supports("/v1/definitions/{id}", "get", ["id", "kind", "lifecycle", "version", "payload"])
-  const run = ["id","flow","version","generation","state","createdCommitSeq","updatedCommitSeq","terminal","steps"]
-  const launch = supports("/v1/runs","post",run) || supports("/v1/runs","post",run,"201")
-  const inspect = supports("/v1/runs/{id}","get",run)
-  return { flows: list && detail && launch && inspect }
-}
-
-export function requireShellRead(reads: Readonly<ShellReads>, name: string) {
-  if (["automationCatalog","startAutomationRun","readAutomationRun"].includes(name) && !reads.flows)
-    throw Error("Shell read unavailable")
 }
 
 export async function signInProfile(send: Transport) {

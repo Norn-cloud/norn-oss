@@ -1,5 +1,5 @@
 import { connectors, requirements, manage } from "./connectors.ts"
-import { overview as defaultOverview, shell, explorer, recordSupport, shellSupport, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
+import { overview as defaultOverview, shell, explorer, recordSupport, hostBindings, limits, sampleMaps, sampleOntology, samplePages } from "./overview.ts"
 import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
 import { ruleValue, ruleView } from "./rule-sentence.ts"
@@ -23,13 +23,13 @@ import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.
 import { exploreOntology, objectTone, explorerColors } from "./ontology.ts"
 import { type OntologyType, installedOntology, collection, requireRecordRead, installedMaps, objectLinks, proposeDashboard, recordReply, reply } from "./objects.ts"
 import { formatMoney } from "./record-model.ts"
-import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
+import { automaticSteps } from "./automatic-steps.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
-import { workspace, requireShellRead } from "./dashboard.ts"
+import { workspace } from "./dashboard.ts"
 import { chartData } from "./chart.ts"
 import { gridData, gridRanks, type GridSource } from "./grid.ts"
 import type { Result, Storage } from "./app.contract.d.ts"
@@ -245,36 +245,6 @@ function studioEntry<T extends { id: string }>(entry: T, fallback = "neutral") {
   return { ...entry, tone: "tone" in entry && typeof entry.tone === "string" ? entry.tone : fallback }
 }
 
-async function startRun(send: Send, flow: string, id: string, pin: string) {
-  let requested = false
-  let sent = false
-  let refusal: {code?: unknown; message?: unknown} | undefined
-  try {
-    const started = await startAutomationRun(async (path, init) => {
-      requested = true
-      if (init.method === "POST") sent = true
-      const response = await send(path, init)
-      if (init.method === "POST" && !response.ok && response.status < 500) {
-        const body = await response.clone().json().catch(() => undefined)
-        refusal = body?.refusal ?? body?.error ?? body
-      }
-      return response
-    }, flow, id, pin)
-    return { pin: started.pin, sent, runs: [started.run], code: "", message: "" }
-  } catch (error) {
-    if (!sent) return { pin, sent, runs: [], code: requested ? "client.workspace" : "client.invalid_run_id",
-      message: requested ? "Couldn’t confirm the workspace. Check your connection and try again."
-        : "Use up to 128 letters, digits, dots, underscores, colons or hyphens for the run ID." }
-    if (!(error instanceof AutomationStartError) || error.reason === "unavailable") throw error
-    await workspace(send, pin)
-    const readable = (value: unknown) => typeof value === "string" && value.trim() && value.length <= 400 &&
-      !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value) ? value.trim() : ""
-    const code = readable(refusal?.code) || "HTTP " + error.status
-    const message = readable(refusal?.message) || error.message
-    return { pin, sent, runs: [], code, message }
-  }
-}
-
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
 const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
   undefined, path => studioPath(operationsOrigin, path))
@@ -339,7 +309,6 @@ async function importRecords(workSend: Send, storage: Storage, page: string, pin
 export function answer(name: string, args: readonly unknown[], _store: unknown, storage: Storage) {
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
   requireRecordRead(recordSupport, name, args[3])
-  if (!preview) requireShellRead(shellSupport, name)
   const send = tab.capture()
   const workSend = operationsOrigin || preview ? send : mountedWork(send)
   if (name === "reviewLookup") return reviewLookup(args[0],args[1])
@@ -356,7 +325,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     return installedOntology(send, args[0]).then(catalog => exploreOntology(catalog.types, limits, objectColors, explorer))
   }
   if (name === "studioAccess" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
-    return installedStudio(send,args[0],args[1],shell.spaces,shellSupport).then(({types,datasets,...menu}) =>
+    return installedStudio(send,args[0],args[1],shell.spaces).then(({types,datasets,...menu}) =>
       ({...menu,index:exploreOntology(types,limits,objectColors,explorer),datasets:datasets.map(colorDataset)}))
   if (name === "workspaceMaps" && !preview && typeof args[0] === "string" && exactHost() === "web")
     return installedMaps(send,args[0]).then(maps => maps.map(colorDataset))
@@ -450,14 +419,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
         return recordHistory(send,type,id,pin,args[4]).then(doc=>[reportedField(doc,field)])
     }
   }
-  if (name === "automationCatalog" && preview) return []
-  if (name === "automationCatalog" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
-    return automationCatalog(send, args[0], args[1]).then(result => [result])
-  if (name === "startAutomationRun" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
-      typeof args[2] === "string" && exactHost() === "web")
-    return startRun(send, args[0], args[1], args[2])
-  if (name === "readAutomationRun" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
-    return readAutomationRun(send, args[0], args[1])
+  if (name === "automaticSteps" && preview) return {pin:"",steps:[],apps:[]}
+  if (name === "automaticSteps" && typeof args[0] === "string" && exactHost() === "web") return automaticSteps(send,args[0])
   if (name === "proposeDashboard" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return proposeDashboard(send, args[0], args[1])
   if (name === "objects" && typeof args[0] === "string" && typeof args[1] === "string") {

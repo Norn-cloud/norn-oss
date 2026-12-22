@@ -3,7 +3,6 @@ import { readdirSync, renameSync, unlinkSync } from "node:fs"
 import { configureWebMCP } from "./webmcp-support.ts"
 import { nativeCli } from "./native-cli.ts"
 import { recordReads } from "../exact/objects.ts"
-import { shellReads } from "../exact/dashboard.ts"
 import { overview } from "./open-screen.ts"
 
 export type OverviewOptions = { samples?: string; mode?: string }
@@ -14,7 +13,6 @@ export async function emitOverview(dir: string, output: string, options: Overvie
   if (!api.success) throw Error("Runtime API unavailable")
   const spec = JSON.parse(api.stdout.toString())
   const reads = recordReads(spec)
-  const supported = shellReads(spec)
   const { admitInterface } = await import("./interface-admission.ts")
   const policy = admission(dir)
   const ui = admitInterface(dir,policy.limits,options.mode === "pack")
@@ -99,7 +97,6 @@ export async function emitOverview(dir: string, output: string, options: Overvie
   await Bun.write(output + "/.overview.ts.tmp", "export const overview = " + JSON.stringify(admitted) + " as const" +
     "\nexport const shell = " + JSON.stringify(ui.shell) + " as const" +
     "\nexport const recordSupport = " + JSON.stringify(reads) + " as const" +
-    "\nexport const shellSupport = " + JSON.stringify(supported) + " as const" +
     "\nexport const limits = shell.limits" +
     "\nexport const explorer: import(\"./ontology.ts\").ExplorerConfig = " + JSON.stringify(ui.explorer) +
     "\nexport const hostBindings: import(\"./bindings.ts\").HostBindingProjection = " + JSON.stringify(ui.bindings) +

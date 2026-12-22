@@ -13,7 +13,7 @@ const renderers = {
   ontology:["ontology","ontology","list-detail"],
   mappings:["mapper","workspaceMaps","list-detail"],
   lineage:["mapper","workspaceMaps","timeline"],
-  flows:["flows","automationCatalog","list-detail"],
+  flows:["flows","automaticSteps","list-detail"],
   connectors:["connections","connectorCatalog","list-detail"],
 } as const
 

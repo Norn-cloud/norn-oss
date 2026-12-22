@@ -240,20 +240,6 @@
       "expires": "2027-02-28"
     },
     {
-      "subject": "route:GET /v1/definitions/{}",
-      "mode": "see",
-      "owner": "automation",
-      "reason": "The list of installed workflows still calls this removed route. No current route lists or starts workflows. The page stays hidden until that is decided.",
-      "expires": "2027-01-15"
-    },
-    {
-      "subject": "route:GET /v1/definitions:list",
-      "mode": "see",
-      "owner": "automation",
-      "reason": "The list of installed workflows still calls this removed route. No current route lists or starts workflows. The page stays hidden until that is decided.",
-      "expires": "2027-01-15"
-    },
-    {
       "subject": "route:GET /v1/drive/item",
       "mode": "see",
       "owner": "data",
@@ -286,13 +272,6 @@
       "mode": "see",
       "owner": "records",
       "reason": "The record page still asks this removed route for linked records. No current route lists them, so the page shows object types instead.",
-      "expires": "2027-01-15"
-    },
-    {
-      "subject": "route:GET /v1/runs/{}",
-      "mode": "see",
-      "owner": "automation",
-      "reason": "Starting and reading a workflow run still calls this removed route. No current route does it. The page stays hidden until that is decided.",
       "expires": "2027-01-15"
     },
     {
@@ -371,13 +350,6 @@
       "owner": "access",
       "reason": "Guest access runs in the local server only and has no screen yet.",
       "expires": "2027-02-28"
-    },
-    {
-      "subject": "route:POST /v1/runs",
-      "mode": "do",
-      "owner": "automation",
-      "reason": "Starting and reading a workflow run still calls this removed route. No current route does it. The page stays hidden until that is decided.",
-      "expires": "2027-01-15"
     },
     {
       "subject": "route:POST /v1/views/{viewId}/decision",

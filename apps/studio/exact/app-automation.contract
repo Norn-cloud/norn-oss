@@ -1,73 +1,72 @@
-use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
+use glyph, IconAction, PillAction, TextField, Writing, glyphDir from "./controls.contract"
 use RailView, SegmentTrack, tagInk, HairlineTable from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use Viewport, Line, SectionTab, SampleChip, RecordLabel from "./app-frame.contract"
-use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, SkeletonHeader, SkeletonRows from "./shell.contract"
-use ActionReceipt, ActionRefusal from "./action.contract"
+use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonRows from "./shell.contract"
 use Dataset, SheetEditor from "./app-data.contract"
 
-shape AutomationStep
+shape StepWait
+  unit: string
+  count: number
+
+shape AutomaticStep
+  id: string
+  kind: string
+  domain: string
+  source: string
+  label: string
+  after: string
+  wait: StepWait[]
+  day: string
+  connector: string
+  operation: string
+  record: string
+
+shape AutomaticApp
   id: string
   label: string
-  kind: string
-  dependency: string
 
-shape AutomationFlow
-  id: string
-  title: string
-  version: string
-  canStart: bool
-  steps: AutomationStep[]
-
-shape AutomationCatalog
+shape AutomaticSteps
   pin: string
-  flows: AutomationFlow[]
-  next: string
+  steps: AutomaticStep[]
+  apps: AutomaticApp[]
 
-shape AutomationRunStep
-  id: string
-  label: string
-  kind: string
-  status: string
-  started: string
-  ended: string
-  waiting: string
+fn waitText(part: StepWait): string = part.unit == "week" ? (part.count == 1 ? t("1 week") : t("{count} weeks", count=part.count)) : part.unit == "day" ? (part.count == 1 ? t("1 day") : t("{count} days", count=part.count)) : part.unit == "hour" ? (part.count == 1 ? t("1 hour") : t("{count} hours", count=part.count)) : part.unit == "minute" ? (part.count == 1 ? t("1 minute") : t("{count} minutes", count=part.count)) : (part.count == 1 ? t("1 second") : t("{count} seconds", count=part.count))
+fn stepStarts(step: AutomaticStep): string = step.kind == "answer" ? t("When a connector reports its result") : step.kind == "connector" ? t("Right after “{action}”", action=step.source) : step.after == "" ? t("The day after {date}, set by “{action}”", date=step.day, action=step.source) : t("{wait} after “{action}”", wait=(step.wait.length == 0 ? step.after : step.wait.map(part => waitText(part)).join(" ")), action=step.source)
+fn stepDoes(step: AutomaticStep): string = step.kind == "connector" ? t("{operation} {record} in {connector}", operation=step.operation, record=step.record, connector=step.connector) : step.label
+fn stepKind(kind: string): string = kind == "timer" ? t("Timer") : kind == "connector" ? t("Connector") : t("Connector result")
 
-shape AutomationRun
-  id: string
-  flow: string
-  generation: number
-  state: string
-  version: number
-  createdCommit: number
-  updatedCommit: number
-  terminal: bool
-  steps: AutomationRunStep[]
-
-shape RunLaunch
-  pin: string
-  sent: bool
-  runs: AutomationRun[]
-  code: string
-  message: string
-
-shape RunRead
-  pin: string
-  run: AutomationRun
-
-fn launchStatus(code: string): string = code == "client.invalid_run_id" ? "invalid" : code == "client.workspace" ? "offline" : code == "HTTP 401" ? "expired" : code == "HTTP 403" ? "denied" : "refused"
-
-component FlowList
-  slot
+component InstalledSteps
+  props
+    expected: string
+  resource viewport = exactViewport() as shape Viewport
+  resource listed = automaticSteps(expected) as shape AutomaticSteps else empty()
+  action retry
+    refresh listed
   view
-    column width=300 min-width=0 max-width="100%" box-sizing="border-box" gap=4 padding=12 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
-      children
-
-component FlowPanel
-  slot
-  view
-    column flex="1 1 320px" min-width=0 box-sizing="border-box" gap=16 padding=20 border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.island"
-      children
+    column gap=20 min-width=0
+      if failed(listed) or (current(listed) and listed.pin != expected)
+        ReviewAlert(title=t("Automatic steps aren’t available right now."), message="", code="", actionLabel=t("Try again"), act=retry, tid="automation-error", actionTid="automation-retry")
+      else if !current(listed)
+        Skeleton(still=viewport.prefersReducedMotion, tid="automation-loading")
+          SkeletonLine(size="strong", width="36%")
+          SkeletonRows(count=4, lead=false)
+      else if listed.steps.length == 0
+        PageNotice(title=t("Nothing runs by itself yet"), detail=t("Timers and connector commands appear here once an installed action has them."), urgent=false, tid="automation-empty")
+          button class=PillAction press=retry
+            text t("Refresh")
+      else
+        for app in listed.apps key=app.id
+          column gap=8 min-width=0 testId=`automatic-${app.id}`
+            text app.label role="heading" aria-level=2 font="type.section"
+            HairlineTable()
+              for step in listed.steps.filter(item => item.domain == app.id) key=step.id
+                row class=Line testId=`automatic-step-${step.id}`
+                  column flex="1 1 220px" gap=3 min-width=0
+                    text stepDoes(step) font="type.strong" overflow-wrap="anywhere"
+                    text stepStarts(step) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  text stepKind(step.kind) font="type.meta" color="ink.muted"
+        text t("Timers are set for each record, so there is no single next run or last result to show here.") font="type.meta" color="ink.muted"
 
 component MappingPipeline
   props
@@ -137,75 +136,12 @@ component Automation
   props
     expected: string
     datasets: Dataset[]
-  resource viewport = exactViewport() as shape Viewport
-  state selected = ""
   state section = "Mappings"
-  state after = ""
-  state cursors: string[] = []
-  state runId = ""
-  state startRunId = ""
-  state submittedFlow = ""
-  state submittedId = ""
-  state submittedPin = ""
-  state openedOnce = false
-  resource catalog = automationCatalog(expected, after) as shape AutomationCatalog[] else empty()
-  mutation launched as shape RunLaunch
-  mutation opened as shape RunRead
-  derive flows = match first(catalog) { case some(c) => c.flows, case none => [] }
-  derive activeFlow = flows.map(flow => flow.id).includes(selected) ? selected : match first(flows) { case some(flow) => flow.id, case none => "" }
-  derive launchVisible = submittedId != "" and submittedPin == expected and !pending(launched)
-  derive confirmed = match launched { case some(response) => response.pin == submittedPin and response.runs.length == 1, case none => false }
-  derive refused = match launched { case some(response) => response.pin == submittedPin and response.code != "", case none => false }
-  action retryCatalog
-    refresh catalog
-  action openSubmitted
-    if launchVisible and !pending(opened)
-      runId = submittedId
-      openedOnce = true
-      send opened = readAutomationRun(submittedId, submittedPin)
-  action choose(id: string)
-    if id != activeFlow
-      startRunId = ""
-    selected = id
-  action nextPage(cursor: string)
-    if cursor != "" and cursor != after and !cursors.includes(cursor) and !pending(catalog)
-      cursors = cursors.concat([after])
-      after = cursor
-      selected = ""
-      startRunId = ""
-      runId = ""
-      openedOnce = false
-  action previousPage
-    if cursors.length > 0 and !pending(catalog)
-      after = match cursors.at(-1) { case some(cursor) => cursor, case none => "" }
-      cursors = cursors.slice(0, cursors.length - 1)
-      selected = ""
-      startRunId = ""
-      runId = ""
-      openedOnce = false
   action selectSection(id: string)
     section = id
-  action start(id: string, stableRunId: string, pin: string)
-    if id == activeFlow and stableRunId != "" and pin == expected and !pending(launched) and flows.filter(flow => flow.id == id and flow.canStart).length == 1
-      submittedFlow = id
-      submittedId = stableRunId
-      submittedPin = pin
-      send launched = startAutomationRun(id, stableRunId, pin)
-  action changeRunId(value: string)
-    runId = value
-  action changeStartRunId(value: string)
-    startRunId = value
-  action dismissRun
-    submittedId = ""
-  action restartSession
-    reload()
-  action loadRun(pin: string)
-    if pin == expected and runId != "" and !pending(opened)
-      openedOnce = true
-      send opened = readAutomationRun(runId, pin)
   view
     column gap=20 min-width=0 testId="automation"
-      PageHeader(title=t("Automations"), subtitle=(expected == "" ? "Explore source data, rules and destinations" : "Installed workflows and their runs"), ltr=false, level=1, tid="automation-title")
+      PageHeader(title=t("Automations"), subtitle=(expected == "" ? "Explore source data, rules and destinations" : t("What your apps do by themselves")), ltr=false, level=1, tid="automation-title")
         if expected == ""
           SampleChip()
         if expected == ""
@@ -217,134 +153,7 @@ component Automation
       else if expected == ""
         MappingPipeline(datasets=datasets.filter(d => d.kind != "definition"))
       else
-        if !current(catalog) and !failed(catalog)
-          Skeleton(still=viewport.prefersReducedMotion, tid="automation-loading")
-            row gap=12 flex-wrap="wrap" align-items="stretch" min-width=0
-              FlowList()
-                SkeletonLine(size="meta", width="40%")
-                for line in [1, 2, 3, 4, 5] key=line
-                  column gap=3 padding="9px 10px"
-                    SkeletonLine(size="strong", width=(line % 2 == 0 ? "58%" : "72%"))
-                    SkeletonLine(size="meta", width="46%")
-              FlowPanel()
-                SkeletonHeader(action=true)
-                SkeletonBlock(kind="field", width="100%")
-                SkeletonLine(size="meta", width="82%")
-                SkeletonLine(size="strong", width="36%")
-                SkeletonRows(count=4, lead=false)
-        else if failed(catalog) or !current(catalog)
-          ReviewAlert(title=t("Automatic workflows and their runs aren’t available in this workspace."), message=t("You can still try a workflow in Studio with a test run."), code="", actionLabel=t("Try again"), act=retryCatalog, tid="automation-error", actionTid="automation-retry")
-        else
-          match first(catalog)
-            case none
-              PageNotice(title=t("No flow definitions are installed in this workspace."), detail="", urgent=false, tid="automation-empty")
-                button class=PillAction press=retryCatalog
-                  text t("Refresh")
-            case some(c)
-              if c.pin != expected
-                ReviewAlert(title=t("Automations unavailable in this workspace."), message="", code="", actionLabel=t("Try again"), act=retryCatalog, tid="automation-scope-error", actionTid="automation-scope-retry")
-              else if c.flows.length == 0
-                PageNotice(title=t("No workflows on this page."), detail="", urgent=false, tid="flows-empty")
-                  button class=PillAction press=retryCatalog
-                    text t("Refresh")
-              else
-                row gap=12 min-height=0 flex=1 flex-wrap="wrap" align-items="stretch"
-                  FlowList()
-                    text "Installed flows" font="type.meta" color="ink.faint" padding="2px 8px 6px"
-                    scroll max-height=430
-                      for flow in c.flows key=flow.id
-                        button aria-pressed=(activeFlow == flow.id) border-width=(activeFlow == flow.id ? 2 : 1) box-sizing="border-box" press=choose(flow.id) testId=`flow-${flow.id}` display="flex" flex-direction="column" align-items="flex-start" gap=3 padding="9px 10px" margin-bottom=2 border-style="solid" border-color=(activeFlow == flow.id ? "viz.violet" : "transparent") border-radius="radius.card" background-color=(activeFlow == flow.id ? "space.studio" : "transparent") color="ink.primary" cursor="pointer"
-                          :focus-visible
-                            outline="2px solid rail.focus" outline-offset=-2
-                          text flow.title font="type.strong"
-                          text `${flow.id} · ${flow.version}` font="type.meta" color="ink.muted" direction="ltr"
-                  FlowPanel()
-                    match first(c.flows.filter(flow => flow.id == activeFlow))
-                      case none
-                        view display="none"
-                      case some(flow)
-                        row gap=12 align-items="center" flex-wrap="wrap"
-                          column flex=1 gap=4
-                            text flow.title role="heading" aria-level=2 font="type.stat"
-                            text `${flow.id} · ${flow.version}` font="type.meta" color="ink.muted" direction="ltr"
-                          button class=PrimaryAction press=start(flow.id, startRunId, c.pin) disabled=(!flow.canStart or startRunId == "" or pending(launched)) testId="start-flow"
-                            text (pending(launched) ? "Starting…" : flow.canStart ? "Start in main" : "Start unavailable")
-                        input class=TextField disabled=pending(launched) direction="ltr" value=startRunId input=changeStartRunId placeholder="Stable run ID" aria-label="Stable run ID for safe retries" width="100%"
-                        text "Keep this run ID if you retry after an unclear response. The cell returns the existing run for the same ID." font="type.meta" color="ink.muted"
-                        text "Declared flow order and function calls" font="type.section"
-                        if flow.steps.length == 0
-                          text "This flow has no displayable steps." font="type.row" color="ink.muted"
-                        else
-                          column gap=0
-                            for step in flow.steps key=step.id
-                              row gap=12 min-height=64 align-items="stretch"
-                                column width=18 align-items="center"
-                                  view width=7 height=7 border-radius="radius.pill" background-color="viz.violet" margin-top=7
-                                  view flex=1 width=1 background-color="line.hairline"
-                                column flex=1 gap=4 padding-bottom=14
-                                  text step.label font="type.strong"
-                                  row gap=8 flex-wrap="wrap"
-                                    text step.kind font="type.meta" color="ink.muted"
-                                    if step.dependency != ""
-                                      text `Function · ${step.dependency}` font="type.mono" color="ink.indigo" direction="ltr"
-                        text "The cell controls admission, execution and any external effects." font="type.meta" color="ink.muted"
-                  if launchVisible
-                    column gap=8 min-width=0 width="100%" testId="run-result"
-                      text `${submittedFlow} · ${submittedId}` direction="ltr" font="type.mono" overflow-wrap="anywhere"
-                      if failed(launched) or (!confirmed and !refused)
-                        ActionRefusal(status="unknown", reason=t("Check this run ID before trying again."), code="", busy=pending(opened), again=openSubmitted, tid="run-uncertain")
-                      else
-                        match launched
-                          case some(started)
-                            if !started.sent
-                              ActionRefusal(status=launchStatus(started.code), reason=started.message, code=started.code, busy=pending(launched), again=start(submittedFlow, submittedId, submittedPin), tid="run-not-sent")
-                            else if refused
-                              ActionRefusal(status=launchStatus(started.code), reason=started.message, code=started.code, busy=false, again=restartSession, tid="run-refused")
-                            else
-                              for run in started.runs key=run.id
-                                ActionReceipt(status="confirmed", message=t("Run started"), who="", at="", version=`Commit ${run.createdCommit}`, receipt="", receiptTid="run-receipt", linkLabel=t("Open run"), open=openSubmitted, dismiss=dismissRun, tid="run-started")
-                                text `${run.flow} · ${run.id} · Commit ${run.createdCommit}` direction="ltr" font="type.mono" testId="run-id"
-                                for step in run.steps key=step.id
-                                  row gap=12 align-items="center" class=Line
-                                    text step.label font="type.row" flex=1
-                                    text `${step.kind} · ${step.status}` font="type.meta" color="ink.muted"
-                          case none
-                            view display="none"
-                  column gap=10 padding="16px 20px" min-width=0 box-sizing="border-box" width="100%" border-radius="radius.panel" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
-                    text "Open a run" font="type.section"
-                    row gap=8 flex-wrap="wrap"
-                      input class=TextField value=runId input=changeRunId placeholder="Run ID" aria-label="Run ID" flex="1 1 180px" min-width=0 direction="ltr"
-                      button class=PillAction press=loadRun(c.pin) disabled=(runId == "" or pending(opened)) testId="load-run"
-                        text (pending(opened) ? t("Loading…") : t("Open run"))
-
-                    if openedOnce and !pending(opened) and !failed(opened)
-                      match opened
-                        case some(loaded)
-                          if loaded.pin == c.pin and loaded.run.id == runId
-                            row gap=12 align-items="center" flex-wrap="wrap"
-                              text loaded.run.flow font="type.strong" flex=1
-                              text `${loaded.run.state} · Generation ${loaded.run.generation}` font="type.meta" color="ink.muted"
-                            text `${loaded.run.id} · Commits ${loaded.run.createdCommit}–${loaded.run.updatedCommit}` font="type.mono" color="ink.muted" direction="ltr"
-                            if loaded.run.steps.length == 0
-                              text "The cell returned no step timeline for this run." font="type.row" color="ink.muted"
-                            else
-                              for step in loaded.run.steps key=step.id
-                                row gap=12 align-items="center" class=Line
-                                  column flex=1 gap=3
-                                    text step.label font="type.row"
-                                    text `${step.kind} · ${step.status}${step.waiting == "" ? "" : " · Waiting on " + step.waiting}` font="type.meta" color="ink.muted"
-                                  text (step.ended != "" ? step.ended : step.started) font="type.meta" color="ink.muted"
-                        case none
-                          text "Run details unavailable." role="status" font="type.meta" color="ink.muted"
-                    if openedOnce and failed(opened)
-                      text t("Run unavailable in this workspace.") role="alert" font="type.meta" color="ink.muted"
-              row gap=8 align-items="center" justify-content="flex-end" padding-top=10
-                button class=PillAction press=previousPage disabled=(cursors.length == 0 or pending(catalog)) testId="flows-previous"
-                  text "Previous"
-                text `Page ${cursors.length + 1}` font="type.meta" color="ink.muted"
-                button class=PillAction press=nextPage(c.next) disabled=(c.next == "" or c.next == after or cursors.includes(c.next) or pending(catalog)) testId="flows-next"
-                  text "Next"
-              text "Fork creation and promotion are unavailable in this cell. A started run belongs to main." font="type.meta" color="ink.faint"
+        InstalledSteps(expected=expected)
 
 shape Comparison
   valid: bool

@@ -28,7 +28,7 @@ export function custom(entry: Omit<CustomScreen, "kind">): CustomScreen {
 const declared: readonly Declaration[] = [
   custom({ screen: "Designer", reason: "Editor for an app's own definition; a tool, not a business screen" }),
   custom({ screen: "ObjectSpace", reason: "Editor and map for object types; a tool, not a business screen" }),
-  custom({ screen: "Automation", reason: "Editor for workflows and their runs; a tool, not a business screen" }),
+  custom({ screen: "Automation", reason: "Lists what the installed definitions do by themselves; a tool, not a business screen" }),
   custom({ screen: "Connectors", reason: "Set-up of outside accounts; a tool, not a business screen" }),
   custom({ screen: "Studio", reason: "Editor for imported data and its mapping; a tool, not a business screen" }),
   custom({ screen: "OrderInbox", reason: "Sample order list, kept until the generated list covers purchasing" }),

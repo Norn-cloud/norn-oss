@@ -36,27 +36,25 @@
   "exact/app-account.contract#AccountEntry": [
    "exact/registry.contract#EntryOption"
   ],
+  "exact/app-automation.contract#InstalledSteps": [
+   "exact/registry.contract#HairlineTable",
+   "exact/review.contract#ReviewAlert",
+   "exact/shell.contract#PageNotice",
+   "exact/shell.contract#Skeleton",
+   "exact/shell.contract#SkeletonLine",
+   "exact/shell.contract#SkeletonRows"
+  ],
   "exact/app-automation.contract#MappingPipeline": [
    "exact/app-data.contract#SheetEditor",
    "exact/registry.contract#HairlineTable"
   ],
   "exact/app-automation.contract#Automation": [
-   "exact/action.contract#ActionReceipt",
-   "exact/action.contract#ActionRefusal",
-   "exact/app-automation.contract#FlowList",
-   "exact/app-automation.contract#FlowPanel",
+   "exact/app-automation.contract#InstalledSteps",
    "exact/app-automation.contract#LocalWhatIf",
    "exact/app-automation.contract#MappingPipeline",
    "exact/app-frame.contract#SampleChip",
    "exact/app-frame.contract#SectionTab",
-   "exact/review.contract#ReviewAlert",
-   "exact/shell.contract#PageHeader",
-   "exact/shell.contract#PageNotice",
-   "exact/shell.contract#Skeleton",
-   "exact/shell.contract#SkeletonBlock",
-   "exact/shell.contract#SkeletonHeader",
-   "exact/shell.contract#SkeletonLine",
-   "exact/shell.contract#SkeletonRows"
+   "exact/shell.contract#PageHeader"
   ],
   "exact/app-automation.contract#LocalWhatIf": [
    "exact/registry.contract#HairlineTable"
@@ -1638,13 +1636,7 @@
     {
      "capability": "route:GET /v1/definitions",
      "mode": "see",
-     "site": "exact/studio-access.ts:73"
-    },
-    {
-     "capability": "route:GET /v1/definitions:list",
-     "mode": "see",
-     "site": "exact/studio-access.ts:79",
-     "blocked": true
+     "site": "exact/studio-access.ts:69"
     }
    ]
   },
@@ -1774,41 +1766,12 @@
    ]
   },
   {
-   "id": "automationCatalog",
+   "id": "automaticSteps",
    "admits": [
     {
-     "capability": "route:GET /v1/definitions/{}",
+     "capability": "route:GET /v1/definitions",
      "mode": "see",
-     "site": "exact/automation.ts:89",
-     "blocked": true
-    },
-    {
-     "capability": "route:GET /v1/definitions:list",
-     "mode": "see",
-     "site": "exact/automation.ts:74",
-     "blocked": true
-    }
-   ]
-  },
-  {
-   "id": "startAutomationRun",
-   "admits": [
-    {
-     "capability": "route:POST /v1/runs",
-     "mode": "do",
-     "site": "exact/automation.ts:131",
-     "blocked": true
-    }
-   ]
-  },
-  {
-   "id": "readAutomationRun",
-   "admits": [
-    {
-     "capability": "route:GET /v1/runs/{}",
-     "mode": "see",
-     "site": "exact/automation.ts:161",
-     "blocked": true
+     "site": "exact/objects.ts:112"
     }
    ]
   },
@@ -2150,47 +2113,17 @@
    ]
   },
   {
-   "page": "exact/app-automation.contract#Automation",
-   "binding": "automationCatalog",
-   "site": "exact/app-automation.contract:151",
+   "page": "exact/app-automation.contract#InstalledSteps",
+   "binding": "automaticSteps",
+   "site": "exact/app-automation.contract:43",
    "outcomes": [
     "shown"
    ]
   },
   {
-   "page": "exact/app-automation.contract#Automation",
-   "binding": "readAutomationRun",
-   "site": "exact/app-automation.contract:165",
-   "outcomes": [
-    "shown",
-    "committed",
-    "refused"
-   ]
-  },
-  {
-   "page": "exact/app-automation.contract#Automation",
-   "binding": "startAutomationRun",
-   "site": "exact/app-automation.contract:193",
-   "outcomes": [
-    "shown",
-    "committed",
-    "refused"
-   ]
-  },
-  {
-   "page": "exact/app-automation.contract#Automation",
-   "binding": "readAutomationRun",
-   "site": "exact/app-automation.contract:205",
-   "outcomes": [
-    "shown",
-    "committed",
-    "refused"
-   ]
-  },
-  {
    "page": "exact/app-automation.contract#LocalWhatIf",
    "binding": "compareInputs",
-   "site": "exact/app-automation.contract:363",
+   "site": "exact/app-automation.contract:172",
    "outcomes": [
     "shown"
    ]
@@ -2805,7 +2738,7 @@
   "exact/access.contract": "6eda1e34890b4c66cbd089924cbcaf2e5cd6bf3de49607bf3436d07e7810daca",
   "exact/action.contract": "d6093cae0d5328701a0bc27fa84d85664e620451b8967ba4d0567a7090fa9f31",
   "exact/app-account.contract": "bd0b73d6f07d867167615deb6df3aa222af479d1c497bb6eac0e1dbe0dbd2838",
-  "exact/app-automation.contract": "8386dc17162205f12f52fcf4d14c4accf5a3755636e73381ea8eabc8355d5ed2",
+  "exact/app-automation.contract": "c3a53ca2f35f60e315048f536db17d71716f64ecde42631bc506d3effb0b741d",
   "exact/app-connectors.contract": "4a7ddbf3d3e75516a3350f7f0a59c47cfd195078c0e325fdcdf16c0f256e5c7e",
   "exact/app-dashboards.contract": "e226c53762fd77b7c2f53b5c31293b8d98f592f50f6313667e9fc1e38cd9ec74",
   "exact/app-data.contract": "b18203f953529ee1c61ac9747b78499ed357532d69debc4cd858b9ac32ea25be",
@@ -2815,8 +2748,8 @@
   "exact/app-orders.contract": "531318713d0c3186d107a6f3eb9a53bcedcf70cf6a87321ad8e1f0f5087e4bf0",
   "exact/app-records.contract": "d13ee299ad29cc0e1f2f4e8985167a9be911d520c89e26701c10106fe9aa975d",
   "exact/app.contract": "bf85249de9a601dae5e3e95bf37b85baf91f9f16a23f3cd14f42cb1b86e68735",
-  "exact/app.ts": "2c5cc0d12c7a1a4036f00be1e832e40c705719ff2d9876f29295dea46b929d0d",
-  "exact/automation.ts": "3cba2a41c474ac437c6a5a6bdf8690a3419f09fe61b1fa99af80317fdf5de0a0",
+  "exact/app.ts": "8d10ccdc884290a1395a3aa681e32d710106386ddf9601732a6f49d13320316a",
+  "exact/automatic-steps.ts": "203bcf92c8245675528125484c85305866221980ccb34593e79715952b452f85",
   "exact/behavior-locale.ts": "00a4596d31a4dfe624bff43f16f76fb8825378cc2a0116d1a7544101b757ddad",
   "exact/bindings.ts": "0e25a517ba73ed460149364f15f8b27b53f9ba802df43ac0971f52577cb36fa5",
   "exact/blueprint.ts": "ae7c18004954af3ecb7ce5bcf519f0d20af96f4eda84655bcb49eebd8f71260d",
@@ -2827,7 +2760,7 @@
   "exact/collections.screen.ts": "8f94e7ddd627ecc0071a1aa76a42dd9fe090de52e587d5ea3ed2357f483ca1a0",
   "exact/connectors.ts": "fdefd4a76fd5487e09aa65e24146d4e1e13183c48778d6a976c740ef3412f58a",
   "exact/controls.contract": "b9e53ccf0b125cb74c418aaeeb9ab693eeec55b2d24b30c6dbf79aac77e87bf2",
-  "exact/dashboard.ts": "b72c9f7eba53454ef8c559280669efc4f1bf07df58a239c4eb78455091e3cad1",
+  "exact/dashboard.ts": "cd21659f8a1706319a6108ccdacdc8cd928d1ca382cc855b950c6ae896662238",
   "exact/data-graph.ts": "3fce31a70701e3af4724bc82cf2d7749a089ffa9b9ecede71298da7e4465c7cf",
   "exact/decision.contract": "7ae0daf1d28e18b25eb0b7e2282c6ff8915c3224f04b2f0a3089518d6a980237",
   "exact/designer.contract": "6155a34de130ae6f9e748fd26ac9860bf9e7c9eae8d495f3011d801d09b9118f",
@@ -2855,8 +2788,8 @@
   "exact/layout.contract": "baae0370bd6e1b7c90369b2e8c39da60dea2838c083ea7b7687c41deee732546",
   "exact/lookup.ts": "878f1c82a9b94a10ae0b009a2340c74003567c4775f32b2bcf93652258557944",
   "exact/model-graph.ts": "92ede238dd817401d844456d7ee177005f0ef4c5b62981e507ac2a6efe460fcd",
-  "exact/navigation.ts": "0bbfa1f7e9b9711142eef9e9fcf6496b1f58c86c1a5493aa36f22a0d0d550958",
-  "exact/objects.ts": "0550ad87178642de38bbe22980fa0740449880a37db53faa029e1440dbd0cc3b",
+  "exact/navigation.ts": "e74a882901de96a6ec7747bd5874732a1280ea7f0fb482f387384b51d10d1848",
+  "exact/objects.ts": "0bb217dbb5a376488d25596fd4c6387564986be4bff9bbf1bd2f1727596448af",
   "exact/ontology.ts": "bb842913f5b7a8845a460d6cdf9798bbe6a23c8ae01e18f6f55997a59525d6a8",
   "exact/operations.ts": "0d778ad926b9680bc827b5d31e5d27822b49098ef22c459ae08325945ae7e1a5",
   "exact/orders.screen.ts": "45138af06c24358f3f1f531d8e6b0036a99b37c6e3b0a02acae18527877677f7",
@@ -2871,7 +2804,7 @@
   "exact/record-surface.ts": "c61ff69b02b77c6ef78ef7de04efc3c9250df4d7bff3f368c0ea41c405d2d0bf",
   "exact/record-views.ts": "94a4e9ae2756c8c21a0e5fd75f894a1ec2b89da5644eda152a3b3970e2d7c6b5",
   "exact/records.ts": "09ea9bd6568b0b21035ba30fedb20eaf28af8fd3a7cbf8e9b4bfee9799e48b1d",
-  "exact/registry.contract": "89dfeb665341eaa6cd2ed10f5046cfecbd21018ccbc8330094536789cb12d437",
+  "exact/registry.contract": "f43fe54ebad6680ef1939271cba660746f25ff9e5be0946c18c7cb055adb58f4",
   "exact/review-binding.ts": "d54b563dca458e53efe8bd42bf2ca97ec598149baac4f92a70ab8d9a39140d9b",
   "exact/review-input.ts": "11433aea7d496c6490eda890a26087c38191a6b3733322ff756e371b11eb94e6",
   "exact/review.contract": "b136fedda772437d22817996630b7b4d33c6d5fc44a877438171d2020ec1c07d",
@@ -2882,10 +2815,10 @@
   "exact/screens.ts": "f3bea9cc137a25467cb76bd48b31efa60f1a3c650a5e7aa3c7038f71952ff297",
   "exact/shape-props.ts": "cda74e8fd0426e103f86edf5d9de483c9cbefbb17a09474eb5955b4f32e42dff",
   "exact/shell.contract": "6734a451e739497e058c121f9bc39d6ce9dcdd4507d35df074e8de33e05f4f0a",
-  "exact/studio-access.ts": "6e0142fde7288d9fffa99b02b9420d2d7302001a519f96ddcceeff39fc4e21bb",
+  "exact/studio-access.ts": "698fe214c6ce24b38469af1dd55cf363f893d238efebe092d486e23b8368c725",
   "exact/studio-boundary.ts": "86ed48d96b4500f5f7384957b423843bf1775004b473086dd3c0a0b475d3acb3",
   "exact/studio-client.ts": "45d4eed1245785950caa93db4efa94a5a583f5b716b24aa6ea456b6c75e73e3d",
-  "exact/studio-navigation.ts": "d9994fc1e1797c981496a8bb7a99f6e2a014af254f2a7a75470df38d5f8573c6",
+  "exact/studio-navigation.ts": "f1bc6096df5500b27cff65d00244fc2b841d74a6e58e52b3874a855c5cc47169",
   "exact/studio-schema.ts": "9ea031bb5dec5270f00d3fbd470a83483aa7690892f8e84646c6bb471794a2b7",
   "exact/studio-view.ts": "65acc5930f8affb1906e2ef85031626f7ed78950c6ff2b0457b50a196e4e7d26",
   "exact/type-facts.contract": "da78c1256662b4b1675afd29792792def12ec6f508fde4d00e134bd12991f32e",
@@ -2921,6 +2854,7 @@
   "scripts/studio-action-overview.ts": "6feb8f93a39644b6904d3e1e34f99c09ae76742125cba36e64cea16f01f76c9c",
   "scripts/studio-actions.ts": "aecefd585fe15f6ccb162443d07bb8ec0f22a7559bbf5d1773c665652a59f1d8",
   "scripts/studio-answers.ts": "0e0b03e8e3f0fa3b430e933d1616cbd743cd7a81106d30bac491052acaacf3d0",
+  "scripts/studio-automatic.ts": "bf45fa573a39d10a632d0619e895a6c4c433fe756a143cbd18d6a2264446935d",
   "scripts/studio-behavior.ts": "33285f731444f0a3ab8c21459e73a6ff6b8b1c1742ce68b1a652322189d0276e",
   "scripts/studio-blocks.ts": "6d27fc2413f83f72ea421e420130fa73b2c62608eba05000f4c48dad9abba0db",
   "scripts/studio-compile.ts": "a9ef80eb6ef74bbbb3b75e271cdf516f12f39cfb58d9d1a14aca7b99d83ee1fe",
@@ -2932,7 +2866,7 @@
   "scripts/studio-domain-editor.ts": "1d9e01011ae961f8107aabf08e82a00cbd3ded063cd0b2482db5f93caffb2a31",
   "scripts/studio-domain-impact.ts": "8254d0c3ff607f18e82e12f4269cbaacb28d09cabbc06e965a18a7e8df91ff4c",
   "scripts/studio-draft-scenario.ts": "3ff7de1c7a2f42c73a8a1d379bbe042eefdbc9cb6fc61f54f34e50ba9d6b673c",
-  "scripts/studio-editor.ts": "d54cfbfb116ff318e08c088837f51e3eedbf62a9fc5c6626363660f82d4f8410",
+  "scripts/studio-editor.ts": "d1adb91fb644156e0313f3f49442914546d784ed69e16fc8d251c85a951e76ff",
   "scripts/studio-examples.ts": "dfcd209a56c406f55988163f26ca456ca9a1512d48b92c7843146587b0cddd03",
   "scripts/studio-feeds.ts": "c7584fdf5613ed416ebdf253bc5a98eeb403c1f502a4609d59cb622413c6a754",
   "scripts/studio-finance.ts": "25051f4faf94b1332876145fa29e30f8e4b738c75648323a8a4fb01cdf74526d",
