@@ -108,6 +108,7 @@ test("removing maker-checker separation loosens the action", async () => {
   expect(removed.widening).toContain("Loosen · Role Reviewer · can approve in Requests · was only when the caller is not the person in Created by, now always")
   const added = await impact(async () => {}, separate)
   expect(added.narrowing).toContain("Tighten · Role Reviewer · can approve in Requests · was always, now only when the caller is not the person in Created by")
+  expect(added.narrowing.filter(entry => entry.includes("now always"))).toEqual([])
   expect(added.widening).toEqual([])
 }, 120_000)
 

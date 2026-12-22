@@ -26,7 +26,7 @@ export type AccessRelation = {
 }
 export type Principal = { id: string; roles: readonly string[] }
 export type Tuple = { principal: string; capability: Capability; target: string; conditions: Condition[] }
-export type RelationChange = { kind: "gain" | "lose" | "loosen" | "tighten"; tuple: Tuple; before: Condition[][] }
+export type RelationChange = { kind: "gain" | "lose" | "loosen" | "tighten"; tuple: Tuple; before: Condition[][]; after: Condition[][] }
 export type ConstraintChange = { kind: "drop" | "add"; constraint: Constraint }
 
 const dict = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value)
@@ -231,24 +231,21 @@ export function relationChanges(before: readonly Tuple[], after: readonly Tuple[
     return map
   }
   const old = group(before), next = group(after)
+  const sets = (list: readonly Tuple[]) => list.map(tuple => tuple.conditions)
+    .filter((set, index, all) => !all.some((other, position) => position !== index && covers(other, set) && (!covers(set, other) || position < index)))
   const changes: RelationChange[] = []
   for (const [key, now] of next) {
-    const was = old.get(key) ?? []
-    for (const tuple of now) {
-      if (was.some(prior => conditionKey(prior.conditions) === conditionKey(tuple.conditions))) continue
-      if (!was.length) changes.push({ kind: "gain", tuple, before: [] })
-      else if (!was.some(prior => covers(prior.conditions, tuple.conditions))) changes.push({ kind: "loosen", tuple, before: was.map(prior => prior.conditions) })
-      else changes.push({ kind: "tighten", tuple, before: was.map(prior => prior.conditions) })
+    const was = old.get(key)
+    if (!was) {
+      for (const tuple of now) changes.push({ kind: "gain", tuple, before: [], after: [tuple.conditions] })
+      continue
     }
+    const from = sets(was), to = sets(now), tuple = now[0]!
+    if (to.some(set => !from.some(prior => covers(prior, set)))) changes.push({ kind: "loosen", tuple, before: from, after: to })
+    if (from.some(set => !to.some(held => covers(held, set)))) changes.push({ kind: "tighten", tuple, before: from, after: to })
   }
-  for (const [key, was] of old) {
-    const now = next.get(key) ?? []
-    for (const tuple of was) {
-      if (now.some(item => conditionKey(item.conditions) === conditionKey(tuple.conditions))) continue
-      if (!now.length) changes.push({ kind: "lose", tuple, before: [tuple.conditions] })
-      else if (!now.some(item => covers(item.conditions, tuple.conditions))) changes.push({ kind: "tighten", tuple, before: [tuple.conditions] })
-    }
-  }
+  for (const [key, was] of old) if (!next.has(key))
+    for (const tuple of was) changes.push({ kind: "lose", tuple, before: [tuple.conditions], after: [] })
   return changes
 }
 

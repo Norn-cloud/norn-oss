@@ -2,6 +2,7 @@ import type { AccessMatrix } from "../exact/access-matrix.ts"
 import { checkBlueprint } from "./studio-project.ts"
 import { companyGrants } from "./studio-ontology.ts"
 import { dutyAccess } from "./duty-access.ts"
+import { dutyName } from "../exact/security-model.ts"
 import { choice, type Active, type Form } from "./studio-form.ts"
 
 const directKey=(user:string,duty:string)=>JSON.stringify([user,duty])
@@ -31,7 +32,7 @@ function proposed(ctx:Active) {
     const before=companyGrants(project),after=companyGrants(next)
     const beforeKeys=new Set(before.map(g=>directKey(g.user,g.duty))),afterKeys=new Set(after.map(g=>directKey(g.user,g.duty)))
     const added=after.filter(g=>!beforeKeys.has(directKey(g.user,g.duty))),removed=before.filter(g=>!afterKeys.has(directKey(g.user,g.duty)))
-    const label=(item:{user:string;duty:string})=>`${people.find(p=>p.id===item.user)?.name??item.user} (${item.user}) · ${duties.find(d=>d.id===item.duty)?.label??item.duty}`
+    const label=(item:{user:string;duty:string})=>`${people.find(p=>p.id===item.user)?.name??item.user} (${item.user}) · ${dutyName(project,item.duty)}`
     const lines=[...added.map(item=>"Grant · "+label(item)+" · "+access.reach(item.duty)),
       ...removed.map(item=>"Revoke · "+label(item)+" · "+access.reach(item.duty))]
     return {next,added,removed,lines}
@@ -46,17 +47,18 @@ export function dutyGrid(f:Form,ctx:Active){
   if(!editor.assign){f.note("Access management permission required.");return}
   if(!people.length||!project.duties.length){f.note("Add a workspace person and at least one company duty first.");return}
   const {duties,grouped,direct,build,access}=proposed(ctx)
+  const title=(duty:string)=>dutyName(project,duty)+" · "+access.reach(duty)
   const used=duties.filter(duty=>access.areas(duty.id).length).length
   const matrix:AccessMatrix={title:"Company duties",caption:"Assign each person once. Access covers everything the compiled policies grant that duty.",
     scope:access.known?`${duties.length} duties · ${used} grant access in this draft`:`${duties.length} duties · access unknown until the draft compiles`,
     count:`${people.length} ${people.length===1?"person":"people"} · ${duties.length} ${duties.length===1?"duty":"duties"}`,
-    selected:"",empty:people.length===0,actions:duties.map(duty=>({id:duty.id,label:access.label(duty.id),detail:access.abilities(duty.id).join(" · ")||"No access"})),
+    selected:"",empty:people.length===0,actions:duties.map(duty=>({id:duty.id,label:title(duty.id),detail:access.abilities(duty.id).join(" · ")||"No access"})),
     rows:people.map(person=>({id:person.id,label:person.name,detail:person.id,tag:project.groups?.filter(group=>group.members.includes(person.id)).map(group=>group.label).join(" · ")||"Member",cells:[]})),claims:[]}
   f.panel.matrices.push(matrix)
   for(const person of people) for(const duty of duties){
     const key=directKey(person.id,duty.id),inherited=grouped.has(key),value=direct.has(key)?"yes":"no"
     const options=inherited?[choice(value,"Provided by group")]:[choice("no","No"),choice("yes","Yes")]
-    f.field(key,access.label(duty.id),value,options,`${person.id} · ${access.reach(duty.id)}`)
+    f.field(key,title(duty.id),value,options,person.id)
   }
   f.action("run","Review changes",values=>{
     const result=build(values),lines=result.lines.length?result.lines:["No effective company access changes."]

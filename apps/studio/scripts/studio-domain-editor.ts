@@ -1,6 +1,6 @@
 import type { DraftDomain, DraftObject, DraftInterface, Blueprint } from "../exact/studio-schema.ts"
 import { domainPolicyName } from "./domain-source.ts"
-import { memberId } from "../exact/security-model.ts"
+import { dutyName, memberId } from "../exact/security-model.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { choice, entry, fieldValue, quantity, type Context, type Form } from "./studio-form.ts"
 import { memberEditor } from "./studio-member-editor.ts"
@@ -30,7 +30,7 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   const packs=studioPackChoices(ctx.dir)
   for (const id of [domain?.pack?.id,...domain?.pack?.requires ?? []])
     if (id && !packs.some(item=>item.id===id)) packs.push(choice(id))
-  const roles=project.duties.filter(duty=>memberId.test(duty.id)).map(duty=>choice(duty.id,duty.label))
+  const roles=project.duties.filter(duty=>memberId.test(duty.id)).map(duty=>choice(duty.id,dutyName(project,duty.id)))
   f.heading(domain?.name || domain?.namespace || "New domain","Group related objects and choose the domain’s members.")
   f.field("name","Name",domain?.name ?? domain?.namespace ?? "",[],"Choose a name your team will recognize.")
   const used=new Set([...domains.map(d=>d.namespace),...project.objects.map(o=>o.source)])

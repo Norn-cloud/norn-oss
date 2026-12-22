@@ -1,4 +1,4 @@
-import { readSecurity } from "../exact/security-model.ts"
+import { dutyName, readSecurity } from "../exact/security-model.ts"
 import { claimLabels, claimWording, type Condition, type Grant } from "../exact/access-relation.ts"
 import { draftRelation } from "./studio-compile.ts"
 import type { Blueprint, DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
@@ -63,7 +63,8 @@ export function actionSummary(project: Blueprint, dir: string, d: DraftDomain, a
     const preset = project.objects.some((object) =>
       ["editor", "reviewer"].some((key) => title === names(key) && role === defaultDuty(object.source, key)),
     )
-    return arabic && preset ? behaviorText(title, "ar") : title
+    const suffix = project.duties.some((d) => d.id === role) ? dutyName(project, role).slice(title.length) : ""
+    return (arabic && preset ? behaviorText(title, "ar") : title) + suffix
   }
   const relation = compiledRelation(dir, project)
   const grants = relation?.grants.filter((g) => g.capability === "run" && g.target === actionId) ?? []

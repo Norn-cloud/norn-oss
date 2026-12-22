@@ -58,3 +58,18 @@ test("Arabic workflow and scenario controls preserve authored names, selection a
     rmSync(home, { recursive: true })
   }
 }, 30_000)
+
+test("Arabic access matrices translate their counts and states and keep authored names", () => {
+  const cell = (id: string, state: "granted" | "constrained" | "none", label: string) => ({ id, state, label, detail: "" })
+  const matrix = { title: "Who can do what", caption: "", scope: "Requests · company_requests", count: "3 roles", selected: "", empty: false, claims: [],
+    actions: [{ id: "read:r", label: "Read Requests", detail: "" }, { id: "company_requests.share", label: "Share report", detail: "" }, { id: "reveal:m", label: "See Private name", detail: "" }],
+    rows: [{ id: "role:a", label: "Group", detail: "a", tag: "2 abilities", cells: [cell("read:r", "granted", "Granted"), cell("company_requests.share", "constrained", "Granted · checked"), cell("reveal:m", "none", "—")] }] }
+  for (const section of ["security", "people", "roles"]) {
+    const panel = { section, item: "@", matrices: [matrix] } as unknown as Parameters<typeof localizeBehavior>[0]
+    expect(localizeBehavior(panel, "en")).toBe(panel)
+    const shown = localizeBehavior(panel, "ar").matrices[0]!
+    expect([shown.title, shown.count, shown.scope]).toEqual(["من يستطيع فعل ماذا", "الأدوار: 3", matrix.scope])
+    expect(shown.actions.map(action => action.label)).toEqual(["قراءة Requests", "Share report", "رؤية Private name"])
+    expect(shown.rows[0]).toMatchObject({ label: "Group", tag: "الصلاحيات: 2", cells: [{ label: "ممنوح" }, { label: "ممنوح · بشرط" }, { label: "—" }] })
+  }
+})

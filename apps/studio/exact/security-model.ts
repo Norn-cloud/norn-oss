@@ -210,7 +210,7 @@ export function checkSecurity(project: Blueprint) {
   }
   const markings = new Set([...security.markings.map(item => item.marking),
     ...(project.domains ?? []).flatMap(domain => nativeMarkings(project, domain.namespace).map(item => domain.namespace + "." + item.id))])
-  const roleLabel = (id: string) => project.duties.find(duty => duty.id === id)?.label ?? id
+  const roleLabel = (id: string) => dutyName(project, id)
   const declaredRole = (role: string, where: string) =>
     need(duties.has(role) && memberId.test(role), where + " names " + role + ", which is not a declared role. Add the role in Roles and policies or remove it.")
   for (const domain of project.domains ?? []) {
@@ -248,7 +248,7 @@ export function checkSecurity(project: Blueprint) {
     need(action, "Separation rule " + rule.id + " is attached to an unknown action.")
     const spec = rule.spec
     const problem = separationProblem(catalog, action!, spec)
-    need(!problem, problem!)
+    need(!problem, "Separation on " + action!.label + ": " + problem)
     need(catalog.generated || security.policies.some(policy => policy.namespace === catalog.namespace && policy.id === accessPolicyId(catalog)),
       "Separation rules live in " + catalog.access + ", the policy that admits " + action!.label + ". Add that policy first.")
     if (spec.rule === "priorApproval") need(spec.approvalActions.every(id => id !== rule.action && catalog.actions.some(item => item.id === id)), "Choose earlier approval actions on the same object.")
@@ -308,18 +308,27 @@ export function maskSummary(mask: Mask) {
   return "Fully masked"
 }
 
+export function dutyName(project: Blueprint, id: string) {
+  const label = project.duties.find(duty => duty.id === id)?.label
+  if (label === undefined) return humanize(id)
+  if (!project.duties.some(duty => duty.id !== id && duty.label === label)) return label
+  const owner = project.objects.filter(object => id.startsWith(object.source + "_")).sort((a, b) => b.source.length - a.source.length)[0]
+  const named = owner && !project.duties.some(duty => duty.id !== id && duty.label === label && duty.id.startsWith(owner.source + "_"))
+  return label + " (" + (named ? owner.name : id) + ")"
+}
+
 export function relationText(project: Blueprint, relation: AccessRelation) {
   const catalogs = securityCatalogs(project)
   const marks = readSecurity(project).markings
   const lastOf = (id: string) => id.split(".").at(-1) ?? id
   const namespaceOf = (id: string) => id.slice(0, Math.max(0, id.lastIndexOf(".")))
   const catalogOf = (id: string) => catalogs.find(item => item.namespace === namespaceOf(id))
-  const role = (id: string) => project.duties.find(duty => duty.id === id)?.label ?? humanize(id)
+  const role = (id: string) => dutyName(project, id)
   const action = (id: string) => catalogOf(id)?.actions.find(item => item.id === id)?.label ?? humanize(lastOf(id))
   const objectOf = (type: string) => catalogOf(type)?.objects.find(item => item.name === lastOf(type))
   const object = (type: string) => objectOf(type)?.label ?? humanize(lastOf(type).replace(/([a-z])([A-Z])/g, "$1 $2"))
   const marking = (id: string) => marks.find(item => item.marking === id)?.spec.label ?? humanize(lastOf(id))
-  const area = (id: string) => catalogs.find(item => item.namespace === id)?.label ?? humanize(id)
+  const area = (id: string) => project.objects.find(object => object.source === id)?.name ?? catalogs.find(item => item.namespace === id)?.label ?? humanize(id)
   const subject = (grant: Pick<Grant, "capability" | "target">) => {
     if (grant.capability === "read") return grant.target
     if (grant.capability === "view") return relation.views.find(item => item.id === grant.target)?.source ?? ""
@@ -360,6 +369,11 @@ const listed = (list: typeof policyLists[number], item: unknown) => {
   return (list === "grants" ? "grant " : list === "reveal" ? "reveal " : "share ") + names + (conditions ? " when " + conditions : "")
 }
 
+export const protectedRules = "Separation rules and markings protect records, so Studio does not remove one to repair a draft."
+export function repairable(project: Blueprint) {
+  try { repairSecurity(structuredClone(project)); return true } catch { return false }
+}
+
 export function repairSecurity(project: Blueprint) {
   const removed: string[] = []
   const next = structuredClone(project)
@@ -379,7 +393,7 @@ export function repairSecurity(project: Blueprint) {
   const protections = (declarations: DraftDeclaration[]) => declarations.filter(item => item.kind !== "policy" && item.kind !== "separation")
   for (const domain of next.domains ?? []) domain.declarations = protections(domain.declarations)
   const refuse = (damage: string) => {
-    throw Error("Separation rules and markings protect records, so Studio does not remove one to repair a draft. " + damage)
+    throw Error(protectedRules + " " + damage)
   }
   const broken = securityDamage(next)
   if (broken) refuse(broken)

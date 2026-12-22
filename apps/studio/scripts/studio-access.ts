@@ -1,9 +1,10 @@
 import type { AppRole, Blueprint } from "../exact/blueprint.ts"
 import { modelRole } from "../exact/blueprint.ts"
 import type { AccessAction, AccessCell, AccessMatrix, AccessRow } from "../exact/access-matrix.ts"
-import { declaredClaims, type AccessRelation, type Capability, type Condition } from "../exact/access-relation.ts"
+import { declaredClaims, type AccessRelation, type Capability } from "../exact/access-relation.ts"
 import { draftRelation } from "./studio-compile.ts"
 import { dutyAccess } from "./duty-access.ts"
+import { dutyName, relationText } from "../exact/security-model.ts"
 import { principalsOf } from "./access-principals.ts"
 import { checkBlueprint, pack, rolesOf } from "./studio-project.ts"
 import { companyGrants, defaultDuty, dutyOf } from "./studio-ontology.ts"
@@ -12,48 +13,36 @@ import { bool, choice, entry, fieldValue, keyFor, yesNo, type Active, type Form,
 type Section = "people" | "roles"
 type Column = AccessAction & { capability: Capability; target: string }
 
-const humanize = (value: string) => value.split(/[._-]/).filter(Boolean).map(part => part[0]!.toUpperCase()+part.slice(1)).join(" ")
 const sentence = (value: string) => {
   const words = value.replace(/_id$/,"").split(/[_-]/).filter(Boolean).join(" ")
   return words ? words[0]!.toUpperCase()+words.slice(1) : value
 }
 const local = (id: string) => id.slice(id.lastIndexOf(".")+1)
-const titled = (id: string) => humanize(local(id).replace(/([a-z])([A-Z])/g,"$1 $2"))
-const operators: Record<string,string> = {eq:"=",ne:"≠",gt:">",ge:"≥",lt:"<",le:"≤"}
+type Words = ReturnType<typeof relationText>
 
-function conditionText(condition: Condition, app: Active["app"]) {
-  if ("raw" in condition) return "a native condition"
-  const field = condition.binding === undefined ? app.model.fields.find(item => item.key === condition.field)?.label ?? sentence(condition.field)
-    : sentence(condition.field)+" on the "+sentence(condition.binding).toLowerCase()
-  if (condition.principal && condition.value === "subject_id")
-    return condition.op === "ne" ? "a different person from "+field : condition.op === "eq" ? "the same person as "+field : field+" "+(operators[condition.op] ?? condition.op)+" the actor"
-  if (condition.principal) return field+" "+(operators[condition.op] ?? condition.op)+" the actor’s "+sentence(condition.value)
-  return field+" "+(operators[condition.op] ?? condition.op)+" "+condition.value
-}
-
-function columns(relation: AccessRelation, namespace: string): Column[] {
+function columns(relation: AccessRelation, namespace: string, words: Words): Column[] {
   const checks = (target: string) => [...new Set(relation.constraints.filter(item => item.target === target && item.kind !== "marking")
     .map(item => sentence(local(item.label))))]
   const detail = (id: string, extra: string[]) => [id,...(extra.length ? ["checks "+extra.join(", ")] : [])].join(" · ")
   const markings = relation.markings.filter(marking => marking.id.slice(0,marking.id.lastIndexOf(".")) === namespace)
   return [
-    ...relation.objects.filter(object => object.namespace === namespace).map(object => ({id:"read:"+object.id,label:"Read "+titled(object.id),
+    ...relation.objects.filter(object => object.namespace === namespace).map(object => ({id:"read:"+object.id,label:"Read "+words.object(object.id),
       detail:object.id,capability:"read" as const,target:object.id})),
-    ...relation.actions.filter(action => action.namespace === namespace).map(action => ({id:action.id,label:titled(action.id),
+    ...relation.actions.filter(action => action.namespace === namespace).map(action => ({id:action.id,label:words.action(action.id),
       detail:detail(action.id,checks(action.id)),capability:"run" as const,target:action.id})),
-    ...markings.map(marking => ({id:"reveal:"+marking.id,label:"Reveal "+titled(marking.label),detail:marking.id+" · reveal on request",capability:"reveal" as const,target:marking.id})),
-    ...markings.map(marking => ({id:"declassify:"+marking.id,label:"Share "+titled(marking.label),detail:marking.id+" · declassify",capability:"declassify" as const,target:marking.id})),
+    ...markings.map(marking => ({id:"reveal:"+marking.id,label:"See "+words.marking(marking.id),detail:marking.id+" · reveal on request",capability:"reveal" as const,target:marking.id})),
+    ...markings.map(marking => ({id:"declassify:"+marking.id,label:"Share "+words.marking(marking.id),detail:marking.id+" · declassify",capability:"declassify" as const,target:marking.id})),
   ]
 }
 
-function cellsFor(relation: AccessRelation, app: Active["app"], list: Column[], roles: ReadonlySet<string>): AccessCell[] {
+function cellsFor(relation: AccessRelation, words: Words, list: Column[], roles: ReadonlySet<string>): AccessCell[] {
   return list.map(column => {
     const held = relation.grants.filter(grant => roles.has(grant.role) && grant.capability === column.capability && grant.target === column.target)
     const open = held.find(grant => !grant.conditions.length)
     if (open) return {id:column.id,state:"granted",label:"Granted",detail:column.detail+" · granted by "+open.policy}
     if (!held.length) return {id:column.id,state:"none",label:"—",detail:column.detail}
-    const when = [...new Set(held.map(grant => grant.conditions.map(item => conditionText(item,app)).join(" and ")))]
-    return {id:column.id,state:"constrained",label:"Granted · checked",detail:"Only for "+when.join(", or ")}
+    const when = [...new Set(held.map(grant => words.conditions(grant.conditions,grant)))]
+    return {id:column.id,state:"constrained",label:"Granted · checked",detail:"Only when "+when.join(", or when ")}
   })
 }
 
@@ -67,7 +56,8 @@ export function accessMatrix(ctx: Active, section: Section = "people", selected 
       caption:"Access is unknown until the draft compiles. "+(error instanceof Error ? error.message : String(error)),
       scope:`${app.title} · ${app.space} · ${namespace}`,count:"Unavailable",selected,empty:true,actions:[],rows:[],claims:[] }
   }
-  const list = columns(relation,namespace)
+  const words = relationText(project,relation)
+  const list = columns(relation,namespace,words)
   const {label:companyDutyLabel} = dutyAccess(ctx.dir,project)
   const actions = list.map(({capability: _,target: _target,...action}): AccessAction => action)
   const bound = rolesOf(app).map(role => ({key:role.key,label:role.label,duty:dutyOf(app,role.key)}))
@@ -86,9 +76,9 @@ export function accessMatrix(ctx: Active, section: Section = "people", selected 
         const role = bound.find(item => item.duty === duty)
         const assigned = project.assignments.filter(grant => grant.duty === duty).length
         const inherited = (project.groups ?? []).filter(group => group.duties.includes(duty)).length
-        return { id:role ? `role:${role.key}` : `role:company:${duty}`,label:role?.label ?? project.duties.find(item => item.id === duty)?.label ?? duty,
+        return { id:role ? `role:${role.key}` : `role:company:${duty}`,label:role?.label ?? dutyName(project,duty),
           detail:`Company duty · ${companyDutyLabel(duty)} · ${assigned} direct ${assigned === 1 ? "person" : "people"} · ${inherited} groups`,tag:"Duty",
-          cells:cellsFor(relation,app,list,new Set([duty])) }
+          cells:cellsFor(relation,words,list,new Set([duty])) }
       })
     : people.map(person => {
         const duties = (held.get(person.id) ?? []).filter(duty => relevant.includes(duty))
@@ -99,14 +89,14 @@ export function accessMatrix(ctx: Active, section: Section = "people", selected 
         const hasDirect = duties.some(duty => direct.has(JSON.stringify([person.id,duty])))
         const hasInherited = duties.some(duty => groupSources.has(JSON.stringify([person.id,duty])))
         return { id:`user:${person.id}`,label:person.name,detail:labels.length ? labels.join(" · ") : "No duty on this object",tag:hasInherited ? (hasDirect ? "Direct + group" : "Group") : hasDirect ? "Direct" : "Unassigned",
-          cells:cellsFor(relation,app,list,new Set(duties)) }
+          cells:cellsFor(relation,words,list,new Set(duties)) }
       })
   return { title:section === "roles" ? "Duty action coverage" : "Effective access by person",
     caption:section === "roles" ? "Every column comes from this draft’s compiled policy." : "Direct assignments and workspace group duties combine for this app. Removing one source keeps access granted by another.",
     scope:`${app.title} · ${app.space} · ${namespace} · reads, actions, reveals and shares from the compiled policy of this draft.`,
     count:`${rows.length} ${section === "roles" ? "duties" : "people"}`,
     selected,empty:rows.length === 0,actions,rows,
-    claims:declaredClaims(relation,claim => claim.action.slice(0,claim.action.lastIndexOf(".")) === namespace,titled) }
+    claims:declaredClaims(relation,claim => claim.action.slice(0,claim.action.lastIndexOf(".")) === namespace,words.action) }
 }
 
 function assertCanAssign({editor}: Active) {
@@ -302,11 +292,11 @@ export function people(f: Form, ctx: Active) {
   const grants=project.assignments
   f.list("People","Assign a company duty once. It applies to every object bound to that duty.","Company assignments",[
     ...grants.map(grant=>entry("grant:"+pair(grant.user,grant.duty),members.find(person=>person.id===grant.user)?.name??"Former member",
-      project.duties.find(duty=>duty.id===grant.duty)?.label??grant.duty,grant.user)),
+      dutyName(project,grant.duty),grant.user)),
     ...(editor.assign?[entry("+","+ Assign company duty")]:[]),
   ],editor.assign?"+":"")
   f.heading(current?"Change company assignment":"Assign a company duty",current?
-    (members.find(person=>person.id===current.user)?.name??"Former member")+" · "+(project.duties.find(duty=>duty.id===current.duty)?.label??current.duty):
+    (members.find(person=>person.id===current.user)?.name??"Former member")+" · "+dutyName(project,current.duty):
     "A person receives this authority anywhere the duty is bound.")
   if(!editor.assign)return f.note("Access management permission required.")
   const sources=(user:string,duty:string)=>(project.groups??[]).filter(group=>group.members.includes(user)&&group.duties.includes(duty))
@@ -334,7 +324,7 @@ export function people(f: Form, ctx: Active) {
       assignments.push({user:person.id,duty:duty.id})
     }
     checkBlueprint({...project,assignments},members);project.assignments=assignments
-    return {item:"+",message:"Assigned "+duty.label+" to "+chosen.length+" "+(chosen.length===1?"person":"people")+" across its bound objects."}
+    return {item:"+",message:"Assigned "+dutyName(project,duty.id)+" to "+chosen.length+" "+(chosen.length===1?"person":"people")+" across its bound objects."}
   })
   if(current)f.action("remove","Remove company assignment",()=>{
     assertCanAssign(ctx);const groupSources=sources(current.user,current.duty)
@@ -343,7 +333,7 @@ export function people(f: Form, ctx: Active) {
     return {item:"",message:"Company duty assignment removed from this person."}
   },"danger")
   f.note("Direct and group assignments combine. A company duty applies to every object bound to it.")
-  const usage=project.duties.map(duty=>duty.label+" · "+access.reach(duty.id))
+  const usage=project.duties.map(duty=>dutyName(project,duty.id)+" · "+access.reach(duty.id))
   if(usage.length)f.note("Company authority · "+usage.join(" · "))
 }
 

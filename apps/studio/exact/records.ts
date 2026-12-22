@@ -1,7 +1,7 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
 import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
-import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
+import type { CellRow, Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
 import type { WorkAccess } from "./studio-boundary.ts"
 import type { AccessRelation, Condition } from "./access-relation.ts"
@@ -177,18 +177,19 @@ function stepOffer(app: AppDesign, access: WorkAccess | undefined, step: AppStep
   }
 }
 
-function recordItem(app: AppDesign, access: WorkAccess | undefined, fields: AppField[], row: { id: string; version: number; values: Record<string, unknown>; state: string }, context: WorkContext, position: number): WorkItem {
+function recordItem(app: AppDesign, access: WorkAccess | undefined, fields: AppField[], row: CellRow, context: WorkContext, position: number): WorkItem {
+  const masked = new Set(row.masked)
   const stage = rawText(row.values.stage) || app.model.initial
   const { titleField, summaryField } = recordDisplayFields(app,fields)
   const detailFields = [titleField, ...(summaryField ? [summaryField] : []),
     ...fields.filter(field => field.key !== titleField.key && field.key !== summaryField?.key)]
-  const facts: Fact[] = detailFields.map(field => ({ label: field.label, value: displayValue(field, row.values[field.key]) || "—" }))
+  const facts: Fact[] = detailFields.map(field => ({ label: field.label, value: masked.has(field.key) ? "Private" : displayValue(field, row.values[field.key]) || "—" }))
   facts.push({ label: "Created by", value: actor(row.values.created_by) || "Unknown" },
     { label: "Last updated by", value: actor(row.values.updated_by) || "Unknown" },
     { label: "Revision", value: typeof row.values.revision === "number" ? formatNumber(row.values.revision) : "—" })
   const offers: Offer[] = []
   const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key))) || declared(app,access,context,"edit",row.values)
-  const edit = editing && stage === app.model.initial ? editOffer(app, row) : undefined
+  const edit = editing && stage === app.model.initial && !app.model.fields.some(field => masked.has(field.key)) ? editOffer(app, row) : undefined
   const waiting: string[] = []
   if (edit) {
     const reason = separationReason(app,"edit",row.values,context) || declaredSeparation(app,access,"edit",row.values,context)
@@ -200,10 +201,12 @@ function recordItem(app: AppDesign, access: WorkAccess | undefined, fields: AppF
       if (step.task !== false) waiting.push(offer)
     } else if (offer) offers.push(offer)
   }
+  const reveals = fields.filter(field => row.revealable?.includes(field.key)).map(field => ({ label: "Reveal " + field.label,
+    objectType: modelNamespace(app) + ".Record", id: row.id, version: row.version, property: field.key, purpose: "Review " + field.label }))
   const title = recordTitle(app, row.values, row.id, position, fields)
   const amount = summaryField ? displayValue(summaryField, row.values[summaryField.key]) : ""
   const highlights=recordHighlights(app,row.values,stage).map(item=>({
-    ...item,id:item.id==="stage" ? item.id : String(detailFields.findIndex(field=>field.key===item.id)),
+    ...item,...(masked.has(item.id) ? {value:"Private"} : {}),id:item.id==="stage" ? item.id : String(detailFields.findIndex(field=>field.key===item.id)),
   }))
   const stageSteps = app.model.steps.filter(step => step.from === stage)
   const taskSteps = stageSteps.filter(step => step.task !== false)
@@ -223,6 +226,7 @@ function recordItem(app: AppDesign, access: WorkAccess | undefined, fields: AppF
     reason,
     attention: taskAvailable, contributions: { ["stage:" + stage]: "" }, facts,
     highlights,
+    ...(reveals.length ? {reveals} : {}),
     progress:progressForRecord(app,stage),
     history: [
       { label: "Created", value: actor(row.values.created_by) || "Unknown" },

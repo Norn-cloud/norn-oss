@@ -4,7 +4,7 @@ import { join } from "node:path"
 import type { Blueprint, CompanyObject } from "../exact/blueprint.ts"
 import { isRecordDate, isRecordInteger, recordTextFits } from "../exact/record-model.ts"
 import { recordAccess } from "../exact/records.ts"
-import { readSecurity } from "../exact/security-model.ts"
+import { dutyName, readSecurity } from "../exact/security-model.ts"
 import { modelProgram } from "./model-source.ts"
 import { nativeCli } from "./native-cli.ts"
 import { securityLowering } from "./security-source.ts"
@@ -138,13 +138,13 @@ export function disclosurePreview(project: Blueprint, source: string, role: stri
   })
   const readable = fields.some(field => field.result !== "refused")
   const lines = [
-    ...(readable ? [] : [duty.label + " cannot read " + object.name + " records."]),
+    ...(readable ? [] : [dutyName(project, duty.id) + " cannot read " + object.name + " records."]),
     ...fields.map(field => {
       if (field.result === "visible") return field.label + " · visible"
       if (field.result === "refused") return field.label + " · refused"
       const masked = field.label + " · masked (" + masks.get(field.field) + ")"
-      if (field.result === "revealed") return masked + " · " + duty.label + " can reveal it on request"
-      return masked + (field.marking ? " · " + duty.label + " cannot reveal it" : "")
+      if (field.result === "revealed") return masked + " · " + dutyName(project, duty.id) + " can reveal it on request"
+      return masked + (field.marking ? " · " + dutyName(project, duty.id) + " cannot reveal it" : "")
     }),
   ]
   return { readable, fields, lines }

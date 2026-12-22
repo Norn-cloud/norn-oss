@@ -177,7 +177,7 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
         }
         return [[key, value]]
       }))
-      rows.push({ id, version: Number(raw.version), values, revealable,
+      rows.push({ id, version: Number(raw.version), values, masked: Object.keys(masked), revealable,
         state: typeof values.status === "string" ? values.status : "" })
     }
     if (data.next === null) {
@@ -192,7 +192,7 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
   throw Error("Too many records for this workspace")
 }
 
-const revealed = new Map<string, { until: number; value: string }>()
+const revealed = new Map<string, { until: number; value: string | number | boolean }>()
 let disclosureEpoch = 0
 
 export function hideProtected() {
@@ -205,13 +205,19 @@ export class StaleSelection extends Error {}
 const revealKey = (pin: string, detail: string, type: string, id: string, version: number, property: string) =>
   JSON.stringify([pin,detail,type,id,version,property])
 
+function opened(value: unknown, number: string | undefined) {
+  if (number !== undefined)
+    return /^-?(0|[1-9]\d*)$/.test(number) && Number.isSafeInteger(value) ? Number(value) : /^-?(0|[1-9]\d*)\.\d+$/.test(number) ? number : undefined
+  return typeof value === "string" || typeof value === "boolean" ? value : undefined
+}
+
 export async function revealField(work: Awaited<ReturnType<typeof openWork>>, field: import("./work-items.ts").Reveal) {
   const { active, request, check } = work
   const { objectType, id, version, property } = field
   if (!active.versionedReveal || !work.detail || !Number.isSafeInteger(version) || version < 1)
     throw Error("A versioned record is required")
   const epoch = disclosureEpoch
-  const purpose = "Review submitted count"
+  const purpose = field.purpose ?? "Review submitted count"
   const key = revealKey(active.pin,work.detail,objectType,id,version,property)
   const response = await request("/v1/objects/" + encodeURIComponent(objectType) + "/" + encodeURIComponent(id) + "/reveal", {
     method: "POST", headers: { "content-type": "application/json", "if-match": `"${version}"` },
@@ -220,10 +226,10 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
   if (response.status === 412) throw new StaleSelection()
   if (!response.ok) throw Error("Reveal unavailable")
   const { document, numbers } = readDocument<unknown>(await response.text(), "live")
-  const value = numbers.get("/value")
+  const value = record(document) ? opened(document.value,numbers.get("/value")) : undefined
   const receipt = record(document) && document.receipt
   if (!record(receipt) || receipt.objectType !== objectType || receipt.id !== id || receipt.version !== version ||
-      receipt.actor !== active.actor || receipt.property !== property || !value || !/^-?\d+(\.\d+)?$/.test(value) ||
+      receipt.actor !== active.actor || receipt.property !== property || value === undefined ||
       receipt.purpose !== purpose || typeof receipt.receiptHash !== "string" ||
       !/^[a-f0-9]{64}$/.test(receipt.receiptHash)) throw Error("Unconfirmed disclosure")
   await check()
@@ -286,6 +292,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
           }
           hideAt = Math.min(hideAt || fact.until, fact.until)
           row.values[property] = fact.value
+          if (row.masked) row.masked = row.masked.filter(key => key !== property)
           return false
         })
       }

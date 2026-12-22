@@ -62,11 +62,11 @@ const scoped=(conditions:readonly Condition[])=>conditions.length ? " only when 
 
 function accessChanges(before:AccessRelation,live:Blueprint,after:AccessRelation,project:Blueprint):DutyChange[] {
   const shown=(list:Tuple[])=>list.filter(({capability})=>capability!=="view" && capability!=="unmask")
-  const relation=relationChanges(shown(tuples(before,principalsOf(live))),shown(tuples(after,principalsOf(project)))).map(({kind,tuple,before}):DutyChange=>{
+  const relation=relationChanges(shown(tuples(before,principalsOf(live))),shown(tuples(after,principalsOf(project)))).map(({kind,tuple,before,after}):DutyChange=>{
     const base=verbs[tuple.capability]+" "+tuple.target
-    const was=before.map(item=>item.length ? when(item) : "always").join(" or ")
+    const state=(sets:readonly Condition[][])=>sets.map(item=>item.length ? "only when "+when(item) : "always").join(" or ")
     const capability=kind==="gain" || kind==="lose" ? base+scoped(tuple.conditions)
-      : base+(tuple.conditions.length ? " now only when "+when(tuple.conditions) : " now always")+" (was "+was+")"
+      : base+" now "+state(after)+" (was "+state(before)+")"
     return {role:principal(tuple.principal),capability,change:kind==="gain" || kind==="loosen" ? "gained" : "lost"}
   })
   const constraints=constraintChanges(before,after).map(({kind,constraint}):DutyChange=>({role:constraint.target,

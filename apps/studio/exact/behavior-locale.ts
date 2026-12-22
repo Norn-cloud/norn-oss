@@ -182,9 +182,31 @@ function declarationRow(r: StudioPanel["rows"][number]) {
     }
   return r
 }
+const counted: Record<string, string> = { role: "Roles", roles: "Roles", duties: "Duties", people: "People", ability: "Abilities", abilities: "Abilities" }
+const amount = (value: string) => {
+  const [, number, noun = ""] = /^(\d+) ([a-z]+)$/.exec(value) ?? []
+  return noun && counted[noun] ? translate(counted[noun]) + ": " + number : translate(value)
+}
+function localizeAccess(view: StudioPanel): StudioPanel {
+  return {
+    ...view,
+    matrices: view.matrices.map((matrix) => ({
+      ...matrix,
+      title: translate(matrix.title),
+      count: amount(matrix.count),
+      actions: matrix.actions.map((action) => ({ ...action, label: /^(read|reveal|share|declassify):/.test(action.id) ? prefixed(action.label, ["Read", "See", "Share"]) : action.label })),
+      rows: matrix.rows.map((row) => ({
+        ...row,
+        tag: amount(row.tag),
+        cells: row.cells.map((cell) => ({ ...cell, label: translate(cell.label) })),
+      })),
+    })),
+  }
+}
 export function localizeBehavior(view: StudioPanel, locale: string): StudioPanel {
   const { section, item } = view
   if (locale.startsWith("ar") && section === "separation") return localizeClaims(view)
+  if (locale.startsWith("ar") && ["security", "people", "roles"].includes(section)) return localizeAccess(view)
   if (!locale.startsWith("ar") || !["workflow", "declarations", "scenarios"].includes(section)) return view
   const flow = section === "workflow",
     scenarios = section === "scenarios"

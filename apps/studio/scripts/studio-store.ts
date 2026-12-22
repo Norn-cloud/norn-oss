@@ -11,8 +11,9 @@ import type { Blueprint } from "../exact/blueprint.ts"
 import { isDeepStrictEqual } from "node:util"
 import { StoredReleaseSchema } from "../exact/studio-boundary.ts"
 import { decodeBlueprint, decodeStrict } from "../exact/studio-schema.ts"
-import { readBlueprint } from "./studio-ontology.ts"
-import { objectGrants, type ObjectGrant } from "./studio-permissions.ts"
+import { companyGrants, readBlueprint } from "./studio-ontology.ts"
+import { dutyName, relationText } from "../exact/security-model.ts"
+import { objectGrants } from "./studio-permissions.ts"
 import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts"
 import { rebaseDraft } from "./studio-rebase.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
@@ -34,15 +35,18 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
     throw Error("Keep the published company object "+object.name+" even when no app uses it.")
 }
 
+const powers=["readers","grants","reveal","declassify"]
+const hollow=(spec:object)=>!Object.entries(spec).some(([key,value])=>powers.includes(key) && Array.isArray(value) && value.length)
 function keepPublishedPolicies(before:Blueprint,next:Blueprint) {
-  const policies=(project:Blueprint)=>(project.domains ?? []).flatMap(domain=>domain.declarations.filter(item=>item.kind==="policy")
+  const policies=(project:Blueprint)=>(project.domains ?? []).flatMap(domain=>domain.declarations.filter(item=>item.kind==="policy" &&
+      (!hollow(item.spec) || (domain.access===domain.namespace+"."+item.id && !!domain.readerRoles?.length)))
     .map(item=>({id:domain.namespace+"."+item.id,label:(item.spec as {label?:string}).label ?? item.id})))
   const kept=new Set(policies(next).map(policy=>policy.id))
   for (const policy of policies(before)) if (!kept.has(policy.id))
     throw Error("Policy "+policy.label+" is live, and the cell keeps every installed policy. "+revoking)
 }
 
-const revoking="The engine refuses an empty policy, so nothing can replace it with no access. To revoke it for everyone, leave one reader role that nobody holds."
+const revoking="The engine refuses an empty policy, so nothing can replace it with no access. Keep Read on in it for one role: a role that already reads these records, or one nobody holds, gains nothing."
 function keepInstalledPolicies(installed:AccessRelation,next:AccessRelation) {
   const kept=new Set(next.policies.map(policy=>policy.id))
   const active=installed.policies.filter(policy=>!kept.has(policy.id) && installed.grants.some(grant=>grant.policy===policy.id)).map(policy=>policy.id)
@@ -54,21 +58,27 @@ function directChanges(before:Blueprint,next:Blueprint,people:Person[]) {
   const names=new Map(people.map(person=>[person.id,person.name]))
   const changed=(project:Blueprint,other:Blueprint,verb:string)=>{
     const prior=new Set(other.assignments.map(grant=>JSON.stringify([grant.user,grant.duty])))
-    const duties=new Map(project.duties.map(duty=>[duty.id,duty.label]))
     return project.assignments.filter(grant=>!prior.has(JSON.stringify([grant.user,grant.duty]))).map(({user,duty})=>
-      [verb,names.get(user) ?? "Former member",duties.get(duty),duty].join(" · "))
+      [verb,names.get(user) ?? "Former member",dutyName(project,duty),duty].join(" · "))
   }
   return [...changed(next,before,"Assign"),...changed(before,next,"Revoke")]
 }
 
-function different(project:Blueprint,people:Person[],left:ObjectGrant[],right:ObjectGrant[]) {
-  const key = (grant:ObjectGrant) => JSON.stringify([grant.source,grant.role,grant.user,grant.duty])
+type AreaGrant = { user:string; duty:string; area:string }
+function areaGrants(project:Blueprint,relation:AccessRelation):AreaGrant[] {
+  const areas = new Map<string,Set<string>>()
+  for (const {role,namespace} of relation.grants) areas.set(role,(areas.get(role) ?? new Set<string>()).add(namespace))
+  return companyGrants(project).flatMap(({user,duty})=>[...areas.get(duty) ?? []].map(area=>({user,duty,area})))
+}
+
+function different(project:Blueprint,relation:AccessRelation,people:Person[],left:AreaGrant[],right:AreaGrant[]) {
+  const key = (grant:AreaGrant) => JSON.stringify([grant.area,grant.user,grant.duty])
   const prior = new Set(right.map(key))
   const names = new Map(people.map(person=>[person.id,person.name]))
-  const objects = new Map(project.objects.map(object=>[object.source,object.name]))
-  const duties = new Map(project.duties.map(duty=>[duty.id,duty.label]))
-  return left.filter(grant => !prior.has(key(grant))).map(({source,user,duty})=>
-    [names.get(user) ?? "Former member",objects.get(source),duties.get(duty),duty].join(" · "))
+  const words = relationText(project,relation)
+  const rows = new Map(left.filter(grant => !prior.has(key(grant))).map(grant=>[key(grant),
+    [names.get(grant.user) ?? "Former member",words.area(grant.area),words.role(grant.duty),grant.duty].join(" · ")]))
+  return [...rows.values()]
 }
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog) {
@@ -329,7 +339,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     assertCurrent(editor,stamp)
     const capabilities=dutyChanges(live.blueprint,project,{relation:publishedRelation,finance:publishedFinance},compiled,live.pages,{before:publishedReports,after:nextReports})
     const assignments = objectGrants(project)
-    const before = objectGrants(live.blueprint)
+    const relation = accessRelation(JSON.parse(compiled.artifacts))
+    const reached = areaGrants(project,relation), before = areaGrants(live.blueprint,publishedRelation)
     const coverage = project.objects.flatMap(object => {
       const grants = assignments.filter(a => a.source === object.source)
       const missing = rolesOf(object).filter(r => !grants.some(g => g.role === r.key))
@@ -345,8 +356,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       ...draftGroups(editor.id,project),
       releaseGroup("Existing records in affected types",records,"caution"),
       releaseGroup("Direct duty changes",directChanges(live.blueprint,project,people)),
-      releaseGroup("Access granted",different(project,people,assignments,before),"grant"),
-      releaseGroup("Access removed",different(live.blueprint,people,before,assignments),"remove"),
+      releaseGroup("Access granted",different(project,relation,people,reached,before),"grant"),
+      releaseGroup("Access removed",different(live.blueprint,publishedRelation,people,before,reached),"remove"),
       ...impactGroups(target,live,editor.id,plan,capabilities,evidence),
       releaseGroup("Advisories",[...coverage,...plan.diagnostics.map(advisorySummary)],"warning"),
     ].filter(group=>group.rows.length)

@@ -98,4 +98,34 @@ describe("a policy the cell already installed", () => {
       expect(constraintChanges(live, draft)).toEqual([])
     } finally { cell.close() }
   }, 120_000)
+
+  test("shows a person who gains or loses a role granted only by a policy under the area it reaches", async () => {
+    const cell = fakeCell()
+    try {
+      cell.save(base(full))
+      await cell.publish()
+      const rows = async (label: string) => (await cell.review()).reviewed.groups.find(group => group.label === label)?.rows.map(row => row.label) ?? []
+      const assigned = base(full)
+      assigned.assignments.push({ user: "pat", duty: "auditor" })
+      cell.save(assigned)
+      expect(await rows("Access granted")).toEqual(["Pat · Requests · Auditor · auditor"])
+      expect(await rows("Access removed")).toEqual([])
+      await cell.publish()
+      cell.save(base(full))
+      expect(await rows("Access granted")).toEqual([])
+      expect(await rows("Access removed")).toEqual(["Pat · Requests · Auditor · auditor"])
+    } finally { cell.close() }
+  }, 120_000)
+
+  test("cannot be saved with nothing left in it, and is never told to be deleted", async () => {
+    const cell = fakeCell()
+    try {
+      cell.save(base({}))
+      await expect(cell.review()).rejects.toThrow("or delete it")
+      cell.save(base(full))
+      await cell.publish()
+      expect(() => cell.save(base({}))).toThrow("Policy Audit is live, and the cell keeps every installed policy. The engine refuses an empty policy")
+      expect(cell.store.draft("alex").saved).toBe(false)
+    } finally { cell.close() }
+  }, 120_000)
 })

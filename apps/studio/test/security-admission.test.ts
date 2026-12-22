@@ -184,6 +184,24 @@ test("a stored draft from before these rules is refused on load with a named rea
   } finally { h.close() }
 }, 60_000)
 
+test("a draft whose separation rule is broken names the rule and offers no repair that cannot work", async () => {
+  const h = studioHarness()
+  try {
+    await h.run("apps", "+records", "create", { title: "Requests", workflow: "approval" })
+    await h.run("separation", "new:company_requests.approve", "save", { rule: "makerChecker", field: "created_by" }, "requests")
+    const project = h.project()
+    const rule = securityDomain(project, "company_requests").declarations.find(item => item.kind === "separation")!
+    rule.spec = { rule: "makerChecker", requesterField: "gone" }
+    const db = new Database(join(h.home, "studio.sqlite"))
+    db.query("UPDATE draft SET content=? WHERE actor='alex'").run(JSON.stringify(project))
+    db.close()
+    const panel = h.view("security", "@", "requests")
+    expect(panel.notes).toEqual(["Separation on Approve: Choose a text field of Record that records who asked.",
+      "Separation rules and markings protect records, so Studio does not remove one to repair a draft. Discard returns to the published release."])
+    expect(panel.controls.map(control => control.id)).toEqual(["discard-draft"])
+  } finally { h.close() }
+}, 60_000)
+
 const guarded = (): DraftDeclaration[] => [
   { kind: "separation", id: "maker_checker_approve", owner: "inventory.approve", spec: { rule: "makerChecker", requesterField: "opened_by" } },
   { kind: "marking", id: "secret", spec: { label: "Secret", severity: "high", mask: { kind: "redacted" }, fields: [{ object: "Parcel", field: "code" }], confidentialOutcomes: ["inventory.approve"] } },

@@ -2,6 +2,9 @@ import { afterEach, expect, test } from "bun:test"
 import { cashCount } from "../exact/cash-count.ts"
 import { hideProtected, workSession, type Send } from "../exact/work-session.ts"
 import { loadQueue, showProtected } from "../exact/work-actions.ts"
+import { recordPage, recordsAdapter } from "../exact/records.ts"
+import { projectOf, resolveApps } from "../scripts/studio-ontology.ts"
+import { makeDesign } from "../scripts/studio-project.ts"
 import { selectedVersion, versionedReveal } from "../scripts/work-reveals.ts"
 
 const endpoint = "/v1/objects/{type}/{id}/reveal"
@@ -148,5 +151,36 @@ test("a changed session or invalidated in-flight receipt cannot restore a previo
     profile.revision = "1"
     expect((await queue()).detail[0]?.amount).toBe("")
     expect(requests).toHaveLength(1)
+  }
+})
+
+test("a private text, date, number or yes/no value on a record opens for review under its own purpose", async () => {
+  const app = resolveApps(projectOf([makeDesign("records","Requests","Operations","requests")]))[0]!
+  const source = app.source
+  for (const [kind,sent,shown] of [["text","Alpha","Alpha"],["text","120","120"],["date","2026-01-02","2 Jan 2026"],["int",7,"7"],["bool",false,"No"]] as const) {
+    app.model.fields = [app.model.fields[0]!,{key:"secret",label:"Secret",kind,required:true}]
+    const roles = [...new Set(recordPage(app,"a".repeat(64)).bindings.flatMap(binding => binding.roles))]
+    const profile = {...me,roles,versionedReveal:true,operationPages:[recordPage(app,"a".repeat(64))]}
+    const records = [recordsAdapter(app)]
+    const {pin} = workSession(profile,records)
+    let purpose = ""
+    const send: Send = async (path,init) => {
+      if (path === "/api/me") return Response.json(profile)
+      if (new URL(path,"http://localhost").pathname.endsWith("/reveal")) {
+        purpose = String((JSON.parse(String(init.body)) as {purpose:unknown}).purpose)
+        return Response.json({value:sent,receipt:{objectType:source + ".Record",id:"r1",version:2,property:"secret",actor:"user:reviewer",purpose,receiptHash:"b".repeat(64)}})
+      }
+      const rows = path.includes(source + ".Record") ? [{id:"r1",objectType:source + ".Record",version:2,scope:"company/sample",withheld:false,withheldProperties:[],
+        masked:{secret:{revealable:true}},values:{name:"One",reference:"r1",stage:app.model.initial,revision:1,created_by:"user:other",updated_by:"user:other",secret:"•••"}}] : []
+      return Response.json({objectType:source + ".Record",records:rows,next:null,quarantineCount:0,total:{count:rows.length,approximate:false}})
+    }
+    const queue = () => loadQueue(send,records,app.id,pin,"r1","",0,"all")
+    const fact = (view:Awaited<ReturnType<typeof queue>>) => view.detail[0]?.facts.find(item => item.label === "Secret")?.value
+    const before = await queue()
+    expect([fact(before),before.offers.filter(offer => offer.reveal).map(offer => offer.label)]).toEqual(["Private",["Reveal Secret"]])
+    expect(await showProtected(send,records,app.id,pin,"r1","reveal-0",before.stamp)).toMatchObject({status:"confirmed"})
+    const after = await queue()
+    expect([fact(after),after.offers.filter(offer => offer.reveal),purpose]).toEqual([shown,[],"Review Secret"])
+    hideProtected()
   }
 })

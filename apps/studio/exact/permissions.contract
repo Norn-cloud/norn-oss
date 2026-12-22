@@ -33,13 +33,13 @@ shape AccessMatrix
 
 fn actionName(actions: AccessAction[], id: string): string = match first(actions.filter(action => action.id == id)) { case some(action) => action.label, case none => id }
 
-fn cellSummary(cell: AccessCell, actions: AccessAction[]): string = actionName(actions, cell.id) + ": " + (cell.state == "none" ? "No grant" : cell.state == "constrained" and cell.detail != "" ? cell.label + " (" + cell.detail + ")" : cell.label)
+fn cellSummary(cell: AccessCell, actions: AccessAction[]): string = actionName(actions, cell.id) + ": " + (cell.state == "none" ? t("No grant") : cell.state == "constrained" and cell.detail != "" ? cell.label + " (" + cell.detail + ")" : cell.label)
 
 fn rowSummary(row: AccessRow, actions: AccessAction[]): string = row.label + " · " + row.detail + (row.cells.length > 0 ? " · " + row.cells.map(cell => cellSummary(cell, actions)).join("; ") : "")
 
 fn cardSummary(row: AccessRow, actions: AccessAction[], columnId: string): string = columnId == "" ? rowSummary(row, actions) : match first(row.cells.filter(cell => cell.id == columnId)) { case some(cell) => row.label + " · " + row.detail + " · " + cellSummary(cell, actions), case none => rowSummary(row, actions) }
 
-fn grantCounts(cells: AccessCell[]): string = `${cells.filter(c => c.state == "granted").length} of ${cells.length} granted` + (cells.filter(c => c.state == "constrained").length > 0 ? ` · ${cells.filter(c => c.state == "constrained").length} conditional` : "")
+fn grantCounts(cells: AccessCell[]): string = t("Granted") + `: ${cells.filter(c => c.state == "granted").length} / ${cells.length}` + (cells.filter(c => c.state == "constrained").length > 0 ? " · " + t("Granted with checks") + `: ${cells.filter(c => c.state == "constrained").length}` : "")
 
 fn dutyStateLabel(current: string, prior: string): string = current == "yes" ? (prior == "yes" ? "Direct" : "Grant pending") : (prior == "yes" ? "Revoke pending" : "Not assigned")
 
@@ -53,7 +53,7 @@ component AccessGrant
     cell: AccessCell
   view
     if cell.state == "none"
-      text "—" font="type.row" color="ink.faint" aria-label="No grant"
+      text "—" font="type.row" color="ink.faint" aria-label=t("No grant")
     else
       row gap=5 align-items="center" padding="4px 0" min-width=0
         image (cell.state == "constrained" ? glyph("lock") : glyph("checkmark")) font-size=13 color=(cell.state == "constrained" ? "ink.amber" : "ink.emerald") aria-hidden=true
@@ -77,33 +77,33 @@ component AccessMatrixView
     column gap=11 min-width=0
       row gap=12 align-items="center" flex-wrap="wrap"
         column gap=4 flex=1 min-width=160
-          text "Projected grants" font="type.meta" color="ink.muted"
+          text t("Projected grants") font="type.meta" color="ink.muted"
           text matrix.title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
           text matrix.scope font="type.meta" color="ink.muted" overflow-wrap="anywhere"
         text matrix.count font="type.meta" color="ink.muted"
         if matrix.rows.length > 6
-          input class=StudioText value=query input=search placeholder="Filter by name or duty" aria-label="Filter projected grants" width=210 testId="access-filter"
+          input class=StudioText value=query input=search placeholder=t("Filter by name or duty") aria-label=t("Filter projected grants") width=210 testId="access-filter"
             @media (max-width: 819px)
               width="100%"
-      row gap=14 align-items="center" flex-wrap="wrap" aria-label="Grant legend"
+      row gap=14 align-items="center" flex-wrap="wrap" aria-label=t("Grant legend")
         row gap=5 align-items="center"
           image glyph("checkmark") font-size=12 color="ink.emerald" aria-hidden=true
-          text "Granted" font="type.meta" color="ink.muted"
+          text t("Granted") font="type.meta" color="ink.muted"
         row gap=5 align-items="center"
           image glyph("lock") font-size=12 color="ink.amber" aria-hidden=true
-          text "Granted with checks" font="type.meta" color="ink.muted"
+          text t("Granted with checks") font="type.meta" color="ink.muted"
         row gap=5 align-items="center"
           text "—" font="type.meta" color="ink.faint" aria-hidden=true
-          text "No grant" font="type.meta" color="ink.muted"
+          text t("No grant") font="type.meta" color="ink.muted"
       if peopleRows.length == 0
         column gap=8 align-items="center" padding="24px 12px" border-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" role="status"
-          text (matrix.empty ? "No people or duties to show yet" : "No matching people or duties") font="type.strong" color="ink.primary"
-          text (matrix.empty ? "Add workspace members or define duties in this draft to see projected grants here." : "Clear the filter or search by a different name or duty.") font="type.meta" color="ink.muted" text-align="center" overflow-wrap="anywhere"
+          text (matrix.empty ? t("No people or duties to show yet") : t("No matching people or duties")) font="type.strong" color="ink.primary"
+          text (matrix.empty ? t("Add workspace members or define duties in this draft to see projected grants here.") : t("Clear the filter or search by a different name or duty.")) font="type.meta" color="ink.muted" text-align="center" overflow-wrap="anywhere"
           if !matrix.empty and query != ""
             button class=StudioPress press=search("") min-height=36 testId="access-clear-filter"
               @media (max-width: 819px)
                 min-height=44
-              text "Clear filter" font="type.meta"
+              text t("Clear filter") font="type.meta"
       else
         scroll max-height=(compact ? 290 : 430) min-width=0 background-color="surface.island" border-width=0 border-top-width=1 border-bottom-width=1 border-style="solid" border-color="line.hairline" testId="access-matrix"
           @media (max-width: 819px)
@@ -115,7 +115,7 @@ component AccessMatrixView
               for action in matrix.actions key=action.id
                 row width=110 min-width=110 box-sizing="border-box" align-items="stretch" justify-content="center" role="columnheader"
                   button width="100%" min-height=44 box-sizing="border-box" padding="9px 5px" justify-content="center" align-items="center" display="flex" text-align="center" border-width=0 border-bottom-width=(columnId == action.id ? 2 : 0) border-bottom-style="solid" border-bottom-color="rail.focus" cursor="pointer"
-                    background-color=(columnId == action.id ? "surface.island" : "transparent") press=explain(action.id) aria-label=("Explain " + action.label) aria-pressed=(columnId == action.id) testId=("access-column-" + action.id)
+                    background-color=(columnId == action.id ? "surface.island" : "transparent") press=explain(action.id) aria-label=(t("Explain") + " " + action.label) aria-pressed=(columnId == action.id) testId=("access-column-" + action.id)
                     :focus-visible
                       outline="2px solid rail.focus" outline-offset=-2
                     text action.label font="type.meta" color="ink.primary" overflow-wrap="anywhere"
@@ -140,7 +140,7 @@ component AccessMatrixView
         column gap=10 min-width=0 display="none" testId="access-cards"
           @media (max-width: 819px)
             display="flex"
-          row gap=6 flex-wrap="wrap" role="group" aria-label="Choose an action"
+          row gap=6 flex-wrap="wrap" role="group" aria-label=t("Choose an action")
             for action in matrix.actions key=action.id
               button class=StudioLink press=explain(action.id) aria-pressed=(columnId == action.id) testId=("access-pick-" + action.id) border-radius="radius.pill" padding="6px 13px" border-width=1 border-style="solid"
                 border-color=(columnId == action.id ? "ink.primary" : "line.hairline") background-color=(columnId == action.id ? "surface.well" : "surface.island")
@@ -168,21 +168,21 @@ component AccessMatrixView
                     text grantCounts(row.cells) font="type.meta" color="ink.muted"
       match first(matrix.actions.filter(a => a.id == columnId))
         case some(chosen)
-          column padding="12px 0" gap=6 border-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" role="region" aria-label=("Rules for " + chosen.label)
+          column padding="12px 0" gap=6 border-width=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" role="region" aria-label=(t("Rules for") + " " + chosen.label)
             text chosen.label font="type.strong" color="ink.primary"
             text chosen.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             for person in peopleRows key=person.id
               for right in person.cells.filter(c => c.id == chosen.id) key=right.id
                 row gap=10 align-items="flex-start" flex-wrap="wrap" padding="4px 0"
                   text person.label font="type.row" color="ink.primary" min-width=86 overflow-wrap="anywhere"
-                  text (right.state == "none" ? "No grant" : right.state == "granted" ? right.label : right.detail) flex=1 min-width=140 font="type.row" overflow-wrap="anywhere" color=(right.state == "none" ? "ink.muted" : right.state == "granted" ? "ink.emerald" : "ink.amber")
+                  text (right.state == "none" ? t("No grant") : right.state == "granted" ? right.label : right.detail) flex=1 min-width=140 font="type.row" overflow-wrap="anywhere" color=(right.state == "none" ? "ink.muted" : right.state == "granted" ? "ink.emerald" : "ink.amber")
         case none
-          text "Choose an action to inspect its rules. Grants marked “checked” must still pass their checks when the action runs." font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          text t("Choose an action to inspect its rules. Grants marked “checked” must still pass their checks when the action runs.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       if matrix.claims.length > 0
         column gap=2 min-width=0 testId="access-claims"
           text t("Declared claims") font="type.meta" color="ink.muted"
           DeclaredClaims(claims=matrix.claims)
-      text "These grants are projected from the draft’s duties. Direct and group grants both provide access; removing one source keeps a duty while another source still grants it." font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      text t("These grants are projected from the draft’s duties. Direct and group grants both provide access; removing one source keeps a duty while another source still grants it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 component DirectDuties
   props

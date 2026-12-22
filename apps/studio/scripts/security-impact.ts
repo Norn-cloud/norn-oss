@@ -30,8 +30,8 @@ export function securityImpact(live: ImpactSide, draft: ImpactSide, known: Perso
       const condition = change.tuple.conditions.length ? " " + text(when(words, change.tuple, change.tuple.conditions), 240) : ""
       ;(change.kind === "gain" ? widening : narrowing).push((change.kind === "gain" ? "Gain · " : "Lose · ") + head + condition)
     } else {
-      const was = change.before.map(set => when(before, change.tuple, set)).sort(byText).join(" or ")
-      const line = " · " + head + " · was " + text(was, 160) + ", now " + text(when(after, change.tuple, change.tuple.conditions), 160)
+      const state = (words: typeof after, sets: readonly Condition[][]) => text(sets.map(set => when(words, change.tuple, set)).sort(byText).join(" or "), 160)
+      const line = " · " + head + " · was " + state(before, change.before) + ", now " + state(after, change.after)
       ;(change.kind === "loosen" ? widening : narrowing).push((change.kind === "loosen" ? "Loosen" : "Tighten") + line)
     }
   }

@@ -515,7 +515,7 @@ component ViewRows
               if mode != "" and page.writable
                 ReviewEditor(pin=page.pin, identity=identity, rowKey=item.key, value=draftText, editDraft=editDraft, mode=mode, heading=item.heading, cancel=stopReview, saved=complete)
               column gap=16 min-width=0
-                row role="tablist" aria-label=item.heading gap=22 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+                row role="tablist" aria-label=item.heading background-color="transparent" gap=22 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
                   button role="tab" class=ViewTab id=`row-overview-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("overview") aria-selected=(panel == "overview") color=(panel == "overview" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "overview" ? "ink.primary" : "transparent") testId="show-overview"
                     text t("Overview")
                   button role="tab" class=ViewTab id=`row-source-${item.key}` aria-controls=`report-panel-${item.key}` press=seePanel("source") aria-selected=(panel == "source") color=(panel == "source" ? "ink.primary" : "ink.muted") border-bottom-color=(panel == "source" ? "ink.primary" : "transparent") testId="show-source"

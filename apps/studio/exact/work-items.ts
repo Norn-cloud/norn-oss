@@ -82,6 +82,7 @@ export type CellRow = {
   version: number
   values: Record<string, unknown>
   state: string
+  masked?: string[]
   revealable?: string[]
 }
 
@@ -127,7 +128,7 @@ export type WorkHighlight = { id: string; label: string; value: string; tone?: T
 export type WorkEvent = { label: string; value: string; amount?: string; by?: string; at?: string }
 export type WorkProgress = { id: string; label: string; state: "done" | "current" | "upcoming" }
 
-export type Reveal = { label: string; objectType: string; id: string; version: number; property: string }
+export type Reveal = { label: string; objectType: string; id: string; version: number; property: string; purpose?: string }
 
 export type WorkItem = {
   id: string

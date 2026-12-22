@@ -106,9 +106,8 @@ describe("declared claims", () => {
       const english = ["Approve · Prior approval by Submit for review. " + claimWording + ".", "Approve · Emergency stop. " + claimWording + "."]
       const arabic = ["Approve · موافقة مسبقة من Submit for review. " + arabicClaim + ".", "Approve · إيقاف طارئ. " + arabicClaim + "."]
       const page = h.view("separation", "", app)
-      expect(page.notes).toEqual(english)
+      expect(page.notes).toEqual([])
       const local = localizeBehavior(page, "ar")
-      expect(local.notes).toEqual(arabic)
       const listed = (panel: typeof page) => panel.rows.filter(row => row.id.startsWith("rule:")).map(row => [row.label, row.detail])
       expect(listed(page)).toEqual([["Prior approval · Approve", english[0]!], ["Emergency stop · Approve", english[1]!]])
       expect(listed(local)).toEqual([["موافقة مسبقة · Approve", arabic[0]!], ["إيقاف طارئ · Approve", arabic[1]!]])

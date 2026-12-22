@@ -40,8 +40,12 @@ test("duties, people, groups and the duty grid name access that comes only from 
   expect(people.notes.find(note => note.startsWith("Company authority · "))).toContain("Auditor · Requests")
   await h.run("groups", "+", "save", { label: "Reviewers", key: "reviewers" }, app)
   expect(h.view("groups", "reviewers", app).fields.find(field => field.key === "duty")!.options.find(option => option.id === "auditor")!.label).toBe(reach)
+  const columns = (section: string) => h.view(section, "@", app).matrices[0]!.actions.map(action => action.label)
+  expect(columns("people")).toEqual(columns("security"))
   const grid = h.view("grants", "@", app)
-  expect(grid.matrices[0]!.actions.find(action => action.id === "auditor")).toMatchObject({ label: reach })
+  for (const row of grid.matrices[0]!.rows)
+    expect(grid.fields.filter(field => field.hint === row.id).map(field => field.label)).toEqual(grid.matrices[0]!.actions.map(action => action.label))
+  expect(grid.matrices[0]!.actions.find(action => action.id === "auditor")).toMatchObject({ label: "Auditor · Requests" })
   expect(grid.matrices[0]!.actions.find(action => action.id === "auditor")!.detail).toContain("Approve in Requests")
 }), 60_000)
 
@@ -69,4 +73,29 @@ test("object governance lists markings on the whole record and inherited fields"
   expect(governance.markedFields.map(field => [field.fieldLabel, field.marking, field.revealedBy])).toEqual([
     ["Every record", "depot.whole", "Duty viewer"], ["Code", "depot.codes", ""], ["Label", "depot.whole", "Duty viewer"]])
   expect(governance.columns.map(column => column.id)).toContain("reveal:depot.whole")
+}, 60_000)
+
+test("two roles with one name are told apart wherever access is granted or read", () => using(async h => {
+  await h.run("apps", "+records", "create", { title: "Orders", workflow: "approval" })
+  const page = h.view("security", "policy:audit", app)
+  const labels = page.fields.map(field => field.label)
+  expect(labels.filter((label, index) => labels.indexOf(label) !== index)).toEqual([])
+  expect(labels).toContain("Approve · Reviewer (Requests)")
+  expect(labels).toContain("Approve · Reviewer (Orders)")
+  expect(h.view("security", "@", app).notes).toContain("Reviewer (Requests) can approve in Requests.")
+  expect(h.view("security", "@", app).notes.some(note => note.startsWith("Reviewer (Orders) "))).toBe(false)
+}), 60_000)
+
+test("a policy whose members come from the model is not called missing", () => {
+  const h = studioHarness()
+  return (async () => {
+    await h.run("apps", "+records", "create", { title: "Requests", workflow: "approval" })
+    await h.run("ontology", "+", "save", { namespace: "quality", access: "__new__", accessId: "reader", readerRoles: ns + "_editor" })
+    await h.run("ontology", "quality/object/+", "save", { name: "Inspection" })
+    await h.run("ontology", "quality/object/Inspection/implements/+", "create", { interface: "core.Process" })
+    const page = h.view("security", "@", "domain/quality")
+    expect(page.notes.some(note => note.includes("not declared yet"))).toBe(false)
+    expect(page.notes).toContain("Actions on Quality run under the policy quality.reader. Its members come from the model: Editor. Add it here to grant single actions, reveals or conditions.")
+    expect(page.matrices[0]!.rows[0]!.detail).toBe(ns + "_editor · reader")
+  })().finally(() => h.close())
 }, 60_000)

@@ -13,6 +13,7 @@ import { groups } from "./studio-groups.ts"
 import { decisions } from "./studio-decisions.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 import { dutyGrid } from "./studio-duty-grid.ts"
+import { dutyAccess } from "./duty-access.ts"
 import { modelRoles, people, accessMatrix, inspectPerson } from "./studio-access.ts"
 import { templateRules } from "./studio-template-rules.ts"
 import { templateWorkflow } from "./studio-template-flow.ts"
@@ -33,7 +34,7 @@ import { apps, definitions, page } from "./studio-pages.ts"
 import { securityDisclosure, securityMarkings, securityPolicies, securitySeparation } from "./studio-security.ts"
 import { securityImpact } from "./security-impact.ts"
 import { draftRelation } from "./studio-compile.ts"
-import { isOverlay, readSecurity, repairSecurity, securityDamage } from "../exact/security-model.ts"
+import { isOverlay, readSecurity, protectedRules, repairable, repairSecurity, securityDamage } from "../exact/security-model.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -57,7 +58,7 @@ export type StudioHost = {
   test: TestSession
 }
 
-function preview(f: Form, ctx: Context, {store,test}: StudioHost) {
+function preview(f: Form, ctx: Context, {dir,store,test}: StudioHost) {
   const {editor,people,project} = ctx
   const {stamp} = f.panel
   const effective = companyGrants(project)
@@ -69,11 +70,8 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost) {
   const person = people.find(p => p.id === id)!
   const grants = effective.filter(g => g.user === id)
   f.heading(person.name,"Uses this person’s draft assignments. Your signed-in account stays the same.")
-  f.note(...grants.map(({duty})=>{
-    const label=project.duties.find(item=>item.id===duty)?.label ?? duty
-    const objects=project.objects.filter(object=>Object.values(object.bindings).includes(duty))
-    return [label,duty,objects.map(object=>object.name).join(", ") || "No linked objects"].join(" · ")
-  }))
+  const access = dutyAccess(dir,project)
+  f.note(...grants.map(({duty})=>access.label(duty)))
   if (test.person && test.stamp === stamp) f.action("switch","Continue as " + person.name,() => {
     test.switch(person)
     return {readOnly:true,restart:true}
@@ -263,8 +261,9 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
   if (damaged) {
     f.heading("This draft needs repair","Studio refuses to open a draft whose access rules it cannot enforce exactly.")
-    f.note(damaged,"Repair removes only the members, access policy or grants that cause this, and lists what it removed. It never removes a separation rule or a marking. Discard returns to the published release.")
-    if (editor.assign) f.action("repair-access","Remove the grants Studio cannot enforce",() => {
+    const fixable = repairable(project)
+    f.note(damaged,!fixable ? protectedRules + " Discard returns to the published release." : "Repair removes only the members, access policy or grants that cause this, and lists what it removed. It never removes a separation rule or a marking. Discard returns to the published release.")
+    if (editor.assign && fixable) f.action("repair-access","Remove the grants Studio cannot enforce",() => {
       const removed = repairSecurity(project)
       const left = securityDamage(project)
       if (left) throw Error("Repair could not fix this draft. Discard it instead. " + left)

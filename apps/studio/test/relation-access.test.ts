@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { securityDomain } from "../exact/security-model.ts"
+import { modelRole } from "../exact/blueprint.ts"
 import { recordsAdapter, relationAccess } from "../exact/records.ts"
 import { draftRelation } from "../scripts/studio-compile.ts"
 import { projectOf, resolveApps } from "../scripts/studio-ontology.ts"
@@ -34,6 +35,25 @@ test("Work offers a record step to a role granted it only through an authored po
   expect(await offered(["duty_scoped"], "bob", "Alpha")).toEqual(["approve"])
   expect(await offered(["duty_scoped"], "bob", "Beta")).toEqual([])
   expect(await offered(["duty_auditor"], "bob", "Beta", recordsAdapter(app))).toEqual([])
+}, 60_000)
+
+test("Work names a private field, offers its reveal, and never edits over a value the person cannot see", async () => {
+  const { project, source } = records()
+  const app = resolveApps(project)[0]!
+  const amount = { key: "amount", label: "Amount", kind: "int" as const, required: true }
+  app.model.fields.push(amount)
+  const show = async (row: { values: Record<string, unknown>; masked?: string[]; revealable?: string[] }) => {
+    const page = await recordsAdapter(app).load({ actor: "user:alice", practice: false,
+      roles: app.model.roles.map(role => modelRole(app, role.key)), read: async () => [{ id: "r1", version: 4, state: "", ...row,
+        values: { name: "Alpha", stage: app.model.initial, created_by: "user:bob", updated_by: "user:bob", revision: 1, ...row.values } }] })
+    const item = page.rows[0]!
+    return { fact: item.facts.find(fact => fact.label === "Amount")?.value, reveals: item.reveals ?? [], edits: item.offers.some(offer => offer.id === "edit-record") }
+  }
+  expect(await show({ values: { amount: 7 } })).toEqual({ fact: "7", reveals: [], edits: true })
+  expect(await show({ values: {}, masked: ["amount"] })).toEqual({ fact: "Private", reveals: [], edits: false })
+  expect(await show({ values: {}, masked: ["amount", "label"], revealable: ["amount", "label"] })).toEqual({ fact: "Private", edits: false,
+    reveals: [{ label: "Reveal Amount", objectType: source + ".Record", id: "r1", version: 4, property: "amount", purpose: "Review Amount" }] })
+  expect(await show({ values: { amount: 7 }, masked: [], revealable: [] })).toEqual({ fact: "7", reveals: [], edits: true })
 }, 60_000)
 
 test("the gateway admits actions and object reads from the compiled relation", () => {
