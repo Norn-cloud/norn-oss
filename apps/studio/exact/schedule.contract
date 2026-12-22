@@ -179,7 +179,7 @@ component Schedule
     phoneCol = -1
     act(ScheduleEvent(kind="range", id="", row="", start="", end="", from=from, days=days, step=""))
   action spanned(id: string)
-    range((id == "1" and schedule.todayCol >= 0 ? schedule.today : schedule.from), (id == "1" ? 1 : id == "7" ? 7 : 14))
+    range((schedule.todayCol >= 0 ? schedule.today : schedule.from), (id == "1" ? 1 : id == "7" ? 7 : 14))
   action moved(x: number, y: number, e: ScrollEvent)
     offset = y
     port = e.clientHeight
