@@ -390,6 +390,7 @@ component SchedulePage
                     text t("Only a trial: a schedule made this way can’t be sent.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 column gap="space.xs" flex="1 1 18rem" min-width=0
                   text t("Always kept: {rest} hours of rest, weekly and night limits, skills, leave and unavailable times.", rest=plan.rest) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  text t("People, skills and limits come from the schedule’s own list of employees. Other staff records are not linked to it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-people-note"
                   text (plan.seesPay ? t("Making a schedule opens {count} pay rates to work out the cost. Each opening is recorded.", count=plan.people) : t("You can’t see pay, so schedules are compared by overtime hours.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-pay-note"
                   text (plan.seesPay ? t("Counted here: night hours cost {night}% more and overtime {over}% more. Weekend: {days}.", night=plan.nightMore, over=plan.overMore, days=plan.weekend) : t("Counted as the weekend: {days}.", days=plan.weekend)) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="schedule-premium-note"
             if plan.outcome == "impossible" and cells == ""

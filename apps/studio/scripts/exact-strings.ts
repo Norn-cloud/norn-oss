@@ -15,6 +15,7 @@ export const messages = {
   "Show the steps": "عرض الخطوات",
   "The move was refused when checked against the live rules.": "رُفض النقل عند التحقق منه وفق القواعد السارية.",
   "People on shift": "الأشخاص في الوردية",
+  "People, skills and limits come from the schedule’s own list of employees. Other staff records are not linked to it.": "الأشخاص والمهارات والحدود من قائمة الموظفين الخاصة بالجدول. سجلات الموظفين الأخرى غير مرتبطة بها.",
   "1 place stays open. Say why before you send it.": "يبقى مكان واحد شاغرًا. اذكر السبب قبل الإرسال.",
   "1 shift breaks a rule now": "وردية واحدة تخالف قاعدة الآن",
   "A late shift has no transport home.": "لا توجد وسيلة نقل للعودة بعد وردية متأخرة.",
