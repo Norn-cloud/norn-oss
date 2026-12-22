@@ -25,6 +25,8 @@ use super::serve_units::{BackupArgs, InitSystemdArgs, execute_backup, execute_in
 use super::serve_wal::{WalCheckpointPolicy, WalCheckpointer};
 
 mod drive;
+mod service_plan;
+mod service_units;
 
 pub(super) const DEFAULT_BIND: &str = "127.0.0.1:4040";
 pub(super) const CELL_DB: &str = "cell.db";
@@ -48,6 +50,8 @@ enum ServeAction {
     Drive(drive::DriveArgs),
     #[doc = " Print (or write with --out) systemd --user units for a self-hosted cell."]
     InitSystemd(InitSystemdArgs),
+    #[command(about = "Check that production can run independently of collectors")]
+    CheckServices(service_plan::CheckServicesArgs),
     #[doc = " Copy `<data-dir>/cell.db` into `<data-dir>/backups/` with the online `SQLite` backup API."]
     Backup(BackupArgs),
 }
@@ -231,6 +235,10 @@ pub(crate) fn execute_serve(args: &ServeArgs) -> CommandOutput {
         return match action {
             ServeAction::InitSystemd(init) => execute_init_systemd(init),
             ServeAction::Backup(backup) => execute_backup(backup),
+            ServeAction::CheckServices(check) => match service_plan::check(check) {
+                Ok(stdout) => CommandOutput::ok(stdout),
+                Err(message) => CommandOutput::usage_or_io_error(&message),
+            },
             ServeAction::Drive(args) => match drive::run(args) {
                 Ok(()) => CommandOutput::ok(String::new()),
                 Err(message) => CommandOutput::usage_or_io_error(&message),
