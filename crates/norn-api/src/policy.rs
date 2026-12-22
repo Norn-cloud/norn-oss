@@ -271,29 +271,38 @@ fn action_slice_read(
     }
 }
 
+fn target_readable(
+    snapshot: &PolicySnapshot,
+    read_caller: &ReadCaller<'_>,
+    scope: &norn_kernel::authz::ScopeKey,
+    request: &ActionAuthzRequest<'_>,
+    values: Option<&norn_ir::RuntimeObject>,
+) -> bool {
+    action_slice_read(
+        snapshot,
+        read_caller,
+        scope,
+        request.target.object_type.as_str(),
+        &request.target.key,
+        ReadCapability::Values,
+        values,
+    )
+    .is_ok()
+}
+
 fn outside_read_scope(
     snapshot: &PolicySnapshot,
     read_caller: &ReadCaller<'_>,
     scope: &norn_kernel::authz::ScopeKey,
     request: &ActionAuthzRequest<'_>,
 ) -> bool {
-    let object_type = request.target.object_type.as_str();
-    let reads = |values| {
-        action_slice_read(
-            snapshot,
-            read_caller,
-            scope,
-            object_type,
-            &request.target.key,
-            ReadCapability::Values,
-            values,
-        )
-        .is_ok()
-    };
-    request.target_values.is_some()
-        && snapshot.declared_reads.is_caller_scoped(object_type)
+    let reads = |values| target_readable(snapshot, read_caller, scope, request, values);
+    snapshot
+        .declared_reads
+        .is_caller_scoped(request.target.object_type.as_str())
         && reads(None)
         && !reads(request.target_values)
+        && request.target_values.is_some()
 }
 
 fn permits_marking(rules: &[AccessRule], actor_id: &str, marking_id: &str) -> bool {
@@ -816,6 +825,39 @@ impl Authorizer for PolicyEngine {
                 reason: codes::AUTHZ_DENIED.into(),
             })
         }
+    }
+
+    fn refuses_caller(&self, request: &ActionAuthzRequest<'_>) -> bool {
+        let snapshot = self.snapshot();
+        let Some(caller) = current_caller(request.actor).filter(|_| !snapshot.fail_closed) else {
+            return true;
+        };
+        !snapshot
+            .declared_actions
+            .admits_caller(&action_read_caller(&caller), request)
+    }
+
+    fn hides_target(&self, request: &ActionAuthzRequest<'_>) -> bool {
+        let snapshot = self.snapshot();
+        let (Some(caller), Some(scope)) = (
+            current_caller(request.actor),
+            actions::scope_key_from_map(request.scope),
+        ) else {
+            return true;
+        };
+        let unscoped = !snapshot
+            .declared_reads
+            .is_caller_scoped(request.target.object_type.as_str())
+            && !snapshot
+                .declared_actions
+                .scopes_rows(&request.action.action_id);
+        !target_readable(
+            &snapshot,
+            &action_read_caller(&caller),
+            &scope,
+            request,
+            request.target_values,
+        ) && !unscoped
     }
 
     fn action_read_type(

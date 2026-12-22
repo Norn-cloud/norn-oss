@@ -3,12 +3,12 @@ use super::{
     ScopeQuery, SqlEngine, collection, locked, not_found, permitted, row_readable,
 };
 use crate::privacy::MarkingCatalog;
+use norn_ir::RuntimeValue;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use utoipa::ToSchema;
 
-const LIMIT: u64 = 32;
-const MAX_DAYS: usize = 32;
+const LIMIT: usize = 32;
 pub(super) const MAX_PARTIAL_VERSIONS: u64 = 1024;
 pub(super) const DAY_MS: u64 = 86_400_000;
 
@@ -19,8 +19,10 @@ pub struct ObjectLineage {
     id: String,
     versions: Vec<FieldChanges>,
     truncated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     partial: bool,
-    days: Vec<DayChanges>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    days: Option<Vec<DayChanges>>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -50,10 +52,10 @@ struct FoundSource {
 }
 
 impl FoundSource {
-    fn among(mut self, changed: &[String]) -> (Option<ReportedSource>, bool) {
+    fn among(mut self, changed: &BTreeSet<String>) -> (Option<ReportedSource>, bool) {
         self.source
             .fields
-            .retain(|field, _| changed.binary_search(field).is_ok());
+            .retain(|field, _| changed.contains(field));
         if self.shown {
             (
                 (!self.source.fields.is_empty()).then_some(self.source),
@@ -279,15 +281,6 @@ pub(super) fn protection<E: SqlEngine>(
     Ok((!hidden).then_some(Protection { withheld, marked }))
 }
 
-fn too_long() -> Refusal {
-    Refusal::new(
-        http::StatusCode::PAYLOAD_TOO_LARGE,
-        "object.history_too_long",
-        "the record has too many versions to show a history with protected fields withheld",
-        "ask for the grant that reveals the protected fields, which reads the latest versions only",
-    )
-}
-
 pub(super) fn calendar_day(day: u64) -> Result<String, Refusal> {
     let (year, month, date) = i64::try_from(day)
         .ok()
@@ -296,38 +289,123 @@ pub(super) fn calendar_day(day: u64) -> Result<String, Refusal> {
     Ok(format!("{year:04}-{month:02}-{date:02}"))
 }
 
-fn by_day(
-    changes: Vec<FieldChanges>,
-    withheld: &BTreeSet<String>,
-) -> Result<(Vec<DayChanges>, bool), Refusal> {
-    let mut days = BTreeMap::<u64, BTreeSet<String>>::new();
-    for change in changes {
-        let mut visible = change
-            .changed_properties
-            .into_iter()
-            .filter(|field| !withheld.contains(field))
-            .peekable();
-        if visible.peek().is_some() {
-            days.entry(change.logical_time.div_euclid(DAY_MS))
-                .or_default()
-                .extend(visible);
+struct Seen {
+    values: BTreeMap<String, RuntimeValue>,
+    changes: FieldChanges,
+    source: Option<FoundSource>,
+    hidden: BTreeSet<String>,
+}
+
+struct Entry {
+    changes: FieldChanges,
+    source: Option<FoundSource>,
+    changed: BTreeSet<String>,
+    veiled: bool,
+}
+
+struct Walk<'a> {
+    names: Vec<&'a String>,
+    partial: bool,
+    held: BTreeMap<&'a String, (u64, Option<RuntimeValue>)>,
+    open: VecDeque<Entry>,
+}
+
+impl<'a> Walk<'a> {
+    fn new(current: &'a BTreeMap<String, RuntimeValue>, protected: &BTreeSet<String>) -> Self {
+        Self {
+            names: current
+                .keys()
+                .filter(|name| !protected.contains(*name))
+                .collect(),
+            partial: !protected.is_empty(),
+            held: BTreeMap::new(),
+            open: VecDeque::new(),
         }
     }
-    let truncated = days.len() > MAX_DAYS;
-    let days = days
-        .into_iter()
-        .rev()
-        .take(MAX_DAYS)
-        .map(|(day, changed)| {
-            Ok(DayChanges {
-                day: calendar_day(day)?,
-                changed_properties: changed.into_iter().collect(),
-                withheld_properties: withheld.iter().cloned().collect(),
-            })
-        })
-        .collect::<Result<_, Refusal>>()?;
-    Ok((days, truncated))
+
+    fn older(&mut self, seen: Option<Seen>) -> Vec<FieldChanges> {
+        let veiled = seen.as_ref().is_none_or(|seen| !seen.hidden.is_empty());
+        if veiled && let Some(newer) = self.open.back_mut() {
+            newer.veiled = true;
+        }
+        let Some(seen) = seen else {
+            return Vec::new();
+        };
+        let version = seen.changes.version;
+        for &name in &self.names {
+            if seen.hidden.contains(name) {
+                continue;
+            }
+            let value = seen.values.get(name).cloned();
+            let newer = self.held.insert(name, (version, value.clone()));
+            if let Some((at, newer)) = newer
+                && newer != value
+            {
+                mark(&mut self.open, at, name);
+            }
+        }
+        self.open.push_back(Entry {
+            changes: seen.changes,
+            source: seen.source,
+            changed: BTreeSet::new(),
+            veiled,
+        });
+        let unsettled = self.held.values().map(|(at, _)| *at).max();
+        self.settle(unsettled.unwrap_or(version))
+    }
+
+    fn oldest(&mut self) -> Vec<FieldChanges> {
+        for (name, (at, value)) in std::mem::take(&mut self.held) {
+            if value.is_some() {
+                mark(&mut self.open, at, name);
+            }
+        }
+        self.settle(0)
+    }
+
+    fn settle(&mut self, unsettled: u64) -> Vec<FieldChanges> {
+        let settled = self
+            .open
+            .iter()
+            .take_while(|entry| entry.changes.version > unsettled)
+            .count();
+        let partial = self.partial;
+        self.open
+            .drain(..settled)
+            .filter_map(|entry| entry.settle(partial))
+            .collect()
+    }
 }
+
+fn mark(open: &mut VecDeque<Entry>, version: u64, name: &str) {
+    let found = open
+        .iter_mut()
+        .rev()
+        .find(|entry| entry.changes.version == version);
+    if let Some(entry) = found {
+        entry.changed.insert(name.to_owned());
+    }
+}
+
+impl Entry {
+    fn settle(self, partial: bool) -> Option<FieldChanges> {
+        let Self {
+            mut changes,
+            source,
+            changed,
+            veiled,
+        } = self;
+        if changed.is_empty() && (veiled || partial) {
+            return None;
+        }
+        (changes.reported_source, changes.reported_source_hidden) =
+            source.map_or((None, false), |found| found.among(&changed));
+        changes.changed_properties = changed.into_iter().collect();
+        Some(changes)
+    }
+}
+
+type Pin = Option<(u64, Option<(u64, u64)>)>;
 
 struct History<'a, E: SqlEngine> {
     host: &'a DevHost<E>,
@@ -349,66 +427,131 @@ impl<E: SqlEngine> History<'_, E> {
             )
     }
 
-    fn scan(
-        &self,
-        start: &mut Option<(u64, Option<(u64, u64)>)>,
-        baseline: u64,
-        sources: bool,
-    ) -> Result<(Vec<FieldChanges>, BTreeSet<String>), Refusal> {
+    fn seen(&self, start: &mut Pin, version: u64, sources: bool) -> Result<Option<Seen>, Refusal> {
         let current = self.current;
-        let mut withheld = BTreeSet::new();
-        let mut previous = None::<ObjectRecord>;
-        let mut versions = Vec::new();
-        for version in baseline.max(1)..=current.version {
-            let (row, body, source, hidden) = locked(self.host, self.access, start, |reader| {
-                let (row, receipt, found) = read_version(reader, current, version, self.revealed)?;
-                let source = if sources {
-                    reported_source(reader, &row, &receipt, self.revealed)?
-                } else {
-                    None
-                };
-                Ok((row, receipt.body, source, found.withheld))
-            })?;
-            if !self.readable(&row) {
+        let (object_type, id) = (current.object_type.as_str(), current.id.as_str());
+        let seen = locked(self.host, self.access, start, |reader| {
+            let row = reader
+                .object_at_version(MAIN_WORLD, object_type, id, version)
+                .map_err(|_error| not_found())?;
+            if version == current.version && row.as_ref() != Some(current) {
                 return Err(not_found());
             }
-            withheld.extend(hidden);
-            if version > baseline {
-                let changed_properties: Vec<String> = current
-                    .values
-                    .keys()
-                    .filter(|key| {
-                        row.values.get(*key) != previous.as_ref().and_then(|p| p.values.get(*key))
-                    })
-                    .cloned()
-                    .collect();
-                let (reported_source, reported_source_hidden) =
-                    source.map_or((None, false), |found| found.among(&changed_properties));
-                versions.push(FieldChanges {
-                    version,
-                    commit: body.commit_seq,
-                    logical_time: body.logical_time,
-                    definitions_version: body.definitions_version,
-                    changed_properties,
-                    reported_source,
-                    reported_source_hidden,
-                });
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            if row.object_type != object_type || row.id != id || row.version != version {
+                return Err(not_found());
             }
-            previous = Some(row);
+            let Some(found) = protection(reader, &row, Some(version), self.revealed)? else {
+                return Ok(None);
+            };
+            let receipt = reader
+                .receipt_for_fact_version(MAIN_WORLD, object_type, id, version)
+                .map_err(|_error| not_found())?;
+            let source = if sources {
+                reported_source(reader, &row, &receipt, self.revealed)?
+            } else {
+                None
+            };
+            let changes = FieldChanges {
+                version: row.version,
+                commit: receipt.body.commit_seq,
+                logical_time: receipt.body.logical_time,
+                definitions_version: receipt.body.definitions_version,
+                changed_properties: Vec::new(),
+                reported_source: None,
+                reported_source_hidden: false,
+            };
+            Ok(Some((row, changes, source, found.withheld)))
+        })?;
+        Ok(seen.filter(|(row, _, _, _)| self.readable(row)).map(
+            |(row, changes, source, hidden)| Seen {
+                values: row.values,
+                changes,
+                source,
+                hidden,
+            },
+        ))
+    }
+
+    fn walk(
+        &self,
+        start: &mut Pin,
+        protected: &BTreeSet<String>,
+        mut take: impl FnMut(FieldChanges) -> bool,
+    ) -> Result<(), Refusal> {
+        let mut walk = Walk::new(&self.current.values, protected);
+        if walk.partial && walk.names.is_empty() {
+            return Ok(());
         }
-        Ok((versions, withheld))
+        for version in (1..=self.current.version).rev() {
+            let seen = self.seen(start, version, !walk.partial)?;
+            for changes in walk.older(seen) {
+                if !take(changes) {
+                    return Ok(());
+                }
+            }
+        }
+        for changes in walk.oldest() {
+            if !take(changes) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn versions(&self, start: &mut Pin) -> Result<(Vec<FieldChanges>, bool), Refusal> {
+        let (mut versions, mut truncated) = (Vec::new(), false);
+        self.walk(start, &BTreeSet::new(), |changes| {
+            truncated = versions.len() == LIMIT;
+            if !truncated {
+                versions.push(changes);
+            }
+            !truncated
+        })?;
+        Ok((versions, truncated))
+    }
+
+    fn days(
+        &self,
+        start: &mut Pin,
+        protected: &BTreeSet<String>,
+    ) -> Result<(Vec<DayChanges>, bool), Refusal> {
+        let (mut days, mut truncated) = (BTreeMap::<u64, BTreeSet<String>>::new(), false);
+        self.walk(start, protected, |changes| {
+            let day = changes.logical_time.div_euclid(DAY_MS);
+            truncated = days.len() == LIMIT && !days.contains_key(&day);
+            if !truncated {
+                days.entry(day)
+                    .or_default()
+                    .extend(changes.changed_properties);
+            }
+            !truncated
+        })?;
+        let days = days
+            .into_iter()
+            .rev()
+            .map(|(day, changed)| {
+                Ok(DayChanges {
+                    day: calendar_day(day)?,
+                    changed_properties: changed.into_iter().collect(),
+                    withheld_properties: protected.iter().cloned().collect(),
+                })
+            })
+            .collect::<Result<_, Refusal>>()?;
+        Ok((days, truncated))
     }
 }
 
 #[utoipa::path(get, path = "/v1/objects/{type}/{id}/lineage", operation_id = "get_object_lineage",
     params(ScopeQuery, ("type" = String, Path), ("id" = String, Path)),
     responses(
-        (status = 200, description = "Changes to current properties across the latest 32 proven versions, newest first. Reported sources are declarations from the same committed action, not independent source verification. `reportedSource` is shown when the caller may see every property it lists and every property the inputs of that action filled, on any record. Otherwise it is null, and `reportedSourceHidden` is true when the caller may see at least one of the listed properties that changed. A source can also contain a value that the action saved in no property. No property protects that value, so do not put private values in a source. Historical values are omitted. When the caller may not see every property, `partial` is true, `versions` is empty and `days` lists the latest 32 UTC days on which a visible property changed. `withheldProperties` names the protected properties and is the same for every day; it does not say whether one changed. Changes to protected properties are left out.", body = ObjectLineage),
+        (status = 200, description = "Changes to the current properties the caller may see, newest first. `versions` lists the latest 32 versions, and `truncated` is true when there are older ones. A value is compared with the last earlier value the caller may see. A version that the caller may not see, or that changed only withheld values, is left out without notice. Reported sources are declarations from the same committed action, not independent source verification. `reportedSource` is shown when the caller may see every property it lists and every property the inputs of that action filled, on any record. Otherwise it is null, and `reportedSourceHidden` is true when the caller may see at least one of the listed properties that changed. A source can also contain a value that the action saved in no property. No property protects that value, so do not put private values in a source. Historical values are omitted. When the caller may not see every current property, `partial` is true, `versions` is empty and `days` lists the latest 32 UTC days on which a visible property changed. `withheldProperties` names the current protected properties and is the same for every day; it does not say whether one changed. `partial` and `days` are absent otherwise.", body = ObjectLineage),
         (status = 400, description = "Invalid request", body = Refusal),
         (status = 403, description = "Scope or authority denied", body = Refusal),
         (status = 404, description = "Object or its evidence unavailable", body = Refusal),
-        (status = 409, description = "Snapshot moved", body = Refusal),
-        (status = 413, description = "The record has more than 1024 versions and some properties are withheld from the caller (`object.history_too_long`)", body = Refusal)
+        (status = 409, description = "Snapshot moved", body = Refusal)
     )
 )]
 pub fn get_object_lineage<E: SqlEngine>(
@@ -463,18 +606,121 @@ pub fn get_object_lineage<E: SqlEngine>(
         days,
     };
     if protected.is_empty() {
-        let baseline = current.version.saturating_sub(LIMIT);
-        let (mut versions, withheld) = history.scan(&mut start, baseline, true)?;
-        if withheld.is_empty() {
-            versions.reverse();
-            return Ok(document(versions, Vec::new(), false, baseline > 0));
+        let (versions, truncated) = history.versions(&mut start)?;
+        return Ok(document(versions, None, false, truncated));
+    }
+    let (days, truncated) = history.days(&mut start, &protected)?;
+    Ok(document(Vec::new(), Some(days), true, truncated))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{FieldChanges, LIMIT, Seen, Walk};
+    use hegel::generators as gs;
+    use norn_ir::RuntimeValue;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    const NAMES: [&str; 2] = ["left", "right"];
+
+    type Version = (bool, [(i64, bool); 2]);
+
+    fn shown(history: &[Version], protected: &BTreeSet<String>) -> Vec<(u64, Vec<String>)> {
+        let current: BTreeMap<String, RuntimeValue> = NAMES
+            .map(|name| (name.to_owned(), RuntimeValue::Null))
+            .into();
+        let mut walk = Walk::new(&current, protected);
+        let mut found = Vec::new();
+        let numbered: Vec<_> = (1_u64..).zip(history).collect();
+        for (version, (opaque, fields)) in numbered.into_iter().rev() {
+            let named = NAMES.iter().zip(fields);
+            let seen = Seen {
+                values: named
+                    .clone()
+                    .map(|(name, (value, _))| ((*name).to_owned(), (*value).into()))
+                    .collect(),
+                changes: FieldChanges {
+                    version,
+                    commit: version,
+                    logical_time: version,
+                    definitions_version: 1,
+                    changed_properties: Vec::new(),
+                    reported_source: None,
+                    reported_source_hidden: false,
+                },
+                source: None,
+                hidden: named
+                    .filter(|(_, (_, hidden))| *hidden)
+                    .map(|(name, _)| (*name).to_owned())
+                    .collect(),
+            };
+            found.extend(walk.older((!opaque).then_some(seen)));
+        }
+        found.extend(walk.oldest());
+        found
+            .into_iter()
+            .map(|change| (change.version, change.changed_properties))
+            .collect()
+    }
+
+    fn expected(history: &[Version], protected: &BTreeSet<String>) -> Vec<(u64, Vec<String>)> {
+        let mut held = BTreeMap::new();
+        let mut found = Vec::new();
+        let hides =
+            |(opaque, fields): &Version| *opaque || fields.iter().any(|(_, hidden)| *hidden);
+        let mut before = false;
+        for (version, entry) in (1_u64..).zip(history) {
+            let (opaque, fields) = entry;
+            let mut changed = Vec::new();
+            for (name, (value, hidden)) in NAMES.iter().zip(fields) {
+                if !opaque
+                    && !hidden
+                    && !protected.contains(*name)
+                    && held.insert(*name, *value) != Some(*value)
+                {
+                    changed.push((*name).to_owned());
+                }
+            }
+            let quiet = before || hides(entry) || !protected.is_empty();
+            if !changed.is_empty() || !quiet {
+                found.push((version, changed));
+            }
+            before = hides(entry);
+        }
+        found.reverse();
+        found
+    }
+
+    #[hegel::test(crate::hegel_cases(256))]
+    fn a_history_is_a_function_of_the_visible_values(tc: hegel::TestCase) {
+        let field = || {
+            norn_testkit::hegel::tuples!(
+                gs::integers::<i64>().min_value(0).max_value(2),
+                gs::booleans()
+            )
+        };
+        let version = norn_testkit::hegel::tuples!(gs::booleans(), field(), field());
+        let drawn: Vec<(bool, (i64, bool), (i64, bool))> =
+            tc.draw(gs::vecs(version).max_size(LIMIT));
+        let history: Vec<Version> = drawn
+            .into_iter()
+            .map(|(opaque, left, right)| (opaque, [left, right]))
+            .collect();
+        for protected in [BTreeSet::new(), BTreeSet::from(["right".to_owned()])] {
+            let found = shown(&history, &protected);
+            assert_eq!(found, expected(&history, &protected), "{history:?}");
+            let revalued: Vec<Version> = history
+                .iter()
+                .map(|(opaque, fields)| {
+                    let mut fields = *fields;
+                    for (name, (value, hidden)) in NAMES.iter().zip(&mut fields) {
+                        if *opaque || *hidden || protected.contains(*name) {
+                            *value = value.saturating_add(7);
+                        }
+                    }
+                    (*opaque, fields)
+                })
+                .collect();
+            assert_eq!(found, shown(&revalued, &protected), "{history:?}");
         }
     }
-    if current.version > MAX_PARTIAL_VERSIONS {
-        return Err(too_long());
-    }
-    let (versions, mut withheld) = history.scan(&mut start, 0, false)?;
-    withheld.extend(protected);
-    let (days, truncated) = by_day(versions, &withheld)?;
-    Ok(document(Vec::new(), days, true, truncated))
 }

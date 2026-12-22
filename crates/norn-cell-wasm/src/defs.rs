@@ -304,6 +304,8 @@ struct ObjectWire {
     name: ObjectTypeName,
     #[serde(default)]
     extends: Option<ObjectTypeName>,
+    #[serde(default)]
+    implements: BTreeSet<String>,
     properties: BTreeMap<String, PropertyWire>,
     #[serde(default)]
     invariants: Vec<RulePayloadV3>,
@@ -400,6 +402,7 @@ pub struct Definitions {
     pub properties: BTreeMap<(ObjectTypeName, String), Vec<MarkingId>>,
     pub types: BTreeMap<(ObjectTypeName, String), CoreType>,
     pub(crate) object_parents: BTreeMap<ObjectTypeName, Option<ObjectTypeName>>,
+    object_interfaces: BTreeMap<ObjectTypeName, BTreeSet<String>>,
     pub(crate) core_references:
         BTreeMap<ObjectTypeName, BTreeMap<String, norn_ir::PropertyTypeName>>,
     pub(crate) laws: BTreeMap<ObjectTypeName, Vec<LocalLaw>>,
@@ -447,6 +450,31 @@ impl Definitions {
     }
 
     #[must_use]
+    pub fn is_a(&self, object_type: &str, ancestor: &str) -> Option<bool> {
+        let known = |name: &str| {
+            self.object_parents
+                .contains_key(&ObjectTypeName(name.to_owned()))
+        };
+        let mut implements = false;
+        let mut next = Some(ObjectTypeName(object_type.to_owned()));
+        for _ in 0..=self.object_parents.len() {
+            let Some(name) = next else {
+                return (!implements || known(ancestor)).then_some(false);
+            };
+            if name.as_str() == ancestor {
+                return Some(true);
+            }
+            let interfaces = self.object_interfaces.get(&name)?;
+            if interfaces.contains(ancestor) {
+                return Some(true);
+            }
+            implements |= !interfaces.is_empty();
+            next = self.object_parents.get(&name)?.clone();
+        }
+        None
+    }
+
+    #[must_use]
     pub fn server_decides(&self, action_id: &str) -> bool {
         self.authz.scoped.contains(action_id)
             || self
@@ -483,6 +511,7 @@ impl Definitions {
         let mut properties = BTreeMap::new();
         let mut types = BTreeMap::new();
         let mut object_parents = BTreeMap::new();
+        let mut object_interfaces = BTreeMap::new();
         let mut core_references = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut refusals = BTreeMap::new();
         let mut decls = Vec::new();
@@ -492,6 +521,7 @@ impl Definitions {
             match definition {
                 DefinitionWire::Object(object) => {
                     object_parents.insert(object.name.clone(), object.extends);
+                    object_interfaces.insert(object.name.clone(), object.implements);
                     let references = core_references.entry(object.name.clone()).or_default();
                     for (name, property) in object.properties {
                         if let Some(reference) = property.named {
@@ -545,6 +575,7 @@ impl Definitions {
             properties,
             types,
             object_parents,
+            object_interfaces,
             core_references,
             laws: BTreeMap::new(),
             unsupported_law_types,

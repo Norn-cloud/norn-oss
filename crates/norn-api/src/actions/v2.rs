@@ -15,7 +15,7 @@ use norn_cell_wasm::{
     REFUSAL_FORMAT, RefusalV2, Snapshot, decide_with_catalog,
 };
 use norn_ir::RuntimeObject;
-use norn_ir::access::AccessIr;
+use norn_ir::access::{AccessIr, PolicyRoot};
 use norn_kernel::authz::ScopeKey;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellCommit, CellHost, CommitError, FactEvent, FactKey,
@@ -32,6 +32,7 @@ use crate::scope::CellScope;
 
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
 const TOKEN_TTL_MS: u64 = 60_000;
+const PERMIT_ATTEMPTS: u8 = 4;
 const RESUBMITTED: &[&str] = &["input", "object", "claimDeltaDigest"];
 
 fn resubmits(call: &ActionCallRecord, msg: &ActionMsg) -> bool {
@@ -270,8 +271,12 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         return Some((StatusCode::OK, rendered));
     }
     let subject = principal.subject.clone();
-    let permitted = message(action, verb, body.as_bytes())
-        .is_ok_and(|msg| hosted.permits(host, &subject, msg, now_ms));
+    let Some((permitted, mut cell)) = permitted_cell(host, || {
+        message(action, verb, body.as_bytes())
+            .is_ok_and(|msg| hosted.permits(host, &subject, msg, now_ms))
+    }) else {
+        return Some(refused(&internal()));
+    };
     let readable = |cell: &Cell<E>, key: &FactKey| key_readable(host, access, &subject, cell, key);
     let caller = Caller {
         principal,
@@ -279,14 +284,30 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
         permitted,
         readable: &readable,
     };
-    let Ok(mut cell) = host.cell() else {
-        return Some(refused(&internal()));
-    };
     Some(
         hosted.dispatch_json(&mut *cell, &caller, path, body.as_bytes(), || {
             may_disclose(host, &subject, action)
         }),
     )
+}
+
+fn head<E: SqlEngine>(cell: &Cell<E>) -> Option<u64> {
+    cell.owner().read().head_commit_seq().ok()
+}
+
+fn permitted_cell<E: SqlEngine>(
+    host: &DevHost<E>,
+    permits: impl Fn() -> bool,
+) -> Option<(bool, crate::host::CellGuard<'_, E>)> {
+    for _ in 0..PERMIT_ATTEMPTS {
+        let before = head(&host.cell().ok()?)?;
+        let permitted = permits();
+        let cell = host.cell().ok()?;
+        if !permitted || head(&cell)? == before {
+            return Some((permitted, cell));
+        }
+    }
+    Some((false, host.cell().ok()?))
 }
 
 fn may_disclose<E: SqlEngine>(host: &DevHost<E>, actor: &str, action_id: &str) -> bool {
@@ -362,7 +383,8 @@ impl SharedV2Pack {
     ) -> Result<Option<Self>, String> {
         let envelopes: Vec<Value> =
             serde_json::from_str(canonical_set).map_err(|error| error.to_string())?;
-        let (mut definitions, mut markings, mut access) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut definitions, mut markings) = (Vec::new(), Vec::new());
+        let (mut access, mut unserved) = (Vec::new(), Vec::new());
         let (mut refusals, mut namespaces) = (BTreeMap::new(), BTreeSet::new());
         for envelope in &envelopes {
             let Some(payload) = envelope.get("payload") else {
@@ -371,12 +393,19 @@ impl SharedV2Pack {
             if let Some(catalog) = payload.get("markings").and_then(Value::as_array) {
                 markings.extend(catalog.iter().cloned());
             }
+            let is_policy = envelope.get("kind").and_then(Value::as_str) == Some("policy");
             let Some(extension) = payload.get("extensions").and_then(|extensions| {
                 extensions.get(norn_kernel::action_commit::v2_exec::V2_EXTENSION)
             }) else {
+                if is_policy
+                    && let PolicyRoot::Access(policy) = serde_json::from_value(payload.clone())
+                        .map_err(|error| error.to_string())?
+                {
+                    unserved.push(policy);
+                }
                 continue;
             };
-            if envelope.get("kind").and_then(Value::as_str) == Some("policy") {
+            if is_policy {
                 let mut policy = payload.clone();
                 if let Some(fields) = policy.as_object_mut() {
                     fields.remove("extensions");
@@ -429,9 +458,22 @@ impl SharedV2Pack {
             "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"authz\":{{\"key\":\"\",\"policies\":{{}}}},\"scope\":{{\"org\":\"__pack__\"}},\"checkerReceipt\":{receipt_json}}}"
         );
         let mut defs = Definitions::from_json(&parse_wire).map_err(|error| error.0)?;
-        let policies = Policies::for_definitions(&defs, &access).map_err(|error| error.0)?;
+        let policies = Policies::for_definitions(&defs, &access)
+            .map_err(|error| error.0)?
+            .scoping(&unserved);
         defs.authz.policies = policies.hashes();
-        defs.authz.scoped = policies.scoped(&defs);
+        let model = if policies.scopes_reads() {
+            let artifacts = crate::kernel_set::retained_artifacts(canonical_set)?;
+            crate::kernel_set::kernel_model(&artifacts).ok()
+        } else {
+            None
+        };
+        defs.authz.scoped = policies.scoped_by(&defs, |object_type, ancestor| {
+            model
+                .as_ref()
+                .filter(|model| model.has_type(object_type))
+                .map(|model| model.is_a(object_type, ancestor))
+        });
         let policies_json =
             serde_json::to_string(&defs.authz.policies).map_err(|e| e.to_string())?;
         let scoped_json = if defs.authz.scoped.is_empty() {

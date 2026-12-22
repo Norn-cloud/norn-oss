@@ -45,6 +45,12 @@ where
     ) -> Result<(), norn_kernel::ActionDenial> {
         self.inner.action(request)
     }
+    fn refuses_caller(&self, request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        self.inner.refuses_caller(request)
+    }
+    fn hides_target(&self, request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        self.inner.hides_target(request)
+    }
     fn action_read(
         &self,
         request: &norn_kernel::ActionReadAuthzRequest<'_>,
