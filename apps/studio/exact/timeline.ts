@@ -4,7 +4,7 @@ import { localDate } from "./record-model.ts"
 export type TimelineInput = { id: string; at: number | string; title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; fold: string; plain?: boolean }
 export type TimelineOptions = {
   now: number; open: readonly string[]; locale: string; foldTitle: (events: readonly TimelineInput[]) => string
-  grouped?: boolean; quiet?: boolean; top?: number
+  grouped?: boolean; quiet?: boolean; seconds?: boolean; top?: number
 }
 export type TimelineKind = "day" | "hour" | "quiet" | "event" | "fold"
 export type TimelineRow = {
@@ -75,7 +75,7 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
     for (const [first, ...rest] of entries) if (first!.at !== null) hours.set(first!.hour, (hours.get(first!.hour) ?? 0) + 1 + rest.length)
     const busy = grouped && list.length >= busyDay && hours.size > 1
     const minutes = new Map<string, number>()
-    if (!grouped) for (const { at } of list) if (at !== null) minutes.set(clock(at), (minutes.get(clock(at)) ?? 0) + 1)
+    if (!grouped && options.seconds !== false) for (const { at } of list) if (at !== null) minutes.set(clock(at), (minutes.get(clock(at)) ?? 0) + 1)
     let hour = -1, oldest: number | null = null
     for (const run of entries) {
       const first = run[0]!, last = run.at(-1)!

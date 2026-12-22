@@ -321,7 +321,7 @@ function overdue(object: GeneratedObject, rows: readonly CellRow[], now: number)
 async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own: readonly CellRow[], next: GeneratedAction | undefined, state: string, context: WorkContext, rows: (type: string) => readonly CellRow[]): Promise<DetailLayers> {
   const typed: Typed = type => model.objects.find(item => item.type === type), locale = context.locale ?? "en"
   const targets = object.fields.flatMap(field => { const link = linkOf(object, field.key); return link && pageOf(model, link.target) ? [link.target] : [] })
-  const wanted = [...new Set([...object.traces.map(trace => trace.type), ...targets, ...incomingOf(model, object).map(item => item.from.type)])].filter(type => type !== object.type && type.startsWith(object.domain + "."))
+  const wanted = [...new Set([...object.traces.map(trace => trace.type), ...targets, ...incomingOf(model, object).map(item => item.from.type), ...object.detail.list ? [object.detail.list.object] : []])].filter(type => type !== object.type && type.startsWith(object.domain + "."))
   const fetched = await Promise.all(wanted.map(async type => [type, await context.read(type).catch((): CellRow[] => [])] as const))
   const extra = new Map(fetched.map(([type, found]) => [type, named(typed(type), found, context.names)]))
   const held = (type: string) => type === object.type ? own : extra.get(type) ?? rows(type)
@@ -370,7 +370,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const incoming = linesOf(model, object, row, held, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), locale)
   return { icon: iconOf(model, object), lead: leadText, leadLabel: lead?.label ?? "", ...shown, visual: locked ? "locked" : shown.visual, bars, secrets: pair, steps,
     dates,
-    lines: incoming.lines,
+    lines: incoming.lines, listed: listedOf(model, object, row, held, locale),
     facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
       trend: trend?.field === key ? trend.data : emptyFigures.trend }))].slice(0, detailLimits.facts),
     events: detailEvents(events, Date.parse(context.clock?.asOf ?? new Date().toISOString()), locale), onward: onwardOf(model, object, row, held, context) }
@@ -428,6 +428,15 @@ function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held
   const field = from.fields.find(item => item.key === trend?.field)
   return { lines: { label: from.plural, page: pageOf(model, from.type), count: rows.length, items: items.slice(0, detailLimits.lines), more: items.slice(detailLimits.lines) },
     trend: trend && field ? { id: from.type + ":" + field.key, label: field.label, value: cellText(field, newest.values[field.key], newest.values, locale), icon: fieldIcon(field, from.detail.icons), initials: "", kind: "text", tone: "", ltr: true, linkType: "", linkId: "", trend: trend.data } : null }
+}
+
+function listedOf(model: MemberModel, object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[], locale: string): DetailLines {
+  const { list } = object.detail, from = list && model.objects.find(item => item.type === list.object), page = from ? pageOf(model, from.type) : ""
+  const state = from?.fields.find(field => field.key === list?.field), note = from?.fields.find(field => field.key === list?.note), own = list && row.values[list.from]
+  if (!list || !from || !page || !state || !note || !own) return noLines
+  const items = held(from.type).filter(item => item.values[list.by] === own && item.values[list.field] === list.value).sort((a, b) => a.id < b.id ? -1 : 1).map((item): DetailLine =>
+    ({ id: item.id, title: titleOf(from, item), code: "", status: "", tone: "", note: cellText(note, item.values[note.key], item.values, locale), amount: "" }))
+  return { label: cellText(state, list.value, {}, locale), page, count: items.length, items: items.slice(0, detailLimits.lines), more: items.slice(detailLimits.lines, detailLimits.lines + detailLimits.more) }
 }
 
 const days = (object: GeneratedObject | undefined, row: CellRow, id: string, locale: string) => (object?.fields ?? []).flatMap(field => {
