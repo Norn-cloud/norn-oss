@@ -40,7 +40,7 @@ fn cardSummary(row: AccessRow, actions: AccessAction[], columnId: string): strin
 
 fn grantCounts(cells: AccessCell[]): string = `${cells.filter(c => c.state == "granted").length} of ${cells.length} granted` + (cells.filter(c => c.state == "constrained").length > 0 ? ` · ${cells.filter(c => c.state == "constrained").length} conditional` : "")
 
-fn dutyStateLabel(current: string, prior: string): string = current == "yes" ? (prior == "yes" ? "Direct" : "Grant pending") : (prior == "yes" ? "Revoke pending" : "Not assigned")
+fn dutyStateLabel(current: string, prior: string): string = current == "yes" ? (prior == "yes" ? t("Direct") : t("Grant pending")) : (prior == "yes" ? t("Revoke pending") : t("Not assigned"))
 
 fn dutyDot(current: string, prior: string): string = current == "yes" ? (prior == "yes" ? "viz.emerald" : "viz.indigo") : (prior == "yes" ? "viz.amber" : "dot.quiet")
 
@@ -55,7 +55,7 @@ component AccessGrant
       text "—" font="type.row" color="ink.faint" aria-label="No grant"
     else
       row gap=5 align-items="center" padding="4px 0" min-width=0
-        image (cell.state == "constrained" ? glyph("lock") : glyph("checkmark")) font-size=13 color=(cell.state == "constrained" ? "ink.amber" : "ink.emerald") aria-hidden=true
+        image (cell.state == "constrained" ? glyph("lock") : glyph("checkmark")) font-size="size.iconControl" color=(cell.state == "constrained" ? "ink.amber" : "ink.emerald") aria-hidden=true
         text cell.label font="type.meta" color=(cell.state == "constrained" ? "ink.amber" : "ink.emerald") overflow-wrap="anywhere"
 
 component AccessMatrixView
@@ -86,10 +86,10 @@ component AccessMatrixView
               width="100%"
       row gap=14 align-items="center" flex-wrap="wrap" aria-label="Grant legend"
         row gap=5 align-items="center"
-          image glyph("checkmark") font-size=12 color="ink.emerald" aria-hidden=true
+          image glyph("checkmark") font-size="size.iconSmall" color="ink.emerald" aria-hidden=true
           text "Granted" font="type.meta" color="ink.muted"
         row gap=5 align-items="center"
-          image glyph("lock") font-size=12 color="ink.amber" aria-hidden=true
+          image glyph("lock") font-size="size.iconSmall" color="ink.amber" aria-hidden=true
           text "Granted with checks" font="type.meta" color="ink.muted"
         row gap=5 align-items="center"
           text "—" font="type.meta" color="ink.faint" aria-hidden=true
@@ -122,7 +122,7 @@ component AccessMatrixView
               row position="relative" align-items="stretch" gap=0 width="100%" min-height=53 border-top-width=1 border-top-style="solid" border-top-color="line.well" background-color=(row.id == matrix.selected ? "surface.selection" : "surface.island") role="row"
                 row width=span min-width=span box-sizing="border-box" position="sticky" inset-inline-start=0 z-index=1 background-color=(row.id == matrix.selected ? "surface.selection" : "surface.island") role="cell"
                   if row.id == matrix.selected
-                    view position="absolute" inset-inline-start=0 top=6 bottom=6 width=2 border-radius=2 background-color="ink.primary" aria-hidden=true
+                    view position="absolute" inset-inline-start=0 top=6 bottom=6 width=2 border-radius="radius.mark" background-color="ink.primary" aria-hidden=true
                   button press=pick(row.id) aria-label=rowSummary(row, matrix.actions) aria-pressed=(row.id == matrix.selected) testId=("access-row-" + row.id) display="flex" flex-direction="column" justify-content="center" gap=3 width="100%" min-height=53 padding="8px 15px" box-sizing="border-box" text-align="start" border-width=0 cursor="pointer" background-color="transparent" color="ink.primary"
                     :focus-visible
                       outline="2px solid rail.focus" outline-offset=-2
@@ -266,8 +266,8 @@ component DirectDuties
                     if cell.options.length == 1
                       column gap=4 align-items="center" min-width=0
                         row gap=5 align-items="center" min-height=40
-                          image glyph("lock") font-size=13 color="ink.muted" aria-hidden=true
-                          text (cell.value == "yes" ? "Direct + inherited" : "Inherited") font="type.meta" color="ink.muted" text-align="center" overflow-wrap="anywhere"
+                          image glyph("lock") font-size="size.iconControl" color="ink.muted" aria-hidden=true
+                          text (cell.value == "yes" ? t("Direct + inherited") : t("Inherited")) font="type.meta" color="ink.muted" text-align="center" overflow-wrap="anywhere"
                         for grant in cell.options key=grant.id
                           text grant.label font="type.meta" text-align="center" color="ink.muted" overflow-wrap="anywhere"
                     else
@@ -278,6 +278,6 @@ component DirectDuties
                         border-color=(priorValue(original.at(cell.index)) != cell.value ? "ink.primary" : "line.border")
                         view width=6 height=6 border-radius="radius.pill" flex-shrink=0 background-color=dutyDot(cell.value, priorValue(original.at(cell.index))) aria-hidden=true
                         if cell.value == "yes"
-                          text (priorValue(original.at(cell.index)) == "yes" ? "Direct" : "Grant · pending") font="type.meta" color="ink.primary"
+                          text (priorValue(original.at(cell.index)) == "yes" ? t("Direct") : t("Grant · pending")) font="type.meta" color="ink.primary"
                         else
-                          text (priorValue(original.at(cell.index)) == "yes" ? "Revoke · pending" : "Assign") font="type.meta" color=(priorValue(original.at(cell.index)) == "yes" ? "ink.primary" : "ink.muted")
+                          text (priorValue(original.at(cell.index)) == "yes" ? t("Revoke · pending") : t("Assign")) font="type.meta" color=(priorValue(original.at(cell.index)) == "yes" ? "ink.primary" : "ink.muted")

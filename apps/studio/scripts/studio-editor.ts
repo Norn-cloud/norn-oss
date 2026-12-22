@@ -227,7 +227,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,()=>store.compilation(project))
   else if (section === "releases") releases(f,ctx,host)
-  else if (section === "declarations") declarations(f,ctx,()=>store.compilation(project))
+  else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
   else if (app && section !== "apps") {

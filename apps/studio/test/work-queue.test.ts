@@ -4,7 +4,7 @@ import { readRows, workReturn, workSession, type Send } from "../exact/work-sess
 import { workOrigin } from "../exact/value-origin-work.ts"
 import { flatRef } from "../exact/value-origin.ts"
 import { receivables } from "../exact/receivables.ts"
-import { studioIdentity } from "../exact/operations.ts"
+import { sessionOwner, studioIdentity } from "../exact/operations.ts"
 import { cashCount } from "../exact/cash-count.ts"
 import { bindCommand, validatePage, type WorkPage } from "../exact/work-pages.ts"
 
@@ -33,6 +33,18 @@ test("losing a workspace restores account selection without accepting a differen
     pin:JSON.stringify(["u",null,"current"]), designer:false, workApps:[] })
   for (const body of [null, {}, {...account, organization:{id:"other",name:"Other"}}, {...account,sessionPin:""}])
     await expect(read(body)).rejects.toThrow("Session unavailable")
+})
+
+test("a page address belongs to one person in one organization, whatever session they are in", async () => {
+  const owner = (user:string,org:string|null,pin:string) => sessionOwner(JSON.stringify([user,org,pin]))
+  expect(owner("alex","team","first")).toBe(owner("alex","team","second"))
+  expect(new Set([owner("alex","team","a"),owner("sam","team","a"),owner("alex","practice","a")]).size).toBe(3)
+  expect([owner("alex",null,"a"),sessionOwner("")]).toEqual(["",""])
+  const read = (id:string) => studioIdentity(async path => path === "/api/me"
+    ? Response.json({user:{id,name:id,email:id+"@example.test"},operations:true,organization:{id:"team",name:"Team"},sessionPin:"s-"+id,roles:[]})
+    : new Response(null,{status:404}), "https://work.example.test")
+  expect((await read("alex")).owner).toBe(owner("alex","team","any"))
+  expect((await read("sam")).owner).toBe(owner("sam","team","any"))
 })
 
 test("a signed account without a Work service returns to the workspace picker on membership removal", async () => {

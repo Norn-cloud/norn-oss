@@ -137,7 +137,7 @@ component Chart
       row gap="space.md" align-items="center" flex-wrap="wrap" min-height="size.line" min-width=0 aria-live="polite" testId=`${tid}-readout`
         if ready and !table
           for p in chart.points.slice(shown, shown + 1) key=p.id
-            text p.label font="type.meta" font-weight=600 color="ink.primary" overflow-wrap="anywhere"
+            text p.label font="type.label" color="ink.primary" overflow-wrap="anywhere"
             for v, i in p.values key=v.id
               row gap="space.xs" align-items="center" min-width=0
                 ChartSwatch(tone=v.tone, hollow=v.hollow)
@@ -162,7 +162,7 @@ component Chart
               for p in chart.points key=p.id
                 tr
                   th font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="start" scope="row"
-                    text p.label color="ink.primary" font-weight=500
+                    text p.label font="type.label" color="ink.primary"
                   for v, i in p.values key=v.id
                     td font="type.meta" padding="space.sm space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align="end"
                       text v.shown color=(v.present ? "ink.primary" : "ink.muted") direction="ltr"

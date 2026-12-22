@@ -30,6 +30,7 @@ shape Profile
   orgMode: string
   orgDirect: bool
   pin: string
+  owner: string
 
 shape MembershipOption
   id: string
@@ -41,7 +42,7 @@ shape SessionResult
 
 style SettingChoice
   display="flex" flex-direction="row" flex=1 align-items="center" justify-content="center"
-  gap=6 height=34 padding="0 9px" border-width=0 border-radius=10 cursor="pointer"
+  gap=6 height=34 padding="0 9px" border-width=0 border-radius="radius.card" cursor="pointer"
   font="type.row" color="ink.primary" background-color="transparent"
   :hover
     background-color="fill.hover"
@@ -82,10 +83,10 @@ component Preferences
         row align-items="center" gap=12
           text t("Settings") role="heading" aria-level=2 font="type.stat" flex=1
           button class=Tool commandfor="preferences" command="close" aria-label=t("Close settings")
-            image glyph("close") font-size=15 color="ink.primary" aria-hidden=true
+            image glyph("close") font-size="size.iconAction" color="ink.primary" aria-hidden=true
         row gap=12 align-items="center"
-          row width=42 height=42 border-radius=22 background-color="viz.violet.soft" align-items="center" justify-content="center"
-            image glyph("person") font-size=22 color="ink.violet" aria-hidden=true
+          row width=42 height=42 border-radius="radius.pill" background-color="viz.violet.soft" align-items="center" justify-content="center"
+            image glyph("person") font-size="size.iconLarge" color="ink.violet" aria-hidden=true
           column flex=1 gap=4 min-width=0
             text (unavailable ? t("Account unavailable") : profile.name != "" ? profile.name : profile.orgDirect and !profile.signedOut ? t("Account") : t("Local preview")) font="type.strong" overflow-wrap="anywhere"
             text (unavailable ? t("Check your connection or sign in again.") : profile.sample ? t("Local sample · No signed-in account") : profile.email != "" ? profile.email : profile.orgDirect and !profile.signedOut ? t("Choose an organization") : t("Local sample · No signed-in account")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -94,7 +95,7 @@ component Preferences
             OrgMark(initials=profile.orgInitials, logo=profile.orgLogo, tone=profile.orgTone, size=28)
             text orgName font="type.strong" flex=1 min-width=0 direction=labelDirection(orgName) text-align=(language.dir == "rtl" ? "right" : "left") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             text t("Switch organization") font="type.meta" color="ink.muted" flex-shrink=0
-            image glyphDir("forward", writing.dir) font-size=13 color="ink.muted" aria-hidden=true
+            image glyphDir("forward", writing.dir) font-size="size.iconControl" color="ink.muted" aria-hidden=true
         if memberships.length > 0
           column gap=6 role="group" aria-label=t("Workspaces") testId="preferences-memberships"
             text t("Workspaces") font="type.strong"
@@ -108,27 +109,27 @@ component Preferences
             text t("Back to workspace") font="type.strong"
         column gap=12
           row align-items="center" gap=8
-            image glyph("moon") font-size=16 color="ink.muted" aria-hidden=true
+            image glyph("moon") font-size="size.iconAction" color="ink.muted" aria-hidden=true
             text t("@panel.appearance.title") font="type.strong"
           row class=SegmentTrack role="group" aria-label=t("Appearance") testId="theme" align-self="stretch"
             for mode in ["@panel.appearance.options"] key=mode
               button class=Segment press=setAppearance(mode) aria-pressed=(scheme == mode) testId=`theme-${mode}` flex=1 background-color=(scheme == mode ? "segment.active" : "transparent") box-shadow=(scheme == mode ? "shadow.island" : "none")
-                text "@panel.appearance.label" font="type.row" font-weight=(scheme == mode ? 500 : 400) color=(scheme == mode ? "ink.primary" : "ink.muted")
+                text "@panel.appearance.label" font=(scheme == mode ? "type.strong" : "type.row") color=(scheme == mode ? "ink.primary" : "ink.muted")
         column gap=10
           text t("@panel.tint.title") font="type.strong"
           row gap=4 align-items="center"
             for color in ["@panel.tint.options"] key=color
               button class=SettingChoice press=setAccent(color) aria-pressed=(accent == color) testId=`tint-${color}` flex-direction="column" height=58 min-width=0 gap=6 padding=4 background-color=(accent == color ? "surface.well" : "transparent")
-                view height=22 width=34 border-radius=7 border-width=1 border-style="solid" border-color=(accent == color ? "rail.focus" : "line.border") background-color=(color == "mint" ? "space.credit" : color == "honey" ? "space.gold" : color == "iris" ? "space.studio" : color == "sky" ? "space.operations" : "surface.island")
+                view height=22 width=34 border-radius="radius.row" border-width=1 border-style="solid" border-color=(accent == color ? "rail.focus" : "line.border") background-color=(color == "mint" ? "space.credit" : color == "honey" ? "space.gold" : color == "iris" ? "space.studio" : color == "sky" ? "space.operations" : "surface.island")
                 text "@panel.tint.label" font="type.meta"
         column gap=12
           row align-items="center" gap=8
-            image glyph("globe") font-size=16 color="ink.muted" aria-hidden=true
+            image glyph("globe") font-size="size.iconAction" color="ink.muted" aria-hidden=true
             text t("@panel.language.title") font="type.strong"
           row class=SegmentTrack role="group" aria-label=t("Language") testId="language" align-self="stretch"
             for tag in ["@panel.language.options"] key=tag
               button class=Segment press=useLanguage(tag) aria-pressed=(language.lang == tag) testId=`language-${tag}` flex=1 background-color=(language.lang == tag ? "segment.active" : "transparent") box-shadow=(language.lang == tag ? "shadow.island" : "none")
-                text "@panel.language.label" font="type.row" font-weight=(language.lang == tag ? 500 : 400) color=(language.lang == tag ? "ink.primary" : "ink.muted")
+                text "@panel.language.label" font=(language.lang == tag ? "type.strong" : "type.row") color=(language.lang == tag ? "ink.primary" : "ink.muted")
         if canSignOut and leaving
           column gap=10 testId="preferences-sign-out-confirm"
             text t("Sign out across this browser?") role="alert" font="type.row" overflow-wrap="anywhere"

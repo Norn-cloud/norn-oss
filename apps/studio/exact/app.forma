@@ -86,6 +86,8 @@ theme
   type.strong = 500 0.8125rem/1.45 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.row = 400 0.8125rem/1.45 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.meta = 400 0.75rem/1.4 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.label = 500 0.75rem/1.4 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
+  type.entry = 400 1rem/1.4 Geist, Cairo, "Noto Sans Arabic", "Geeza Pro", "Segoe UI", system-ui, sans-serif
   type.tag = 500 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
   type.mono = 400 0.75rem/1.4 "Geist Mono", ui-monospace, monospace
   radius.island: length = 16px
@@ -109,6 +111,15 @@ theme
   radius.search: length = 8px
   radius.card: length = 10px
   radius.pill: length = 999px
+  radius.mark: length = 2px
+  radius.chip: length = 4px
+  radius.sheet: length = 22px
+  size.iconMicro: length = 10px
+  size.iconSmall: length = 12px
+  size.iconControl: length = 14px
+  size.iconAction: length = 16px
+  size.iconLarge: length = 20px
+  size.iconHero: length = 26px
   expression.spacing: length = 6px
   expression.toolbar: length = 8px
   expression.menu: length = 224px
@@ -123,6 +134,10 @@ theme
   size.row: length = 40px
   focus.ring: length = 2px
   size.stroke: length = 1.5px
+  rule.nest: length = 22px
+  rule.nestDeep: length = 44px
+  rule.message: length = 220px
+  rule.literal: length = 128px
 
 icons
   icon.activity = icon(svg "lucide-activity.svg")

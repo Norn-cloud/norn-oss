@@ -319,5 +319,85 @@
     "content": 13,
     "stable": 499,
     "cls": 0
+  },
+  "collector · work/g-receivables-bank-credit · default": {
+    "content": 17,
+    "stable": 516,
+    "cls": 0
+  },
+  "collector · work/g-receivables-buyer-report · default": {
+    "content": 14,
+    "stable": 530,
+    "cls": 0
+  },
+  "collector · work/g-receivables-buyer-report · default · work-activity": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "collector · work/g-receivables-credit-source · default": {
+    "content": 15,
+    "stable": 513,
+    "cls": 0
+  },
+  "collector · work/g-receivables-evidence-request · default": {
+    "content": 14,
+    "stable": 515,
+    "cls": 0
+  },
+  "collector · work/g-receivables-evidence-request · default · work-activity": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "collector · work/g-treasury-count-review · default": {
+    "content": 15,
+    "stable": 512,
+    "cls": 0
+  },
+  "reviewer · work/g-receivables-bank-credit · default": {
+    "content": 17,
+    "stable": 515,
+    "cls": 0
+  },
+  "reviewer · work/g-receivables-credit-source · default": {
+    "content": 14,
+    "stable": 514,
+    "cls": 0
+  },
+  "reviewer · work/g-receivables-evidence-request · default": {
+    "content": 14,
+    "stable": 517,
+    "cls": 0
+  },
+  "reviewer · work/g-receivables-evidence-request · default · work-activity": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "reviewer · work/g-treasury-count-review · default": {
+    "content": 15,
+    "stable": 529,
+    "cls": 0
+  },
+  "collector · work/g-receivables-allocation-proposal · default": {
+    "content": 16,
+    "stable": 530,
+    "cls": 0
+  },
+  "collector · work/g-treasury-cash-count · default": {
+    "content": 14,
+    "stable": 514,
+    "cls": 0
+  },
+  "reviewer · work/g-receivables-allocation-proposal · default": {
+    "content": 16,
+    "stable": 530,
+    "cls": 0
+  },
+  "reviewer · work/g-treasury-cash-count · default": {
+    "content": 14,
+    "stable": 514,
+    "cls": 0
   }
 }

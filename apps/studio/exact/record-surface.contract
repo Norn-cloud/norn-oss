@@ -220,7 +220,7 @@ component RecordLifecycle
           row gap=14 row-gap=6 align-items="center" flex-wrap="wrap" min-width=0 role="list" aria-label=t("Lifecycle")
             for phase in states key=phase.id
               row gap=6 align-items="center" min-width=0 role="listitem" aria-current=(phase.state == "current" ? "step" : "") title=(phase.terminal ? phase.label + " · " + t("Final state") : phase.label) testId=`lifecycle-${phase.id}`
-                view class=Dot border-radius=(phase.terminal ? 1 : 4) aria-hidden=true background-color=(phase.state == "current" ? "ink.primary" : phase.state == "done" ? "ink.muted" : "transparent") border-width=1 border-style="solid" border-color=(phase.state == "current" ? "ink.primary" : phase.state == "done" ? "ink.muted" : "line.input")
+                view class=Dot border-radius=(phase.terminal ? "radius.mark" : "radius.pill") aria-hidden=true background-color=(phase.state == "current" ? "ink.primary" : phase.state == "done" ? "ink.muted" : "transparent") border-width=1 border-style="solid" border-color=(phase.state == "current" ? "ink.primary" : phase.state == "done" ? "ink.muted" : "line.input")
                 text phase.label font=(phase.state == "current" ? "type.strong" : "type.meta") color=(phase.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere" min-width=0
                 if phase.terminal
                   text t("Final") font="type.meta" color="ink.faint" white-space="nowrap"

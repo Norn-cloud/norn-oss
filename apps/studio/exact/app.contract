@@ -97,13 +97,27 @@ component App
   state tabSelection = "" persist window
   state workDraft = "" persist window
   resource identity = profile(tabSelection, locale.lang) as shape Profile else empty()
-  state painted = false
-  action markPainted
-    painted = true
-  task firstPaint when identityShown and !painted
-    after(1, markPainted)
+  state routeOwner = "" persist window
+  derive ownerKnown = identityShown and !identity.signedOut and identity.owner != ""
+  derive foreignRoute = ownerKnown and routeOwner != "" and routeOwner != identity.owner
+  state mounted = false
+  derive painted = mounted and !foreignRoute
+  action markMounted
+    mounted = true
+  task firstPaint when identityShown and !mounted
+    after(1, markMounted)
+  action claimRoute
+    if routeOwner != ""
+      clearLostWorkspace()
+      resetSessionView()
+    routeOwner = identity.owner
+  task followOwner when ownerKnown and routeOwner != identity.owner
+    after(1, claimRoute)
   action shelveDraft(value: string)
     workDraft = value
+  state workViews = "" persist
+  action rememberView(page: string, view: string)
+    workViews = [`${identity.owner}/${page}=${view}`].concat(workViews.split("|").filter(entry => entry != "" and !entry.startsWith(`${identity.owner}/${page}=`))).slice(0, 200).join("|")
   action clearTabSelection
     tabSelection = ""
   task dropSignedOutSelection when identity.signedOut and tabSelection != ""
@@ -183,30 +197,14 @@ component App
       switchTarget = key
       send switched = selectOrganization(identity.pin, key)
   action enterOrganization
-    close("org-switcher")
-    peeking = false
-    selected = ""
-    scope = ""
-    reviewing = ""
-    lastTicket = ""
-    agentReply = ""
-    invalidDestination = false
-    editorDirty = false
+    clearWorkspaceView()
     resetSessionView()
     if workspaceSeen
       nav = open(nav, "/")
     refresh identity
   action evictOrganization
-    close("org-switcher")
+    clearWorkspaceView()
     close("preferences")
-    peeking = false
-    selected = ""
-    scope = ""
-    reviewing = ""
-    lastTicket = ""
-    agentReply = ""
-    invalidDestination = false
-    editorDirty = false
     resetSessionView()
     nav = open(nav, "/")
     refresh identity
@@ -215,7 +213,7 @@ component App
     workspaceSeen = true
   task seeWorkspace when identityShown and !accountOnly and !identity.signedOut and !workspaceSeen
     after(1, noteWorkspace)
-  action clearLostWorkspace
+  action clearWorkspaceView
     close("org-switcher")
     peeking = false
     selected = ""
@@ -225,6 +223,8 @@ component App
     agentReply = ""
     invalidDestination = false
     editorDirty = false
+  action clearLostWorkspace
+    clearWorkspaceView()
     nav = open(nav, "/")
   task closeLostWorkspace when workspaceSeen and (accountOnly or identity.signedOut) and (organizationsOpen or top(nav).name != "operations" or selected != "" or scope != "" or reviewing != "" or editorDirty)
     after(1, clearLostWorkspace)
@@ -682,7 +682,7 @@ component App
           Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=workSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=leaveTool, atApp=toolApp, atSection=toolSection, atItem=toolItem, visitTool=visitTool)
       else if usingApps
         column flex=1 min-height=0 min-width=0 inert=!identityShown
-          WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
+          WorkSpace(views=workViews, person=identity.owner, rememberView=rememberView, compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList, shelf=workDraft, shelve=shelveDraft)
       column flex=1 min-height=0 min-width=0 display=(coreShell ? "flex" : "none") inert=!identityShown
         WorkspaceFrame(title=(nav.tab == "studio" ? c.title : workBook.title), tint=tint, space=nav.tab, spaces=shellSpaces, selected=(nav.tab == "studio" ? data : currentWork), destination=(nav.tab == "studio" ? data : work), items=(nav.tab == "studio" ? studioPages : workPages), pins=(nav.tab == "studio" ? studioPins : workBook.pins), pick=chooseShellPage, switchSpace=switchSpace, account=(failed(identity) ? t("Account") : identity.name == "" ? t("Local preview") : identity.name), sample=(c.work.local and (identity.pin == "" or identity.sample)), readOnly=!c.work.local, workspaceLabel=(c.work.local ? "" : identity.org), sectionTabs=false, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, floating=floating, compact=compact, narrow=slim, dark=dark, ready=current(c), bare=(!coreShell or top(nav).name == "order"), route=`${top(nav).id}`, composed=true, pillLimit=c.pillLimit, settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")
           FrameMain()
