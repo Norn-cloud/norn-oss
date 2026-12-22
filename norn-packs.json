@@ -6,6 +6,11 @@
       "path": "fixtures/examples/purchase-requests",
       "title": "Purchase requests with independent approval"
     },
+    "community-garden": {
+      "kind": "source-v2",
+      "path": "fixtures/examples/community-garden",
+      "title": "Community garden sample for Studio's checks"
+    },
     "studio-ui": {
       "kind": "source-v2",
       "path": "packs/studio-ui",
