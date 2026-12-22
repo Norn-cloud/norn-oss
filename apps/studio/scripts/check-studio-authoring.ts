@@ -290,7 +290,7 @@ async function setup(host: Host) {
   const keep = async (values: Record<string,string>) => {
     const known = (await alex.get("scenarios","saved")).rows.map(row=>row.id)
     await alex.run("rules","","keep",values)
-    const added = (await alex.get("scenarios","saved")).rows.filter(row=>!known.includes(row.id))
+    const added = (await alex.get("scenarios","saved")).rows.filter(row=>row.id.startsWith("case/") && !known.includes(row.id))
     assert.equal(added.length,1)
     return {item:added[0]!.id}
   }
@@ -305,11 +305,13 @@ async function setup(host: Host) {
   assert.equal(both.outcome,"matched")
   assert.match(both.message,/2 of 2/)
   assert(both.checks.some(check=>check.label==="Approve nine" && check.tag==="Matched"))
-  const opened = await alex.run("scenarios",captured.item,"open")
-  const reloaded = await alex.get(opened.section,opened.item)
-  assert.equal(reloaded.fields.find(field=>field.key==="in_amount")?.value,"9")
-  assert.equal(reloaded.fields.find(field=>field.key==="user")?.value,"kim")
-  assert.equal((await alex.submit(reloaded,"run")).outcome,"allowed")
+  const table = await alex.get("rules")
+  const kept = table.sheet?.saved.find(item=>item.id===captured.item)
+  assert(kept)
+  const loaded = Object.fromEntries(table.fields.map((field,i)=>[field.key,kept.values[i]!]))
+  assert.equal(loaded["try.value.amount"],"9")
+  assert.equal(loaded["try.who.approve"],"kim")
+  assert.equal((await alex.submit(table,"try",loaded)).outcome,"allowed")
   const probe = await alex.run("data","?","run",{csv,testAs:"sam"})
   assert.match(probe.message,/1 accepted · 1 held/)
   assert.deepEqual(probe.checks.map(check=>check.tag).sort(),["Accepted","Held"])

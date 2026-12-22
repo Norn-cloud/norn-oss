@@ -2,6 +2,7 @@ import { behaviorText } from "./behavior-locale.ts"
 import { gridData, type GridColumnInput, type GridData, type GridOption, type GridSourceRow, type GridValueInput } from "./grid.ts"
 import { trialRow, type CellOperator, type RuleField, type RuleFinding, type RuleInput, type RulePart, type RuleProof, type RuleRow, type RuleSheet } from "./rule-table.ts"
 
+export type RulePlace = { row: string; column: string }
 export type RuleNotice = { row: string; text: string }
 export type RuleVerdict = { outcome: string; row: string; title: string; detail: string }
 export type RuleGrid = { grid: GridData; verdict: RuleVerdict; notices: RuleNotice[] }
@@ -18,7 +19,7 @@ const reasons: Record<string, string> = {
   route_condition: "The step has its own conditions, and this record does not meet them.",
 }
 
-export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[], proof: RuleProof, open: string, column: string): RuleGrid {
+export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[], proof: RuleProof, at: RulePlace, narrow: boolean): RuleGrid {
   const say = (text: string, values: Record<string, string | number> = {}) =>
     behaviorText(text, locale).replace(/\{(\w+)\}/g, (_, key: string) => "\u2068" + String(values[key] ?? "") + "\u2069")
   const place = new Map(sheet.rows.map((row, i) => [row.key, i + 1]))
@@ -54,13 +55,17 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const used = sheet.fields.filter(field => sheet.rows.some(row => row.parts.some(part => part.field === field.key)))
   const choices: GridOption[] = sheet.actions.map(item => ({ value: item.id, label: behaviorText(item.label, locale) }))
   const people: GridOption[] = [["", "Anyone"], ["creator", "Who created it"], ["updater", "Who last changed it"], ["both", "Who created or changed it"]].map(([value, label]) => ({ value: value!, label: say(label!) }))
+  const flagged = new Map(sheet.findings.map(item => [item.key, item.kind]))
+  const personal = sheet.rows.some(row => row.person)
+  const outcome: GridColumnInput = { id: "label", label: say("Refuse and say"), kind: "text", width: narrow ? 210 : 230, editor: "text" }
   const columns: GridColumnInput[] = [
-    { id: "order", label: "#", kind: "text", width: 104 },
-    { id: "on", label: say("When someone tries to"), kind: "text", width: 172, editor: "choice", options: choices },
-    ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: 176, editor: "custom" })),
-    { id: "person", label: say("And the person is"), kind: "text", width: 196, editor: "choice", options: people },
-    { id: "add", label: say("More"), kind: "text", width: 128, editor: "custom" },
-    { id: "label", label: say("Refuse and say"), kind: "text", width: 280, editor: "text" },
+    { id: "order", label: "#", kind: "text", width: 88, editor: "custom" },
+    ...(narrow ? [outcome] : []),
+    { id: "on", label: say("Action"), kind: "text", width: 140, editor: "choice", options: choices },
+    ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: 130, editor: "custom" })),
+    ...(personal ? [{ id: "person", label: say("And the person is"), kind: "text" as const, width: 196, editor: "choice" as const, options: people }] : []),
+    { id: "add", label: say("More"), kind: "text", width: 108, editor: "custom" },
+    ...(narrow ? [] : [outcome]),
   ]
   const cell = (row: RuleRow, field: RuleField): GridValueInput => {
     const parts = row.parts.filter(part => part.field === field.key)
@@ -76,7 +81,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const rows = sheet.rows.map((row): GridSourceRow => ({
     key: row.key, lit: verdict.row === row.key,
     values: {
-      order: { value: String(place.get(row.key)), ...(sheet.findings.some(item => item.key === row.key) ? { note: say("Check") } : {}) }, on: row.on, person: { value: row.person || "", text: people.find(item => item.value === row.person)!.label },
+      order: { value: String(place.get(row.key)), ...(flagged.has(row.key) ? { note: say(flagged.get(row.key) === "partial" ? "Overlaps" : "Not used") } : {}) }, on: row.on, person: { value: row.person || "", text: people.find(item => item.value === row.person)!.label },
       ...Object.fromEntries(used.map(field => ["field/" + field.key, cell(row, field)])),
       add: { value: "+", text: "+ " + say("Condition") }, label: row.label,
     },
@@ -86,5 +91,5 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     key: "@otherwise", fixed: true, lit: verdict.row === "@otherwise",
     values: { order: fixed(say("Otherwise")), on: fixed(say("Anything else")), person: fixed(say("Anyone")), ...Object.fromEntries(used.map(field => ["field/" + field.key, fixed(say("Any"))])), add: fixed(" "), label: { ...fixed(say("Allow")), tone: "emerald" } },
   }
-  return { grid: gridData({ columns, rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: true, row: open, column }), verdict, notices }
+  return { grid: gridData({ columns, rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: true, ...at }), verdict, notices }
 }

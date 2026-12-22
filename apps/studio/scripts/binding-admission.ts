@@ -30,7 +30,7 @@ export const hostBindings: CoveredBinding[] = [
   {id:"studioIntent",name:"studioIntent",effect:"local",arity:intentArity,min_arity:intentArity,arguments:[t,t,t,u,u,u],surfaces:web,covers:[]},
   {id:"drawGraph",name:"drawGraph",effect:"local",arity:graphArity,min_arity:graphArity,arguments:[u,n],surfaces:web,covers:[]},
   {id:"ruleView",name:"ruleView",effect:"local",arity:ruleArity,min_arity:ruleArity,arguments:[t,u,u,t],surfaces:web,covers:[]},
-  {id:"ruleSheet",name:"ruleSheet",effect:"local",arity:ruleSheetArity,min_arity:ruleSheetArity,arguments:[t,u,u,u,t,t],surfaces:web,covers:[]},
+  {id:"ruleSheet",name:"ruleSheet",effect:"local",arity:ruleSheetArity,min_arity:ruleSheetArity,arguments:[t,u,u,u,u,b],surfaces:web,covers:[]},
   {id:"ruleValue",name:"ruleValue",effect:"local",arity:ruleValueArity,min_arity:ruleValueArity,arguments:[t,t,t,t],surfaces:web,covers:[]},
   {id:"studioAppFile",name:"studioAppFile",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
   {id:"studioView",name:"studioView",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:web,covers:[]},

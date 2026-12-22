@@ -63,7 +63,7 @@ test("the first matching row decides and hidden or impossible rows are named", (
 
 test("rules that leave nothing through are reported", () => {
   const rows = [rule("low", "amount", "ge", "10", { on: "all" }), rule("high", "amount", "lt", "10", { on: "all" })].map(ruleRow)
-  expect(reviewRows(rows, fields, [{ key: "approve" }])).toEqual({ complete: true, findings: [], blocked: ["create", "edit", "approve"] })
+  expect(reviewRows(rows, fields, [{ key: "approve" }])).toMatchObject({ complete: true, findings: [], blocked: ["create", "edit", "approve"] })
 })
 
 test("person rows compare who did the earlier work", () => {

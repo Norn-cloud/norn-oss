@@ -140,12 +140,17 @@ export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefine
   const fields = owner?.fields ?? []
   if (section === "field") {
     if (indexText?.startsWith("+")) {
-      f.heading("New field", "Add a typed field to this declaration.")
-      f.field("name", "Field name", indexText.slice(1))
-      f.select("kind", "Field type", kinds, "text")
-      f.action("add", "Add field", (v) => {
-        fields.push({ name: v.name!, type: scalar(v.kind!) })
-        return { item: base + "/field/" + (fields.length - 1), message: "Field added.", ...missing() }
+      const [given = "", required = ""] = indexText.slice(1).split(":")
+      const known = given ? fields.findIndex(item => item.name === given) : -1
+      const basic = /timestamp|instant/.test(required) ? "instant" : /date$/.test(required) ? "date" : /quantity|amount/.test(required) ? "decimal" : "text"
+      f.heading(known < 0 ? "New field" : "Change field type", known < 0 ? "Add a typed field to this declaration." : given)
+      if (known < 0) f.field("name", "Field name", given)
+      f.select("kind", "Field type", kinds, basic)
+      f.action("add", known < 0 ? "Add field" : "Save type", (v) => {
+        const type = scalar(v.kind!), next: DraftType = required ? { kind: "named", name: required, inner: type } : type
+        if (known < 0) fields.push({ name: v.name!, type: next })
+        else fields[known]!.type = next
+        return { item: base + "/field/" + (known < 0 ? fields.length - 1 : known), message: known < 0 ? "Field added." : "Saved to your draft.", ...missing() }
       })
       return
     }

@@ -54,6 +54,10 @@ shape RuleSheet
   samples: RuleSample[]
   saved: RuleSaved[]
 
+shape RulePlace
+  row: string
+  column: string
+
 shape RuleTyped
   key: string
   value: string
@@ -107,7 +111,7 @@ component RuleEditor
   state column = ""
   derive inputs = fields.map(f => StudioInput(f, value=(match first(typed.filter(v => v.key == f.key)) { case some(v) => v.value, case none => f.value })))
   derive tested = inputs.filter(f => f.key.startsWith("try.")).map(f => f.value).join("\u0001")
-  resource drawn = ruleSheet(locale, sheet, inputs.map(f => RuleTyped(key=f.key, value=f.value)), proof, open, column) as shape RuleGrid else empty()
+  resource drawn = ruleSheet(locale, sheet, inputs.map(f => RuleTyped(key=f.key, value=f.value)), proof, RulePlace(row=open, column=column), compact) as shape RuleGrid else empty()
   derive opened = first(sheet.rows.filter(r => r.key == open))
   derive chosen = match first(inputs.filter(f => f.key == "try.action")) { case some(f) => f.value, case none => "create" }
   derive path = match first(sheet.paths.filter(p => p.action == chosen)) { case some(p) => p.steps, case none => ["create"] }
@@ -115,8 +119,9 @@ component RuleEditor
   task followItem when item != "" key=item
     after(1, follow)
   action follow
-    open = item
-    column = ""
+    if open != item
+      open = item
+      column = ""
   task confirm when tested != "" and !busy key=`${stamp}/${tested}`
     after(500, ask)
   action ask
@@ -140,7 +145,7 @@ component RuleEditor
   action close
     open = ""
     column = ""
-    focus("rule-grid")
+    focus("rule-port")
   action addRule
     show("+", "")
   state asked: GridEvent[] = []
@@ -193,7 +198,7 @@ component RuleEditor
                     text notice.text font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
       if !compact
         view width=1 flex-shrink=0 background-color="line.hairline"
-      column gap="space.xl" flex-shrink=0 width=(compact ? "100%" : 336) box-sizing="border-box" min-height=0 overflow=(compact ? "visible" : "auto") padding=(compact ? "18px 0 0" : "20px") testId="rule-side"
+      column gap="space.xl" flex-shrink=0 width=(compact ? "100%" : 300) box-sizing="border-box" min-height=0 overflow=(compact ? "visible" : "auto") padding=(compact ? "18px 0 0" : "20px") testId="rule-side"
         column id="rule-card" tabindex=-1 outline="none" gap="space.md" min-width=0 display=(open == "" ? "none" : "flex") padding-bottom="space.xl" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" testId="rule-card"
           row align-items="center" gap="space.md" min-width=0
             text (open == "+" ? t("New rule") : match opened { case some(r) => r.label, case none => "" }) font="type.strong" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
@@ -235,7 +240,7 @@ component RuleEditor
               button class=StudioLink press=fill(match first(sheet.saved.filter(s => s.id == item.id)) { case some(s) => s.values, case none => [] }) disabled=busy padding="8px 0" border-radius=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId=("rule-" + item.id)
                 column flex=1 min-width=0 gap=2
                   text item.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
-                  text item.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  text (item.detail == "Allowed" ? t("Allowed") : item.detail.startsWith("Refused · ") ? t("Refused") + item.detail.slice(7) : item.detail) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 if item.tag != ""
                   text (item.tag == "Matched" ? t("Passed") : t("Changed")) font="type.meta" color=(item.tag == "Matched" ? "ink.emerald" : "ink.rose")
 
@@ -251,6 +256,9 @@ component RuleCard
   derive refused = match sample { case some(s) => s.refused, case none => [] }
   derive passed = match sample { case some(s) => s.passed, case none => [] }
   derive needs = rule.parts.filter(p => p.need)
+  action be(id: string)
+    if id != rule.person
+      command("set", rule.key, "person", "", "", id, "")
   action flip(on: bool)
     command("set", rule.key, "either", "", "", on ? "yes" : "no", "")
   view
@@ -261,6 +269,10 @@ component RuleCard
         text t("Add a condition") font="type.meta" color="ink.muted"
         for once in [`${rule.key}/${rule.parts.length}/${column}`] key=once
           RuleLine(rule=rule, part=RulePart(id="", field=(column == "+" ? "" : column), operator="", value="", need=false), sheet=sheet, busy=busy, command=command)
+      if column == "" or column == "+"
+        column gap="space.xs" min-width=0
+          text t("And the person is") font="type.row" color="ink.muted"
+          OptionPicker(items=[PickItem(id="", label=t("Anyone"), note=""), PickItem(id="creator", label=t("Who created it"), note=""), PickItem(id="updater", label=t("Who last changed it"), note=""), PickItem(id="both", label=t("Who created or changed it"), note="")], selected=rule.person, label=t("And the person is"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=be, tid="rule-person")
       if rule.person == "" and rule.parts.length > 1 and (rule.either or needs.length == rule.parts.length or rule.parts.filter(p => wordless(p.operator)).length == 0)
         row gap="space.md" align-items="center" min-height=44
           input type="checkbox" checked=rule.either change=flip disabled=busy aria-label=t("One of these is enough") width=18 height=18 testId="rule-either"

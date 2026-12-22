@@ -30,7 +30,9 @@ function freeKey(app: AppDesign, label: string) {
 export function ruleTable(f: Form, ctx: Active, record: RecordCase) {
   const { app } = ctx, { fields, rules, steps } = app.model
   const actions = [choice("all", "Do anything"), choice("create", "Create"), choice("edit", "Edit"), ...steps.map(option)]
+  const item = rules.find(rule => rule.key === f.panel.item)?.key ?? ""
   f.list("Rules", "", "Rules", rules.map(rule => entry(rule.key, rule.label)))
+  f.panel.item = item
   f.heading("Rules")
   for (const key of ["row", "column", "part", "operator", "value", "label"]) f.field("edit." + key, key)
   const people = ctx.people.map(person => choice(person.id, person.name))
