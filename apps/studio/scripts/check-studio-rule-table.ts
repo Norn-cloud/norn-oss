@@ -106,6 +106,18 @@ assert.deepEqual([looked.checked, looked.refused, looked.missing, looked.added, 
 assert.deepEqual(looked.records.map(item => [item.id, item.change]).sort(), [["R-2", "added"], ["R-3", ""], ["R-4", "added"]])
 assert.deepEqual(looked.rows, [{ key: "too_large", refused: 2, checked: 4, waiting: 0, elsewhere: 0 }, { key: "same_person", refused: 1, checked: 2, waiting: 2, elsewhere: 0 }])
 assert.deepEqual(looked.records.map(item => [item.id, item.row, item.person]).sort(), [["R-2", "too_large", ""], ["R-3", "same_person", "Alex"], ["R-4", "too_large", ""]])
+const damaged = ([["amount", 1.5], ["amount", 5e12], ["amount", "1"], ["reference", 7], ["created_by", false]] as const).map(([key, value], at) => {
+  const { row } = recorded("D-" + at, 5000, "sam")
+  return { ...row, values: { ...row.values, [key]: value } }
+})
+const usable = past
+for (const rows of [[...damaged, ...past.rows], [...past.rows, ...damaged].reverse()]) {
+  past = { ...usable, rows, broken: 2 }
+  const { broken, ...rest } = (await open().run("past", {})).past!, { broken: none, ...clean } = looked
+  assert.deepEqual([broken, none], [damaged.length + 2, 0])
+  assert.deepEqual({ ...rest, records: rest.records.map(item => item.id).sort() }, { ...clean, records: clean.records.map(item => item.id).sort() }, "a damaged record never changes the answer for the others")
+}
+past = usable
 const again = open(), replay = looked.records.find(item => item.id === "R-3")!
 assert.equal((await again.run("try", Object.fromEntries(again.inputs(replay.values).map(item => [item.key, item.value])))).stopped, "same_person")
 await open().run("set", edit("too_large", "live", "", "false"))
