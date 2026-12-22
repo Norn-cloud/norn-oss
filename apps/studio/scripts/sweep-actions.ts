@@ -53,6 +53,6 @@ export const actionScreen = {
     return visible(page, "studio-member-quality/action/review/guards/0")
   },
   async ready(page) {
-    await visible(page, "drawer-condition").waitFor()
+    await visible(page, "rule-editor").waitFor()
   },
 } satisfies Screen

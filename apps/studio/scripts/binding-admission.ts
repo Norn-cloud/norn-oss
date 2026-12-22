@@ -1,4 +1,5 @@
 import type { studioIntent } from "../exact/intent.ts"
+import type { ruleValue, ruleView } from "../exact/rule-sentence.ts"
 import type { studioLayout } from "../exact/layout-preview.ts"
 import { admitDefinition } from "./screen-admission.ts"
 import type { HostBinding, Surface } from "../exact/bindings.ts"
@@ -13,6 +14,8 @@ const n = "number" as const
 const b = "boolean" as const
 const u = "unknown" as const
 const intentArity: Required<Parameters<typeof studioIntent>>["length"] = 6
+const ruleArity: Parameters<typeof ruleView>["length"] = 4
+const ruleValueArity: Parameters<typeof ruleValue>["length"] = 4
 const layoutArity: Required<Parameters<typeof studioLayout>>["length"] = 3
 
 export type CoveredBinding = HostBinding & { covers: Cover[] }
@@ -21,6 +24,8 @@ const render = (...caps: string[]): Cover[] => caps.map(cap => ({ cap, mode: "re
 export const hostBindings: CoveredBinding[] = [
   {id:"studioLayout",name:"studioLayout",effect:"local",arity:layoutArity,min_arity:layoutArity,arguments:[u,u,t],surfaces:web,covers:[]},
   {id:"studioIntent",name:"studioIntent",effect:"local",arity:intentArity,min_arity:intentArity,arguments:[t,t,t,u,u,u],surfaces:web,covers:[]},
+  {id:"ruleView",name:"ruleView",effect:"local",arity:ruleArity,min_arity:ruleArity,arguments:[t,u,u,t],surfaces:web,covers:[]},
+  {id:"ruleValue",name:"ruleValue",effect:"local",arity:ruleValueArity,min_arity:ruleValueArity,arguments:[t,t,t,t],surfaces:web,covers:[]},
   {id:"studioAppFile",name:"studioAppFile",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
   {id:"studioView",name:"studioView",effect:"read",arity:4,min_arity:4,arguments:[t,t,t,t],surfaces:web,covers:[]},
   {id:"studioEdit",name:"studioEdit",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,u],surfaces:web,covers:[]},
