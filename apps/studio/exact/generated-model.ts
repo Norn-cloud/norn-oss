@@ -83,6 +83,7 @@ export type GeneratedAction = {
   writes: string[]
   refusals: { code: string; message: string }[]
   limits: RuleLimit[]
+  capped?: { type: string; field: string; by: string }[]
   saved: SavedValue[]
   logs?: string
   moves: { binding: string; property: string; from: string; to: string; back: boolean }[]
@@ -469,12 +470,19 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const needs = (known?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other)))
     const limits = (known?.limits ?? []).filter(limit => [...leaves(limit.value), ...leaves(limit.bound)].every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) &&
       (!limit.field || objects.get(limit.field.type)?.fields.some(field => field.key === limit.field!.property && !field.marking)))
+    const capped = limits.flatMap(({ value, bound, most }) => !most || !("input" in value) || !("binding" in bound) ? [] : (known?.writes ?? []).flatMap(item => {
+      const object = made.get(item.binding), cap = bound.binding
+      if (!object || item.slot?.kind !== "input" || item.slot.key !== value.input || !object.fields.some(field => field.key === item.property && !field.marking)) return []
+      const kinds = (makes.get(id) ?? []).filter(own => own.binding === item.binding && own.sum && "binding" in own.sum && own.sum.binding === cap &&
+        object.fields.some(field => field.key === own.property && field.type.kind === "enum" && !field.technical) && !object.fields.some(field => field.money?.currency === own.property))
+      return [{ type: object.type, field: item.property, by: kinds.length === 1 ? kinds[0]!.property : "" }]
+    }))
     const moves = saved.flatMap(({ binding, property, value }) => {
       const from = needs.find(need => need.binding === binding && need.property === property && !need.other && !need.not)?.value
       return typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : []
     })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
-      needs, limits, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
+      needs, limits, ...capped.length ? { capped } : {}, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }

@@ -4,7 +4,7 @@ import { readHistory, type History } from "./record-history.ts"
 import { formatNumber, humanize, viewerInstant } from "./record-model.ts"
 import { displayText } from "./record-surface.ts"
 import { flatRef, known, noRef, originLimit, section, shown, unavailableOrigin, valueRef, type Known, type OriginChange, type OriginInput, type OriginSource,
-  type OriginStep, type OriginUse, type ValueOrigin, type ValueRef } from "./value-origin.ts"
+  noCap, type OriginStep, type OriginUse, type ValueOrigin, type ValueRef } from "./value-origin.ts"
 import { appSteps, type VersionStep } from "./record-versions.ts"
 import { limitLines } from "./value-limit.ts"
 import { addsUp, followsRule, leaves, unchanged } from "./rule-limits.ts"
@@ -262,6 +262,9 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const act = latest && steps.find(step => step.version === latest.version && coversTime(history!, latest, step.at))
   const declared = object?.fields.find(entry => entry.key === stored)
   const checked = act?.action ? work.active.model?.valueLimits?.find(entry => entry.object === type && entry.field === stored && entry.action === act.action) : undefined
+  const limits = latest && !from && !hidden && value.state === "shown" ? limitLines(checked, latest.logicalTime, most => cellText(declared, most, row?.values ?? {}, locale), at) : []
+  const cap = latest && !from && !hidden && value.state === "shown" ? work.active.model?.actions.find(entry => entry.id === act?.action)?.capped?.find(entry => entry.type === type && entry.field === stored) : undefined
+  const kind = cap?.by ? object?.fields.find(entry => entry.key === cap.by)?.values[String(row?.values[cap.by])] ?? "" : ""
   const entered = stored !== undefined && !hidden && !from && !concealed && !terms && !running && !ref.asOf &&
     (object?.fields.find(entry => entry.key === stored)?.entered ?? (!object && !!designOf(work)?.model.fields.some(entry => entry.key === stored)))
   const typed: OriginStep[] = !entered || !act ? [] : [...act.who ? [{ id: "who" as const, label: "", text: act.who }] : [], { id: "step", label: "", text: act.label }]
@@ -270,7 +273,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     learnedAt: latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : known(hidden ? "hidden" : history ? "unavailable" : state),
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
       : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? terms.how : running ? running.inputs ? "total" : "running" : stored === undefined ? "calculated" : entered ? "entered" : "stored", name: "", version: "", steps: entered ? typed : rule },
-    limits: latest && !from && !hidden && value.state === "shown" ? limitLines(checked, latest.logicalTime, most => cellText(declared, most, row?.values ?? {}, locale), at) : [],
+    limits, asked: /\.request_/.test(act?.action ?? ""), capped: cap ? { applies: true, kind: /^en(-|$)/i.test(locale) ? kind.toLowerCase() : kind } : noCap,
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs, (running?.inputs?.length ?? 0) > originLimit),
     sources: !history ? section(state) : section(sources.length ? "shown" : concealed ? "hidden" : "not-recorded", sources, concealed),
     changes: !history ? section(state) : section(changes.length ? "shown" : "not-recorded", changes, history.truncated),
@@ -278,7 +281,8 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     record: { type: work.active.pages.some(page => page.id === ref.source) ? ref.source : "", id: item.id },
     technical: hidden ? [] : [{ id: "type", text: type }, { id: "record", text: item.id }, ...(watched ?? []).map(key => ({ id: "field" as const, text: key })),
       ...act?.action ? [{ id: "action" as const, text: act.action }] : [],
-      ...latest ? [{ id: "version" as const, text: String(latest.version) }, { id: "commit" as const, text: String(latest.commit) }] : []],
+      ...latest ? [{ id: "version" as const, text: String(latest.version) }, { id: "commit" as const, text: String(latest.commit) }] : [],
+      ...limits.flatMap(line => line.place === "later" || !line.release ? [] : [{ id: line.place === "now" ? "limit-now" as const : "limit-then" as const, text: String(line.release) }])],
   }
 }
 
@@ -312,7 +316,7 @@ function countOrigin({ work, list, object }: Scope, ref: CountRef): ValueOrigin 
     available: true, label: metric.label, subject: work.page.title, value: partial || ref.asOf ? known("unavailable") : shown(metric.value),
     trueAt: proven ? { state: "shown", text: "" } : known("unavailable"), learnedAt: known("not-recorded"),
     method: { state: proven ? "shown" : "not-recorded", kind: added ? "total" : "count", name: "", version: "", steps },
-    limits: [],
+    limits: [], asked: false, capped: noCap,
     inputs: section(proven ? inputs.length ? "shown" : "empty" : "unavailable", inputs, proven && rows.length > originLimit),
     sources: section("not-recorded"), changes: section("not-recorded"), uses: section("not-recorded"), record: { type: "", id: "" },
     technical: [{ id: "type", text: work.page.source }, { id: "field", text: ref.metric }],
