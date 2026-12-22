@@ -241,8 +241,9 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
       const records = !work.incomplete && design?.kind === "records" && !!list.records
       const waiting = list.rows.filter(row => row.attention && assignedStep(row,work).next)
       if (snapshot.approvals.has(id) && !waiting.length && !work.incomplete) return {id,entry:undefined}
+      const decides = snapshot.schedules.find(item => item.id === snapshot.approvals.get(id))?.decides
       const named = {title:work.page.title,space:work.active.say(space)}
-      const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => summary(row,work))
+      const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => ({...summary(row,work),...decides ? step(work.active.say(decides)) : {}}))
       return {id,...(records ? {list} : {}),
         destination:records && !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import"),
         entry:{...noSource,plan:snapshot.approvals.get(id) ?? "",id,accent,...named,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length}}

@@ -259,6 +259,12 @@ function readPolicies(artifacts: Record<string, unknown>[], actionAccess: Map<st
       }
     }
   }
+  for (const artifact of artifacts) if (artifact.kind === "policy") {
+    const { payload } = v2(artifact)
+    for (const duty of Array.isArray(payload.separationOfDuties) ? payload.separationOfDuties : [])
+      if (dict(duty) && duty.kind === "independentActor" && text(duty.action))
+        policy.separation.set(text(duty.action), [...new Set([...policy.separation.get(text(duty.action)) ?? [], ...strings(duty.actorFields)])])
+  }
   for (const [action, roles] of ruled) policy.grants.set(action, roles)
   return policy
 }
