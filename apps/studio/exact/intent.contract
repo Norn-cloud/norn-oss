@@ -95,7 +95,7 @@ component StudioOptions
   view
     column gap=6 min-width=0 direction=(locale == "ar" ? "rtl" : "ltr")
       if menu
-        button class=StudioLink press=toggle aria-expanded=opened disabled=busy aria-label=(field.label + " · " + selected) aria-describedby=describedBy testId=("studio-choice-" + field.key)
+        button id=("studio-input-" + field.key) class=StudioLink press=toggle aria-expanded=opened disabled=busy aria-label=(field.label + " · " + selected) aria-describedby=describedBy testId=("studio-choice-" + field.key)
           min-height=35 padding="6px 10px" border-width=1 border-style="solid" border-color=(opened ? "ink.muted" : "line.input") border-radius="radius.search" background-color="surface.island"
           :focus-visible
             outline="2px solid rail.focus" outline-offset=2

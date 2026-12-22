@@ -80,6 +80,9 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
       when: clauses(row.when, visit), requirement: clauses(row.requirement, visit), reason: visit(row.reason, "named") })) } : {}),
     ...(panel.starters ? { starters: entries(panel.starters, visit) } : {}),
     ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),
+    ...(panel.sheet ? { sheet: { ...panel.sheet,
+      fields: panel.sheet.fields.map(field => ({ ...field, label: visit(field.label, "named") })),
+      actions: panel.sheet.actions.map(action => ({ ...action, label: visit(action.label, "named") })) } } : {}),
     ...(panel.path ? { path: graphs(panel.path, visit) } : {}),
     ...(panel.releaseGroups ? { releaseGroups: panel.releaseGroups.map(group => ({
       ...group, label: visit(group.label, "ours"), rows: group.rows.map(row => ({ ...row, label: visit(row.label, "named") })),

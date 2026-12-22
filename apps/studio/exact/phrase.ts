@@ -23,6 +23,8 @@ export function arabicDate(text: string): string | undefined {
   return time ? localInstant(date + "T" + time + (zone ? "Z" : ""), "ar") : localDate(date, "ar")
 }
 
+const apart = (text: string, separator: string) => text.split(RegExp(separator + "(?![^“”]*”)"))
+
 export function phraseBook(table: Table) {
   const patterns = Object.keys(table).filter(key => key.search(slot) >= 0)
     .map(key => ({ key, weight: key.replace(slot, "").length,
@@ -45,14 +47,14 @@ export function phraseBook(table: Table) {
   }
 
   function detail(text: string, words: Words): string {
-    for (const separator of [" · ", " → "]) if (text.includes(separator)) return split(text, separator, part => detail(part, words))
+    for (const separator of [" · ", " → "]) if (apart(text, separator).length > 1) return split(text, separator, part => detail(part, words))
     for (const lead of ["only when ", "when "]) if (text.startsWith(lead) && Object.hasOwn(table, lead.trim())) return table[lead.trim()] + " " + detail(text.slice(lead.length), words)
     const parts = text.split(/ (and|or) /), said = parts.map((part, index) => say(part, index % 2 ? noWords : words))
     return parts.length > 1 && said.every((part, index) => part !== parts[index] || words.names.has(part)) ? said.join(" ") : say(text, words)
   }
 
   function split(text: string, separator: string, each: (part: string) => string) {
-    const parts = text.split(separator), said = parts.map(each)
+    const parts = apart(text, separator), said = parts.map(each)
     return said.every((part, index) => part === parts[index]) ? text
       : said.map((part, index) => part === parts[index] && plain.test(part) ? isolate(part) : part).join(separator === " → " ? " ← " : separator)
   }
@@ -65,13 +67,23 @@ export function phraseBook(table: Table) {
     const exact = word(text, words)
     if (exact !== undefined) return exact
     if (text.includes("\n")) return text.split("\n").map(part => say(part, words)).join("\n")
+    const formed = shaped(text, words)
+    if (formed !== undefined) return formed
+    if (/^\+ (?!\d)/.test(text)) return "+ " + say(text.slice(2), words)
+    for (const separator of [" · ", " → ", " / "]) if (apart(text, separator).length > 1) return split(text, separator, part => say(part, words))
+    const sentences = text.split(/(?<=\.) (?=[A-Z“])/)
+    for (let end = sentences.length - 1; end > 0; end--) {
+      const lead = sentences.slice(0, end).join(" "), told = word(lead, words) ?? shaped(lead, words)
+      if (told !== undefined || end === 1) return (told ?? lead) + " " + say(sentences.slice(end).join(" "), words)
+    }
+    return list(text, words)
+  }
+
+  function shaped(text: string, words: Words) {
     for (const { key, form } of patterns) {
       const slots = text.endsWith(".") && key.endsWith("}") ? undefined : form.exec(text)?.groups
       if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : name === "details" ? detail(value, words) : name === "input" ? say(value[0]!.toUpperCase() + value.slice(1), noWords) : value.split(" · ").map(part => list(part, words)).join(" · ")])), isolate)
     }
-    if (/^\+ (?!\d)/.test(text)) return "+ " + say(text.slice(2), words)
-    for (const separator of [" · ", " → ", " / "]) if (text.includes(separator)) return split(text, separator, part => say(part, words))
-    const sentences = text.split(/(?<=\.) (?=[A-Z“])/)
-    return sentences.length > 1 ? sentences.map(part => say(part, words)).join(" ") : list(text, words)
+    return undefined
   }
 }

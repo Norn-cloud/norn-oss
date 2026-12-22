@@ -1,12 +1,13 @@
 import type { Input, StudioPanel } from "../exact/studio-view.ts"
 
 export class FormRefusal extends Error {
-  constructor(message: string, readonly field: string, cause: unknown) { super(message, { cause }) }
+  constructor(message: string, readonly field: string, cause?: unknown) { super(message, { cause }) }
 }
 
 const raw = /RegExp|^Expected |^Missing key|^Unexpected key|^JSON Parse|is not a function|is not an object|undefined|\n\s+at \[/
 const named = /^[\w$]+(?:\[\d+\]|\.[\w$-]+)*\.?\b(?=: )/
-const asks: Record<string, string> = { "Refusal message": "Write the message people will see." }
+export const emptyMessage = "Write the message people will see."
+const asks: Record<string, string> = { "Refusal message": emptyMessage }
 const titles = ["label", "title", "name"]
 const keys = ["key", "id", "objectKey"]
 const lower = (text: string) => text.replace(/^[A-Z](?=[a-z\s])/, letter => letter.toLowerCase())
@@ -28,7 +29,7 @@ export function formRefusal(error: unknown, panel: StudioPanel, input: unknown):
   const values = (input as { values?: unknown[] } | null)?.values
   const typed = (field: Input) => String(Array.isArray(values) ? values[field.index] ?? "" : field.value).trim()
   const fields = panel.fields.filter(field => !field.options.length && !field.key.startsWith("try."))
-  const find = (...ids: string[]) => ids.map(id => fields.find(field => field.key === id)).find(Boolean)
+  const find = (...ids: string[]) => ids.map(id => fields.find(field => field.key === id || field.key === "edit." + id)).find(Boolean)
   const place = placeOf(text)
   const wanted = /^Enter an? (.+) of up to \d+ characters\.$/.exec(text)?.[1]
   const title = find(...titles)

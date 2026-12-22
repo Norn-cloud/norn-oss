@@ -5,6 +5,7 @@ export const messages = {
   "Use 250 records or fewer per file.": "استخدم 250 سجلًا أو أقل لكل ملف.",
   "Column names must be unique.": "يجب أن تكون أسماء الأعمدة فريدة.",
   "Use one physical line per record.": "استخدم سطرًا واحدًا لكل سجل.",
+  "Use one line per record and close every quotation mark.": "استخدم سطرًا واحدًا لكل سجل وأغلق كل علامة اقتباس.",
   "Check this row.": "راجع هذا الصف.",
   "Use 32 pipeline steps or fewer.": "استخدم 32 خطوة معالجة أو أقل.",
   "Each pipeline step needs a unique key, label, target field, supported operation, and bounded values.": "تحتاج كل خطوة معالجة إلى مفتاح فريد وتسمية وحقل هدف وعملية مدعومة وقيم محدودة.",

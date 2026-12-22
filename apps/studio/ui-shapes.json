@@ -35,7 +35,6 @@
       "WorkspaceFrame"
     ],
     "table": [
-      "DecisionTable",
       "HairlineTable",
       "RecordTable",
       "RecordTableEntry",

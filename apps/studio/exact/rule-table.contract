@@ -1,0 +1,421 @@
+use IconControl, IconSmall, glyph from "./controls.contract"
+use OptionPicker, PickItem from "./registry.contract"
+use StudioInput, StudioLink, StudioPress, StudioText, StudioChoice from "./intent.contract"
+use Grid, GridData, GridEvent from "./grid.contract"
+use FlowField, FlowCase from "./flow-panel.contract"
+
+shape RulePart
+  id: string
+  field: string
+  operator: string
+  value: string
+  need: bool
+
+shape RuleRow
+  key: string
+  label: string
+  on: string
+  person: string
+  either: bool
+  parts: RulePart[]
+
+shape RuleColumn
+  key: string
+  label: string
+  kind: string
+  required: bool
+
+shape RulePath
+  action: string
+  steps: string[]
+
+shape RuleFinding
+  key: string
+  kind: string
+  by: string[]
+
+shape RuleSample
+  row: string
+  refused: string[]
+  passed: string[]
+
+shape RuleSaved
+  id: string
+  values: string[]
+
+shape RuleSheet
+  rows: RuleRow[]
+  fields: RuleColumn[]
+  actions: StudioChoice[]
+  paths: RulePath[]
+  complete: bool
+  findings: RuleFinding[]
+  blocked: string[]
+  samples: RuleSample[]
+  saved: RuleSaved[]
+
+shape RulePlace
+  row: string
+  column: string
+
+shape RuleTyped
+  key: string
+  value: string
+
+shape RuleProof
+  outcome: string
+  stopped: string
+  at: string
+
+shape RuleVerdict
+  outcome: string
+  row: string
+  title: string
+  detail: string
+
+shape RuleNotice
+  row: string
+  text: string
+
+shape RuleGrid
+  grid: GridData
+  verdict: RuleVerdict
+  notices: RuleNotice[]
+
+fn noProof(): RuleProof = RuleProof(outcome="", stopped="", at="")
+fn ruleAction(id: string, label: string): string = id == "all" ? t("Do anything") : id == "create" ? t("Create") : id == "edit" ? t("Edit") : label
+fn signText(id: string): string = id == "present" ? t("has a value") : id == "empty" ? t("is empty") : id == "eq" ? t("is") : id == "ne" ? t("is not") : id == "gt" ? t("is above") : id == "ge" ? t("is at least") : id == "lt" ? t("is below") : t("is at most")
+fn signsFor(kind: string): string[] = kind == "int" ? ["gt", "ge", "lt", "le", "eq", "ne"] : kind == "text" ? ["eq", "ne", "empty", "present"] : ["eq", "ne"]
+fn firstSign(kind: string): string = match first(signsFor(kind)) { case some(sign) => sign, case none => "" }
+fn wordless(sign: string): bool = sign == "present" or sign == "empty"
+
+component RuleEditor
+  props
+    sheet: RuleSheet
+    fields: StudioInput[]
+    cases: FlowCase[]
+    item: string
+    stamp: string
+    busy: bool
+    problem: string
+    proof: RuleProof
+    proving: bool
+    proofProblem: string
+    compact: bool
+    height: number
+    locale: string
+    send: action
+    prove: action
+    forget: action
+  state typed: RuleTyped[] = []
+  state open = item
+  state column = ""
+  derive inputs = fields.map(f => StudioInput(f, value=(match first(typed.filter(v => v.key == f.key)) { case some(v) => v.value, case none => f.value })))
+  derive tested = inputs.filter(f => f.key.startsWith("try.")).map(f => f.value).join("\u0001")
+  resource drawn = ruleSheet(locale, sheet, inputs.map(f => RuleTyped(key=f.key, value=f.value)), proof, RulePlace(row=open, column=column), compact) as shape RuleGrid else empty()
+  derive opened = first(sheet.rows.filter(r => r.key == open))
+  derive chosen = match first(inputs.filter(f => f.key == "try.action")) { case some(f) => f.value, case none => "create" }
+  derive path = match first(sheet.paths.filter(p => p.action == chosen)) { case some(p) => p.steps, case none => ["create"] }
+  derive firstWho = match first(path) { case some(id) => "try.who." + id, case none => "" }
+  task followItem when item != "" key=item
+    after(1, follow)
+  action follow
+    if open != item
+      open = item
+      column = ""
+  task confirm when tested != "" and !busy key=`${stamp}/${tested}`
+    after(500, ask)
+  action ask
+    prove(inputs.map(f => f.value))
+  action type(index: number, value: string)
+    forget()
+    typed = inputs.map(f => RuleTyped(key=f.key, value=(f.index == index ? value : f.value)))
+  action fill(values: string[])
+    if values.length == fields.length
+      forget()
+      typed = fields.map(f => RuleTyped(key=f.key, value=(match values.at(f.index) { case some(v) => v, case none => f.value })))
+  action command(id: string, row: string, field: string, part: string, sign: string, value: string, label: string)
+    forget()
+    if id == "remove"
+      open = ""
+    send(id, inputs.map(f => f.key == "edit.row" ? row : f.key == "edit.column" ? field : f.key == "edit.part" ? part : f.key == "edit.operator" ? sign : f.key == "edit.value" ? value : f.key == "edit.label" ? label : f.value))
+  action show(row: string, field: string)
+    open = row
+    column = field
+    focus("rule-card")
+  action close
+    open = ""
+    column = ""
+    focus("rule-port")
+  action addRule
+    show("+", "")
+  state asked: GridEvent[] = []
+  state turn = 0
+  action act(e: GridEvent)
+    asked = [e]
+    turn = turn + 1
+  task answerGrid when turn > 0 key=turn
+    after(1, answer)
+  action answer
+    match first(asked)
+      case some(e)
+        handle(e)
+      case none
+        turn = 0
+  action handle(e: GridEvent)
+    if e.kind == "move"
+      command("move", e.row, "", "", "", e.value, "")
+    else if e.kind == "press"
+      show(e.row, e.column == "add" ? "+" : e.column.slice(6))
+    else if e.kind == "change" and e.column.startsWith("field/")
+      let key = e.column.slice(6)
+      let part = match first(sheet.rows.filter(r => r.key == e.row)) { case some(r) => (match first(r.parts.filter(p => p.field == key)) { case some(p) => p.id, case none => "" }), case none => "" }
+      if e.value != "any"
+        command("cell", e.row, key, part, "eq", e.value, "")
+      else if part != ""
+        command("clear", e.row, key, part, "", "", "")
+    else if e.kind == "change"
+      command("set", e.row, e.column, "", "", e.value, "")
+  view
+    row flex=1 min-width=0 min-height=0 align-items="stretch" flex-direction=(compact ? "column" : "row") testId="rule-editor"
+      column flex=(compact ? "none" : "1") min-width=0 min-height=0
+        row align-items="center" gap="space.md" flex-shrink=0 padding=(compact ? "0 0 12px" : "9px 16px") border-bottom-width=(compact ? 0 : 1) border-bottom-style="solid" border-bottom-color="line.hairline"
+          text t("Rules") font="type.strong" role="heading" aria-level=1 flex=1 min-width=0
+          if busy
+            text t("Saving…") font="type.meta" color="ink.muted" role="status"
+          button class=StudioPress press=addRule disabled=busy testId="rule-add"
+            image glyph("plus") class=IconSmall aria-hidden=true
+            text t("Add rule")
+        if problem != ""
+          text problem role="alert" font="type.row" color="ink.rose" padding=(compact ? "0 0 12px" : "12px 16px 0") overflow-wrap="anywhere" testId="rule-problem"
+        if current(drawn)
+          column gap="space.lg" min-width=0 min-height=0 padding=(compact ? 0 : "0 0 16px")
+            Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, min(height - 160, 96 + 46 * (sheet.rows.length + 1))), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
+            if drawn.notices.length > 0
+              column gap="space.xs" min-width=0 padding=(compact ? 0 : "0 16px") testId="rule-notices"
+                for notice in drawn.notices key=notice.text
+                  row gap="space.md" align-items="flex-start" min-width=0
+                    image glyph("alert") class=IconSmall color="ink.amber" margin-top=2 aria-hidden=true
+                    text notice.text font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+      if !compact
+        view width=1 flex-shrink=0 background-color="line.hairline"
+      column gap="space.xl" flex-shrink=0 width=(compact ? "100%" : 300) box-sizing="border-box" min-height=0 overflow=(compact ? "visible" : "auto") padding=(compact ? "18px 0 0" : "20px") testId="rule-side"
+        column id="rule-card" tabindex=-1 outline="none" gap="space.md" min-width=0 display=(open == "" ? "none" : "flex") padding-bottom="space.xl" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" testId="rule-card"
+          row align-items="center" gap="space.md" min-width=0
+            text (open == "+" ? t("New rule") : match opened { case some(r) => r.label, case none => "" }) font="type.strong" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
+            button class=StudioLink press=close aria-label=t("Close") width=32 min-height=32 padding=0 justify-content="center" flex-shrink=0 testId="rule-close"
+              image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
+          if open == "+"
+            for once in [stamp] key=once
+              RuleStart(sheet=sheet, busy=busy, command=command)
+          match opened
+            case some(r)
+              RuleCard(rule=r, sheet=sheet, column=column, busy=busy, command=command, fill=fill)
+            case none
+              view display="none"
+        column gap="space.md" min-width=0 testId="rule-test"
+          text t("Test a record") font="type.strong" role="heading" aria-level=2
+          column gap="space.xs" min-width=0
+            for field in inputs.filter(f => f.key == "try.action") key=field.key
+              FlowField(field=field, label=t("Action"), choices=field.options.map(o => StudioChoice(o, label=ruleAction(o.id, o.label))), typed=false, empty="", changeValue=type, busy=busy)
+            for field in inputs.filter(f => f.key.startsWith("try.value.")) key=field.key
+              FlowField(field=field, label=field.label, choices=field.options.map(o => StudioChoice(o, label=(o.id == "true" ? t("Yes") : t("No")))), typed=false, empty="", changeValue=type, busy=busy)
+            for field in inputs.filter(f => f.key.startsWith("try.who.") and path.includes(f.key.slice(8))) key=field.key
+              FlowField(field=field, label=(field.key == firstWho ? t("Created by") : ruleAction(field.key.slice(8), field.label)), choices=field.options, typed=false, empty="", changeValue=type, busy=busy)
+          if current(drawn)
+            column gap="space.xs" min-width=0 padding="space.lg" border-radius="radius.well" background-color="surface.well" role="status" testId="rule-verdict"
+              row gap="space.md" align-items="center" min-width=0
+                image glyph(drawn.verdict.outcome == "allowed" ? "checkmark" : "close") class=IconControl color=(drawn.verdict.outcome == "allowed" ? "ink.emerald" : "ink.rose") aria-hidden=true
+                text drawn.verdict.title font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
+              text drawn.verdict.detail font="type.row" color="ink.primary" overflow-wrap="anywhere"
+              text (proofProblem != "" ? proofProblem : proof.outcome != "" and !proving ? t("Checked by the engine") : t("Checking…")) font="type.meta" color=(proofProblem != "" ? "ink.rose" : "ink.muted") overflow-wrap="anywhere" testId="rule-proof"
+          button class=StudioPress press=command("keep", "", "", "", "", "", "") disabled=(busy or proof.outcome == "") align-self="flex-start" testId="rule-keep"
+            text t("Save as test")
+        if cases.length > 0
+          column gap="space.sm" min-width=0 testId="rule-cases"
+            row align-items="center" gap="space.md"
+              text t("Saved tests") font="type.strong" role="heading" aria-level=2 flex=1
+              button class=StudioLink press=command("cases", "", "", "", "", "", "") disabled=busy testId="rule-run-cases"
+                text t("Run all") font="type.row"
+            for item in cases key=item.id
+              button class=StudioLink press=fill(match first(sheet.saved.filter(s => s.id == item.id)) { case some(s) => s.values, case none => [] }) disabled=busy padding="8px 0" border-radius=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId=("rule-" + item.id)
+                column flex=1 min-width=0 gap=2
+                  text item.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
+                  text (item.detail == "Allowed" ? t("Allowed") : item.detail.startsWith("Refused · ") ? t("Refused") + item.detail.slice(7) : item.detail) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                if item.tag != ""
+                  text (item.tag == "Matched" ? t("Passed") : t("Changed")) font="type.meta" color=(item.tag == "Matched" ? "ink.emerald" : "ink.rose")
+
+component RuleCard
+  props
+    rule: RuleRow
+    sheet: RuleSheet
+    column: string
+    busy: bool
+    command: action
+    fill: action
+  derive sample = first(sheet.samples.filter(s => s.row == rule.key))
+  derive refused = match sample { case some(s) => s.refused, case none => [] }
+  derive passed = match sample { case some(s) => s.passed, case none => [] }
+  derive needs = rule.parts.filter(p => p.need)
+  action be(id: string)
+    if id != rule.person
+      command("set", rule.key, "person", "", "", id, "")
+  action flip(on: bool)
+    command("set", rule.key, "either", "", "", on ? "yes" : "no", "")
+  view
+    column gap="space.md" min-width=0
+      for part in rule.parts.filter(p => column == "+" or column == "" or p.field == column) key=`${part.id}/${part.field}/${part.operator}/${part.value}`
+        RuleLine(rule=rule, part=part, sheet=sheet, busy=busy, command=command)
+      if column != "" and (column == "+" or rule.parts.filter(p => p.field == column).length == 0)
+        text t("Add a condition") font="type.meta" color="ink.muted"
+        for once in [`${rule.key}/${rule.parts.length}/${column}`] key=once
+          RuleLine(rule=rule, part=RulePart(id="", field=(column == "+" ? "" : column), operator="", value="", need=false), sheet=sheet, busy=busy, command=command)
+      if column == "" or column == "+"
+        column gap="space.xs" min-width=0
+          text t("And the person is") font="type.row" color="ink.muted"
+          OptionPicker(items=[PickItem(id="", label=t("Anyone"), note=""), PickItem(id="creator", label=t("Who created it"), note=""), PickItem(id="updater", label=t("Who last changed it"), note=""), PickItem(id="both", label=t("Who created or changed it"), note="")], selected=rule.person, label=t("And the person is"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=be, tid="rule-person")
+      if rule.person == "" and rule.parts.length > 1 and (rule.either or needs.length == rule.parts.length or rule.parts.filter(p => wordless(p.operator)).length == 0)
+        row gap="space.md" align-items="center" min-height=44
+          input type="checkbox" checked=rule.either change=flip disabled=busy aria-label=t("One of these is enough") width=18 height=18 testId="rule-either"
+          text t("One of these is enough") font="type.row" color="ink.primary" flex=1 min-width=0
+      row gap="space.md" flex-wrap="wrap" align-items="center"
+        if refused.length > 0
+          button class=StudioPress press=fill(refused) disabled=busy testId="rule-example-refused"
+            text t("Try a record it refuses")
+        if passed.length > 0
+          button class=StudioPress press=fill(passed) disabled=busy testId="rule-example-passed"
+            text t("Try one it allows")
+      if sheet.complete and refused.length == 0
+        text t("No record reaches this rule, so there is no example to try.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      button class=StudioLink press=command("remove", rule.key, "", "", "", "", "") disabled=busy align-self="flex-start" padding=0 testId="rule-remove"
+        text t("Remove rule") font="type.row" color="ink.rose"
+
+component RuleValueField
+  props
+    kind: string
+    value: string
+    typing: action
+    busy: bool
+    tid: string
+  view
+    column flex=1 min-width=0
+      if kind == "bool"
+        OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=value, label=t("Value"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=typing, tid=tid)
+      else if kind == "date"
+        input class=StudioText appearance="none" type="date" value=value id=tid input=typing aria-label=t("Value") disabled=busy testId=tid
+      else
+        input class=StudioText inputmode=(kind == "int" ? "numeric" : "text") value=value id=tid input=typing aria-label=t("Value") placeholder=t("Value") disabled=busy testId=tid
+
+component RuleLine
+  props
+    rule: RuleRow
+    part: RulePart
+    sheet: RuleSheet
+    busy: bool
+    command: action
+  state field = part.field
+  state sign = part.operator
+  state value = part.value
+  derive kind = match first(sheet.fields.filter(f => f.key == field)) { case some(f) => f.kind, case none => "" }
+  derive ready = field != "" and sign != "" and (wordless(sign) or value.trim() != "") and (field != part.field or sign != part.operator or value != part.value)
+  action chooseField(id: string)
+    field = id
+    sign = firstSign(match first(sheet.fields.filter(f => f.key == id)) { case some(f) => f.kind, case none => "" })
+    value = ""
+  action chooseSign(id: string)
+    sign = id
+  action typing(next: string)
+    value = next
+  action save
+    if ready and !busy
+      command("cell", rule.key, field, part.id, sign, value.trim(), "")
+  action entered(k: string, e: KeyboardEvent)
+    if k == "Enter" and !e.isComposing
+      save()
+  view
+    column gap="space.sm" min-width=0 key=entered testId=("rule-line-" + (part.id == "" ? "new" : part.id))
+      if part.id == "" and part.field == ""
+        OptionPicker(items=sheet.fields.map(f => PickItem(id=f.key, label=f.label, note="")), selected=field, label=t("Field"), empty=t("Choose a field"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseField, tid="rule-line-field")
+      else
+        text (match first(sheet.fields.filter(f => f.key == field)) { case some(f) => f.label, case none => field }) font="type.row" color="ink.muted"
+      if field != ""
+        row gap="space.sm" align-items="center" min-width=0
+          column flex=1 min-width=0
+            OptionPicker(items=signsFor(kind).map(id => PickItem(id=id, label=signText(id), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("rule-line-sign-" + part.id))
+          if !wordless(sign)
+            RuleValueField(kind=kind, value=value, typing=typing, busy=busy, tid=("rule-line-value-" + part.id))
+        row gap="space.md" align-items="center"
+          button class=StudioPress press=save disabled=(!ready or busy) testId=("rule-line-save-" + part.id)
+            text (part.id == "" ? t("Add condition") : t("Save condition"))
+          if part.id != "" and (rule.parts.length > 1 or rule.person != "")
+            button class=StudioLink press=command("clear", rule.key, part.field, part.id, "", "", "") disabled=busy testId=("rule-line-clear-" + part.id)
+              text t("Remove") font="type.row" color="ink.muted"
+
+component RuleMissing
+  props
+    text: string
+    tid: string
+  view
+    text text role="alert" font="type.row" color="ink.rose" overflow-wrap="anywhere" testId=(tid + "-problem")
+
+component RuleStart
+  props
+    sheet: RuleSheet
+    busy: bool
+    command: action
+  state on = match sheet.actions.at(1) { case some(a) => a.id, case none => "" }
+  state field = ""
+  state sign = ""
+  state value = ""
+  state label = ""
+  state tried = false
+  derive kind = match first(sheet.fields.filter(f => f.key == field)) { case some(f) => f.kind, case none => "" }
+  derive unvalued = field != "" and !wordless(sign) and value.trim() == ""
+  derive missing = field == "" ? "rule-start-field-trigger" : unvalued ? (kind == "bool" ? "rule-start-value-trigger" : "rule-start-value") : label.trim() == "" ? "rule-start-label" : ""
+  action chooseOn(id: string)
+    on = id
+  action chooseField(id: string)
+    field = id
+    sign = firstSign(match first(sheet.fields.filter(f => f.key == id)) { case some(f) => f.kind, case none => "" })
+    value = ""
+  action chooseSign(id: string)
+    sign = id
+  action typing(next: string)
+    value = next
+  action saying(next: string)
+    label = next
+  action save
+    if !busy
+      tried = missing != ""
+      if missing == ""
+        command("add", on, field, "", sign, value.trim(), label.trim())
+      else
+        focus(missing)
+  action entered(k: string, e: KeyboardEvent)
+    if k == "Enter" and !e.isComposing
+      save()
+  view
+    column gap="space.md" min-width=0 testId="rule-start"
+      column gap="space.xs" min-width=0
+        text t("When someone tries to") font="type.row" color="ink.muted"
+        OptionPicker(items=sheet.actions.map(a => PickItem(id=a.id, label=ruleAction(a.id, a.label), note="")), selected=on, label=t("When someone tries to"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseOn, tid="rule-start-on")
+      column gap="space.xs" min-width=0
+        text t("And the record’s") font="type.row" color="ink.muted"
+        OptionPicker(items=sheet.fields.map(f => PickItem(id=f.key, label=f.label, note="")), selected=field, label=t("Field"), empty=t("Choose a field"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseField, tid="rule-start-field")
+        if tried and field == ""
+          RuleMissing(text=t("Choose a field."), tid="rule-start-field")
+        if field != ""
+          row gap="space.sm" align-items="center" min-width=0
+            column flex=1 min-width=0
+              OptionPicker(items=signsFor(kind).filter(id => id != "present").map(id => PickItem(id=id, label=signText(id), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid="rule-start-sign")
+            if !wordless(sign)
+              RuleValueField(kind=kind, value=value, typing=typing, busy=busy, tid="rule-start-value")
+        if tried and unvalued
+          RuleMissing(text=t("Enter a value."), tid="rule-start-value")
+      column gap="space.xs" min-width=0
+        text t("Refuse and say") font="type.row" color="ink.muted"
+        input id="rule-start-label" class=StudioText value=label input=saying key=entered aria-invalid=(tried and label.trim() == "") aria-label=t("Refuse and say") placeholder=t("What to change, or who can help") disabled=busy testId="rule-start-label"
+        if tried and label.trim() == ""
+          RuleMissing(text=t("Write the message people will see."), tid="rule-start-label")
+      button class=StudioPress press=save disabled=busy background-color="action.fill" color="action.text" align-self="flex-start" testId="rule-start-save"
+        text t("Add rule")
