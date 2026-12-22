@@ -5,7 +5,7 @@ use Viewport, Line, Island, Tool, PageStep, RecordButton, RecordLabel, GraphNode
 use PageNotice, Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
 use LocalComposer, DashboardDraft from "./app-dashboards.contract"
 use ObjectType, SystemMark, SourceTile, LinkProperty from "./app-ontology-model.contract"
-use identityInk, identitySoft from "./identity.contract"
+use Identity, IdentityMark, identityInk, identitySoft from "./identity.contract"
 
 shape Attribute
   id: string
@@ -47,11 +47,10 @@ shape Entity
   id: string
   objectType: string
   name: string
-  initials: string
+  mark: IdentityMark
   state: string
   stateLabel: string
   version: number
-  tint: number
   detailIndex: number
 
 shape RecordDetail
@@ -334,14 +333,6 @@ component AvatarDisc
     row width=size height=size flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color=tint
       children
 
-component Avatar
-  props
-    item: Entity
-    size: number
-  view
-    AvatarDisc(size=size, tint=(item.tint == 0 ? "viz.violet.soft" : item.tint == 1 ? "viz.sky.soft" : item.tint == 2 ? "viz.emerald.soft" : "viz.amber.soft"))
-      text item.initials font="type.strong" color=(item.tint == 0 ? "ink.violet" : item.tint == 1 ? "ink.sky" : item.tint == 2 ? "ink.emerald" : "ink.amber")
-
 component RecordRow
   props
     tone: string
@@ -351,7 +342,7 @@ component RecordRow
   view
     button class=RecordButton press=select(item.key) testId=`record-${item.key}` aria-current=(active ? "true" : "false") background-color=(active ? softColor(tone) : "surface.island")
       view width=3 height=38 border-radius="radius.chip" background-color=(active ? vizColor(tone) : "transparent")
-      Avatar(item=item, size=36)
+      Identity(mark=item.mark, size="card")
       RowText()
         text item.name class=RecordLabel font="type.strong"
         row gap=6 align-items="center" width="100%"
@@ -579,7 +570,7 @@ component RecordExplorer
               if !solo
                 column class=Island flex=1
                   DetailHead(small=small)
-                    Avatar(item=item, size=46)
+                    Identity(mark=item.mark, size="header")
                     column flex=1 min-width=100 gap=3
                       text item.name font="type.stat" role="heading" aria-level=1
                       text title font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -689,7 +680,7 @@ component SampleObjectGraph
           text "Sample references" font="type.meta" color="ink.muted"
         column gap=0 align-items="center" padding="14px 0" direction="ltr"
           button class=GraphNode press=follow("Overview") background-color="surface.island" box-shadow="shadow.control" color="ink.primary" display="flex" flex-direction="row" gap=12 align-items="center" cursor="pointer"
-            Avatar(item=item, size=34)
+            Identity(mark=item.mark, size="card")
             column gap=3 align-items="flex-start"
               text "Customer" font="type.meta" color="ink.violet"
               text item.name font="type.strong"

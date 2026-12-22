@@ -20,6 +20,7 @@ source.titleField="name"
 source.summaryField="days"
 source.icon="timer"
 source.history=true
+source.identity={icon:"leave",tone:"petrol"}
 source.blocks=[{key:"pending_count",kind:"count",label:"Awaiting review",field:"",stage:"pending",text:""}]
 source.views=[{key:"extended",label:"Extended leave",stage:"",combine:"all",conditions:[{field:"days",operator:"gt",value:"10"}]}]
 source.vocabulary=[{key:"record",en:"the leave request",fr:"la demande de congé",es:"la solicitud de permiso",ar:"طلب الإجازة"}]
@@ -47,6 +48,8 @@ assert.equal(keyedImport.source,"company_leave_review")
 assert.throws(()=>importStudioApp(exported,{id:"another-copy",title:"Another copy",space:"People",objectKey:"leave_review",existingIds:[],existingSources:["company_leave_review"]}),/object key/)
 assert.equal(imported.title,"Leave requests copy")
 assert.equal(imported.space,"People")
+assert.deepEqual(imported.identity,{icon:"leave",tone:"petrol"},"the chosen icon and colour travel with the app")
+assert.throws(()=>importStudioApp(exported.replace('"petrol"','"red"'),{id:"wrong-colour",title:"Wrong colour",space:"People",existingIds:[],existingSources:[]}))
 assert.equal(imported.model.rules[0]?.kind,"different_both")
 assert.equal(imported.views?.[0]?.key,"extended")
 assert.equal(imported.blocks?.[0]?.label,"Awaiting review")

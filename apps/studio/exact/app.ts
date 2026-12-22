@@ -20,7 +20,7 @@ import { reviewChange, reportEvidence } from "./view-review.ts"
 import { openDrawer, type purchasingRead } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
 import { exploreOntology } from "./ontology.ts"
-import { typeIdentity } from "./identity.ts"
+import { recordMark, typeIdentity } from "./identity.ts"
 import { type OntologyType, installedOntology, collection, evidence, fieldLineage, requireRecordRead, installedMaps, objectLinks, objectTimeline, proposeDashboard, recordReply, reply } from "./objects.ts"
 import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
@@ -124,7 +124,7 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
       cells: grid.rows[i]!.cells, ranks: ranks[i]!,
       id: o.id, version: o.version, flagged: o.flagged, customer: o.customer, day: dateLabel(o.placed),
       reported: o.reported > o.received ? money(o.reported) : "", reference: o.reference, canReview: preview, amount: money(o.amount),
-      initials: o.customer.split(" ").map(part => part[0]).join(""),
+      mark: recordMark(customers, { id: o.customer, name: o.customer }),
       receivedShare: Math.round(o.received / o.amount * 100),
       received: money(o.received), due: money(o.amount - o.received), open: o.amount > o.received,
       status: statusOf(o).value, tone: statusOf(o).tone,
@@ -148,6 +148,7 @@ const orderFields = facts.map(f => ({
 }))
 const orderRecords = orders.map(o => ({ id: o.id, cells: [o.id, o.customer.toUpperCase(), o.amount.toFixed(2), "usd",
   String(o.day).padStart(2, "0") + "/12/2026", o.received.toFixed(2)].map((value, i) => ({ id: facts[i]!.column, value })) }))
+const customers = typeIdentity({ type: "sales.Customer" })
 const objectTone = (type: string) => typeIdentity({ type }).tone
 function colorDataset<T extends {target:string}>(dataset:T) {
   return {...dataset, tone:objectTone(dataset.target)}
