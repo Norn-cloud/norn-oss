@@ -42,3 +42,22 @@ test("the period steps by its own length and unusable input is refused", () => {
   expect(() => view([block("x", "a", "2026-12-22T09:00", "2026-12-22T17:00", { tone: "rose" })])).toThrow("Unknown block tone")
   expect(() => view([], { rows: [row("a"), row("a")] })).toThrow("unique ids")
 })
+
+test("needs per shift add up in the day's header and keep their own rows", () => {
+  const { days, shifts } = view([], { needs: [{ day: "2026-12-21", shift: "Morning", have: 4, need: 3 }, { day: "2026-12-21", shift: "Night", have: 0, need: 1 }] })
+  expect([days[1]!.have, days[1]!.need, days[1]!.short, days[2]!.counted]).toEqual([4, 4, 1, false])
+  expect(shifts.map(shift => [shift.label, shift.seats[1]!.short, shift.seats[2]!.counted])).toEqual([["Morning", 0, false], ["Night", 1, false]])
+  expect(() => view([], { needs: [{ day: "2026-12-21", shift: "Night", have: 0, need: 1 }, { day: "2026-12-21", shift: "Night", have: 1, need: 1 }] })).toThrow("Repeated need")
+})
+
+test("the old place of a block is not counted and can't be moved", () => {
+  const { rows } = view([block("old", "a", "2026-12-22T09:00", "2026-12-22T17:00", { change: "was", move: { step: "m", available: true, reason: "" } })])
+  expect([rows[0]!.minutes, rows[0]!.cells[2]!.blocks[0]!.move]).toEqual([0, []])
+})
+
+test("a row near its limit, a weekend and a refused cell are marked", () => {
+  const { rows, days } = view([block("day", "a", "2026-12-22T09:00", "2026-12-22T16:00")], { rows: [{ ...row("a", 480), near: 420 }, { ...row("b", 480), near: 420 }], weekend: [5, 6], stops: [{ row: "b", day: "2026-12-23", reason: "Needs rest" }] })
+  expect(rows.map(item => item.near)).toEqual([true, false])
+  expect(days.map(day => day.weekend)).toEqual([false, false, false, false, false, true, true])
+  expect(rows[1]!.cells[3]!.stop).toBe("Needs rest")
+})
