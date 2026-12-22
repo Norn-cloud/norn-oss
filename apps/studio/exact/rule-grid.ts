@@ -1,4 +1,4 @@
-import { isArabic } from "./area-text.ts"
+import { isArabic, isolate } from "./area-text.ts"
 import { behaviorText } from "./behavior-locale.ts"
 import { gridData, type GridColumnInput, type GridData, type GridInputValue, type GridOption, type GridSourceRow, type GridValueInput } from "./grid.ts"
 import { amountText, recordCurrency } from "./formula.ts"
@@ -34,7 +34,7 @@ const reasons: Record<string, string> = {
 
 export function ruleWords(locale: string, measures: readonly RuleField[]) {
   const say = (text: string, values: Record<string, string | number> = {}) =>
-    behaviorText(text, locale).replace(/\{(\w+)\}/g, (_, key: string) => "\u2068" + String(values[key] ?? "") + "\u2069")
+    behaviorText(text, locale).replace(/\{(\w+)\}/g, (_, key: string) => isolate(String(values[key] ?? "")))
   const comma = isArabic(locale) ? "، " : ", "
   const amount = (value: number) => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
   const bench = ruleBench(measures), measured = (key: string) => bench.measure(key)
@@ -91,7 +91,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const factOf = (item: PastRecord) => {
     const facts = item.facts.map(fact => {
       const field = measured(fact.field), value = fact.value ? shownValue(field, fact.value) : behaviorText("Empty", locale)
-      return field.label + " \u2068" + value + "\u2069"
+      return field.label + " " + isolate(value)
     })
     const mark = item.change === "added" ? [say("Newly refused")] : item.change === "freed" ? [say("No longer refused")] : []
     return [...mark, ...facts, item.person ? actionName(item.action) + " · " + item.person : actionName(item.action)].join(" · ")
