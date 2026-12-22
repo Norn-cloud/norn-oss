@@ -171,21 +171,24 @@ jobs:
             echo "== $name"
             if "$@"; then echo "ok $name $((SECONDS - began))s"; else failed+=("$name"); echo "error: $name failed after $((SECONDS - began))s"; fi
           }
-          contract() {
-            local dir
+          contract() (
+            tsc="$PWD/node_modules/typescript/bin/tsc"
             dir=$(bash scripts/exact-studio.sh stage | tail -1) && cd "$dir" &&
-              bun exact.mjs forma check . && bun exact.mjs contract types app.contract -o app.contract.d.ts
-          }
+              bun exact.mjs forma check . && bun exact.mjs contract types app.contract -o app.contract.d.ts &&
+              bun "$tsc" --noEmit --strict --target esnext --module esnext --moduleResolution bundler \
+                --allowImportingTsExtensions --skipLibCheck --lib esnext,dom app.ts
+          )
           has() { bun -e 'process.exit((await Bun.file("package.json").json()).scripts[process.argv[1]] ? 0 : 1)' "$1"; }
+          step contract contract
+          if (( ${#failed[@]} )); then echo "client=broken" >> "$GITHUB_OUTPUT"; fi
           step types bun run check:types
           for name in check:screens check:laws; do if has "$name"; then step "$name" bun run "$name"; fi; done
           has check:laws || step check:authoring bun run check:authoring
-          step contract contract
           if (( ${#failed[@]} )); then echo "Failed: ${failed[*]}"; exit 1; fi
 
       - name: Build Studio
         id: build
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && (inputs.task == 'studio' || inputs.task == 'studio-build') }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && steps.checks.outputs.client != 'broken' && (inputs.task == 'studio' || inputs.task == 'studio-build') }}
         working-directory: apps/studio
         run: |
           set -euo pipefail
