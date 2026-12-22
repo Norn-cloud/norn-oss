@@ -9,6 +9,8 @@ mod quantity_support;
 mod cell_identity;
 #[path = "../tests/exact_values.rs"]
 mod exact_values;
+#[path = "../tests/kept_counts.rs"]
+mod kept_counts;
 #[path = "../tests/ledger_export.rs"]
 mod ledger_export;
 #[path = "../tests/markings.rs"]

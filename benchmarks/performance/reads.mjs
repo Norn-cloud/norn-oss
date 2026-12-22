@@ -290,6 +290,10 @@ async function measure(count) {
         }
       }
     }
+    out.firstPageWhileCounting = await good(reads.page + "&totalPending=true").then(
+      ({ wall, value }) => ({ ms: round(wall), pending: value.totalPending === true }),
+      (error) => ({ refused: String(error).slice(0, 200) }),
+    )
     out.caughtUp = await settle(child.pid)
     await phase("fresh")
     const page = (await good("/v1/objects/ledger.Entry" + query + "&limit=200")).value
@@ -312,6 +316,10 @@ async function measure(count) {
     }
     out.reopenMs = round(now() - reopened)
     ;({ child, request, good, write } = running)
+    out.reopenedPending = await good(reads.page + "&totalPending=true").then(
+      ({ wall, value }) => ({ ms: round(wall), pending: value.totalPending === true }),
+      (error) => ({ refused: String(error).slice(0, 200) }),
+    )
     out.reopenedReadMs = round((await good(reads.page)).wall)
     out.settled = await settle(child.pid)
     await phase("revised")
@@ -321,6 +329,17 @@ async function measure(count) {
     const many = []
     for (let turn = 0; turn < 40; turn++) many.push((await write("add_many", slots, commits + 1000 + turn)).wall)
     out.write25Ms = summary(many)
+    for (const [label, id, names] of [["eightWriters", "add", ["entry"]], ["eightWriters25", "add_many", slots]]) {
+      const waits = []
+      const began = now()
+      await Promise.all(
+        Array.from({ length: 8 }, async (_, writer) => {
+          for (let turn = 0; turn < 25; turn++)
+            waits.push((await write(id, names, 5000000 + (id === "add" ? 0 : 100000) + writer * 1000 + turn)).wall)
+        }),
+      )
+      out[label] = { waitMs: summary(waits), msPerWrite: round((now() - began) / waits.length) }
+    }
     return out
   } catch (error) {
     return { ...out, stopped: String(error) }

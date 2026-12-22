@@ -47,6 +47,7 @@ export const staff = Norn.access(desk, { id: "staff", roles: ["clerk"], reveal: 
 
 const secret = randomBytes(32).toString("hex")
 const scratch = mkdtempSync(resolve(tmpdir(), "norn-totals-"))
+const promoted = { actor: "promoted", roles: READERS[0].roles }
 let running
 async function boot(extra) {
   writeFileSync(scratch + "/token", secret, { mode: 0o600 })
@@ -92,10 +93,18 @@ async function ask(reader, path, body) {
 async function check(at) {
   const found = {}
   for (const type of TYPES) {
-    for (const reader of READERS) {
+    for (const reader of [...READERS, promoted]) {
       const path = "/v1/objects/desk." + type + query + "&limit=7"
+      const quick = await ask(reader, path + "&totalPending=true")
+      assert.equal(quick.status, 200, JSON.stringify(quick.value))
       const first = await ask(reader, path)
       assert.equal(first.status, 200, JSON.stringify(first.value))
+      if (quick.value.totalPending) {
+        done.pending++
+        assert.equal(quick.value.total ?? null, null)
+        assert.equal(quick.value.quarantineCount, 0)
+        assert.deepEqual(quick.value.records, first.value.records)
+      } else assert.deepEqual(quick.value, first.value)
       const ids = first.value.records.map((record) => record.id)
       let next = first.value.next
       while (next) {
@@ -127,7 +136,7 @@ function saved(change) {
   }
 }
 
-const done = { seed, rounds, writes: 0, refused: 0, checks: 0, restarts: 0, kills: 0, damaged: 0, changes: 0, savedCounts: 0 }
+const done = { seed, rounds, writes: 0, refused: 0, checks: 0, restarts: 0, kills: 0, damaged: 0, changes: 0, repeated: 0, grants: 0, cut: 0, pending: 0, savedCounts: 0 }
 try {
   await boot("")
   const everyone = READERS.at(-1)
@@ -143,6 +152,30 @@ try {
     return ok
   }
   for (const label of LABELS) assert.ok(await act("keep_" + label, { ids: { made: "secret-" + label } }), JSON.stringify(done.lastRefusal))
+  const settled = async () => {
+    for (let turn = 0; turn < 100; turn++) {
+      const answer = await ask(everyone, "/v1/objects/desk.Note" + query + "&limit=1&totalPending=true")
+      if (!answer.value.totalPending) return
+      await Bun.sleep(100)
+    }
+    throw new Error("the count did not finish")
+  }
+  const send = (key) => ask(everyone, "/v2/actions/desk.add_note" + query, { ids: { made: key }, input: { text: "plain" }, idempotencyKey: "cut-" + key })
+  const cut = async () => {
+    const keys = [id(), id()]
+    const sent = keys.map((key) => send(key).catch(() => undefined))
+    await Bun.sleep(random(6))
+    await stop("SIGKILL")
+    await Promise.all(sent)
+    await boot(extra)
+    await check("the kill")
+    for (const key of keys) {
+      const again = await send(key)
+      assert.ok(again.status === 200 && again.value.ok === true, JSON.stringify(again.value))
+      made.Note.push(key)
+    }
+    done.cut++
+  }
   let last
   for (let at = 0; at < rounds; at++) {
     const step = random(100)
@@ -162,7 +195,21 @@ try {
     } else if (step < 92 && made.Ticket.length) {
       const note = id()
       if (await act("use", { ids: { ticket: pick(made.Ticket), made: note } })) made.Note.push(note)
-    } else if (step < 97) {
+    } else if (step < 93 && made.Note.length) {
+      const key = made.Note.at(-1)
+      if (key.startsWith("r")) {
+        const body = { ids: { note: key }, input: { text: "again" }, idempotencyKey: "again-" + at }
+        const answers = []
+        for (let turn = 0; turn < 2; turn++) answers.push(await ask(everyone, "/v2/actions/desk.change" + query, body))
+        assert.equal(answers[0].value.ok, answers[1].value.ok)
+        done.repeated++
+      }
+    } else if (step < 95) {
+      promoted.roles = pick(READERS).roles
+      done.grants++
+    } else if (step < 96) {
+      await cut()
+    } else if (step < 98) {
       const kill = random(2)
       await stop(kill ? "SIGKILL" : "SIGTERM")
       done[kill ? "kills" : "restarts"]++
@@ -177,6 +224,7 @@ try {
       extra += ` memo${done.changes++}: T.option(T.text({ maxBytes: 8 })),`
       await boot(extra)
     }
+    if (random(2)) await settled()
     if (at % 5 === 0 || step >= 92) {
       last = await check(at)
       done.checks++
