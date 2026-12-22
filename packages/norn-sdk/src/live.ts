@@ -1,8 +1,8 @@
-import { Effect, Option, Result, Schema } from "effect"
 import type { components } from "./legacy/generated/norn-api.ts"
-import { routeRefusalOf, type Refusal } from "./client.ts"
+import type { Refusal } from "./client.ts"
 import { parseExactJson, type ExactJson } from "./exact-json.ts"
 import { applyLiveChanges } from "./live-changes.ts"
+import { routeRefusalOf } from "./refusals.ts"
 
 export const LIVE_PROTOCOL = "norn.live.v1"
 export const LIVE_CHANGES_PROTOCOL = "norn.live.v2"
@@ -90,8 +90,6 @@ interface Subscriber extends LiveSubscribeOptions {
   readonly listener: LiveListener
 }
 
-const decodeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
-
 interface Entry {
   id: string
   readonly key: string
@@ -109,6 +107,7 @@ const OPEN = 1
 const MAX_MESSAGE = 4096
 const SILENT_MS = 30_000
 const utf8 = new TextEncoder()
+const isFrame = (frame: ExactJson | undefined): frame is { readonly [key: string]: ExactJson } => typeof frame === "object" && frame !== null && !Array.isArray(frame)
 
 const sortedFields = (fields: readonly string[] | undefined) => fields === undefined ? undefined : [...new Set(fields)].sort()
 const entryKey = (path: string, fields: readonly string[] | undefined) => fields === undefined ? path : `${path}\n${JSON.stringify(fields)}`
@@ -325,12 +324,12 @@ export class LiveClient {
     const generation = this.#generation
     this.#pending = true
     this.#setState("connecting")
-    void Promise.resolve(this.#options.url()).then(
-      (url) => {
-        if (generation !== this.#generation) return
+    const connect = this.#options.connect ?? ((target: string) => new WebSocket(target, [LIVE_CHANGES_PROTOCOL, LIVE_PROTOCOL]) as unknown as SocketLike)
+    void Promise.resolve(this.#options.url()).then(url => generation === this.#generation ? connect(url) : undefined).then(
+      (socket) => {
+        if (generation !== this.#generation) return socket?.close(1000, "done")
         this.#pending = false
-        if (this.#entries.size === 0) return this.#setState("idle")
-        this.#open(url)
+        if (socket !== undefined) this.#open(socket)
       },
       () => {
         if (generation !== this.#generation) return
@@ -340,14 +339,7 @@ export class LiveClient {
     )
   }
 
-  #open(url: string) {
-    const connect = this.#options.connect ?? ((target: string) => new WebSocket(target, [LIVE_CHANGES_PROTOCOL, LIVE_PROTOCOL]) as unknown as SocketLike)
-    const opened = Result.try(() => connect(url))
-    if (Result.isFailure(opened)) {
-      this.#lost(1006)
-      return
-    }
-    const socket = opened.success
+  #open(socket: SocketLike) {
     this.#socket = socket
     this.#reading = null
     socket.binaryType = "arraybuffer"
@@ -388,9 +380,9 @@ export class LiveClient {
   }
 
   #read(socket: SocketLike, text: string) {
-    const decoded = decodeMessage(text)
-    if (Option.isNone(decoded)) return
-    const message = decoded.value
+    const frame = parseExactJson(text)
+    if (!isFrame(frame)) return
+    const message = JSON.parse(text) as Readonly<Record<string, unknown>>
     const seq = typeof message.seq === "number" ? message.seq : undefined
     const at = typeof message.at === "number" ? message.at : undefined
     const point = seq === undefined || at === undefined ? undefined : { seq, at }
@@ -434,17 +426,15 @@ export class LiveClient {
     }
     const entry = typeof message.id === "string" ? this.#byId.get(message.id) : undefined
     if (!entry || typeof message.digest !== "string") return
-    const frame = parseExactJson(text) as { readonly body?: ExactJson; readonly ops?: ExactJson } | undefined
     if (message.type === "change") {
       const held = entry.held
-      const changed = held === undefined || message.from !== held.digest ? undefined : applyLiveChanges(held, message.ops, frame?.ops)
+      const changed = held === undefined || message.from !== held.digest ? undefined : applyLiveChanges(held, message.ops, frame["ops"])
       if (held === undefined || changed === undefined) return this.#startAgain(entry)
       this.#publish(socket, entry, { ...held, ...version, digest: message.digest, body: changed.body, exact: changed.exact })
       return
     }
     if (message.type !== "snapshot" || typeof message.status !== "number") return
-    if (frame === undefined) return
-    const exact = frame.body ?? null
+    const exact = frame["body"] ?? null
     const { status, digest, body } = message
     const refusal = status >= 200 && status < 300 ? null : routeRefusalOf(status, body, () => exact)
     this.#publish(socket, entry, { status, digest, body, exact, ...version, ...refusal === null ? {} : { refusal } })
@@ -493,77 +483,5 @@ export class LiveClient {
       this.#timer = null
       this.#ensure()
     }, wait)
-  }
-}
-
-export type LiveStreamItem =
-  | { readonly kind: "snapshot"; readonly snapshot: LiveSnapshot }
-  | { readonly kind: "refused"; readonly refusal: LiveRefusal }
-
-export function liveSubscriptionIterable(
-  live: LiveClient,
-  path: string,
-  options?: { readonly signal?: AbortSignal },
-): AsyncIterable<LiveStreamItem> {
-  return {
-    [Symbol.asyncIterator](): AsyncIterator<LiveStreamItem> {
-      const queue: LiveStreamItem[] = []
-      const waiters: Array<(result: IteratorResult<LiveStreamItem>) => void> = []
-      let closed = false
-
-      const push = (item: LiveStreamItem) => {
-        if (closed) return
-        const waiter = waiters.shift()
-        if (waiter) waiter({ value: item, done: false })
-        else queue.push(item)
-      }
-
-      const close = () => {
-        if (closed) return
-        closed = true
-        queue.length = 0
-        unsub()
-        options?.signal?.removeEventListener("abort", close)
-        while (waiters.length > 0) {
-          const waiter = waiters.shift()
-          if (waiter) waiter({ value: undefined, done: true })
-        }
-      }
-
-      const unsub = live.subscribe(
-        path,
-        (snapshot) => {
-          if (snapshot.status < 200 || snapshot.status >= 300) queue.length = 0
-          push({ kind: "snapshot", snapshot })
-        },
-        {
-          onStale: () => { queue.length = 0 },
-          onRefused: (refusal) => {
-            queue.length = 0
-            push({ kind: "refused", refusal })
-          },
-        },
-      )
-      if (options?.signal?.aborted) {
-        close()
-      } else {
-        options?.signal?.addEventListener("abort", close, { once: true })
-      }
-
-      return {
-        next(): Promise<IteratorResult<LiveStreamItem>> {
-          const item = queue.shift()
-          if (item !== undefined) return Promise.resolve({ value: item, done: false })
-          if (closed) return Promise.resolve({ value: undefined, done: true })
-          return Effect.runPromise(Effect.callback<IteratorResult<LiveStreamItem>>(resume => {
-            waiters.push(item => resume(Effect.succeed(item)))
-          }))
-        },
-        return(): Promise<IteratorResult<LiveStreamItem>> {
-          close()
-          return Promise.resolve({ value: undefined, done: true })
-        },
-      }
-    },
   }
 }

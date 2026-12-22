@@ -74,7 +74,7 @@ test("a screen that follows changes holds exactly what the server holds, once an
       },
       schedule: (callback) => timers.push(callback),
     })
-    const settle = () => Effect.promise(() => new Promise(done => setTimeout(done, 2)))
+    const settle = () => Effect.promise(() => new Promise(done => { setTimeout(done, 2) }))
     const received: LiveSnapshot[] = []
     const stop = client.subscribe("/page", snapshot => received.push(snapshot))
     yield* settle()

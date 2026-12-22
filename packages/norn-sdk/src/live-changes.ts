@@ -1,23 +1,35 @@
-import { Option, Schema } from "effect"
 import type { ExactJson } from "./exact-json.ts"
 
-const Path = Schema.Array(Schema.String)
-const After = Schema.NullOr(Schema.String)
-const Change = Schema.Union([
-  Schema.Struct({ op: Schema.Literal("set"), at: Path, value: Schema.Unknown }),
-  Schema.Struct({ op: Schema.Literal("remove"), at: Path }),
-  Schema.Struct({ op: Schema.Literal("insert"), at: Path, after: After, value: Schema.Unknown }),
-  Schema.Struct({ op: Schema.Literal("move"), at: Path, after: After }),
-  Schema.Struct({ op: Schema.Literal("splice"), at: Path, start: Schema.Natural, remove: Schema.Natural, insert: Schema.Array(Schema.Unknown) }),
-])
-type Change = typeof Change.Type
-const decodeChanges = Schema.decodeUnknownOption(Schema.Array(Change))
+type Change = { readonly at: readonly string[] } & (
+  | { readonly op: "set"; readonly value: unknown }
+  | { readonly op: "remove" }
+  | { readonly op: "insert"; readonly after: string | null; readonly value: unknown }
+  | { readonly op: "move"; readonly after: string | null }
+  | { readonly op: "splice"; readonly start: number; readonly remove: number; readonly insert: readonly unknown[] }
+)
 
 type Tree = object | string | number | boolean | null
 type Edit = (node: Tree) => Tree | undefined
 
 const isRecord = (node: unknown): node is Readonly<Record<string, Tree>> => typeof node === "object" && node !== null && !Array.isArray(node)
 const isList = (node: unknown): node is readonly Tree[] => Array.isArray(node)
+const isCount = (value: unknown) => Number.isSafeInteger(value) && value as number >= 0
+
+function isChange(change: unknown): change is Change {
+  if (!isRecord(change)) return false
+  const { op, at, after, start, remove, insert } = change
+  if (!isList(at) || !at.every(step => typeof step === "string")) return false
+  const placed = after === null || typeof after === "string"
+  switch (op) {
+    case "set": return Object.hasOwn(change, "value")
+    case "remove": return true
+    case "insert": return placed && Object.hasOwn(change, "value")
+    case "move": return placed
+    case "splice": return isCount(start) && isCount(remove) && isList(insert)
+    default: return false
+  }
+}
+
 const placeOf = (list: readonly Tree[], id: string) => list.findIndex(item => isRecord(item) && item["id"] === id)
 
 function edit(node: Tree, path: readonly string[], change: Edit): Tree | undefined {
@@ -80,11 +92,10 @@ export interface LiveDocument {
 }
 
 export function applyLiveChanges(document: LiveDocument, ops: unknown, exactOps: ExactJson | undefined): LiveDocument | undefined {
-  const changes = decodeChanges(ops)
-  if (Option.isNone(changes) || !isList(exactOps)) return undefined
+  if (!isList(ops) || !isList(exactOps) || !ops.every(isChange)) return undefined
   let body: Tree | undefined = document.body as Tree
   let exact: Tree | undefined = document.exact
-  for (const [index, change] of changes.value.entries()) {
+  for (const [index, change] of ops.entries()) {
     const precise = exactOps[index]
     if (!isRecord(precise)) return undefined
     const inserted = precise["insert"]

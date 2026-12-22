@@ -105,5 +105,17 @@
     "regexp/sort-flags": "error",
     "regexp/strict": "error",
     "regexp/use-ignore-case": "error"
-  }
+  },
+  "overrides": [
+    {
+      "files": ["**/norn-sdk/src/{exact-json,live,live-changes,refusals,shapes}.ts"],
+      "rules": {
+        "typescript/no-restricted-imports": ["error", {
+          "patterns": [
+            { "group": ["effect", "effect/*", "**/client.ts", "**/live-iterable.ts"], "allowTypeImports": true, "message": "The live client loads on the first visit; keep it free of the effect library." }
+          ]
+        }]
+      }
+    }
+  ]
 }
