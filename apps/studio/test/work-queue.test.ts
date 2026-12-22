@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
 import { readRows, workReturn, workSession, type Send } from "../exact/work-session.ts"
+import { workOrigin } from "../exact/value-origin-work.ts"
+import { flatRef } from "../exact/value-origin.ts"
 import { receivables } from "../exact/receivables.ts"
 import { sessionOwner, studioIdentity } from "../exact/operations.ts"
 import { cashCount } from "../exact/cash-count.ts"
@@ -215,4 +217,19 @@ test("hand-composed records add no generated record surfaces", async () => {
   expect([queue.columns, queue.table]).toEqual([[], []])
   expect(queue.detail[0]).toMatchObject({ groups: [], states: [], transitions: [], timers: [], claims: [], related: [], reveals: [],
     activity: [], activityState: "" })
+})
+
+test("a total lists the amounts it adds up, and never lists or counts anything when a record is hidden", async () => {
+  const total = flatRef({ kind:"count", source:page.id, metric:"ordered", asOf:null })
+  const found = await workOrigin(transport().send,programs,pin,total)
+  expect(found).toMatchObject({ value:{state:"shown",text:"$20,100.00"}, method:{state:"shown",kind:"total"}, inputs:{state:"shown",more:false} })
+  expect(found.inputs.items).toHaveLength(201)
+  expect(found.inputs.items[0]).toMatchObject({ id:"ORD-201", value:{state:"shown",text:"$100.00"}, ref:{kind:"field",id:"ORD-201",field:"ordered"} })
+  const hidden = await workOrigin(transport({records:[{...order(1),withheld:true}],next:null,total:{count:1,approximate:false}}).send,programs,pin,total)
+  expect(hidden).toMatchObject({ value:{state:"unavailable",text:""}, method:{state:"not-recorded",steps:[]}, inputs:{state:"unavailable",items:[],more:false} })
+  const part = await workOrigin(transport().send,programs,pin,found.inputs.items[0]!.ref)
+  expect(part).toMatchObject({ available:true, label:"Order value", value:{text:"$100.00"}, method:{state:"shown",kind:"stored"}, record:{type:page.id,id:"ORD-201"} })
+  const due = await workOrigin(transport().send,programs,pin,{...found.inputs.items[0]!.ref,field:"outstanding"})
+  expect([due.method.kind,due.inputs.items.map(item => [item.id,item.label])]).toEqual(["difference",[["amount_minor","Order value"],["received_minor","Recorded received"]]])
+  await expect(workOrigin(transport({},true).send,programs,pin,total)).rejects.toThrow("Workspace changed")
 })

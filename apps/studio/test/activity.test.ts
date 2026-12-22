@@ -133,7 +133,7 @@ test("one change opens with every record it wrote", async () => {
   const { asked, open } = cell([new Response(page(entries))])
   const detail = await open("c" + (5 * day + 7) + "-40")
   expect([asked[0]!.get("from"), asked[0]!.get("to")]).toEqual([String(5 * day + 7), String(5 * day + 8)])
-  expect(detail).toMatchObject({ state: "ready", receipt: "40", exact: "1970-01-06 00:00:00 UTC", calls: [{ by: "Kim" }],
+  expect(detail).toMatchObject({ state: "ready", receipt: "40", commit: 40, exact: "1970-01-06 00:00:00 UTC", calls: [{ by: "Kim" }],
     records: [{ record: "O-1", lines: [{ before: "open", after: "paid" }] }, { record: "I-1", object: "Item", kind: "created", partial: true, lines: [] }] })
   expect((await cell([new Response(page([]))]).open("c5-1")).state).toBe("gone")
   expect((await cell([new Response(null, { status: 403 })]).open("c5-1")).state).toBe("denied")

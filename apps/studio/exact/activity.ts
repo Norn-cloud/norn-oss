@@ -27,7 +27,7 @@ export type ActivityFeed = {
 }
 export type ActivityRecord = { id: string; object: string; record: string; page: string; kind: string; partial: boolean; names: string; lines: ActivityLine[] }
 export type ActivityDetail = {
-  state: string; row: ActivityRow; near: string; day: string; exact: string; until: string; receipt: string
+  state: string; row: ActivityRow; near: string; day: string; exact: string; until: string; receipt: string; commit: number
   calls: { id: string; by: string; action: string; initials: string }[]; records: ActivityRecord[]
 }
 
@@ -396,7 +396,7 @@ export async function loadActivity(send: Send, adapters: readonly WorkAdapter[],
 
 export async function loadActivityChange(send: Send, adapters: readonly WorkAdapter[], pin: string, key: string, locale: string): Promise<ActivityDetail> {
   const active = await currentWork(send, adapters, pin, { locale }), wanted = readKey(key), whole = active.activity === "all"
-  const missing = (state: string): ActivityDetail => ({ state, row: blank, near: "", day: "", exact: "", until: "", receipt: "", calls: [], records: [] })
+  const missing = (state: string): ActivityDetail => ({ state, row: blank, near: "", day: "", exact: "", until: "", receipt: "", commit: 0, calls: [], records: [] })
   if (!active.activity || !wanted) return missing("gone")
   const request = hostRequest(send, active), { kept } = targets(active)
   const all = { person: "", action: "", pages: pageMaximum }
@@ -430,6 +430,6 @@ export async function loadActivityChange(send: Send, adapters: readonly WorkAdap
   const records = [lead, ...written.filter(item => item !== lead)].map(({ entry, lines }): ActivityRecord => { const first = leadingLine(lines, known.objects.get(entry.type), row.by); return { id: entry.type + "/" + entry.id, object: objectName(known, entry.type),
     record: entry.id, page: known.pages.get(entry.type) ?? "", kind: entry.change?.kind ?? "changed", partial: entry.partial, lines: first ? [first, ...lines.filter(line => line !== first)] : lines,
     names: entry.change ? "" : changedNames(known, entry) } })
-  return { ...missing("ready"), row, ...change ? { ...dated(known, change.at), receipt: String(change.commit) } : { near: "", day: localDate(lead.entry.day, locale) },
+  return { ...missing("ready"), row, ...change ? { ...dated(known, change.at), receipt: String(change.commit), commit: change.commit } : { near: "", day: localDate(lead.entry.day, locale) },
     calls: change?.calls.map((call, at) => person(known, call, at)) ?? [], records }
 }

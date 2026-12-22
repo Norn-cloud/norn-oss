@@ -2,6 +2,7 @@ use glyph, glyphDir, Writing, IconSmall, IconControl, Dot, PillAction, Rule, Wor
 use OptionPicker, PickItem, StatusPill, WorkLink from "./registry.contract"
 use Skeleton, SkeletonBlock, SkeletonLine from "./shell.contract"
 use cellWord from "./record-surface.contract"
+use OriginValue from "./value-origin.contract"
 
 shape ActivityQuery
   type: string
@@ -83,6 +84,7 @@ shape ActivityDetail
   exact: string
   until: string
   receipt: string
+  commit: number
   calls: ActivityCall[]
   records: ActivityRecord[]
 
@@ -188,6 +190,8 @@ component ActivityField
   props
     line: ActivityLine
     fresh: bool
+    traced: bool
+    explain: action
   resource writing = exactPage() as shape Writing
   view
     ActivityFact(label=line.label)
@@ -198,17 +202,30 @@ component ActivityField
           image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
           text (fresh ? t("Protected value") : t("Protected value changed")) font="type.row" color="ink.muted" overflow-wrap="anywhere"
       else if fresh
-        text valueWord(line.after) font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
+        row flex=1 min-width=0
+          if traced and line.after != ""
+            OriginValue(label=(line.label + ": " + valueWord(line.after)), press=explain(line.id), tid=`origin-of-${line.id}`)
+              text valueWord(line.after) font="type.row" min-width=0 overflow-wrap="anywhere"
+          else
+            text valueWord(line.after) font="type.row" min-width=0 overflow-wrap="anywhere"
       else
         row gap="space.md" align-items="center" flex=1 flex-wrap="wrap" min-width=0
           text valueWord(line.before) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere" aria-label=(t("Before") + ": " + valueWord(line.before))
           image glyphDir("next", writing.dir) class=IconSmall color="ink.muted" aria-hidden=true
-          text valueWord(line.after) font="type.strong" min-width=0 overflow-wrap="anywhere" aria-label=(t("After") + ": " + valueWord(line.after))
+          if traced and line.after != ""
+            OriginValue(label=(line.label + ": " + valueWord(line.after)), press=explain(line.id), tid=`origin-of-${line.id}`)
+              text valueWord(line.after) font="type.strong" min-width=0 overflow-wrap="anywhere"
+          else
+            text valueWord(line.after) font="type.strong" min-width=0 overflow-wrap="anywhere" aria-label=(t("After") + ": " + valueWord(line.after))
 
 component ActivityRecordChange
   props
     entry: ActivityRecord
+    commit: number
     openRecord: action
+    explain: action
+  action trace(field: string)
+    explain(entry.page, entry.record, field, commit)
   view
     column min-width=0 padding-top="space.xl" testId=`activity-record-${entry.id}`
       row gap="space.lg" align-items="center" min-width=0 padding-bottom="space.md"
@@ -223,7 +240,7 @@ component ActivityRecordChange
         column min-width=0 role="list" aria-label=(t("What changed") + " · " + entry.object + " " + entry.record)
           for line in entry.lines key=line.id
             column min-width=0 role="listitem" testId=`change-${line.id}`
-              ActivityField(line=line, fresh=(entry.kind == "created"))
+              ActivityField(line=line, fresh=(entry.kind == "created"), traced=(entry.page != "" and commit > 0), explain=trace)
       if entry.names != ""
         ActivityFact(label=t("What changed"))
           text entry.names font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
@@ -238,6 +255,7 @@ component ActivityPane
     busy: bool
     retry: action
     openRecord: action
+    explain: action
   state opened = false
   action toggle
     opened = !opened
@@ -290,7 +308,7 @@ component ActivityPane
                 row flex=1 min-width=0
                   text ("#" + detail.receipt) font="type.row" direction="ltr"
         for entry in detail.records key=entry.id
-          ActivityRecordChange(entry=entry, openRecord=openRecord)
+          ActivityRecordChange(entry=entry, commit=detail.commit, openRecord=openRecord, explain=explain)
         if detail.row.kind == "refused"
           text t("Nothing was changed.") font="type.meta" color="ink.muted"
 
@@ -299,6 +317,7 @@ component ActivityChange
     pin: string
     key: string
     openRecord: action
+    explain: action
   resource writing = exactPage() as shape Writing
   resource detail = workActivityChange(pin, key, writing.lang) as shape ActivityDetail else empty()
   action retry
@@ -317,7 +336,7 @@ component ActivityChange
             for line in [1, 2, 3, 4] key=line
               SkeletonLine(size="row", width=(line % 2 == 0 ? "64%" : "44%"))
     else
-      ActivityPane(detail=detail, busy=pending(detail), retry=retry, openRecord=openRecord)
+      ActivityPane(detail=detail, busy=pending(detail), retry=retry, openRecord=openRecord, explain=explain)
 
 fn brokenFeed(): ActivityFeed = ActivityFeed(state="unavailable", days=[], more=false, stopped="", type="", whole=false, refusals=false, objects=[], actions=[], people=[])
 
@@ -358,6 +377,7 @@ component ActivityScreen
     compact: bool
     visit: action
     list: action
+    explain: action
   state type = ""
   state person = ""
   state act = ""
@@ -468,4 +488,4 @@ component ActivityScreen
           view width="space.hair" flex-shrink=0 align-self="stretch" background-color="line.hairline" aria-hidden=true
         if chosen != ""
           scroll flex=1 min-height=0 min-width=0
-            ActivityChange(pin=pin, key=chosen, openRecord=openRecord)
+            ActivityChange(pin=pin, key=chosen, openRecord=openRecord, explain=explain)

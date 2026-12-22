@@ -2,6 +2,7 @@ use glyph, IconMicro, IconSmall, Dot from "./controls.contract"
 use WorkLink from "./registry.contract"
 use vizColor, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
+use OriginValue from "./value-origin.contract"
 
 shape RecordValue
   id: string
@@ -138,6 +139,7 @@ component RecordFieldValue
     openLink: action
     reveal: action
     revealable: bool
+    explain: action
   view
     if item.state == "withheld"
       text t("Not shared with you") font="type.row" color="ink.muted" overflow-wrap="anywhere"
@@ -153,18 +155,20 @@ component RecordFieldValue
     else if item.kind == "reference" and item.linkType != ""
       button class=WorkLink margin="-6px 0" color="ink.primary" text-decoration-line="underline" press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
         text item.value overflow-wrap="anywhere" min-width=0
-    else if item.kind == "bool"
-      text cellWord(item.value) font="type.row" color="ink.primary"
-    else if item.kind == "enum" and item.tone != ""
-      row gap=6 align-items="center" min-width=0
-        view class=Dot background-color=vizColor(item.tone) aria-hidden=true
-        text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
-    else if ["money", "number", "date", "instant"].includes(item.kind)
-      text item.value font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
-    else if item.kind == "json"
-      text item.value font="type.mono" color="ink.primary" overflow-wrap="anywhere" max-height=120 overflow="hidden" direction="ltr"
     else
-      text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere"
+      OriginValue(label=(item.label + ": " + item.value), press=explain(item.id), tid=`origin-of-${item.id}`)
+        if item.kind == "bool"
+          text cellWord(item.value) font="type.row" color="ink.primary"
+        else if item.kind == "enum" and item.tone != ""
+          row gap=6 align-items="center" min-width=0
+            view class=Dot background-color=vizColor(item.tone) aria-hidden=true
+            text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
+        else if ["money", "number", "date", "instant"].includes(item.kind)
+          text item.value font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+        else if item.kind == "json"
+          text item.value font="type.mono" color="ink.primary" overflow-wrap="anywhere" max-height=120 overflow="hidden" direction="ltr"
+        else
+          text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere"
 
 component RecordFields
   props
@@ -172,6 +176,7 @@ component RecordFields
     openLink: action
     reveal: action
     canReveal: string[]
+    explain: action
   state expanded = false
   derive details = groups.filter(g => g.code == "technical")
   derive unset = groups.filter(g => g.code == "unset")
@@ -193,7 +198,7 @@ component RecordFields
                   dt width="38%" max-width=168 flex-shrink=0 margin=0 min-width=0
                     text item.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
                   dd display="flex" flex-direction="column" align-items="flex-start" flex=1 min-width=0 margin=0
-                    RecordFieldValue(item=item, openLink=openLink, reveal=reveal, revealable=canReveal.includes(item.id))
+                    RecordFieldValue(item=item, openLink=openLink, reveal=reveal, revealable=canReveal.includes(item.id), explain=explain)
         for group in unset key=group.id
           text (t("Not filled in:") + " " + group.values.map(item => item.label).join(t(", ")) + ".") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="record-unset"
         if details.length > 0
