@@ -1,4 +1,4 @@
-import { studioNavigation } from "./workspace-navigation.ts"
+import { studioNavigation } from "./studio-navigation.ts"
 import { accountProfile } from "./dashboard.ts"
 import type { Outcome, StudioPanel } from "./studio-view.ts"
 import { record, type Send } from "./work-session.ts"

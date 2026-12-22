@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 function messageId(source: string) {
   if (source.includes("\0")) throw Error("Invalid source message")
@@ -383,6 +383,10 @@ const messages = {
   "Check your connection, then try again.": "تحقّق من الاتصال ثم حاول مرة أخرى.",
   "Open a page your access includes.": "افتح صفحة تشملها صلاحياتك.",
   "Open Studio": "فتح الاستوديو",
+  "Open {name}": "فتح {name}",
+  "Go to {name}": "الانتقال إلى {name}",
+  "Return to {name}": "العودة إلى {name}",
+  "{count} open": "{count} مفتوحة",
   "Back to workspace": "العودة إلى مساحة العمل",
   "Studio apps": "تطبيقات الاستوديو",
   "This workspace has no available apps for this account.": "لا توجد تطبيقات متاحة لهذا الحساب في مساحة العمل.",
@@ -390,6 +394,8 @@ const messages = {
   "Back to My Work": "العودة إلى مهامي",
   "Order details": "تفاصيل الطلب",
   "My work": "مهامي",
+  "Waiting for you": "بانتظارك",
+  "Practice workspace": "مساحة عمل للتدريب",
   "Sample workspace · Local changes only": "مساحة عمل تجريبية · التغييرات محلية فقط",
   "Navigation unavailable": "التنقّل غير متاح",
   "See installed views": "عرض العروض المثبّتة",
@@ -776,6 +782,36 @@ const messages = {
   "First field": "الحقل الأول",
   "Required text": "نص مطلوب",
   "Workflow": "سير العمل",
+  "Apps": "التطبيقات",
+  "Page": "الصفحة",
+  "Page blocks": "أقسام الصفحة",
+  "Saved views": "العروض المحفوظة",
+  "Shared pages": "الصفحات المشتركة",
+  "Reuse app": "إعادة استخدام التطبيق",
+  "Model and rules": "النموذج والقواعد",
+  "Data": "البيانات",
+  "Record source": "مصدر السجلات",
+  "Scenarios": "السيناريوهات",
+  "People and duties": "الأشخاص والمهام",
+  "People": "الأشخاص",
+  "Assign duties": "إسناد المهام",
+  "Groups": "المجموعات",
+  "Duties": "المهام",
+  "Test and publish": "الاختبار والنشر",
+  "Test as": "الاختبار بصفة",
+  "Releases": "الإصدارات",
+  "Purchasing": "المشتريات",
+  "Orders": "الطلبات",
+  "Flagged": "المعلّمة",
+  "Collections": "التحصيل",
+  "Paid": "المدفوعة",
+  "Dashboards": "لوحات المعلومات",
+  "Views": "العروض",
+  "Data lake": "بحيرة البيانات",
+  "Ontology": "الأنطولوجيا",
+  "Mapper": "أداة التعيين",
+  "Automations": "الأتمتة",
+  "Connectors": "الموصلات",
   "Assign people after creating the app. A different person must approve each record.": "عيّن الأشخاص بعد إنشاء التطبيق. يجب أن يعتمد شخص مختلف كل سجل.",
   "Assign editors after creating the app. You can add review steps later.": "عيّن المحرّرين بعد إنشاء التطبيق. يمكنك إضافة خطوات المراجعة لاحقًا.",
   "You can publish with these findings. Review them with the people responsible for this app.": "يمكنك النشر مع هذه الملاحظات. راجعها مع المسؤولين عن هذا التطبيق.",
@@ -878,6 +914,20 @@ const messages = {
   "Workspace access was denied. Choose another workspace.": "تم رفض الوصول إلى مساحة العمل. اختر مساحة عمل أخرى.",
   "Your workspace changed. Choose a workspace again.": "تغيّرت مساحة عملك. اختر مساحة عمل مرة أخرى.",
   "The workspace is unavailable. Choose another workspace.": "مساحة العمل غير متاحة. اختر مساحة عمل أخرى.",
+  "Show chart": "عرض المخطط",
+  "Show table": "عرض الجدول",
+  "Total": "الإجمالي",
+  "Point": "النقطة",
+  "Loading": "جارٍ التحميل",
+  "No data yet": "لا توجد بيانات بعد",
+  "Bulk actions": "إجراءات جماعية",
+  "selected": "محدد",
+  "Clear selection": "إلغاء التحديد",
+  "Select all rows": "تحديد كل الصفوف",
+  "Select row": "تحديد الصف",
+  "sorted ascending": "مرتب تصاعديًا",
+  "sorted descending": "مرتب تنازليًا",
+  "Show more": "عرض المزيد",
   "Recorded": "تم التسجيل",
   "Partly recorded": "سُجّل جزئيًا",
   "Already recorded": "مُسجّل مسبقًا",
@@ -955,7 +1005,6 @@ const messages = {
   "Open My work": "فتح مهامي",
   "Apps in this space": "تطبيقات هذه المساحة",
   "Separate data": "بيانات منفصلة",
-  "Practice workspace": "مساحة عمل للتدريب",
   "No apps assigned": "لا توجد تطبيقات مخصّصة لك",
   "An app will appear here when someone assigns you a duty in it.": "سيظهر التطبيق هنا عندما تُسند إليك مهمة فيه.",
   "Page unavailable": "الصفحة غير متاحة",
@@ -1133,7 +1182,6 @@ const messages = {
   "Changed": "تغيّر",
   "Amounts": "المبالغ",
   "Dates and times": "التواريخ والأوقات",
-  "People": "الأشخاص",
   "Linked records": "السجلات المرتبطة",
   "Names and references": "الأسماء والمراجع",
   "Other details": "تفاصيل أخرى",
@@ -1160,14 +1208,79 @@ const messages = {
   "None yet.": "لا يوجد بعد.",
   "No records to show.": "لا توجد سجلات لعرضها.",
   "by": "حسب",
+  "Order value": "قيمة الطلب",
+  "Trace": "تتبّع",
+  "due": "مستحق",
+  "Paid in full": "مدفوع بالكامل",
+  "Workflow DAG": "مخطط سير العمل",
+  "Simulation": "المحاكاة",
+  "Installed flows": "مسارات العمل المثبّتة",
+  "Workspaces": "مساحات العمل",
+  "Source files and their destinations": "ملفات المصدر ووجهاتها",
+  "Follow a value from the source to its destination": "تتبّع قيمة من مصدرها إلى وجهتها",
+  "Source fields and transformation rules": "حقول المصدر وقواعد التحويل",
+  "Browse datasets": "تصفّح مجموعات البيانات",
+  "Data view": "عرض البيانات",
+  "Provenance weave": "شبكة المصادر",
+  "Workspace datasets": "مجموعات بيانات مساحة العمل",
+  "Field lineage": "نسب الحقول",
+  "Find datasets": "البحث في مجموعات البيانات",
+  "Datasets": "مجموعات البيانات",
+  "Installed definitions": "التعريفات المثبّتة",
+  "{count} mapping rules": "قواعد التعيين: {count}",
+  "1 row": "صف واحد",
+  "{count} rows": "الصفوف: {count}",
+  "1 column": "عمود واحد",
+  "{count} columns": "الأعمدة: {count}",
+  "Close draft": "إغلاق المسودة",
+  "Try changes": "جرّب التغييرات",
+  "Mappings": "التعيينات",
+  "Testing changes below in an isolated draft": "تُختبر التغييرات أدناه في مسودة معزولة",
+  "Sample definition only. No records are included.": "تعريف تجريبي فقط، ولا يتضمن أي سجلات.",
+  "Select an object to inspect its authorized records and history.": "اختر كائنًا لمعاينة سجلاته المصرّح بها وسجل تغييراته.",
+  "Source records": "سجلات المصدر",
+  "Open ontology": "فتح الأنطولوجيا",
+  "Find field mappings": "البحث في تعيينات الحقول",
+  "No matching fields": "لا توجد حقول مطابقة",
+  "View mapping": "عرض التعيين",
+  "Lineage": "تسلسل البيانات",
+  "Transformation": "التحويل",
+  "Field rule": "قاعدة الحقل",
+  "Open a record in Ontology to trace its values and recorded time.": "افتح سجلًا في الأنطولوجيا لتتبّع قيمه ووقت تسجيلها.",
+  "This sample describes the rule only. No record history is included.": "يصف هذا المثال القاعدة فقط، ولا يتضمن سجل تغييرات لأي سجل.",
+  "Source times and commit history are unavailable for this sample.": "أوقات المصدر وسجل الاعتمادات غير متاحة لهذا المثال.",
+  "Run {run} · 1 field held": "التشغيل {run} · حقل واحد معلّق",
+  "Run {run} · {count} fields held": "التشغيل {run} · الحقول المعلّقة: {count}",
+  "Rows": "الصفوف",
+  "Mapping": "التعيين",
+  "Run checks": "تشغيل الفحوص",
+  "Some mapped values are held. Edit them in Rows to recover.": "بعض القيم المعيّنة معلّقة. عدّلها في الصفوف للمتابعة.",
+  "Edit sample values here. Open Mapping to choose the source for each field.": "عدّل القيم التجريبية هنا، ثم افتح التعيين لاختيار مصدر كل حقل.",
+  "{held} of {total} fields held": "الحقول المعلّقة: {held} من {total}",
+  "Choose a field": "اختر حقلًا",
+  "1 row held": "صف واحد معلّق",
+  "{count} rows held": "الصفوف المعلّقة: {count}",
+  "Source column": "عمود المصدر",
+  "Pass": "ناجح",
+  "Check history · Local sample": "سجل الفحوص · عيّنة محلية",
 }
 
-const dir = process.argv[2]
+const [dir, ...extras] = process.argv.slice(2)
 if (!dir) throw Error("Expected an Exact project directory")
+const merged = new Map<string, string>(Object.entries(messages))
+for (const file of extras) {
+  const extra: unknown = JSON.parse(readFileSync(file, "utf8"))
+  if (typeof extra !== "object" || extra === null || Array.isArray(extra)) throw Error("Expected an English to Arabic table in " + file)
+  for (const [en, ar] of Object.entries(extra)) {
+    if (typeof ar !== "string" || !ar.trim()) throw Error("Missing Arabic for " + JSON.stringify(en) + " in " + file)
+    if (merged.has(en) && merged.get(en) !== ar) throw Error("Conflicting Arabic for " + JSON.stringify(en) + " in " + file)
+    merged.set(en, ar)
+  }
+}
 const work = mkdtempSync(join(dir, ".lexicon-"))
 try {
   const file = join(work, "studio.ts")
-  const uiStrings = Object.entries(messages).map(([en, ar]) => ({
+  const uiStrings = [...merged].map(([en, ar]) => ({
     namespace: "studio.ui", contentHash: messageId(en), label: { en, ar },
   }))
   const lexicon = { id: "studio.messages", version: "1.0.0", layer: "base",
@@ -1183,7 +1296,7 @@ try {
   const tables = { en: new Map<string, string>(), ar: new Map<string, string>() }
   if (artifact?.kind !== "labels") throw Error("Missing Norn labels")
   for (const { target, label } of artifact.payload.entries) {
-    if (target.kind !== "uiString" || target.namespace !== "studio.ui" || !Object.hasOwn(messages, label.en)
+    if (target.kind !== "uiString" || target.namespace !== "studio.ui" || !merged.has(label.en)
         || target.contentHash !== messageId(label.en) || tables.en.has(label.en) || !label.ar)
       throw Error("Unknown or duplicate Exact message")
     tables.en.set(label.en, label.en)

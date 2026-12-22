@@ -115,13 +115,17 @@ component ActionRefusal
     tid: string
   view
     column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="alert" testId=tid
-      ActionStatus(status=status, label="", tid=`${tid}-status`)
-      if reason != ""
-        text reason font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-reason`
-      if actionNext(status) != ""
-        text actionNext(status) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-next`
+      row align-items="center" gap=8 min-width=0
+        column flex=1 min-width=0
+          ActionStatus(status=status, label="", tid=`${tid}-status`)
+        if actionRetry(status) != ""
+          button class=ActionTool press=again disabled=busy testId=`${tid}-again`
+            text actionRetry(status) font="type.meta" color="ink.primary"
+      if reason != "" or actionNext(status) != ""
+        column gap=2 min-width=0
+          if reason != ""
+            text reason font="type.row" color="ink.primary" overflow-wrap="anywhere" testId=`${tid}-reason`
+          if actionNext(status) != ""
+            text actionNext(status) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-next`
       if code != ""
         text code font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr" testId=`${tid}-code`
-      if actionRetry(status) != ""
-        button class=PillAction press=again disabled=busy align-self="flex-start" testId=`${tid}-again`
-          text actionRetry(status)

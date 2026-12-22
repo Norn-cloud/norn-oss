@@ -52,7 +52,7 @@ test("the complete pack admits together and the renderer covers every mounted pa
   expect(policy.pack.laws.total).toBe(total)
   expect(policy.pack.laws.byEnforcement.enforced).toBe(total)
   expect(ui.contract).not.toMatch(/@(route|panel|space)\./)
-  expect(ui.contract).toContain('press=openPreferences aria-label=t("Settings") testId="compact-settings"')
+  expect(ui.contract).toContain('settings=openPreferences, toggleRail=toggleRail, toggleTheme=toggleTheme, railParts=["find"], brand="", panels="")')
   expect(ui.contract).toContain('derive identityReady = current(identity) and !pending(identity) and !failed(identity)')
   expect(ui.contract).toContain('(nav.tab == "operations" or identity.browserTools) and identity.workspacePin != ""')
   expect(ui.contract).toContain('mountedPin == identity.workspacePin')
@@ -75,7 +75,7 @@ test("the complete pack admits together and the renderer covers every mounted pa
   expect(ui.contract).toContain('if expected == "" and section == "Forks"')
   expect(ui.contract).not.toContain('identity.designer and previousStudio.params.page == "Apps"')
   expect(ui.contract).toContain('task reconnectOrders when watchingOrders and failed(b)')
-  expect(ui.contract.split('workspaceLabel=(c.work.local ? "" : identity.org)').length - 1).toBe(ui.shell.spaces.length)
+  expect(ui.contract.split('workspaceLabel=(c.work.local ? "" : identity.org)').length - 1).toBe(1)
   expect(Object.keys(ui.shell.routes)).toHaveLength(14)
   const source = readFileSync(join(dir,"app.ts"),"utf8")
   const handlers = new Set([...source.matchAll(/(?:name === |case )"([^"]+)"/g)].map(m => m[1]!))
@@ -192,13 +192,16 @@ test("renaming a route moves both its sidebar item and its Exact destination", (
   const definition = shellDefinition()
   const ontology = definition.spaces[1]!.apps[1]!.pages[0]!
   definition.spaces[1]!.label = "Data tools"
+  definition.spaces[1]!.icon = "chart"
   ontology.id = "Relations"
   ontology.label = "Object connections"
   const {projection} = admitShell(dir,definition)
   const nav = workspaceNavigation(projection.spaces,"studio",false,{})
   expect(nav.pages.find(p => p.id === "Relations")?.label).toBe("Object connections")
   const rendered = renderRoutes(template,projection)
-  expect(rendered).toContain('text "Data tools"')
+  expect(rendered).toContain('id == "studio" ? t("Data tools")')
+  expect(rendered).not.toMatch(/(?<!t\()"Data tools"/)
+  expect(nav.spaces.find(space => space.id === "studio")?.icon).toBe("symbol:chart")
   expect(rendered).toContain('data == "Relations"')
   expect(() => renderRoutes(template.replaceAll("@route.ontology","@route.absent"),projection)).toThrow("Unknown renderer")
 })

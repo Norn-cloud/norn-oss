@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { Timings } from "./sweep-budget.ts"
+import { overBudget, type Timings } from "./sweep-budget.ts"
 import type { Result } from "./sweep.ts"
 
 type Artifact = {name:string,id:number,expired:boolean,created_at:string}
@@ -23,7 +23,7 @@ export function markdown(rows:Result[],timings:Timings,media:Media) {
     for (const {kind} of row.findings) counts.set(kind,(counts.get(kind) ?? 0)+1)
   }
   const metrics = Object.values(timings).flatMap(group => Object.values(group))
-  const failed = metrics.filter(m => m.limit !== undefined && m.median > m.limit).length
+  const failed = metrics.filter(overBudget).length
   const lines = [
     "### Studio screen sweep",
     "",
@@ -33,7 +33,7 @@ export function markdown(rows:Result[],timings:Timings,media:Media) {
     "",
     [...counts].map(([kind,n]) => cell(kind)+" "+n).join(" · "),
     "",
-    "Each timing shows the median of three group peaks (minimum–maximum) / limit. Bold values exceed the limit. Times are in milliseconds. CLS is unitless. Findings count the first pass only.",
+    "Each timing shows the median of three group peaks (minimum–maximum) / limit + measured noise band. Bold medians exceed that sum. Times are in milliseconds. CLS is unitless with no noise band and a target below 0.1. Findings count the first pass only.",
     "",
     "| Role / screen / state | Captures | Errors | Findings | Latin chrome | First | Stable | CLS | Receipt |",
     "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -44,8 +44,8 @@ export function markdown(rows:Result[],timings:Timings,media:Media) {
       const m = timings[name]?.[field]
       if (!m) return "—"
       const format = (n:number) => field === "cls" ? n.toFixed(5) : String(n)
-      const value = format(m.median)+" ("+format(m.min)+"–"+format(m.max)+") / "+(m.limit === undefined ? "—" : format(m.limit))
-      return m.limit !== undefined && m.median > m.limit ? "**"+value+"**" : value
+      const value = format(m.median)+" ("+format(m.min)+"–"+format(m.max)+") / "+(m.limit === undefined ? "—" : format(m.limit)+" + "+format(m.band ?? 0))
+      return overBudget(m) ? "**"+value+"**" : value
     })
     lines.push("| "+[cell(name),group.length,group.filter(row => row.error).length,findings.length,
       findings.filter(f => f.kind === "untranslated-chrome").length,...cells].join(" | ")+" |")

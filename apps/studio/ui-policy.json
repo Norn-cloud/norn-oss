@@ -53,5 +53,47 @@
   "sharedStyles": [
     "controls.contract"
   ],
-  "budget": "ui-budget.json"
+  "budget": "ui-budget.json",
+  "locale": {
+    "messages": "scripts/exact-strings.ts",
+    "table": "messages",
+    "identical": [
+      "SHA-256"
+    ],
+    "textTags": [
+      "text",
+      "p",
+      "em",
+      "strong",
+      "b",
+      "option",
+      "tspan",
+      "h1",
+      "h2",
+      "h3",
+      "h4",
+      "h5",
+      "h6"
+    ],
+    "textProps": [
+      "aria-label",
+      "aria-description",
+      "aria-roledescription",
+      "aria-valuetext",
+      "placeholder",
+      "title",
+      "alt",
+      "label",
+      "accessibilityLabel",
+      "accessibilityHint"
+    ],
+    "typescript": [
+      "exact"
+    ],
+    "skipTypescript": [
+      ".test.ts",
+      ".d.ts",
+      ".norn.ts"
+    ]
+  }
 }

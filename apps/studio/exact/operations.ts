@@ -1,7 +1,7 @@
 import { appIcon } from "./blueprint.ts"
 import { workNavigation, type AuthorizedApp } from "./workspace-navigation.ts"
 import { organizationProfile } from "./workspace-context.ts"
-import { signInProfile, workspaceScope } from "./dashboard.ts"
+import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
@@ -94,7 +94,7 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const {profile, data} = await readProfile(send, sample)
   const accountUrl = accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
   const selected = !origin && scope(data) ? workspaceScope(data) : null
-  const workspacePin = selected ? JSON.stringify(selected) : ""
+  const workspacePin = selected ? pinOf(data) : ""
   const browserTools = selected?.browserTools === true
   const entry = { ...profile, ...ordinary, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
   if (profile.signedOut) return entry
@@ -108,7 +108,7 @@ export async function studioIdentity(send: Send, origin = "", accountOrigin = or
   const apps = await workEntry(mountedWork(send),managed.profile,managed.data,false,accountUrl,locale)
   if (!apps.designer && !apps.workApps.length) return entry
   const current = await readProfile(send)
-  if (current.profile.pin !== profile.pin || JSON.stringify(workspaceScope(current.data)) !== workspacePin)
+  if (current.profile.pin !== profile.pin || pinOf(current.data) !== workspacePin)
     throw Error("Workspace changed.")
   return { ...apps, ...profile, operations:false, workspacePin, browserTools }
 }

@@ -1,5 +1,5 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use RailView, tagInk, OptionControl, StatusPill from "./registry.contract"
+use RailView, tagInk, OptionControl, StatusPill, amountLabel, pageTitle from "./registry.contract"
 use Title, Island, RecordButton, RecordLabel from "./app-frame.contract"
 use PageNotice from "./shell.contract"
 use ActionReceipt, ActionRefusal from "./action.contract"
@@ -135,7 +135,7 @@ component OrderSummary
         else
           text t("Read only") font="type.meta" color="ink.muted"
       if reviewing == o.id and status == "unknown"
-        ActionRefusal(status="unknown", reason="Couldn’t confirm the change. Reload to check the order.", code="", busy=false, again=recheck, tid="flag-unknown")
+        ActionRefusal(status="unknown", reason="Couldn’t confirm the change.", code="", busy=false, again=recheck, tid="flag-unknown")
       else if reviewing == o.id and status == "refused"
         ActionRefusal(status="refused", reason="Change refused. Check the latest order before retrying.", code="", busy=false, again=recheck, tid="flag-refused")
       column gap=16
@@ -162,8 +162,8 @@ component TraceAmount
     select: action
   resource writing = exactPage() as shape Writing
   view
-    button class=RailView press=select(label) padding="0 0 12px" height=38 border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid" border-radius=0 aria-label=`Trace ${label} · ${value}`
-      text label font="type.row" color="ink.muted" flex=1
+    button class=RailView press=select(label) padding="0 0 12px" height=38 border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid" border-radius=0 aria-label=`${t("Trace")} ${amountLabel(label)} · ${value}`
+      text amountLabel(label) font="type.row" color="ink.muted" flex=1
       text value font="type.strong" font-variant-numeric="tabular-nums" testId=tid direction="ltr"
       image glyphDir("forward", writing.dir) font-size=14 color="ink.muted" aria-hidden=true
 
@@ -189,7 +189,7 @@ component OrderDetail
   view
     column gap=24
       button class=PillAction press=closeOrder testId="back-orders" align-self="flex-start"
-        text `Back to ${page}`
+        text `${t("Back to")} ${pageTitle(page)}`
       if book.rows.filter(x => x.id == detail).length == 0
         PageNotice(title=t("Order unavailable"), detail=t("It may have moved. Go back to the list."), urgent=false, tid="order-unavailable")
       else

@@ -126,6 +126,7 @@ function v2Transport(send: Send) {
   })
   return { client, uncertain: () => uncertain }
 }
+export type ActionTransport = ReturnType<typeof v2Transport>
 
 type Value = string | number | boolean | null | readonly Value[] | { readonly [name: string]: Value }
 type Input = Record<string, Value>
@@ -160,7 +161,7 @@ function refusedBy(refusal: { code: string; message?: unknown; explanation?: unk
   return { kind: "refused" as const, code: refusal.code, message, explanation: explanation === message ? "" : explanation }
 }
 
-async function checkAction(transport: ReturnType<typeof v2Transport>, action: string, body: ReturnType<typeof actionBody>) {
+async function checkAction(transport: ActionTransport, action: string, body: ReturnType<typeof actionBody>) {
   const result = await transport.client.preflight(action, body)
   if (transport.uncertain()) return { kind: "unknown" as const, code: result.ok ? "host.unreachable" : result.refusal.code }
   if (result.ok) return { kind: "ready" as const, replay: false }
@@ -175,9 +176,8 @@ export async function preflightAction(send: Send, action: string, ids: Record<st
 }
 
 export async function installedAction(send: Send, action: string, ids: Record<string, string>,
-  input: Input, idempotencyKey: string) {
+  input: Input, idempotencyKey: string, transport: ActionTransport = v2Transport(send)) {
   const body = actionBody(action, ids, input, idempotencyKey)
-  const transport = v2Transport(send)
   const check = await checkAction(transport, action, body)
   if (check.kind !== "ready") return check
   const submitted = await transport.client.submit(action, body, { idempotencyKey })

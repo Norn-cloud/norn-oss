@@ -148,7 +148,7 @@
   "collector · work/receivables · default": {
     "content": 15,
     "stable": 547,
-    "cls": 0.0743539565598257
+    "cls": 0
   },
   "collector · work/receivables · default · work-evidence": {
     "content": 13,
@@ -163,7 +163,7 @@
   "collector · work/cash-count · default": {
     "content": 13,
     "stable": 531,
-    "cls": 0.19285281103299567
+    "cls": 0
   },
   "reviewer · work/@inbox · default": {
     "content": 14,
@@ -183,7 +183,7 @@
   "reviewer · work/receivables · default": {
     "content": 14,
     "stable": 547,
-    "cls": 0.0743539565598257
+    "cls": 0
   },
   "reviewer · work/receivables · default · work-evidence": {
     "content": 13,
@@ -198,7 +198,7 @@
   "reviewer · work/cash-count · default": {
     "content": 14,
     "stable": 564,
-    "cls": 0.19285281103299567
+    "cls": 0
   },
   "builder · designer/apps · default": {
     "content": 13,
