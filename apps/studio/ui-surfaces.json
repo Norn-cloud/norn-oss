@@ -834,16 +834,6 @@
      "site": "scripts/studio-runtime.ts:269"
     },
     {
-     "capability": "route:GET /v2/actions/{}",
-     "mode": "see",
-     "site": "scripts/studio-access-map.ts:52"
-    },
-    {
-     "capability": "route:GET /v2/actions/{}.{}",
-     "mode": "see",
-     "site": "scripts/studio-access-map.ts:90"
-    },
-    {
      "capability": "route:POST /v1/cell/definitions:apply",
      "mode": "do",
      "site": "scripts/studio-runtime.ts:65"
@@ -947,16 +937,6 @@
      "capability": "route:GET /v1/views/{viewId}",
      "mode": "see",
      "site": "scripts/studio-runtime.ts:269"
-    },
-    {
-     "capability": "route:GET /v2/actions/{}",
-     "mode": "see",
-     "site": "scripts/studio-access-map.ts:52"
-    },
-    {
-     "capability": "route:GET /v2/actions/{}.{}",
-     "mode": "see",
-     "site": "scripts/studio-access-map.ts:90"
     },
     {
      "capability": "route:POST /v1/cell/definitions:apply",
@@ -3103,7 +3083,7 @@
   "8ac167f926ba992cc3ee4cb4887087dbd7521eb68086f08c50ac5754ebf89908": [
    "scripts/operations-host.ts"
   ],
-  "54d9fffd7b1f09a2aba01578992a2ff9bb4258b821f82e34797d65ef7209112c": [
+  "c3a3c8d987367b4a156e62040627af2fc0d05957689b9133c1e3dfc81ed5bf55": [
    "scripts/studio-access-map.ts"
   ],
   "00afb5e12dd0e45de7931c939e0c60999e098202ee8771f302ec9f02097a52f4": [
@@ -3214,7 +3194,7 @@
   "2754db4694d80834a084661075896c83a7804dc51d883eb199c3b3f99f1f2fbc": [
    "scripts/studio-pages.ts"
   ],
-  "7f7be1ef1b72e341aa9a2c6ab9d909ab5afdeaf49b692b812a4a10f3520dcf52": [
+  "9ec703a8a48d9095cf0c12f7ae28576f16a910c65b9d1905c1847f6af61c1f0a": [
    "scripts/studio-permissions.ts"
   ],
   "9c024cea89820417924e2ff53b88ec5b20b8a23bb17d1a0cafe7833448a5014b": [

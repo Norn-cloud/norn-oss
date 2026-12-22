@@ -4,7 +4,7 @@ import { recordAccess } from "../exact/records.ts"
 import type { FinancePolicyReader } from "./studio-finance.ts"
 import { keyFor } from "./studio-form.ts"
 import { companyGrants } from "./studio-ontology.ts"
-import { allowedEndpoints } from "./studio-permissions.ts"
+import { allowedTargets, type AccessTarget } from "./studio-permissions.ts"
 import { amountActions } from "./studio-template-limits.ts"
 import { assignedApps, assignedRoles, checkBlueprint, type Person } from "./studio-project.ts"
 
@@ -14,7 +14,7 @@ export type AccessAction = {
   label: string
   detail: string
   read: boolean
-  endpoint: string
+  target: AccessTarget | null
   holders: Map<string,AccessCondition[]>
 }
 export type AccessObject = { source: string; label: string; fixed: boolean; actions: AccessAction[] }
@@ -34,7 +34,7 @@ function recordActions(object: CompanyObject): AccessAction[] {
   const stage = (key: string) => words(key)
   const listed = new Map(access.actions.map(action=>[action.key,action]))
   return [
-    {id:access.read.id,key:"read",label:"View records",detail:"",read:true,endpoint:"/v1/objects/"+access.read.objectType,holders:plain(access.read.roles)},
+    {id:access.read.id,key:"read",label:"View records",detail:"",read:true,target:{source:object.source},holders:plain(access.read.roles)},
     ...["create","edit",...steps.map(step=>step.key)].flatMap(key=>{
       const action = listed.get(key)
       if (!action) return []
@@ -49,7 +49,7 @@ function recordActions(object: CompanyObject): AccessAction[] {
         ...(step?.when ?? []).map(test=>compare(object,"when",test)),
       ]
       return [{id:action.id,key,label:step?.label ?? (key==="create" ? "Create records" : "Edit new records"),
-        detail:step ? stage(step.from)+" → "+stage(step.to) : "",read:false,endpoint:"/v2/actions/"+action.id,holders:plain(action.roles,conditions)}]
+        detail:step ? stage(step.from)+" → "+stage(step.to) : "",read:false,target:{action:action.id},holders:plain(action.roles,conditions)}]
     }),
   ]
 }
@@ -57,24 +57,24 @@ function recordActions(object: CompanyObject): AccessAction[] {
 function financeActions(object: CompanyObject,readPolicy: FinancePolicyReader): AccessAction[] {
   const policy = readPolicy(object)
   const actions = new Map<string,AccessAction>()
-  function add(id: string,label: string,endpoint: string,duty: string) {
-    const action = actions.get(id) ?? {id,key:id,label,detail:"",read:false,endpoint,holders:new Map<string,AccessCondition[]>()}
+  function add(id: string,label: string,target: AccessTarget | null,duty: string) {
+    const action = actions.get(id) ?? {id,key:id,label,detail:"",read:false,target,holders:new Map<string,AccessCondition[]>()}
     action.holders.set(duty,[])
     actions.set(id,action)
   }
   for (const [duty,ids] of Object.entries(policy.grants)) for (const id of ids) {
     const name = id.split(".").at(-1)!
-    add(id,amountActions(object).find(action=>action.id===name)?.label ?? words(name),"/v2/actions/"+id,duty)
+    add(id,amountActions(object).find(action=>action.id===name)?.label ?? words(name),{action:id},duty)
   }
-  for (const [duty,fields] of Object.entries(policy.reveal)) for (const field of fields) add(object.source+":reveal:"+field,"Reveal "+words(field.split(".").at(-1)!).toLowerCase(),"",duty)
-  for (const [duty,fields] of Object.entries(policy.declassify)) for (const field of fields) add(object.source+":share:"+field,"Share "+words(field.split(".").at(-1)!).toLowerCase(),"",duty)
+  for (const [duty,fields] of Object.entries(policy.reveal)) for (const field of fields) add(object.source+":reveal:"+field,"Reveal "+words(field.split(".").at(-1)!).toLowerCase(),null,duty)
+  for (const [duty,fields] of Object.entries(policy.declassify)) for (const field of fields) add(object.source+":share:"+field,"Share "+words(field.split(".").at(-1)!).toLowerCase(),null,duty)
   const restrict = (id: string,item: AccessCondition) => {
     const action = actions.get(id)
     if (action) for (const [duty,current] of action.holders) action.holders.set(duty,[...current,item])
   }
   for (const check of policy.abac?.makerChecker ?? []) restrict(check.action,condition("requester",check.requesterField))
   for (const rule of object.model.rules) restrict(object.source+"."+rule.on,condition("when","Amount",rule.operator,rule.value))
-  return [{id:object.source+":read",key:"read",label:"View records",detail:"",read:true,endpoint:"/v1/objects/"+object.source+".Record",
+  return [{id:object.source+":read",key:"read",label:"View records",detail:"",read:true,target:{source:object.source},
     holders:new Map(Object.values(object.bindings).map(duty=>[duty,[]]))},...actions.values()]
 }
 
@@ -85,9 +85,9 @@ export function accessObjects(project: Blueprint,readPolicy: FinancePolicyReader
     ...(project.domains ?? []).map(domain=>{
       const holders = () => new Map((domain.readerRoles ?? []).map(role=>[role,[] as AccessCondition[]]))
       return {source:"domain:"+domain.namespace,label:domain.name || words(domain.namespace),fixed:true,actions:[
-        {id:domain.namespace+":read",key:"read",label:"View records",detail:"",read:true,endpoint:"",holders:holders()},
+        {id:domain.namespace+":read",key:"read",label:"View records",detail:"",read:true,target:null,holders:holders()},
         ...domain.declarations.filter(item=>item.kind==="action").map(item=>({id:domain.namespace+"."+item.id,key:item.id,label:words(item.id),detail:"",
-          read:false,endpoint:"/v2/actions/"+domain.namespace+"."+item.id,holders:holders()})),
+          read:false,target:{action:domain.namespace+"."+item.id},holders:holders()})),
       ]}
     }),
   ]
@@ -203,7 +203,7 @@ export function accessPeople(project: Blueprint,people: Person[]): AccessPerson[
 
 export function personAccess(project: Blueprint,live: Blueprint,person: Person,readPolicy: FinancePolicyReader): PersonAccess {
   const duties = assignedRoles(project,person.id)
-  const permits = allowedEndpoints(project,duties,readPolicy)
+  const permits = allowedTargets(project,duties,readPolicy)
   const labels = roleLabels(project)
   const direct = new Set(project.assignments.filter(grant=>grant.user===person.id).map(grant=>grant.duty))
   const before = new Set(live.assignments.filter(grant=>grant.user===person.id).map(grant=>grant.duty))
@@ -219,7 +219,7 @@ export function personAccess(project: Blueprint,live: Blueprint,person: Person,r
       change:direct.has(duty.id)===before.has(duty.id) ? "" : direct.has(duty.id) ? "added" : "removed"})),
     objects:accessObjects(project,readPolicy).map(object=>({id:object.source,label:object.label,actions:object.actions.map(action=>{
       const giving = [...action.holders.keys()].filter(duty=>duties.includes(duty))
-      const allowed = action.endpoint ? permits(action.endpoint) : giving.length>0
+      const allowed = action.target ? permits(action.target) : giving.length>0
       if (allowed!==(giving.length>0)) throw Error("The access page and the server disagree about "+action.id+".")
       return {id:action.id,label:action.label,read:action.read,allowed,sources:giving.flatMap(sources),
         conditions:giving.length ? action.holders.get(giving[0]!)! : [],
@@ -243,7 +243,7 @@ export function accessRisks(project: Blueprint,people: Person[],readPolicy: Fina
       const risk = (kind: AccessRisk["kind"],ids: Iterable<string> = [],conditions: AccessCondition[] = []) => risks.push({id:object.source+"/"+action.id+"/"+kind,
         kind,group:object.source,row:object.source+"/"+action.id,roles:[...action.holders.keys()],object:object.label,action:action.label,people:[...ids].map(id=>names.get(id) ?? "Former member"),conditions})
       if (!users.size) {
-        if (!action.read && (!object.fixed || action.endpoint)) risk("nobody")
+        if (!action.read && (!object.fixed || action.target)) risk("nobody")
         continue
       }
       const step = model?.steps.find(item=>item.key===action.key)

@@ -60,7 +60,9 @@ export function readableViews(project:Blueprint,roles:string[],policy:FinancePol
   return views
 }
 
-export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:FinancePolicyReader,assignedPages:readonly WorkPage[]=[]) {
+export type AccessTarget = { action:string } | { source:string }
+
+export function allowedTargets(project:Blueprint,roles:string[],readPolicy:FinancePolicyReader) {
   const sources=new Set<string>(), actions=new Set<string>()
   const assigned=new Set(roles)
   for (const object of project.objects) {
@@ -73,12 +75,17 @@ export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:Fin
     for (const declaration of domain.declarations) if (declaration.kind==="action")
       actions.add(domain.namespace+"."+declaration.id)
   }
+  return (target:AccessTarget) => "action" in target ? actions.has(target.action) : sources.has(target.source)
+}
+
+export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:FinancePolicyReader,assignedPages:readonly WorkPage[]=[]) {
+  const permits=allowedTargets(project,roles,readPolicy)
   const views=readableViews(project,roles,readPolicy,assignedPages)
   return (endpoint:string) => {
     if (endpoint.startsWith("/v1/views/")) return views.has(endpoint.slice("/v1/views/".length).replace(/\/lookup$/,""))
     const action = /^\/v2\/actions\/([a-z0-9_]+(?:\.[a-z0-9_]+)+)(?:\/|$)/.exec(endpoint)
-    if (action) return actions.has(action[1]!)
+    if (action) return permits({action:action[1]!})
     const object = /^\/v1\/objects\/([a-z][a-z0-9_]*)\.[A-Z][A-Za-z0-9_]*(?:\/|$)/.exec(endpoint)
-    return !!object && sources.has(object[1]!)
+    return !!object && permits({source:object[1]!})
   }
 }
