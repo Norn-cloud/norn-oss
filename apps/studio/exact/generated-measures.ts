@@ -99,7 +99,7 @@ export function tracesOf(type: string, property: string, actions: readonly Track
     action.evidence.writes.some(write => write.binding === item.name && write.property === name)))
   const marks = actions.flatMap(action => action.bindings.flatMap(binding => {
     const { writes, saved } = action.evidence, written = writes.filter(item => item.binding === binding.name)
-    const by = written.find(item => item.slot?.kind === "actor")?.property ?? "", at = written.find(item => item.slot?.kind === "input" && clock.includes(item.slot.key))?.property ?? ""
+    const by = written.find(item => item.slot?.kind === "actor")?.property ?? "", at = clock.flatMap(key => written.find(item => item.slot?.kind === "input" && item.slot.key === key) ?? [])[0]?.property ?? ""
     const names = saved.filter(item => item.binding === binding.name && typeof item.value === "string" && item.value && !rewritten(binding.objectType, item.property))
     return by || at ? [{ action, binding, by, at, names }] : []
   }))

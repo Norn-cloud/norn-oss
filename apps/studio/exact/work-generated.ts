@@ -389,7 +389,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
     facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
       ...changeOf(trend?.field === key ? trend : null) }))].sort((a, b) => Number(b.notable) - Number(a.notable)).slice(0, detailLimits.facts),
     others: incoming.lines.count ? noLines : othersOf(model, object, row, own, held, today, locale),
-    events: detailEvents(events, Date.parse(context.clock?.asOf ?? new Date().toISOString()), locale), onward }
+    events: detailEvents(object.path && !object.path.starts.includes(state) && !events.some(event => event.to === state) ? [] : events, Date.parse(context.clock?.asOf ?? new Date().toISOString()), locale), onward }
 }
 
 function joinedRows(object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[]) {

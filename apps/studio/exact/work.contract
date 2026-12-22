@@ -1906,7 +1906,7 @@ component WhatIf
   state round = 0
   state asked = -1
   mutation outcome as shape WorkResult then landed
-  derive step = steps.filter(s => s.id == picked).concat(steps).slice(0, 1)
+  derive step = steps.filter(s => s.id == picked).concat(steps.filter(s => s.inputs.filter(f => ["list", "record", "json"].includes(f.code)).length == 0)).concat(steps).slice(0, 1)
   derive listed = step.map(s => s.inputs).flat()
   derive counts = ["int", "decimal", "quantity", "money"]
   derive calendar = ["date", "instant"]
