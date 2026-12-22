@@ -212,7 +212,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
     }
     const start=changes.length
     for (const [label,left,right] of [
-      ["fields",before.model.fields,app.model.fields],["duties",before.model.roles,app.model.roles],
+      ["fields",before.model.fields,app.model.fields],["roles",before.model.roles,app.model.roles],
       ["rules",before.model.rules,app.model.rules],["workflow steps",before.model.steps,app.model.steps],
     ] as const) if (moved(left,right)) add("Change the order of " + label + " in " + title + ".")
     const beforeFields=new Map(before.model.fields.map(field => [field.key,field]))
@@ -236,7 +236,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       else if (prior.create !== role.create || prior.edit !== role.edit || prior.label !== role.label)
         add("Change role " + text(prior.label,48) + " to " + label + " · " + rights(prior) + " → " + rights(role) + ".")
     }
-    for (const role of before.model.roles) if (!rolesNext.has(role.key)) add("Remove role " + text(role.label,48) + ". Review assignments to this duty.")
+    for (const role of before.model.roles) if (!rolesNext.has(role.key)) add("Remove role " + text(role.label,48) + ". Review assignments to this role.")
     const rulesBefore=new Map(before.model.rules.map(rule => [rule.key,rule]))
     const rulesNext=new Map(app.model.rules.map(rule => [rule.key,rule]))
     const ruleDescription=(owner:CompanyObject,rule:AppDesign["model"]["rules"][number]) => {
@@ -261,7 +261,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
     const visibility = (task?:boolean) => task === false ? "on record only" : "in My work"
     const route=(owner:CompanyObject,step:AppDesign["model"]["steps"][number]) => {
       const role=owner.model.roles.find(candidate => candidate.key === step.role)?.label ?? step.role
-      return text(step.from,32) + " → " + text(step.to,32) + " · " + text(step.label,40) + " · duty " + text(role || "none",40) +
+      return text(step.from,32) + " → " + text(step.to,32) + " · " + text(step.label,40) + " · role " + text(role || "none",40) +
         " · " + visibility(step.task) + (step.independent ? " · independent review" : "") + (step.when?.length ? " · when " + comparisonSet(owner,step.when) : "")
     }
     for (const step of app.model.steps) {
@@ -282,9 +282,9 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
   }
   for (const duty of draft.duties) {
     const prior=live.duties.find(d=>d.id===duty.id)
-    if (!prior || prior.label!==duty.label) add((prior?"Rename":"Create")+" company duty "+text(duty.label)+" ("+duty.id+").")
+    if (!prior || prior.label!==duty.label) add((prior?"Rename":"Create")+" company role "+text(duty.label)+" ("+duty.id+").")
   }
-  for (const duty of live.duties) if (!draft.duties.some(d=>d.id===duty.id)) add("Remove company duty "+text(duty.label)+".")
+  for (const duty of live.duties) if (!draft.duties.some(d=>d.id===duty.id)) add("Remove company role "+text(duty.label)+".")
   for (const app of next.values()) {
     const before = old.get(app.id)
     if (hash(before?.outbound ?? null)!==hash(app.outbound ?? null)) {
@@ -375,10 +375,10 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
   for (const group of draft.groups ?? []) {
     const old = live.groups?.find(g => g.key === group.key)
     if (!old || hash(old) !== hash(group))
-      add((old ? "Update" : "Create") + " group " + text(group.label) + " · Members " + group.members.length + " · Duties " + group.duties.length)
+      add((old ? "Update" : "Create") + " group " + text(group.label) + " · Members " + group.members.length + " · Roles " + group.duties.length)
   }
   for (const group of live.groups ?? [])
     if (!draft.groups?.some(g => g.key === group.key)) add("Remove group " + text(group.label) + ".")
-  for (const app of live.apps) if (!next.has(app.id)) add("Unpublish " + text(app.title) + " and keep the company object, duties and records.")
+  for (const app of live.apps) if (!next.has(app.id)) add("Unpublish " + text(app.title) + " and keep the company object, roles and records.")
   return changes
 }

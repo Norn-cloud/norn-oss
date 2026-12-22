@@ -30,12 +30,12 @@ export function reuse(f: Form,{project,editor,people,dir}: Context,app:AppDesign
   }
   const copying = mode === "copy" && app
   f.heading(copying ? "Duplicate " + app.title : "Import a design",copying ?
-    "Both apps will use "+app.name+" and its existing records, workflow and duties." :
-    "This creates a new company object and unassigned duties.")
+    "Both apps will use "+app.name+" and its existing records, workflow and roles." :
+    "This creates a new company object and unassigned roles.")
   if (copying) f.note("Page settings and mappings can change independently. Saved tests, sample inputs, shared pages and source connections stay in the original app.")
   else f.note(personal,"Review conditions, destination settings and mapping constants before publishing.")
   if (!editor.assign) {
-    f.note("Creating a new app requires permission to assign duties.")
+    f.note("Creating a new app requires permission to assign roles.")
     return
   }
   if (!copying) f.field("importText","App design JSON","",[],"Choose a Studio app file or paste its contents. Up to 128 KB.",true)
@@ -64,7 +64,7 @@ export function reuse(f: Form,{project,editor,people,dir}: Context,app:AppDesign
       draft.title + " · " + draft.space + " · /apps/" + draft.id,
       draft.kind === "records" ? quantity(fields.length,"field") + " · " + quantity(steps.length,"workflow step") : "Managed template · " + draft.kind,
       rules.length + " rules · " + (draft.pipeline?.fields.length ?? 0) + " mappings",
-      copying ? "Shared company object · "+draft.name+" · "+draft.source : "Unassigned duties · " + rolesOf(draft).map(role=>role.label).join(", "),
+      copying ? "Shared company object · "+draft.name+" · "+draft.source : "Unassigned roles · " + rolesOf(draft).map(role=>role.label).join(", "),
     ]
     return {readOnly:true,lines,message:"Design accepted. Test the draft with assigned people before publishing."}
   },"quiet")
@@ -72,9 +72,9 @@ export function reuse(f: Form,{project,editor,people,dir}: Context,app:AppDesign
     const draft = read(v)
     if (copying) {
       project.apps.push(projectionOf(draft))
-      return {app:draft.id,section:"page",item:"@",message:draft.title+" now uses "+draft.name+" and its existing duties."}
+      return {app:draft.id,section:"page",item:"@",message:draft.title+" now uses "+draft.name+" and its existing roles."}
     }
     addDesign(project,draft)
-    return {app:draft.id,section:"page",item:"@",message:draft.title + " added to your private draft. Assign duties before testing it."}
+    return {app:draft.id,section:"page",item:"@",message:draft.title + " added to your private draft. Assign roles before testing it."}
   })
 }

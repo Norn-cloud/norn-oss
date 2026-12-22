@@ -34,6 +34,6 @@ export const modelNamespace = (object: Pick<CompanyObject,"source">) => object.s
 
 export function modelRole(object: Pick<CompanyObject,"bindings">, key: string) {
   const id = Object.hasOwn(object.bindings,key) && object.bindings[key]
-  if (!id) throw Error("Choose a company duty for " + key + ".")
+  if (!id) throw Error("Choose a company role for " + key + ".")
   return id
 }

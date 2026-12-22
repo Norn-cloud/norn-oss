@@ -171,7 +171,7 @@ export const messages = {
   "Deleted": "محذوف",
   "Unknown": "غير معروف",
   "Your session ended before the run started. Sign in and try again.": "انتهت جلستك قبل بدء التشغيل. سجّل الدخول وحاول مجددًا.",
-  "Your current duties don’t allow starting this flow.": "مهامك الحالية لا تسمح ببدء هذا المسار.",
+  "Your current roles don’t allow starting this flow.": "أدوارك الحالية لا تسمح ببدء هذا المسار.",
   "This run ID is already used by a different run. Choose a new run ID.": "معرّف التشغيل هذا مستخدم لتشغيل آخر. اختر معرّفًا جديدًا.",
   "This flow is no longer available": "لم يعد هذا المسار متاحًا",
   "Run refused by the cell ({code})": "رفضت الخلية التشغيل ({code})",

@@ -142,7 +142,7 @@ export function outcomeText(outcome: Outcome, words: Words): Outcome {
 }
 
 export function refusalText(message: string, words: Words = nothing) {
-  const path = /^[a-z]+(?:\.[\w[\]]+)+: /.exec(message)
+  const path = /^[a-z]+(?:\[\d+\]|\.\w+)+: /.exec(message)
   if (path) return isolate(path[0].slice(0, -2)) + ": " + arabicText(message.slice(path[0].length), words)
   const place = / \[\d+–\d+\] /.exec(message)
   return place ? arabicText(message.slice(0, place.index), words) + message.slice(place.index) : arabicText(message, words)
