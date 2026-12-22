@@ -134,6 +134,29 @@ export async function login(host: Host, id: string) {
   return {pin,send,me,profile,get,run,submit,release,queue,act}
 }
 
+async function compareAccess(host: Host, manager: Awaited<ReturnType<typeof login>>) {
+  const counts = {allowed:0,refused:0}
+  for (const id of members) {
+    const client = await login(host,id)
+    const headers = {...client.pin,"x-norn-revision":(await client.me()).revision,"content-type":"application/json"}
+    const person = (await manager.get("access","person:"+id)).access?.[0]?.person[0]
+    assert(person,"Missing access page for "+id)
+    for (const object of person.objects) for (const action of object.actions) {
+      if (!action.read && !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(action.id)) continue
+      const type = object.id === "treasury" ? "treasury.CashAccount" : object.id + ".Record"
+      const response = action.read ? await client.send("/api/host/v1/objects/" + type + scope,{headers}) :
+        await client.send("/api/host/v2/actions/" + action.id + "/preflight" + scope,{method:"POST",headers,
+          body:JSON.stringify({ids:{record:"none",event:"none"},input:{},idempotencyKey:"access-" + id + "-" + action.id})})
+      const answer = await response.text()
+      assert(response.status < 500 && response.status !== 409,answer)
+      const refused = response.status === 403 || /"code":"(?:action\.permission_denied|authz\.)/.test(answer)
+      assert.equal(action.allowed,!refused,[id,action.id,response.status,answer].join(" "))
+      counts[refused ? "refused" : "allowed"]++
+    }
+  }
+  assert(counts.allowed > 0 && counts.refused > 0)
+}
+
 async function setup(host: Host) {
   const alex = await login(host,"alex")
   const sam = await login(host,"sam")
@@ -495,6 +518,7 @@ async function setup(host: Host) {
   assert.deepEqual((await kim.profile()).workApps.filter(page=>page.id==="expense-review").map(page=>page.initialFilter),["view:large"])
   const pat = await login(host,"pat")
   assert((await pat.me()).roles.includes("company_expenses_reviewer"))
+  await compareAccess(host,alex)
   const ownerHeaders = {...alex.pin,"x-norn-revision":(await alex.me()).revision}
   assert.equal((await alex.send("/api/host/v1/objects/company_expenses.Record" + scope,{headers:ownerHeaders})).status,403)
   assert.equal((await alex.send("/api/host/v1/objects/treasury.CashAccount/main-till/reveal" + scope,{
