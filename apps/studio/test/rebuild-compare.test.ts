@@ -68,7 +68,7 @@ test("every single leaf mutation of generated definition sets is observable",()=
   for (let size=1;size<=8;size++) {
     const artifacts=Array.from({length:size},(_,i)=>({
       artifactId:"sample.domain",version:String(i),kind:i%2 ? "action" : "entity",irVersion:"2",
-      dependencies:["supplier","order"],payload:{extensions:{views:[{groupBy:["code","vendor"],limit:i+1}]},
+      dependencies:["sponsor","order"],payload:{extensions:{views:[{groupBy:["code","memo"],limit:i+1}]},
         writes:[{binding:"request",rule:{op:"if",args:[true,i,i+1]}}],markings:["note"],policy:{grant:"read"}},
     }))
     expect(compareArtifacts(artifacts,[...structuredClone(artifacts)].reverse()).equal).toBe(true)
@@ -89,22 +89,22 @@ function measure({expected,scenarios}:typeof fixture,saved=true) {
 }
 
 const mutations:Record<Kind,[string,string,string|number|boolean]>={
-  object:["Supplier.entity","object/version","2.0.0"],
-  field:["Supplier.entity","object/properties/code/type/maxBytes",63],
-  key:["Supplier.entity","object/unique/0/0","id"],
+  object:["Sponsor.entity","object/version","2.0.0"],
+  field:["Sponsor.entity","object/properties/code/type/maxBytes",63],
+  key:["Sponsor.entity","object/unique/0/0","id"],
   numbering:["DeliveryWindow.entity","object/namingSeries/pad",6],
-  link:["PurchaseRequest.entity","object/links/supplier/cardinality/required",false],
-  action:["supplier_create.action","payload/idempotent",true],
+  link:["ProjectRequest.entity","object/links/sponsor/cardinality/required",false],
+  action:["sponsor_create.action","payload/idempotent",true],
   binding:["request_create.action","action/contract/bindings/1/mode","pin"],
-  write:["supplier_create.action","action/writes/0/property","reference"],
-  guard:["supplier_create.action","action/preconditions/0/rule/program/body/lets/4/op/lhs",1],
+  write:["sponsor_create.action","action/writes/0/property","reference"],
+  guard:["sponsor_create.action","action/preconditions/0/rule/program/body/lets/4/op/lhs",1],
   refusal:["requests.policy","refusals/0/category","permission"],
   expression:["request_create.action","action/writes/1/rule/program/body/lets/2/op/rounding","refuse"],
-  invariant:["PurchaseRequest.entity","payload/objectType/invariants/0/rule/program/body/lets/2/op/fun","ge"],
+  invariant:["ProjectRequest.entity","payload/objectType/invariants/0/rule/program/body/lets/2/op/fun","ge"],
   law:["DeliveryWindow.entity","laws/0/program/body/lets/6/op/fun","or"],
-  lifecycle:["PurchaseRequest.entity","payload/objectType/lifecycles/0/transitions/0/to","draft"],
-  view:["PurchaseRequest.entity","views/0/defaultLimit",9],
-  aggregate:["PurchaseRequest.entity","views/0/select/1/value/fun","min"],
+  lifecycle:["ProjectRequest.entity","payload/objectType/lifecycles/0/transitions/0/to","draft"],
+  view:["ProjectRequest.entity","views/0/defaultLimit",9],
+  aggregate:["ProjectRequest.entity","views/0/select/1/value/fun","min"],
   policy:["requests.policy","access/reveal/manager/0","different"],
   grant:["requests.policy","payload/rules/0/allOf/0/role/anyOf/0","visitor"],
   marking:["markings.entity","payload/markings/0/severity","low"],
@@ -117,7 +117,7 @@ const mutations:Record<Kind,[string,string,string|number|boolean]>={
 function change(kind:Kind) {
   const copy=structuredClone(fixture)
   const [id,path,value]=mutations[kind]
-  const artifact=copy.expected.find(a=>a.artifactId==="purchasing."+id)
+  const artifact=copy.expected.find(a=>a.artifactId==="projects."+id)
   const keys=path.split("/")
   const leaf=keys.pop()!
   let node:unknown=id==="scenario" ? copy.scenarios[0] : keys[0]==="payload" ? artifact : extension(artifact!)

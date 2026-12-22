@@ -92,20 +92,20 @@ component MappingPipeline
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.indigo" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("lake") class=IconAction color=tagInk("indigo") aria-hidden=true
               column gap=2 min-width=0 flex=1
-                text ds.file font="type.strong" class=RecordLabel direction="ltr"
-                text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.faint" class=RecordLabel
+                text ds.file font="type.strong" min-width=0 overflow-wrap="anywhere" text-align="start" direction="ltr"
+                text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.indigo" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.violet" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("mapper") class=IconAction color=tagInk("violet") aria-hidden=true
               column gap=2 min-width=0 flex=1
-                text "Map fields" font="type.strong" class=RecordLabel
-                text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" class=RecordLabel
+                text "Map fields" font="type.strong" min-width=0 overflow-wrap="anywhere" text-align="start"
+                text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.emerald" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.emerald" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("ontology") class=IconAction color=tagInk("emerald") aria-hidden=true
               column gap=2 min-width=0 flex=1
-                text ds.target font="type.strong" class=RecordLabel
-                text "Destination" font="type.meta" color="ink.faint" class=RecordLabel
+                text ds.target font="type.strong" min-width=0 overflow-wrap="anywhere" text-align="start"
+                text "Destination" font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
       for ds in datasets.filter(d => d.id == chosen) key=ds.id
         row gap=12 align-items="center"
           text `${ds.id} · field rules` font="type.section" flex=1 direction="ltr"
