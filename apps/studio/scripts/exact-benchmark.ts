@@ -73,11 +73,11 @@ async function run(size: number, limit: number) {
     report[label] = [Math.round(dom * 10) / 10, Math.round(clock() - at)]
   }
   try {
-    await until("studio", () => id("pin-studio-ontology"))
+    await until("studio", () => id("page-studio-Ontology"))
     await painted()
     report.build = document.querySelector<HTMLElement>("[data-norn-build]")?.dataset.nornBuild
     const before = performance.getEntriesByType("resource").length
-    await measure("ontology", () => id("pin-studio-ontology")!.click(), () => id("object-type-Order"))
+    await measure("ontology", () => id("page-studio-Ontology")!.click(), () => id("object-type-Order"))
     id("object-type-Order")!.click()
     await until("order type", () => id("object-title")?.textContent === "Order")
     await measure("open", () => id("object-view-Records")!.click(), () => id("record-ORD-1") && count() === limit)
