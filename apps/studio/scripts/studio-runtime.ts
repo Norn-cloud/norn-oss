@@ -350,7 +350,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     if (command && sent && input.command === "published") {
       while (publishing.has(sent)) await publishing.get(sent)
       const {revision,ready} = store.settled(editor,command.stamp,String(input.digest),test.impact.binding)
-      return {ok:revision>0,outcome:revision ? "published" : ready ? "ready" : "changed",message:revision ? "Release " + revision + " is live." : "Not published.",
+      return {ok:true,outcome:revision ? "published" : ready ? "ready" : "changed",message:revision ? "Release " + revision + " is live." : "Not published.",
         app:param("app"),section:param("section"),item:revision ? String(revision) : param("item"),
         stopped:"",observed:"",checks:[],lines:[],samples:[],trace:[],restart:false} satisfies Outcome
     }

@@ -316,11 +316,11 @@ component Designer
     match verdict
       case some(result)
         if lost
-          error = !result.ok
+          error = result.outcome != "published"
           outcome = result.outcome
           notice = result.outcome == "published" ? t("Published, release {number}", number=result.item) : result.outcome == "ready" ? t("Not published. Publish again.") : result.outcome == "changed" ? t("Not published. Check the release again.") : result.message
           asked = StudioAsked(at="", change=StudioCommand(command="", values=[], digest=""))
-          if result.ok
+          if result.outcome == "published"
             edited = []
             settled = `${panel.app}/releases/${result.item}`
             visitTool(panel.app, "releases", result.item)
