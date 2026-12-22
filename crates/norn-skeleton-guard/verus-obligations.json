@@ -99,7 +99,7 @@
     "proof:report_adds_nothing_to_the_rule": "proof fn report_adds_nothing_to_the_rule(opening: bool, rule: Seq<char>, a: Option<Seq<char>>, b: Option<Seq<char>>)\n        requires reported(opening, rule, a), reported(opening, rule, b),\n        ensures a == b, a.is_some() ==> a == Some(rule),"
   },
   "crates/norn-cell/src/attempt_retention.rs": {
-    "@specification": "39d5efde7326e4ea3b8fca1858eb47b7fa6a3c8e3ff25601edd578294f97f1ed",
+    "@specification": "a4d3c0c83a4cede0ac17c5533ee4adc45bf6b663d0e4bc5c7c05017f0a41f43c",
     "proof:an_attempt_within_the_kept_time_is_never_removed": "proof fn an_attempt_within_the_kept_time_is_never_removed(\n        first: u64,\n        times: Seq<u64>,\n        before: u64,\n        through: u64,\n        kept: int,\n    )\n        requires\n            expired_through(first, times, before, Some(through)),\n            0 <= kept < times.len(),\n            times[kept] >= before,\n        ensures first as int + kept > through as int,",
     "removable_through": "result => ensures\n    expired_through(first, times@, before, result),"
   },
