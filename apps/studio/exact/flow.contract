@@ -1,4 +1,4 @@
-use vizColor, softColor, tagInk, SegmentTrack, Segment from "./registry.contract"
+use vizColor, softColor, tagInk, PillSwitch, PillItem from "./registry.contract"
 use glyph, IconControl, Writing, glyphDir from "./controls.contract"
 use StudioPress from "./intent.contract"
 
@@ -24,6 +24,7 @@ shape FlowEdge
   label: string
   labelX: number
   labelY: number
+  labelSpan: number
   startX: number
   startY: number
   endX: number
@@ -85,34 +86,14 @@ component FlowCanvas
   resource writing = exactPage() as shape Writing
   state viewMode = ""
   derive showSteps = viewMode == "steps" or (viewMode == "" and compact)
-  action showStepsView()
-    viewMode = "steps"
-  action showDiagramView()
-    viewMode = "diagram"
+  action showView(id: string)
+    viewMode = id
   view
     column flex=(compact ? "none" : "1") gap=(compact ? 12 : 0) min-width=0 min-height=0
       row gap=10 align-items="center" flex-wrap="wrap" padding=(compact ? "0" : "10px 12px") border-bottom-width=(compact ? 0 : 1) border-bottom-style="solid" border-bottom-color="line.hairline" flex-shrink=0
-        row class=SegmentTrack role="group" aria-label="Flow view" testId="flow-mobile-view"
-          button class=Segment press=showStepsView() aria-pressed=showSteps testId="flow-view-steps" gap=6
-            background-color=(showSteps ? "segment.active" : "transparent")
-            box-shadow=(showSteps ? "shadow.control" : "none")
-            :focus-visible
-              outline="2px solid rail.focus" outline-offset=-2
-            @media (max-width: 819px)
-              min-height=44
-            image glyph("list") font-size="size.iconControl" color=(showSteps ? "ink.primary" : "ink.muted") aria-hidden=true
-            text "Steps" font=(showSteps ? "type.strong" : "type.row") color=(showSteps ? "ink.primary" : "ink.muted")
-          button class=Segment press=showDiagramView() aria-pressed=!showSteps testId="flow-view-diagram" gap=6
-            background-color=(!showSteps ? "segment.active" : "transparent")
-            box-shadow=(!showSteps ? "shadow.control" : "none")
-            :focus-visible
-              outline="2px solid rail.focus" outline-offset=-2
-            @media (max-width: 819px)
-              min-height=44
-            image glyph("layers") font-size="size.iconControl" color=(!showSteps ? "ink.primary" : "ink.muted") aria-hidden=true
-            text "Diagram" font=(!showSteps ? "type.strong" : "type.row") color=(!showSteps ? "ink.primary" : "ink.muted")
+        PillSwitch(items=[PillItem(id="steps", label=t("Steps"), icon=glyph("list"), tone="", tid="flow-view-steps"), PillItem(id="diagram", label=t("Diagram"), icon=glyph("layers"), tone="", tid="flow-view-diagram")], selected=(showSteps ? "steps" : "diagram"), label=t("Flow view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=showView, tid="flow-mobile-view")
       if showSteps
-        column flex=(compact ? "none" : "1") min-height=0 overflow=(compact ? "visible" : "auto") min-width=0 testId="flow-mobile-picker" aria-label="Choose a step" border-top-width=(compact ? 1 : 0) border-top-style="solid" border-top-color="line.hairline"
+        column flex=(compact ? "none" : "1") min-height=0 overflow=(compact ? "visible" : "auto") min-width=0 testId="flow-mobile-picker" aria-label=t("Choose a step") border-top-width=(compact ? 1 : 0) border-top-style="solid" border-top-color="line.hairline"
           for node in graph.nodes key=node.id
             button press=pick(node.id) aria-label=nodeAriaLabel(node)
               aria-pressed=(node.id == graph.selected) testId=`flow-list-${node.id}`
@@ -178,11 +159,11 @@ component FlowDiagram
       if expanded
         row position="relative" z-index=6 gap=8 align-items="center" flex-wrap="wrap" padding="6px 8px" border-radius="radius.card" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline"
           text graph.title font="type.strong" color="ink.primary" flex=1 min-width=120 overflow-wrap="anywhere"
-          button class=StudioPress min-height=40 padding="6px 12px" press=closeExpanded() aria-label="Close expanded diagram" aria-keyshortcuts="Escape" testId="flow-expand-close"
+          button class=StudioPress min-height=40 padding="6px 12px" press=closeExpanded() aria-label=t("Close expanded diagram") aria-keyshortcuts="Escape" testId="flow-expand-close"
             @media (max-width: 819px)
               min-height=44
             image glyph("close") class=IconControl aria-hidden=true
-            text "Close" font="type.meta"
+            text t("Close") font="type.meta"
       scroll direction="ltr" position="relative" flex=1 width="100%" min-width=0 min-height=0 height="100%" box-sizing="border-box" -exact-min-zoom=0.16 -exact-max-zoom=1.6 scrollZoom=zoom scroll=readZoom padding=(compact ? "8px" : "12px") border-radius="radius.well" background-color="transparent" border-width=(expanded or compact ? 1 : 0) border-style="solid" border-color="line.hairline" testId="flow-canvas"
         view direction=writing.dir position="relative" width=graph.width height=graph.height min-width=graph.width flex-shrink=0
           svg position="absolute" inset=0 width=graph.width height=graph.height aria-hidden=true pointer-events="none"
@@ -190,11 +171,10 @@ component FlowDiagram
               path d=edge.d fill="none" stroke=edgeColor(edge.tone, edge.active) stroke-width=(edge.active ? 2 : 1.25)
               path d=edge.arrow fill=edgeColor(edge.tone, edge.active)
               circle cx=edge.startX cy=edge.startY r=(edge.active ? 3.2 : 2.5) fill="surface.island" stroke=edgeColor(edge.tone, edge.active) stroke-width=(edge.active ? 1.5 : 1.1)
-              circle cx=edge.endX cy=edge.endY r=(edge.active ? 3.2 : 2.5) fill="surface.island" stroke=edgeColor(edge.tone, edge.active) stroke-width=(edge.active ? 1.5 : 1.1)
           for edge in graph.edges key=`label-${edge.id}`
             if edge.label != ""
-              view position="absolute" left=edge.labelX top=edge.labelY max-width=148 box-sizing="border-box" padding="3px 7px" border-radius="radius.row" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" pointer-events="none" testId=`flow-label-${edge.id}`
-                row gap=5 align-items="center"
+              row position="absolute" left=edge.labelX top=edge.labelY width=(edge.labelSpan > 0 ? edge.labelSpan : 148) justify-content=(edge.labelSpan > 0 ? "center" : "flex-start") pointer-events="none"
+                row gap=5 align-items="center" min-width=0 box-sizing="border-box" padding="3px 7px" border-radius="radius.row" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" testId=`flow-label-${edge.id}`
                   view width=5 height=5 flex-shrink=0 border-radius="radius.chip" background-color=edgeColor(edge.tone, edge.active)
                   text edge.label font="type.meta" color=(edge.tone == "emerald" or edge.tone == "amber" ? tagInk(edge.tone) : edge.active ? "ink.primary" : "ink.muted") overflow-wrap="anywhere" line-clamp=1
           for node in graph.nodes key=node.id
@@ -210,16 +190,16 @@ component FlowDiagram
               if node.context != ""
                 text node.context font="type.meta" color="ink.muted" padding-inline-start=32 overflow-wrap="anywhere" max-width="100%"
       row min-width=0 flex-shrink=0 padding="6px 12px 8px" justify-content="center"
-        row max-width="100%" box-sizing="border-box" flex-wrap="wrap" justify-content="center" gap=3 align-items="center" padding=3 border-radius="radius.card" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" role="group" aria-label="Canvas controls"
-          button class=CanvasToolButton aria-label="Fit graph to view" press=fitGraph()
-            text "Fit" font="type.meta"
-          button class=CanvasToolButton padding=0 aria-label="Zoom out" press=magnify(zoom - 0.1) disabled=(zoom <= 0.16)
+        row max-width="100%" box-sizing="border-box" flex-wrap="wrap" justify-content="center" gap=3 align-items="center" padding=3 border-radius="radius.card" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" role="group" aria-label=t("Canvas controls")
+          button class=CanvasToolButton aria-label=t("Fit graph to view") press=fitGraph()
+            text t("Fit") font="type.meta"
+          button class=CanvasToolButton padding=0 aria-label=t("Zoom out") press=magnify(zoom - 0.1) disabled=(zoom <= 0.16)
             image glyph("minus") font-size="size.iconControl" aria-hidden=true
-          button class=CanvasToolButton min-width=54 padding="0 8px" background-color="surface.ground" aria-label="Reset zoom to 100%" press=resetZoom()
+          button class=CanvasToolButton min-width=54 padding="0 8px" background-color="surface.ground" aria-label=t("Reset zoom to 100%") press=resetZoom()
             text `${round(zoom * 100)}%` font="type.meta"
-          button class=CanvasToolButton padding=0 aria-label="Zoom in" press=magnify(zoom + 0.1) disabled=(zoom >= 1.6)
+          button class=CanvasToolButton padding=0 aria-label=t("Zoom in") press=magnify(zoom + 0.1) disabled=(zoom >= 1.6)
             image glyph("plus") class=IconControl aria-hidden=true
-          button class=CanvasToolButton padding=0 aria-label=(expanded ? "Exit expanded graph" : "Expand graph") press=toggleExpanded() testId="flow-expand"
+          button class=CanvasToolButton padding=0 aria-label=(expanded ? t("Exit expanded graph") : t("Expand graph")) press=toggleExpanded() testId="flow-expand"
             image glyph(expanded ? "collapse" : "expand") class=IconControl aria-hidden=true
       if graph.empty
-        text "Start by adding a transition or field mapping." font="type.meta" color="ink.muted"
+        text t("Start by adding a transition or field mapping.") font="type.meta" color="ink.muted"

@@ -183,7 +183,7 @@ component Graph
                       outline="2px solid rail.focus" outline-offset=1
                     text label.text font="type.meta" color="ink.muted" white-space="nowrap"
                 else
-                  text label.text font="type.meta" color="ink.muted" white-space="nowrap" aria-hidden=label.id.endsWith("/far")
+                  text label.text font="type.meta" color="ink.muted" white-space="nowrap"
             for node in graph.nodes key=node.id
               view position="absolute" inset-inline-start=(left + node.x) top=(above + node.y) width=node.width opacity=faded(marks, node.id)
                 GraphBox(node=node, selected=selected, marks=marks, pick=pick, dir=writing.dir, stacked=false)

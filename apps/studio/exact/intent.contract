@@ -1,5 +1,5 @@
 use glyph from "./controls.contract"
-use vizColor from "./registry.contract"
+use vizColor, OptionPicker, PickItem, PillSwitch, PillItem, SwatchGroup, pill from "./registry.contract"
 
 shape StudioChoice
   id: string
@@ -17,14 +17,6 @@ shape StudioInput
 fn priorValue(item: option<StudioInput>): string = match item { case some(f) => f.value, case none => "" }
 
 fn chooseLabel(locale: string): string = locale == "fr" ? "Choisir…" : locale == "es" ? "Elegir…" : locale == "ar" ? "اختر…" : "Choose…"
-
-fn findOptionLabel(locale: string): string = locale == "fr" ? "Rechercher une option" : locale == "es" ? "Buscar una opción" : locale == "ar" ? "ابحث عن خيار" : "Find an option"
-
-fn findFieldLabel(locale: string, label: string): string = locale == "fr" ? "Rechercher " + label : locale == "es" ? "Buscar " + label : locale == "ar" ? "بحث في " + label : "Find " + label
-
-fn limitOptionsLabel(locale: string): string = locale == "fr" ? "Affichage des 32 premières options. Saisissez pour filtrer." : locale == "es" ? "Mostrando las primeras 32 opciones. Escribe para filtrar." : locale == "ar" ? "عرض أول ٣٢ خيارًا. اكتب للتصفية." : "Showing the first 32 options. Type to filter."
-
-fn noOptionsLabel(locale: string): string = locale == "fr" ? "Aucune option correspondante" : locale == "es" ? "No hay opciones coincidentes" : locale == "ar" ? "لا توجد خيارات مطابقة" : "No matching options"
 
 style StudioPress
   display="flex" flex-direction="row" align-items="center" justify-content="center"
@@ -70,66 +62,21 @@ component StudioOptions
     value: string
     changeValue: action
     busy: bool
-    inspector: bool
     direct: bool
     locale: string
     describedBy: string
-  state search = ""
-  state opened = false
   derive symbols = field.key == "icon"
   derive palette = field.key == "accent"
-  derive menu = !direct and !palette and !symbols and (inspector or field.options.length > 3)
-  derive matches = field.options.filter(o => o.label.toLowerCase().includes(search.toLowerCase()))
-  derive selected = match first(field.options.filter(o => o.id == value)) { case some(o) => o.label, case none => chooseLabel(locale) }
-  action searchOptions(term: string)
-    search = term
-  action toggle
-    search = ""
-    if !opened and field.options.length > 10
-      focus("studio-options-" + field.key)
-    opened = !opened
   action choose(id: string)
-    search = ""
-    opened = false
     changeValue(field.index, id)
   view
     column gap=6 min-width=0 direction=(locale == "ar" ? "rtl" : "ltr")
-      if menu
-        button class=StudioLink press=toggle aria-expanded=opened disabled=busy aria-label=(field.label + " · " + selected) aria-describedby=describedBy testId=("studio-choice-" + field.key)
-          min-height=35 padding="6px 10px" border-width=1 border-style="solid" border-color=(opened ? "ink.muted" : "line.input") border-radius="radius.search" background-color="surface.island"
-          :focus-visible
-            outline="2px solid rail.focus" outline-offset=2
-          @media (max-width: 819px)
-            min-height=44
-          text selected font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
-          image glyph("dropdown") font-size="size.iconSmall" rotate=(opened ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
-      if !menu or opened
-        column gap=5 min-width=0 padding=(menu ? 5 : 0) background-color=(menu ? "surface.raised" : "transparent") box-shadow=(menu ? "shadow.control" : "none") border-width=(menu ? 1 : 0) border-style="solid" border-color="line.hairline" border-radius="radius.card"
-          if field.options.length > 10
-            input class=StudioText value=search input=searchOptions aria-label=findFieldLabel(locale, field.label) placeholder=findOptionLabel(locale) disabled=busy id=("studio-options-" + field.key)
-            if matches.length > 32
-              text limitOptionsLabel(locale) font="type.meta" color="ink.muted"
-            if matches.length == 0
-              text noOptionsLabel(locale) font="type.meta" color="ink.muted" padding=8 role="status"
-          row flex-direction=(menu ? "column" : "row") flex-wrap=(menu ? "nowrap" : "wrap") role="radiogroup" aria-label=field.label aria-describedby=describedBy gap=(menu ? 1 : 4) min-width=0 max-height=(menu ? 254 : "none") overflow=(menu ? "auto" : "visible")
-            for opt in matches.slice(0,32) key=opt.id
-              button class=StudioLink role="radio" aria-label=opt.label title=opt.label aria-checked=(opt.id == value) press=choose(opt.id) disabled=busy flex-shrink=0 max-width="100%" gap=7
-                min-height=34 padding=(symbols ? "7px 9px" : "6px 10px") border-radius="radius.search"
-                border-width=(menu ? 0 : 1) border-style="solid" border-color=(opt.id == value ? "ink.muted" : "line.hairline")
-                background-color=(opt.id == value ? "surface.well" : "transparent")
-                :focus-visible
-                  outline="2px solid rail.focus" outline-offset=-2
-                @media (max-width: 819px)
-                  min-height=44
-                if symbols
-                  image glyph(opt.id) font-size="size.iconAction" color=(opt.id == value ? "ink.primary" : "ink.muted") aria-hidden=true
-                else
-                  if palette
-                    view width=11 height=11 border-radius="radius.row" background-color=vizColor(opt.id) flex-shrink=0 aria-hidden=true
-                  text opt.label font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
-                  if menu and opt.id == value
-                    view flex=1
-                    image glyph("checkmark") font-size="size.iconControl" color="ink.primary" aria-hidden=true
+      if symbols or palette
+        SwatchGroup(items=field.options.map(o => PillItem(id=o.id, label=o.label, icon=(symbols ? o.id : ""), tone=(palette ? o.id : ""), tid="")), selected=value, label=field.label, busy=busy, hintId=describedBy, pick=choose)
+      else if field.options.length <= 3 or (direct and field.options.length <= 6)
+        PillSwitch(items=field.options.map(o => pill(o.id, o.label)), selected=value, label=field.label, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`)
+      else
+        OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note="")), selected=value, label=field.label, empty=chooseLabel(locale), entry=true, optional=false, typed=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`)
 
 shape CompanyTerm
   key: string
@@ -185,7 +132,7 @@ component StudioField
       text field.label width=(aligned ? inspector ? 104 : 170 : "auto") flex-shrink=0 padding-top=(aligned ? 7 : 0) font="type.row" color="ink.primary" overflow-wrap="anywhere"
       column flex=(aligned ? "1" : "none") min-width=0 gap=6
         if field.options.length > 0
-          StudioOptions(field=field, value=field.value, changeValue=changeValue, busy=busy, inspector=inspector, direct=false, locale="en", describedBy=hintId)
+          StudioOptions(field=field, value=field.value, changeValue=changeValue, busy=busy, direct=false, locale="en", describedBy=hintId)
         else if field.multiline
           textarea class=StudioText rows=7 value=field.value input=changeValue(field.index) aria-label=field.label aria-describedby=hintId aria-invalid=wrong id=("studio-input-" + field.key) disabled=busy font="type.mono"
         else
@@ -218,31 +165,7 @@ component IntentLine
         padding="13px 0"
       row align-items="center" gap=8 flex-wrap="wrap"
         text intent.label font="type.meta" color="ink.muted" flex=1 min-width=75
-        row align-items="center" gap=2 padding=3 border-radius="radius.card" background-color="surface.well" role="group" aria-label=(locale == "fr" ? "Langue de la phrase" : locale == "es" ? "Idioma de la frase" : locale == "ar" ? "لغة العبارة" : "Sentence language")
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius="radius.row" padding="4px 9px" press=language("en") aria-pressed=(locale == "en") background-color=(locale == "en" ? "surface.island" : "transparent") color=(locale == "en" ? "ink.primary" : "ink.muted") box-shadow=(locale == "en" ? "shadow.control" : "none") aria-label="English"
-            :focus-visible
-              outline="2px solid rail.focus" outline-offset=2
-            @media (max-width: 819px)
-              min-height=44 min-width=44 padding="8px 11px"
-            text "EN" font="type.meta"
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius="radius.row" padding="4px 9px" press=language("fr") aria-pressed=(locale == "fr") background-color=(locale == "fr" ? "surface.island" : "transparent") color=(locale == "fr" ? "ink.primary" : "ink.muted") box-shadow=(locale == "fr" ? "shadow.control" : "none") aria-label="Français"
-            :focus-visible
-              outline="2px solid rail.focus" outline-offset=2
-            @media (max-width: 819px)
-              min-height=44 min-width=44 padding="8px 11px"
-            text "FR" font="type.meta"
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius="radius.row" padding="4px 9px" press=language("es") aria-pressed=(locale == "es") background-color=(locale == "es" ? "surface.island" : "transparent") color=(locale == "es" ? "ink.primary" : "ink.muted") box-shadow=(locale == "es" ? "shadow.control" : "none") aria-label="Español"
-            :focus-visible
-              outline="2px solid rail.focus" outline-offset=2
-            @media (max-width: 819px)
-              min-height=44 min-width=44 padding="8px 11px"
-            text "ES" font="type.meta"
-          button class=StudioLink min-height=32 min-width=32 justify-content="center" border-radius="radius.row" padding="4px 9px" press=language("ar") aria-pressed=(locale == "ar") background-color=(locale == "ar" ? "surface.island" : "transparent") color=(locale == "ar" ? "ink.primary" : "ink.muted") box-shadow=(locale == "ar" ? "shadow.control" : "none") aria-label="العربية"
-            :focus-visible
-              outline="2px solid rail.focus" outline-offset=2
-            @media (max-width: 819px)
-              min-height=44 min-width=44 padding="8px 11px"
-            text "AR" font="type.meta"
+        PillSwitch(items=[pill("en", "EN"), pill("fr", "FR"), pill("es", "ES"), pill("ar", "AR")], selected=locale, label=(locale == "fr" ? "Langue de la phrase" : locale == "es" ? "Idioma de la frase" : locale == "ar" ? "لغة العبارة" : "Sentence language"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=language, tid="intent-language")
       row min-width=0 align-items="center" flex-wrap="wrap" gap="6px 6px" direction=(locale == "ar" ? "rtl" : "ltr")
         for word in intent.words key=word.id
           match first(word.input)
@@ -267,7 +190,7 @@ component IntentLine
             column gap=8 padding="9px 0 0" border-top-width=1 border-top-style="solid" border-top-color="line.hairline" direction=(locale == "ar" ? "rtl" : "ltr")
               text slot.label font="type.meta" color="ink.muted"
               if slot.options.length > 0
-                StudioOptions(field=slot, value=slot.value, changeValue=chooseOption, busy=busy, inspector=small, direct=true, locale=locale, describedBy="")
+                StudioOptions(field=slot, value=slot.value, changeValue=chooseOption, busy=busy, direct=true, locale=locale, describedBy="")
               else
                 input class=StudioText value=slot.value input=changeValue(slot.index) aria-label=(intent.label + " · " + slot.label) disabled=busy
         case none

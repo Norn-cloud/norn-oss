@@ -6,6 +6,7 @@ export type Say = (text: string) => string
 
 export const pageWords: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   ar: {
+    "A different person must take this step.": "يجب أن ينفّذ هذه الخطوة شخص آخر.",
     "Cash count": "جرد النقدية",
     "Receivables": "المستحقات",
     "Finance": "المالية",

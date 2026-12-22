@@ -1,4 +1,5 @@
 import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
+import { recordAccess } from "../exact/records.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
 import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
 import { projectWidgets } from "./view-access.ts"
@@ -8,17 +9,18 @@ import { resolveApps, dutyOf } from "./studio-ontology.ts"
 import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import { type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
+import { Unanswered, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
-import { readRows, type Send } from "../exact/work-session.ts"
+import { readRows, record as isRecord, type Send } from "../exact/work-session.ts"
 import { scopedPath } from "../exact/installed.ts"
 import { captureImpact } from "./studio-impact.ts"
 import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { openStudioStore } from "./studio-store.ts"
+import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
@@ -26,6 +28,7 @@ import type { StudioSession } from "./studio-session.ts"
 
 type Runtime = {
   reports?:ReportCatalog
+  sources:readonly SourceModule[]; firstRoles:FirstRoles
   root:string; dir:string; target:Target; authority:StudioAccess; users:Person[]; origin:string
   launch:(home:string) => Promise<{ origin:string; close:() => Promise<void> }>
   sign:(session:StudioSession | null) => string
@@ -48,26 +51,32 @@ export async function readCatalog(origin:string,target:Target,bearer:string):Pro
   return data
 }
 
-export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports}: Runtime) {
+async function answered(url:string,init:RequestInit) {
+  try {
+    const response=await fetch(url,init)
+    return {response,data:await response.json() as Record<string,unknown>}
+  } catch (cause) { throw new Unanswered("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
+}
+
+export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles}: Runtime) {
   const people = studioMembers(authority,users)
   const query = new URLSearchParams({orgId:target.id,environmentId:target.environmentId})
   const catalog=()=>readCatalog(origin,target,sign(null))
-  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports)
+  const store = openStudioStore(join(root,"cells",target.id),dir,target,people,catalog,reports,sources)
   const trials = new Map<string,Trial>()
   const starting = new Set<string>()
   let closing = false
 
   function native(cell: string, session: StudioSession | null): NativeRequest {
     return async (op,artifacts,version,review) => {
-      if (op === "apply" && (!session || !Number.isSafeInteger(version) || (cell===origin && !review?.expectedSnapshot)))
+      if (op === "apply" && (!Number.isSafeInteger(version) || (cell===origin && !review?.expectedSnapshot)))
         throw Error("A checked publication is required.")
       const options=JSON.stringify({expectedVersion:version,...review})
-      const response = await fetch(cell + "/v1/cell/definitions:" + op + "?" + query,{
+      const {response,data} = await answered(cell + "/v1/cell/definitions:" + op + "?" + query,{
         method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(20000),
         headers:{authorization:"Bearer " + sign(session),"content-type":"application/json"},
         body:'{"artifacts":' + artifacts + (options==="{}" ? "}" : ","+options.slice(1)),
       })
-      const data = await response.json() as Record<string,unknown>
       if (!response.ok) {
         if (data.code === "defs.live_data_refused")
           throw Error("Stored records fail a new requirement. Review required fields and workflow stages before publishing. Your draft is saved and live records are unchanged.")
@@ -97,7 +106,10 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     }
   }
 
-  try { await store.recover() }
+  try {
+    await store.recover()
+    await store.install(native(origin,null),firstRoles)
+  }
   catch (error) { store.close(); throw error }
 
   async function stop(pin: string) {
@@ -152,6 +164,28 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         if (trials.get(pin)?.close !== close) await close()
       }
     }
+    const reader=async()=>{
+      const editor=asEditor(authority,session)
+      if (!editor || !await current()) throw Error("Access to these records changed. Reload Studio.")
+      const {blueprint}=active ?? store.active()
+      const person=active?.person ?? people.find(item=>item.id===session.user.id)
+      if (!person) throw Error("Access to these records changed. Reload Studio.")
+      const roles=assignedRoles(blueprint,person.id)
+      const token=signAs(session,person.id,roles)
+      const read=async (type:string)=>{
+        const unreadable:Record<string,unknown>[]=[]
+        const page=await readRows(async path=>{
+          const response=await fetch((active?.origin ?? origin)+scopedPath(path,query.toString()),{
+            method:"GET",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10_000),headers:{authorization:"Bearer "+token},
+          })
+          if (!response.ok) throw Error("The records could not be read. Try again.")
+          return response.text()
+        },target.id+"/"+target.environmentId,type,undefined,false,unreadable)
+        if (page.approximate) throw Error("The records could not be counted exactly. Try again.")
+        return {rows:page.rows,unreadable}
+      }
+      return {blueprint,person,roles,read}
+    }
     return {
       impact:{
         binding:hash([session.pin,session.accountRevision,session.amr,session.organization?.role,asEditor(authority,session)]),
@@ -199,6 +233,23 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
             },receipt),
           })
         },
+      },
+      pastOf:async type=>{
+        const {person,read}=await reader()
+        const {rows,unreadable}=await read(type)
+        if (!await current()) throw Error("Access to these records changed. Reload Studio.")
+        return {place:active ? "test" : "published",person:person.name,rows,broken:unreadable.length}
+      },
+      past:async source=>{
+        const {blueprint,person,roles,read}=await reader()
+        const object=blueprint.objects.find(item=>item.source===source && item.kind==="records")
+        if (!object) throw Error("There are no past records yet. Publish this app, or open Test app and add some records.")
+        if (!recordAccess(object).read.roles.some(role=>roles.includes(role)))
+          throw Error("You have no role that can read these records. Give yourself one under Access, then publish.")
+        const [records,events]=await Promise.all([read(source+".Record"),object.history ? read(source+".StepEvent") : undefined])
+        if (!await current()) throw Error("Access to these records changed. Reload Studio.")
+        return {place:active ? "test" : "published",person:person.name,rows:records.rows,broken:records.unreadable.length,events:events?.rows ?? [],
+          unclear:(events?.unreadable ?? []).map(({values})=>isRecord(values) ? String(values.record_ref) : ""),model:object.model}
       },
       person:active?.person.id ?? "",stamp:active?.stamp ?? "",
       stop:() => stop(pin),
@@ -268,7 +319,8 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const allowed=allowedEndpoints(blueprint,roles,policy,assigned.pages)
     const visible=assigned.pages.map(page=>projectWidgets(page,view=>allowed("/v1/views/"+view)))
     const viewPages=test ? [] : store.reportPages(roles)
-    return { person,roles,editor,assignees,catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
+    const members=people.map(member=>({...member,roles:assignedRoles(blueprint,member.id)}))
+    return { person,roles,editor,assignees,members,modules:[...(blueprint.modules ?? []).map(module=>module.namespace),...(blueprint.domains ?? []).map(domain=>rootOf(domain.namespace))],catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
       revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
@@ -277,7 +329,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
-    const view = studioEditor({dir,editor,people,store,current,test,native:admitted,financePolicy:store.financePolicy},
+    const view = studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy},
       {app:param("app"),section:param("section"),item:param("item")})
     if (!body) return view.panel
     let command

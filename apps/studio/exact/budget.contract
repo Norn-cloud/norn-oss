@@ -295,7 +295,7 @@ component BudgetPage
             text title font="type.stat" role="heading" aria-level=1 min-width=0 overflow-wrap="anywhere"
             if open
               StatusPill(label=stageName(plan.stage, plan.locked), tone=stageTone(plan.stage), tid="budget-stage")
-              OptionControl(options=Options(items=plan.versions.map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon="")), pills=true), selected=plan.version, label=t("Plan to show"), pick=show, tid="budget-version")
+              OptionControl(options=Options(items=plan.versions.map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon="")), pills=true), selected=plan.version, label=t("Plan to show"), pick=show, tabs=false, tid="budget-version")
               row gap="space.sm" align-items="center" flex-wrap="wrap" margin-inline-start="auto" min-width=0
                 if plan.canLock
                   button class=PillAction press=perform("lock") disabled=(!steady or plan.dirty > 0) testId="budget-lock"
@@ -344,8 +344,8 @@ component BudgetPage
                     @media (max-width: 819px)
                       min-height="segment.compact"
                     button class=PrimaryAction press=perform("set") disabled=(!steady or plan.dirty == 0 or plan.bad) testId="budget-save"
-                      text (busy and step == "set" ? t("Saving…") : plan.dirty == 0 ? t("Saved") : (plan.dirty == 1 ? t("Save 1 change") : t("Save {count} changes", count=plan.dirty)))
-                    if plan.dirty > 0
+                      text (busy and step == "set" ? t("Saving…") : plan.bad and plan.dirty == 0 ? t("Not saved") : plan.dirty == 0 ? t("Saved") : (plan.dirty == 1 ? t("Save 1 change") : t("Save {count} changes", count=plan.dirty)))
+                    if plan.dirty > 0 or plan.bad
                       button class=PillAction press=undo disabled=busy testId="budget-undo"
                         text t("Undo")
                 else if plan.stage != "draft" or plan.locked
@@ -376,26 +376,26 @@ component BudgetPage
                     thead
                       tr
                         for head, i in [t("Line"), t("Actual so far"), t("Forecast to come"), t("Year"), t("Budget"), t("Difference")] key=head
-                          th font="type.meta" padding="space.md space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align=(i == 0 ? "start" : "end") scope="col"
+                          th font="type.meta" padding="space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" text-align=(i == 0 ? "start" : "end") scope="col"
                             text head color="ink.muted"
                     tbody
                       for r in plan.rows key=r.line
                         tr background-color=(r.picked ? "surface.well" : "transparent") testId=`budget-row-${r.kind == "result" ? "result" : r.line}`
-                          th padding="space.md space.lg" text-align="start" white-space="nowrap" scope="row"
+                          th padding="space.md" text-align="start" white-space="nowrap" scope="row"
                             button press=look(r.line) aria-pressed=r.picked background-color="transparent" border-width=0 padding=0 cursor="pointer" color="ink.primary" font=(r.kind == "result" ? "type.strong" : "type.row") text-align="start" title=t("Show on the chart") testId=`budget-look-${r.kind == "result" ? "result" : r.line}`
                               :focus-visible
                                 outline="focus.ring solid rail.focus" outline-offset="focus.ring"
                               text (r.kind == "result" ? t("Result") : r.label)
-                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                          td padding="space.md" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             text r.soFar direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.primary"
-                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                          td padding="space.md" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             text r.ahead direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
-                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                          td padding="space.md" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             row justify-content="flex-end"
                               Figure(value=r.year, label=t("Explain {figure}", figure=(r.kind == "result" ? t("Result") : r.label)), strong="type.strong", hint=r.exact, tone="", tid=`budget-figure-${r.kind == "result" ? "result" : r.line}`, about=r.line, words=false, open=ask_about)
-                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                          td padding="space.md" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             text r.budget direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
-                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                          td padding="space.md" text-align="end" font-variant-numeric="tabular-nums"
                             text (r.share == "" ? budgetGap(r) : `${budgetGap(r)} (${r.share})`) font=(r.kind == "result" ? "type.strong" : "type.row") color=toneInk(r.tone)
                 row gap="space.lg" min-width=0 align-items="stretch"
                   @media (max-width: 819px)
@@ -403,7 +403,7 @@ component BudgetPage
                   column flex="3 1 0" min-width=0 gap="space.sm"
                     row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
                       text t("Compare with") font="type.meta" color="ink.muted"
-                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "@budget" : against), label=t("Compare with"), pick=compare, tid="budget-against")
+                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "@budget" : against), label=t("Compare with"), pick=compare, tabs=false, tid="budget-against")
                     Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result")], across="", upward="", inspect=ask_step, tid="budget-steps")
                   column class=Panel flex="2 1 0" gap="space.md" testId="budget-notes"
                     text t("Notes on this plan") font="type.section" role="heading" aria-level=2

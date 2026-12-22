@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { forecastLine, resultOf, type BudgetLine } from "../exact/budget-plan.ts"
 import { chartData } from "../exact/chart.ts"
-import { scorePlan, type PlanProblem } from "../exact/decide-plan.ts"
+import { provePlan, scorePlan, type PlanProblem } from "../exact/decide-plan.ts"
 import { explainBudget, explainPlan, leastTested, pastMisses } from "../exact/explain.ts"
 
 const months = ["2026-01-01", "2026-02-01", "2026-03-01", "2026-04-01", "2026-05-01", "2026-06-01"]
@@ -46,11 +46,15 @@ describe("explaining a staff plan figure", () => {
   const current = scorePlan(problem, [1, 1]), plan = scorePlan(problem, [1, 2])
   const ask = (pick: string) => explainPlan({ pick, problem, plan, current, through: 20000, days: [{ id: "a", day: "Mon", low: 7, mid: 9, high: 11 }, { id: "b", day: "Tue", low: 11, mid: 16, high: 21 }],
     byStep: [{ predictions: 4, absoluteError: 6, seasonalNaiveError: 9 }, { predictions: 0, absoluteError: 0, seasonalNaiveError: 0 }], held: [{ tested: 4, inside: 3 }, { tested: 0, inside: 0 }],
-    pages: { days: "days", rates: "rates", visits: "" }, rate: "r1", cash: String, dateName: String, shortDate: String, average: (sum, count) => (sum / count).toFixed(1) })
+    goal: "cost", proof: provePlan(problem, "cost", { maxCost: 1000, minCovered: 1 }, plan), pages: { days: "days", rates: "rates", visits: "" }, rate: "r1", cash: String, dateName: String, shortDate: String, average: (sum, count) => (sum / count).toFixed(1) })
   test("the cost is the staff of each day and the changes", () => {
     const found = ask("cost")
     expect(total(found.parts)).toBe(BigInt(plan.cost))
     expect(found.parts.map(part => part.id)).toEqual(["a", "b", "@changes"])
+  })
+  test("a plan names its data, how many choices were tried and its gap, and a day only its data", () => {
+    expect(ask("cost").how).toEqual({ kind: "plan", from: "19997", to: "20000", weeks: 2, sets: 3, goal: "cost", gap: "0", proved: true })
+    expect(ask("a").how).toMatchObject({ kind: "days", from: "19997", to: "20000", proved: false })
   })
   test("a day shows the same day of each past week, its range and its own past error", () => {
     const found = ask("a")

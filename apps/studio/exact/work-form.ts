@@ -379,8 +379,8 @@ export function formFields(spec: readonly FormSpec[], values: Readonly<Record<st
     : formField(key, type, { label: label ?? humanize(key), value: values[key] ?? "" }))
 }
 
-const slashed = (day: Date) => [day.getDate(), day.getMonth() + 1, day.getFullYear()].map(part => String(part).padStart(2, "0")).join("/")
+const dayKey = (day: Date) => [String(day.getFullYear()).padStart(4, "0"), ...[day.getMonth() + 1, day.getDate()].map(part => String(part).padStart(2, "0"))].join("-")
 
 export function dayEntry(now = new Date()) {
-  return { today: slashed(now), yesterday: slashed(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)) }
+  return { today: dayKey(now), yesterday: dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)) }
 }

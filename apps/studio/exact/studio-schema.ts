@@ -48,7 +48,7 @@ export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Lit
 export type AppField = Mutable<typeof AppFieldSchema.Type>
 export const AppRoleSchema = Schema.Struct({key:Key,label:Label,create:Bool,edit:Bool})
 export type AppRole = Mutable<typeof AppRoleSchema.Type>
-export const ComparisonSchema = Schema.Struct({field:Identifier,operator:Operator,value:Text})
+export const ComparisonSchema = Schema.Struct({field:Identifier,operator:Operator,value:Text,other:Schema.optional(Bool)})
 export type Comparison = Mutable<typeof ComparisonSchema.Type>
 export const AppTermSchema = Schema.Struct({key:Text,en:Text,fr:Text,es:Text,ar:Text})
 export type AppTerm = Mutable<typeof AppTermSchema.Type>
@@ -58,7 +58,7 @@ export const AppRuleSchema = Schema.Struct({
   kind:Schema.optional(Schema.Literals(["condition","different_creator","different_updater","different_both"])),
   combine:Schema.optional(Schema.Literals(["all","any"])),
   conditions:Schema.optional(Schema.Array(ComparisonSchema)),when:Schema.optional(Schema.Array(ComparisonSchema)),
-  key:Key,label:Label,on:Identifier,field:Identifier,operator:Operator,value:Text,
+  key:Key,label:Label,on:Identifier,field:Identifier,operator:Operator,value:Text,other:Schema.optional(Bool),off:Schema.optional(Bool),
 })
 export type AppRule = Mutable<typeof AppRuleSchema.Type>
 export const AppStepSchema = Schema.Struct({task:Schema.optional(Bool),when:Schema.optional(Schema.Array(ComparisonSchema)),
@@ -115,7 +115,8 @@ export type LegacyBlueprint = Mutable<typeof LegacyBlueprintSchema.Type>
 
 export const AppProjectionSchema = Schema.Struct({...projectionFields,source:Text})
 export type AppProjection = Mutable<typeof AppProjectionSchema.Type>
-export const CompanyObjectSchema = Schema.Struct({source:Text,name:Text,nativeLabel:Schema.optional(Text),identity:Schema.optional(Identity),kind:Kind,history:Schema.optional(Bool),model:RecordModelSchema,bindings:Schema.Record(Text,Text)})
+export const CompanyObjectSchema = Schema.Struct({source:Text,name:Text,nativeLabel:Schema.optional(Text),identity:Schema.optional(Identity),kind:Kind,history:Schema.optional(Bool),
+  independentOf:Schema.optional(Schema.Struct({source:Text,reason:Text})),model:RecordModelSchema,bindings:Schema.Record(Text,Text)})
 export type CompanyObject = Mutable<typeof CompanyObjectSchema.Type>
 export const CompanyDutySchema = Schema.Struct({id:Text,label:Text})
 export type CompanyDuty = Mutable<typeof CompanyDutySchema.Type>
@@ -210,7 +211,24 @@ export const DraftDomainSchema = Schema.Struct({
 })
 export type DraftDomain = Mutable<typeof DraftDomainSchema.Type>
 
-export const BlueprintSchema = Schema.Struct({domains:Schema.optional(Schema.Array(DraftDomainSchema)),objects:Schema.Array(CompanyObjectSchema),duties:Schema.Array(CompanyDutySchema),apps:Schema.Array(AppProjectionSchema),assignments:Schema.Array(AssignmentSchema),groups:Schema.optional(Schema.Array(GroupSchema))})
+export const InstalledObjectSchema = Schema.Struct({
+  name:text,binding:Schema.optional(text),fields:Schema.Array(DraftFieldSchema),links:Schema.Array(DraftLinkSchema),
+})
+export type InstalledObject = Mutable<typeof InstalledObjectSchema.Type>
+export const SourceConditionSchema = Schema.Struct({field:Text,operator:Schema.Literals(["eq","ne","gt","ge","lt","le","present","empty"]),value:Text,other:Schema.optional(Bool)})
+const sourceTest = {on:Schema.Array(Text).check(Schema.isMinLength(1)),conditions:Schema.Array(SourceConditionSchema).check(Schema.isMinLength(1),Schema.isMaxLength(14)),either:Schema.optional(Bool),off:Schema.optional(Bool)}
+export const SourceTestSchema = Schema.Struct(sourceTest)
+export type SourceTest = Mutable<typeof SourceTestSchema.Type>
+export const SourceRuleSchema = Schema.Struct({object:Text,key:Text,label:Label,...sourceTest,
+  source:Schema.optional(SourceTestSchema),next:Schema.optional(SourceTestSchema),before:Schema.optional(SourceTestSchema),by:Text,at:Text})
+export type SourceRule = Mutable<typeof SourceRuleSchema.Type>
+
+export const InstalledModuleSchema = Schema.Struct({
+  namespace:text.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/)),digest:text.check(Schema.isPattern(/^[a-f0-9]{64}$/)),roles:strings,objects:Schema.Array(InstalledObjectSchema),
+})
+export type InstalledModule = Mutable<typeof InstalledModuleSchema.Type>
+
+export const BlueprintSchema = Schema.Struct({sourceRules:Schema.optional(Schema.Array(SourceRuleSchema)),modules:Schema.optional(Schema.Array(InstalledModuleSchema)),domains:Schema.optional(Schema.Array(DraftDomainSchema)),objects:Schema.Array(CompanyObjectSchema),duties:Schema.Array(CompanyDutySchema),apps:Schema.Array(AppProjectionSchema),assignments:Schema.Array(AssignmentSchema),groups:Schema.optional(Schema.Array(GroupSchema))})
 export type Blueprint = Mutable<typeof BlueprintSchema.Type>
 
 export const PortableAppSchema = Schema.Struct({

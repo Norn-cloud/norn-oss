@@ -1,7 +1,7 @@
 import { systemName, type OntologyType } from "./objects.ts"
 import { declaredShapes, fixedOptions, requirePresentation, type Limits } from "./cardinality.ts"
 import { choice } from "./navigation.ts"
-import { fieldMarking, projectObjectGovernance } from "./object-governance.ts"
+import { noFacts } from "./type-facts.ts"
 import { typeIdentities, type IdentityTone, type TypeIdentity } from "./identity.ts"
 
 const palette = ["violet", "emerald", "indigo", "amber", "rose", "sky", "gold"] as const
@@ -552,11 +552,8 @@ export function exploreOntology(source: OntologyType[], limits: Limits, config: 
     const incoming = links(t.incoming,true), outgoing = links(t.outgoing,false)
     const counts = new Map<string,number>()
     for (const m of t.mappings) if (!m.gap) counts.set(m.to,(counts.get(m.to) ?? 0) + 1)
-    const fields = t.fields.map(field => {
-      const mark = fieldMarking(field.id, field.type)
-      return {...field, mapped:counts.get(t.id + "." + field.id) ?? 0, label:displayName(field.label),
-        kind:displayName(field.type.split(".").at(-1) || field.type), marking:mark.label, markingTone:mark.tone}
-    })
+    const fields = t.fields.map(field => ({...field, mapped:counts.get(t.id + "." + field.id) ?? 0, label:displayName(field.label),
+        kind:displayName(field.type.split(".").at(-1) || field.type), marking:field.marking ?? ""}))
     const origins = new Map<string,{id:string; system:string; source:string; count:number}>()
     const mappingOrder = new Map([...t.mappings].sort((a,b) => a.to.localeCompare(b.to)).map((m,i) => [m.id,i]))
     const fieldIndex = new Map(fields.map(field => [field.id,field]))
@@ -579,8 +576,7 @@ export function exploreOntology(source: OntologyType[], limits: Limits, config: 
       datasets:[...origins.values()].slice(0,Math.min(2,limits.preview)), owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
       tone:looks.get(t.id)!.tone, incoming, outgoing,
       neighborhood:neighborhood(incoming,outgoing,graphLimit),
-      governance:projectObjectGovernance({id:t.id,label:t.label,description:t.description,fields,
-        incomingCount:incoming.length,outgoingCount:outgoing.length,mappingCount:mappings.length,interfaces:t.interfaces}),
+      facts:t.facts ?? noFacts,
       previewFields:fields.slice(0,limits.preview),
       search:[t.id, t.label, t.sourceDomain, ...t.interfaces, ...fields.flatMap(f => [f.label,f.id]), ...incoming.flatMap(e => [e.name,e.label]), ...outgoing.flatMap(e => [e.name,e.label])].join(" ").toLowerCase(),
       neighbors:[t.id, ...incoming.map(e=>e.targetType), ...outgoing.map(e=>e.targetType)]}

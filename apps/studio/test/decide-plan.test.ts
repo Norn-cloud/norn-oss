@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { bestPlans, fitsLimits, nearestPlan, pickPlan, planChoices, planFixes, planKey, planLimit, rangeFrom, scorePlan, type PlanProblem } from "../exact/decide-plan.ts"
+import { bestPlans, fitsLimits, nearestPlan, pickPlan, planChoices, planFixes, planKey, planLimit, provePlan, rangeFrom, scorePlan, type PlanProblem } from "../exact/decide-plan.ts"
 
 const problem: PlanProblem = {
   paths: [[10, 22, 8], [12, 18, 9], [16, 30, 4]], current: [2, 2, 2], most: [5, 5, 5], locked: [false, false, false],
@@ -28,6 +28,24 @@ test("the cheapest and the calmest plan match a search of every schedule", () =>
       const best = pickPlan(all.filter(plan => fitsLimits(plan, limits)), "cost"), mine = pickPlan(found.filter(plan => fitsLimits(plan, limits)), "cost")
       expect(mine?.cost).toBe(best?.cost)
       expect(pickPlan(found.filter(plan => fitsLimits(plan, limits)), "changes")?.changes).toBe(pickPlan(all.filter(plan => fitsLimits(plan, limits)), "changes")?.changes)
+    }
+  }
+})
+
+test("the proven gap never understates a search of every schedule, and is zero for the cheapest plan", () => {
+  for (const changed of [{}, { changeCost: 150 }, { changeCost: 0 }, { locked: [false, true, false] }, { maxChange: 1 }, { current: [5, 0, 3] }, { most: [2, 3, 2] }]) {
+    const p = { ...problem, ...changed }, all = every(p), found = planChoices(p)
+    for (const maxCost of [500, 700, 820, 10000]) for (let minCovered = 1; minCovered <= 3; minCovered++) {
+      const limits = { maxCost, minCovered }, fitting = all.filter(plan => fitsLimits(plan, limits)), mine = found.filter(plan => fitsLimits(plan, limits))
+      expect(provePlan(p, "cost", limits, all[0]!) === undefined).toBe(fitting.length === 0)
+      expect(mine.length === 0).toBe(fitting.length === 0)
+      if (!mine.length) continue
+      const cost = pickPlan(mine, "cost")!, served = pickPlan(mine, "served")!, changes = pickPlan(mine, "changes")!
+      expect(provePlan(p, "cost", limits, cost)!.gap).toBe(0)
+      expect(cost.cost).toBe(pickPlan(fitting, "cost")!.cost)
+      expect(provePlan(p, "served", limits, served)!.gap).toBe(pickPlan(fitting, "served")!.covered - served.covered)
+      expect(provePlan(p, "changes", limits, changes)!.gap).toBeGreaterThanOrEqual(changes.changes - pickPlan(fitting, "changes")!.changes)
+      for (const plan of mine) expect(provePlan(p, "cost", limits, plan)!.gap).toBe(plan.cost - cost.cost)
     }
   }
 })

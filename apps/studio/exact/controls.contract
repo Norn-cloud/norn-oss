@@ -102,16 +102,9 @@ style Rule
   height=1 flex-shrink=0 background-color="line.hairline"
 
 style Track
-  height=12 border-radius="radius.chip" flex-shrink=0 background-color="viz.track"
+  height=12 border-radius=4 flex-shrink=0 background-color="viz.track"
 
-style TabAction
-  display="flex" flex-direction="row" align-items="center" gap=6 min-height=38 padding=0 cursor="pointer"
-  border-width=0 border-bottom-width=2 border-bottom-style="solid" background-color="transparent" font="type.strong"
-  :hover
-    color="ink.primary"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=2
-  :disabled
-    opacity=0.5
+style RangeControl
+  height="size.head" margin=0 min-width=0 cursor="pointer" accent-color="rail.focus" border-radius="radius.pill"
   @media (max-width: 819px)
-    min-height=44
+    height="size.row"

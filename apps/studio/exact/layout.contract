@@ -131,7 +131,7 @@ component LayoutCanvas
               text `· ${preview.size} ${preview.size == 1 ? "row" : "rows"} per page` font="type.meta" color="ink.muted" direction="ltr"
             if layout.subtitle != ""
               text layout.subtitle font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="layout-page-subtitle"
-          text (pending(preview) ? t("Loading…") : t("Sample data")) font="type.meta" color="ink.muted" padding="4px 8px" border-radius="radius.search" background-color="surface.well" role="status" testId="layout-preview-state"
+          text (pending(preview) ? t("Loading…") : t("Preview")) font="type.meta" color="ink.muted" padding="4px 8px" border-radius="radius.search" background-color="surface.well" role="status" testId="layout-preview-state"
         row gap=7 flex-shrink=0 flex-wrap="wrap" padding=(compact ? "10px 0" : "10px 18px") border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" testId="layout-quick-adds"
           for item in layout.quickAdds key=item.id
             button press=pick(item.id) aria-label=`Add ${item.label}` testId=`layout-${item.id}` class=ZenChip box-sizing="border-box" display="flex" flex-direction="row" align-items="center" gap=5 padding="5px 9px" min-width=32 min-height=32 border-radius="radius.search" border-width=1 border-style="solid" border-color=(layout.selected == item.id ? "rail.focus" : "line.hairline") background-color=(layout.selected == item.id ? "rail.wash" : "surface.island") color="ink.primary" cursor="pointer"

@@ -1,7 +1,7 @@
 import type { DraftDomain, DraftObject, DraftInterface, Blueprint } from "../exact/studio-schema.ts"
 import { domainTitle, modelGraph, objectTitle, plainName } from "../exact/model-graph.ts"
 import type { Compilation } from "./studio-compile.ts"
-import { choice, entry, fieldValue, quantity, type Context, type Form } from "./studio-form.ts"
+import { choice, entry, fieldValue, quantity, type Context, type Form, type Result } from "./studio-form.ts"
 import { kindOptions, memberEditor, simpleKinds } from "./studio-member-editor.ts"
 import { identityFields } from "./studio-identity.ts"
 import { DraftRefusal, kindName } from "./studio-refusal.ts"
@@ -76,7 +76,7 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   },"danger")
 }
 
-function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,missing:(object:string)=>string,owner?:DraftObject|DraftInterface) {
+function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,missing:(object:string)=>Result,owner?:DraftObject|DraftInterface) {
   const isObject=kind==="object"
   const object=owner && "unique" in owner ? owner : undefined
   f.heading(!owner ? (isObject?"New object":"New interface") : isObject ? objectTitle(owner as DraftObject) : plainName(owner.name),isObject ? domainTitle(domain) : "An interface name is published through the objects that implement it.")
@@ -84,6 +84,7 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,missi
   let saveLook:ReturnType<typeof identityFields>|undefined
   if (isObject) {
     f.field("title","Display name",object?.title)
+    if (object) f.panel.terms.push({id:plainName(object.name),kind:"placeholder",flag:false})
     f.field("description","Description",object?.description)
     const look=object && identityFields(f,project,domain.namespace+"."+object.name)
     if (look) saveLook=look
@@ -129,8 +130,7 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,missi
       const before=next.implements[0]
       if (values.anchor) next.implements[0]=values.anchor
       if (!object) domain.objects.push(next)
-      const message=next.implements[0]===before ? "" : missing(domain.namespace+"."+name)
-      if (message) return {item:domain.namespace+"/"+kind+"/"+name,message}
+      if (next.implements[0]!==before) return {item:domain.namespace+"/"+kind+"/"+name,...missing(domain.namespace+"."+name)}
     } else if (!owner) domain.interfaces.push({name,fields:[],links:[]})
     return {item:domain.namespace+"/"+kind+"/"+name}
   })
@@ -219,12 +219,16 @@ export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Co
   }
   f.panel.starters=members(domain,owner)
   const base=ns+"/"+kind+"/"+name
-  const missing=(object:string)=>{
+  const needed=(error:DraftRefusal)=>{
+    const place=domains.flatMap(d=>d.objects.map(item=>({id:d.namespace+"."+item.name,base:d.namespace+"/object/"+item.name}))).find(item=>item.id===error.object)
+    return place ? error.missing.map(item=>entry(place.base+"/"+item.id,item.label,item.values.length <= 12 ? item.values.map(plainName).join(", ") : "",item.wrong ? "Change" : "Add")) : []
+  }
+  const missing=(object:string):Result=>{
     const {pack:_,...home}=domain
     const objects=home.objects.filter(item=>home.namespace+"."+item.name===object || item.extends)
     const alone={...project,objects:[],apps:[],domains:[{...home,interfaces:[],settings:[],declarations:[],objects:objects.some(item=>item.extends) ? home.objects : objects}]}
-    try { compile(alone) } catch (error) { if (error instanceof DraftRefusal && error.object===object) return "Saved. "+error.message }
-    return ""
+    try { compile(alone) } catch (error) { if (error instanceof DraftRefusal && error.object===object) return {message:"Saved. "+error.message,checks:needed(error)} }
+    return {}
   }
   if (kind==="setting" && name) typeEditor(f,domain,undefined,domain.namespace,[kind,name,...parts],project)
   else if (kind==="declaration") {
@@ -233,9 +237,9 @@ export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Co
   } else if (owner && parts.length) {
     if (!("unique" in owner)) throw Error("Choose an object to edit its members.")
     const [member,index,sub]=parts
-    if (!member || !index || !f.panel.starters.some(row=>row.id===base+"/"+member+"/"+index) ||
-        (sub!==undefined && (member!=="field" || index==="+" || sub!=="type"))) throw Error("This declaration changed. Reload the model.")
-    if (parts[0]==="field") typeEditor(f,domain,owner,base,parts,project)
+    if (!member || !index || !f.panel.starters.some(row=>row.id===base+"/"+member+"/"+(index.startsWith("+") ? "+" : index)) ||
+        (sub!==undefined && (member!=="field" || index.startsWith("+") || sub!=="type"))) throw Error("This declaration changed. Reload the model.")
+    if (parts[0]==="field") typeEditor(f,domain,owner,base,parts,project,()=>missing(ns+"."+owner.name))
     else memberEditor(f,project,owner,base,parts,()=>missing(ns+"."+owner.name))
   } else if ((kind==="object" || kind==="interface") && (owner || name==="+")) {
     ownerForm(f,project,domain,kind,missing,owner)
@@ -246,7 +250,11 @@ export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Co
   } else if (!kind) domainForm(f,ctx,domain)
   else throw Error("This declaration changed. Reload the model.")
   f.action("check","Check model",()=>{
-    const result=compile()
+    let result:Compilation
+    try { result=compile() } catch (error) {
+      if (!(error instanceof DraftRefusal) || !error.missing.length) throw error
+      return {readOnly:true,outcome:"refused",message:error.message,checks:needed(error)}
+    }
     return {readOnly:true,message:"Model admitted.",lines:["Definition receipt · "+result.receipt]}
   },"quiet")
 }

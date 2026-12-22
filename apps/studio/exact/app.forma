@@ -135,14 +135,13 @@ theme
   radius.island: length = 16px
   radius.panel: length = 18px
   radius.well: length = 13px
-  radius.segmentTrack: length = 14px
-  radius.segment: length = 11px
+  radius.segmentTrack: length = 25px
+  radius.segment: length = 22px
   segment.inset: length = 3px
   segment.desktop: length = 32px
   segment.compact: length = 44px
   rail.slim: length = 60px
   rail.wide: length = 256px
-  rail.tile: length = 72px
   rail.tileHeight: length = 52px
   rail.tileIcon: length = 24px
   rail.row: length = 36px
@@ -266,6 +265,7 @@ icons
   icon.material = icon(svg "lucide-puzzle.svg")
   icon.medicine = icon(svg "lucide-pill.svg")
   icon.minus = icon(svg "lucide-minus.svg")
+  icon.money = icon.payroll
   icon.moon = icon(svg "lucide-moon.svg")
   icon.more = icon(svg "lucide-ellipsis.svg")
   icon.move = icon(svg "lucide-shuffle.svg")
@@ -294,6 +294,7 @@ icons
   icon.quote = icon(svg "lucide-file-pen-line.svg")
   icon.receipt = icon(svg "lucide-receipt.svg")
   icon.receivable = icon.collections
+  icon.quantity = icon.stock
   icon.refresh = icon(svg "lucide-refresh-cw.svg")
   icon.repair = icon(svg "lucide-hammer.svg")
   icon.requests = icon(svg "lucide-clipboard-list.svg")

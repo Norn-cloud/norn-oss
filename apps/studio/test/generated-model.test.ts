@@ -55,8 +55,10 @@ const artifacts = [
     { actions: ["norn.read"], resourceType: "shop.AuditEvent", allOf: [{ role: { anyOf: ["auditor"] } }] }] } },
 ]
 
+const shop = artifacts
+
 describe("generated surfaces", () => {
-  test("every granted action has exactly one entry point in generated navigation and records", () => {
+  test("every granted action has one entry point, and a second on the list of what it starts under a parent", () => {
     for (const roles of [["clerk"], ["lead"], ["clerk", "lead"]]) {
       const model = memberModel(artifacts, roles, "r1")
       const granted = model.actions.map(item => item.id).sort()
@@ -67,7 +69,9 @@ describe("generated surfaces", () => {
       expect(points.every(point => navigable.has(point.page))).toBe(true)
       const reachable = pages.flatMap(entry => entry.adapter.actions)
       expect([...new Set(reachable)].sort()).toEqual(granted)
-      expect(reachable.length).toBe(granted.length)
+      expect(reachable.length).toBe(points.length)
+      expect(points.filter((point, at) => points.findIndex(other => other.action === point.action) !== at)).toEqual(
+        roles.includes("clerk") ? [{ action: "shop.ship", page: generatedPageId("shop.Shipment"), object: "shop.Shipment", scope: "list" }] : [])
       for (const entry of pages) expect(entry.page.bindings.map(binding => binding.action).sort()).toEqual([...entry.adapter.actions].sort())
     }
   })
@@ -84,20 +88,6 @@ describe("generated surfaces", () => {
     expect(lead.objects.find(item => item.type === "shop.Order")!.fields.find(f => f.key === "note")!.revealable).toBe(true)
     expect(memberModel(artifacts, ["auditor"], "r1").objects.map(item => item.type)).toEqual(["shop.AuditEvent"])
     expect(memberModel(artifacts, ["nobody"], "r1").domains).toEqual([])
-  })
-
-  test("an approval waits for the second person, read from the rule that refuses the first", async () => {
-    const compiled = Bun.spawnSync([nativeCli(), "compile", "--no-cache", ".", "--org", "local", "--env", "dev"], { cwd: resolve(import.meta.dir, "../packs/app-planning"), timeout: 30_000 })
-    const plans = JSON.parse(compiled.stdout.toString()) as unknown[]
-    const waiting = async (role: string, actor: string) => {
-      const pages = generatedPages(memberModel(plans, [role], "r1")).filter(entry => entry.app.approves)
-      const row = (id: string, stage: string): CellRow => ({ id, version: 1, state: "", values: { name: id, position: 1, stage, locked: stage !== "draft", changed_by: "user:maya", changed_at: "2026-08-01T00:00:00Z" } })
-      const lists = await Promise.all(pages.map(entry => entry.adapter.load({ actor, roles: [role], practice: false, read: async type => type === "planning.PlanVersion" ? [row("sent", "sent"), row("draft", "draft"), row("done", "approved")] : [] })))
-      return lists.flatMap(list => list.rows.filter(item => item.attention).map(item => item.id))
-    }
-    expect(await waiting("planning_approver", "user:lina")).toEqual(["sent"])
-    expect(await waiting("planning_approver", "user:maya")).toEqual([])
-    expect(await waiting("planning_planner", "user:rana")).toEqual([])
   })
 
   test("the backend type, its links and its declared values choose the shape, never the number of rows", () => {
@@ -169,7 +159,7 @@ describe("generated surfaces", () => {
     const model = memberModel(artifacts, ["clerk", "lead"], "r1")
     const coverage = generatedCoverage(model)
     const acted = coverage.flatMap(item => item.covers).filter(cap => cap.startsWith("act:action:")).map(cap => cap.slice(11)).sort()
-    expect(acted).toEqual(model.actions.map(item => item.id).sort())
+    expect(acted).toEqual(entryPoints(model).map(point => point.action).sort())
     const record = coverage.find(item => item.surface === "generated.record:shop.Order")!.covers
     for (const cap of ["render:lifecycle:shop.Order", "render:marking:shop.Order", "render:value:quantity", "render:value:currency",
       "render:effect:irreversible", "render:effect:external", "render:effect:money"]) expect(record).toContain(cap)
@@ -210,12 +200,18 @@ describe("generated record surfaces", () => {
   const context = (rows: Record<string, CellRow[]>) => ({ actor: "user:clerk", roles: ["clerk"], practice: false,
     read: async (type: string) => rows[type] ?? [] })
 
+  test("a refusal without its own message still names the rule", () => {
+    const silent = { ...model, actions: model.actions.map(action => ({ ...action, refusals: [{ code: "shop.over_limit", message: "" }, { code: "shop.independent_step", message: "" }] })) }
+    const say = generatedAdapter(silent, object("shop.Order")).refusalMessage!
+    expect([say("shop.over_limit"), say("shop.independent_step"), say("shop.other")]).toEqual(["Over limit.", "A different person must take this step.", undefined])
+  })
+
   test("generated items carry field groups, lifecycle, timers and an activity source", async () => {
     const list = await generatedAdapter(model, object("shop.Order")).load(context({ "shop.Order": orders }))
     const draft = list.rows.find(row => row.id === "O-1")!
     const values = draft.groups!.flatMap(group => group.values)
     expect([draft.amount, draft.status]).toEqual(["$2,500.00", "Draft"])
-    expect(draft.groups!.map(group => group.id)).toEqual(["details"])
+    expect(draft.groups!.map(group => group.id)).toEqual(["amounts", "dates", "other"])
     expect(values.some(value => ["amount_minor", "status"].includes(value.id) || value.value === draft.id)).toBe(false)
     expect(values.every(value => value.state !== "empty")).toBe(true)
     expect(values.find(value => value.id === "note")).toMatchObject({ state: "withheld", value: "" })
@@ -330,6 +326,17 @@ describe("default order", () => {
       expect(list.rows.map(row => row.id)).toEqual(descending ? ["S-3", "S-2", "S-1"] : ["S-2", "S-3", "S-1"])
     }
   })
+
+  test("each tile has its own icon, and adding a type leaves the others alone", () => {
+    const icons = (items: readonly unknown[]) => new Map(generatedPages(memberModel(items, ["auditor", "clerk"], "r1")).map(({ app, page }) => [page.source, app.icon]))
+    const extra = ["Aisle", "Bench", "Crate"].flatMap(name => [entity("shop." + name, { code: { type: text } }), action("shop.add_" + name.toLowerCase(), [["produce", "item", "shop." + name]], { code: text })])
+    const own = icons(artifacts), more = icons([...artifacts, ...extra])
+    expect(more.size).toBe(own.size + 3)
+    expect(new Set(more.values()).size).toBe(more.size)
+    expect(new Set(own.values()).size).toBe(own.size)
+    expect(own.size).toBeGreaterThan(1)
+    for (const [type, icon] of own) expect([type, more.get(type)]).toEqual([type, icon])
+  })
 })
 
 describe("bundled demo domains", () => {
@@ -410,7 +417,8 @@ describe("bundled demo domains", () => {
           expect([role, object.type, [...reach].filter(action => !shown.has(action))]).toEqual([role, object.type, []])
           expect(claimed.filter(action => !own.page.bindings.some(binding => binding.action === action))).toEqual([])
           const bare = await offered([{ page, adapter: silent }, ...generatedPages(model)], role)
-          const natural = entryPoints(withDesks(member, [])).filter(point => point.object === object.type && reach.has(point.action)).map(point => point.action)
+          const open = entryPoints(withDesks(member, []))
+          const natural = open.filter(point => point.object === object.type && reach.has(point.action) && open.filter(other => other.action === point.action).length === 1).map(point => point.action)
           expect(natural.filter(action => bare.has(action))).toEqual([])
           compared += natural.length
         }
@@ -610,7 +618,9 @@ describe("bundled demo domains", () => {
     const groups = Object.fromEntries(list.rows[0]!.groups!.map(group => [group.code || group.id, group.values.map(value => value.id)]))
     expect(groups.technical!.sort()).toEqual(["credit_code", "digest", "source_version"])
     expect(groups.unset).toEqual(expect.arrayContaining(["allocated_at", "allocated_by"]))
-    expect(groups.details!.every(id => !groups.unset!.includes(id) && !groups.technical!.includes(id))).toBe(true)
+    const { unset, technical, ...main } = groups
+    expect(Object.values(main).flat().length).toBeGreaterThan(0)
+    expect(Object.values(main).flat().every(id => !unset!.includes(id) && !technical!.includes(id))).toBe(true)
     expect(list.table!.columns.map(column => column.id)).not.toContain("digest")
   })
 

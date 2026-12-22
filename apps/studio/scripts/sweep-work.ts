@@ -9,7 +9,7 @@ import type { Browser, Page } from "playwright-core"
 import type { Screen } from "./sweep.ts"
 import { builderMenu, currentSection, sectionTarget } from "./sweep-builder.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
-import { checkPersonSwitch, enterBuilder, enterWork, leaveSample, queueTarget } from "./sweep-journeys.ts"
+import { checkOpenTabs, checkPersonSwitch, enterBuilder, enterWork, leaveSample, queueTarget } from "./sweep-journeys.ts"
 
 const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true})
 
@@ -23,6 +23,10 @@ export async function workRoutes(browser:Browser,errors:string[]) {
     try { await leaveSample(people) }
     finally { await people.close() }
   }
+  const tabs = await browser.newContext()
+  try { await checkOpenTabs(tabs) }
+  catch (error) { errors.push("Signing out left another tab open: " + error) }
+  finally { await tabs.close() }
   for (const role of ["collector","reviewer","builder"]) {
     const builder = role === "builder"
     const enter = builder ? enterBuilder : (page:Page) => enterWork(page,role === "collector" ? "sam" : "kim")
@@ -81,9 +85,9 @@ export async function startDemo(home:string) {
     home,definitions,assets:join(process.env.EXACT_PREVIEW_HOME!,"sweep-work"),
     pages:() => pages,revision:() => revision,identity:{kind:"sample"},
     users:[
-      {id:"sam",name:"Sam",workspaceRoles:{practice:["collector","cashier"]}},
-      {id:"kim",name:"Kim",workspaceRoles:{practice:["reviewer","supervisor"]}},
-      {id:"alex",name:"Alex",workspaceRoles:{}},
+      {id:"sam",name:"Sam",note:"record",workspaceRoles:{practice:["collector","cashier"]}},
+      {id:"kim",name:"Kim",note:"review",workspaceRoles:{practice:["reviewer","supervisor"]}},
+      {id:"alex",name:"Alex",note:"build",workspaceRoles:{}},
     ],
     workspaces:[
       {id:"practice",name:"Juniper Foods",environmentId:"local",practice:true,sourcePaths},

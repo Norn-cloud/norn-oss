@@ -512,7 +512,7 @@ component Schedule
         else
           row gap="space.sm" align-items="center" flex-shrink=0 min-width=0
             text schedule.title role="heading" aria-level=2 font="type.section" color="ink.primary" flex=1 min-width=0 text-align="start" aria-live="polite" overflow-wrap="anywhere" testId=`${tid}-title`
-            OptionControl(options=Options(schedule.spans, items=schedule.spans.items.map(o => Choice(o, label=spanWord(o.id)))), selected=`${schedule.span}`, label=t("Period shown"), pick=spanned, tid=`${tid}-span`)
+            OptionControl(options=Options(schedule.spans, items=schedule.spans.items.map(o => Choice(o, label=spanWord(o.id)))), selected=`${schedule.span}`, label=t("Period shown"), pick=spanned, tabs=false, tid=`${tid}-span`)
             button class=PillAction press=range(schedule.today, schedule.span) testId=`${tid}-today`
               text t("Today")
             button class=PillAction press=range(schedule.before, schedule.span) aria-label=t("Earlier") title=t("Earlier") testId=`${tid}-before`
@@ -615,10 +615,10 @@ component Schedule
               if !single
                 column gap="space.xs" flex="1 1 200px" min-width=0
                   text t("Day") font="type.meta" color="ink.muted"
-                  OptionControl(options=schedule.dayChoices, selected=toCol, label=t("Day"), pick=pickCol, tid=`${tid}-to-day`)
+                  OptionControl(options=schedule.dayChoices, selected=toCol, label=t("Day"), pick=pickCol, tabs=false, tid=`${tid}-to-day`)
               column gap="space.xs" flex="1 1 200px" min-width=0
                 text t("To") font="type.meta" color="ink.muted"
-                OptionControl(options=schedule.rowChoices, selected=toRow, label=t("To"), pick=pickRow, tid=`${tid}-to-row`)
+                OptionControl(options=schedule.rowChoices, selected=toRow, label=t("To"), pick=pickRow, tabs=false, tid=`${tid}-to-row`)
               row gap="space.sm" flex=(compact ? "1 1 100%" : "0 0 auto") justify-content="flex-end"
                 button class=PillAction press=close testId=`${tid}-cancel`
                   text t("Cancel")

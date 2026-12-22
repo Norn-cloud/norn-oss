@@ -10,7 +10,7 @@ import { modelSource, checkModel } from "./model-source.ts"
 
 export type ScenarioPerson = { id: string; name?: string; roles: string[] }
 
-const controls = /[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
+export const controls = /[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
 function fail(message: string): never { throw Error(message) }
 
 function peopleByRole(app: AppDesign, people: ScenarioPerson[]) {

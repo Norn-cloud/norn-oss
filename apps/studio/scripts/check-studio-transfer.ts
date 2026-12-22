@@ -1,9 +1,13 @@
 import assert from "node:assert/strict"
 import { join } from "node:path"
 import { duplicateProjection } from "./studio-reuse.ts"
-import { makeDesign } from "./studio-project.ts"
+import { impact } from "./studio-compile.ts"
+import { appsForGrants, checkAccessChange, checkBlueprint, makeDesign } from "./studio-project.ts"
 import { modelNamespace } from "../exact/blueprint.ts"
-import { bindNewObject } from "./studio-ontology.ts"
+import { bindNewObject, projectOf } from "./studio-ontology.ts"
+import { modelProgram } from "./model-source.ts"
+import { WorkCatalogSchema } from "../exact/studio-boundary.ts"
+import { decodeStrict } from "../exact/studio-schema.ts"
 import { exportStudioApp, importStudioApp } from "./studio-transfer.ts"
 
 const source=makeDesign("records","Leave requests","People","leave-requests")
@@ -61,6 +65,29 @@ assert.equal(imported.destinations[modelNamespace(imported)+".approve"],"queue",
 assert(!("scenario" in imported)&&!("sampleCsv" in imported),"private test inputs do not enter the imported design")
 assert.throws(()=>importStudioApp(exported,{id:"leave-requests-copy",title:"Duplicate",space:"People",existingIds:["leave-requests-copy"],existingSources:[]}),/already in use/)
 
+const independentOf={source:source.source,reason:'Internal leave and contractor "time off" have separate schedules.'}
+const separate={...imported,independentOf}
+const project=projectOf([source,separate])
+checkBlueprint(project,[])
+assert.equal(exportStudioApp(separate),exportStudioApp(imported))
+assert(!Object.hasOwn(duplicateProjection(separate,"review","Review","People"),"independentOf"))
+const joined=projectOf([source,imported])
+assert(!modelProgram(joined.objects).includes("distinctFrom"))
+const nonManager={id:"author",publish:true,assign:false}
+assert.throws(()=>checkAccessChange(joined,project,nonManager),/permission to assign roles/)
+assert.throws(()=>checkAccessChange(project,joined,nonManager),/permission to assign roles/)
+assert(impact(joined,project).some(line=>line.includes(independentOf.reason)))
+assert(impact(project,joined).some(line=>line.includes("Remove the separation reason")))
+const declarations=modelProgram(project.objects).split("\n").filter(line=>line.includes("distinctFrom"))
+assert.equal(declarations.length,1)
+assert(declarations[0]!.includes(JSON.stringify(source.source+".Record")) && declarations[0]!.includes(JSON.stringify(independentOf.reason)))
+for (const peer of [imported.source,"company_missing"])
+  assert.throws(()=>checkBlueprint(projectOf([source,{...separate,independentOf:{...independentOf,source:peer}}]),[]),/different company record type/)
+const {catalog}=appsForGrants({blueprint:project,pages:[]},[{source:imported.source,role:"editor"}])
+assert.deepEqual(catalog.objects.map(object=>object.source),[imported.source])
+assert(!Object.hasOwn(catalog.objects[0]!,"independentOf"))
+assert.throws(()=>decodeStrict(WorkCatalogSchema,{...catalog,objects:[{...catalog.objects[0],independentOf}]}))
+
 const dir=join(import.meta.dir,"../exact")
 const finance=makeDesign("receivables","Receivables","Finance","")
 finance.source="receivables"
@@ -88,6 +115,7 @@ const reject=(input:unknown) => assert.throws(()=>importStudioApp(typeof input==
 const parsed=JSON.parse(exported) as Record<string,any>
 reject({...parsed,version:99})
 reject({...parsed,extra:"ignored?"})
+reject({...parsed,app:{...parsed.app,independentOf}})
 reject({...parsed,app:{...parsed.app,scenario:[]}})
 reject({...parsed,app:{...parsed.app,examples:[]}})
 reject({...parsed,app:{...parsed.app,pipeline:{...parsed.app.pipeline,steps:[{...parsed.app.pipeline.steps[0],when:[{field:"days",operator:"lt",value:"3",callback:"do"}]}]}}})

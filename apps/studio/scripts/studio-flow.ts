@@ -8,7 +8,7 @@ import { decisionRows } from "./studio-decisions.ts"
 import { pathTo, sampleValues } from "./studio-examples.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { explainDecision, sampleScenario } from "./studio-scenario.ts"
-import { additional } from "./studio-rules.ts"
+import { stepConditions } from "./studio-rules.ts"
 import { observeCases, type Observed } from "./studio-trace.ts"
 import { bool, choice, directions, entry, fieldValue, keyFor, option, yesNo, type Active, type Form, type Result, type Values } from "./studio-form.ts"
 
@@ -49,14 +49,14 @@ function chooseStage(app: AppDesign, text: string) {
   return key
 }
 
-function startingPeople(ctx: Active, target: AppStep | undefined) {
+export function startingPeople(ctx: Active, target: AppStep | undefined) {
   const people = participants(ctx), chosen = new Map<string, string>()
   try { for (const item of sampleScenario(ctx.app, people, target)) chosen.set(item.action, item.user) } catch {}
   const able = (roles: string[]) => people.find(person => person.roles.some(role => roles.includes(role)))?.id ?? people[0]?.id ?? ""
   return (action: string, role?: string) => chosen.get(action) ?? able(role ? [role] : ctx.app.model.roles.filter(item => item.create).map(item => item.key))
 }
 
-function startingValues(app: AppDesign, actions: string[]) {
+export function startingValues(app: AppDesign, actions: string[]) {
   try { return sampleValues(app, actions) }
   catch { return Object.fromEntries(app.model.fields.map(field => [field.key, { int: "1", bool: "true", date: "2026-01-15", text: "Sample" }[field.kind]])) }
 }
@@ -191,7 +191,7 @@ export function modelWorkflow(f: Form, ctx: Active, record: RecordCase) {
     f.select("independent", "Require a different person", yesNo, bool(step?.independent))
     f.select("task", "Show this step as a task", yesNo, bool(step?.task !== false))
     if (!ctx.objectOnly) f.select("after", "After completion", directions, step ? app.destinations[app.source + "." + step.key] ?? "record" : undefined)
-    const when = additional(f, app.model.fields, "when", step?.when)
+    const when = stepConditions(f, app.model.fields, step?.when)
     if (step) f.panel.decisions = decisionRows(app, step.key)
     if (!editor.assign) f.note("Changing roles requires access management permission.")
     else {

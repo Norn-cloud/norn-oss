@@ -1,7 +1,7 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use RailView, SegmentTrack, tagInk, HairlineTable from "./registry.contract"
+use RailView, tagInk, HairlineTable, PillSwitch, pillAs from "./registry.contract"
 use ReviewAlert from "./review.contract"
-use Viewport, Line, SectionTab, SampleChip, RecordLabel from "./app-frame.contract"
+use Viewport, Line, SampleChip, RecordLabel from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, SkeletonHeader, SkeletonRows from "./shell.contract"
 use ActionReceipt, ActionRefusal from "./action.contract"
 use Dataset, SheetEditor from "./app-data.contract"
@@ -92,20 +92,20 @@ component MappingPipeline
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.indigo" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("lake") class=IconAction color=tagInk("indigo") aria-hidden=true
               column gap=2 min-width=0 flex=1
-                text ds.file font="type.strong" class=RecordLabel direction="ltr"
-                text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.faint" class=RecordLabel
+                text ds.file font="type.strong" min-width=0 overflow-wrap="anywhere" text-align="start" direction="ltr"
+                text `${ds.count} ${ds.count == 1 ? "row" : "rows"}` font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.indigo" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.violet" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("mapper") class=IconAction color=tagInk("violet") aria-hidden=true
               column gap=2 min-width=0 flex=1
-                text "Map fields" font="type.strong" class=RecordLabel
-                text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" class=RecordLabel
+                text "Map fields" font="type.strong" min-width=0 overflow-wrap="anywhere" text-align="start"
+                text `${ds.fields.length} ${ds.fields.length == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
             view width="6%" min-width=14 height=1 background-color=(chosen == ds.id ? "viz.emerald" : "line.input")
             button class=PipelineStage aria-pressed=(chosen == ds.id) press=select(ds.id) border-color=(chosen == ds.id ? "viz.emerald" : "line.hairline") box-shadow=(chosen == ds.id ? "shadow.panel" : "shadow.island")
               image glyph("ontology") class=IconAction color=tagInk("emerald") aria-hidden=true
               column gap=2 min-width=0 flex=1
-                text ds.target font="type.strong" class=RecordLabel
-                text "Destination" font="type.meta" color="ink.faint" class=RecordLabel
+                text ds.target font="type.strong" min-width=0 overflow-wrap="anywhere" text-align="start"
+                text "Destination" font="type.meta" color="ink.faint" min-width=0 overflow-wrap="anywhere" text-align="start"
       for ds in datasets.filter(d => d.id == chosen) key=ds.id
         row gap=12 align-items="center"
           text `${ds.id} · field rules` font="type.section" flex=1 direction="ltr"
@@ -209,9 +209,7 @@ component Automation
         if expected == ""
           SampleChip()
         if expected == ""
-          row class=SegmentTrack role="tablist" aria-label="Automation view" testId="automation-view"
-            SectionTab(label=t("Mappings"), active=(section != "Forks"), choose=selectSection("Mappings"), tid="automation-mappings")
-            SectionTab(label=t("Simulation"), active=(section == "Forks"), choose=selectSection("Forks"), tid="automation-worlds")
+          PillSwitch(items=[pillAs("automation-mappings", "Mappings", t("Mappings")), pillAs("automation-worlds", "Forks", t("Simulation"))], selected=(section == "Forks" ? "Forks" : "Mappings"), label=t("Automation view"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=selectSection, tid="automation-view")
       if expected == "" and section == "Forks"
         LocalWhatIf(datasets=datasets)
       else if expected == ""

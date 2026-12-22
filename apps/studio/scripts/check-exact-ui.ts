@@ -398,7 +398,7 @@ async function checkPreview(url: string) {
     await button("Settings").click()
     await page.getByRole("dialog", { name: "Settings" }).waitFor()
     await page.getByTestId("theme-dark").click()
-    assert.equal(await page.getByTestId("theme-dark").getAttribute("aria-pressed"), "true")
+    assert.equal(await page.getByTestId("theme-dark").getAttribute("aria-checked"), "true")
     await page.getByTestId("language-ar").click()
     await page.getByRole("dialog", { name: "الإعدادات" }).waitFor()
     await page.getByTestId("language-en").click()

@@ -6,6 +6,9 @@ import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./g
 import { personEvidence } from "./generated-people.ts"
 import { identityIcons, identityTones, typeIdentities, type IdentityChoice, type TypeIdentity } from "./identity.ts"
 import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
+import { madeOf, measuresOf, pathOf, stampedIn, spotsIn, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
+import { detailLimits, type DetailSpec } from "./generated-detail.ts"
+import { leaves, type RuleLimit, type SavedValue } from "./rule-limits.ts"
 
 export type CoreType = import("./work-form.ts").IrType
 
@@ -54,6 +57,10 @@ export type GeneratedObject = {
   entry: { field: string; value: string } | null
   lifecycle: GeneratedLifecycle | null
   links: GeneratedLink[]
+  measures: Measure[]
+  path: Path | null
+  traces: Trace[]
+  detail: DetailSpec
 }
 
 export type GeneratedBinding = { name: string; mode: "pin" | "consume" | "produce"; objectType: string }
@@ -71,10 +78,14 @@ export type GeneratedAction = {
   needs: Need[]
   writes: string[]
   refusals: { code: string; message: string }[]
+  limits: RuleLimit[]
+  saved: SavedValue[]
+  moves: { binding: string; property: string; from: string; to: string; back: boolean }[]
   effects: WorkEffect[]
   effectSummary: string
   timers: GeneratedTimer[]
   separation: string[]
+  apart: Place[]
   roles: string[]
   desk: string
 }
@@ -107,6 +118,7 @@ const Name = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}\.[A-Za-
 const Label = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))
 const Locale = Schema.String.check(Schema.isPattern(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/))
 const Icon = Schema.Literals(identityIcons.map(item => item.id))
+const FieldIcon = Schema.Literals(["activity", "book", "calendar", "checkmark", "compose", "document", "globe", "link", "mail", "money", "package", "people", "person", "quantity", "spaces", "tag", "timer"])
 const Text = Schema.Union([Label, Schema.Record(Locale, Label)])
 const Field = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/))
 
@@ -123,6 +135,13 @@ export const AppletSpecSchema = Schema.Struct({
     primary: Schema.optionalKey(Name),
     icon: Schema.optionalKey(Icon),
     tone: Schema.optionalKey(Schema.Literals(identityTones)),
+    detail: Schema.optionalKey(Schema.Struct({
+      lead: Schema.optionalKey(Field),
+      visual: Schema.optionalKey(Schema.Literals(["none", "limit", "part", "pair"])),
+      facts: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimits.facts))),
+      icons: Schema.optionalKey(Schema.Record(Field, FieldIcon)),
+      trend: Schema.optionalKey(Schema.Struct({ field: Field, by: Field })),
+    })),
     hidden: Schema.optionalKey(Schema.Boolean),
     technical: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(64))),
     supplied: Schema.optionalKey(Schema.Record(Field, Schema.Literals(["identity", "version", "digest", "now"]))),
@@ -180,11 +199,13 @@ export function domainLabel(namespace: string) {
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "subject", "description"]
 
-function titleField(fields: GeneratedField[], key: string[], hint: string) {
+function titleField(fields: GeneratedField[], keys: string[][], hint: string) {
+  const key = keys[0] ?? []
   if (hint && fields.some(field => field.key === hint)) return hint
   const textual = fields.filter(field => field.type.kind === "text" && !field.marking && !field.technical)
   return titleKeys.find(name => textual.some(field => field.key === name)) ?? key.find(name => textual.some(field => field.key === name)) ??
-    textual.find(field => /(_ref|_code|reference|code)$/.test(field.key))?.key ?? textual[0]?.key ?? ""
+    textual.find(field => /(_ref|_code|reference|code)$/.test(field.key))?.key ?? textual[0]?.key ??
+    fields.find(field => field.type.kind === "date" && !field.marking && keys.some(parts => parts.length === 1 && parts[0] === field.key))?.key ?? ""
 }
 
 function datedColumns(fields: GeneratedField[], columns: string[]) {
@@ -301,6 +322,10 @@ function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Re
   ])
 }
 
+export function stateField(object: Pick<GeneratedObject, "fields">) {
+  return ["status", "stage"].find(key => object.fields.some(field => field.key === key && plain(field.type).kind === "enum")) ?? ""
+}
+
 const plain = (type: CoreType): CoreType => type.kind === "option" ? plain(type.inner) : type
 
 function moneyOf(objects: ReadonlyMap<string, GeneratedObject>, evidence: InputEvidence, object: GeneratedObject, field: GeneratedField, declared: string): FieldMoney | null {
@@ -387,7 +412,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       const name = word("enumValue:" + type + "." + lifecycle!.property + "=" + state) ?? fields.find(field => field.key === lifecycle!.property)?.values[state]
       if (name) lifecycle!.labels[state] = name
     }
-    const title = titleField(fields, key, text(presentation.titleProperty))
+    const title = titleField(fields, keys, text(presentation.titleProperty))
     const columns = defaultColumns(fields, title, lifecycle, [...override?.columns ?? strings(presentation.summaryColumns)], !override?.columns)
     const label = word("objectType:" + type) || text(presentation.title) || typeLabel(type)
     const links = dict(object.links) ? Object.entries(object.links).flatMap(([name, link]) => dict(link) && text(link.target)
@@ -397,7 +422,8 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", identity: typeIdentities([{ type, label }]).get(type)!, desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
-      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links,
+      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [],
+      detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
     })
   }
   const identities = typeIdentities([...objects.values()].map(({ type, label }) => {
@@ -428,12 +454,41 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const input = inputsOf({ id, schema, bindings, objects, overrides, evidence, people, word })
     const refusals = (Array.isArray(ext.refusals) ? ext.refusals : []).flatMap(item =>
       dict(item) && text(item.code) ? [{ code: text(item.code), message: word("refusal:" + text(item.code)) ?? text(item.message) }] : [])
+    const known = evidence.actions.get(id)
+    const saved = (known?.saved ?? []).filter(item => shownPlace(objects, bindings, item))
+    const needs = (known?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other)))
+    const limits = (known?.limits ?? []).filter(limit => [...leaves(limit.value), ...leaves(limit.bound)].every(leaf => !("binding" in leaf) || shownPlace(objects, bindings, leaf)) &&
+      (!limit.field || objects.get(limit.field.type)?.fields.some(field => field.key === limit.field!.property && !field.marking)))
+    const moves = saved.flatMap(({ binding, property, value }) => {
+      const from = needs.find(need => need.binding === binding && need.property === property && !need.other && !need.not)?.value
+      return typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : []
+    })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
-      needs: (evidence.actions.get(id)?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other))),
+      needs, limits, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)),
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
-      separation: [...new Set([...access.separation.get(id) ?? [], ...(evidence.actions.get(id)?.apart ?? []).filter(place => shownPlace(objects, bindings, place)).map(place => place.property)])], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
+      separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
+  markReturns(actions, evidence)
+  const canonicals = new Map(rows.flatMap(artifact => {
+    const { payload, ext } = v2(artifact)
+    return artifact.kind === "entity" && dict(ext.object) ? [[text(ext.object.name), payload.objectType] as const] : []
+  }))
+  const measured = actions.flatMap(action => evidence.actions.has(action.id) ? [{ id: action.id, label: action.label, moves: action.moves, bindings: action.bindings, evidence: evidence.actions.get(action.id)! }] : [])
+  const held = ({ type, property }: { type: string; property: string }) => !!objects.get(type)?.fields.some(field => field.key === property)
+  for (const object of objects.values()) object.measures = measuresOf(object.type, canonicals.get(object.type), measured).filter(measure => spotsIn(object.type, measure).every(held))
+  for (const object of objects.values()) {
+    const property = object.lifecycle?.property ?? stateField(object)
+    object.path = pathOf(object.type, property, measured, object.lifecycle?.transitions.flatMap(({ from, to }) => from.map(state => ({ from: state, to }))) ?? [], object.lifecycle?.initial ?? [])
+    object.traces = tracesOf(object.type, property, measured, type => objects.get(type)).filter(trace =>
+      [trace.at, trace.by, trace.only?.property ?? "", ...trace.join.map(({ other }) => other)].every(key => !key || objects.get(trace.type)!.fields.some(field => field.key === key && !field.marking)) &&
+      trace.join.every(({ own }) => object.fields.some(field => field.key === own && !field.marking)))
+    const open = (keep: (field: GeneratedField) => boolean) => new Set(object.fields.filter(field => !field.marking && keep(field)).map(field => field.key))
+    object.detail.made = madeOf(object.type, object.measures, measured)
+    object.detail.stamped = stampedIn(object.type, measured)
+    object.detail.trend ??= trendOf(object.type, object.measures, measured, open(field => !!field.money),
+      open(field => plain(field.type).kind === "text" && !field.person && !field.technical && field.key !== object.title && !object.keys.flat().includes(field.key) && !/^(id|code)$/.test(field.key)))
+  }
   for (const object of objects.values()) for (const field of object.fields) if (field.marking)
     field.revealable = access.reveals.has(field.marking)
   const hidden = new Set([...overrides].flatMap(([type, item]) => item.hidden ? [type] : []))
@@ -457,6 +512,23 @@ type InputScope = {
   word: (key: string) => string | undefined
 }
 
+function markReturns(actions: readonly GeneratedAction[], evidence: InputEvidence) {
+  const placeOf = (action: GeneratedAction, place: Place) => action.bindings.find(binding => binding.name === place.binding)?.objectType + "." + place.property
+  const steps = actions.flatMap(action => action.moves.map(move => ({ move, place: placeOf(action, move) })))
+  const started = actions.flatMap(action => (evidence.actions.get(action.id)?.saved ?? []).flatMap(item => typeof item.value === "string" &&
+    action.bindings.some(binding => binding.name === item.binding && binding.mode === "produce") ? [{ place: placeOf(action, item), value: item.value }] : []))
+  const distances = (place: string, from: readonly string[]) => {
+    const found = new Map(from.map(value => [value, 0]))
+    for (const [value, far] of found) for (const step of steps) if (step.place === place && step.move.from === value && !found.has(step.move.to)) found.set(step.move.to, far + 1)
+    return found
+  }
+  for (const { move, place } of steps) {
+    const reached = distances(place, started.filter(item => item.place === place).map(item => item.value))
+    const from = reached.get(move.from), to = reached.get(move.to)
+    move.back = from !== undefined && to !== undefined && to < from && distances(place, [move.to]).has(move.from)
+  }
+}
+
 function shownPlace(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], place: Place) {
   const type = bindings.find(binding => binding.name === place.binding && binding.mode !== "produce")?.objectType
   return !!type && objects.get(type)!.fields.some(field => field.key === place.property && !field.marking)
@@ -476,7 +548,8 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
     const places = placesOf(key), exact = found?.exact.get(key), floor = found?.floor.get(key)
     const equal = exact && bindings.find(binding => binding.name === exact.binding)
     const named = inputProperty(objects, bindings, key)
-    const from = named ? { type: named.type, property: key } : places[0] ? { type: places[0].type, property: places[0].property }
+    const written = places.find(place => place.property === key)
+    const from = written ? { type: written.type, property: key } : named ? { type: named.type, property: key } : places[0] ? { type: places[0].type, property: places[0].property }
       : exact && equal && open(exact) ? { type: equal.objectType, property: exact.property } : null
     const person = !people.inputs.has(id + "." + key) ? "" : people.duties.has(id + "." + key) ? "member" as const : "account" as const
     const declared = places.map(place => suppliedBy(objects.get(place.type), place.property, overrides.get(place.type)))
@@ -587,12 +660,25 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   const kept = new Set(objects.map(object => object.type))
   const reads = new Set(full.objects.filter(object => [...full.access.reads.get(object.type) ?? []].some(role => held.has(role))).map(object => object.type))
   for (const object of objects) for (const field of object.fields) if (field.money?.via && !reads.has(field.money.via.type)) field.money = null
+  for (const object of objects) object.measures = object.measures.filter(measure => spotsIn(object.type, measure).every(spot => {
+    const field = reads.has(spot.type) ? full.objects.find(item => item.type === spot.type)?.fields.find(item => item.key === spot.property) : undefined
+    return !!field && (!field.marking || [...full.access.reveals.get(field.marking) ?? []].some(role => held.has(role)))
+  }))
+  for (const object of objects) object.traces = object.traces.filter(trace => trace.type === object.type || reads.has(trace.type))
   const actions = granted.map(action => ({ ...action, input: action.input.map(input => input.choice && !reads.has(input.choice.type) ? { ...input, choice: null } : input) }))
   const domains = full.domains.map(domain => ({ ...domain, objects: domain.objects.filter(type => kept.has(type)) }))
     .filter(domain => domain.objects.length)
   const decisions = full.decisions.filter(decision => [decision.population, decision.plan.object, decision.rates.object].every(type => reads.has(type)))
     .map(decision => ({ ...decision, canApply: actions.some(action => action.id === decision.action) }))
   return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales, decisions, budgets: readableBudgets(full.budgets, reads, actions) }
+}
+
+export function ownedModel(model: MemberModel, namespaces: readonly string[]): MemberModel {
+  const owned = (id: string) => namespaces.includes(id.split(".")[0]!)
+  const actions = model.actions.filter(action => owned(action.id))
+  const bound = new Set(actions.flatMap(action => action.bindings.map(binding => binding.objectType)))
+  return { ...model, actions, domains: model.domains.filter(domain => owned(domain.id)), objects: model.objects.filter(object => owned(object.type) || bound.has(object.type)),
+    decisions: model.decisions.filter(decision => owned(decision.view)), budgets: model.budgets.filter(plan => owned(plan.versions.object)) }
 }
 
 function inputProperty(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], key: string) {
@@ -634,6 +720,7 @@ export function memberLabels(artifacts: readonly unknown[], roles: readonly stri
       add("entry:" + object.type + "." + field.key)
       for (const option of enumValues(field.type)) add("enumValue:" + object.type + "." + field.key + "=" + option)
     }
+    for (const trace of object.traces) add("action:" + trace.action)
     for (const link of object.links) add("property:" + object.type + "." + link.name)
     for (const state of object.lifecycle?.states ?? []) add("enumValue:" + object.type + "." + object.lifecycle!.property + "=" + state)
   }
@@ -668,6 +755,7 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
       group: word("group:" + object.type, object.group),
       fields: object.fields.map(field => ({ ...field, label: word("property:" + object.type + "." + field.key, field.label), entryLabel: word("entry:" + object.type + "." + field.key, field.entryLabel),
         values: values("enumValue:" + object.type + "." + field.key, enumValues(field.type), field.values) })),
+      traces: object.traces.map(trace => ({ ...trace, label: word("action:" + trace.action, trace.label) })),
       links: object.links.map(link => ({ ...link, label: word("property:" + object.type + "." + link.name, link.label) })),
       lifecycle: object.lifecycle && { ...object.lifecycle,
         labels: values("enumValue:" + object.type + "." + object.lifecycle.property, object.lifecycle.states, object.lifecycle.labels) } })),
@@ -718,6 +806,10 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
         if (!enumValues(object.fields.find(entry => entry.key === field)?.type ?? { kind: "text" }).includes(value)) throw Error("The applet cannot mark how " + type + " was entered with " + field)
         if (Object.keys(labels ?? {}).some(key => !fields.has(key))) throw Error("The applet names a field that " + type + " does not have")
       }
+      const { lead, visual, facts = [], icons = {}, trend } = item.detail ?? {}
+      if ([...lead ? [lead] : [], ...facts, ...Object.keys(icons), ...trend ? [trend.field, trend.by] : []].some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
+      if (visual && visual !== "none" && !object.measures.some(measure => measure.kind === visual)) throw Error("Nothing in " + type + " can be drawn as " + visual)
+      if ([lead, trend?.field, trend?.by].some(key => object.fields.find(field => field.key === key)?.marking)) throw Error("A protected value cannot lead " + type)
       if ([...item.columns ?? [], ...item.sort ? [item.sort.field] : []].some(field => !fields.has(field)))
         throw Error("The applet names a field that " + type + " does not have")
       if (item.primary && !full.actions.some(action => action.id === item.primary && action.bindings.some(b => b.objectType === type)))
@@ -768,9 +860,16 @@ export function entryPoints(model: MemberModel): EntryPoint[] {
     const fallback = produced?.objectType ?? own.find(type => !desks.has(type)) ?? own[0]
     return fallback ? point(action, fallback, "list") : undefined
   }
+  const started = (action: GeneratedAction, parent: string) => {
+    const held = action.bindings.filter(binding => binding.mode !== "produce")
+    const made = action.bindings.find(binding => binding.mode === "produce" && shown.has(binding.objectType))?.objectType
+    return made && made !== parent && made.split(".")[0] === action.domain && held.every(binding => binding.mode === "pin" && !action.writes.includes(binding.name) &&
+      binding.objectType.split(".")[0] === action.domain) ? [point(action, made, "list")] : []
+  }
   return model.actions.flatMap((action): EntryPoint[] => {
     const way = natural(action), source = sources.get(action.desk)
     if (!way) return []
+    if (way.scope === "record") return [way, ...started(action, way.object)]
     return way.scope === "list" && source && source !== way.object ? [way, point(action, source, "list")] : [way]
   })
 }

@@ -13,7 +13,9 @@ export function sessionOwner(pin: string) {
   return Array.isArray(owner) && typeof owner[0] === "string" && typeof owner[1] === "string" ? JSON.stringify(owner.slice(0,2)) : ""
 }
 
-export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "",
+type SamplePerson = { id: string; name: string; note: string; mark: string }
+const actor = /^[a-z][a-z0-9-]{0,47}$/
+export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
   designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
@@ -22,7 +24,7 @@ function workPath(path: string) {
 }
 
 export function studioPath(origin: string, path: string) {
-  return origin.startsWith("https:") && workPath(path) ? "/work" + path : path
+  return origin.startsWith("https:") && origin !== sampleOrigin && workPath(path) ? "/work" + path : path
 }
 
 export function mountedWork(send: Send): Send {
@@ -32,18 +34,28 @@ export function mountedWork(send: Send): Send {
   }
 }
 
-export async function trySample(send: Send, actor: unknown) {
-  if (actor !== "sam" && actor !== "kim" && actor !== "alex") throw Error("Unknown sample person")
-  const response = await send("/api/demo/actors/" + actor, {
+export async function trySample(send: Send, id: unknown) {
+  if (typeof id !== "string" || !actor.test(id)) throw Error("Unknown sample person")
+  const response = await send("/api/demo/actors/" + id, {
     method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { "content-type": "application/json" }, body: "{}",
   })
   if (!response.ok) throw Error("Sample unavailable")
   const me = await send("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
   const data: unknown = me.ok ? await me.json() : null
-  if (!record(data) || data.operations !== true || !record(data.user) || data.user.id !== actor || data.organization !== null)
+  if (!record(data) || data.operations !== true || !record(data.user) || data.user.id !== id || data.organization !== null)
     throw Error("Sample changed")
   return { confirmed: true }
+}
+
+async function samplePeople(send: Send): Promise<SamplePerson[]> {
+  const response = await send("/api/demo/actors", { cache: "no-store", credentials: "same-origin", redirect: "error" })
+  const data: unknown = response.ok ? await response.json() : null
+  if (!record(data) || !Array.isArray(data.people)) throw Error("Sample unavailable")
+  return data.people.map((person: unknown) => {
+    if (!record(person) || typeof person.id !== "string" || !actor.test(person.id) || typeof person.name !== "string" || typeof person.note !== "string") throw Error("Unknown sample person")
+    return { id: person.id, name: person.name, note: person.note, mark: Array.from(person.name)[0] ?? "" }
+  })
 }
 
 async function readProfile(send: Send, sample = false) {
@@ -99,13 +111,14 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
 export async function studioIdentity(send: Send, origin = "", accountOrigin = origin, locale = "en") {
   const sample = origin === sampleOrigin
   const {profile, data} = await readProfile(send, sample)
-  const accountUrl = accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
+  const accountUrl = !sample && accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
   const selected = !origin && scope(data) ? workspaceScope(data) : null
   const workspacePin = selected ? pinOf(data) : ""
   const browserTools = selected?.browserTools === true
   const owner = sessionOwner(profile.pin)
   const entry = { ...profile, ...ordinary, owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
-  if (profile.signedOut) return entry
+  if (profile.signedOut && sample) return { ...entry, people: await samplePeople(send) }
+  if (profile.signedOut || !locale) return entry
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)

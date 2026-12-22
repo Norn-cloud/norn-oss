@@ -551,6 +551,14 @@ jobs:
             echo "candidate=$NORN_CLI_CONTRACT_CANDIDATE" >> "$GITHUB_OUTPUT"
           fi
           bun scripts/ci/moon-group.ts "$NORN_CI_TASK" --summary detailed
+      - name: Publish the browser cell this run built
+        if: always() && github.event_name == 'workflow_dispatch' && matrix.task == 'checks'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: norn-cell-wasm-${{ github.sha }}-${{ github.run_attempt }}
+          path: target/moon/wasm/cell
+          retention-days: 7
+          if-no-files-found: warn
       - name: Check for a CLI contract mismatch
         id: contract
         if: failure() && (matrix.task == 'native-2' || matrix.task == 'native-tests') && steps.tasks.outcome == 'failure'

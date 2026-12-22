@@ -1,21 +1,23 @@
 import type { BudgetLine, LineForecast } from "./budget-plan.ts"
-import type { PlanProblem, PlanScore } from "./decide-plan.ts"
+import type { PlanGoal, PlanProblem, PlanProof, PlanScore } from "./decide-plan.ts"
 import { chartData, type ChartData } from "./chart.ts"
 
 export type ExplainRow = { id: string; label: string; value: string; note: string; tone: "good" | "bad" | ""; pick: string; page: string; record: string; count: number }
+export type ExplainHow = { kind: "days" | "plan" | "months" | ""; from: string; to: string; weeks: number; sets: number; goal: PlanGoal | ""; gap: string; proved: boolean }
 export type Explanation = {
   state: "ready" | "none"; kind: string; label: string; when: string; value: string; exact: string; basis: "actual" | "estimate" | "mixed" | ""
   other: string; gap: string; side: number; tone: "good" | "bad" | ""; closed: number; open: number
   trend: ChartData; low: string; high: string; percent: string; error: string; simple: string; tested: number; held: number
-  parts: ExplainRow[]; total: string; records: ExplainRow[]; more: number; page: string
+  parts: ExplainRow[]; total: string; records: ExplainRow[]; more: number; page: string; how: ExplainHow
 }
 type Tone = ExplainRow["tone"]
 
+const unasked: ExplainHow = { kind: "", from: "", to: "", weeks: 0, sets: 0, goal: "", gap: "", proved: false }
 const beside = (chart: ChartData): ChartData => ({ ...chart, everyWide: chart.everyNarrow, everyMid: chart.everyNarrow })
 const quiet = chartData({ kind: "line", format: { style: "number" }, series: [], points: [] })
 export const unexplained = (more: Partial<Explanation> = {}): Explanation => ({
   state: "none", kind: "", label: "", when: "", value: "", exact: "", basis: "", other: "", gap: "", side: 0, tone: "", closed: 0, open: 0, trend: quiet, low: "", high: "", percent: "",
-  error: "", simple: "", tested: 0, held: 0, parts: [], total: "", records: [], more: 0, page: "", ...more,
+  error: "", simple: "", tested: 0, held: 0, parts: [], total: "", records: [], more: 0, page: "", how: unasked, ...more,
 })
 const entry = (id: string, label: string, value: string, more: Partial<ExplainRow> = {}): ExplainRow => ({ id, label, value, note: "", tone: "", pick: "", page: "", record: "", count: 0, ...more })
 const size = (value: bigint) => value < 0n ? -value : value
@@ -86,6 +88,7 @@ export function explainBudget(input: BudgetExplainInput): Explanation {
       ...(shown.length ? drafts.map(draft => entry("@" + draft.line, pick.line === "" ? lines.find(line => line.line === draft.line)!.label : "", draft.shown, { page: pages.assumptions, record: pages.assumptions ? draft.id : "", note: "@assumption" })) : []),
     ],
     more: shown.length ? 0 : scope.length, page: pages.lines,
+    how: closed.length === item.months.length || (month && month.actual !== null) ? unasked : { ...unasked, kind: "months", from: monthName(item.months[0]!.month, true), to: monthName(item.months.at(-1)!.month, true) },
   }
 }
 
@@ -94,7 +97,7 @@ export type PlanExplainInput = {
   days: readonly { id: string; day: string; low: number; mid: number; high: number }[]
   byStep: readonly { predictions: number; absoluteError: number; seasonalNaiveError: number }[]
   held: readonly { tested: number; inside: number }[]
-  pages: { days: string; rates: string; visits: string }; rate: string
+  pages: { days: string; rates: string; visits: string }; rate: string; goal: PlanGoal; proof: PlanProof | undefined
   cash: (value: number) => string; dateName: (day: number) => string; shortDate: (day: number) => string; average: (total: number, count: number) => string
 }
 
@@ -103,6 +106,9 @@ const missed = (path: readonly number[], units: readonly number[], perUnit: numb
 export function explainPlan(input: PlanExplainInput): Explanation {
   const { pick, problem, plan, current, through, days, pages, cash } = input
   const weeks = problem.paths.length, length = days.length, dayAt = (week: number, step: number) => through - (weeks - week) * length + step + 1
+  const seen = { from: input.dateName(dayAt(0, 0)), to: input.dateName(through), weeks }
+  const { goal, proof } = input
+  const how: ExplainHow = proof ? { ...unasked, ...seen, kind: "plan", sets: proof.sets, goal, gap: goal === "cost" ? cash(proof.gap) : String(proof.gap), proved: proof.gap === 0 } : unasked
   const step = days.findIndex(day => day.id === pick)
   if (step >= 0) {
     const day = days[step]!, counts = problem.paths.map(path => path[step]!), last = counts[weeks - 1], errors = input.byStep[step], held = input.held[step], gap = last === undefined ? 0 : day.mid - last
@@ -112,7 +118,7 @@ export function explainPlan(input: PlanExplainInput): Explanation {
       error: errors?.predictions ? input.average(errors.absoluteError, errors.predictions) : "", simple: errors?.predictions ? input.average(errors.seasonalNaiveError, errors.predictions) : "", tested: errors?.predictions ?? 0, percent: held?.tested ? Math.round(held.inside * 100 / held.tested) + "%" : "", held: held?.tested ?? 0,
       trend: beside(chartData({ kind: "line", format: { style: "number" }, totals: false, series: [{ id: "visits", label: "Visits", tone: "indigo" }, { id: "expected", label: "Expected visits", tone: "violet", hollow: true, joins: "visits" }],
         points: [...counts.map((count, week) => ({ id: "w" + week, label: input.shortDate(dayAt(week, step)), values: [count, null] })), { id: "next", label: input.shortDate(through + step + 1), values: [null, day.mid] }] })),
-      records: counts.map((count, week) => entry("w" + week, input.dateName(dayAt(week, step)), String(count))).reverse(), page: pages.visits,
+      records: counts.map((count, week) => entry("w" + week, input.dateName(dayAt(week, step)), String(count))).reverse(), page: pages.visits, how: { ...unasked, ...seen, kind: "days" },
     })
   }
   if (pick === "cost") {
@@ -124,7 +130,7 @@ export function explainPlan(input: PlanExplainInput): Explanation {
       state: "ready", kind: "cost", value: cash(plan.cost), other: cash(current.cost), gap: cash(Math.abs(gap)), side: Math.sign(gap), tone: gap > 0 ? "bad" : gap < 0 ? "good" : "",
       parts: parts.map(part => entry(part.id, part.label, cash(part.amount), { note: part.note, count: part.count })), total: cash(plan.cost),
       records: [...days.map((day, at) => entry(day.id, day.day, String(problem.current[at]!), { note: "@now", page: pages.days, record: pages.days ? day.id : "" })), entry("@rate", "", cash(problem.unitCost), { note: "@rate", page: pages.rates, record: pages.rates ? input.rate : "" })],
-      page: pages.days,
+      page: pages.days, how,
     })
   }
   if (pick === "covered" || pick === "worst") {
@@ -136,7 +142,7 @@ export function explainPlan(input: PlanExplainInput): Explanation {
       state: "ready", kind: pick, value: String(value), other: String(before), gap: String(Math.abs(value - before)), side: Math.sign(value - before), tone: value === before ? "" : (value > before) === (pick === "covered") ? "good" : "bad", closed: weeks,
       trend: beside(chartData({ kind: "grouped", format: { style: "number" }, totals: false, series: [{ id: "now", label: "Current schedule", tone: "neutral" }, { id: "plan", label: "This plan", tone: "indigo" }],
         points: then.map((count, week) => ({ id: "w" + week, label: input.shortDate(dayAt(week, 0)), values: [now[week]!, count] })) })),
-      records: then.map((count, week) => entry("w" + week, input.dateName(dayAt(week, 0)) + " – " + input.dateName(dayAt(week, length - 1)), String(count), { count })).reverse(), page: pages.visits,
+      records: then.map((count, week) => entry("w" + week, input.dateName(dayAt(week, 0)) + " – " + input.dateName(dayAt(week, length - 1)), String(count), { count })).reverse(), page: pages.visits, how,
     })
   }
   return unexplained()

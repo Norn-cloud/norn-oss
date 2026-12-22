@@ -1,8 +1,42 @@
+import type { StudioStore } from "./studio-store.ts"
 import { addDesign, projectionOf, resolveApp } from "./studio-ontology.ts"
-import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
-import { entry, fieldValue, quantity, type Context, type Form, type Values } from "./studio-form.ts"
-import { checkBlueprint, rolesOf } from "./studio-project.ts"
+import type { AppDesign, Blueprint, CompanyObject } from "../exact/blueprint.ts"
+import { choice, entry, fieldValue, quantity, type Context, type Form, type Values } from "./studio-form.ts"
+import { checkBlueprint, rolesOf, safeName } from "./studio-project.ts"
 import { exportStudioApp, importStudioApp } from "./studio-transfer.ts"
+import { matchingPeers, type RecordMatch } from "./studio-compile.ts"
+
+function separationFields(f:Form,records:CompanyObject[]) {
+  f.select("separateFrom","Matching record type",[choice("","No match"),...records.map(object=>choice(object.source,object.name+" · "+object.source))],
+    "","Choose a type the checker flagged as a match. If both apps should share records, use the existing object.")
+  f.field("separationReason","Why keep these records separate?","",[],"Explain which business events the two types track.")
+}
+
+function separate(object:CompanyObject,matches:CompanyObject[],v:Values) {
+  const original=matches.find(other=>other.source===v.separateFrom)
+  if (!original) throw Error("Choose the company record type that matches this design.")
+  if (!v.separationReason) throw Error("Explain why these records must be kept separate or use the existing object.")
+  object.independentOf={source:original.source,reason:safeName(v.separationReason,"reason for separate records",240)}
+}
+
+export function recordSeparation(f:Form,project:Blueprint,object:CompanyObject,matches:RecordMatch[]) {
+  if (object.kind!=="records") return
+  if (object.independentOf) {
+    f.note("Kept separate from "+object.independentOf.source+" · "+object.independentOf.reason)
+    f.action("clear-separation","Remove separation reason",()=>{
+      delete object.independentOf
+      return {message:"Separation reason removed. Review the draft before publishing."}
+    },"quiet")
+    return
+  }
+  const peers=matchingPeers(matches,project.objects,object)
+  if (!peers.length) return
+  separationFields(f,peers)
+  f.action("separate","Keep records separate",v=>{
+    separate(object,peers,v)
+    return {message:"Separation reason saved for release review."}
+  },"quiet")
+}
 
 export function duplicateProjection(app:AppDesign,id:string,title:string,space:string) {
   const {examples,scenario,sampleCsv,surfaces,feed,...page}=projectionOf(app)
@@ -10,7 +44,7 @@ export function duplicateProjection(app:AppDesign,id:string,title:string,space:s
 }
 
 export function reuse(f: Form,{project,editor,people,dir}: Context,app:AppDesign|undefined,
-  checkAddresses:(before:Blueprint,next:Blueprint)=>void) {
+  {checkAddresses,matchingRecords}:Pick<StudioStore,"checkAddresses"|"matchingRecords">) {
   const personal = "Records, people, grants, shared pages and test inputs stay in the original workspace."
   const mode = f.list("Reuse app","Duplicate a page over the same company object or import a design as a separate object.","Designs",[
     ...(app ? [entry("copy","Duplicate app",app.title,"Shared object")] : []),
@@ -44,6 +78,8 @@ export function reuse(f: Form,{project,editor,people,dir}: Context,app:AppDesign
     "Defaults to the app name. Use receivables or cash-count for the corresponding finance template.")
   f.field("space","Space",copying ? app.space : "")
   if (!copying) f.field("objectKey","New object key","",[],"Optional for records. Defaults to the new app name. Installed templates keep their existing object keys.")
+  const records = project.objects.filter(object=>object.kind==="records")
+  if (!copying && records.length) separationFields(f,records)
   const read = (v:Values) => {
     const title=fieldValue(v,"title"),space=fieldValue(v,"space")
     const id = fieldValue(v,"id") || title.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")
@@ -51,10 +87,17 @@ export function reuse(f: Form,{project,editor,people,dir}: Context,app:AppDesign
     const design = copying ? resolveApp(next,duplicateProjection(app,id,title,space)) :
       importStudioApp(fieldValue(v,"importText"),{id,title,space,...(v.objectKey ? {objectKey:v.objectKey} : {}),
         existingSources:project.objects.map(item=>item.source),existingIds:project.apps.flatMap(a=>[a.id,...(a.surfaces ?? []).map(p=>p.id)])},people,dir)
+    const matches = !copying && design.kind==="records" ? matchingRecords(records,design) : []
     if (copying) next.apps.push(projectionOf(design))
-    else addDesign(next,design)
+    else {
+      if (v.separateFrom || v.separationReason) separate(design,matches,v)
+      addDesign(next,design)
+    }
     checkBlueprint(next,people)
     checkAddresses(project,next)
+    const match=matches.find(object=>object.source!==design.independentOf?.source)
+    if (match && design.independentOf) throw Error("This design also matches "+match.name+". Choose an existing object or change the model before importing.")
+    if (match) throw Error("This design matches "+match.name+". Select it and explain why records must be separate, or use Duplicate app to share them.")
     return design
   }
   f.action("run","Check design",v=>{
@@ -66,6 +109,8 @@ export function reuse(f: Form,{project,editor,people,dir}: Context,app:AppDesign
       rules.length + " rules · " + (draft.pipeline?.fields.length ?? 0) + " mappings",
       copying ? "Shared company object · "+draft.name+" · "+draft.source : "Unassigned roles · " + rolesOf(draft).map(role=>role.label).join(", "),
     ]
+    if (!copying && draft.independentOf)
+      lines.push(draft.source+".Record stays separate from "+draft.independentOf.source+".Record · "+draft.independentOf.reason)
     return {readOnly:true,lines,message:"Design accepted. Test the draft with assigned people before publishing."}
   },"quiet")
   f.action("import",copying ? "Duplicate app" : "Import app",v=>{

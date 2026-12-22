@@ -1,6 +1,6 @@
 use glyph, Writing, glyphDir from "./controls.contract"
 use RailView, Options from "./registry.contract"
-use ObjectGovernanceData from "./object-governance.contract"
+use TypeFacts from "./type-facts.contract"
 use identityInk from "./identity-mark.contract"
 
 shape LinkRole
@@ -47,7 +47,6 @@ shape TypeField
   label: string
   type: string
   marking: string
-  markingTone: string
 
 shape MappingSource
   id: string
@@ -88,7 +87,7 @@ shape ObjectType
   outgoing: TypeLink[]
   neighbors: string[]
   neighborhood: Neighborhood
-  governance: ObjectGovernanceData
+  facts: TypeFacts
   previewFields: TypeField[]
   fields: TypeField[]
   datasets: MappingSource[]

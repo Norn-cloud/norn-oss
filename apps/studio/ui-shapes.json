@@ -1,8 +1,8 @@
 {
   "parts": {
     "choice": [
-      "PanelControl",
-      "OptionControl"
+      "PillSwitch",
+      "SwatchGroup"
     ],
     "table": [
       "Grid"
@@ -15,27 +15,14 @@
     ],
     "history": [
       "HistoryTimeline",
-      "TimelineStep"
+      "RecordVersions"
     ]
   },
   "existing": {
     "choice": [
-      "Automation",
-      "FlowCanvas",
-      "FrameSpaces",
-      "KindPicker",
-      "ObjectGovernance",
-      "Preferences",
-      "ProvenanceWeave",
-      "Studio",
-      "StudioOptions",
-      "ViewRows",
-      "WorkField",
-      "WorkRecord",
-      "WorkspaceFrame"
+      "KindPicker"
     ],
     "table": [
-      "DecisionTable",
       "HairlineTable",
       "RecordTable",
       "RecordTableEntry",
@@ -47,7 +34,6 @@
       "FlowDiagram",
       "LiveObjectGraph",
       "OntologyMap",
-      "ProvenanceWeave",
       "ReviewWire",
       "SampleObjectGraph",
       "TypeMappings",

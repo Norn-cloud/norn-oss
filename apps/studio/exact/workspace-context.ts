@@ -32,11 +32,6 @@ export type OrganizationDirectory = {
   items: OrganizationOption[]
 }
 
-type TabStorage = {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem(key: string): void
-}
 type Selection = {
   actor: string
   context: string
@@ -98,7 +93,7 @@ function tone(id: string) {
 }
 
 function subtitle(environment: string, role: string, access: string) {
-  const label = access === "practice" ? "Practice" : access === "guest" ? "Guest" : access === "sample" ? "Sample" : ""
+  const label = access === "practice" ? "Practice" : access === "guest" ? "Guest" : ""
   return [label, environment, role].filter(Boolean).join(" · ")
 }
 
@@ -108,7 +103,7 @@ export function organizationProfile(data: unknown, sample = false) {
   const orgMode = sample ? "sample" : me.practice === true ? "practice" : mode(me.accessMode)
   return {
     orgInitials: recordInitials(text(org.name)), orgLogo: logo(org.logo), orgTone: tone(text(org.id)),
-    orgContext: subtitle(text(me.environmentId), text(org.role), orgMode), orgMode, orgDirect: !!token(me.workspaceContext),
+    orgContext: orgMode === "practice" || orgMode === "sample" ? subtitle("", text(org.role), "") : subtitle(text(me.environmentId), text(org.role), orgMode), orgMode, orgDirect: !!token(me.workspaceContext),
   }
 }
 
@@ -140,43 +135,18 @@ const reasons = {
 type Reason = keyof typeof reasons
 const isReason = (s: unknown): s is Reason => typeof s === "string" && Object.hasOwn(reasons, s)
 
-function browserStorage(): TabStorage | undefined {
-  try { return (globalThis as { sessionStorage?: TabStorage }).sessionStorage } catch { return undefined }
-}
-
-export function createWorkspaceTab(transport: Send, origin: string, storage: TabStorage | undefined = browserStorage(),
-  route: (path: string) => string = path => path) {
-  const storageKey = "norn.workspace.v1:" + origin
+export function createWorkspaceTab(transport: Send, origin: string, route: (path: string) => string = path => path) {
   let selected: Selection | undefined
   let fence: { actor: string; reason: Reason } | undefined
   let revision = 0
   let switching = false
 
-  function save() {
-    try {
-      if (selected || fence) storage?.setItem(storageKey, JSON.stringify(selected ?? fence))
-      else storage?.removeItem(storageKey)
-    } catch { storage = undefined }
-  }
   function invalidate(actor: string, reason: Reason) {
     revision++
     selected = undefined
     fence = { actor, reason }
-    save()
     return Error(reasons[reason])
   }
-  try {
-    const saved: unknown = JSON.parse(storage?.getItem(storageKey) ?? "null")
-    if (record(saved) && valid(saved.actor)) {
-      const { actor, id, environmentId, selectionKey, reason } = saved
-      const context = token(saved.context), accessMode = mode(saved.accessMode)
-      if (isReason(reason)) fence = { actor, reason }
-      else if (context && accessMode && valid(id) && valid(environmentId) && origin.startsWith("https://") &&
-          selectionKey === keyFor(id, environmentId, accessMode, origin))
-        selected = { actor, context, id, environmentId, accessMode, selectionKey, sessionRevision: revisionHash(saved.sessionRevision) }
-      else invalidate(actor, "CONTEXT_INVALID")
-    }
-  } catch { storage?.removeItem(storageKey) }
 
   function check(version: number) {
     if (version !== revision) throw Error("Workspace changed")
@@ -315,7 +285,6 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
       } finally {
         revision++
         selected = fence = undefined
-        save()
       }
       return { confirmed: true, direct, notice: "", selection: "" }
     }
@@ -343,7 +312,6 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
         if (!bindingRev) throw invalidate(actor, "WORKSPACE_CHANGED")
         selected = { ...candidate, sessionRevision: bindingRev }
         fence = undefined
-        save()
       } catch (error) {
         if (revision === version) invalidate(actor, "WORKSPACE_UNAVAILABLE")
         throw error
@@ -402,7 +370,6 @@ export function createWorkspaceTab(transport: Send, origin: string, storage: Tab
         ? revisionHash(confirmedBody.sessionBinding.revision) : ""
       selected = { ...candidate, sessionRevision: marker.sessionRevision || bindingRev }
       fence = undefined
-      save()
     } catch {
       if (revision === version && !fence) invalidate(marker.actor, "WORKSPACE_UNAVAILABLE")
     } finally { switching = false }

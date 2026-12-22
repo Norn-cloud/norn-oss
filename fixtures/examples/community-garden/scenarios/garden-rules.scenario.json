@@ -1,0 +1,706 @@
+{
+  "name": "community-garden-rules",
+  "org": "org_demo",
+  "env": "dev",
+  "clockMs": 1787097600000,
+  "pack": {
+    "source": "../src/garden.norn.ts"
+  },
+  "steps": [
+    {
+      "op": "action",
+      "actor": {
+        "userId": "kim",
+        "roles": [
+          "garden_coordinator"
+        ]
+      },
+      "actionId": "garden.add_grower",
+      "idempotencyKey": "grower",
+      "input": {
+        "ids": {
+          "grower": "grower-1"
+        },
+        "input": {
+          "id": "grower-1",
+          "display_name": "North Beds",
+          "phone": "555 0100",
+          "currency": "USD"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.add_grower",
+      "idempotencyKey": "grower-sam",
+      "input": {
+        "ids": {
+          "grower": "grower-2"
+        },
+        "input": {
+          "id": "grower-2",
+          "display_name": "North Beds",
+          "phone": "555 0100",
+          "currency": "USD"
+        }
+      },
+      "expect": {
+        "refusalCode": "action.permission_denied"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.new_planting",
+      "idempotencyKey": "p0",
+      "input": {
+        "ids": {
+          "grower": "grower-1",
+          "planting": "p-0",
+          "step": "p-0-1"
+        },
+        "input": {
+          "reference": "p-0",
+          "crop": "Beans",
+          "beds": 41,
+          "bed_cost": "48.79",
+          "currency": "USD"
+        }
+      },
+      "expect": {
+        "refusalCode": "garden.over_limit"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.new_planting",
+      "idempotencyKey": "p0b",
+      "input": {
+        "ids": {
+          "grower": "grower-1",
+          "planting": "p-0",
+          "step": "p-0-1"
+        },
+        "input": {
+          "reference": "p-0",
+          "crop": "Beans",
+          "beds": 3,
+          "bed_cost": "0.10",
+          "currency": "EUR"
+        }
+      },
+      "expect": {
+        "refusalCode": "garden.other_currency"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.new_planting",
+      "idempotencyKey": "p0c",
+      "input": {
+        "ids": {
+          "grower": "grower-1",
+          "planting": "p-0",
+          "step": "p-0-1"
+        },
+        "input": {
+          "reference": "p-0",
+          "crop": "Beans",
+          "beds": 0,
+          "bed_cost": "0.10",
+          "currency": "USD"
+        }
+      },
+      "expect": {
+        "refusalCode": "garden.no_beds"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.new_planting",
+      "idempotencyKey": "p1",
+      "input": {
+        "ids": {
+          "grower": "grower-1",
+          "planting": "p-1",
+          "step": "p-1-1"
+        },
+        "input": {
+          "reference": "p-1",
+          "crop": "Beans",
+          "beds": 40,
+          "bed_cost": "50.00",
+          "currency": "USD"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.new_planting",
+      "idempotencyKey": "p1",
+      "input": {
+        "ids": {
+          "grower": "grower-1",
+          "planting": "p-1",
+          "step": "p-1-1"
+        },
+        "input": {
+          "reference": "p-1",
+          "crop": "Beans",
+          "beds": 40,
+          "bed_cost": "50.00",
+          "currency": "USD"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.edit_planting",
+      "idempotencyKey": "p1e",
+      "input": {
+        "ids": {
+          "planting": "p-1",
+          "step": "p-1-2"
+        },
+        "input": {
+          "previous": 1,
+          "crop": "Beans",
+          "beds": 3,
+          "bed_cost": "0.10"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.edit_planting",
+      "idempotencyKey": "p1s",
+      "input": {
+        "ids": {
+          "planting": "p-1",
+          "step": "p-1-3"
+        },
+        "input": {
+          "previous": 1,
+          "crop": "Beans",
+          "beds": 3,
+          "bed_cost": "0.10"
+        }
+      },
+      "expect": {
+        "refusalCode": "garden.stale_revision"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "kim",
+        "roles": [
+          "garden_coordinator"
+        ]
+      },
+      "actionId": "garden.agree_planting",
+      "idempotencyKey": "p1early",
+      "input": {
+        "ids": {
+          "planting": "p-1",
+          "grower": "grower-1",
+          "step": "p-1-3"
+        },
+        "input": {
+          "previous": 2
+        }
+      },
+      "expect": {
+        "refusalCode": "garden.wrong_stage"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.submit_planting",
+      "idempotencyKey": "p1sub",
+      "input": {
+        "ids": {
+          "planting": "p-1",
+          "step": "p-1-3"
+        },
+        "input": {
+          "previous": 2
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.agree_planting",
+      "idempotencyKey": "p1own",
+      "input": {
+        "ids": {
+          "planting": "p-1",
+          "grower": "grower-1",
+          "step": "p-1-4"
+        },
+        "input": {
+          "previous": 3
+        }
+      },
+      "expect": {
+        "refusalCode": "action.permission_denied"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower",
+          "garden_coordinator"
+        ]
+      },
+      "actionId": "garden.agree_planting",
+      "idempotencyKey": "p1self",
+      "input": {
+        "ids": {
+          "planting": "p-1",
+          "grower": "grower-1",
+          "step": "p-1-4"
+        },
+        "input": {
+          "previous": 3
+        }
+      },
+      "expect": {
+        "refusalCode": "garden.same_person"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "kim",
+        "roles": [
+          "garden_coordinator"
+        ]
+      },
+      "actionId": "garden.agree_planting",
+      "idempotencyKey": "p1ok",
+      "input": {
+        "ids": {
+          "planting": "p-1",
+          "grower": "grower-1",
+          "step": "p-1-4"
+        },
+        "input": {
+          "previous": 3
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.open_day",
+      "idempotencyKey": "d0",
+      "input": {
+        "ids": {
+          "day": "day-1"
+        },
+        "input": {
+          "date": "2026-08-19",
+          "day": 20684,
+          "planned": 6,
+          "available": 5
+        }
+      },
+      "expect": {
+        "refusalCode": "garden.over_available"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.open_day",
+      "idempotencyKey": "d1",
+      "input": {
+        "ids": {
+          "day": "day-1"
+        },
+        "input": {
+          "date": "2026-08-19",
+          "day": 20684,
+          "planned": 3,
+          "available": 5
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.set_helpers",
+      "idempotencyKey": "d2",
+      "input": {
+        "ids": {
+          "day": "day-1"
+        },
+        "input": {
+          "planned": 6
+        }
+      },
+      "expect": {
+        "refusalCode": "garden.over_available"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.open_plan",
+      "idempotencyKey": "s1",
+      "input": {
+        "ids": {
+          "plan": "plan-1"
+        },
+        "input": {
+          "name": "Expected",
+          "position": 0
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.open_assumption",
+      "idempotencyKey": "s2",
+      "input": {
+        "ids": {
+          "plan": "plan-1",
+          "assumption": "as-1"
+        },
+        "input": {
+          "line": "seeds",
+          "currency": "USD",
+          "base": "100.01",
+          "low": -1000,
+          "high": 1000,
+          "change": 0,
+          "forecast": "100.01"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.set_assumption",
+      "idempotencyKey": "s3",
+      "input": {
+        "ids": {
+          "plan": "plan-1",
+          "assumption": "as-1"
+        },
+        "input": {
+          "change": 50,
+          "forecast": "100.52"
+        }
+      },
+      "expect": {
+        "refusalCode": "garden.wrong_forecast"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.set_assumption",
+      "idempotencyKey": "s4",
+      "input": {
+        "ids": {
+          "plan": "plan-1",
+          "assumption": "as-1"
+        },
+        "input": {
+          "change": 50,
+          "forecast": "100.51"
+        }
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.set_assumption",
+      "idempotencyKey": "s5",
+      "input": {
+        "ids": {
+          "plan": "plan-1",
+          "assumption": "as-1"
+        },
+        "input": {
+          "change": 1001,
+          "forecast": "110.02"
+        }
+      },
+      "expect": {
+        "refusalCode": "garden.out_of_range"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.send_plan",
+      "idempotencyKey": "s6",
+      "input": {
+        "ids": {
+          "plan": "plan-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "actionId": "garden.set_assumption",
+      "idempotencyKey": "s7",
+      "input": {
+        "ids": {
+          "plan": "plan-1",
+          "assumption": "as-1"
+        },
+        "input": {
+          "change": 0,
+          "forecast": "100.01"
+        }
+      },
+      "expect": {
+        "refusalCode": "garden.plan_locked"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower",
+          "garden_coordinator"
+        ]
+      },
+      "actionId": "garden.approve_plan",
+      "idempotencyKey": "s8",
+      "input": {
+        "ids": {
+          "plan": "plan-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "refusalCode": "garden.same_person"
+      }
+    },
+    {
+      "op": "action",
+      "actor": {
+        "userId": "kim",
+        "roles": [
+          "garden_coordinator"
+        ]
+      },
+      "actionId": "garden.approve_plan",
+      "idempotencyKey": "s9",
+      "input": {
+        "ids": {
+          "plan": "plan-1"
+        },
+        "input": {}
+      },
+      "expect": {
+        "assertReceipt": true
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "garden.Planting",
+      "id": "p-1",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "total_cost": 0.3,
+          "stage": "agreed",
+          "decided_by": "kim"
+        }
+      }
+    },
+    {
+      "op": "get_object",
+      "type": "garden.Grower",
+      "id": "grower-1",
+      "actor": {
+        "userId": "sam",
+        "roles": [
+          "garden_grower"
+        ]
+      },
+      "expect": {
+        "fields": {
+          "agreed_cost": 0.3
+        }
+      }
+    },
+    {
+      "op": "reveal",
+      "type": "garden.Grower",
+      "id": "grower-1",
+      "property": "phone",
+      "purpose": "Call about the beds",
+      "actor": {
+        "userId": "kim",
+        "roles": [
+          "garden_coordinator"
+        ]
+      },
+      "idempotencyKey": "call",
+      "expectValue": "555 0100",
+      "expectMarkings": [
+        "garden.contact"
+      ]
+    }
+  ]
+}
