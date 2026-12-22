@@ -929,7 +929,7 @@ fn recentKey(area: string, page: string): string = `${area.length}:${area}${page
 fn namesItself(pin: Applet, items: Choice[]): bool = items.filter(item => pin.pageIds.includes(item.id) and navTerm(item.label, item.owner).trim().toLowerCase() == navTerm(pin.label, pin.id).trim().toLowerCase()).length > 0
 
 fn wideWord(word: string): bool = word.length + word.toLowerCase().split("m").length + word.toLowerCase().split("w").length > 13
-fn tileWidth(names: string[]): string = names.filter(name => name.split(" ").filter(word => wideWord(word)).length > 0).length > 0 ? "48%" : "31%"
+fn tileWidth(names: string[]): string = names.filter(name => name.length > 24 or name.split(" ").filter(word => wideWord(word)).length > 0).length > 0 ? "48%" : "31%"
 
 component SpaceRail
   props
