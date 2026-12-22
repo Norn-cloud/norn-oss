@@ -16,7 +16,6 @@ export async function buildQualityWorkflow(builder: Pick<Builder, "run" | "get">
   ] as const) {
     await model("quality/object/+", "save", { name })
     const path = "quality/object/" + name
-    await model(path + "/implements/+", "create", { interface: "core.Process" })
     await model(path + "/field/+", "add", { name: field, kind: "int" })
   }
   await edit("refusal/+", { id: "low_score", label: "Score below minimum", message: "Increase the inspection score." })
@@ -117,7 +116,7 @@ export async function checkStudioActions() {
     const guard = await builder.get("declarations", "quality/action/review/guards/0", "")
     await assert.rejects(
       builder.submit(guard, "validate", { condition: 'inspection.status == "unknown"' }),
-      /Refuse when \[19–20\] == .*NORN-V2-TYPE/,
+      /Refuse when \[19–20\] == · A condition compares values that do not match/,
     )
     assert.equal((await builder.get("declarations", guard.item, "")).stamp, guard.stamp)
     await builder.run(

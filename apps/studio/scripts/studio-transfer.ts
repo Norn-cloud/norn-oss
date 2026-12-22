@@ -64,7 +64,7 @@ function portable(app: AppDesign): PortableApp {
     }))
     : app.destinations
   return structuredClone({
-    kind:app.kind, accent:app.accent, size:app.size, ...(app.titleField === undefined ? {} : {titleField:app.titleField}),
+    kind:app.kind, accent:app.accent, size:app.size, ...(app.identity === undefined ? {} : {identity:app.identity}), ...(app.titleField === undefined ? {} : {titleField:app.titleField}),
     ...(app.summaryField === undefined ? {} : {summaryField:app.summaryField}), ...(app.history === undefined ? {} : {history:app.history}),
     ...(app.icon === undefined ? {} : {icon:app.icon}), ...(app.blocks === undefined ? {} : {blocks:app.blocks}),
     ...(app.views === undefined ? {} : {views:app.views}), ...(app.vocabulary === undefined ? {} : {vocabulary:app.vocabulary}),

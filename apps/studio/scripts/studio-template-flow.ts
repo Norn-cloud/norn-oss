@@ -157,7 +157,7 @@ function graphFor(app:Active["app"],actions:ReturnType<typeof pageActions>,info:
     return connector(from,to,type,selected)
   })
   return {title:app.title+" workflow",facts,caption:"Template-defined actions and checks · Arrows show possible handoffs. The engine determines what can run.",width,
-    height:Math.max(...nodes.map(node=>node.y+node.height))+top,selected,empty:actions.length===0,canConnect:false,nodes,edges}
+    height:Math.max(...nodes.map(node=>node.y+node.height))+top,selected,empty:actions.length===0,nodes,edges}
 }
 
 export function templateWorkflow(f:Form,ctx:Active) {

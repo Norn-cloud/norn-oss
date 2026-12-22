@@ -1,6 +1,7 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import assert from "node:assert/strict"
 import { createPublicKey, verify } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -211,17 +212,15 @@ async function setup(host: Host) {
   await alex.run("views","+","save",{key:"large",label:"High value",stage:"",condition1_field:"amount",condition1_operator:"gt",condition1_value:"100"})
   await alex.run("vocabulary","record","save",{en:"the expense",fr:"la dépense",es:"el gasto",ar:"المصروف"})
   assert.equal((await alex.get("rules","positive")).vocabulary[0]?.ar,"المصروف")
-  const link = "connect/pending/draft"
+  const link = "path/pending"
   const pendingLink = await alex.get("workflow",link)
   assert.equal(pendingLink.fields.find(f => f.key === "from")?.value,"pending")
-  assert.equal(pendingLink.fields.find(f => f.key === "to")?.value,"draft")
-  assert.equal(pendingLink.graphs[0]?.edges.filter(edge => edge.active).length,2)
-  await assert.rejects(alex.get("workflow","connect/missing/draft"),/two existing stages/)
-  await assert.rejects(alex.get("workflow","connect/pending/pending"),/two existing stages/)
-  await assert.rejects(alex.run("workflow",link,"save",{label:"Return",to:"approved"}),/value of to/)
+  assert(pendingLink.path?.cards.some(card => card.id === link && card.form === "open"))
+  assert((await alex.get("workflow","path/missing")).path?.cards.every(card => card.form !== "open" || card.icon === "plus"))
+  await assert.rejects(alex.run("workflow",link,"save",{label:"Return",to:""}),/Choose where the record goes/)
   assert.equal((await alex.get("workflow")).stamp,pendingLink.stamp)
-  await alex.run("workflow",link,"save",{label:"Return",key:"return_draft",role:"reviewer",independent:"yes"})
-  await alex.run("workflow","connect/approved/draft","save",{label:"Reopen",key:"reopen",role:"reviewer",task:"no"})
+  await alex.run("workflow",link,"save",{label:"Return",key:"return_draft",to:"Draft",role:"reviewer",independent:"yes"})
+  await alex.run("workflow","path/approved","save",{label:"Reopen",key:"reopen",to:"draft",role:"reviewer",task:"no"})
   assert.equal((await alex.get("workflow","reopen")).fields.find(f=>f.key==="task")?.value,"no")
   await alex.run("data","field/name","save",{column:"memo",transform:"trim"})
   await alex.run("data","+","save",{label:"Normalize",operation:"upper",field:"name"})
@@ -243,11 +242,10 @@ async function setup(host: Host) {
   assert.match(ruleTest.lines[2]!,/Plane → PLANE/)
   assert.equal((await alex.run("data","?","check",{csv})).samples[0]?.steps[0]?.value,"train → TRAIN")
   await alex.run("data","step/normalize","save",onlyLarge)
-  for (const id of ["condition","skip","join"]) {
-    const dataStep=await alex.get("data",id+"/normalize")
-    assert.equal(dataStep.item,"step/normalize")
-    assert.equal(dataStep.fields.find(field=>field.key==="when1_value")?.value,"135")
-  }
+  const guarded=await alex.get("data","step/normalize")
+  assert.equal(guarded.fields.find(field=>field.key==="when1_value")?.value,"135")
+  const shown=guarded.path!.cards.find(card=>card.id==="step/normalize")!
+  assert(["Only if","Skipped rows","Held rows"].every(label=>shown.facts.some(fact=>fact.label===label)),"a conditional step shows its condition and what happened to the sample")
   const normalized=await alex.run("data","?","check",{csv:rows})
   assert.match(normalized.samples[0]?.steps[0]?.value??"",/Skipped/)
   assert.equal(normalized.samples[2]?.steps.length,1)
@@ -697,7 +695,7 @@ async function setup(host: Host) {
 }
 
 export async function studioFixture(shared:boolean,definitions=join(import.meta.dir,"../exact"),gateway?:StudioGateway,web?:string) {
-  const home = await mkdtemp(join(tmpdir(),"studio-authoring-"))
+  const home = ownedScratch(join(tmpdir(),"studio-authoring-"))
   const assets = web ?? join(home,"web")
   if (!web) await mkdir(assets)
   const account = shared ? accountService(home,gateway) : undefined

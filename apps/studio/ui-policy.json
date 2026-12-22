@@ -33,12 +33,13 @@
     "TypeMappings",
     "OntologyMap",
     "FlowDiagram",
-    "PipelineShowcase",
+    "Graph",
     "ProvenanceWeave",
     "ReviewWire"
   ],
   "content": [
     "OrgMark",
+    "Identity",
     "EvidenceMap"
   ],
   "brandMarks": [

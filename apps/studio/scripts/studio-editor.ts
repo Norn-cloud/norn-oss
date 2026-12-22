@@ -8,7 +8,8 @@ import { releaseGroup } from "./studio-impact-view.ts"
 import type { ImpactSession } from "./studio-impact.ts"
 import { entry, fieldValue, form, choice, quantity, type Context, type Form } from "./studio-form.ts"
 import { ontologyEditor } from "./studio-domain-editor.ts"
-import { modelFields, modelWorkflow } from "./studio-model.ts"
+import { modelFields } from "./studio-model.ts"
+import { modelWorkflow } from "./studio-flow.ts"
 import { groups } from "./studio-groups.ts"
 import { decisions } from "./studio-decisions.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
@@ -19,7 +20,7 @@ import { templateWorkflow } from "./studio-template-flow.ts"
 import { declarations } from "./studio-behavior.ts"
 import { modelRules } from "./studio-rules.ts"
 import { layoutPreview } from "../exact/layout-preview.ts"
-import { workflowGraph } from "../exact/flow-graph.ts"
+import { dataGraph } from "../exact/data-graph.ts"
 import { scenarios } from "./studio-tests.ts"
 import { views } from "./studio-views.ts"
 import { vocabulary, pruneVocabulary } from "./studio-vocabulary.ts"
@@ -224,13 +225,13 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   }
   const f = form(panel)
   const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
-  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,()=>store.compilation(project))
+  if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
   else if (app && section !== "apps") {
-    const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,source:definitions}
+    const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app,objectOnly:!!selectedObject}
     if (section === "access") access(f,selected,active.blueprint,store.previousAccess(editor.id,stamp))
@@ -240,19 +241,19 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     else if (!records && section === "rules") {
       templateRules(f,selected)
       panel.terms = [{id:"amount",kind:"money",flag:true}]
-    } else if (!records && section === "workflow") templateWorkflow(f,selected)
+    } else if (section === "workflow") records ? modelWorkflow(f,selected,(key,state)=>store.recordCase(editor,stamp,app.id,key,state)) : templateWorkflow(f,selected)
     else show(f,selected)
     if (["model","workflow","rules","roles","source"].includes(section)) {
       const consumers=designs.filter(d=>d.source===app.source).map(d=>d.title)
-      f.note("Company object · "+app.name+(consumers.length ? " · Changes apply to "+consumers.join(", ") : " · No apps yet"))
+      if (section!=="workflow") f.note("Company object · "+app.name+(consumers.length ? " · Changes apply to "+consumers.join(", ") : " · No apps yet"))
     }
     if (records && (section === "blocks" || section === "page"))
       panel.layouts.push(layoutPreview(app,section === "blocks" ? panel.item : ""))
-    if ((records && section === "workflow") || section === "data") panel.graphs.push(
-      workflowGraph(app,section,panel.item,designs.find(source => source.id === app.feed?.app),editor.assign && !stale))
+    if (section === "data") panel.path = dataGraph(app,designs.find(source => source.id === app.feed?.app))
     if (records && (section === "workflow" || section === "rules" || section === "views" || section === "data")) panel.terms = [
       ...app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required})),
       ...app.model.steps.map(step => ({id:step.key,kind:"step",flag:step.independent})),
+      ...(section === "workflow" ? [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => ({id:stage,kind:"stage",flag:false})) : []),
       {id:panel.item,kind:"current",flag:false},
     ]
   } else apps(f,ctx)
@@ -277,7 +278,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       else store.save(editor,stamp,project)
     }
     return {ok:true,outcome:result.outcome ?? "",stopped:result.stopped ?? "",observed:result.observed ?? "",checks:result.checks ?? [],message:result.message ?? "Saved to your draft.",app:result.app ?? panel.app,
-      section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],samples:result.samples ?? [],restart:result.restart ?? false}
+      section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],samples:result.samples ?? [],trace:result.trace ?? [],restart:result.restart ?? false}
   }
   return {panel,submit}
 }

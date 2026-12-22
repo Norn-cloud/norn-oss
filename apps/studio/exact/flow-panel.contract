@@ -1,0 +1,301 @@
+use glyph, glyphDir, IconSmall, IconControl, Writing from "./controls.contract"
+use OptionPicker, PickItem, vizColor, tagInk from "./registry.contract"
+use StudioInput, StudioTerm, StudioLink, StudioPress, StudioText, StudioChoice from "./intent.contract"
+use DecisionRow from "./decision.contract"
+use GraphInput, GraphMark, GraphCard, GraphFact, GraphLink, GraphFork from "./graph.contract"
+
+shape TraceValue
+  label: string
+  value: string
+
+shape TraceStep
+  id: string
+  label: string
+  person: string
+  role: string
+  outcome: string
+  code: string
+  rule: string
+  reason: string
+  from: string
+  to: string
+  before: string
+  version: string
+  values: TraceValue[]
+
+shape FlowCase
+  id: string
+  label: string
+  detail: string
+  tag: string
+
+fn flowWord(raw: string): string = raw == "Who" ? t("Who") : raw == "Status" ? t("Status") : raw == "Rule" ? t("Rule") : raw == "Rules" ? t("Rules") : raw == "Requester" ? t("Requester") : raw == "Excluded" ? t("Excluded") : raw == "Only if" ? t("Only if") : raw == "Conditions" ? t("Conditions") : raw == "Start" ? t("Start") : raw == "Approval" ? t("Approval") : raw == "Step" ? t("Step") : raw == "Back to" ? t("Back to") : raw == "Continues in" ? t("Continues in") : raw == "If refused, stays in" ? t("If refused, stays in") : raw == "If refused, nothing is saved" ? t("If refused, nothing is saved") : raw == "Choose where it goes" ? t("Choose where it goes") : raw == "New record" ? t("New record") : raw == "New step" ? t("New step") : raw == "Add step" ? t("Add step") : raw
+fn flowFact(fact: GraphFact): GraphFact = GraphFact(fact, label=flowWord(fact.label), value=flowWord(fact.value))
+fn flowCard(node: GraphCard): GraphCard = GraphCard(node, foot=flowWord(node.foot), title=flowWord(node.title), lead=flowWord(node.lead), tag=flowWord(node.tag), facts=node.facts.map(f => flowFact(f)))
+fn insertWord(id: string, name: string): string = id == "" ? "" : id.startsWith("before/") ? t("Insert a step before {name}", name=name) : t("Insert a step after {name}", name=flowWord(name))
+fn flowWords(graph: GraphInput): GraphInput = GraphInput(graph, cards=graph.cards.map(n => flowCard(n)), links=graph.links.map(l => GraphLink(l, insertLabel=insertWord(l.insert, l.insertLabel))), forks=graph.forks.map(f => GraphFork(f, insertLabel=insertWord(f.insert, f.insertLabel))))
+
+fn stopText(step: TraceStep): string = step.code == "permission_denied" ? t("{name} does not have the role this step needs.", name=step.person) : step.code == "independent_step" ? t("{name} created or last changed this record, so someone else must do this.", name=step.person) : step.code == "route_condition" ? t("The sample values do not match when this step may run.") : step.code == "missing_field" ? t("A required value is empty.") : step.reason
+fn traceTone(step: TraceStep): string = step.outcome == "allowed" ? "emerald" : "rose"
+fn traceMarks(trace: TraceStep[]): GraphMark[] = reached(trace).map(s => GraphMark(id=s.id, tone=traceTone(s), icon=(s.outcome == "allowed" ? "checkmark" : "close"))).concat(reached(trace).map(s => GraphMark(id=("in/" + s.id), tone="emerald", icon=""))).concat(reached(trace).map(s => GraphMark(id=((s.outcome == "allowed" ? "end/" : "refused/") + s.id), tone=traceTone(s), icon=""))).concat(reached(trace).filter(s => s.outcome == "allowed").map(s => GraphMark(id=("out/" + s.id), tone="emerald", icon="")))
+fn reached(trace: TraceStep[]): TraceStep[] = trace.filter(s => s.outcome != "waiting")
+
+component FlowField
+  props
+    field: StudioInput
+    label: string
+    choices: StudioChoice[]
+    typed: bool
+    empty: string
+    changeValue: action
+    busy: bool
+  action picked(id: string)
+    changeValue(field.index, id)
+  action flipped(on: bool)
+    changeValue(field.index, on ? "yes" : "no")
+  view
+    row gap="space.lg" align-items="center" min-width=0 min-height=44
+      text label font="type.row" color="ink.muted" width=104 flex-shrink=0 overflow-wrap="anywhere"
+      column flex=1 min-width=0
+        if field.options.length == 2 and field.options.filter(o => o.id == "yes").length == 1
+          input type="checkbox" checked=(field.value == "yes") change=flipped disabled=busy aria-label=label width=18 height=18 testId=("studio-field-" + field.key)
+        else if choices.length > 0
+          OptionPicker(items=choices.map(c => PickItem(id=c.id, label=c.label, note="")), selected=field.value, label=label, empty=empty, entry=true, optional=false, typed=typed, busy=busy, hintId="", pick=picked, tid=("step-" + field.key))
+        else
+          input class=StudioText value=field.value input=changeValue(field.index) aria-label=label placeholder=empty disabled=busy testId=("studio-field-" + field.key)
+
+component StepPanel
+  props
+    fields: StudioInput[]
+    terms: StudioTerm[]
+    checks: DecisionRow[]
+    fresh: bool
+    changeValue: action
+    openRule: action
+    explain: bool
+    toggleExplain: action
+    busy: bool
+  state adding = false
+  derive guards = fields.filter(f => f.key.startsWith("when") and f.key.endsWith("_field"))
+  derive used = guards.filter(f => f.value != "")
+  derive free = first(guards.filter(f => f.value == ""))
+  derive places = terms.filter(term => term.kind == "stage").map(term => StudioChoice(id=term.id, label=stageWord(term.id)))
+  action addGuard
+    match free
+      case some(field)
+        changeValue(field.index, match first(field.options.filter(o => o.id != "")) { case some(o) => o.id, case none => "" })
+      case none
+        adding = false
+  view
+    column gap="space.xs" min-width=0 testId="flow-step"
+      for field in fields.filter(f => f.key == "label") key=field.key
+        FlowField(field=field, label=t("Name"), choices=[], typed=false, empty=t("What people press"), changeValue=changeValue, busy=busy)
+      for field in fields.filter(f => f.key == "initial") key=field.key
+        FlowField(field=field, label=t("Starts in"), choices=[], typed=false, empty="", changeValue=changeValue, busy=busy)
+      for field in fields.filter(f => f.key == "history") key=field.key
+        FlowField(field=field, label=t("Keep a timeline"), choices=[], typed=false, empty="", changeValue=changeValue, busy=busy)
+      for field in fields.filter(f => f.key == "role") key=field.key
+        FlowField(field=field, label=t("Who"), choices=field.options, typed=false, empty=t("Choose a role"), changeValue=changeValue, busy=busy)
+      for field in fields.filter(f => f.key == "from") key=field.key
+        FlowField(field=field, label=t("From"), choices=field.options, typed=false, empty=t("Name this stage"), changeValue=changeValue, busy=busy)
+      for field in fields.filter(f => f.key == "to") key=field.key
+        FlowField(field=field, label=t("To"), choices=(field.options.length > 0 ? field.options : places), typed=(field.options.length == 0), empty=t("Choose or name a stage"), changeValue=changeValue, busy=busy)
+      for field in fields.filter(f => f.key == "independent") key=field.key
+        FlowField(field=field, label=t("Someone else"), choices=[], typed=false, empty="", changeValue=changeValue, busy=busy)
+      for field in fields.filter(f => f.key == "task") key=field.key
+        FlowField(field=field, label=t("Show as a task"), choices=[], typed=false, empty="", changeValue=changeValue, busy=busy)
+      for field in fields.filter(f => f.key == "after") key=field.key
+        FlowField(field=field, label=t("Afterwards"), choices=field.options.map(o => StudioChoice(o, label=(o.id == "queue" ? t("Back to the queue") : t("Stay on the record")))), typed=false, empty="", changeValue=changeValue, busy=busy)
+      if guards.length > 0
+        column gap="space.sm" min-width=0 padding="space.md 0"
+          row gap="space.lg" align-items="center" min-width=0
+            text t("Only if") font="type.row" color="ink.muted" width=104 flex-shrink=0
+            if used.length == 0
+              text t("Always") font="type.row" color="ink.primary" flex=1
+            else
+              view flex=1
+            match free
+              case some(field)
+                button class=StudioLink press=addGuard disabled=busy testId="step-add-condition"
+                  image glyph("plus") class=IconSmall color="ink.muted" aria-hidden=true
+                  text t("Condition") font="type.row"
+              case none
+                view display="none"
+          for guard in used key=guard.key
+            StepCondition(guard=guard, fields=fields, terms=terms, changeValue=changeValue, busy=busy)
+    if checks.length > 0 and !fresh
+      column gap=0 min-width=0 testId="flow-refusals"
+        button id="flow-refusals-toggle" class=StudioLink press=toggleExplain aria-expanded=explain padding="8px 0" min-height=44 testId="flow-refusals-toggle"
+          text t("Refused unless") font="type.strong" color="ink.primary" flex=1 min-width=0
+          text formatNumber(checks.filter(c => c.scope != "Stage").length, "decimal") font="type.meta" color="ink.muted"
+          image glyph("dropdown") class=IconControl rotate=(explain ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
+        for check in checks.filter(c => explain and c.scope != "Stage") key=check.id
+          if check.section == "rules"
+            button class=StudioLink press=openRule(check.item) disabled=busy padding="8px 0" border-radius=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId=("flow-rule-" + check.item)
+              text check.requirement font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+              text t("Rule") font="type.meta" color="ink.muted" flex-shrink=0
+              image glyph("external") class=IconSmall color="ink.muted" aria-hidden=true
+          else
+            row gap="space.md" align-items="center" min-height=36 padding="4px 0" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
+              text checkText(check) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
+
+fn stageWord(key: string): string = key.slice(0, 1).toUpperCase() + key.slice(1).split("_").join(" ")
+fn checkText(check: DecisionRow): string = check.id == "duty" ? t("The person has the role: {name}", name=check.requirement) : check.id == "independent" ? t("The person did not create or last change the record") : check.requirement
+fn signWord(id: string): string = id == "present" ? t("has a value") : id == "eq" ? t("is") : id == "ne" ? t("is not") : id == "gt" ? t("is above") : id == "ge" ? t("is at least") : id == "lt" ? t("is below") : t("is at most")
+fn kindOf(terms: StudioTerm[], key: string): string = match first(terms.filter(term => term.id == key and term.kind != "step" and term.kind != "stage")) { case some(term) => term.kind, case none => "text" }
+fn signFits(kind: string, id: string): bool = kind == "int" or id == "eq" or id == "ne" or (kind == "text" and id == "present")
+
+component StepCondition
+  props
+    guard: StudioInput
+    fields: StudioInput[]
+    terms: StudioTerm[]
+    changeValue: action
+    busy: bool
+  derive base = guard.key.slice(0, guard.key.length - 5)
+  derive kind = kindOf(terms, guard.value)
+  derive sign = match first(fields.filter(f => f.key == base + "operator")) { case some(f) => f.value, case none => "" }
+  action drop
+    changeValue(guard.index, "")
+  action chooseField(id: string)
+    changeValue(guard.index, id)
+  action chooseSign(id: string)
+    match first(fields.filter(f => f.key == base + "operator"))
+      case some(field)
+        changeValue(field.index, id)
+      case none
+        drop()
+  view
+    row gap="space.xs" align-items="center" min-width=0
+      column flex=1.2 min-width=0
+        OptionPicker(items=guard.options.filter(o => o.id != "").map(o => PickItem(id=o.id, label=o.label, note="")), selected=guard.value, label=t("Field"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseField, tid=("step-" + base + "field"))
+      for field in fields.filter(f => f.key == base + "operator") key=field.key
+        column flex=1 min-width=0
+          OptionPicker(items=field.options.filter(o => signFits(kind, o.id)).map(o => PickItem(id=o.id, label=signWord(o.id), note="")), selected=field.value, label=t("Comparison"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("step-" + base + "operator"))
+      if sign != "present"
+        for field in fields.filter(f => f.key == base + "value") key=field.key
+          ConditionValue(field=field, kind=kind, changeValue=changeValue, busy=busy)
+      button class=StudioLink press=drop disabled=busy aria-label=t("Remove condition") width=32 min-height=32 padding=0 justify-content="center" flex-shrink=0 testId=("step-" + base + "remove")
+        image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
+
+component ConditionValue
+  props
+    field: StudioInput
+    kind: string
+    changeValue: action
+    busy: bool
+  action choose(id: string)
+    changeValue(field.index, id)
+  view
+    column flex=1 min-width=0
+      if kind == "bool"
+        OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=field.value, label=t("Value"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=choose, tid=("step-" + field.key))
+      else if kind == "date"
+        input class=StudioText appearance="none" type="date" value=field.value input=changeValue(field.index) aria-label=t("Value") disabled=busy testId=("studio-field-" + field.key)
+      else
+        input class=StudioText inputmode=(kind == "int" ? "numeric" : "text") value=field.value input=changeValue(field.index) aria-label=t("Value") disabled=busy testId=("studio-field-" + field.key)
+
+component RunPanel
+  props
+    fields: StudioInput[]
+    trace: TraceStep[]
+    cases: FlowCase[]
+    selected: string
+    running: bool
+    busy: bool
+    canKeep: bool
+    changeValue: action
+    run: action
+    openCase: action
+    pickStep: action
+  derive last = match first(sortBy(trace.filter(s => s.outcome != "waiting"), (s, i) => i, "desc")) { case some(s) => s.id, case none => "" }
+  view
+    column gap="space.xl" min-width=0 testId="flow-run"
+      column gap="space.xs" min-width=0
+        text t("Test run") font="type.stat" role="heading" aria-level=1
+        text t("Runs the real steps on a sample record. Nothing is saved.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      column gap="space.xs" min-width=0
+        for field in fields.filter(f => f.key == "try.through") key=field.key
+          FlowField(field=field, label=t("Run through"), choices=field.options, typed=false, empty="", changeValue=changeValue, busy=busy)
+        for field in fields.filter(f => f.key.startsWith("try.value.")) key=field.key
+          FlowField(field=field, label=field.label, choices=field.options.map(o => StudioChoice(o, label=(o.id == "true" ? t("Yes") : t("No")))), typed=false, empty=field.hint, changeValue=changeValue, busy=busy)
+      row gap="space.md" align-items="center" flex-wrap="wrap"
+        button class=StudioPress press=run("trace") disabled=busy background-color="action.fill" color="action.text" testId="flow-run-start"
+          text (running ? t("Running…") : t("Run"))
+        if canKeep and trace.length > 0
+          button class=StudioPress press=run("keep") disabled=busy testId="flow-run-keep"
+            text t("Save as test")
+      column gap="space.md" min-width=0
+        text t("Steps") font="type.strong" role="heading" aria-level=2
+        column gap=0 min-width=0 border-width=1 border-style="solid" border-color="line.hairline" border-radius="radius.well" overflow="hidden" role="status"
+          for step, at in shownSteps(trace, fields) key=step.id
+            RunStep(step=step, first=(at == 0), open=(step.id == (selected == "" ? last : selected)), person=first(fields.filter(f => f.key == "try.who." + (step.id == "@" ? "create" : step.id))), changeValue=changeValue, busy=busy, pick=pickStep)
+      if cases.length > 0
+        column gap="space.sm" min-width=0 testId="flow-cases"
+          row align-items="center" gap="space.md"
+            text t("Saved tests") font="type.strong" role="heading" aria-level=2 flex=1
+            button class=StudioLink press=run("cases") disabled=busy testId="flow-run-cases"
+              text t("Run all") font="type.row"
+          for item in cases key=item.id
+            button class=StudioLink press=openCase(item.id) disabled=busy padding="8px 0" border-radius=0 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" testId=("flow-" + item.id)
+              if item.tag != ""
+                image glyph(item.tag == "Matched" ? "checkmark" : "close") class=IconControl color=(item.tag == "Matched" ? "ink.emerald" : "ink.rose") aria-hidden=true
+              column flex=1 min-width=0 gap=2
+                text item.label font="type.row" color="ink.primary" overflow-wrap="anywhere"
+                text item.detail font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if item.tag != ""
+                text (item.tag == "Matched" ? t("Passed") : t("Changed")) font="type.meta" color=(item.tag == "Matched" ? "ink.emerald" : "ink.rose")
+
+fn shownSteps(trace: TraceStep[], fields: StudioInput[]): TraceStep[] = trace.length > 0 ? trace : fields.filter(f => f.key.startsWith("try.who.")).map(f => TraceStep(id=(f.key == "try.who.create" ? "@" : f.key.slice(8)), label=f.label, person="", role="", outcome="", code="", rule="", reason="", from="", to="", before="", version="", values=[]))
+
+component RunStep
+  props
+    step: TraceStep
+    first: bool
+    open: bool
+    person: option<StudioInput>
+    changeValue: action
+    pick: action
+    busy: bool
+  view
+    column min-width=0 border-top-width=(first ? 0 : 1) border-top-style="solid" border-top-color="line.hairline" background-color=(open and step.outcome != "" ? "surface.subtle" : "transparent")
+      row gap="space.md" align-items="center" min-width=0 padding="6px 12px" min-height=48
+        image glyph(step.outcome == "allowed" ? "checkmark" : step.outcome == "refused" ? "close" : "circle") class=IconControl color=(step.outcome == "allowed" ? "ink.emerald" : step.outcome == "refused" ? "ink.rose" : "ink.muted") aria-hidden=true
+        button class=StudioLink press=pick(step.id) aria-expanded=open flex=1 padding="4px 0" testId=("flow-run-" + step.id)
+          text flowWord(step.label) font="type.strong" color=(step.outcome == "waiting" ? "ink.muted" : "ink.primary") min-width=0 overflow-wrap="anywhere"
+        match person
+          case some(field)
+            column width=128 min-width=0 flex-shrink=0
+              PersonPick(field=field, changeValue=changeValue, busy=busy)
+          case none
+            text step.person font="type.row" color="ink.muted"
+      if open and step.outcome != ""
+        column gap="space.sm" min-width=0 padding="0 12px 12px 34px" testId="flow-run-detail"
+          if step.outcome == "waiting"
+            text t("Not reached. An earlier step stopped the run.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+          else
+            RunLine(label=t("In"), value=(step.from == "" ? step.values.map(v => v.label + " " + v.value).join(" · ") : step.from + " · " + t("version") + " " + step.before))
+            if step.outcome == "allowed"
+              RunLine(label=t("Out"), value=(step.to + " · " + t("version") + " " + step.version))
+            else
+              RunLine(label=t("Out"), value=(step.from == "" ? t("Nothing is saved") : t("Stays in {name}", name=step.from)))
+              RunLine(label=t("Why"), value=stopText(step))
+
+component PersonPick
+  props
+    field: StudioInput
+    changeValue: action
+    busy: bool
+  action picked(id: string)
+    changeValue(field.index, id)
+  view
+    OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note="")), selected=field.value, label=(t("Who") + " · " + field.label), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=picked, tid=("run-" + field.key))
+
+component RunLine
+  props
+    label: string
+    value: string
+  view
+    row gap="space.md" align-items="flex-start" min-width=0
+      text label font="type.meta" color="ink.muted" width=32 flex-shrink=0 padding-top=1
+      text value font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"

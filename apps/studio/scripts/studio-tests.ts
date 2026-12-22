@@ -1,4 +1,4 @@
-import type { AppStep, DecisionCase, ScenarioAction } from "../exact/blueprint.ts"
+import type { DecisionCase, ScenarioAction } from "../exact/blueprint.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { safeName } from "./studio-project.ts"
@@ -10,16 +10,6 @@ function participants({app,project,people}: Active) {
   return people.map(person => ({
     id:person.id,name:person.name,roles:effective.filter(g => g.source === app.source && g.user === person.id).map(g => g.role),
   }))
-}
-
-export function testPath(ctx: Active, target: AppStep) {
-  const {app} = ctx
-  const actors = participants(ctx)
-  const cases = sampleScenario(app,actors,target)
-  const lines = runScenario(app,cases,actors)
-  const input = cases[0]!.values
-  return {readOnly:true,lines:[app.model.fields.map(f => f.label + " = " + input[f.key]).join(" · "),...lines],
-    message:"Reached " + names(target.to) + " using the draft assignments. No records saved."}
 }
 
 export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:string,state:"matched"|"changed"|"unavailable")=>void) {

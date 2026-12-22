@@ -41,6 +41,7 @@ export const WorkClockSchema = Schema.Struct({
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value)),
 })
 export type WorkClock = typeof WorkClockSchema.Type
+const Identity = Schema.Struct({icon:Schema.optional(Text),tone:Schema.optional(Text)})
 const RecordInt = Schema.Number.check(Schema.isInt(),Schema.isBetween({minimum:-recordIntLimit,maximum:recordIntLimit}))
 
 export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool})
@@ -114,7 +115,7 @@ export type LegacyBlueprint = Mutable<typeof LegacyBlueprintSchema.Type>
 
 export const AppProjectionSchema = Schema.Struct({...projectionFields,source:Text})
 export type AppProjection = Mutable<typeof AppProjectionSchema.Type>
-export const CompanyObjectSchema = Schema.Struct({source:Text,name:Text,nativeLabel:Schema.optional(Text),kind:Kind,history:Schema.optional(Bool),model:RecordModelSchema,bindings:Schema.Record(Text,Text)})
+export const CompanyObjectSchema = Schema.Struct({source:Text,name:Text,nativeLabel:Schema.optional(Text),identity:Schema.optional(Identity),kind:Kind,history:Schema.optional(Bool),model:RecordModelSchema,bindings:Schema.Record(Text,Text)})
 export type CompanyObject = Mutable<typeof CompanyObjectSchema.Type>
 export const CompanyDutySchema = Schema.Struct({id:Text,label:Text})
 export type CompanyDuty = Mutable<typeof CompanyDutySchema.Type>
@@ -185,7 +186,7 @@ export const DraftObjectSchema = Schema.Struct({
   ...members,implements:strings,extends:optional(text),consumption:optional(Schema.Literals(["unrestricted","affine","linear"])),
   unique:Schema.Array(strings),namingSeries:optional(DraftSeriesSchema),ownedRows:Schema.Array(DraftCollectionSchema),
   distinctFrom:optional(Schema.Array(Schema.Struct({target:text,reason:text}))),
-  title:optional(text),description:optional(text),titleProperty:optional(text),summaryColumns:optional(strings),
+  identity:optional(Identity),title:optional(text),description:optional(text),titleProperty:optional(text),summaryColumns:optional(strings),
   presentation:optional(Schema.Record(text,display)),
   catalog:optional(Schema.Struct({tier:Schema.Literals(["config","master"]),action:text,rows:Schema.Array(Schema.Struct({key:text,fields:Schema.JsonObject}))})),
   lifecycle:optional(Schema.Struct({states:strings,initial:text,endings:optional(Schema.Record(text,Schema.Literals(["completed","compensated","cancelled","breached_visible","resting"])))})),
@@ -213,7 +214,7 @@ export const BlueprintSchema = Schema.Struct({domains:Schema.optional(Schema.Arr
 export type Blueprint = Mutable<typeof BlueprintSchema.Type>
 
 export const PortableAppSchema = Schema.Struct({
-  kind:Kind,accent:Accent,size:Schema.Number,titleField:Schema.optional(Text),summaryField:Schema.optional(Text),
+  kind:Kind,accent:Accent,size:Schema.Number,identity:Schema.optional(Identity),titleField:Schema.optional(Text),summaryField:Schema.optional(Text),
   history:Schema.optional(Bool),icon:Schema.optional(Text),blocks:Schema.optional(Schema.Array(PageBlockSchema)),
   views:Schema.optional(Schema.Array(RecordViewSchema)),vocabulary:Schema.optional(Schema.Array(AppTermSchema)),
   model:LegacyModelSchema,pipeline:Schema.Union([DataPipelineSchema,Schema.Null]),

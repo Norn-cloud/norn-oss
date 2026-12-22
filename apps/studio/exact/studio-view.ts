@@ -3,6 +3,7 @@ import type { AppTerm } from "./blueprint.ts"
 import type { AccessPage } from "./access-matrix.ts"
 import type { LayoutPreview } from "./layout-preview.ts"
 import type { FlowGraph } from "./flow-graph.ts"
+import type { GraphInput } from "./graph.ts"
 
 export type MappingSample = { source: ReviewSource; line: string; reference: string; error: string; steps: ReviewReading[] }
 export type DecisionRow = {
@@ -22,6 +23,11 @@ export type ActionCheck = Selection & { id: string; kind: string; name: Said; re
 export type ActionPart = { id: string; group: string; label: Said; detail: Said }
 export type ActionPerson = { id: string; label: Said }
 export type ActionOverview = { item: string; label: string; people: ActionPerson[]; checks: ActionCheck[]; parts: ActionPart[] }
+
+export type TraceStep = {
+  id: string; label: string; person: string; role: string; outcome: "allowed" | "refused" | "waiting"
+  code: string; rule: string; reason: string; from: string; to: string; before: string; version: string; values: { label: string; value: string }[]
+}
 
 export type Term = { id: string; kind: string; flag: boolean }
 export type Selection = { app: string; section: string; item: string }
@@ -43,6 +49,8 @@ export type StudioPanel = Selection & {
   releaseGroups?: ReleaseGroup[]
   starters?: Entry[]
   actionOverview?: ActionOverview | null
+  path?: GraphInput | null
+  cases?: Entry[]
   stamp: string
   release: string
   state: string
@@ -70,4 +78,4 @@ export type StudioPanel = Selection & {
   testing: string
 }
 export type { StudioAction } from "./studio-boundary.ts"
-export type Outcome = Selection & { outcome:string; stopped:string; observed:string; checks:Entry[]; ok: boolean; message: string; lines: string[]; samples: MappingSample[]; restart: boolean }
+export type Outcome = Selection & { outcome:string; stopped:string; observed:string; checks:Entry[]; ok: boolean; message: string; lines: string[]; samples: MappingSample[]; trace?: TraceStep[]; restart: boolean }

@@ -1,5 +1,6 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import { afterEach, expect, test } from "bun:test"
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { inlineScripts } from "../scripts/script-policy.ts"
@@ -15,7 +16,7 @@ afterEach(async () => {
 })
 
 async function setup() {
-  const home = await mkdtemp(join(root, "operations-host-"))
+  const home = ownedScratch(join(root, "operations-host-"))
   scratch.push(home)
   const assets = join(home, "assets")
   await mkdir(assets)

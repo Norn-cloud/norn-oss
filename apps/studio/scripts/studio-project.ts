@@ -1,3 +1,4 @@
+import { identityChoice } from "../exact/identity.ts"
 import type { AppDesign, Blueprint, CompanyObject } from "../exact/blueprint.ts"
 import { objectGrants, objectPolicy } from "./studio-permissions.ts"
 import { WorkCatalogSchema } from "../exact/studio-boundary.ts"
@@ -223,6 +224,7 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
     safeName(app.title,"title")
     safeName(app.space,"space name",32)
     if (["studio","my work"].includes(app.space.trim().toLowerCase())) throw Error("Use a distinct name for this space.")
+    identityChoice(blueprint.objects.find(object => object.source === app.source)?.identity)
     if (app.icon !== undefined && !appIcons.includes(app.icon)) throw Error("Choose an icon from the app palette.")
     workQueue(app.size)
     if (!["indigo","emerald","amber","violet"].includes(app.accent)) throw Error("Choose a supported color.")

@@ -33,7 +33,6 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
   const flow = app.pipeline!
   const fields = app.kind === "receivables" ? receivableColumns : app.model.fields
   const fieldLabel = (key: string) => fields.find(field => field.key === key)?.label ?? names(key)
-  f.panel.item=f.panel.item.replace(/^(condition|skip|join)\//,"step/")
   const key = f.list("Data","Map incoming columns, apply steps in order, then check rows before importing them from Work.","Pipeline",[
     entry("@",flow.name,"CSV source · key " + flow.keyColumn),
     ...flow.fields.map(m => entry("field/" + m.field,fieldLabel(m.field),m.column + " → " + m.field,m.transform)),
