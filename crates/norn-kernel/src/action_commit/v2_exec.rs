@@ -533,6 +533,7 @@ where
     } else {
         let recorded = host.load(record_key).map_err(super::host_failure)?;
         if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
+            gate.admit_created(&bound)?;
             authorize(&record).map_err(denied)?;
             authority::still_holds(
                 &*host,
@@ -552,6 +553,7 @@ where
         }
         recorded
     };
+    gate.unused_ids(&bound, &claim_reads)?;
     if let Some(basis) = decl.decision_basis.filter(|basis| basis.is_count())
         && mandate::count_status(basis, decl, &bound).is_none()
     {
