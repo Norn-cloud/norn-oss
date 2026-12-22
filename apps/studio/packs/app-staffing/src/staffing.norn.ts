@@ -4,11 +4,11 @@ export const staffing = Norn.domain({
   namespace: "staffing",
   version: "1.0.0",
   scope: ["org", "environment"],
-  access: "staffing.reader",
+  access: "staffing.staffing_reader",
   timezone: "UTC",
 })
 
-export const reader = Norn.access(staffing, { id: "reader", roles: ["staffing_viewer", "staffing_planner", "staffing_recorder"] })
+export const staffingReader = Norn.access(staffing, { id: "staffing_reader", roles: ["staffing_viewer", "staffing_planner", "staffing_recorder"] })
 
 const Day = T.int({ lo: 0, hi: 1000000 })
 const People = T.int({ lo: 0, hi: 60 })
@@ -44,7 +44,7 @@ export const DayOver = Norn.refusal(staffing, { code: "day_over", status: "preco
 
 export const recordVisit = Norn.action(staffing, {
   id: "record_visit",
-  access: "staffing.operations",
+  access: "staffing.staffing_operations",
   produces: { visit: Visit },
   input: { reference: Visit.properties.reference, day: Visit.properties.day, day_over: Visit.properties.day_over },
   decide: ctx => ({ write: { visit: { reference: ctx.input.reference, day: ctx.input.day, day_over: ctx.input.day_over } } }),
@@ -52,7 +52,7 @@ export const recordVisit = Norn.action(staffing, {
 
 export const openDay = Norn.action(staffing, {
   id: "open_day",
-  access: "staffing.operations",
+  access: "staffing.staffing_operations",
   produces: { day: StaffDay },
   input: { date: StaffDay.properties.date, day: StaffDay.properties.day, planned: StaffDay.properties.planned, available: StaffDay.properties.available },
   refusal: [OverAvailable],
@@ -64,7 +64,7 @@ export const openDay = Norn.action(staffing, {
 
 export const setAvailable = Norn.action(staffing, {
   id: "set_available",
-  access: "staffing.operations",
+  access: "staffing.staffing_operations",
   pins: { day: StaffDay },
   input: { available: StaffDay.properties.available },
   refusal: [OverAvailable],
@@ -76,7 +76,7 @@ export const setAvailable = Norn.action(staffing, {
 
 export const setStaff = Norn.action(staffing, {
   id: "set_staff",
-  access: "staffing.operations",
+  access: "staffing.staffing_operations",
   pins: { day: StaffDay },
   input: { planned: StaffDay.properties.planned },
   refusal: [OverAvailable, DayOver],
@@ -91,7 +91,7 @@ export const setStaff = Norn.action(staffing, {
 
 export const setRate = Norn.action(staffing, {
   id: "set_rate",
-  access: "staffing.operations",
+  access: "staffing.staffing_operations",
   produces: { rate: StaffRate },
   input: {
     site: StaffRate.properties.site, visits_per_person: StaffRate.properties.visits_per_person, currency: StaffRate.properties.currency,
@@ -103,8 +103,8 @@ export const setRate = Norn.action(staffing, {
   } } }),
 })
 
-export const operations = Norn.access(staffing, {
-  id: "operations",
+export const staffingOperations = Norn.access(staffing, {
+  id: "staffing_operations",
   grants: { staffing_planner: [setStaff, setAvailable, openDay, setRate], staffing_recorder: [recordVisit] },
 })
 
