@@ -93,6 +93,11 @@
     "collect_dimensions": "r => ensures\n    #![verifier::proof_note(\"dimensions_spec\")]\n    r@ == dimensions_spec(scope),\n    r@.len() >= 1 && r@[0] == (ScopeDimension::Org, scope.org),",
     "proof:dimensions_injective": "proof fn dimensions_injective<T>(a: ScopeDimensions<T>, b: ScopeDimensions<T>)\n        requires dimensions_spec(a) == dimensions_spec(b),\n        ensures a == b,"
   },
+  "crates/norn-cell-rivet/src/ignored_rule.rs": {
+    "@specification": "9b9004ab174bd7a8291761e76c5144fbe9420c56620527d061ebf1c5aba8ded4",
+    "at_open": "result => ensures\n    reported(opening, rule@, match result { Some(line) => Some(line@), None => None }),",
+    "proof:report_adds_nothing_to_the_rule": "proof fn report_adds_nothing_to_the_rule(opening: bool, rule: Seq<char>, a: Option<Seq<char>>, b: Option<Seq<char>>)\n        requires reported(opening, rule, a), reported(opening, rule, b),\n        ensures a == b, a.is_some() ==> a == Some(rule),"
+  },
   "crates/norn-cell/src/history_selection.rs": {
     "@specification": "3040d7a24b070b29ebb5e927eb6b725c3634eb66c834f4fdeaa2645e3d05f4ec",
     "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",

@@ -187,7 +187,7 @@ fn install(store: &mut HostStore, types: &[Value], action: Option<Value>, versio
         String::from_utf8(set).expect("utf-8"),
         format!("saved-input-{version}"),
         json!({}),
-        version,
+        if version == 1 { 1 } else { 12 },
     );
     store
         .install_definitions(model(types), input, Some(version.saturating_sub(1)), SCOPE)
