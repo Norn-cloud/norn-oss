@@ -1,31 +1,40 @@
 name: Performance
 on:
-  workflow_call:
-    inputs:
-      from_release:
-        type: boolean
-        default: false
   workflow_dispatch:
-  schedule:
-    - cron: "37 4 * * *"
-  pull_request:
-    paths:
-      - ".github/workflows/performance.yml"
-      - "benchmarks/performance/**"
-      - "crates/*/examples/*_measure.rs"
 permissions: {}
 jobs:
-  sample:
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: read # Check out the measured revision.
-      actions: read # Read elapsed CI times, without job logs or artifacts from other runs.
     env:
       RUSTUP_TOOLCHAIN: 1.100.0
       CARGO_INCREMENTAL: "0"
-      # A release caller provides an already built CLI. The scheduled job also runs native examples.
-      RELEASE_BUILD: ${{ inputs.from_release == true }}
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo build --locked --release -p norn-cli --bin norn
+          cp target/release/norn norn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine
+          path: norn
+          retention-days: 2
+  measure:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # Check out the measured revision.
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [arenas, sites, history]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,45 +44,15 @@ jobs:
           bun-version: 1.4.5
           no-cache: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: env.RELEASE_BUILD == 'true'
         with:
-          name: cli-release
-          path: dist
-      - name: Verify the release archive
-        if: env.RELEASE_BUILD == 'true'
-        working-directory: dist
-        run: |
-          sha256sum --check SHA256SUMS
-          tar -xzf norn-linux-x86_64.tar.gz norn
-      - name: Build the release workloads
-        if: env.RELEASE_BUILD != 'true'
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          test -x /usr/bin/time || sudo apt-get install -y time
-          cargo build --locked --release -p norn-cli --bin norn
-          cargo build --locked --release -p norn-core -p norn-checker -p norn-tests-runtime -p norn-olap-datafusion \
-            --example core_measure --example checker_measure --example cell_measure --example olap_measure
-      - name: Sample the disposable cell
-        run: |
-          bin=target/release/norn
-          if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
-          bun benchmarks/performance/measure.mjs "$bin" 128 > loopback.json
-      - name: Read recent CI durations
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&status=completed&per_page=50" > ci-runs.json
-      - name: Record metrics
-        run: |
-          args=(target/release/norn target/release/examples)
-          if [[ "$RELEASE_BUILD" == true ]]; then args=(dist/norn); fi
-          bun benchmarks/performance/report.mjs collect "$GITHUB_SHA" "${args[@]}"
-          bun benchmarks/performance/report.mjs summary performance.json >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          name: engine
+      - run: bash benchmarks/memory/run.sh ${{ matrix.case }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: performance-${{ github.sha }}
-          path: performance.json
-          if-no-files-found: error
-          retention-days: 90
-      - name: Check response and SQLite sizes
-        run: bun benchmarks/performance/report.mjs budget performance.json
+          name: result-${{ matrix.case }}
+          path: |
+            benchmarks/memory/*.log
+            benchmarks/memory/*.prof
+            benchmarks/memory/out-*.json
+          retention-days: 7
