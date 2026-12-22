@@ -177,5 +177,5 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     key: "@otherwise", fixed: true, lit: verdict.row === "@otherwise",
     values: { order: { ...fixed(say("Otherwise")), note: say("Allows") }, on: fixed(say("Anything else")), person: fixed(say("Anyone")), ...Object.fromEntries(used.map(field => ["field/" + field.key, { ...fixed(say("Any")), mark: "quiet" as const }])), past: fixed(" "), add: fixed(" ") },
   }
-  return { grid: gridData({ columns: columns.filter(column => !(sheet.source && column.id === "person")), rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: !sheet.source, ...at }), words, locked: sheet.locked.length ? say("Also checked, but not editable here: {rules}.", { rules: sheet.locked.map(item => item.label).join(", ") }) : "", verdict, notices, past: summary, own }
+  return { grid: gridData({ columns: columns.filter(column => !(sheet.source && column.id === "person")), rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: !sheet.source, ...at }), words, locked: sheet.locked.length ? say("Also checked, but not editable here: {rules}.", { rules: [...new Set(sheet.locked.map(item => item.label.replace(/[.!?؟]+$/, "")))].join("; ") }) : "", verdict, notices, past: summary, own }
 }

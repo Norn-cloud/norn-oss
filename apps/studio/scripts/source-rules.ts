@@ -280,9 +280,10 @@ function objectRules(reading: Reading, type: string) {
   const used = new Set(actions.flatMap(action => [...action.names.values()]))
   const refusals = new Map([...reading.refusals.values()].map(item => [item.code, item]))
   const known = new Map<string, Measure>()
-  for (const [key, node] of properties) {
-    const typed = typeOf(reading, node)
-    if (typed) known.set(key, { key, label: reading.words.get("property/" + id + "/" + key) ?? words(key), required: typed.kind !== "text" || !!typed.choices, formula: "", kind: typed.kind, scale: typed.scale, currency: typed.currency, lo: typed.lo, hi: typed.hi })
+  const types = properties.map(([key, node]) => ({ key, typed: typeOf(reading, node) }))
+  const only = new Map(types.flatMap(({ key, typed }) => typed?.choices?.length === 1 && isCurrency(typed.choices[0]!) ? [["@" + key, typed.choices[0]!] as const] : []))
+  for (const { key, typed } of types) {
+    if (typed) known.set(key, { key, label: reading.words.get("property/" + id + "/" + key) ?? words(key), required: typed.kind !== "text" || !!typed.choices, formula: "", kind: typed.kind, scale: typed.scale, currency: only.get(typed.currency) ?? typed.currency, lo: typed.lo, hi: typed.hi })
   }
   const found: Found[] = [], locked = new Map<string, { key: string; label: string; actions: string[] }>()
   for (const action of actions) for (const place of action.places) {
@@ -322,7 +323,7 @@ function named(actions: Action[], known: Map<string, Measure>, used: Set<string>
 function settled(fields: Measure[], rows: readonly RuleRow[], creating: readonly string[]) {
   const fixed = new Map<string, string>()
   for (const row of rows) if (!row.off && creating.length && creating.every(id => row.on.split("+").includes(id)) && row.parts.length === 1 && !row.parts[0]!.other && row.parts[0]!.operator === "ne" && isCurrency(row.parts[0]!.value)) fixed.set("@" + row.parts[0]!.field, row.parts[0]!.value)
-  return fields.map(field => field.kind === "money" ? { ...field, currency: fixed.get(field.currency) ?? recordCurrency } : field)
+  return fields.map(field => field.kind === "money" ? { ...field, currency: fixed.get(field.currency) ?? (isCurrency(field.currency) ? field.currency : recordCurrency) } : field)
 }
 
 const creatingOf = (actions: readonly Action[]) => actions.filter(action => action.bindings.get(action.own)!.mode === "produces").map(action => action.id)
