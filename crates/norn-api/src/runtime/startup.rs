@@ -102,7 +102,7 @@ mod tests {
     fn stored_as_admitted(artifacts: &[Value]) -> Test<InstalledDefinitionInput> {
         let values = artifacts
             .iter()
-            .map(|artifact| RuntimeValue::from_json_text(&artifact.to_string()))
+            .map(|artifact| RuntimeValue::from_json_text(artifact.to_string()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
         let checked = check_artifact_set_with_receipt(
@@ -167,7 +167,7 @@ mod tests {
         let bad = [rule("item", "demo.Item"), rule("calls", "norn.ActionCall")];
 
         let runtime = open(&pack("1.0.0", &good))?.map_err(|refusal| refusal.explanation)?;
-        assert!(runtime.ignored_read_rules().is_empty());
+        assert_eq!(runtime.ignored_read_rules(), [""; 0]);
         let active = runtime
             .host
             .active_definitions()
@@ -237,7 +237,7 @@ mod tests {
 
         for startup in [pack("1.0.0", &good), Vec::new()] {
             let repaired = open(&startup)?.map_err(|refusal| refusal.explanation)?;
-            assert!(repaired.ignored_read_rules().is_empty());
+            assert_eq!(repaired.ignored_read_rules(), [""; 0]);
         }
         Ok(())
     }
