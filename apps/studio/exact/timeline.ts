@@ -2,7 +2,7 @@ import { chartData } from "./chart.ts"
 import { localDate } from "./record-model.ts"
 import { sameMarks, type IdentityMark } from "./identity.ts"
 
-export type TimelineInput = { id: string; at: number | string; title: string; detail: string; who: readonly IdentityMark[]; icon: string; tone: string; refused: boolean; fold: string; plain?: boolean }
+export type TimelineInput = { id: string; at: number | string; title: string; detail: string; who: IdentityMark[]; icon: string; tone: string; refused: boolean; fold: string; plain?: boolean }
 export type TimelineOptions = {
   now: number; open: readonly string[]; locale: string; foldTitle: (events: readonly TimelineInput[]) => string
   grouped?: boolean; quiet?: boolean; top?: number
@@ -10,7 +10,7 @@ export type TimelineOptions = {
 export type TimelineKind = "day" | "hour" | "quiet" | "event" | "fold"
 export type TimelineRow = {
   id: string; kind: TimelineKind; level: number; y: number; h: number; stop: number; near: "" | "today" | "yesterday"; day: string; time: string
-  title: string; detail: string; who: readonly IdentityMark[]; icon: string; tone: string; refused: boolean; count: number; unit: "" | "hours" | "days"; open: boolean; plain: boolean; up: boolean; down: boolean
+  title: string; detail: string; who: IdentityMark[]; icon: string; tone: string; refused: boolean; count: number; unit: "" | "hours" | "days"; open: boolean; plain: boolean; up: boolean; down: boolean
 }
 export type TimelineData = { grouped: boolean; height: number; from: number; to: number; count: number; rows: TimelineRow[] }
 

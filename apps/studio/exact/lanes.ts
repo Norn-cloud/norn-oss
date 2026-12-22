@@ -2,12 +2,12 @@ import { chartTones } from "./chart.ts"
 import { localDate } from "./record-model.ts"
 import type { IdentityMark } from "./identity.ts"
 
-export type LaneInput = { id: string; label: string; who: readonly IdentityMark[]; icon: string }
-export type LaneMarkInput = { id: string; lane: string; at: number; title: string; detail: string; who: readonly IdentityMark[]; icon: string; tone: string; refused: boolean }
+export type LaneInput = { id: string; label: string; who: IdentityMark[]; icon: string }
+export type LaneMarkInput = { id: string; lane: string; at: number; title: string; detail: string; who: IdentityMark[]; icon: string; tone: string; refused: boolean }
 export type LaneBarInput = { id: string; lane: string; label: string; tone: string; start: number | null; end: number | null }
 export type LaneStop = {
   key: string; lane: number; at: number; id: string; kind: "mark" | "group" | "bar"; x: number; width: number; from: number; to: number; ids: string[]; title: string; detail: string; when: string
-  count: number; hours: number; minutes: number; who: readonly IdentityMark[]; icon: string; tone: string; refused: number; unknown: boolean; running: boolean; before: boolean; after: boolean
+  count: number; hours: number; minutes: number; who: IdentityMark[]; icon: string; tone: string; refused: number; unknown: boolean; running: boolean; before: boolean; after: boolean
 }
 export type Lane = LaneInput & { stops: LaneStop[] }
 export type LanesData = { ready: boolean; more: number; now: number; first: string; last: string; lanes: Lane[] }

@@ -9,7 +9,7 @@ import { personMark, type IdentityMark } from "./identity.ts"
 export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 6, events: 3, lines: 5, more: 45 } as const
 
 export type DetailStep = { id: string; label: string; state: "done" | "current" | "upcoming" | "stopped"; by: string; at: string }
-export type DetailFact = { id: string; label: string; value: string; icon: string; who: readonly IdentityMark[]; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
+export type DetailFact = { id: string; label: string; value: string; icon: string; who: IdentityMark[]; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
   linkType: string; linkId: string; trend: TrendData }
 export type DetailOnward = { id: string; label: string; page: string; record: string }
 export type DetailLine = { id: string; title: string; code: string; status: string; tone: string; note: string; amount: string }
@@ -94,7 +94,7 @@ export function chosenFacts(object: GeneratedObject, row: CellRow, reads: readon
   return declared.length ? found : found.map((fact, i) => ({ fact, i })).sort((a, b) => Number(at(a.fact) > 0) - Number(at(b.fact) > 0) || Number(a.fact.kind === "protected") - Number(b.fact.kind === "protected") || a.i - b.i).map(item => item.fact)
 }
 
-export type TraceEvent = { id: string; title: string; by: string; who: readonly IdentityMark[]; at: string; to: string }
+export type TraceEvent = { id: string; title: string; by: string; who: IdentityMark[]; at: string; to: string }
 
 export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type: string) => readonly CellRow[], person: (id: string, held: CellRow) => string): TraceEvent[] {
   return traces.flatMap((trace, index) => {

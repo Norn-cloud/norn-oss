@@ -1548,10 +1548,11 @@ component WorkRecordLabel
           if reference != ""
             text reference font="type.meta" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
           if status != ""
-            view class=Dot background-color=vizColor(tone) aria-hidden=true
-            text status font="type.meta" color="ink.muted" testId=(sample ? "layout-record-status" : "work-status")
+            row align-items="center" gap="space.sm" min-width=0
+              view class=Dot background-color=vizColor(tone) flex-shrink=0 aria-hidden=true
+              text status font="type.meta" color="ink.muted" min-width=0 overflow-wrap="anywhere" testId=(sample ? "layout-record-status" : "work-status")
           if owner != ""
-            text ("· " + t("With") + " " + owner) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            text (t("With") + " " + owner) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 component WorkProgress
   props
