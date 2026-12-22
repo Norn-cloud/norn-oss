@@ -1,7 +1,8 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import { domainPath } from "./work-sources.ts"
 import { rejects } from "node:assert/strict"
 import { existsSync } from "node:fs"
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOperationsHost } from "./operations-host.ts"
@@ -319,7 +320,7 @@ async function checkAccess(host: string, outsider: Identity, member: Identity, o
 }
 
 async function verify() {
-  const run = await mkdtemp(join(tmpdir(), "receivables-"))
+  const run = ownedScratch(join(tmpdir(), "receivables-"))
   const home = join(run, "host")
   const assets = join(run, "assets")
   await mkdir(assets, { mode: 0o700 })

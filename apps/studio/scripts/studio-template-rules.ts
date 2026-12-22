@@ -1,6 +1,6 @@
 import type { AppRule } from "../exact/blueprint.ts"
 import { typedSource } from "./studio-compile.ts"
-import { entry, fieldValue, keyFor, type Active, type Form, type Values } from "./studio-form.ts"
+import { entry, fieldValue, stableKey, type Active, type Form, type Values } from "./studio-form.ts"
 import { amountActions, amountOperators, checkTemplateRules, templateCondition } from "./studio-template-limits.ts"
 import { checkTemplateExamples } from "./studio-template-examples.ts"
 
@@ -20,7 +20,7 @@ export function templateRules(f: Form, {app,dir}: Active) {
   if (!existing) f.field("key","Stable key","",[],"Optional. Use lowercase letters, digits and underscores.")
   function prepare(v: Values) {
     const limit: AppRule = {
-      key: existing?.key ?? (fieldValue(v,"key") || keyFor(fieldValue(v,"label"))),
+      key: existing?.key ?? (fieldValue(v,"key") || stableKey(fieldValue(v,"label"))),
       label: fieldValue(v,"label"), field: "amount", on: fieldValue(v,"on"), operator: v.operator as AppRule["operator"], value: fieldValue(v,"value"),
     }
     if (existing) rules[rules.indexOf(existing)] = limit

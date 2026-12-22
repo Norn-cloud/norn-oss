@@ -6,7 +6,7 @@ export const screens = {
   WorkSpace: "records, lists and inbox", ObjectRecords: "records", InstalledViews: "report", SavedDashboards: "dashboard", DashboardContent: "dashboard",
   WorkspaceFrame: "shell", FrameMain: "shell", FrameRail: "shell", FrameOverview: "shell", FrameSpaces: "shell", RailFind: "shell", ReviewQuickFind: "shell",
   OrgTrigger: "shell", OrganizationSwitcher: "shell", ShellLinks: "shell", ShellBoot: "shell", ShellState: "shell", AccountEntry: "shell", WorkspacePicker: "shell",
-  Preferences: "shell", Title: "shell", SkeletonPage: "loading", PageNotice: "state", ActionRefusal: "state", DashboardsEmpty: "state",
+  Preferences: "shell", Title: "shell", SkeletonPage: "loading", PageNotice: "state", ActionRefusal: "state",
 } as const satisfies Readonly<Record<string, string>>
 
 export type StyleOption = "border-radius" | "font-size" | "font-weight" | "font-family" | "line-height" | "box-shadow" | "color" | "background-color" | "border-color"
@@ -33,6 +33,7 @@ const declared: readonly Declaration[] = [
   custom({ screen: "Studio", reason: "Editor for imported data and its mapping; a tool, not a business screen" }),
   custom({ screen: "OrderInbox", reason: "Sample order list, kept until the generated list covers purchasing" }),
   custom({ screen: "OrderDetail", reason: "Sample order record, kept until the generated record covers purchasing" }),
+  custom({ screen: "DashboardsEmpty", reason: "First step for saved dashboards, shown until one exists; it lists no records" }),
   custom({ screen: "Operations", reason: "Sample overview, kept until the generated dashboard covers its figures" }),
   custom({ screen: "CashDesk", reason: "Sample till page, kept until the generated cash count covers it" }),
 ]

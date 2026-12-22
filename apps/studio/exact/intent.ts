@@ -31,12 +31,9 @@ const english = {
   updater:(_title:string) => "the record they last edited",
   both:(_title:string) => "the record they created or last edited",
   when:"only when",and:"and",or:"or",positive:"true",negative:"false",
-  taskLead:"Show this step",taskOptions:{yes:"in My work and Needs attention",no:"only on the record"},
-  actionRequired:"Name this action to complete the connection.",destinationRequired:"Choose a destination stage.",
+  
   condition:"Add condition",guard:"Only when",remove:"Remove",comparison:"choose a comparison",value:"value",editing:"edit",
-  roleLead:"A person with the role",can:"may perform",from:"from",to:"to",step:"name this action",stage:"next stage",
-  assign:"Assign the",duty:"duty to",companyScope:"across the company",person:"Choose a person and duty.",
-  independent:"only if they are neither the creator nor last editor of the record",assigned:"subject to the company’s rules",
+  from:"from",to:"to",step:"name this action",
   incomplete:"Complete this sentence by choosing a field, operator, value and action, or remove the unfinished condition.",
   invalid:"Choose Edit or a workflow action. A new record has no previous creator or editor.",
   duplicate:"This step already checks for a different creator and last editor first. Remove this duplicate rule or turn off the step's built-in check.",
@@ -55,12 +52,9 @@ const french: Wording = {
   updater:() => "un dossier modifié en dernier par la personne qui agit",
   both:() => "un dossier créé ou modifié en dernier par la personne qui agit",
   when:"uniquement si",and:"et",or:"ou",positive:"vrai",negative:"faux",
-  taskLead:"Afficher cette étape",taskOptions:{yes:"dans Mon travail et À traiter",no:"uniquement sur le dossier"},
-  actionRequired:"Nommez cette action pour terminer la connexion.",destinationRequired:"Choisissez une étape de destination.",
+  
   condition:"Ajouter une condition",guard:"Uniquement si",remove:"Retirer",comparison:"choisir une comparaison",value:"valeur",editing:"modifier",
-  roleLead:"Une personne avec le rôle",can:"peut exécuter",from:"de l’étape",to:"à l’étape",step:"nommer cette action",stage:"étape suivante",
-  assign:"Attribuer le rôle",duty:"à",companyScope:"dans toute l’entreprise",person:"Choisissez une personne et un rôle.",
-  independent:"à condition de ne pas avoir créé le dossier ni l’avoir modifié en dernier",assigned:"selon les règles de l’entreprise",
+  from:"de l’étape",to:"à l’étape",step:"nommer cette action",
   incomplete:"Complétez la phrase : choisissez chaque champ, opérateur, valeur et action requis, ou retirez la condition inachevée.",
   invalid:"Choisissez Modifier ou une action du processus. Un nouveau dossier n’a pas encore d’auteur ni de dernier éditeur.",
   duplicate:"Cette étape vérifie déjà que l’auteur et le dernier éditeur sont différents. Retirez cette règle en double ou désactivez la vérification intégrée.",
@@ -79,12 +73,9 @@ const spanish: Wording = {
   updater:() => "un registro modificado por última vez por quien realiza esta acción",
   both:() => "un registro creado o modificado por última vez por quien realiza esta acción",
   when:"solo si",and:"y",or:"o",positive:"verdadero",negative:"falso",
-  taskLead:"Mostrar este paso",taskOptions:{yes:"en Mi trabajo y Pendientes",no:"solo en el registro"},
-  actionRequired:"Asigna un nombre a la acción para completar la conexión.",destinationRequired:"Elige una etapa de destino.",
+  
   condition:"Añadir condición",guard:"Solo si",remove:"Quitar",comparison:"elige una comparación",value:"valor",editing:"editar",
-  roleLead:"Una persona con el rol",can:"puede ejecutar",from:"desde la etapa",to:"hasta la etapa",step:"nombra esta acción",stage:"siguiente etapa",
-  assign:"Asignar el rol",duty:"a",companyScope:"en toda la empresa",person:"Elige una persona y un rol.",
-  independent:"solo si no creó ni modificó el registro por última vez",assigned:"según las reglas de la empresa",
+  from:"desde la etapa",to:"hasta la etapa",step:"nombra esta acción",
   incomplete:"Completa la frase: elige cada campo, operador, valor y acción necesarios, o quita la condición incompleta.",
   invalid:"Elige Editar o una acción del flujo. Un registro nuevo todavía no tiene creador ni último editor.",
   duplicate:"Este paso ya comprueba que la persona sea distinta del creador y del último editor. Quita esta regla duplicada o desactiva la comprobación integrada.",
@@ -103,12 +94,9 @@ const arabic: Wording = {
   updater:() => "سجل كان منفّذ الإجراء آخر من عدّله",
   both:() => "سجل أنشأه منفّذ الإجراء أو كان آخر من عدّله",
   when:"فقط عندما",and:"و",or:"أو",positive:"نعم",negative:"لا",
-  taskLead:"اعرض هذه الخطوة",taskOptions:{yes:"في عملي والمهام المطلوبة",no:"في السجل فقط"},
-  actionRequired:"سمّ هذا الإجراء لإكمال الربط.",destinationRequired:"اختر مرحلة وجهة.",
+  
   condition:"إضافة شرط",guard:"فقط عندما",remove:"إزالة",comparison:"اختر المقارنة",value:"قيمة",editing:"التعديل",
-  roleLead:"يحقّ للدور",can:"تنفيذ",from:"من المرحلة",to:"إلى المرحلة",step:"سمّ هذا الإجراء",stage:"المرحلة التالية",
-  assign:"إسناد واجب",duty:"إلى",companyScope:"على مستوى الشركة",person:"اختر شخصًا وواجبًا.",
-  independent:"بشرط ألا يكون منفّذ الإجراء منشئ السجل أو آخر من عدّله",assigned:"وفقًا لقواعد الشركة",
+  from:"من المرحلة",to:"إلى المرحلة",step:"سمّ هذا الإجراء",
   incomplete:"أكمل العبارة: اختر كل حقل وعامل وقيمة وإجراء مطلوب، أو أزل الشرط غير المكتمل.",
   invalid:"اختر التعديل أو إجراءً في سير العمل. لا يملك السجل الجديد منشئًا أو محررًا سابقًا.",
   duplicate:"يتحقق هذا الإجراء بالفعل من اختلاف المنفّذ عن منشئ السجل وآخر محرر له. أزل القاعدة المكررة أو عطّل الفحص المدمج.",
@@ -368,57 +356,6 @@ export function studioIntent(section: string, locale: string, title: string, ter
     })
     for (const key of ["label","key"]) if (source.has(key)) visible.set(key,field(key))
     if (operation==="replace") visible.set("replacement",field("replacement"))
-  } else if (section === "people" && source.has("user") && source.has("duty")) {
-    const user = field("user")
-    const duty = field("duty")
-    const users = user.options.filter(item => item.id)
-    const duties = duty.options.filter(item => item.id)
-    const list = source.has("members") && get("members").trim() !== ""
-    if (!list) visible.set("user",user)
-    visible.set("duty",{...duty,options:duties.map(item=>option(item.id,localized("duty/"+item.id,item.label)))})
-    if ((!list && !users.some(item=>item.id===get("user"))) || !duties.some(item=>item.id===get("duty"))) warn(t.person)
-    say(t.assign)
-    choose("duty",duty.options.filter(item=>item.id).map(item=>option(item.id,localized("duty/"+item.id,item.label))))
-    say(t.duty)
-    if (list) say({en:"the people listed below",fr:"la liste ci-dessous",es:"las personas de la lista",ar:"الأشخاص في القائمة أدناه"}[language])
-    else choose("user",users,{en:"choose a person",fr:"choisir une personne",es:"elegir una persona",ar:"اختر شخصًا"}[language])
-    say(t.companyScope)
-    if (source.has("members")) visible.set("members",field("members"))
-  } else if (section === "workflow" && source.has("role")) {
-    const connecting = terms.some(term=>term.kind==="current" && term.id.startsWith("connect/"))
-    const requiredGuards = guards.filter(f => f.value)
-    requiredGuards.forEach((guard,index) => {
-      say(index === 0 ? t.when : t.and)
-      comparison(guard.key.slice(0,-5))
-    })
-    if (requiredGuards.length) say(language === "ar" ? "،" : ",")
-    say(t.roleLead)
-    choose("role",field("role").options.map(o => option(o.id,localized("role/" + o.id,o.label))))
-    if (!get("role")) warn(t.incomplete)
-    say(t.can)
-    const actionKey = (source.has("key") ? get("key") : "") || terms.find(term => term.kind === "current")?.id || ""
-    choose("label",[],t.step,localized("action/" + actionKey,get("label")) || t.step)
-    if (!get("label")) warn(connecting ? t.actionRequired : t.incomplete)
-    say(t.from)
-    const stages = (key:string) => field(key).options.map(o => option(o.id,stageName(o.id,o.label)))
-    if (connecting) say(stages("from")[0]?.label ?? stageName(get("from"),get("from")))
-    else choose("from",stages("from"))
-    if (!get("from")) warn(t.incomplete)
-    say(t.to)
-    if (connecting) say(stages("to")[0]?.label ?? stageName(get("to"),get("to")))
-    else choose("to",[],t.stage,stageName(get("to"),get("to")) || t.stage)
-    if (!get("to")) warn(t.destinationRequired)
-    choose("independent",[option("yes",t.independent),option("no",t.assigned)])
-    if (source.has("task")) {
-      say(".")
-      say(t.taskLead)
-      const choices = field("task").options
-      const taskOptions = choices.map(item=>option(item.id,t.taskOptions[item.id as keyof typeof t.taskOptions] ?? item.label))
-      choose("task",taskOptions)
-      if (!taskOptions.some(item=>item.id===get("task"))) warn(t.incomplete)
-    }
-    if (!get("independent")) warn(t.incomplete)
-    for (const key of ["key","after"]) if (source.has(key)) visible.set(key,field(key))
   } else return {label:"",words,add,fields,warning:warning || t.incomplete}
   append(guards,t.guard)
   const last = words.at(-1)

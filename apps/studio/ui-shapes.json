@@ -35,9 +35,7 @@
       "WorkspaceFrame"
     ],
     "table": [
-      "AccessMatrixView",
       "DecisionTable",
-      "DirectDuties",
       "HairlineTable",
       "RecordTable",
       "RecordTableEntry",
@@ -49,7 +47,6 @@
       "FlowDiagram",
       "LiveObjectGraph",
       "OntologyMap",
-      "PipelineShowcase",
       "ProvenanceWeave",
       "ReviewWire",
       "SampleObjectGraph",

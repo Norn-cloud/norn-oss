@@ -1,6 +1,7 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import { assertShape } from "./contract-shapes.ts"
 import { domainPath } from "./work-sources.ts"
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOperationsHost } from "./operations-host.ts"
@@ -62,7 +63,7 @@ async function step(send: Send, pin: string, page: string, record: string, offer
 }
 
 async function verify() {
-  const run = await mkdtemp(join(tmpdir(), "generated-"))
+  const run = ownedScratch(join(tmpdir(), "generated-"))
   const assets = join(run, "assets")
   await mkdir(assets, { mode: 0o700 })
   await writeFile(join(assets, "index.html"), "<!doctype html><title>Generated screens</title>", { mode: 0o600 })
@@ -151,7 +152,9 @@ async function verify() {
     assert(credited.check.status === "ready" && credited.check.filled.filter(item => !item.stated).length === 4 && credited.check.filled.some(item => item.stated && item.value === "by_hand") && credited.outcome?.status === "confirmed" && credited.outcome.receipt,
       "Recording a credit without system values did not return a receipt: " + JSON.stringify(credited))
     const entry = (await loadQueue(reviewer, adapters, credits, creditPin, "", "", 0, "all")).rows[0]
-    assert(entry && credited.outcome.after === entry.id, "A recorded credit does not lead to its own record: " + JSON.stringify(credited.outcome))
+    assert(entry && credited.outcome.after === "record" && credited.outcome.page === credits && credited.outcome.record === entry.id, "A recorded credit does not lead to its own record: " + JSON.stringify(credited.outcome))
+    assert(["$1,000.00", order].every(part => credited.outcome!.about.split(" · ").includes(part)) && credited.outcome.about.split(" · ").length === 3,
+      "The credit receipt does not name its amount, order and customer: " + credited.outcome.about)
     const shown = entry && (await loadQueue(reviewer, adapters, credits, creditPin, entry.id, "", 0, "all")).detail[0]
     assert(shown?.amount === "$1,000.00" && shown.groups.find(group => group.code === "unset")?.values.some(value => value.id === "allocated_at"),
       "An unallocated credit shows an allocation time: " + JSON.stringify(shown?.groups))

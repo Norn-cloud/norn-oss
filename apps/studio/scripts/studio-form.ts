@@ -2,10 +2,10 @@ import type { FinancePolicyReader } from "./studio-finance.ts"
 import { StudioActionSchema } from "../exact/studio-boundary.ts"
 import { decodeStrict } from "../exact/studio-schema.ts"
 import type { AppDesign, Blueprint } from "../exact/blueprint.ts"
-import type { MappingSample, Control, Entry, Input, Pick, Selection, StudioPanel } from "../exact/studio-view.ts"
+import type { MappingSample, TraceStep, Control, Entry, Input, Pick, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { Editor, Person } from "./studio-project.ts"
 
-export type Result = Partial<Selection> & { message?: string; lines?: string[]; outcome?: string; stopped?: string; observed?: string; checks?: Entry[]; samples?: MappingSample[]; readOnly?: boolean; restart?: boolean }
+export type Result = Partial<Selection> & { message?: string; lines?: string[]; outcome?: string; stopped?: string; observed?: string; checks?: Entry[]; samples?: MappingSample[]; trace?: TraceStep[]; readOnly?: boolean; restart?: boolean }
 export type Values = Record<string,string>
 export function fieldValue(values:Values,key:string):string {
   const value=values[key]
@@ -24,6 +24,11 @@ export const options = (...ids: string[]) => ids.map(id => choice(id,id[0]!.toUp
 export const yesNo = [choice("yes","Yes"),choice("no","No")]
 export const bool = (v: boolean | undefined) => v ? "yes" : "no"
 export const keyFor = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"").slice(0,24)
+export const stableKey = (text: string) => {
+  const key = keyFor(text)
+  if (/^[a-z]/.test(key) || !text.trim()) return key
+  return key ? ("k_" + key).slice(0,24) : "k_" + [...text.trim()].reduce((sum,letter) => (sum * 31 + letter.codePointAt(0)!) >>> 0, 7).toString(36)
+}
 export const directions = [choice("record","Stay on record"),choice("queue","Return to queue")]
 export const names = (s: string) => s.replaceAll("_"," ").replace(/^./, c => c.toUpperCase())
 
