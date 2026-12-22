@@ -226,7 +226,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const held = heldValue(object, item, row, field, locale)
   if (!held) return unavailableOrigin()
   const { stored } = held
-  const at = (ms: number) => localInstant(new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, -1), locale)
+  const at = (ms: number) => localInstant(new Date(ms).toISOString(), locale)
   const guarded = item.guarded ?? !!object?.fields.some(entry => entry.marking)
   const hidden = held.value.state === "hidden"
   const { history, state } = hidden ? { history: undefined, state: "hidden" as const } : await recordChanges(work, type, item, guarded)
