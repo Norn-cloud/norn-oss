@@ -22,6 +22,7 @@ import { limitHistory } from "./value-limits.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
 import { Outdated, Unanswered, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
+import { labelChanges } from "./record-labels.ts"
 import { checkAccessChange, checkBlueprint, assignedRoles, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type PageProblems = (artifacts: readonly unknown[], people: readonly (readonly string[])[]) => string[]
@@ -36,6 +37,12 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
   const sources=new Set(next.objects.map(object=>object.source))
   for (const object of before.objects) if (!sources.has(object.source))
     throw Error("Keep the published company object "+object.name+" even when no app uses it.")
+}
+
+function checkKept(installed:InstalledCatalog["artifacts"],next:InstalledCatalog["artifacts"]) {
+  const names=new Set(next.map(item=>item.artifactId))
+  const lost=installed.find(item=>!names.has(item.artifactId))
+  if (lost) throw Error("“"+lost.artifactId.split(".").slice(1,-1).join(" ").replaceAll("_"," ")+"” is already published and cannot be removed. Undo that change and review the release again.")
 }
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[],pageProblems:PageProblems=()=>[]) {
@@ -313,10 +320,16 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       releaseGroup("Changes",impact(live.blueprint,project)),caseSummary(actor,project),
     ].filter(group=>group.rows.length)
   }
+  let left:{digest:string;parts:string[]}|undefined
+  async function leftOut() {
+    const digest=live.revision+"-"+live.digest
+    if (left?.digest!==digest) left={digest,parts:pageProblems((await catalog()).artifacts,people.map(person=>assignedRoles(live.blueprint,person.id)))}
+    return left.parts
+  }
   async function checkPages(project:Blueprint,artifacts:unknown[]) {
     const found=pageProblems(artifacts,people.map(person=>assignedRoles(project,person.id)))
     if (!found.length) return
-    const known=pageProblems((await catalog()).artifacts,people.map(person=>assignedRoles(live.blueprint,person.id)))
+    const known=await leftOut()
     const [problem]=found.filter(item=>!known.includes(item))
     if (problem) throw Error("This change would leave part of a page without what it shows. "+problem+". Undo your last change, or ask the person who maintains the model.")
   }
@@ -326,7 +339,13 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     checkAccessChange(live.blueprint,project,editor)
     keepPublishedObjects(live.blueprint,project)
     comparisons.delete(editor.id)
-    const compiled = compileProject(dir,target,project,people,sources(project),matches=>comparisons.set(editor.id,{stamp,matches}))
+    const installed = scoped(target,(await catalog()).artifacts)
+    const compiled = compileProject(dir,target,project,people,sources(project),matches=>comparisons.set(editor.id,{stamp,matches}),
+      new Set(installed.map(item=>item.artifactId)))
+    if (live.revision) checkKept(installed,JSON.parse(compiled.artifacts))
+    for (const {type,name,field} of labelChanges(installed,JSON.parse(compiled.artifacts))) if (await session.visibleCount?.(live.blueprint,type)!==0)
+      throw Error("Choose who may see "+(field ? "“"+field.replaceAll("_"," ")+"” on " : "")+"“"+name+"” before its first record is saved. "+
+        (field ? "Add a new optional field instead." : "Create a new object instead."))
     await checkPages(project,JSON.parse(compiled.artifacts))
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
@@ -460,7 +479,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
     active, valueLimits, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
-    rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite,
+    rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite, leftOut,
     previousAccess,saveAccess,reviewed:activeReview,revalidate,
     blocked:() => busy || !!pending.get(), save:(actor: Editor,stamp:string,project:Blueprint|null) => save.immediate(actor,stamp,project),
     close:() => db.close() }
