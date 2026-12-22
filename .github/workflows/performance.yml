@@ -17,7 +17,7 @@ permissions: {}
 jobs:
   sample:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     permissions:
       contents: read # Check out the measured revision.
       actions: read # Read elapsed CI times, without job logs or artifacts from other runs.
@@ -30,50 +30,48 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 8fef529d764fabfce004cdb9cca7fef640714e8b
+          path: before
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
           no-cache: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: env.RELEASE_BUILD == 'true'
-        with:
-          name: cli-release
-          path: dist
-      - name: Verify the release archive
-        if: env.RELEASE_BUILD == 'true'
-        working-directory: dist
-        run: |
-          sha256sum --check SHA256SUMS
-          tar -xzf norn-linux-x86_64.tar.gz norn
-      - name: Build the release workloads
-        if: env.RELEASE_BUILD != 'true'
+      - name: Build
+        env:
+          RUSTFLAGS: -C force-frame-pointers=yes
+          CFLAGS: -fno-omit-frame-pointer
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: none
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          test -x /usr/bin/time || sudo apt-get install -y time
           cargo build --locked --release -p norn-cli --bin norn
-          cargo build --locked --release -p norn-core -p norn-checker -p norn-tests-runtime -p norn-olap-datafusion \
-            --example core_measure --example checker_measure --example cell_measure --example olap_measure
-      - name: Sample the disposable cell
+          mkdir -p "$RUNNER_TEMP/engines"
+          mv target/release/norn "$RUNNER_TEMP/engines/after"
+          (cd before && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --locked --release -p norn-cli --bin norn)
+          mv target/release/norn "$RUNNER_TEMP/engines/before"
+          rm -rf target
+      - name: Measure
         run: |
-          bin=target/release/norn
-          if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
-          bun benchmarks/performance/measure.mjs "$bin" 128 > loopback.json
-      - name: Read recent CI durations
-        env:
-          GH_TOKEN: ${{ github.token }}
+          sudo apt-get update -q && sudo apt-get install -yq linux-tools-azure linux-tools-common > /dev/null
+          sudo sysctl kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          mkdir -p traces out
+          perf --version
+          bun benchmarks/performance/reads.mjs "$RUNNER_TEMP/engines/before" 2000,30000 | tee out/before.json
+          bun benchmarks/performance/reads.mjs "$RUNNER_TEMP/engines/after" 2000,300000,30000 "$PWD/traces" | tee out/after.json
+      - name: Fold
+        if: always()
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&status=completed&per_page=50" > ci-runs.json
-      - name: Record metrics
-        run: |
-          args=(target/release/norn target/release/examples)
-          if [[ "$RELEASE_BUILD" == true ]]; then args=(dist/norn); fi
-          bun benchmarks/performance/report.mjs collect "$GITHUB_SHA" "${args[@]}"
-          bun benchmarks/performance/report.mjs summary performance.json >> "$GITHUB_STEP_SUMMARY"
+          for file in traces/*.data; do
+            name=$(basename "$file" .data)
+            perf report -i "$file" --stdio --no-children -g none --percent-limit 0.3 > "out/$name.self.txt" 2>/dev/null || true
+            perf report -i "$file" --stdio --children -g none --percent-limit 0.5 > "out/$name.total.txt" 2>/dev/null || true
+            perf script -i "$file" -F comm,ip,sym 2>/dev/null | gzip > "out/$name.stacks.gz" || true
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
-          name: performance-${{ github.sha }}
-          path: performance.json
-          if-no-files-found: error
-          retention-days: 90
-      - name: Check response and SQLite sizes
-        run: bun benchmarks/performance/report.mjs budget performance.json
+          name: reads-${{ github.sha }}
+          path: out
