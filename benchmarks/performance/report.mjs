@@ -55,6 +55,7 @@ if (mode === "collect") {
     },
     ...read("loopback.json"),
     fanout: read("live.json"),
+    split: read("live-split.json"),
     slowLink: read("slow-link.json"),
   }
   if (examples) {
@@ -109,7 +110,14 @@ if (mode === "collect") {
   for (const [name, label] of [["ownRecord", "own record"], ["samePage", "same page"], ["pagePerPerson", "page, one reader per 8 screens"]])
     for (const [field, what] of [["frameBytes", "Largest update frame (B)"], ["heldKiB.before", "Memory before subscribing (KiB)"], ["heldKiB.afterWrites", "Memory with subscribers after writes (KiB)"]])
       metrics[what + ", " + label + " × 500"] = "fanout." + name + ".2." + field
+  for (const [name, label] of [["ownRecord", "own record"], ["samePage", "same page"]])
+    for (const [index, count] of [1, 50].entries())
+      for (const [part, what] of [["beforeSync", "Before the disk sync"], ["diskSync", "Disk sync"], ["afterSync", "Disk sync to reply"], ["syncedToLastScreen", "Disk sync to last screen"]])
+        for (const p of ["p50", "p99"])
+          metrics[what + ", " + label + " × " + count + " " + p + " (ms)"] = "split." + name + "." + index + ".splitMs." + part + "." + p
   Object.assign(metrics, {
+    "Request without rules or saving p50 (ms)": "split.withoutSavingMs.requestOnly.p50",
+    "Request with rules and access, not saved p50 (ms)": "split.withoutSavingMs.requestRulesAndAccess.p50",
     "Slow link, wire bytes per write": "slowLink.bytesPerWrite",
     "Slow link, write to update median (ms)": "slowLink.updateMs.p50",
     "Slow link, caught up after the last write (ms)": "slowLink.settledMs",

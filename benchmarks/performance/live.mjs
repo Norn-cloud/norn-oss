@@ -1,12 +1,13 @@
 import { strict as assert } from "node:assert"
 import { randomBytes } from "node:crypto"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 import { inflateRawSync } from "node:zlib"
 
 const exe = resolve(process.argv[2])
 const writes = Number(process.argv[3] ?? 200)
+const traced = process.argv[4] === "--split"
 assert.ok(Number.isInteger(writes) && writes >= 100 && writes <= 2000)
 const records = 128
 const perSocket = 8
@@ -30,12 +31,53 @@ function heldKiB(pid) {
   const held = readFileSync("/proc/" + pid + "/smaps_rollup", "utf8").match(/^Private_Dirty:\s+(\d+) kB$/m)
   return Number(held[1])
 }
+function calls(folder) {
+  const found = []
+  for (const thread of readdirSync(folder))
+    for (const line of readFileSync(folder + "/" + thread, "utf8").split("\n")) {
+      const call = line.match(/^(\d+\.\d+) (\w+)\((.*)\)\s+= (-?\d+).*<(\d+\.\d+)>$/)
+      if (!call || Number(call[4]) < 0) continue
+      const began = Number(call[1]) * 1000
+      found.push({ thread, name: call[2], text: call[3], began, ended: began + Number(call[5]) * 1000 })
+    }
+  return found.sort((a, b) => a.began - b.began)
+}
+function split(folder, seen) {
+  const all = calls(folder)
+  const parts = { beforeSync: [], diskSync: [], afterSync: [], syncs: [], syncedToFirstScreen: [], syncedToLastScreen: [] }
+  for (const { began, first, last } of seen) {
+    const asked = all.find((call) => call.ended >= began && call.text.includes("POST /v2/actions/inventory.count?"))
+    const replied = asked && all.find((call) => call.began > asked.ended && call.thread === asked.thread && call.text.includes("HTTP/1.1 200"))
+    assert.ok(replied, "the trace misses a write")
+    const syncs = all.filter((call) => /^f(data)?sync$/.test(call.name) && call.began >= asked.ended && call.ended <= replied.began)
+    assert.ok(syncs.length > 0, "a write was answered before its disk sync")
+    const onDisk = syncs.at(-1).ended
+    parts.beforeSync.push(syncs[0].began - asked.ended)
+    parts.diskSync.push(syncs.reduce((sum, call) => sum + call.ended - call.began, 0))
+    parts.afterSync.push(replied.ended - onDisk)
+    parts.syncs.push(syncs.length)
+    parts.syncedToFirstScreen.push(first - onDisk)
+    parts.syncedToLastScreen.push(last - onDisk)
+  }
+  return Object.fromEntries(Object.entries(parts).map(([name, samples]) => [name, summary(samples)]))
+}
+function serverTimes(folder, path) {
+  const all = calls(folder)
+  const asked = all.filter((call) => call.text.includes(path))
+  return summary(
+    asked.map((ask) => all.find((call) => call.began > ask.ended && call.thread === ask.thread && call.text.includes("HTTP/1.1 200")).began - ask.ended),
+  )
+}
 async function start(scratch) {
   const secret = randomBytes(32).toString("hex")
   writeFileSync(scratch + "/token", secret, { mode: 0o600 })
   writeFileSync(scratch + "/inventory.ts", model)
+  const trace = scratch + "/trace"
+  mkdirSync(trace)
+  const watch = ["strace", "-f", "--seccomp-bpf", "-ff", "-ttt", "-T", "-s", "64", "-e", "trace=recvfrom,read,sendto,write,fdatasync,fsync", "-o", trace + "/t"]
   const child = Bun.spawn(
     [
+      ...(traced ? watch : []),
       ...[exe, "serve", "--org", "org_demo", "--env", "dev", "--source", scratch + "/inventory.ts"],
       ...["--data-dir", scratch, "--token-file", scratch + "/token", "--bind", "127.0.0.1:0", "--no-cache"],
     ],
@@ -54,12 +96,12 @@ async function start(scratch) {
     while (!(await reader.read()).done) {}
   })()
   const headers = { "x-norn-dev-token": secret, "x-norn-actor": "clerk-1", "x-norn-roles": "member,clerk" }
-  return { child, base, headers }
+  return { child, base, headers, trace }
 }
-async function measure({ child, base, headers }) {
+async function measure({ child, base, headers, trace }) {
   let sent = 0
-  const act = async (name, bin, qty) => {
-    const response = await fetch(base + "/v2/actions/inventory." + name + query, {
+  const act = async (name, bin, qty, verb = "") => {
+    const response = await fetch(base + "/v2/actions/inventory." + name + verb + query, {
       method: "POST",
       headers: { ...headers, "content-type": "application/json" },
       body: JSON.stringify({ ids: { bin }, input: { qty }, idempotencyKey: name + "-" + sent++ }),
@@ -119,6 +161,7 @@ async function measure({ child, base, headers }) {
     const first = []
     const last = []
     const later = []
+    const seen = []
     const interested = path(0) === path(1) ? subscriptions : Math.ceil(subscriptions / records)
     for (let write = 0; write < writes; write++) {
       await Bun.sleep(5 + (write % 7))
@@ -133,8 +176,10 @@ async function measure({ child, base, headers }) {
       first.push(Math.min(...arrivals) - began)
       last.push(Math.max(...arrivals) - began)
       later.push(Math.max(...arrivals) - answered)
+      const wall = (moment) => performance.timeOrigin + moment
+      seen.push({ began: wall(began), first: wall(Math.min(...arrivals)), last: wall(Math.max(...arrivals)) })
     }
-    await Bun.sleep(10000)
+    if (!traced) await Bun.sleep(10000)
     const heldAfter = heldKiB(child.pid)
     await Promise.all(sockets.map((socket) => new Promise((ok) => {
       socket.onclose = ok
@@ -151,6 +196,7 @@ async function measure({ child, base, headers }) {
       firstUpdateMs: summary(first),
       lastUpdateMs: summary(last),
       lastUpdateAfterAnswerMs: summary(later),
+      ...(traced ? { splitMs: split(trace, seen) } : {}),
     }
   }
   const result = { records, samePage: [], ownRecord: [], pagePerPerson: [] }
@@ -158,10 +204,21 @@ async function measure({ child, base, headers }) {
     result[name].push(level)
     console.error(name, JSON.stringify(level))
   }
-  for (const subscriptions of [1, 50, 500]) {
+  for (const subscriptions of traced ? [1, 50] : [1, 50, 500]) {
     report("ownRecord", await fanout(subscriptions, row))
     report("samePage", await fanout(subscriptions, () => page))
     report("pagePerPerson", await fanout(subscriptions, () => page, (person) => ({ ...headers, "x-norn-actor": "clerk-" + person })))
+  }
+  if (traced) {
+    for (let index = 0; index < writes; index++) {
+      await act("count", key(0), quantity + 1, "/preflight")
+      assert.equal((await fetch(base + "/healthz")).status, 200)
+    }
+    result.withoutSavingMs = {
+      requestOnly: serverTimes(trace, "GET /healthz"),
+      requestRulesAndAccess: serverTimes(trace, "POST /v2/actions/inventory.count/preflight"),
+    }
+    console.error("withoutSaving", JSON.stringify(result.withoutSavingMs))
   }
   return result
 }
@@ -171,7 +228,9 @@ try {
   server = await start(scratch)
   console.log(JSON.stringify(await measure(server), null, 2))
 } finally {
-  server?.child.kill()
+  const engine = traced && server ? readFileSync("/proc/" + server.child.pid + "/task/" + server.child.pid + "/children", "utf8").trim() : ""
+  if (engine) process.kill(Number(engine.split(" ")[0]))
+  else server?.child.kill()
   await server?.child.exited
   rmSync(scratch, { recursive: true, force: true })
 }
