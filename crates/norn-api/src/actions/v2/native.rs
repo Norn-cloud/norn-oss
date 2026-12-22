@@ -456,9 +456,8 @@ fn named_marks(
     ids: &BTreeMap<String, String>,
     given: BTreeMap<String, String>,
 ) -> Vec<crate::seen::GivenMark> {
-    let bindings = crate::actions::timers::v2_contract(action)
-        .map(|contract| contract.bindings)
-        .unwrap_or_default();
+    let bindings =
+        crate::actions::timers::v2_contract(action).map_or_default(|contract| contract.bindings);
     given
         .into_iter()
         .map(|(binding, mark)| {

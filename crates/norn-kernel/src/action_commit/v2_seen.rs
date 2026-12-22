@@ -45,8 +45,7 @@ impl Counted {
     fn of(&self, binding: &str, changed: &BTreeSet<String>) -> BTreeSet<String> {
         self.0
             .get(binding)
-            .map(|counted| counted.intersection(changed).cloned().collect())
-            .unwrap_or_default()
+            .map_or_default(|counted| counted.intersection(changed).cloned().collect())
     }
 }
 
