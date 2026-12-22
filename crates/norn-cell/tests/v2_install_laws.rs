@@ -351,7 +351,7 @@ fn check_unique(held: [u64; 3]) -> Result<(), Box<dyn std::error::Error>> {
         );
     let (candidate, change) = stock_bundle(&bin, &location, 3)?;
     let before = store.verified_head()?;
-    let found = match store.install_definitions(candidate, change, Some(1), scope) {
+    let found: Vec<Vec<String>> = match store.install_definitions(candidate, change, Some(1), scope) {
         Ok(_) => Vec::new(),
         Err(CellError::DefinitionStoredMisfit { repeats, .. }) => {
             assert_eq!(store.verified_head()?, before);

@@ -84,8 +84,7 @@ fn shown_value(row: &DisclosedObject, field: &str) -> String {
         .values
         .get(field)
         .and_then(|value| value.canonical_json().ok())
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+        .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     if text.chars().count() > SHOWN_VALUE_CHARS {
         let start: String = text.chars().take(SHOWN_VALUE_CHARS).collect();
         format!("{field} {start}…")
