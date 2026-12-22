@@ -324,7 +324,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
-  await work.check()
+  await work.close()
   return { ...result, available: true, hideAfter: work.hideAfter }
 }
 

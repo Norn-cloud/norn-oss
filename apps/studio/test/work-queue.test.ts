@@ -131,6 +131,36 @@ test("a single exception after the first native page is visible and totals cover
   expect((await loadQueue(send,programs,page.id,pin,"","",0,"outstanding")).count).toBe(201)
 })
 
+test("names are looked up during the closing session check, which still follows every record read", async () => {
+  const events:string[] = []
+  const load = (changed = false) => {
+    events.length = 0
+    let checks = 0, release = () => {}
+    const checking = new Promise<void>(resolve => { release = resolve })
+    const { send } = transport({records:[{...order(1),values:{...order(1).values,assigned_to:"user:kim"}}],next:null,total:{count:1,approximate:false}})
+    return loadQueue(async (path,init) => {
+      const name = path === "/api/me" ? "check" : path.startsWith("/api/work/people") ? "names" : "read"
+      events.push(name)
+      if (name === "names") {
+        await checking
+        return Response.json({format:"norn-member-names/1",revision:me.revision,names:{"user:kim":"Kim"}})
+      }
+      if (name === "check" && ++checks === 2) {
+        release()
+        if (changed) return Response.json({...me,sessionPin:"changed"})
+      }
+      const answer = await send(path,init)
+      if (name === "read") events.push("answered")
+      return answer
+    },programs,page.id,pin,"","",0,"all")
+  }
+  expect((await load()).rows).toHaveLength(1)
+  expect(events.filter(event => event === "check")).toHaveLength(2)
+  expect(events.lastIndexOf("check")).toBeGreaterThan(events.lastIndexOf("answered"))
+  expect(events.lastIndexOf("answered")).toBeGreaterThan(events.lastIndexOf("read"))
+  await expect(load(true)).rejects.toThrow("Workspace changed")
+})
+
 test("next case follows the current filter across page boundaries and wraps to the first match", async () => {
   const records = Array.from({length:16},(_,i) => {
     const row = order(i+1)

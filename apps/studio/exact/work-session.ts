@@ -316,9 +316,16 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   if (!adapter || !page) throw Error("Application unavailable")
   const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
   const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
-  const request: Send = (path, init) => send("/api/host" + scopedPath(path, query), {
-    ...init, ...readOptions, headers: { ...init.headers, ...headers },
-  })
+  let reading = 0, closing: Promise<unknown> | undefined
+  const request: Send = async (path, init) => {
+    closing = undefined
+    reading++
+    try {
+      return await send("/api/host" + scopedPath(path, query), {
+        ...init, ...readOptions, headers: { ...init.headers, ...headers },
+      })
+    } finally { reading-- }
+  }
   async function read(path: string) {
     const response = await request(path, {})
     if (!response.ok) throw Error("Read unavailable")
@@ -326,19 +333,25 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   }
   let incomplete = false, hideAt = 0
   const names = new Map<string, string>(), asked = new Map<string, Promise<void>>()
+  let naming = 0
   async function resolveNames(rows: readonly { values: Record<string, unknown> }[]) {
     const ids = [...new Set(rows.flatMap(row => Object.values(row.values).filter((value): value is string => typeof value === "string" && /^user:[^\s]{1,250}$/.test(value))))]
     const fresh = ids.filter(id => !asked.has(id))
     for (let start = 0; start < fresh.length; start += 40) {
       const part = fresh.slice(start, start + 40)
+      naming++
       const answer = (async () => {
         const response = await send("/api/work/people?" + part.map(id => "id=" + encodeURIComponent(id)).join("&"), { ...readOptions, headers })
         if (!response.ok) return
         const value: unknown = await response.json()
         if (!record(value) || value.format !== "norn-member-names/1" || value.revision !== active.revision || !record(value.names)) return
         for (const id of part) if (Object.hasOwn(value.names, id) && typeof value.names[id] === "string" && value.names[id]) names.set(id, value.names[id])
-      })().catch(() => {})
+      })().catch(() => {}).finally(() => { naming-- })
       for (const id of part) asked.set(id, answer)
+    }
+    if (naming && !reading && !closing) {
+      closing = check()
+      closing.catch(() => {})
     }
     await Promise.all(ids.map(id => asked.get(id)))
   }
@@ -389,6 +402,6 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     await resolveNames(events.rows)
     return events
   }
-  return { active, page, adapter, context, check, request, timeline, detail, get incomplete() { return incomplete },
+  return { active, page, adapter, context, check, close: () => closing ?? check(), request, timeline, detail, get incomplete() { return incomplete },
     get hideAfter() { return hideAt ? Math.max(1,hideAt - Date.now()) : 0 } }
 }
