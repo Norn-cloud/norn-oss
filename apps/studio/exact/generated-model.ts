@@ -445,6 +445,16 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   const measured = actions.flatMap(action => evidence.actions.has(action.id) ? [{ id: action.id, label: action.label, moves: action.moves, bindings: action.bindings, evidence: evidence.actions.get(action.id)! }] : [])
   const held = ({ type, property }: { type: string; property: string }) => !!objects.get(type)?.fields.some(field => field.key === property)
   for (const object of objects.values()) object.measures = measuresOf(object.type, canonicals.get(object.type), measured).filter(measure => spotsIn(object.type, measure).every(held))
+  for (const object of objects.values()) if (!object.lifecycle && !stateField(object)) {
+    const field = object.fields.find(item => (item.key === "status" || item.key === "stage") && item.type.kind === "text" && !item.marking)
+    const places = !field ? [] : actions.flatMap(action => {
+      const here = (binding: string) => action.bindings.some(item => item.name === binding && item.objectType === object.type)
+      return [...action.saved.flatMap(item => item.property === field.key && here(item.binding) && action.bindings.some(binding => binding.name === item.binding && binding.mode === "produce") ? [item.value] : []),
+        ...action.moves.flatMap(move => move.property === field.key && here(move.binding) ? [move.from, move.to] : [])]
+    })
+    const values = [...new Set(places.filter((value): value is string => typeof value === "string"))]
+    if (field && values.length > 1) field.type = { kind: "enum", values }
+  }
   for (const object of objects.values()) {
     const property = object.lifecycle?.property ?? stateField(object)
     object.path = pathOf(object.type, property, measured, object.lifecycle?.transitions.flatMap(({ from, to }) => from.map(state => ({ from: state, to }))) ?? [], object.lifecycle?.initial ?? [])

@@ -208,6 +208,13 @@ export type WorkItem = {
   offers: Offer[]
 }
 
+const emptyWords = { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet. They appear here when someone adds them." } as const
+
+export function emptyList(held: boolean, addable: boolean) {
+  const emptyCode: keyof typeof emptyWords = held ? "attention" : addable ? "first" : "none"
+  return { emptyCode, empty: emptyWords[emptyCode] }
+}
+
 export type WorkList = {
   records?: CellRow[]
   rows: WorkItem[]
@@ -241,6 +248,7 @@ export type WorkAdapter = {
   planImport?: (context: WorkContext, source: string, sample: boolean) => Promise<ImportRow[]>
   refusalMessage?: (code: string) => string | undefined
   refusalStatus?: (code: string) => RefusalStatus | undefined
+  detailed?: boolean
   load: (context: WorkContext) => Promise<WorkList>
   bind?: (command: Command, scope: "record" | "setup" | "import") => import("./work-pages.ts").WorkBinding
 }

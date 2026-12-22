@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { runOperationsHost } from "./operations-host.ts"
 import { adapters, studioIdentity, studioPath } from "../exact/operations.ts"
+import { detailLimits } from "../exact/generated-detail.ts"
 import { loadInbox, loadQueue, prepareStep, showProtected, submitStep } from "../exact/work-actions.ts"
 import { csvHeader, sampleControl, sampleOrder, sampleReport } from "../exact/receivables-import.ts"
 import { importData, transferRecords } from "../exact/work-import.ts"
@@ -115,7 +116,11 @@ export async function login(host: Host, id: string) {
     await assert.rejects(submit(review,"publish",{},"wrong"),/review/i)
     return submit(review,"publish")
   }
-  const queue = async (id="",app="expenses",filter="all") => loadQueue(send,adapters,app,(await profile()).workPin,id,"",0,filter)
+  const queue = async (id="",app="expenses",filter="all") => {
+    const list = await loadQueue(send,adapters,app,(await profile()).workPin,id,"",0,filter)
+    if (!finance.has(app)) for (const item of list.detail) lawfulDetail(app,item)
+    return list
+  }
   async function act(id: string,key: string,values: Record<string,string> = {},refusal = "",app = "expenses") {
     const {workPin} = await profile()
     const {offers,stamp} = await queue(id,app)
@@ -134,6 +139,17 @@ export async function login(host: Host, id: string) {
     return answer.receipt
   }
   return {pin,send,me,profile,get,run,submit,release,queue,act}
+}
+
+const finance = new Set(["cash-count","till-oversight"])
+
+function lawfulDetail(app: string, item: Awaited<ReturnType<typeof loadQueue>>["detail"][number]) {
+  const at = `${app} ${item.id}`, layers = item.layers[0]
+  assert(layers,at + " opens without the generated detail")
+  assert(layers.facts.length > 0 && layers.facts.length <= detailLimits.facts,at + " shows " + layers.facts.length + " facts")
+  assert(!layers.steps.length || layers.steps.some(step => step.label === item.status && step.state !== "upcoming"),at + " leaves its status out of the steps")
+  const people = [...layers.steps.map(step => step.by),...layers.facts.filter(fact => fact.kind === "person").map(fact => fact.value)]
+  assert.deepEqual(people.filter(name => name.includes(":")),[],at + " shows an account id for a person")
 }
 
 async function openEveryPage(client: Awaited<ReturnType<typeof login>>) {

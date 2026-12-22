@@ -268,7 +268,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const allowed=allowedEndpoints(blueprint,roles,policy,assigned.pages)
     const visible=assigned.pages.map(page=>projectWidgets(page,view=>allowed("/v1/views/"+view)))
     const viewPages=test ? [] : store.reportPages(roles)
-    return { person,roles,editor,assignees,catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
+    return { person,members:people.map(({id,name})=>({id,name})),roles,editor,assignees,catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
       revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {

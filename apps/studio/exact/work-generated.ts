@@ -5,7 +5,7 @@ import { fieldError, formField, formInput, majorUnits, referenceField } from "./
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
-  type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName, recordInitials } from "./work-items.ts"
+  type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, emptyList, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
 import { walked } from "./generated-measures.ts"
@@ -854,12 +854,10 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         for (const key of withheld) values[key] = "Not shared"
         return { id: row.id, values, tone: shown.get(row.id)!.tone, status: shown.get(row.id)!.status }
       }), "", false, statusKey(object), context.locale) }
-      const emptyCode = rows.length ? "attention" as const : offers.length ? "first" as const : "none" as const
-      return { rows: items, records: plain, metrics, offers, table, emptyCode,
+      return { rows: items, records: plain, metrics, offers, table, ...emptyList(rows.length > 0, offers.length > 0),
         ...object.lifecycle?.states.length ? { lanes: lifecycleStates(object.lifecycle.states.map(id => ({ id, label: stateWord(object, id) })),
           object.lifecycle.initial[0] ?? "", object.lifecycle.terminal, "") } : {},
-        shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)),
-        empty: { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet. They appear here when someone adds them." }[emptyCode] }
+        shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)) }
     },
   }
 }
@@ -941,6 +939,32 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
               offers: completed([], bound(row.offers, "record"), english) }))] }
       } },
   }
+}
+
+const detailKeys = ["layers", "activity", "guarded", "fieldNames", "groups", "related", "coded"] as const
+
+export function detailedDesk(model: MemberModel, page: WorkPage, adapter: WorkAdapter): WorkAdapter {
+  const object = model.objects.find(item => item.type === page.source)
+  if (!adapter.detailed || !object) return adapter
+  const generated = generatedAdapter(model, object)
+  return { ...adapter, async load(context) {
+    const reads = new Map<string, Promise<CellRow[]>>()
+    const { people: _, ...reader } = context
+    const shared: WorkContext = { ...reader, read: type => {
+      const held = reads.get(type) ?? context.read(type)
+      reads.set(type, held)
+      return held
+    } }
+    const [list, extra] = await Promise.all([adapter.load(shared), generated.load(shared).catch(() => null)])
+    if (!extra) return list
+    const rows = new Map(extra.rows.map(row => [row.id, row]))
+    return { ...list, rows: list.rows.map(row => {
+      const same = rows.get(row.id)
+      if (!same?.layers) return row
+      const detail: Partial<WorkItem> = Object.fromEntries(detailKeys.filter(key => same[key] !== undefined).map(key => [key, same[key]]))
+      return { ...row, ...detail, highlights: [], progress: [] }
+    }) }
+  } }
 }
 
 function bindingsFor(model: MemberModel, adapter: ReturnType<typeof generatedAdapter>, type: string): WorkBinding[] {
