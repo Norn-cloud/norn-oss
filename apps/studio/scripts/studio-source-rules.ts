@@ -154,7 +154,7 @@ export function sourceRuleTable(f: Form, { project, people, editor }: Context, {
   const bench = ruleBench(fields), partsOf = (test: SourceTest | undefined | null) => test ? editedRow({ object: id, key: "", label: "", by: "", at: "", ...test }).parts : []
   const written = [...rows, ...rows.map(row => ({ ...row, parts: [...partsOf(sourceOf(row)), ...partsOf(editOf(row.key)?.source)] }))]
   f.panel.sheet = {
-    rows: rows.map(({ source: _, edited: __, clash: ___, ...row }) => row), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
+    rows: rows.map(({ source: _, edited: __, clash: ___, sourceLabel: ____, ...row }) => row), fields: inputsOf, actions: [...[...new Set(rows.map(row => row.on))].filter(on => on.includes("+")).map(on => choice(on, on.split("+").map(id => actions.find(action => action.id === id)?.label ?? id).join(", "))), ...actions], source: true, locked: object.locked, measures: [...new Set([...fields.map(field => field.key), ...usedMeasures(written)])].map(bench.measure),
     paths: actions.map(action => ({ action: action.id, steps: [action.id] })), complete: report.complete, findings: report.findings, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })), saved: [],
     origins: rows.map(row => {
