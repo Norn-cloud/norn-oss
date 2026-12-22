@@ -72,6 +72,16 @@ describe("generated surfaces", () => {
     }
   })
 
+  test("a tile's icon comes from its main object, so moving the tile never changes it", () => {
+    const icons = (list: typeof artifacts) => Object.fromEntries(generatedPages(memberModel(list, ["clerk", "auditor"], "r1"))
+      .map(({ app, page }) => [page.source, app.icon]).sort())
+    const first = icons(artifacts)
+    expect(first["shop.Order"]).toBe("purchasing")
+    expect(first["shop.Shipment"]).toBe("package")
+    expect(icons([...artifacts].reverse())).toEqual(first)
+    expect(icons([...artifacts.slice(3), ...artifacts.slice(0, 3)])).toEqual(first)
+  })
+
   test("grants, reads and reveals follow the member's roles", () => {
     const clerk = memberModel(artifacts, ["clerk"], "r1")
     expect(clerk.actions.map(item => item.id)).not.toContain("shop.approve")
