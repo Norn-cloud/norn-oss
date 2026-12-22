@@ -25,6 +25,8 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
   }
   function handle(request: Request, path: string, secure: boolean) {
     const post = request.method === "POST"
+    if (request.method === "GET" && path === "/api/demo/actors")
+      return reply({ people: [...users.values()].map(({ id, name, note = "" }) => ({ id, name, note })) })
     const enter = /^\/api\/demo\/actors\/([a-z0-9-]+)$/.exec(path)
     if (enter && post) {
       const person = users.get(enter[1]!)
