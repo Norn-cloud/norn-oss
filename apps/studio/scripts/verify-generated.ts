@@ -81,7 +81,7 @@ async function verify() {
     journey.push("navigation: " + identity.workApps.length + " generated areas under Receivables, " + points.length + "/" + owned.actions.length + " actions reachable")
 
     const page = "g-receivables-receivable", pin = identity.workPin, order = "ORD-2001"
-    const opened = { order_ref: order, customer: "Harbor Supplies", account_ref: "account-usd-1", currency: "USD", amount_minor: "2,500.00" }
+    const opened = { order_ref: order, customer: "Harbor Supplies", account_ref: "Operating", currency: "USD", amount_minor: "2,500.00" }
     const refused = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, order_ref: "ORD-2000", customer: "   " })
     assert(refused.check.status === "invalid" && refused.check.message === "Enter Customer", "A blank required field reached the engine: " + JSON.stringify(refused))
     journey.push("form: blank customer stopped before submit (" + refused.check.message + ")")

@@ -52,7 +52,7 @@ const uncertain = () => response("unknown", "No receipt was confirmed. Refresh t
 const unchecked = () => response("unchecked", "Couldn’t check this change, so nothing was submitted. Try again.")
 const stale = () => response("stale", "The record or your access changed. Refresh and review the current details.")
 const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
-const signedOut = () => response("expired", "Couldn’t confirm your session. Reload the workspace; you may need to sign in again.")
+const signedOut = () => response("expired", "Your session ended. Sign in again.")
 const changed = /^(?:Workspace changed|Unavailable (?:selection|input|action)|Wrong action|Application unavailable|Page duty is no longer assigned)$/
 
 function interrupted(error: unknown) {
@@ -258,7 +258,7 @@ export function queueInput(page: string, pin: string, id: string, raw: unknown):
 
 export function unavailableQueue() {
   return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry("en"), stepNames: [] }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -305,7 +305,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     { ...move, available: false, reason: incomplete ? "paused" : "unavailable" })
   const reveals = (selected?.reveals ?? []).flatMap((field, i) => opened.has("reveal-" + i) ? [{ id: field.property, label: field.label, value: "reveal-" + i }] : [])
   const result = {
-    days: dayEntry(locale), stepNames: [...work.adapter.stepNames ?? []],
+    days: dayEntry(), stepNames: [...work.adapter.stepNames ?? []],
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
     sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,

@@ -296,7 +296,7 @@ export async function revealField(work: Awaited<ReturnType<typeof openWork>>, fi
 export async function currentWork(send: Send, adapters: readonly WorkAdapter[], expected: string, view: LabelView = { locale: "en", page: "" }) {
   try {
     const response = await send("/api/me",readOptions)
-    if (!response.ok) throw Error("Session expired")
+    if (!response.ok) throw Error(response.status === 401 ? "Session expired" : "Workspace unavailable")
     const active = workSession(await response.json(),adapters)
     if (expected !== active.pin) throw Error("Workspace changed")
     return await withGenerated(send,active,view)
@@ -304,6 +304,51 @@ export async function currentWork(send: Send, adapters: readonly WorkAdapter[], 
     hideProtected()
     throw error
   }
+}
+
+async function workGate(send: Send, expected: string) {
+  const response = await send("/api/me", readOptions).catch(() => undefined)
+  if (response?.status === 401) return "expired"
+  if (!response?.ok) return ""
+  try {
+    const me: unknown = await response.json(), pin = JSON.parse(expected) as unknown[]
+    return record(me) && me.principal === pin[0] && me.revision === pin[4] && me.sessionPin === pin[5] ? "" : "changed"
+  } catch { return "changed" }
+}
+
+const draftLife = 12 * 60 * 60 * 1000
+const draftLimit = 12000
+const noDraft = { saved: "", page: "", record: "", step: "", value: "", answers: [] as { key: string; value: string }[] }
+
+function draftOwner(pin: string) {
+  const [actor, org, env] = JSON.parse(pin) as unknown[]
+  return JSON.stringify([text(actor), text(org), text(env)])
+}
+
+function draftFields(raw: unknown) {
+  if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 32) throw Error("Invalid draft")
+  return { value: raw.value, answers: raw.answers.map(item => {
+    if (!record(item) || typeof item.key !== "string" || typeof item.value !== "string") throw Error("Invalid draft")
+    return { key: item.key, value: item.value }
+  }) }
+}
+
+function heldDraft(pin: string, saved: string, now: number): typeof noDraft {
+  try {
+    const draft: unknown = JSON.parse(saved)
+    if (!record(draft) || draft.owner !== draftOwner(pin) || typeof draft.at !== "number" || now - draft.at > draftLife ||
+        typeof draft.record !== "string") return noDraft
+    return { saved, page: text(draft.page), record: draft.record, step: text(draft.step), ...draftFields(draft) }
+  } catch { return noDraft }
+}
+
+export async function workReturn(send: Send, pin: string, saved: string, page: string, id: string, step: string, form: unknown, now = Date.now()) {
+  if (page === "") return { gate: await workGate(send, pin), ...heldDraft(pin, saved, now) }
+  try {
+    const next = JSON.stringify({ owner: draftOwner(pin), at: now, page: text(page), record: id, step: text(step), ...draftFields(form) })
+    if (new TextEncoder().encode(JSON.stringify(next)).length > draftLimit) return { gate: "", ...noDraft }
+    return { gate: "", ...heldDraft(pin, next, now) }
+  } catch { return { gate: "", ...noDraft } }
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
