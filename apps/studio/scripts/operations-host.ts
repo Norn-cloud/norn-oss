@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto"
+import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { businessClock, confirmedMembers, selectedCashier, userSubject, workToken } from "./work-identity.ts"
 import { canRevealVersion, cellWrites, inspectReveal, inspectSourceVersion, revealTarget } from "./work-reveals.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
@@ -10,6 +10,7 @@ import { appletSpec, eligiblePeople, memberLabels, memberModel, type AppletSpec 
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
 import type { StudioAccess } from "./studio-project.ts"
 import { sampleSessions } from "./operations-sample.ts"
+import { builtScripts, scriptSources } from "./script-policy.ts"
 import { MembershipChanged, studioSession, type StudioService, type StudioSession } from "./studio-session.ts"
 import { chmod, lstat, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
@@ -136,6 +137,8 @@ function allowedNativeRoute(method: string, path: string) {
   return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot))?$/.test(path) ||
     /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
 }
+
+const studioAddress = /^\/studio(?:\/(?:[A-Za-z][A-Za-z-]*|company\/[a-z]+(?:\/[^/]{1,240})?|apps\/(?:object%2F)?[A-Za-z][A-Za-z0-9_-]*\/[a-z]+(?:\/[^/]{1,240})?))?$/
 
 async function fileBody(path: string, assets: string) {
   let pathname: string
@@ -566,14 +569,12 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (!assets) return denied(404)
       const found = await fileBody(path, assets)
       const extension = /(?:^|\/)[^/]+\.[A-Za-z0-9]{2,8}$/.test(path)
-      const fallback = path === "/" || path === "/studio" || path === "/my-work" || (found === null && !extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))
+      const fallback = path === "/" || path === "/my-work" || (found === null && (studioAddress.test(path) || (!extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))))
       const body = found ?? (fallback ? await fileBody("/", assets) : null)
       if (!body) return denied(404)
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()
       const type = ({ html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", mjs: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", woff2: "font/woff2", ttf: "font/ttf", wasm: "application/wasm", json: "application/json" } as Record<string, string>)[ext] ?? "application/octet-stream"
-      const scheme = ext === "html" ? /<script data-exact-scheme>([^<]*)<\/script>/.exec(body.toString("utf8"))?.[1] : ""
-      const schemeHash = scheme ? " 'sha256-" + createHash("sha256").update(scheme).digest("base64") + "'" : ""
-      return new Response(request.method === "HEAD" ? null : body, { headers: { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'" + schemeHash + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
+      return new Response(request.method === "HEAD" ? null : body, { headers: { "content-type": type, "x-content-type-options": "nosniff", "referrer-policy": "same-origin", "cross-origin-resource-policy": "same-origin", "cache-control": ext === "html" ? "no-store" : "private, max-age=3600", "content-security-policy": "default-src 'self'; script-src " + scriptSources(ext === "html" ? builtScripts(assets) : []) + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" } })
     },
   })
 

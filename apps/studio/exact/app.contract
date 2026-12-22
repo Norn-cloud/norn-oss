@@ -22,6 +22,8 @@ font "Geist" = "assets/geist.woff2"
 
 font "Geist Mono" = "assets/geist-mono.woff2"
 
+fn workSpaceLabel(id: string, label: string): string = id == "inbox" and label == "My work" ? t("My work") : id == "studio" and label == "Studio" ? t("Studio") : label
+
 fn spaceLabel(id: string, label: string): string = id == "studio" ? "@space.studio.label" : id == "operations" ? "@space.operations.label" : label
 
 routes nav
@@ -36,6 +38,10 @@ routes nav
     dashboard "/dashboards/:id"
   tab studio "/studio"
     studioPage "/studio/:page"
+    companyTool "/studio/company/:section"
+    companyItem "/studio/company/:section/:item"
+    appTool "/studio/apps/:app/:section"
+    appItem "/studio/apps/:app/:section/:item"
 
 shape StudioAccess
   requested: string
@@ -104,7 +110,11 @@ component App
     after(1, clearTabSelection)
   derive studioApps = top(nav).name == "studioPage" and top(nav).params.page == "Apps"
   derive myWork = top(nav).name == "work" and top(nav).params.page == "Work"
-  derive usingApps = identity.operations or studioApps or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail"
+  derive toolRoute = top(nav).name == "companyTool" or top(nav).name == "companyItem" or top(nav).name == "appTool" or top(nav).name == "appItem"
+  derive toolApp = top(nav).name == "appTool" or top(nav).name == "appItem" ? top(nav).params.app : ""
+  derive toolSection = toolRoute ? top(nav).params.section : ""
+  derive toolItem = top(nav).name == "companyItem" or top(nav).name == "appItem" ? top(nav).params.item : ""
+  derive usingApps = identity.operations or studioApps or toolRoute or myWork or top(nav).name == "inbox" or top(nav).name == "installedApp" or top(nav).name == "workDetail"
   derive appStudio = identity.operations ? "/studio" : identity.designer ? path("studioPage", "Apps") : path("studioPage", workspaceHome)
   derive appInbox = identity.operations ? "/my-work" : path("work", "Work")
   action accountHome
@@ -183,7 +193,8 @@ component App
     invalidDestination = false
     editorDirty = false
     resetSessionView()
-    nav = open(nav, "/")
+    if workspaceSeen
+      nav = open(nav, "/")
     refresh identity
   action evictOrganization
     close("org-switcher")
@@ -199,6 +210,11 @@ component App
     resetSessionView()
     nav = open(nav, "/")
     refresh identity
+  state workspaceSeen = false
+  action noteWorkspace
+    workspaceSeen = true
+  task seeWorkspace when identityShown and !accountOnly and !identity.signedOut and !workspaceSeen
+    after(1, noteWorkspace)
   action clearLostWorkspace
     close("org-switcher")
     peeking = false
@@ -210,7 +226,7 @@ component App
     invalidDestination = false
     editorDirty = false
     nav = open(nav, "/")
-  task closeLostWorkspace when (accountOnly or identity.signedOut) and (organizationsOpen or top(nav).name != "operations" or selected != "" or scope != "" or reviewing != "" or editorDirty)
+  task closeLostWorkspace when workspaceSeen and (accountOnly or identity.signedOut) and (organizationsOpen or top(nav).name != "operations" or selected != "" or scope != "" or reviewing != "" or editorDirty)
     after(1, clearLostWorkspace)
   action appliedSwitch
     match switched
@@ -263,7 +279,8 @@ component App
   derive canLaunch = canInspect or identity.designer
   derive workspaceHome = accessKnown ? access.home : "@route.datasets"
   derive shellSpaces = c.spaces.filter(s => s.id != "studio" or canLaunch).map(s => Choice(s, label=spaceLabel(s.id, s.label)))
-  derive publishedSpaces = accessKnown and canInspect and !identity.designer ? identity.spaces.concat(access.spaces) : identity.spaces
+  derive workSpaces = identity.spaces.map(s => Choice(s, label=workSpaceLabel(s.id, s.label)))
+  derive publishedSpaces = accessKnown and canInspect and !identity.designer ? workSpaces.concat(access.spaces) : workSpaces
   action retryAccess
     refresh identity
     refresh access
@@ -507,6 +524,19 @@ component App
           visitWork(group.home, "")
         case none
           openPublished("@inbox")
+  action visitTool(app: string, section: string, entry: string)
+    let home = section == ""
+    let url = home ? appStudio : app == "" and entry == "" ? path("companyTool", section) : app == "" ? path("companyItem", section, entry) : entry == "" ? path("appTool", app, section) : path("appItem", app, section, entry)
+    if toolRoute ? app != toolApp or section != toolSection or entry != toolItem : !home
+      if toolRoute and app == toolApp and section == toolSection
+        nav = replace(nav, url)
+      else
+        follow(url)
+  action leaveTool(page: string)
+    if page == "@studio" and nav.tab == "studio"
+      refresh identity
+    else
+      openPublished(page)
   action visitWork(page: string, id: string)
     follow(page == "@inbox" ? appInbox : id == "" ? path("installedApp", page) : path("workDetail", page, id))
   action workList(page: string)
@@ -629,7 +659,7 @@ component App
           button class=PillAction press=openPreferences
             text t("Settings")
       else if usingApps and (identity.appPin == "" or ((studioApps or nav.tab == "studio") and !identity.designer))
-        ShellState(title=t("This workspace has no available apps for this account."), detail=t("Ask a workspace designer for access, or switch organization."), urgent=false, tid="apps-unavailable")
+        ShellState(title=(identity.workApps.length > 0 ? t("Studio is not available to you in this workspace.") : t("This workspace has no available apps for this account.")), detail=(identity.workApps.length > 0 ? t("Open a page your access includes.") : t("Ask a workspace designer for access, or switch organization.")), urgent=false, tid="apps-unavailable")
           if orgCanSwitch
             button class=PrimaryAction press=openOrganizations align-self="center" testId="apps-switch-organization"
               text t("Switch organization")
@@ -649,7 +679,7 @@ component App
               text t("Switch organization")
       else if usingApps and identity.designer and (nav.tab == "studio" or (identity.workApps.length == 0 and identity.testing == "" and top(nav).name != "inbox" and !myWork))
         column flex=1 min-height=0 min-width=0 inert=!identityShown
-          Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=identity.spaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=openPublished)
+          Designer(compact=compact, screenWidth=viewport.width, screenHeight=viewport.height, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=workSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, tint=(accent == "auto" ? "space.studio" : tint), pin=identity.appPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, noteUnsaved=noteUnsaved, account=identity.name, testing=identity.testing, work=leaveTool, atApp=toolApp, atSection=toolSection, atItem=toolItem, visitTool=visitTool)
       else if usingApps
         column flex=1 min-height=0 min-width=0 inert=!identityShown
           WorkSpace(compact=compact, narrow=slim, floating=floating, dark=dark, pillLimit=c.pillLimit, toggleRail=toggleRail, toggleTheme=toggleTheme, spaces=publishedSpaces, settings=openPreferences, switchSpace=choosePublishedSpace, groups=identity.workspaces, apps=identity.workApps, tint=(accent == "auto" ? "space.operations" : tint), pin=identity.workPin, orgName=orgName, orgInitials=identity.orgInitials, orgLogo=identity.orgLogo, orgTone=identity.orgTone, orgContext=identity.orgContext, orgCanSwitch=orgCanSwitch, orgOpen=organizationsOpen, openOrganizations=openOrganizations, account=identity.name, testing=identity.testing, sample=identity.sample, practice=identity.practice, page=installedPage, selected=installedRecord, visit=visitWork, returnToList=workList, shelf=workDraft, shelve=shelveDraft)

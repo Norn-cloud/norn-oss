@@ -183,6 +183,7 @@ icons
   icon.search = icon(svg "lucide-search.svg")
   icon.send = icon(svg "lucide-arrow-up.svg")
   icon.settings = icon(svg "lucide-settings.svg")
+  icon.spaces = icon(svg "lucide-briefcase-business.svg")
   icon.sun = icon(svg "lucide-sun.svg")
   icon.timer = icon(svg "lucide-clock-3.svg")
   icon.up = icon.send

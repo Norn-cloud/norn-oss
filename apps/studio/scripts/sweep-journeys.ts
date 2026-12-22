@@ -58,7 +58,7 @@ export async function queueTarget(page:Page,id:string):Promise<Locator> {
       await inbox.waitFor()
       return queueTarget(page,id)
     }
-    if (await pin.getAttribute("aria-current") === "true") return visible("work-refresh")
+    if (await pin.getAttribute("aria-current") !== "false") return visible("work-refresh")
     return pin
   }
   if (!await visible("mobile-overview").isVisible()) await visible("switch-spaces").click()

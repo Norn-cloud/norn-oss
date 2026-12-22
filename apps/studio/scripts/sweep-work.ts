@@ -39,8 +39,10 @@ export async function workRoutes(browser:Browser,errors:string[]) {
             return builder ? sectionTarget(page,item.id,menu) : queueTarget(page,item.id)
           },
           async ready(page) {
-            if (builder) await currentSection(page,item.id).waitFor()
-            else await visible(page,inbox ? "inbox-refresh" : "work-refresh").waitFor()
+            if (builder) {
+              await currentSection(page,item.id).waitFor()
+              await page.getByTestId("studio-loading").waitFor({state:"hidden"})
+            } else await visible(page,inbox ? "inbox-refresh" : "work-refresh").waitFor()
             await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
           },
         })
