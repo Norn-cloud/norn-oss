@@ -3,9 +3,9 @@ import type { Blueprint, DraftObject } from "../exact/studio-schema.ts"
 import { typeSource } from "./model-source.ts"
 
 function definitions(project:Blueprint) {
-  const values=new Map<string,{value:unknown;detail:string}>()
+  const values=new Map<string,{value:unknown;detail:string;labels:readonly string[]}>()
   const objects=new Map<string,DraftObject>()
-  const put=(key:string,value:unknown,detail="")=>values.set(key,{value,detail})
+  const put=(key:string,value:unknown,detail="",labels:readonly string[]=[])=>values.set(key,{value,detail,labels})
   for (const {objects:types,interfaces,settings,declarations,...domain} of project.domains ?? []) {
     const ns=domain.namespace
     put("domain "+ns,domain,[domain.name,domain.version,domain.timezone,domain.scope.join(", "),domain.access,domain.readerRoles?.join(", "),domain.pack?.id].filter(Boolean).join(" · "))
@@ -16,9 +16,9 @@ function definitions(project:Blueprint) {
       const id=ns+"."+object.name
       objects.set(id,object)
       const {fields,links,ownedRows,unique,namingSeries,implements:anchors,...rest}=object
-      put("object "+id,rest,[rest.title,rest.extends,rest.consumption].filter(Boolean).join(" · "))
+      put("object "+id,rest,[rest.title,rest.extends,rest.consumption,...rest.markings ?? []].filter(Boolean).join(" · "),rest.markings)
       for (const field of fields) put("field "+id+"."+field.name,field,
-        [typeSource(field.type),field.marking,field.collaborative?"collaborative":""].filter(Boolean).join(" · "))
+        [typeSource(field.type),field.marking,field.collaborative?"collaborative":""].filter(Boolean).join(" · "),field.marking ? [field.marking] : [])
       for (const link of links) put("link "+id+"."+link.name,link,link.target+" · "+link.cardinality)
       for (const row of ownedRows) put("collection "+id+"."+row.name,row,row.of+" · "+(row.cascade===false?"retain":"cascade"))
       for (const [index,key] of unique.entries()) put("key "+id+".unique_"+index,key,key.join(" + "))
@@ -38,7 +38,8 @@ export function domainImpact(live:Blueprint,draft:Blueprint) {
     const prior=before.values.get(key)
     if (isDeepStrictEqual(prior,next)) continue
     const details=prior && prior.detail!==next.detail ? prior.detail+" → "+next.detail : next.detail
-    changes.push((prior?"Change ":"Add ")+key+(details?" · "+details:""))
+    changes.push((prior?"Change ":"Add ")+key+(details?" · "+details:"")+
+      (next.labels.some(label=>!prior?.labels.includes(label)) ? " · This label can't be removed once it's published." : ""))
   }
   for (const [id,object] of before.objects) {
     const ns=id.slice(0,id.lastIndexOf("."))
