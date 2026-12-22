@@ -26,7 +26,7 @@ export type ScheduleChoice = { id: string; label: string; owner: string; short: 
 export type ScheduleOptions = { items: ScheduleChoice[]; pills: boolean }
 export type ScheduleTick = { x: number; label: string }
 export type ScheduleData = {
-  ready: boolean; from: string; span: number; title: string; before: string; after: string; today: string; todayCol: number; adds: boolean; counts: string; swaps: boolean; locks: boolean; low: number; high: number
+  ready: boolean; from: string; span: number; title: string; before: string; after: string; today: string; todayCol: number; adds: boolean; counts: string; moves: boolean; swaps: boolean; locks: boolean; low: number; high: number
   height: number; days: ScheduleDay[]; ticks: ScheduleTick[]; rows: ScheduleRow[]; shifts: ScheduleShift[]; spans: ScheduleOptions; dayChoices: ScheduleOptions; rowChoices: ScheduleOptions
 }
 
@@ -116,6 +116,6 @@ export function scheduleView(input: ScheduleInput): ScheduleData {
   const range = dayWords(input.locale, { day: "numeric", month: "short", year: "numeric" }), step = (high - low) / 3600000 > 16 ? 4 : 2
   const ticks = single ? Array.from({ length: Math.floor((high - low) / 3600000 / step) + 1 }, (_, i) => low + i * step * 3600000).filter(value => value < high).map(value => ({ x: place(value), label: clock(value) })) : []
   return { ready: true, from: input.from, span: input.days, title: single ? full.format(new Date(start)) : range.formatRange(new Date(start), new Date(end - dayMs)), before: dayText(first - input.days), after: dayText(first + input.days),
-    today: input.today, todayCol: days.findIndex(day => day.today), adds: input.adds, counts: input.counts ?? "", swaps: input.swaps ?? false, locks: input.locks ?? false, low, high, height: y, days, ticks, rows, shifts: [...shifts].map(shift => ({ id: shift, label: shift, seats: days.map(day => seat(day.col, needs.get(shift + ":" + day.col))) })),
+    today: input.today, todayCol: days.findIndex(day => day.today), adds: input.adds, counts: input.counts ?? "", moves: placed.some(({ block }) => block.change !== "was" && block.move?.available === true), swaps: input.swaps ?? false, locks: input.locks ?? false, low, high, height: y, days, ticks, rows, shifts: [...shifts].map(shift => ({ id: shift, label: shift, seats: days.map(day => seat(day.col, needs.get(shift + ":" + day.col))) })),
     spans: fixedOptions(uiLimits(), choice("1", ""), choice("7", ""), choice("14", "")), dayChoices: collectionOptions(days.map(day => choice(String(day.col), day.full)), uiLimits()), rowChoices: collectionOptions(rows.map(row => choice(String(row.at), row.label)), uiLimits()) }
 }
