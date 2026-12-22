@@ -377,7 +377,7 @@ export function checkModel(app: AppDesign | CompanyObject): void {
 export const readsRight = (locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale)
 export const apart = (text: string, locale: string) => text && readsRight(locale) ? "\u2066" + text + "\u2069" : text
 
-const past: Record<string, string> = { accept: "accepted", add: "added", allocate: "allocated", approve: "approved", archive: "archived", ask: "asked", assign: "assigned", book: "booked", bring: "brought", cancel: "cancelled",
+const past: Record<string, string> = { accept: "accepted", add: "added", allocate: "allocated", apply: "applied", approve: "approved", archive: "archived", ask: "asked", assign: "assigned", book: "booked", bring: "brought", cancel: "cancelled",
   change: "changed", check: "checked", close: "closed", complete: "completed", confirm: "confirmed", correct: "corrected", create: "created", decide: "decided", decline: "declined", deliver: "delivered", edit: "edited", finish: "finished",
   issue: "issued", mark: "marked", match: "matched", move: "moved", open: "opened", pay: "paid", place: "placed", post: "posted", propose: "proposed", publish: "published", receive: "received", record: "recorded", refund: "refunded",
   reject: "rejected", release: "released", remove: "removed", reopen: "reopened", report: "reported", request: "requested", resolve: "resolved", return: "returned", reverse: "reversed", review: "reviewed", send: "sent", settle: "settled",
@@ -393,5 +393,5 @@ export function took(label: string, by: string): string {
   const [first = "", ...rest] = label.split(" "), done = past[first.toLowerCase()]
   if (first === "New" && rest.length) return by + " created the " + rest.join(" ").toLowerCase()
   const named = ["back", "in", "on"].includes(rest[0] ?? "") && ["a", "an", "the"].includes(rest[1] ?? "")
-  return done ? [by, done, ...!named && ["for", "to", "back", "in", "on"].includes(rest[0] ?? "") ? ["it"] : [], ...rest].join(" ") : ""
+  return done ? [by, done, ...!named && done !== "asked" && ["for", "to", "back", "in", "on"].includes(rest[0] ?? "") ? ["it"] : [], ...rest].join(" ") : ""
 }
