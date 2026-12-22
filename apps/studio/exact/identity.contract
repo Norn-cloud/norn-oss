@@ -58,7 +58,7 @@ component IdentityLink
     open(card.id)
   view
     row min-width=0 max-width="100%"
-      button id=tid press=choose hover=hovered focus=show blur=hide testId=tid aria-describedby=`${tid}-peek` display="flex" align-items="center" gap="space.md" min-width=0 max-width="100%" min-height="segment.desktop" padding=0 border-width=0 border-radius="radius.row" background-color="transparent" color="ink.primary" cursor="pointer" text-align="start"
+      button id=tid press=choose hover=hovered focus=show blur=hide testId=tid aria-describedby=`${tid}-peek` display="flex" align-items="center" gap="space.md" min-width=0 max-width="100%" min-height="segment.desktop" padding=0 padding-inline-end="space.md" border-width=0 border-radius="radius.row" background-color="transparent" color="ink.primary" cursor="pointer" text-align="start"
         :focus-visible
           outline="focus.ring solid rail.focus" outline-offset="focus.ring"
         @media (max-width: 819px)

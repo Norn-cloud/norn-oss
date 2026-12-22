@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { personMark } from "../exact/identity.ts"
 import type { StudioPanel } from "../exact/studio-view.ts"
 import type { Blueprint } from "../exact/blueprint.ts"
 import { compileProject } from "./studio-compile.ts"
@@ -36,7 +37,7 @@ access(grid,ctx,live)
 assert.equal(grid.panel.access?.[0]?.groups[0]?.label,"Requests")
 await grid.submit({command:"change",digest:"",values:[cellKey(object.source,"create",reviewer)]})
 assert.deepEqual([cell("create",reviewer).state,cell("create",reviewer).change],["allowed","added"])
-assert.deepEqual(accessChanges(live,project,directory,readPolicy,readPolicy),[{id:"u2",person:"Sam Lee",gains:[{action:"Create records",object:"Requests"}],loses:[]}])
+assert.deepEqual(accessChanges(live,project,directory,readPolicy,readPolicy),[{id:"u2",person:"Sam Lee",mark:personMark({id:"u2",name:"Sam Lee"}),gains:[{action:"Create records",object:"Requests"}],loses:[]}])
 toggleAccess(project,directory,cellKey(object.source,"create",reviewer))
 assert.deepEqual(project,live)
 assert.throws(()=>toggleAccess(project,directory,cellKey(object.source,"create",editor)),/Someone has to create records/)
