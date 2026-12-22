@@ -350,6 +350,9 @@ fn read_instance_pin<'a>(
 
 impl RetainedActions {
     pub(super) fn check_authority<E: SqlEngine>(&self, host: &DevHost<E>) -> Result<(), Refusal> {
+        if let Some(reason) = host.authorizer.authority_failure() {
+            return Err(Refusal::host(format!("action authority failed: {reason}")));
+        }
         let identity = host.authorizer.authority_identity();
         if !crate::privacy::read_binding::retained_authority_matches(
             self.version,

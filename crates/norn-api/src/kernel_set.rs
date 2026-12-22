@@ -194,6 +194,9 @@ fn admit_with(
     is_base: impl Fn(usize, &ArtifactEnvelope) -> bool,
 ) -> Result<AdmittedSet, KernelRefusal> {
     let (checked, all_values) = check_partition(artifacts, is_base)?;
+    if let Some(reason) = scope_conflict(artifacts) {
+        return Err(KernelRefusal::Invalid(reason));
+    }
     let model = kernel_model(artifacts)?;
     check_principal_catalog(artifacts, &model)?;
     let receipt = checked
@@ -213,6 +216,21 @@ fn admit_with(
             .map_err(|e| invalid("receipt digest")(&e))?,
         receipt: String::from_utf8(receipt).map_err(|e| invalid("receipt")(&e))?,
     })
+}
+
+pub(crate) fn scope_conflict(artifacts: &[ArtifactEnvelope]) -> Option<String> {
+    let policies: Vec<_> = artifacts
+        .iter()
+        .filter(|artifact| artifact.kind() == ArtifactKind::Policy)
+        .filter_map(|artifact| {
+            let payload = artifact.payload.to_json_value();
+            let Ok(norn_ir::access::PolicyRoot::Access(access)) = payload.decode() else {
+                return None;
+            };
+            Some(access)
+        })
+        .collect();
+    norn_ir::access_scope::scope_conflict(&policies)
 }
 
 pub fn check_principal_catalog(

@@ -553,6 +553,9 @@ impl DeclaredReads {
     }
 
     pub fn compile_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<Self, String> {
+        if let Some(reason) = crate::kernel_set::scope_conflict(artifacts) {
+            return Err(reason);
+        }
         let types: Vec<_> = model.object_types().cloned().collect();
         let interfaces: Vec<_> = model.interfaces().cloned().collect();
         let property_types = model.property_types();

@@ -140,6 +140,10 @@ pub trait Authorizer: Send + Sync {
         false
     }
 
+    fn authority_failure(&self) -> Option<String> {
+        None
+    }
+
     fn admits_model(&self, _object_types: &[norn_ir::ObjectTypeDef]) -> Result<(), Refusal> {
         Ok(())
     }

@@ -322,6 +322,7 @@ pub struct PolicySnapshot {
     pub reveal_rules: Vec<AccessRule>,
     declassify_rules: Vec<AccessRule>,
     pub fail_closed: bool,
+    failure: Option<String>,
 }
 
 impl Default for PolicySnapshot {
@@ -332,6 +333,7 @@ impl Default for PolicySnapshot {
             reveal_rules: Vec::new(),
             declassify_rules: Vec::new(),
             fail_closed: false,
+            failure: None,
         }
     }
 }
@@ -342,8 +344,9 @@ impl PolicySnapshot {
         model: &norn_cell::Model,
         artifacts: &[norn_ir::ArtifactEnvelope],
     ) -> Self {
-        let Ok(declared_reads) = DeclaredReads::compile_model(model, artifacts) else {
-            return Self::failed();
+        let declared_reads = match DeclaredReads::compile_model(model, artifacts) {
+            Ok(reads) => reads,
+            Err(reason) => return Self::failed(reason),
         };
         let declared_actions = actions::DeclaredActions::compile_model(model, artifacts);
         let mut reveal_rules = Vec::new();
@@ -376,6 +379,7 @@ impl PolicySnapshot {
             reveal_rules,
             declassify_rules,
             fail_closed: false,
+            failure: None,
         }
     }
 
@@ -385,13 +389,13 @@ impl PolicySnapshot {
 
     fn installed<E: SqlEngine>(store: &HostStore<E>) -> (Self, Option<(u64, String)>) {
         let Ok(active) = store.read().installed_definitions(None) else {
-            return (Self::failed(), None);
+            return (Self::failed("installed definitions are unreadable"), None);
         };
         let Some(set) = active else {
             return (Self::default(), None);
         };
         let Ok(artifacts) = kernel_set::retained_artifacts(&set.canonical_set) else {
-            return (Self::failed(), None);
+            return (Self::failed("installed definitions do not decode"), None);
         };
         (
             Self::from_artifacts(store.model(), &artifacts),
@@ -399,13 +403,11 @@ impl PolicySnapshot {
         )
     }
 
-    fn failed() -> Self {
+    fn failed(reason: impl Into<String>) -> Self {
         Self {
-            declared_reads: DeclaredReads::none(),
-            declared_actions: actions::DeclaredActions::default(),
-            reveal_rules: Vec::new(),
-            declassify_rules: Vec::new(),
             fail_closed: true,
+            failure: Some(reason.into()),
+            ..Self::default()
         }
     }
 }
@@ -457,7 +459,9 @@ impl PolicyEngine {
             }
             other => {
                 self.set_snapshot(ActivePolicy {
-                    rules: Arc::new(PolicySnapshot::failed()),
+                    rules: Arc::new(PolicySnapshot::failed(
+                        "compiled policy differs from active definitions",
+                    )),
                     identity: None,
                 })?;
                 return Err(match other {
@@ -482,7 +486,7 @@ impl PolicyEngine {
 
     fn snapshot(&self) -> Arc<PolicySnapshot> {
         self.slot.read().map_or_else(
-            |_| Arc::new(PolicySnapshot::failed()),
+            |_| Arc::new(PolicySnapshot::failed("the policy is unavailable")),
             |g| Arc::clone(&g.rules),
         )
     }
@@ -548,6 +552,10 @@ impl Authorizer for PolicyEngine {
 
     fn requires_authority_identity(&self) -> bool {
         true
+    }
+
+    fn authority_failure(&self) -> Option<String> {
+        self.snapshot().failure.clone()
     }
 
     fn verifies_mandate(&self, actor: &str, evidence: &norn_ir::RuntimeObject) -> bool {
@@ -837,7 +845,10 @@ impl ObjectAccess for PolicyObjectAccess {
 
 #[cfg(test)]
 mod caller_kind_tests {
-    use super::{ActiveCaller, LocalActor, action_read_caller};
+    use super::{
+        ActiveCaller, ActivePolicy, Authorizer as _, LocalActor, PolicyEngine, PolicySnapshot,
+        action_read_caller,
+    };
     use crate::principal::AttrValue;
     use norn_kernel::authz::ActorKind;
     use std::collections::BTreeMap;
@@ -952,5 +963,51 @@ mod caller_kind_tests {
             internal_timer: true,
         };
         assert_eq!(action_read_caller(&caller).actor_kind, "service");
+    }
+
+    #[test]
+    fn an_installed_scope_conflict_fails_closed_with_its_reason() {
+        let policy = |id: &str, wide: bool| {
+            let mut conditions = vec![serde_json::json!({"role": {"anyOf": ["manager"]}})];
+            if !wide {
+                conditions.push(serde_json::json!({"resource": {
+                    "name": "company", "op": "eq", "value": {"principalAttribute": "company"}
+                }}));
+            }
+            serde_json::from_value(serde_json::json!({
+                "irVersion": "0.1", "artifactId": id, "kind": "policy", "namespace": "floor",
+                "name": id, "version": "1.0.0", "lifecycle": "draft", "scope": {},
+                "dependencies": [], "provenance": {"source": "system"},
+                "payload": {"accessVersion": "0.1", "policyId": id,
+                    "extensions": {"norn.v2/1.0.0": {}}, "rules": [{
+                        "ruleId": "read", "actions": ["norn.read"],
+                        "resourceType": "floor.Expense",
+                        "scope": {"dimensions": ["org"]}, "allOf": conditions
+                    }]}
+            }))
+            .expect("policy")
+        };
+        let model = norn_cell::Model::from_definitions(&[], &[]).expect("model");
+        for (wide, failure) in [
+            (false, None),
+            (true, Some("rule read of floor.desk scopes norn.read")),
+        ] {
+            let artifacts = [policy("floor.desk", false), policy("floor.wide", wide)];
+            let engine = PolicyEngine::new();
+            engine
+                .set_snapshot(ActivePolicy {
+                    rules: super::Arc::new(PolicySnapshot::from_artifacts(&model, &artifacts)),
+                    identity: Some((1, "receipt".to_owned())),
+                })
+                .expect("snapshot");
+            let reason = engine.authority_failure();
+            assert_eq!(engine.authority_identity().is_none(), failure.is_some());
+            assert_eq!(reason.is_some(), failure.is_some(), "{reason:?}");
+            assert!(
+                reason
+                    .unwrap_or_default()
+                    .starts_with(failure.unwrap_or_default())
+            );
+        }
     }
 }
