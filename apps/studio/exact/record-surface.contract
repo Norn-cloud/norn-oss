@@ -145,12 +145,12 @@ component RecordFieldValue
         image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
         text t("Protected") font="type.row" color="ink.muted"
         if revealable
-          button class=QuietAction margin-top=-6 margin-bottom=-6 color="ink.primary" press=reveal(item.id) aria-label=(t("Reveal") + " " + item.label) testId=`reveal-${item.id}`
+          button class=QuietAction margin="-6px 0" color="ink.primary" press=reveal(item.id) aria-label=(t("Reveal") + " " + item.label) testId=`reveal-${item.id}`
             text t("Reveal")
     else if item.state == "empty"
       text "—" font="type.row" color="ink.faint" aria-label=t("Not set")
     else if item.kind == "reference" and item.linkType != ""
-      button class=QuietAction margin-top=-6 margin-bottom=-6 color="ink.primary" text-decoration-line="underline" press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
+      button class=QuietAction margin="-6px 0" color="ink.primary" text-decoration-line="underline" press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
         text item.value overflow-wrap="anywhere" min-width=0
     else if item.kind == "bool"
       text cellWord(item.value) font="type.row" color="ink.primary"

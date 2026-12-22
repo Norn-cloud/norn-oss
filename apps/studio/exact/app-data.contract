@@ -1,5 +1,5 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use SegmentTrack, tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well from "./registry.contract"
+use SegmentTrack, tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle from "./registry.contract"
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 use ProvenanceWeave from "./provenance-weave.contract"
 use Line, Viewport, SectionTab, SampleChip from "./app-frame.contract"
@@ -136,7 +136,7 @@ component Studio
       traceView = id
   view
     column gap=20 testId="studio"
-      PageHeader(title=page, subtitle=(lake ? "Source files and their destinations" : trace ? "Follow a value from the source to its destination" : "Source fields and transformation rules"), ltr=false, level=1, tid="data-title")
+      PageHeader(title=pageTitle(page), subtitle=(lake ? "Source files and their destinations" : trace ? "Follow a value from the source to its destination" : "Source fields and transformation rules"), ltr=false, level=1, tid="data-title")
         if expected == ""
           SampleChip()
         if !lake
@@ -146,11 +146,11 @@ component Studio
         row align-items="center" gap=12 flex-wrap="wrap" min-height=38
           row class=SegmentTrack role="tablist" aria-label="Data view" testId="data-view"
             if lake
-              SectionTab(label="Provenance weave", active=weave, choose=showView("weave"), tid="data-view-weave")
-              SectionTab(label="Workspace datasets", active=!weave, choose=showView("datasets"), tid="data-view-datasets")
+              SectionTab(label=t("Provenance weave"), active=weave, choose=showView("weave"), tid="data-view-weave")
+              SectionTab(label=t("Workspace datasets"), active=!weave, choose=showView("datasets"), tid="data-view-datasets")
             else
-              SectionTab(label="Field lineage", active=!weave, choose=showView("fields"), tid="data-view-fields")
-              SectionTab(label="Provenance weave", active=weave, choose=showView("weave"), tid="data-view-weave")
+              SectionTab(label=t("Field lineage"), active=!weave, choose=showView("fields"), tid="data-view-fields")
+              SectionTab(label=t("Provenance weave"), active=weave, choose=showView("weave"), tid="data-view-weave")
           view flex=1 min-width=0
           if lake and !weave and inventory.length > 0
             column width=230 max-width="100%"

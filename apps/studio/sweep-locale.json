@@ -10,15 +10,10 @@
   "untranslated-chrome · app-ontology.contract:TypeRelationships": 2,
   "untranslated-chrome · app-orders.contract:OrderSummary": 86,
   "untranslated-chrome · app-records.contract:RecordExplorer": 36,
-  "untranslated-chrome · app.contract:App": 18,
   "untranslated-chrome · decision.contract:DecisionTable": 16,
   "untranslated-chrome · flow.contract:FlowCanvas": 40,
   "untranslated-chrome · flow.contract:FlowDiagram": 10,
   "untranslated-chrome · object-governance.contract:ObjectGovernance": 4,
   "untranslated-chrome · provenance-weave.contract:ProvenanceWeave": 16,
-  "untranslated-chrome · work.contract:WorkBoard": 5,
-  "untranslated-chrome · work.contract:WorkFacts": 21,
-  "untranslated-chrome · work.contract:WorkInbox": 26,
-  "untranslated-chrome · work.contract:WorkRecord": 135,
-  "untranslated-chrome · work.contract:WorkSummary": 15
+  "untranslated-chrome · work.contract:WorkInbox": 26
 }
