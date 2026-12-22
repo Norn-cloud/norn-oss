@@ -1499,9 +1499,7 @@ component RecordHeading
     lead: string
     leadLabel: string
   view
-    row gap="space.lg" align-items="center" flex=1 min-width=300
-      @media (max-width: 819px)
-        min-width=212
+    row gap="space.lg" align-items="center" flex=1 min-width=(lead == "" ? 300 : 340)
       row width="segment.compact" height="segment.compact" flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.card" background-color="surface.well" aria-hidden=true
         image glyph(icon) class=IconLarge color="ink.muted"
       column gap="space.xs" flex=1 min-width=0
