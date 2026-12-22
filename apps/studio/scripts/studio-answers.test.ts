@@ -56,3 +56,16 @@ test("the engine answers a real question and refuses an incomplete one", async (
   expect((await ask([], "price")).blockers.map(blocker => explainBlocker(type, blocker))).toEqual(["The amounts can be in different units or currencies. Split the answer by Currency."])
   expect((await ask(["currency"], "price")).answerable).toBe(true)
 }, 30_000)
+
+test("whole-number amounts are never added across currencies", async () => {
+  const minor = JSON.stringify([entity("shop.Order", [property("amount_minor", "integer"), property("currency", "enum"), property("units", "integer"), at])])
+  const check = async (measure: string, split = "") => {
+    const view = form(panel("shop.Order"))
+    answers(view, ctx, () => ({ artifacts: minor }), async () => ({ answerable: true, blockers: [] }))
+    expect(view.panel.fields.find(field => field.key === "measure")!.options.map(option => option.label)).toEqual(["Count records", "Total of Amount", "Total of Units"])
+    return view.submit({ command: "check", digest: "", values: view.panel.fields.map(field => ({ measure, split })[field.key] ?? field.value) })
+  }
+  expect(await check("amount_minor")).toMatchObject({ outcome: "blocked", lines: ["The amounts can be in different currencies. Split the answer by Currency."] })
+  expect(await check("amount_minor", "currency")).toMatchObject({ outcome: "allowed" })
+  expect(await check("units")).toMatchObject({ outcome: "allowed" })
+})

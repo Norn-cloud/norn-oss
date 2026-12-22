@@ -22,7 +22,7 @@ export function answerTypes(artifacts: unknown, titles: Readonly<Record<string, 
     ? [{ id: payload.objectType.name, spec: payload.objectType }] : [])
   const facts = (spec: Record<string, unknown>): Fact[] => list(spec.properties).flatMap(({ id, type }) => {
     const kind = record(type) ? type.kind : ""
-    return typeof id === "string" ? [{ id, label: spaced(id), numeric: kind === "integer" || kind === "decimal", time: kind === "timestamp" || kind === "date" }] : []
+    return typeof id === "string" ? [{ id, label: spaced(id.replace(/_minor$/, "")), numeric: kind === "integer" || kind === "decimal", time: kind === "timestamp" || kind === "date" }] : []
   })
   return types.map(({ id, spec }) => {
     const [namespace = "", name = id] = id.split(".")
@@ -44,6 +44,13 @@ export function metricFor(type: AnswerType, field: string) {
     type_params: { expr: field || "*", metric_aggregation_params: { semantic_model: type.id, agg: field ? "sum" : "count", agg_time_dimension: time.id } },
     "x-norn": { irVersion: "0.1", additivity: { kind: "additive" }, owner: "studio", certified: false },
   }])
+}
+
+export function currencyGap(type: AnswerType, measure: string, split: readonly string[]): string {
+  if (!/_minor$/.test(measure)) return ""
+  const currencies = [...type.own, ...type.linked].filter(fact => /(?:^|[._])currency$/.test(fact.id))
+  if (!currencies.length || currencies.some(fact => split.includes(fact.id))) return ""
+  return "The amounts can be in different currencies. Split the answer by " + currencies[0]!.label + "."
 }
 
 export async function askEngine(artifacts: string, metrics: string, request: Request): Promise<AnswerReport> {
@@ -101,9 +108,10 @@ export function answers(f: Form, { project }: Context, compile: () => Pick<Compi
     const pick = (key: string) => fieldValue(values, key).split(",").filter(Boolean)
     const report = await ask(artifacts, metricFor(type, fieldValue(values, "measure")), { objectTypes: [type.id], metrics: ["studio.answer"],
       dimensions: pick("split"), filterDimensions: pick("filter"), requireClosedWorld: false })
-    return { readOnly: true, outcome: report.answerable ? "allowed" : "blocked",
-      message: report.answerable ? "Your records can answer this." : "Your records can’t answer this yet.",
-      lines: report.answerable ? ["Every field you chose is available and can be combined this way.", "This checks the definitions, not whether every record has been entered."]
-        : [...new Set(report.blockers.map(blocker => explainBlocker(type, blocker)))] }
+    const gap = currencyGap(type, fieldValue(values, "measure"), pick("split")), answerable = report.answerable && !gap
+    return { readOnly: true, outcome: answerable ? "allowed" : "blocked",
+      message: answerable ? "Your records can answer this." : "Your records can’t answer this yet.",
+      lines: answerable ? ["Every field you chose is available and can be combined this way.", "This checks the definitions, not whether every record has been entered."]
+        : [...new Set([...report.blockers.map(blocker => explainBlocker(type, blocker)), ...gap ? [gap] : []])] }
   })
 }
