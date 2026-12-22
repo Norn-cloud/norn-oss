@@ -1,8 +1,8 @@
 export const company = { id: "practice", name: "Juniper Foods", currency: "USD" }
 
 export const people = [
-  { id: "sam", name: "Sam", roles: ["supply_buyer", "planning_planner", "planning_recorder", "staffing_viewer", "staffing_planner", "staffing_recorder", "roster_planner", "roster_payroll"] },
-  { id: "kim", name: "Kim", roles: ["supply_approver", "planning_approver", "staffing_viewer", "roster_approver", "roster_leave_approver", "roster_payroll"] },
+  { id: "sam", name: "Sam", note: "record", roles: ["supply_buyer", "planning_planner", "planning_recorder", "staffing_viewer", "staffing_planner", "staffing_recorder", "roster_planner", "roster_payroll"] },
+  { id: "kim", name: "Kim", note: "review", roles: ["supply_approver", "planning_approver", "staffing_viewer", "roster_approver", "roster_leave_approver", "roster_payroll"] },
 ]
 
 type Order = { reference: string, supplier: string, product: string, units: number, cost: number, price: number,
