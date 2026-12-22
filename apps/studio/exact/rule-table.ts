@@ -235,7 +235,24 @@ export function ruleGaps(rows: readonly RuleRow[], fields: readonly Measure[], a
 type Axis = { key: string; values: (string | number | boolean)[] }
 type Seen = (action: string, record: RuleRecord, people: RulePeople, hits: RuleRow[], active: RuleRow[]) => void
 
+const productOf = (key: string, bench: RuleBench) => {
+  const tree = parseFormula(bench.measure(key).formula || key)
+  return typeof tree === "object" && tree.op === "mul" ? [formulaText(tree.left), formulaText(tree.right)] : []
+}
+
+function signsAgree(record: RuleRecord, products: readonly { key: string; factors: string[] }[], bench: RuleBench) {
+  const sign = (key: string) => {
+    const value = exactValue(bench.read(record, key))
+    return value && (value.units > 0n ? 1 : value.units < 0n ? -1 : 0)
+  }
+  return products.every(({ key, factors }) => {
+    const own = sign(key), parts = factors.map(sign)
+    return own === undefined || parts.some(part => part === undefined) || own === parts.reduce<number>((all, part) => all * part!, 1)
+  })
+}
+
 function explore(rows: readonly RuleRow[], actions: readonly string[], axes: readonly Axis[], bench: RuleBench, seen: Seen) {
+  const products = axes.map(({ key }) => ({ key, factors: productOf(key, bench) })).filter(({ factors }) => factors.length)
   const people: RulePeople[] = rows.some(row => row.person)
     ? [{ creator: false, updater: false }, { creator: true, updater: false }, { creator: false, updater: true }, { creator: true, updater: true }]
     : [{ creator: false, updater: false }]
@@ -250,16 +267,17 @@ function explore(rows: readonly RuleRow[], actions: readonly string[], axes: rea
         record[axis.key] = axis.values[at % axis.values.length]!
         at = Math.floor(at / axis.values.length)
       }
-      seen(action, record, who, active.filter(row => rowRefuses(row, bench, record, who)), active)
+      if (signsAgree(record, products, bench)) seen(action, record, who, active.filter(row => rowRefuses(row, bench, record, who)), active)
     }
   }
   return true
 }
 
 function measureAxes(rows: readonly RuleRow[], bench: RuleBench): Axis[] {
-  const parts = rows.flatMap(row => row.parts)
-  return usedMeasures(rows).map(key => ({ key, values: boundaryValues(bench.measure(key), parts.flatMap(part => part.operator === "present" || part.operator === "empty" ? []
-    : part.other ? (part.field === key || part.value === key ? [String(sampleOf(bench.measure(key)))] : []) : part.field === key ? [part.value] : [])) }))
+  const parts = rows.flatMap(row => row.parts), used = usedMeasures(rows)
+  const signed = new Set(used.flatMap(key => { const factors = productOf(key, bench); return factors.length ? [key, ...factors] : [] }))
+  return used.map(key => ({ key, values: boundaryValues(bench.measure(key), [...signed.has(key) ? ["0"] : [], ...parts.flatMap(part => part.operator === "present" || part.operator === "empty" ? []
+    : part.other ? (part.field === key || part.value === key ? [String(sampleOf(bench.measure(key)))] : []) : part.field === key ? [part.value] : [])]) }))
 }
 
 const sampleOf = (field: Measure) => numeric(field.kind) ? "100" : field.kind === "date" ? "2026-01-15" : field.kind === "bool" ? "true" : "Sample"

@@ -49,6 +49,7 @@ async function boundedBytes(request: Request, limit: number) {
 export type OperationsHostUser = {
   id: string
   name: string
+  note?: string
   workspaceRoles: Record<string, string[]>
 }
 
@@ -75,6 +76,7 @@ export type OperationsHostOptions = {
   host?: string
   port?: number
   origins?: readonly string[]
+  root?: string
   binary?: string
   tokenLifetimeSeconds?: number
 }
@@ -171,7 +173,8 @@ async function launchCell(options: OperationsHostOptions, workspace: OperationsW
   const sources = await bindWorkspace(data, workspace, options.identity.kind === "studio" ? options.identity.origin : "sample")
   const child = ownedProcess([binary, "serve", "--base", "foundation", "--org", workspace.id, "--env", workspace.environmentId, "--bind", "127.0.0.1:0",
     ...(workspace.studio ? [] : ["--source", sources]), "--data-dir", data, "--oidc-issuer", issuer], {
-    env: { HOME: root, XDG_CACHE_HOME: join(root, "cache"), PATH: process.env.PATH ?? "/usr/bin:/bin", RUSTUP_TOOLCHAIN: "1.100.0", MALLOC_ARENA_MAX: "1" },
+    env: { HOME: root, XDG_CACHE_HOME: join(root, "cache"), PATH: process.env.PATH ?? "/usr/bin:/bin", RUSTUP_TOOLCHAIN: "1.100.0",
+      MALLOC_ARENA_MAX: process.env.MALLOC_ARENA_MAX ?? "1" },
   })
   const ready = Promise.withResolvers<string>()
   const read = async (stream: ReadableStream<Uint8Array>) => {
@@ -221,6 +224,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     const parsed = URL.canParse(origin) ? new URL(origin) : null
     return parsed?.origin !== origin || (parsed.protocol !== "https:" && (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1"))
   }))) throw Error("List the sample's browser addresses as https or loopback origins")
+  const mount = studio ? "/work/" : options.root ?? "/"
+  if (!/^\/(?:[a-z0-9-]+\/)?$/.test(mount) || (studio && options.root)) throw Error("Mount the sample at / or at one folder such as /demo/")
   const root = resolve(options.home)
   if (options.serviceOnly ? !studio || options.assets !== undefined : !options.assets || !isAbsolute(options.assets))
     throw Error("Use the signed-in service without web assets, or supply an absolute web directory")
@@ -254,7 +259,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const storedPublic = createPublicKey(privateKey).export({ format: "jwk" })
   const jwks = { keys: [{ ...storedPublic, kid: "local-studio", alg: "RS256", use: "sig" }] }
 
-  const sample = options.identity.kind === "sample" ? sampleSessions(userById, workspaceById) : null
+  const sample = options.identity.kind === "sample" ? sampleSessions(userById, workspaceById, mount) : null
   const readSession = async (request: Request, readPin?: string | null) =>
     shared ? shared(request, readPin) : sample!.read(request)
   const reserve = cellWrites()
@@ -272,7 +277,13 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     const specs:AppletSpec[]=[]
     for (const file of found) {
       const raw=await readFile(file,"utf8").catch(() => null)
-      if (raw!==null) specs.push(appletSpec(JSON.parse(raw),artifacts))
+      if (raw===null) continue
+      try { specs.push(appletSpec(JSON.parse(raw),artifacts)) }
+      catch (cause) {
+        const refused=Error(file+": "+(cause instanceof Error ? cause.message : "is not a valid applet"),{cause})
+        console.error(refused.message)
+        throw refused
+      }
     }
     return specs
   }
@@ -307,9 +318,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         return Response.redirect(issuer + url.pathname, 307)
       if (!browserOrigin || requestHost !== new URL(browserOrigin).host) return denied(421)
       if (options.serviceOnly && !url.pathname.startsWith("/work/api/")) return denied(404)
-      if (studio && url.pathname === "/work") return Response.redirect(browserOrigin + "/work/", 308)
-      if (studio && !url.pathname.startsWith("/work/")) return denied(404)
-      const path = studio ? url.pathname.slice("/work".length) : url.pathname
+      if (url.pathname + "/" === mount) return Response.redirect(browserOrigin + mount, 308)
+      if (!url.pathname.startsWith(mount)) return denied(404)
+      const path = url.pathname.slice(mount.length - 1)
       const maxBody = request.headers.get("content-length")
       if (maxBody && Number(maxBody) > 1_048_576) return denied(413)
       if (path.startsWith("/api/")) {
