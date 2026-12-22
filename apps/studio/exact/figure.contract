@@ -96,7 +96,7 @@ component FigureSays
     row gap="space.sm" align-items="baseline" min-width=0
       if alarm
         view class=Dot background-color="viz.rose" aria-hidden=true
-      text says font="type.strong" color="ink.primary" min-width=0 overflow-wrap="anywhere" testId=`${tid}-says`
+      text says font="type.stat" color="ink.primary" min-width=0 overflow-wrap="anywhere" testId=`${tid}-says`
 
 component FigureValue
   props
