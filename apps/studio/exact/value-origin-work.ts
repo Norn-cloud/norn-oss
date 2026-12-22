@@ -1,7 +1,8 @@
 import { installedCatalog } from "./installed-views.ts"
+import { traceEvents } from "./generated-detail.ts"
 import type { GeneratedAction, GeneratedObject, MemberModel } from "./generated-model.ts"
 import { readHistory, type History } from "./record-history.ts"
-import { formatNumber, humanize, localInstant } from "./record-model.ts"
+import { formatNumber, humanize, localDate, localInstant } from "./record-model.ts"
 import { displayText } from "./record-surface.ts"
 import { flatRef, known, noRef, originLimit, section, shown, unavailableOrigin, valueRef, type Known, type OriginChange, type OriginInput, type OriginSource,
   noCap, type OriginStep, type OriginUse, type ValueOrigin, type ValueRef } from "./value-origin.ts"
@@ -217,6 +218,17 @@ async function runningTotal(work: Work, object: GeneratedObject | undefined, row
   }) }
 }
 
+async function madeIn(work: Work, object: GeneratedObject | undefined, row: CellRow | undefined, field: string | undefined, locale: string) {
+  const once = object?.fields.find(entry => entry.key === field)?.once, trace = object?.traces.find(entry => entry.action === once)
+  if (!once || !row) return undefined
+  if (!trace) return { label: work.active.model?.actions.find(entry => entry.id === once)?.label ?? "", done: false, who: "", at: "" }
+  const by = work.active.model?.objects.find(entry => entry.type === trace.type)?.fields.find(entry => entry.key === trace.by)
+  const rows = trace.join.length ? await work.context.read(trace.type).catch((): CellRow[] => []) : []
+  const found = traceEvents(row, [trace], () => rows, (id, from) => nameOf(work, id) || (by ? cellText(by, id, from.values, locale) : ""))
+  const event = found.length === 1 ? found[0] : undefined
+  return { label: trace.label, done: !!event, who: event?.by ?? "", at: !event?.at ? "" : event.at.includes("T") ? localInstant(event.at, locale) : localDate(event.at, locale) }
+}
+
 async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef): Promise<ValueOrigin> {
   const item = list.rows.find(row => row.id === ref.id)
   if (!item) return unavailableOrigin()
@@ -266,12 +278,18 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const capName = work.active.model?.objects.find(entry => entry.type === cap?.by)?.label ?? ""
   const entered = stored !== undefined && !hidden && !from && !concealed && !terms && !running && !ref.asOf &&
     (object?.fields.find(entry => entry.key === stored)?.entered ?? (!object && !!designOf(work)?.model.fields.some(entry => entry.key === stored)))
-  const typed: OriginStep[] = !entered || !act ? [] : [...act.who ? [{ id: "who" as const, label: "", text: act.who }] : [], { id: "step", label: "", text: act.label }]
+  const plainly = !!watched && value.state === "shown" && !hidden && !from && !terms && !running && !ref.asOf && (entered || !changes.length)
+  const failed = !history && state === "unavailable"
+  const made = plainly && !concealed && !failed && !act?.who ? await madeIn(work, object, row, stored, locale) : undefined
+  const who = act?.who || made?.who || "", label = act?.label ?? made?.label ?? ""
+  const typed: OriginStep[] = [...who ? [{ id: "who" as const, label: "", text: who }] : [], ...label ? [{ id: act || made?.done ? "step" as const : "filled" as const, label: "", text: label }] : []]
+  const learnedAt = latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : made?.at ? shown(made.at) : known(history ? "not-recorded" : state)
   return {
     available: true, label: held.label, subject: item.title, value, trueAt: known(hidden ? "hidden" : "not-recorded"),
-    learnedAt: latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : known(history ? "not-recorded" : state),
+    learnedAt,
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
-      : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? terms.how : running ? running.inputs ? "total" : "running" : stored === undefined ? "calculated" : entered ? "entered" : "stored", name: "", version: "", steps: entered ? typed : rule },
+      : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? terms.how : running ? running.inputs ? "total" : "running" : stored === undefined ? "calculated" : entered ? "entered" : "stored", name: "", version: "", steps: plainly || (entered && act) ? typed : rule },
+    unseen: plainly && !!entered && !who && !failed,
     limits, asked: /\.request_/.test(act?.action ?? ""), capped: cap ? { applies: true, name: /^en(-|$)/i.test(locale) ? capName.replace(/^[A-Z](?=[a-z])/, first => first.toLowerCase()) : capName } : noCap,
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs, (running?.inputs?.length ?? 0) > originLimit),
     sources: !history ? section(state) : section(sources.length ? "shown" : "not-recorded", sources),
@@ -315,7 +333,7 @@ function countOrigin({ work, list, object }: Scope, ref: CountRef): ValueOrigin 
     available: true, label: metric.label, subject: work.page.title, value: partial || ref.asOf ? known("unavailable") : shown(metric.value),
     trueAt: proven ? { state: "shown", text: "" } : known("unavailable"), learnedAt: known("not-recorded"),
     method: { state: proven ? "shown" : "not-recorded", kind: added ? "total" : "count", name: "", version: "", steps },
-    limits: [], asked: false, capped: noCap,
+    unseen: false, limits: [], asked: false, capped: noCap,
     inputs: section(proven ? inputs.length ? "shown" : "empty" : "unavailable", inputs, proven && rows.length > originLimit),
     sources: section("not-recorded"), changes: section("not-recorded"), uses: section("not-recorded"), record: { type: "", id: "" },
     technical: [{ id: "type", text: work.page.source }, { id: "field", text: ref.metric }],

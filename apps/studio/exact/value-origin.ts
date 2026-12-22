@@ -12,7 +12,7 @@ export type KnownState = "shown" | "hidden" | "not-recorded" | "unavailable" | "
 export type Known = { state: KnownState; text: string }
 
 export type OriginMethod = "stored" | "entered" | "copied" | "count" | "total" | "difference" | "product" | "sum" | "running" | "calculated" | "model" | "estimate"
-export type OriginStep = { id: "is" | "amount" | "from" | "rule" | "fields" | "add" | "by" | "who" | "step"; label: string; text: string }
+export type OriginStep = { id: "is" | "amount" | "from" | "rule" | "fields" | "add" | "by" | "who" | "step" | "filled"; label: string; text: string }
 export type OriginInput = { id: string; label: string; detail: string; value: Known; ref: OriginRef }
 export type OriginSource = { id: string; field: string; system: string; record: string; version: string; fields: string; rule: string; at: Known }
 export type OriginChange = {
@@ -35,6 +35,7 @@ export type ValueOrigin = {
   method: { state: KnownState; kind: OriginMethod; name: string; version: string; steps: OriginStep[] }
   limits: LimitLine[]
   asked: boolean
+  unseen: boolean
   capped: { applies: boolean; name: string }
   inputs: Section<OriginInput>
   sources: Section<OriginSource>
@@ -80,6 +81,6 @@ export function valueRef(raw: unknown): ValueRef {
 
 export function unavailableOrigin(): ValueOrigin {
   return { available: false, label: "", subject: "", value: known("unavailable"), trueAt: known("unavailable"), learnedAt: known("unavailable"),
-    method: { state: "unavailable", kind: "stored", name: "", version: "", steps: [] }, limits: [], asked: false, capped: noCap, inputs: section("unavailable"),
+    method: { state: "unavailable", kind: "stored", name: "", version: "", steps: [] }, unseen: false, limits: [], asked: false, capped: noCap, inputs: section("unavailable"),
     sources: section("unavailable"), changes: section("unavailable"), uses: section("unavailable"), record: { type: "", id: "" }, technical: [] }
 }

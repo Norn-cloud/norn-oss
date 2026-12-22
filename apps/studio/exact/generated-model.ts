@@ -31,6 +31,7 @@ export type GeneratedField = {
   technical: boolean
   money: FieldMoney | null
   entered?: true
+  once?: string
   rule?: FieldRule
   added?: AddedRule
 }
@@ -500,6 +501,12 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       typed.set(property, typed.get(property) !== false && !!place && (place.supply === "" || place.supply === "entry"))
     }
     for (const field of object.fields) if (typed.get(field.key) && !field.marking) field.entered = true
+    const declared = rows.map(artifact => v2(artifact).payload).find(payload => payload.objectType === object.type)?.properties
+    const fed = rows.some(artifact => ["mapping", "connector"].includes(text(artifact.kind)) && JSON.stringify(artifact).includes(JSON.stringify(object.type)))
+    for (const field of object.fields) if (!field.marking && !fed && !(dict(declared) && dict(declared[field.key]) && Object.hasOwn(declared[field.key] as object, "default"))) {
+      const sets = own.filter(action => [...action.saved, ...action.makes].some(item => item.property === field.key && !unchanged(item) && action.bindings.find(entry => entry.name === item.binding)?.objectType === object.type))
+      if (sets.length === 1 && sets[0]!.bindings.every(binding => binding.objectType !== object.type || binding.mode === "produce")) field.once = sets[0]!.id
+    }
     for (const field of object.fields) if (worked.has(field.key) && !field.marking) {
       const rule = fieldRule(own, object.type, field.key), added = addedRule(own, object.type, field.key)
       if (rule) field.rule = rule

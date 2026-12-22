@@ -115,6 +115,7 @@ shape ValueOrigin
   method: OriginMethod
   limits: LimitLine[]
   asked: bool
+  unseen: bool
   capped: OriginCap
   inputs: OriginInputs
   sources: OriginSources
@@ -126,7 +127,7 @@ shape ValueOrigin
 fn knownText(item: Known): string = item.state == "shown" ? item.text : item.state == "hidden" ? t("Hidden from you") : item.state == "empty" ? t("Blank") : item.state == "not-recorded" ? t("Not recorded") : t("Not available yet")
 fn knownInk(item: Known): string = item.state == "shown" ? "ink.primary" : "ink.muted"
 fn methodText(method: OriginMethod): string = method.state == "hidden" ? t("Hidden from you") : method.state == "unavailable" ? t("Not available yet") : method.state == "not-recorded" ? t("This page works it out, but the calculation isn’t recorded.") : method.kind == "count" ? t("A count of the records below.") : method.kind == "total" ? t("The amounts below, added together.") : method.kind == "difference" ? t("The first value below, less the second.") : method.kind == "product" ? t("The two values below, multiplied.") : method.kind == "running" ? t("It starts at zero, and an action adds to it each time.") : method.kind == "sum" ? t("The two values below, added together.") : method.kind == "copied" ? t("Copied from the source below.") : method.kind == "estimate" ? t("An estimate, not a recorded value.") : method.kind == "entered" ? t("Entered in a step, not calculated.") : t("Saved on the record. No calculation is shown for it.")
-fn stepText(step: OriginStep): string = step.id == "from" ? t("Records counted") : step.id == "add" ? t("Records added") : step.id == "amount" ? t("Amount added") : step.id == "by" ? t("Added by") : step.id == "who" ? t("Entered by") : step.id == "step" ? t("Step") : step.id == "is" ? (step.label == "" ? t("Counted as") : step.label) : step.id == "rule" ? t("Rule") : t("Source fields")
+fn stepText(step: OriginStep): string = step.id == "from" ? t("Records counted") : step.id == "add" ? t("Records added") : step.id == "amount" ? t("Amount added") : step.id == "by" ? t("Added by") : step.id == "who" ? t("Entered by") : step.id == "step" ? t("Step") : step.id == "filled" ? t("Filled in at") : step.id == "is" ? (step.label == "" ? t("Counted as") : step.label) : step.id == "rule" ? t("Rule") : t("Source fields")
 fn limitChange(l: LimitLine): string = l.change == "none" ? t("No change recorded") : l.change == "unread" ? t("Earlier history isn’t available") : l.change == "removed" ? (l.by == "" ? t("Removed, {date}", date=l.at) : t("Removed by {name}, {date}", name=l.by, date=l.at)) : l.change == "added" ? (l.by == "" ? t("Added, {date}", date=l.at) : t("Added by {name}, {date}", name=l.by, date=l.at)) : l.change == "raised" ? (l.by == "" ? t("Raised from {value}, {date}", value=l.before, date=l.at) : t("Raised from {value} by {name}, {date}", value=l.before, name=l.by, date=l.at)) : l.by == "" ? t("Lowered from {value}, {date}", value=l.before, date=l.at) : t("Lowered from {value} by {name}, {date}", value=l.before, name=l.by, date=l.at)
 fn limitName(place: string, asked: bool): string = place == "now" ? t("Limit now") : place == "later" ? t("Then") : asked ? t("Limit when requested") : t("Limit at that time")
 fn limitValue(l: LimitLine): Known = l.value != "" ? Known(state="shown", text=l.value) : l.change == "unread" ? Known(state="unavailable", text="") : Known(state="shown", text=t("No limit"))
@@ -299,7 +300,9 @@ component ValueOriginPanel
             OriginSection(title=t("How it was worked out"), tid="origin-method")
               text methodText(origin.method) font="type.row" color="ink.primary" overflow-wrap="anywhere"
               for step in origin.method.steps key=(step.id + step.text)
-                OriginFact(label=stepText(step), value=Known(state="shown", text=(step.id == "step" ? stepName(step.text) : step.text)))
+                OriginFact(label=stepText(step), value=Known(state="shown", text=(step.id == "step" or step.id == "filled" ? stepName(step.text) : step.text)))
+              if origin.unseen
+                text t("Who entered this isn’t shown here.") font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="origin-unseen"
               if origin.inputs.items.length > 0
                 column min-width=0 testId="origin-inputs"
                   for input in origin.inputs.items.slice(0, take) key=input.id

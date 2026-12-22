@@ -27,6 +27,8 @@ export const messages = {
   "Added by": "يضيفها",
   "Entered in a step, not calculated.": "أُدخلت في خطوة، وليست محسوبة.",
   "Entered by": "أدخلها",
+  "Who entered this isn’t shown here.": "لا يظهر هنا من أدخلها.",
+  "Filled in at": "تُملأ عند",
   "Edited": "عُدّل",
   "The two values below, multiplied.": "حاصل ضرب القيمتين أدناه.",
   "The two values below, added together.": "مجموع القيمتين أدناه.",
