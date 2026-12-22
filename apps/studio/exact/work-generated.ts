@@ -7,7 +7,7 @@ import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
   type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
-import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailLayers, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
+import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure } from "./generated-detail.ts"
 import { walked } from "./generated-measures.ts"
 import { brokenLimit, type ChangeText, type LimitText } from "./rule-limits.ts"
 
@@ -221,14 +221,18 @@ function groupsOf(model: MemberModel, object: GeneratedObject, row: CellRow, loo
   return [...sorted, ...rest]
 }
 
+function linkedIds(row: CellRow, name: string) {
+  const raw = row.values[name] ?? row.values[name + "_ref"]
+  return (Array.isArray(raw) ? raw : [raw]).flatMap((value): string[] => {
+    const id = value && typeof value === "object" ? (value as Record<string, unknown>).id : value
+    return typeof id === "string" && id ? [id] : []
+  })
+}
+
 function relatedOf(model: MemberModel, object: GeneratedObject, row: CellRow, lookup: Lookup): RelatedGroup[] {
   return object.links.flatMap(link => {
     if (object.fields.some(field => linkOf(object, field.key) === link && field.key !== object.title)) return []
-    const raw = row.values[link.name] ?? row.values[link.name + "_ref"]
-    const ids = (Array.isArray(raw) ? raw : [raw]).flatMap((value): string[] => {
-      const id = value && typeof value === "object" ? (value as Record<string, unknown>).id : value
-      return typeof id === "string" && id ? [id] : []
-    })
+    const ids = linkedIds(row, link.name)
     const page = pageOf(model, link.target)
     if (!ids.length || !page) return []
     const target = model.objects.find(item => item.type === link.target)!
@@ -298,7 +302,7 @@ type Typed = (type: string) => GeneratedObject | undefined
 async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRow, own: readonly CellRow[], next: GeneratedAction | undefined, state: string, context: WorkContext, rows: (type: string) => readonly CellRow[]): Promise<DetailLayers> {
   const typed: Typed = type => model.objects.find(item => item.type === type), locale = context.locale ?? "en"
   const targets = object.fields.flatMap(field => { const link = linkOf(object, field.key); return link && pageOf(model, link.target) ? [link.target] : [] })
-  const wanted = [...new Set([...object.traces.map(trace => trace.type), ...targets])].filter(type => type !== object.type && type.startsWith(object.domain + "."))
+  const wanted = [...new Set([...object.traces.map(trace => trace.type), ...targets, ...incomingOf(model, object).map(item => item.from.type)])].filter(type => type !== object.type && type.startsWith(object.domain + "."))
   const fetched = await Promise.all(wanted.map(async type => [type, await context.read(type).catch((): CellRow[] => [])] as const))
   const extra = new Map(fetched.map(([type, found]) => [type, named(typed(type), found, context.names)]))
   const held = (type: string) => type === object.type ? own : extra.get(type) ?? rows(type)
@@ -340,10 +344,12 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const reads = readsOf(object, next)
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key)
   const facts = chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], used, titleOf(object, row), source)
+  const incoming = linesOf(model, object, row, held, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), locale)
   return { icon: iconOf(model, object), lead: leadText, leadLabel: lead?.label ?? "", ...shown, visual: locked ? "locked" : shown.visual, secrets: pair, steps,
     dates,
-    facts: facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
-      trend: trend?.field === key ? trend.data : emptyFigures.trend })),
+    lines: incoming.lines,
+    facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
+      trend: trend?.field === key ? trend.data : emptyFigures.trend }))].slice(0, detailLimits.facts),
     events: detailEvents(events, Date.parse(context.clock?.asOf ?? new Date().toISOString()), locale), onward: onwardOf(model, object, row, held, context) }
 }
 
@@ -370,6 +376,37 @@ function onwardOf(model: MemberModel, object: GeneratedObject, row: CellRow, hel
   }).slice(0, detailLimits.primary)
 }
 
+const stageOf = (object: GeneratedObject, row: CellRow) => object.path ? String(row.values[object.path.property] ?? "") : ""
+const movesOn = (object: GeneratedObject, row: CellRow) => !!object.path?.moves.some(move => move.from === stageOf(object, row))
+
+const incomingOf = (model: MemberModel, object: GeneratedObject) => object.path || measureOf(object) ? [] : model.objects.flatMap(from =>
+  from.type === object.type || from.domain !== object.domain || !pageOf(model, from.type) || object.traces.some(trace => trace.type === from.type) ? []
+    : from.links.filter(link => link.target === object.type).slice(0, 1).map(link => ({ from, link: link.name })))
+
+const noLines: DetailLines = { label: "", page: "", count: 0, items: [], more: [] }
+
+function linesOf(model: MemberModel, object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[], today: string, locale: string): { lines: DetailLines; trend: DetailFact | null } {
+  const found = incomingOf(model, object).map(({ from, link }) => ({ from, rows: held(from.type).filter(item => linkedIds(item, link).includes(row.id)) })).find(item => item.rows.length)
+  if (!found) return { lines: noLines, trend: null }
+  const { from } = found, dated = from.dated[0] ?? from.fields.find(field => field.type.kind === "date" && !field.marking)?.key ?? "", day = (item: CellRow) => String(item.values[dated] ?? "")
+  const open = (item: CellRow) => movesOn(from, item) || days(from, item, item.id, locale).some(date => date.at > today)
+  const rows = [...found.rows].sort((a, b) => Number(open(b)) - Number(open(a)) || (day(a) < day(b) ? 1 : day(a) > day(b) ? -1 : a.id < b.id ? -1 : 1))
+  const money = money_(from), status = statusKey(from)
+  const items = rows.slice(0, detailLimits.lines + detailLimits.more).map((item): DetailLine => {
+    const state = stateOf(from, item), dates = days(from, item, item.id, locale).sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
+    const ahead = dates.filter(date => date.at > today)
+    const told = ahead.length ? ahead.slice(0, 1) : dates.slice(-2)
+    return { id: item.id, title: titleOf(from, item), code: titleOf(from, item) === item.id || unnamed(from, item.id) ? "" : item.id, status: status && state ? stateWord(from, state) : "", tone: toneOf(from, state, false),
+      note: told.map(date => date.label + " " + date.shown).join(" · "), amount: money ? cellText(money, item.values[money.key], item.values, locale) : "" }
+  })
+  const by = from.detail.trend?.by, newest = [...found.rows].sort((a, b) => day(a) < day(b) ? 1 : -1)[0]!
+  const same = !!by && new Set(found.rows.map(item => item.values[by])).size === 1
+  const trend = same ? detailTrend(from, newest, found.rows, (item, field) => currencyIn(field, item.values), locale) : null
+  const field = from.fields.find(item => item.key === trend?.field)
+  return { lines: { label: from.plural, page: pageOf(model, from.type), count: rows.length, items: items.slice(0, detailLimits.lines), more: items.slice(detailLimits.lines) },
+    trend: trend && field ? { id: from.type + ":" + field.key, label: field.label, value: cellText(field, newest.values[field.key], newest.values, locale), icon: fieldIcon(field, from.detail.icons), initials: "", kind: "text", tone: "", ltr: true, linkType: "", linkId: "", trend: trend.data } : null }
+}
+
 const days = (object: GeneratedObject | undefined, row: CellRow, id: string, locale: string) => (object?.fields ?? []).flatMap(field => {
   const at = row.values[field.key]
   return inner(field.type).kind === "date" && !field.marking && typeof at === "string" && at ? [{ id: id + ":" + field.key, label: field.label, at, shown: localDate(at, locale) }] : []
@@ -377,8 +414,8 @@ const days = (object: GeneratedObject | undefined, row: CellRow, id: string, loc
 
 function deadlines(typed: Typed, object: GeneratedObject, row: CellRow, held: (type: string) => readonly CellRow[], locale: string) {
   return joinedRows(object, row, held).flatMap(({ type, item }) => {
-    const target = typed(type), path = target?.path, state = path ? String(item.values[path.property] ?? "") : ""
-    return !path || path.starts.includes(state) || path.moves.some(move => move.from === state) ? days(target, item, type + ":" + item.id, locale).map(day => ({ ...day, label: target!.label + " · " + day.label })) : []
+    const target = typed(type)
+    return !target?.path || target.path.starts.includes(stageOf(target, item)) || movesOn(target, item) ? days(target, item, type + ":" + item.id, locale).map(day => ({ ...day, label: target!.label + " · " + day.label })) : []
   }).concat(days(object, row, "own", locale))
 }
 

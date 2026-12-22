@@ -64,6 +64,22 @@ shape DetailOnward
   page: string
   record: string
 
+shape DetailLine
+  id: string
+  title: string
+  code: string
+  status: string
+  tone: string
+  note: string
+  amount: string
+
+shape DetailLines
+  label: string
+  page: string
+  count: number
+  items: DetailLine[]
+  more: DetailLine[]
+
 shape DetailSecret
   id: string
   label: string
@@ -85,6 +101,7 @@ shape DetailLayers
   facts: DetailFact[]
   events: TimelineData
   onward: DetailOnward[]
+  lines: DetailLines
 
 shape WorkRow
   id: string
@@ -386,6 +403,40 @@ component RecordDetails
           if term.trim() == ""
             children
 
+component RecordLines
+  props
+    lines: DetailLines
+    openLink: action
+  state all = false
+  action expand
+    all = true
+  view
+    if lines.items.length > 0
+      column gap="space.sm" min-width=0 testId="record-lines"
+        row gap="space.md" align-items="baseline" min-width=0
+          text lines.label font="type.strong" role="heading" aria-level=2 min-width=0 overflow-wrap="anywhere"
+          text formatNumber(lines.count, "decimal") font="type.meta" color="ink.muted"
+        column gap=0 min-width=0
+          for line in (all ? lines.items.concat(lines.more) : lines.items) key=line.id
+            button class=WorkLink width="100%" padding-top="space.md" padding-bottom="space.md" padding-left=0 padding-right=0 border-radius=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" color="ink.primary" press=openLink(lines.page, line.id) testId=`line-${line.id}`
+              column flex=1 min-width=0 gap="space.hair"
+                row gap="space.md" align-items="baseline" min-width=0
+                  text line.title font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  if line.code != ""
+                    text line.code font="type.meta" color="ink.muted" flex-shrink=0 direction="ltr"
+                if line.note != ""
+                  text line.note font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
+              column align-items="flex-end" flex-shrink=0 gap="space.hair"
+                if line.amount != ""
+                  text line.amount font="type.strong" font-variant-numeric="tabular-nums" direction="ltr"
+                if line.status != ""
+                  row gap="space.sm" align-items="center"
+                    view class=Dot background-color=vizColor(line.tone) aria-hidden=true
+                    text line.status font="type.meta" color="ink.muted" white-space="nowrap"
+        if lines.more.length > 0 and !all
+          button class=WorkLink align-self="flex-start" padding-left=0 padding-right=0 press=expand testId="record-lines-all"
+            text t("Show all")
+
 component RecordOverview
   props
     layers: DetailLayers
@@ -413,6 +464,7 @@ component RecordOverview
             image glyph("timer") class=IconControl color="ink.muted" aria-hidden=true
             text (waiting + " · " + t("Needs a different person.")) font="type.row" color="ink.primary" min-width=0 overflow-wrap="anywhere"
         RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
+        RecordLines(lines=layers.lines, openLink=openLink)
       if layers.facts.length > 0
         view display="grid" grid-template-columns="repeat(auto-fill, minmax(148px, 1fr))" gap="16px 14px" grid-auto-flow="dense" align-content="start" min-width=0 testId="record-facts"
           @media (min-width: 1190px)
