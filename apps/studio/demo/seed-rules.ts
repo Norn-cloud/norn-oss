@@ -56,8 +56,10 @@ export async function seedRules(url: string) {
   for (const field of fields) await run("model", "+", "save", field)
   await run("vocabulary", "record", "save", { en: "order", ar: "طلب" })
   for (const person of people) await run("access", "person:" + person.id, "change", { duty: source + "_editor" })
-  const edit = { "edit.row": "create", "edit.column": "order_cost", "edit.part": "", "edit.label": "" }
+  const edit = { "edit.row": "all", "edit.column": "order_cost", "edit.part": "", "edit.label": "" }
   await run("rules", "", "add", { ...edit, "edit.operator": "gt", "edit.value": String(limit), "edit.label": "This order is over the limit" })
+  for (const [column, label] of [["units", "Units must be 1 or more"], ["order_cost", "Order cost must be 1 or more"]] as const)
+    await run("rules", "", "add", { ...edit, "edit.column": column, "edit.operator": "lt", "edit.value": "1", "edit.label": label })
   await publish()
 
   const record = recorder(await engine(await member(url, "sam", rulesWorkspace.id), rulesWorkspace.id))

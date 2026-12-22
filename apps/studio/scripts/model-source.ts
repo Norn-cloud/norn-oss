@@ -160,6 +160,7 @@ function modelDeclarations(object: CompanyObject) {
     ...actionRules(prefix,model, "edit", false),
   ]
   const createDecisions = [
+    `Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.reference)), 0), ${prefix}MissingField)`,
     ...requiredChecks(prefix,model.fields),
     ...createRefusals,
   ]
