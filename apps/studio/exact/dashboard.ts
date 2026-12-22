@@ -1,5 +1,5 @@
 import { readDocument, member } from "../src/lib/exact.ts"
-import { memberDuties, sessionBinding } from "./studio-schema.ts"
+import { memberDuties, sessionBinding } from "./session-profile.ts"
 
 type Transport = (path: string, init: RequestInit) => Promise<Response>
 type Scope = { org: string; env: string; user: string; role: string; revision?: string; browserTools?:true; assistant?: "cards" | "drafts" }

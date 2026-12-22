@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto"
-import { sessionBinding } from "../exact/studio-schema.ts"
+import { sessionBinding } from "../exact/session-profile.ts"
 
 export type StudioSession = {
   user: { id: string; name: string; email: string }

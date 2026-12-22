@@ -3,7 +3,7 @@ import { workspace, workspaceScope } from "../exact/dashboard.ts"
 import { reportCatalog } from "./view-fixture.ts"
 import { installedViews } from "../exact/installed-views.ts"
 import { caseObject, caseView, reportDuties, reviewPermissions } from "../exact/review-binding.ts"
-import { memberDuties } from "../exact/studio-schema.ts"
+import { memberDuties } from "../exact/session-profile.ts"
 import { viewPage } from "../exact/view-present.ts"
 
 const org = "org a/1"
