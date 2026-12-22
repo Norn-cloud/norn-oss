@@ -1,11 +1,11 @@
 import * as Schema from "effect/Schema"
 import { readDocument } from "../src/lib/exact.ts"
 import { chartData, type ChartData } from "./chart.ts"
-import { bestPlans, fitsLimits, nearestPlan, pickPlan, planChoices, planFixes, planKey, scorePlan, type PlanGoal, type PlanLimits, type PlanProblem, type PlanScore } from "./decide-plan.ts"
+import { bestPlans, fitsLimits, nearestPlan, pickPlan, planChoices, planFixes, planKey, rangeFrom, scorePlan, type PlanGoal, type PlanLimits, type PlanProblem, type PlanScore } from "./decide-plan.ts"
 import { explainPlan, unexplained, type Explanation } from "./explain.ts"
 import type { GeneratedDecision } from "./generated-model.ts"
 import { applyCapacity, capacityDecision, scopedPath } from "./installed.ts"
-import { localDate } from "./record-model.ts"
+import { localDate, localShortDate } from "./record-model.ts"
 import { currencyDigits, digest, isCurrency, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { currentWork, readRows, record, type Send } from "./work-session.ts"
 import { decodeStrict } from "./studio-schema.ts"
@@ -207,10 +207,10 @@ async function verify(open: Awaited<ReturnType<typeof openPlan>>, basis: Basis, 
   return { chosen: made.chosen, index: made.plans.indexOf(made.chosen), key: made.key, goal, proof: answer.certificateId }
 }
 
-function planDays({ facts, forecast }: Basis, units: readonly number[], ask: Ask): PlanDay[] {
+function planDays({ facts, forecast }: Basis, units: readonly number[], spread: number, ask: Ask): PlanDay[] {
   const weekday = new Intl.DateTimeFormat(ask.locale, { weekday: "short", timeZone: "UTC" })
   return facts.schedule.map((day, step) => ({ id: day.id, day: weekday.format(new Date(day.date + "T00:00:00Z")), date: localDate(day.date, ask.locale), current: day.units, units: units[step]!,
-    most: day.most, low: forecast.p10[step]!, mid: forecast.p50[step]!, high: forecast.p90[step]!, serves: units[step]! * facts.perUnit, locked: ask.locked.includes(day.id) }))
+    most: day.most, low: Math.max(0, forecast.p50[step]! - spread), mid: forecast.p50[step]!, high: forecast.p50[step]! + spread, serves: units[step]! * facts.perUnit, locked: ask.locked.includes(day.id) }))
 }
 
 function scheduleChart(days: readonly PlanDay[]) {
@@ -245,7 +245,7 @@ function budgetScale(basis: Basis, made: Prepared) {
 export function previewPlan(text: string, raw: unknown): PlanView {
   const ask = decodeStrict(AskSchema, raw)
   if (!text) return without("missing")
-  const basis = readBasis(text), made = prepare(basis, ask), { facts, forecast } = basis, { validation } = forecast, weeks = forecast.paths.length
+  const basis = readBasis(text), made = prepare(basis, ask), { facts, forecast } = basis, { validation } = forecast, weeks = forecast.paths.length, range = rangeFrom(forecast.paths)
   const now = facts.schedule.map(day => day.units), nowKey = planKey(now)
   const current = made.plans.find(plan => planKey(plan.units) === nowKey) ?? scorePlan(made.problem, now)
   const chosen = made.chosen ?? nearestPlan(made.plans, made.limits) ?? current
@@ -258,22 +258,22 @@ export function previewPlan(text: string, raw: unknown): PlanView {
     overBudget: cash(plan.cost - made.limits.maxCost), underWeeks: Math.max(0, made.limits.minCovered - plan.covered) })
   const more = made.chosen && pickPlan(made.allowed, "served")
   const listed = [...new Set([...best.map(([, plan]) => plan), chosen])].filter(plan => planKey(plan.units) !== nowKey).sort((a, b) => a.cost - b.cost)
-  const days = planDays(basis, chosen.units, ask), dayName = days.map(day => day.day)
+  const days = planDays(basis, chosen.units, range.spread, ask), dayName = days.map(day => day.day)
   const reach = facts.schedule.reduce((top, day) => Math.max(top, day.units, day.most - day.units), 1)
   const plain = (value: number) => shortMoney(value, facts.currency).replace(/^[^\d]+/, "").replaceAll(",", "")
   return {
     state: made.chosen ? "ready" : "nofit", key: made.key, canApply: basis.canApply, currency: facts.currency, weeks, checked: made.plans.length,
     until: localDate(dated(facts.through), ask.locale), budgetBad: made.budgetBad, ...budgetScale(basis, made), reach, counts: Array.from({ length: Math.max(weeks, reach) + 1 }, (_, i) => i),
     error: perStep(validation.absoluteError, validation.predictions), simple: perStep(validation.seasonalNaiveError, validation.predictions),
-    inside: validation.predictions ? Math.round(validation.insideP10P90 * 100 / validation.predictions) + "%" : "", insideOf: validation.predictions, narrow: validation.insideP10P90 * 10 < validation.predictions * 8,
+    inside: range.tested ? Math.round(range.inside * 100 / range.tested) + "%" : "", insideOf: range.tested, narrow: range.inside * 10 < range.tested * 8,
     better: more && more.covered > chosen.covered && (more.cost - chosen.cost) * 10 <= chosen.cost ? [{ id: planKey(more.units), cost: cash(more.cost - chosen.cost), covered: more.covered }] : [],
     options: [option(current), ...listed.map(option)], days,
     fixes: made.chosen ? [] : planFixes(made.problem, made.limits, reach).map(fix => ({ kind: fix.kind, count: fix.value,
       shown: fix.kind === "budget" ? apart(shortMoney(fix.value, facts.currency), ask.locale) : String(fix.value), value: fix.kind === "budget" ? plain(fix.value) : String(fix.value) })),
     tradeoff: tradeoffChart(basis, made, chosen, current, plan => plan.units.map((units, day) => dayName[day] + " " + units).join(readsRight(ask.locale) ? "، " : ", ")), schedule: scheduleChart(days),
-    why: ask.why === "" ? unexplained() : explainPlan({ pick: ask.why, problem: made.problem, plan: chosen, current, through: facts.through, days, byStep: forecast.byStep, pages: basis.pages, rate: facts.rate,
+    why: ask.why === "" ? unexplained() : explainPlan({ pick: ask.why, problem: made.problem, plan: chosen, current, through: facts.through, days, byStep: forecast.byStep, held: range.byStep, pages: basis.pages, rate: facts.rate,
       cash: value => apart(shortMoney(value, facts.currency), ask.locale), dateName: day => localDate(dated(day), ask.locale),
-      shortDate: day => new Intl.DateTimeFormat(ask.locale, { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(day * 86400000)), average: perStep }),
+      shortDate: day => localShortDate(dated(day), ask.locale), average: perStep }),
   }
 }
 

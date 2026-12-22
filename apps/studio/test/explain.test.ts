@@ -45,7 +45,7 @@ describe("explaining a staff plan figure", () => {
   const problem: PlanProblem = { paths: [[8, 12], [10, 20]], current: [1, 1], most: [4, 4], locked: [false, false], perUnit: 10, unitCost: 5, changeCost: 2, maxChange: 3 }
   const current = scorePlan(problem, [1, 1]), plan = scorePlan(problem, [1, 2])
   const ask = (pick: string) => explainPlan({ pick, problem, plan, current, through: 20000, days: [{ id: "a", day: "Mon", low: 7, mid: 9, high: 11 }, { id: "b", day: "Tue", low: 11, mid: 16, high: 21 }],
-    byStep: [{ predictions: 4, absoluteError: 6, seasonalNaiveError: 9, insideP10P90: 3 }, { predictions: 0, absoluteError: 0, seasonalNaiveError: 0, insideP10P90: 0 }],
+    byStep: [{ predictions: 4, absoluteError: 6, seasonalNaiveError: 9, insideP10P90: 3 }, { predictions: 0, absoluteError: 0, seasonalNaiveError: 0 }], held: [{ tested: 4, inside: 3 }, { tested: 0, inside: 0 }],
     pages: { days: "days", rates: "rates", visits: "" }, rate: "r1", cash: String, dateName: String, shortDate: String, average: (sum, count) => (sum / count).toFixed(1) })
   test("the cost is the staff of each day and the changes", () => {
     const found = ask("cost")

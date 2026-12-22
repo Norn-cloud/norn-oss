@@ -33,6 +33,7 @@ shape Explanation
   error: string
   simple: string
   tested: number
+  held: number
   parts: ExplainRow[]
   total: string
   records: ExplainRow[]
@@ -135,7 +136,7 @@ component ExplainPanel
               text t("Expected range") font="type.strong" role="heading" aria-level=3
               text t("Between {low} and {high} visits", low=about.low, high=about.high) font="type.row" overflow-wrap="anywhere"
               if about.percent != ""
-                text t("The expected range aims to hold 80% of days. It held {share} of {count} past days.", share=about.percent, count=about.tested) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                text t("The expected range aims to hold 80% of days. It held {share} of {count} past days.", share=about.percent, count=about.held) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if about.error != ""
                 text t("For this day of the plan, off by {error} visits on past weeks. Repeating last week was off by {simple}.", error=about.error, simple=about.simple) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
           else if about.kind == "result" or about.kind == "line" or about.basis == "estimate"

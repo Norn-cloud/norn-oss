@@ -424,7 +424,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       needs: (evidence.actions.get(id)?.needs ?? []).filter(need => shownPlace(objects, bindings, need) && (!need.other || shownPlace(objects, bindings, need.other))),
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
-      separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
+      separation: [...new Set([...access.separation.get(id) ?? [], ...(evidence.actions.get(id)?.apart ?? []).filter(place => shownPlace(objects, bindings, place)).map(place => place.property)])], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
   })
   for (const object of objects.values()) for (const field of object.fields) if (field.marking)
     field.revealable = access.reveals.has(field.marking)

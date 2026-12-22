@@ -1,4 +1,4 @@
-use glyph, IconMicro, IconControl, PrimaryAction, PillAction from "./controls.contract"
+use glyph, IconMicro, IconControl, Panel, PrimaryAction, PillAction from "./controls.contract"
 use tagInk, vizColor, softColor from "./registry.contract"
 
 fn shortHash(value: string): string = value.length > 30 ? `${value.slice(0, 19)}…${value.slice(value.length - 8)}` : value
@@ -64,6 +64,58 @@ component ActionConfirm
         button class=PillAction press=cancel disabled=busy testId=`${tid}-cancel`
           text t("Cancel")
 
+component ReceiptLine
+  props
+    receipt: string
+    receiptTid: string
+    tid: string
+  state copied = ""
+  action copy
+    copyText(receipt)
+    copied = receipt
+  view
+    row align-items="center" gap="space.sm" flex-wrap="wrap" min-width=0
+      text t("Receipt") font="type.meta" color="ink.muted"
+      text shortHash(receipt) font="type.mono" color="ink.primary" title=receipt aria-label=receipt overflow-wrap="anywhere" direction="ltr" testId=receiptTid
+      button class=ActionTool press=copy aria-label=t("Copy receipt") testId=`${tid}-copy`
+        text (copied == receipt ? t("Copied") : t("Copy")) font="type.meta" color="ink.primary" aria-live="polite"
+
+component ActionToast
+  props
+    status: string
+    message: string
+    code: string
+    receipt: string
+    busy: bool
+    closable: bool
+    again: action
+    dismiss: action
+    tid: string
+  state shown = false
+  action reveal
+    shown = !shown
+  view
+    row position="absolute" bottom="space.xl" inset-inline="space.xl" z-index=1 justify-content="center" pointer-events="none"
+      column class=Panel gap="space.sm" pointer-events="auto" max-width="page.aside" width="100%" testId=`${tid}-toast`
+        if status == "confirmed"
+          row align-items="center" gap="space.md" min-width=0 role="status" testId=tid
+            image glyph("checkmark") class=IconControl color=tagInk("emerald") aria-hidden=true
+            text message font="type.row" flex=1 min-width=0 overflow-wrap="anywhere" testId=`${tid}-message`
+            if receipt != ""
+              button class=ActionTool press=reveal aria-expanded=shown testId=`${tid}-view`
+                text (shown ? t("Hide receipt") : t("View receipt")) color="ink.primary"
+            button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
+              image glyph("close") class=IconMicro aria-hidden=true
+          if shown
+            ReceiptLine(receipt=receipt, receiptTid=`${tid}-receipt`, tid=tid)
+        else
+          row align-items="flex-start" gap="space.sm" min-width=0
+            column flex=1 min-width=0
+              ActionRefusal(status=status, reason=message, code=code, busy=busy, again=again, tid=tid)
+            if closable
+              button class=ActionTool press=dismiss aria-label=t("Dismiss") title=t("Dismiss") testId=`${tid}-dismiss`
+                image glyph("close") class=IconMicro aria-hidden=true
+
 component ActionReceipt
   props
     status: string
@@ -77,10 +129,6 @@ component ActionReceipt
     open: action
     dismiss: action
     tid: string
-  state copied = ""
-  action copy
-    copyText(receipt)
-    copied = receipt
   view
     column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color=softColor(actionTone(status)) testId=tid
       row align-items="center" gap=10 min-width=0 role="status"
@@ -97,10 +145,7 @@ component ActionReceipt
       if receipt != "" or linkLabel != ""
         row align-items="center" gap=8 flex-wrap="wrap" min-width=0
           if receipt != ""
-            text t("Receipt") font="type.meta" color="ink.muted"
-            text shortHash(receipt) font="type.mono" color="ink.primary" title=receipt aria-label=receipt overflow-wrap="anywhere" direction="ltr" testId=receiptTid
-            button class=ActionTool press=copy aria-label=t("Copy receipt") testId=`${tid}-copy`
-              text (copied == receipt ? t("Copied") : t("Copy")) font="type.meta" color="ink.primary" aria-live="polite"
+            ReceiptLine(receipt=receipt, receiptTid=receiptTid, tid=tid)
           if linkLabel != ""
             button class=ActionTool press=open testId=`${tid}-open`
               text linkLabel font="type.meta" color="ink.primary"

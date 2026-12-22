@@ -869,6 +869,7 @@ export const messages = {
   "Order details": "تفاصيل الطلب",
   "My work": "مهامي",
   "Waiting for you": "بانتظارك",
+  "Choose an item to open it.": "اختر عنصرًا لفتحه.",
   "Practice workspace": "مساحة عمل للتدريب",
   "Sample workspace · Local changes only": "مساحة عمل تجريبية · التغييرات محلية فقط",
   "Navigation unavailable": "التنقّل غير متاح",

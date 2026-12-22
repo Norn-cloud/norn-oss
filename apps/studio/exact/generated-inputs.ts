@@ -7,7 +7,7 @@ const list = (value: unknown) => (Array.isArray(value) ? value : []).filter(dict
 export type Place = { binding: string; property: string }
 export type Written = Place & { type: string; slot: Slot }
 export type Need = Place & { other: Place | null; value: string | number | boolean | null; not: boolean }
-export type ActionEvidence = { needs: Need[]; writes: Written[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
+export type ActionEvidence = { apart: Place[]; needs: Need[]; writes: Written[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
 export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
 
 const literal = (op: Record<string, unknown> | undefined) => {
@@ -34,7 +34,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
     const id = text(contract?.actionId) || text(payload.actionId)
     if (!action || !contract || !id) continue
     const types = new Map(list(contract.bindings).map(binding => [text(binding.name), text(binding.objectType)]))
-    const found: ActionEvidence = { needs: [], writes: [], exact: new Map(), floor: new Map() }
+    const found: ActionEvidence = { apart: [], needs: [], writes: [], exact: new Map(), floor: new Map() }
     for (const condition of list(action.preconditions)) {
       const program = programOf(condition.rule, types)
       if (!program) continue
@@ -48,6 +48,8 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
         const left = program.slot(op.lhs), right = program.slot(op.rhs)
         if (op.fun === "ne" && left?.kind === "field" && right?.kind === "field") join(left.key, right.key)
         const place = (slot: Slot) => slot?.kind === "field" ? { binding: slot.binding, property: slot.property } : null
+        const actor = left?.kind === "actor" ? place(right) : right?.kind === "actor" ? place(left) : null
+        if (op.fun === "eq" && actor) found.apart.push(actor)
         const at = place(left) ?? place(right), other = place(left) && place(right), value = literal(program.ops.get(op.lhs as number)) ?? literal(program.ops.get(op.rhs as number))
         if (at && ((op.fun === "ne" && other) || (["ne", "eq"].includes(text(op.fun)) && value !== undefined)))
           found.needs.push({ ...at, other: other || null, value: other ? null : value ?? null, not: op.fun === "eq" })

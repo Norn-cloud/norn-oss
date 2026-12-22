@@ -1,6 +1,6 @@
 use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice, StatusPill from "./registry.contract"
-use ActionReceipt, ActionRefusal from "./action.contract"
+use ActionToast, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData from "./chart.contract"
 use PlanSlider from "./decide.contract"
@@ -180,6 +180,7 @@ component BudgetPage
     title: string
     pin: string
     compact: bool
+    record: string
     visit: action
   resource writing = exactPage() as shape Writing
   state version = ""
@@ -198,7 +199,7 @@ component BudgetPage
   state message = ""
   state code = ""
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
-  derive ask = BudgetAsk(version=version, against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
+  derive ask = BudgetAsk(version=(version == "" ? record : version), against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
   resource base = loadBudget(page, pin, writing.lang) as shape BudgetBase else empty()
   resource plan = previewBudget(base.facts, ask) as shape BudgetView else empty()
   mutation acted as shape BudgetResult then settle
@@ -328,10 +329,6 @@ component BudgetPage
               SkeletonBlock(kind="bar", width="62%")
               SkeletonBlock(kind="bar", width="44%")
           else
-            if outcome == "confirmed"
-              ActionReceipt(status="confirmed", message=doneText(step, saved), who="", at="", version="", receipt=receipt, receiptTid="budget-receipt", linkLabel="", open=clearOutcome, dismiss=clearOutcome, tid="budget-done")
-            else if outcome != ""
-              ActionRefusal(status=outcome, reason=(saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="budget-refused")
             view display="grid" grid-template-columns="19rem minmax(0, 1fr)" grid-template-rows="auto 1fr" gap="space.lg" align-items="start" min-width=0
               @media (max-width: 1039px)
                 grid-template-columns="minmax(0, 1fr)" grid-template-rows="auto"
@@ -418,5 +415,7 @@ component BudgetPage
                         input class=TextField value=note input=write submit=perform("note") placeholder=t("Write a note") aria-label=t("Write a note") maxlength=300 flex=1 min-width=0 testId="budget-note"
                         button class=PillAction press=perform("note") disabled=(!steady or note == "") flex-shrink=0 testId="budget-note-add"
                           text t("Add")
+      if outcome != ""
+        ActionToast(status=outcome, message=(outcome == "confirmed" ? doneText(step, saved) : saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, receipt=receipt, busy=busy, closable=true, again=again, dismiss=clearOutcome, tid="budget-done")
       if asking and open
         ExplainPanel(about=plan.why, captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], nested=(aboutMonth != "" or aboutLine != ""), pick=narrow, up=widen, visit=visit, shut=shut, tid="budget-why")

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { bestPlans, fitsLimits, nearestPlan, pickPlan, planChoices, planFixes, planKey, planLimit, scorePlan, type PlanProblem } from "../exact/decide-plan.ts"
+import { bestPlans, fitsLimits, nearestPlan, pickPlan, planChoices, planFixes, planKey, planLimit, rangeFrom, scorePlan, type PlanProblem } from "../exact/decide-plan.ts"
 
 const problem: PlanProblem = {
   paths: [[10, 22, 8], [12, 18, 9], [16, 30, 4]], current: [2, 2, 2], most: [5, 5, 5], locked: [false, false, false],
@@ -67,4 +67,14 @@ test("a kept day that blocks every plan is offered for release", () => {
   const kept = { ...problem, locked: [false, true, false] }, limits = { maxCost: 10000, minCovered: 3 }
   expect(planFixes(kept, limits, 5).map(fix => fix.kind)).toContain("unlock")
   expect(planFixes(problem, { maxCost: 700, minCovered: 3 }, 5).map(fix => fix.kind)).not.toContain("unlock")
+})
+
+test("the range is what 8 of 10 past misses stayed inside, and each week is tested only against earlier ones", () => {
+  const flat = Array.from({ length: 8 }, () => [20, 40])
+  expect(rangeFrom(flat)).toEqual({ spread: 0, tested: 8, inside: 8, byStep: [{ tested: 4, inside: 4 }, { tested: 4, inside: 4 }] })
+  const paths = [[10], [10], [10], [14], [10], [16], [10]]
+  expect(rangeFrom(paths)).toEqual({ spread: 6, tested: 3, inside: 2, byStep: [{ tested: 3, inside: 2 }] })
+  const early = rangeFrom(paths.slice(0, 6)), late = rangeFrom([...paths.slice(0, 6), [90]])
+  expect([late.tested - early.tested, late.inside - early.inside]).toEqual([1, 0])
+  expect(rangeFrom(paths.slice(0, 3))).toEqual({ spread: 0, tested: 0, inside: 0, byStep: [{ tested: 0, inside: 0 }] })
 })

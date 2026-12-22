@@ -30,6 +30,23 @@ export function scorePlan(problem: PlanProblem, units: readonly number[]): PlanS
   return { units, cost, changes, uncovered, worst, covered }
 }
 
+const middle = (values: readonly number[]) => [...values].sort((a, b) => a - b)[Math.ceil(values.length / 2) - 1]!
+const eightOfTen = (misses: readonly number[]) => [...misses].sort((a, b) => a - b)[Math.min(misses.length, Math.ceil((misses.length + 1) * 8 / 10)) - 1] ?? 0
+export type PlanRange = { spread: number; tested: number; inside: number; byStep: { tested: number; inside: number }[] }
+
+export function rangeFrom(paths: readonly (readonly number[])[]): PlanRange {
+  const byStep = (paths[0] ?? []).map(() => ({ tested: 0, inside: 0 })), misses: number[] = []
+  for (let week = 3; week < paths.length; week++) {
+    const spread = eightOfTen(misses), now = byStep.map((_, step) => Math.abs(paths[week]![step]! - middle(paths.slice(0, week).map(path => path[step]!))))
+    if (misses.length) now.forEach((miss, step) => {
+      byStep[step]!.tested++
+      if (miss <= spread) byStep[step]!.inside++
+    })
+    misses.push(...now)
+  }
+  return { spread: eightOfTen(misses), tested: byStep.reduce((sum, step) => sum + step.tested, 0), inside: byStep.reduce((sum, step) => sum + step.inside, 0), byStep }
+}
+
 export const beats = (a: PlanScore, b: PlanScore) => a.cost <= b.cost && a.changes <= b.changes && a.uncovered <= b.uncovered && a.worst <= b.worst && a.covered >= b.covered &&
   (a.cost < b.cost || a.changes < b.changes || a.uncovered < b.uncovered || a.worst < b.worst || a.covered > b.covered)
 

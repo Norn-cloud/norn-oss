@@ -1,6 +1,6 @@
 use glyph, IconControl, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice from "./registry.contract"
-use ActionReceipt, ActionRefusal from "./action.contract"
+use ActionToast, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData, ChartSwatch from "./chart.contract"
 use Explanation, ExplainPanel, Figure from "./explain.contract"
@@ -377,12 +377,6 @@ component DecidePage
               column min-width=0 gap="space.lg" grid-row="1" grid-column="2"
                 @media (max-width: 1039px)
                   grid-column="1"
-                if outcome == "confirmed"
-                  ActionReceipt(status="confirmed", message=t("Staff for the first day is set. The rest of the week is planned again from here."), who="", at="", version="", receipt=receipt, receiptTid="decide-receipt", linkLabel="", open=clearOutcome, dismiss=clearOutcome, tid="decide-done")
-                else if moved and outcome == ""
-                  ActionRefusal(status="stale", reason=t("The schedule or the visits changed while you were planning. Load the new numbers to go on."), code="", busy=false, again=again, tid="decide-moved")
-                else if outcome != ""
-                  ActionRefusal(status=outcome, reason=(outcome == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code=code, busy=busy, again=again, tid="decide-refused")
                 if base.state == "unsure"
                   column class=Panel gap="space.md" role="status" testId="decide-unsure"
                     text t("The forecast isn’t good enough to plan from") font="type.stat" role="heading" aria-level=2
@@ -494,5 +488,7 @@ component DecidePage
                             td padding="space.xs space.md" text-align="end" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
                               button class=PillAction press=lock(d.id) aria-pressed=d.locked aria-label=t("Keep {day} as it is", day=d.day) padding=0 min-width="segment.desktop" background-color=(d.locked ? "action.fill" : "surface.island") color=(d.locked ? "action.text" : "ink.muted") testId=`decide-lock-${d.day}`
                                 image glyph("lock") class=IconMicro aria-hidden=true
+      if outcome != "" or moved
+        ActionToast(status=(outcome == "" ? "stale" : outcome), message=(outcome == "" ? t("The schedule or the visits changed while you were planning. Load the new numbers to go on.") : outcome == "confirmed" ? t("Staff for the first day is set. The rest of the week is planned again from here.") : outcome == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code=code, receipt=receipt, busy=busy, closable=(outcome != ""), again=again, dismiss=clearOutcome, tid="decide-done")
       if asking != "" and base.state == "ready"
         ExplainPanel(about=plan.why, captions=[], nested=false, pick=ignore, up=widen, visit=visit, shut=shut, tid="decide-why")

@@ -34,6 +34,10 @@ export const localDate = (value: string, locale = "en") => {
   return text === value ? value : turned(text, locale)
 }
 
+export const localShortDate = (value: string, locale = "en") =>
+  english(locale) ? formatDate(value).replace(/ \d{4}$/, "")
+    : turned(new Intl.DateTimeFormat(locale + "-u-ca-gregory-nu-latn", { timeZone: "UTC", day: "numeric", month: "short" }).format(new Date(value + "T00:00:00Z")), locale)
+
 export function localInstant(value: string, locale = "en") {
   const text = formatInstant(value)
   if (english(locale) || text === value) return text

@@ -187,11 +187,11 @@ async function stamp(work: Workspace, list: WorkList, selected?: WorkItem) {
 }
 
 export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pin: string, locale = "en") {
-  const snapshot = await currentWork(send,adapters,pin)
+  const snapshot = await currentWork(send,adapters,pin,{locale})
   const lists = new Map<string,WorkList>()
   const destinations = new Set<string>()
-  const noSource = {incoming:0,sourceTitle:"",sourceUnavailable:false}
-  const apps = snapshot.pages.filter(page => !snapshot.generated.has(page.id)).flatMap(page => {
+  const noSource = {plan:"",incoming:0,sourceTitle:"",sourceUnavailable:false}
+  const apps = snapshot.pages.filter(page => !snapshot.generated.has(page.id) || snapshot.approvals.has(page.id)).flatMap(page => {
     const design = snapshot.designs.find(d => d.id === page.id)
     return design && design.id !== design.sourceId ? [] : [{page,design}]
   })
@@ -206,7 +206,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   }
   const leading = apps.map((app,index) => leader(index) === index ? open(app.page.id).catch(() => undefined) : undefined)
   const loaded = await Promise.all(apps.map(async ({page:{id,title,accent,size},design},index) => {
-    const space = design?.space ?? "Finance"
+    const space = design?.space ?? snapshot.generatedApps.find(app => app.id === id)?.space ?? "Finance"
     const failed = {entry:{...noSource,id,title,accent,space,available:false,incomplete:true,rows:[],waiting:0,all:0}}
     const shared = leading[index] ? undefined : await leading[leader(index)]
     try {
@@ -221,11 +221,12 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
       const {work,list} = own
       const records = !work.incomplete && design?.kind === "records" && !!list.records
       const waiting = list.rows.filter(row => row.attention && assignedStep(row,work).next)
+      if (snapshot.approvals.has(id) && !waiting.length && !work.incomplete) return {id}
       const named = {title:work.page.title,space:work.active.say(space)}
       const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => summary(row,work))
       return {id,...(records ? {list} : {}),
         destination:records && !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import"),
-        entry:{...noSource,id,accent,...named,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length}}
+        entry:{...noSource,plan:snapshot.approvals.get(id) ?? "",id,accent,...named,available:true,incomplete:work.incomplete,rows,waiting:waiting.length,all:list.rows.length}}
     } catch { return failed }
   }))
   const entries = loaded.flatMap(item => item.entry ? [item.entry] : [])
