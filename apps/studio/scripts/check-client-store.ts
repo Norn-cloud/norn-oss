@@ -63,14 +63,15 @@ async function run(seed: number, steps: number) {
     past = known.pin
     known = { pin: tag, age: ageOf(tag) }
   }
-  const watched = store.watch(transport)
+  const watched = store.watch(transport), last = new Map<string, number>()
   const send: Send = async (path, init) => {
     const reading = (init.method ?? "GET") === "GET", me = path === "/api/me"
     if (me) asked++
     if (!reading) wrote = tick
     const response = await watched(path, init)
     if (!reading) wrote = tick
-    if (!path.endsWith("/lineage") && ([401, 403].includes(response.status) || (response.status === 409 && reading))) required = tick
+    if (!path.endsWith("/lineage") && (response.status === 401 || (response.status === 403 && last.get(path) !== 403) || (response.status === 409 && reading))) required = tick
+    last.set(path, response.status)
     learn(response.headers.get(accountTag))
     if (me && response.ok) confirmed = clock
     return response
