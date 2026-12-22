@@ -93,6 +93,10 @@ function cpuMs(pid) {
   return (Number(fields[11]) + Number(fields[12])) * 10
 }
 
+function memoryKb(pid, field) {
+  return Number(readFileSync(`/proc/${pid}/status`, "utf8").match(new RegExp(field + ":\\s+(\\d+)"))[1])
+}
+
 async function boot(scratch, extra) {
   const secret = randomBytes(32).toString("hex")
   writeFileSync(scratch + "/token", secret, { mode: 0o600 })
@@ -230,10 +234,13 @@ async function measure(count) {
           )
           await Bun.sleep(500)
         }
+        writeFileSync(`/proc/${child.pid}/clear_refs`, "5")
+        const resident = memoryKb(child.pid, "VmRSS")
         const before = cpuMs(child.pid)
         const warm = []
         for (let turn = 0; turn < repeats; turn++) warm.push((await good(path)).wall)
         const cpu = (cpuMs(child.pid) - before) / repeats
+        const peakExtraKb = memoryKb(child.pid, "VmHWM") - resident
         if (trace) {
           trace.kill("SIGINT")
           await trace.exited
@@ -248,6 +255,8 @@ async function measure(count) {
           warmMs: summary(warm),
           afterCommitMs: summary(after),
           cpuMs: round(cpu),
+          answerBytes: Buffer.byteLength(probe.text),
+          peakExtraKb,
           cpuUsPerRecord: round((cpu * 1000) / count),
         }
       }

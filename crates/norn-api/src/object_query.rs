@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::refusal::{Refusal, RefusalDiagnostic};
 
 pub const DEFAULT_LIMIT: usize = 50;
-pub const MAX_LIMIT: usize = 200;
+pub const MAX_LIMIT: usize = 500;
 const MAX_SORT_KEYS: usize = 3;
 const MAX_CLAUSES: usize = 8;
 const MAX_IN_VALUES: usize = 50;
