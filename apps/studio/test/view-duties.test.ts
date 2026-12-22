@@ -359,7 +359,7 @@ test("duty-aware review reads preserve org, env and user scope and fail closed o
     denied: true,
     from: caseObject,
     snapshot: "",
-    limit: 0,
+    key: [], limit: 0,
     atLimit: false,
     incomplete: false,
     choices: [],

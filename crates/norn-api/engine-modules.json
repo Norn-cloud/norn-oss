@@ -137,11 +137,6 @@
       "reachable": true
     },
     {
-      "id": "norn-api/refusal_disclosure",
-      "source": "crates/norn-api/src/lib.rs",
-      "reachable": false
-    },
-    {
       "id": "norn-api/route_table",
       "source": "crates/norn-api/src/lib.rs",
       "reachable": true

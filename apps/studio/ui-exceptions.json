@@ -142,13 +142,6 @@
       "expires": "2027-02-28"
     },
     {
-      "subject": "module:norn-api/refusal_disclosure",
-      "mode": "see",
-      "owner": "engine",
-      "reason": "No host reaches this module. Connect it or remove it.",
-      "expires": "2027-02-28"
-    },
-    {
       "subject": "module:norn-api/science_routes",
       "mode": "see",
       "owner": "engine",
@@ -222,7 +215,7 @@
       "subject": "module:norn-olap-datafusion/remote",
       "mode": "see",
       "owner": "analytics",
-      "reason": "Warehouse connection, not offered yet.",
+      "reason": "Warehouse connection, not offered yet. Before it is turned on: a security review, a screen, and a check of the resolved address at the moment of connecting, so an address someone enters cannot reach a private network.",
       "expires": "2027-01-31"
     },
     {

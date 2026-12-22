@@ -35,7 +35,6 @@ pub mod principal;
 pub mod privacy;
 pub mod provision;
 pub mod refusal;
-pub mod refusal_disclosure;
 pub mod route_table;
 pub mod routes;
 pub mod runtime;
