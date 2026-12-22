@@ -671,14 +671,16 @@ test("record marks never mix two scripts", () => {
 test("the workspace names a duty only for attempts on the page the reader gets", async () => {
   const held = new Map([["user:sam", ["clerk"]], ["user:kim", ["clerk"]]]), seen: string[] = []
   const attempt = { kind: "refused", actor: "user:sam", actionId: "shop.approve", objectType: "shop.Order", id: "O-1", reason: "not_allowed", partial: false, first: 1, last: 1, count: 1 }
-  const ask = (entries: unknown[], params = "limit=50&cursor=c1", status = 200) => dutiesOnPage(new URLSearchParams(params), async asked => {
+  const ask = (entries: unknown[], params = "limit=50&cursor=c1", status = 200, more: Record<string, unknown> = { intact: true }) => dutiesOnPage(new URLSearchParams(params), async asked => {
     seen.push(String(asked))
-    return new Response(JSON.stringify({ entries }), { status })
+    return new Response(JSON.stringify({ entries, ...more }), { status })
   }, artifacts, held)
   expect(await ask([attempt, { ...attempt, actor: "user:kim", reason: "rule_not_met" }])).toEqual({ missing: [{ action: "shop.approve", actor: "user:sam", roles: ["lead"] }] })
   expect(seen).toEqual(["limit=50&cursor=c1"])
   expect(await ask([])).toEqual({ missing: [] })
   expect(await ask([attempt], "limit=50", 403)).toEqual({ status: 403 })
+  for (const own of [{}, { intact: null }]) expect(await ask([attempt], "actor=user%3Asam", 200, own)).toEqual({ status: 403 })
+  expect(await ask([attempt], "limit=50", 200, { intact: false })).toMatchObject({ missing: [{ roles: ["lead"] }] })
   for (const params of ["action=shop.approve&actor=user%3Asam", "actor=user%3Akim&actor=user%3Asam"]) expect(await ask([attempt], params)).toEqual({ status: 400 })
-  expect(seen).toHaveLength(3)
+  expect(seen).toHaveLength(6)
 })
