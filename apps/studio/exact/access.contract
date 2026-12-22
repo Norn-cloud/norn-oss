@@ -231,6 +231,7 @@ component PeopleGrid
   derive narrow = width < 640
   derive rows = found.map(p => gridRow(p.id, p.name, [nameCell("name", p.name, (narrow ? (p.roles.length == 0 ? t("No roles") : p.roles.join(", ")) : ""), p.id, 180)].concat(narrow ? [] : [nameCell("roles", (p.roles.length == 0 ? t("No roles") : p.roles.join(", ")), "", "", 320), nameCell("groups", p.groups.join(", "), "", "", 200)])))
   derive heads = [nameColumn("name", t("Person"), "", 180, false)].concat(narrow ? [] : [nameColumn("roles", t("Roles"), "", 320, false), nameColumn("groups", t("Groups"), "", 200, false)])
+  derive grid = GridData(gridTable(heads, rows, rows.length, false, "", "asc", (narrow ? 180 : 700)), fit="content")
   action search(term: string)
     query = term
   action act(e: GridEvent)
@@ -239,7 +240,7 @@ component PeopleGrid
   view
     column gap="space.lg" min-width=0
       ReviewSearch(query=query, update=search, label=t("Find a person"), placeholder=t("Find by name, role or group"), tid="access-people-search", busy=false)
-      Grid(grid=gridTable(heads, rows, rows.length, false, "", "asc", (narrow ? 180 : 700)), label=t("People"), height=min(height, 120 + 41 * max(1, found.length)), selectable=false, emptyLabel=t("No one matches"), act=act, tid="access-people")
+      Grid(grid=grid, label=t("People"), height=height, selectable=false, emptyLabel=t("No one matches"), act=act, tid="access-people")
 
 component AccessRisks
   props
@@ -315,12 +316,14 @@ component PersonAccessView
               for group in role.groups key=group.id
                 button class=StudioLink align-self="flex-start" padding=0 press=openGroup(group.id) disabled=busy testId=`access-role-${role.id}-group-${group.id}`
                   text t("Has it through {group}", group=group.label) font="type.meta" color="ink.indigo" text-align="start" overflow-wrap="anywhere"
+              if role.direct and role.groups.length > 0
+                text t("Also has it directly") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               if role.change != ""
                 text (role.change == "added" ? t("Added in this draft") : t("Removed in this draft")) font="type.meta" color=(role.change == "added" ? "ink.emerald" : "ink.rose")
-            if editable and !role.direct and role.groups.length > 0
-              OptionPicker(items=[PickItem(id=role.id, label=t("Give it directly as well"), note="")], selected="", label=t("More for {role}", role=role.label), empty=(saving == role.id ? t("Saving…") : t("More")), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=change, tid=`access-role-more-${role.id}`)
+            if editable and role.groups.length > 0
+              OptionPicker(items=[PickItem(id=role.id, label=(role.direct ? t("Remove the direct role") : t("Give it directly as well")), note="")], selected="", label=t("More for {role}", role=role.label), empty=(saving == role.id ? t("Saving…") : t("More")), entry=true, optional=false, typed=false, busy=false, hintId="", pick=change, tid=`access-role-more-${role.id}`)
             else if editable
-              button class=PillAction press=change(role.id) disabled=busy aria-label=(role.direct ? t("Remove {role}", role=role.label) : t("Give {role}", role=role.label)) testId=`access-role-${role.id}`
+              button class=PillAction press=change(role.id) aria-disabled=busy aria-label=(role.direct ? t("Remove {role}", role=role.label) : t("Give {role}", role=role.label)) testId=`access-role-${role.id}`
                 text (saving == role.id ? t("Saving…") : role.direct ? t("Remove") : t("Give"))
             else
               text (role.direct or role.groups.length > 0 ? t("Has it") : t("No access")) font="type.meta" color="ink.muted"
@@ -358,16 +361,18 @@ component AccessView
   derive narrow = width < 460
   derive views = Options(page.views, items=page.views.items.map(o => Choice(o, label=choiceName(o.id))))
   action apply(key: string)
-    saving = key
-    change(key)
+    if !busy
+      saving = key
+      change(key)
   action open(id: string)
     saving = ""
     pick(id)
   action showPeople
     open("people")
   action takeBack
-    saving = "undo"
-    undo()
+    if !busy
+      saving = "undo"
+      undo()
   view
     column gap="space.xl" min-width=0 testId="access-page"
       row gap="space.lg" align-items="center" flex-wrap="wrap" min-height="segment.compact"
@@ -379,7 +384,7 @@ component AccessView
             if page.count > 0
               text changeCount(page.count, narrow) font="type.strong" testId="access-count"
             if page.undo
-              button class=PillAction press=takeBack disabled=busy testId="access-undo"
+              button class=PillAction press=takeBack aria-disabled=busy testId="access-undo"
                 text t("Undo")
       if page.view == "roles"
         RoleGrid(page=page, width=width, height=height, saving=(busy ? saving : ""), change=apply, openRole=openRole)

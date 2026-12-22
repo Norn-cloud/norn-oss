@@ -1479,6 +1479,8 @@ export const messages = {
   "Sees no apps": "لا يرى أي تطبيق",
   "Sees these apps: {list}": "يرى هذه التطبيقات: {list}",
   "Has it through {group}": "لديه هذا الدور عبر {group}",
+  "Also has it directly": "ولديه هذا الدور مباشرةً أيضًا",
+  "Remove the direct role": "إزالة الدور المباشر",
   "Give it directly as well": "منحه مباشرةً أيضًا",
   "More": "المزيد",
   "More for {role}": "المزيد لدور {role}",
