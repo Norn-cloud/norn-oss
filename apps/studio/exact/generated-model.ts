@@ -885,7 +885,7 @@ export function entryPoints(model: MemberModel): EntryPoint[] {
     const held = action.bindings.filter(binding => binding.mode !== "produce")
     const made = action.bindings.find(binding => binding.mode === "produce" && shown.has(binding.objectType))?.objectType
     return made && made !== parent && made.split(".")[0] === action.domain && held.every(binding => binding.mode === "pin" && !action.writes.includes(binding.name)) &&
-      (!held.length || held.some(binding => binding.objectType.split(".")[0] === action.domain)) ? [point(action, made, "list")] : []
+      (!held.length || held.some(binding => binding.objectType.split(".")[0] === action.domain) || model.objects.some(object => object.type === made && object.primary === action.id)) ? [point(action, made, "list")] : []
   }
   return model.actions.flatMap((action): EntryPoint[] => {
     const way = natural(action), source = sources.get(action.desk)
