@@ -313,7 +313,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
     const priced = action.input.find(input => input.money?.binding === binding.name)?.money?.property
     const usable = usableFor(binding)
     fields.push({ ...referenceField(refKey(binding.name), labelOf(binding), usable.map(({ id, label, values }) =>
-      ({ id, label, ...priced && isCurrency(values[priced]) ? { unit: values[priced] } : {} })), row && usable.length === 1 ? usable[0]!.id : ""),
+      ({ id, label, ...priced && isCurrency(values[priced]) ? { unit: values[priced] } : {} })), usable.length === 1 ? usable[0]!.id : ""),
       ...usable.every(({ id }) => coded(id)) || opaque(model.objects.find(item => item.type === binding.objectType)) ? { code: "opaque" } : {} })
   }
   for (const input of orderedInputs(action)) {
@@ -340,6 +340,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
       ...kept ? { value: minor ? majorUnits(kept, String(fixed)) : kept } : {} })
     fields.push(!input.money ? field : { ...field, kind: "money", ...isCurrency(fixed) ? { unit: fixed } : { unitFrom: input.money.input || refKey(input.money.binding) } })
   }
+  for (const field of fields) if (field.required && !field.value && field.options?.length === 1 && field.code !== "known") field.value = field.options[0]!.id
   const transition = transitionFor(object, action)
   const consumed = action.bindings.filter(b => b.mode === "consume").map(labelOf)
   const produced = action.bindings.filter(b => b.mode === "produce").map(labelOf)

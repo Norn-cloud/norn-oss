@@ -386,6 +386,17 @@ describe("bundled demo domains", () => {
     expect(unlisted.input).toMatchObject({ order_ref: "ORD-77", customer: "New Buyer", amount_minor: 1250 })
   })
 
+  test("a choice with one allowed option is made for the person, and never for a value they may type", async () => {
+    const source = (id: string): CellRow => ({ id: "S-" + id, version: 1, state: "", values: { id, source_system: "bank", source_ref: id, current_credit_code: "C-" + id, current_version: 1 } })
+    const credit = (id: string): CellRow => ({ id: "C-" + id, version: 1, state: "current", values: { credit_code: "C-" + id, source_system: "bank", source_ref: id, customer: "Harbor Supplies", currency: "USD", amount_minor: 100, status: "current" } })
+    const values = async (ids: string[]) => (await offerOn(["reviewer"], "receivables.Receivable", "receivables.correct_credit",
+      { "receivables.Receivable": orders, "receivables.CreditSource": ids.map(source), "receivables.BankCredit": ids.map(credit) }, "ORD-1")).fields!.slice(0, 2).map(field => field.value)
+    expect(await values(["stmt-1"])).toEqual(["S-stmt-1", "C-stmt-1"])
+    expect(await values(["stmt-1", "stmt-2"])).toEqual(["", ""])
+    const typed = await offerOn(["reviewer"], "receivables.BankCredit", "receivables.record_credit", { "receivables.Receivable": orders.slice(0, 1) })
+    expect(typed.fields!.filter(field => field.code === "known").map(field => [field.options!.length, field.value])).toEqual([[1, ""], [1, ""], [1, ""]])
+  })
+
   test("only a credit recorded as typed by hand carries entry wording", async () => {
     const credit = (id: string, entry_method: string | null): CellRow => ({ id, version: 1, state: "current", values: { id, credit_code: id, digest: "d".repeat(64), entry_method,
       customer: id, currency: "USD", amount_minor: 100, observed_at: clock.asOf, recorded_by: "user:kim", status: "current" } })
@@ -534,6 +545,6 @@ describe("bundled demo domains", () => {
 test("record marks never mix two scripts", () => {
   expect(recordInitials("till-1 · رقم الوردية 1")).toBe("T")
   expect(recordInitials("Delta Catering")).toBe("DC")
-  expect(recordInitials("رقم الوردية")).toBe("را")
+  expect(recordInitials("رقم الوردية")).toBe("رو")
   expect(recordInitials("")).toBe("")
 })

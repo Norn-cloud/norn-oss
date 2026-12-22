@@ -1,5 +1,5 @@
 use glyph, iconSource, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, Track, TabAction from "./controls.contract"
-use Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk, EntryOption, WorkApp, WorkLink from "./registry.contract"
+use OptionPicker, PickItem, Workspace, WorkspaceFrame, PublishedSpace, Choice, OrgTrigger, Well, vizColor, tagInk, EntryOption, WorkApp, WorkLink from "./registry.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
@@ -253,6 +253,8 @@ fn pickedOption(inputs: WorkFormField[], key: string, id: string): WorkFieldOpti
 fn fillsFor(inputs: WorkFormField[], key: string, id: string): WorkFormAnswer[] = match first(pickedOption(inputs, key, id)) { case some(o) => o.fills, case none => [] }
 fn answered(answers: WorkFormAnswer[], inputs: WorkFormField[], key: string, value: string): WorkFormAnswer[] = answers.map(item => WorkFormAnswer(item, value=(item.key == key ? value : answerOf(fillsFor(inputs, key, value), item.key, item.value))))
 fn unitOf(field: WorkFormField, inputs: WorkFormField[], answers: WorkFormAnswer[]): string = field.unit != "" or field.unitFrom == "" ? field.unit : match first(pickedOption(inputs, field.unitFrom, answerOf(answers, field.unitFrom, ""))) { case some(o) => o.unit, case none => "" }
+fn onlyOption(field: WorkFormField, value: string): bool = field.required and field.options.length == 1 and field.code != "known" and field.options.map(o => o.id).includes(value)
+fn filledFrom(inputs: WorkFormField[], answers: WorkFormAnswer[], key: string, value: string): string = value == "" ? "" : inputs.filter(f => f.key != key and answerOf(fillsFor(inputs, f.key, answerOf(answers, f.key, "")), key, "") == value).map(f => f.label).slice(0, 1).join("")
 fn answerText(kind: string, value: string): string = kind == "bool" ? value == "true" ? t("Yes") : value == "false" ? t("No") : t("Not answered") : value == "" ? t("Not entered") : value
 fn optionLabel(options: WorkFieldOption[], value: string): string = options.filter(o => o.id == value).length > 0 ? options.filter(o => o.id == value).map(o => o.label).join("") : value
 fn checkedText(field: WorkFormField, value: string): string = field.kind == "bool" or value == "" ? answerText(field.kind, value) : field.unit != "" ? optionLabel(field.options, value) + " " + field.unit : field.kind == "currency" ? value.toUpperCase() : optionLabel(field.options, value)
@@ -454,7 +456,7 @@ component WorkNotice
     again: action
   derive problem = status != "" and status != "confirmed" and status != "partial" and status != "replayed" and status != "accepted"
   view
-    column padding="12px 19px" min-width=0 flex-shrink=0 testId="work-result"
+    column id="work-result" tabindex=-1 outline="none" padding="12px 19px" min-width=0 flex-shrink=0 testId="work-result"
       if problem
         row gap="space.md" align-items="flex-start" min-width=0
           column flex=1 min-width=0
@@ -694,6 +696,7 @@ component WorkInbox
     subject = about
     receipt = hash
     outcome = status
+    focus("work-result")
     refreshInbox()
   action openRecord(id: string, position: number)
     visit(active, id)
@@ -947,6 +950,11 @@ component WorkBoard
     else if compact and notice == "" and last != "" and board.rows.map(r => r.id).includes(last)
       focus("work-item-" + last)
       scrollIntoView("work-item-" + last, block="nearest", behavior="instant")
+  action yieldForm
+    if mode == "create"
+      mode = ""
+  task followRecord when true key=selected
+    change(yieldForm)
   task restore when current(board) and board.available key=selected
     change(positionRecord)
   action reloadApp
@@ -1020,8 +1028,8 @@ component WorkBoard
     showViews = false
     table = false
     setup = id
-    draftOf = ""
     mode = "create"
+    focus("work-form")
   action done(message: string, hash: string, after: string, status: string, step: string, was: string, about: string, ref: string)
     notice = message
     noticeStep = step
@@ -1030,6 +1038,7 @@ component WorkBoard
     noticeRef = ref
     receipt = hash
     outcome = status
+    focus("work-result")
     if after == "queue" or mode == "create"
       list()
     refresh board
@@ -1260,7 +1269,7 @@ component WorkStageSummary
         if complete
           image glyph("checkmark") class=IconSmall color="ink.muted" aria-hidden=true
           text t("Complete") color="ink.primary" font="type.meta" testId="work-progress-complete"
-          text (progress.length == 1 ? "1 step done" : `All ${progress.length} steps done`) color="ink.muted" font="type.meta"
+          text (t("Steps done") + ` · ${progress.length}`) color="ink.muted" font="type.meta"
         else
           text progressLabel color="ink.primary" font="type.meta" overflow-wrap="anywhere"
           text (t("Step") + ` ${finished + 1 > progress.length ? progress.length : finished + 1} ` + t("of") + ` ${progress.length}`) color="ink.muted" font="type.meta"
@@ -1480,6 +1489,7 @@ component WorkRecord
     chosenBasis = info.basis
     offer = id
     draftOf = ""
+    focus("work-form")
   action reveal(field: string)
     choose(info.detail.map(r => r.reveals).flat().filter(r => r.id == field).map(r => r.value).join(""))
   action cancel
@@ -1566,7 +1576,7 @@ component WorkRecord
                   text t("Statement") font="type.strong" flex=1
                   button class=WorkLink press=finishIntake
                     text t("Close import")
-                ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel="Return to record")
+                ImportRecords(page=page, pin=pin, practice=info.sampleImport, linkedSource=info.linkedSource, hint=info.importHint, refreshWork=afterIntake, finish=finishIntake, finishLabel=t("Return to record"))
               else if offer != "" and chosenAt == info.stamp
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
@@ -1629,7 +1639,7 @@ component WorkSteps
   state entry = ""
   state answers: WorkFormAnswer[] = []
   state showFilled = false
-  mutation prepared as shape WorkResult
+  mutation prepared as shape WorkResult then land
   mutation applied as shape WorkResult then settle
   derive checking = pending(prepared)
   derive submitting = pending(applied)
@@ -1663,9 +1673,16 @@ component WorkSteps
     keep(basis + ":" + step.id, answered(answers, step.inputs, key, value))
   action toggleFilled
     showFilled = !showFilled
+  action land
+    if match prepared { case some(r) => r.proof != "", case none => false }
+      focus("work-form")
+      scrollIntoView("work-form", block="nearest")
+    else
+      focus("work-check")
   action revise
     if !busy
       prepared = none
+      focus("work-check")
   action check
     if !busy and chosenAt == stamp
       send prepared = checkStep(page, pin, recordId, step.id, WorkFormValue(value=entry, answers=answers, locale=writing.lang), stamp)
@@ -1686,7 +1703,7 @@ component WorkSteps
     column gap=16 min-width=0 testId="work-steps" border-width=0 padding=(recordId == "" ? "0 0 16px" : "17px 0") border-top-width=(recordId == "" ? 0 : 1) border-bottom-width=(recordId == "" ? 0 : 1) border-style="solid" border-color="line.hairline"
       row align-items="flex-start" gap="space.lg" min-width=0
         column flex=1 min-width=0 gap="space.sm"
-          text stepLabel(step) font=(recordId == "" ? "type.stat" : "type.strong") role="heading" aria-level=2 overflow-wrap="anywhere"
+          text stepLabel(step) id="work-form" tabindex=-1 outline="none" font=(recordId == "" ? "type.stat" : "type.strong") role="heading" aria-level=2 overflow-wrap="anywhere"
           if stepConsequence(step) != ""
             text stepConsequence(step) font="type.row" color="ink.muted" overflow-wrap="anywhere"
         if recordId == ""
@@ -1713,7 +1730,7 @@ component WorkSteps
             column min-width=0 role="group" aria-label=t("Filled in for you") testId="work-filled-values"
               row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0
                 text (t("Filled in for you") + " · " + `${quiet.length}`) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                button class=QuietAction press=toggleFilled aria-expanded=showFilled testId="work-filled-toggle"
+                button class=WorkLink press=toggleFilled aria-expanded=showFilled testId="work-filled-toggle"
                   text (showFilled ? t("Hide details") : t("Show details"))
                   image glyph("dropdown") class=IconSmall rotate=(showFilled ? "180deg" : "0deg") aria-hidden=true
               for item in (showFilled ? quiet : []) key=item.key
@@ -1737,7 +1754,7 @@ component WorkSteps
             column flex=1 min-width=0
               @media (max-width: 1039px)
                 flex="none"
-              WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), busy=busy, edit=editField)
+              WorkField(field=arg, unit=unitOf(arg, step.inputs, answers), entry=days, value=answerOf(answers, arg.key, arg.value), from=filledFrom(step.inputs, answers, arg.key, answerOf(answers, arg.key, arg.value)), busy=busy, edit=editField)
         if step.supplied != ""
           text (t("Filled in for you when you check:") + " " + listed(step.supplied) + ".") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="work-supplied"
       else if step.field != ""
@@ -1768,7 +1785,7 @@ component WorkSteps
             button class=WorkPrimary press=disclose disabled=busy testId="work-disclose"
               text (submitting ? t("Opening…") : t("Reveal for review"))
           else
-            button class=WorkPrimary press=check disabled=(busy or (step.field != "" and entry.trim() == "")) testId="work-check"
+            button id="work-check" class=WorkPrimary press=check disabled=(busy or (step.field != "" and entry.trim() == "")) testId="work-check"
               text (checking ? t("Checking…") : step.recovery ? t("Check receipt") : t("Check change"))
           button class=WorkButton press=close disabled=busy testId="work-cancel"
             text t("Cancel")
@@ -1973,7 +1990,7 @@ component ImportResults
         if issues.length > 0 and result.rows.length > issues.length
           button class=WorkLink press=toggleIssues aria-pressed=issuesOnly testId="work-held-filter" color="ink.amber"
             image glyph("filter") class=IconControl aria-hidden=true
-            text (issuesOnly ? "Show all rows" : `Needs review · ${issues.length}`) font="type.meta"
+            text (issuesOnly ? t("Show all rows") : t("Needs review") + ` · ${issues.length}`) font="type.meta"
       if rows.length < result.rows.length and result.ready > 0
         text `The ${result.ready} ready ${result.ready == 1 ? "row is" : "rows are"} hidden. Import will record ${result.ready == 1 ? "it" : "them"}.` color="ink.amber" font="type.meta" role="status" overflow-wrap="anywhere"
       if rows.length > 0
@@ -1986,7 +2003,7 @@ component ImportResults
                   row gap=10 align-items="center" flex-wrap="wrap"
                     text line.label font="type.strong" color="ink.primary" overflow-wrap="anywhere"
                     if line.label != "Row " + line.line
-                      text `Row ${line.line}` font="type.meta" color="ink.muted"
+                      text (t("Row") + ` ${line.line}`) font="type.meta" color="ink.muted"
                   if line.detail != ""
                     text line.detail font="type.row" white-space="pre-wrap" color="ink.primary" overflow-wrap="anywhere"
                   if line.receipt != ""
@@ -1994,7 +2011,7 @@ component ImportResults
                       text t("Receipt") font="type.meta" color="ink.muted"
                       text shortHash(line.receipt) font="type.mono" color="ink.primary" direction="ltr" title=line.receipt aria-label=line.receipt
                       button class=WorkLink press=copy(line.receipt) aria-label=(t("Copy receipt for row") + " " + line.line) color="ink.primary" testId=`copy-row-receipt-${line.line}`
-                        text (copied == line.receipt ? "Copied" : "Copy") font="type.meta" aria-live="polite"
+                        text (copied == line.receipt ? t("Copied") : t("Copy")) font="type.meta" aria-live="polite"
                   else
                     text line.reason font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 text line.status font="type.meta" white-space="nowrap" color=(line.state == "held" or line.state == "unconfirmed" ? "ink.amber" : line.state == "ready" or line.state == "recorded" ? "ink.emerald" : "ink.muted")
@@ -2005,54 +2022,14 @@ component WorkLookup
     field: WorkFormField
     value: string
     busy: bool
+    hintId: string
     pick: action
-  state query = ""
-  derive needle = query.trim().toLowerCase()
-  derive open = field.code == "known"
   derive plain = field.code == "person" or field.code == "opaque"
-  derive matches = needle == "" ? field.options : field.options.filter(o => o.label.toLowerCase().includes(needle) or o.id.toLowerCase().includes(needle))
-  action search(next: string)
-    query = next
-  action choose(id: string)
-    query = ""
-    pick(id)
   view
-    column gap="space.sm" min-width=0
-      match first(field.options.filter(o => o.id == value))
-        case some(option)
-          row class=Well gap=10 align-items="center" min-width=0 padding="7px 6px" padding-inline-start=12
-            column flex=1 min-width=0 gap=1
-              text option.label font="type.strong" color="ink.primary" overflow-wrap="anywhere" testId=`step-${field.key}-chosen`
-              if !option.label.includes(option.id) and !plain
-                text option.id font="type.mono" color="ink.muted" direction="ltr" overflow-wrap="anywhere"
-            button class=WorkLink press=choose("") disabled=busy aria-label=(t("Change") + " " + field.label) testId=`step-${field.key}-change`
-              text t("Change")
-        case none
-          if open and value != ""
-            row class=Well gap=10 align-items="center" min-width=0 padding="7px 6px" padding-inline-start=12
-              text value font="type.strong" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere" testId=`step-${field.key}-chosen`
-              button class=WorkLink press=choose("") disabled=busy aria-label=(t("Change") + " " + field.label) testId=`step-${field.key}-change`
-                text t("Change")
-          else if open or field.options.length > 6
-            row align-items="center" position="relative" min-width=0
-              input class=WorkInput width="100%" padding-inline-start=34 value=query input=search placeholder=t("Search by name or reference") aria-label=(t("Find") + " " + field.label) aria-required=field.required disabled=busy testId=`step-${field.key}`
-              image glyph("search") class=IconSmall position="absolute" inset-inline-start=12 color="ink.muted" aria-hidden=true pointer-events="none"
-          if open and value != ""
-            view height=0
-          else if matches.length == 0 and !open
-            text t("No matches. Try another name or reference.") font="type.meta" color="ink.muted" role="status" overflow-wrap="anywhere"
-          else if matches.length > 0 or needle != ""
-            column class=Well gap=0 min-width=0 padding=4 role="group" aria-label=(field.options.length > 6 ? field.label + " · " + t("Matches") : field.label)
-              for option in matches.slice(0, 6) key=option.id
-                button class=WorkLink press=choose(option.id) disabled=busy min-width=0 padding="8px 10px" testId=`step-${field.key}-${option.id}`
-                  text option.label color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
-                  if !option.label.includes(option.id) and !plain
-                    text option.id class=WorkMuted font="type.mono" direction="ltr" max-width="45%"
-              if open and needle != "" and matches.filter(o => o.id.toLowerCase() == needle).length == 0
-                button class=WorkLink press=choose(query.trim()) disabled=busy min-width=0 padding="8px 10px" testId=`step-${field.key}-typed`
-                  text (t("Use") + " “" + query.trim() + "”") color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
-              if matches.length > 6
-                text (t("More results") + ": " + `${matches.length - 6}` + ". " + t("Refine the search to see them.")) font="type.meta" color="ink.muted" padding-inline=10 overflow-wrap="anywhere"
+    if onlyOption(field, value)
+      text optionLabel(field.options, value) font="type.strong" color="ink.primary" padding-top="space.md" padding-bottom="space.md" overflow-wrap="anywhere" aria-describedby=hintId testId=`step-${field.key}-chosen`
+    else
+      OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note=(plain or o.label.includes(o.id) ? "" : o.id))), selected=value, label=(field.required ? field.label : field.label + " " + t("(optional)")), empty=(field.options.length == 0 and field.code != "known" ? t("Nothing to choose from") : t("Choose")), entry=true, optional=!field.required, typed=(field.code == "known"), busy=busy, hintId=hintId, pick=pick, tid=`step-${field.key}`)
 
 component WorkDay
   props
@@ -2084,11 +2061,12 @@ component WorkField
     unit: string
     entry: DayEntry
     value: string
+    from: string
     busy: bool
     edit: action
   resource writing = exactPage() as shape Writing
   derive name = field.label
-  derive hint = inputHint(field)
+  derive hint = onlyOption(field, value) ? t("Selected for you: the rules allow only this one.") : from != "" ? t("Filled in from") + " " + from + ". " + t("You can change it.") : inputHint(field)
   derive hintId = hint == "" ? "" : `work-hint-${field.key}`
   derive numeric = field.kind == "int" or field.kind == "decimal" or field.kind == "quantity" or field.kind == "money"
   action put(next: string)
@@ -2105,7 +2083,7 @@ component WorkField
             if value == "false"
               image glyph("checkmark") class=IconSmall aria-hidden=true
             text t("No")
-      else if field.kind == "enum" and field.options.length <= 4
+      else if field.kind == "enum" and field.options.length <= 4 and !onlyOption(field, value)
         row role="radiogroup" aria-label=name aria-describedby=hintId gap="space.sm" flex-wrap="wrap" align-self="flex-start" min-width=0
           for option in field.options key=option.id
             button class=WorkButton role="radio" aria-checked=(value == option.id) press=put(option.id) disabled=busy background-color=(value == option.id ? "surface.well" : "surface.island") testId=`step-${field.key}-${option.id}`
@@ -2113,7 +2091,7 @@ component WorkField
                 image glyph("checkmark") class=IconSmall aria-hidden=true
               text option.label overflow-wrap="anywhere"
       else if field.kind == "enum" or field.kind == "reference"
-        WorkLookup(field=field, value=value, busy=busy, pick=put)
+        WorkLookup(field=field, value=value, busy=busy, hintId=hintId, pick=put)
       else if field.kind == "date" or field.kind == "instant"
         WorkDay(field=field, value=value, busy=busy, hintId=hintId, entry=entry, put=put)
       else if field.code == "source"
