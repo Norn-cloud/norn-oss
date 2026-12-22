@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { admitExplorer } from "../scripts/explorer-admission.ts"
-import { explorerDefaults, exploreOntology, ontologyLooks } from "../exact/ontology.ts"
+import { explorerDefaults, exploreOntology } from "../exact/ontology.ts"
+import { ontologyLooks } from "../exact/objects.ts"
 import { uiLimits } from "../exact/cardinality.ts"
 import type { OntologyType } from "../exact/objects.ts"
 
@@ -35,7 +36,7 @@ test("Exact consumes admitted explorer tabs, grouping, palette, and selection po
   const island = (layouts: typeof view.layouts, index: number) => layouts[index]?.windows[0]?.islands[0]
   expect(island(view.layouts,0)).toMatchObject({id:"Unlinked",tone:"neutral"})
   expect(island(view.layouts,1)?.tone).toBe(config.palette[0]!)
-  const looks = ontologyLooks(types)
+  const looks = ontologyLooks(types.map(type => type.id))
   for (const item of view.items) expect({icon:item.icon,tone:item.tone}).toEqual({icon:looks.get(item.id)!.icon,tone:looks.get(item.id)!.tone})
   expect(exploreOntology(types,uiLimits(),{...config,selection:"first"}).initial).toBe("asset.A")
   const custom = {...config,palette:[...config.palette].reverse()}

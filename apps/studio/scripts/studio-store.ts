@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from "node:util"
 import { StoredReleaseSchema } from "../exact/studio-boundary.ts"
 import { decodeBlueprint, decodeStrict } from "../exact/studio-schema.ts"
 import { readBlueprint } from "./studio-ontology.ts"
+import { keepLooks } from "./studio-identity.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts"
 import { rebaseDraft } from "./studio-rebase.ts"
@@ -153,6 +154,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const project = typeof input === "number" ? previous(input) : input
     if (project === null) db.query("DELETE FROM draft WHERE actor=?").run(editor.id)
     else {
+      keepLooks(current.project,project)
       checkAccessChange(current.project,project,editor)
       checkBlueprint(project,people)
       if (typeof input !== "number") checkAddresses(current.project,project)

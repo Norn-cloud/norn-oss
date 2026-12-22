@@ -6,12 +6,10 @@
   },
   "objects": {
     "receivables.AllocationProposal": {
-      "icon": "review",
       "supplied": { "proposal_code": "identity" },
       "technical": ["credit_code", "definition_version", "order_report_code", "order_selection", "source_digest", "source_version"]
     },
     "receivables.BankCredit": {
-      "icon": "payment",
       "supplied": { "credit_code": "identity", "digest": "digest", "observed_at": "now", "source_version": "version" },
       "entry": {
         "field": "entry_method",
@@ -26,10 +24,9 @@
       "technical": ["allocated_proposal"]
     },
     "receivables.BuyerReport": { "supplied": { "report_code": "identity" } },
-    "receivables.CreditSource": { "icon": "layers", "technical": ["current_credit_code", "current_version", "id"] },
-    "receivables.EvidenceRequest": { "icon": "mail", "supplied": { "request_code": "identity" }, "technical": ["resolved_credit_code"] },
+    "receivables.CreditSource": { "technical": ["current_credit_code", "current_version", "id"] },
+    "receivables.EvidenceRequest": { "supplied": { "request_code": "identity" }, "technical": ["resolved_credit_code"] },
     "receivables.Receivable": {
-      "icon": "receivable",
       "technical": ["last_credit_code", "report_code", "selected_credit_code", "selection"]
     }
   }

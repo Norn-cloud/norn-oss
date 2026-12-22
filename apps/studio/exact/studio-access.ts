@@ -1,7 +1,7 @@
 import { choice, sessionSources, studioModule, type Applet, type ShellSpace } from "./navigation.ts"
 import { connectorGateway } from "./connectors.ts"
 import { workspace, type ShellReads } from "./dashboard.ts"
-import { admittedCatalog, collection, installedObjects, projectMaps, projectOntology } from "./objects.ts"
+import { admittedCatalog, collection, installedObjects, ontologyLooks, projectMaps, projectOntology, storedLooks } from "./objects.ts"
 
 type Send = Parameters<typeof workspace>[0]
 export type StudioReads = Readonly<Pick<ShellReads, "flows">>
@@ -92,10 +92,12 @@ export async function installedStudio(
   const home = menu.pages.find(p => pages.get(p.id) === "ontology")?.id ?? menu.home
   const destination = requested || home
   const source = menu.pages.some(p => p.id === destination) ? pages.get(destination) : undefined
+  const types = source === "ontology" ? projectOntology(artifacts).types : []
+  const looks = ontologyLooks(types.map(type => type.id),types.length ? await storedLooks(send,scope) : {})
   return {
-    pin:scope.pin,requested,home,pins:menu.pins,pages:menu.pages,
+    looks,pin:scope.pin,requested,home,pins:menu.pins,pages:menu.pages,
     spaces:menu.space ? [choice(definition.label,definition.icon,definition.tone,definition.short,definition.id)] : [],
-    types:source === "ontology" ? projectOntology(artifacts).types : [],
+    types,
     datasets:source === "workspaceMaps" ? projectMaps(artifacts) : [],
   }
 }

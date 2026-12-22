@@ -3,7 +3,7 @@ import { domainTitle, modelGraph, objectTitle, plainName } from "../exact/model-
 import type { Compilation } from "./studio-compile.ts"
 import { choice, entry, fieldValue, quantity, type Context, type Form } from "./studio-form.ts"
 import { kindOptions, memberEditor, simpleKinds } from "./studio-member-editor.ts"
-import { identityFields } from "./studio-identity.ts"
+import { identityFields, objectType } from "./studio-identity.ts"
 import { DraftRefusal, kindName } from "./studio-refusal.ts"
 import { typeEditor } from "./studio-type-editor.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
@@ -201,7 +201,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Co
     if (!object) throw Error("Choose an existing app object.")
     f.heading(object.name,"")
     if (ctx.editor.assign) {
-      const look=identityFields(f,project,object.source)
+      const look=identityFields(f,project,objectType(object))
       f.action("look","Save icon and colour",values=>{
         look(object,values)
         return {}

@@ -21,7 +21,7 @@ import { openDrawer, type purchasingRead } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
 import { exploreOntology } from "./ontology.ts"
 import { recordMark, typeIdentity } from "./identity.ts"
-import { type OntologyType, installedOntology, collection, evidence, fieldLineage, requireRecordRead, installedMaps, objectLinks, objectTimeline, proposeDashboard, recordReply, reply } from "./objects.ts"
+import { type OntologyType, installedOntology, shownTone, collection, evidence, fieldLineage, requireRecordRead, installedMaps, objectLinks, objectTimeline, proposeDashboard, recordReply, reply } from "./objects.ts"
 import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
@@ -155,7 +155,7 @@ function colorDataset<T extends {target:string}>(dataset:T) {
 }
 function colorPage({assistant, ...page}: ReturnType<typeof collection> & {assistant?: "cards" | "drafts" | undefined}, denied = false) {
   const label = (state: string) => state.replace(/[_-]+/g, " ").replace(/^[a-z]/, c => c.toUpperCase())
-  return {...page, denied, tone:objectTone(page.id), reads:{
+  return {...page, denied, reads:{
     ...recordSupport, assistant:preview || !!assistant, dashboardDrafts:preview || assistant === "drafts",
   },
     rows:page.rows.map(item => ({...item, stateLabel:label(item.state)})),
@@ -355,13 +355,13 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
       return exploreOntology([...(sampleOntology.types as OntologyType[]), example], limits, explorer)
     }
     if (exactHost() !== "web") throw Error("A Studio web session is required")
-    return installedOntology(send, args[0]).then(catalog => exploreOntology(catalog.types, limits, explorer))
+    return installedOntology(send, args[0]).then(catalog => exploreOntology(catalog.types, limits, explorer, catalog.looks))
   }
   if (name === "studioAccess" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
-    return installedStudio(send,args[0],args[1],shell.spaces,shellSupport).then(({types,datasets,...menu}) =>
-      ({...menu,index:exploreOntology(types,limits,explorer),datasets:datasets.map(colorDataset)}))
+    return installedStudio(send,args[0],args[1],shell.spaces,shellSupport).then(({types,looks,datasets,...menu}) =>
+      ({...menu,index:exploreOntology(types,limits,explorer,looks),datasets:datasets.map(item => ({...item,tone:shownTone(menu.pin,item.target)}))}))
   if (name === "workspaceMaps" && !preview && typeof args[0] === "string" && exactHost() === "web")
-    return installedMaps(send,args[0]).then(maps => maps.map(colorDataset))
+    return installedMaps(send,args[0]).then(maps => maps.map(item => ({...item,tone:shownTone(String(args[0]),item.target)})))
   if ((preview || exactHost() === "web") && name === "connectorCatalog" && args.length === 1 && typeof args[0] === "string")
     return preview ? {enabled:false,linked:false,scope:"",pin:"",apps:[]} : connectors(send,args[0])
   if (!preview && exactHost() === "web" && name === "connectorRequirements" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string")
@@ -436,7 +436,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "objectLinks" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
       typeof args[2] === "string" && exactHost() === "web")
     return objectLinks(send, args[0], args[1], args[2]).then(result => [{
-      ...result, items:result.items.map(link => ({...link,tone:objectTone(link.type)})),
+      ...result, items:result.items.map(link => ({...link,tone:shownTone(String(args[2]),link.type)})),
     }])
   if (!preview && exactHost() === "web" && typeof args[0] === "string" && typeof args[1] === "string" &&
       typeof args[2] === "string") {

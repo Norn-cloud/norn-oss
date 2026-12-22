@@ -1,8 +1,8 @@
-import { systemName, type OntologyType } from "./objects.ts"
+import { ontologyLooks, systemName, type OntologyType } from "./objects.ts"
 import { declaredShapes, fixedOptions, requirePresentation, type Limits } from "./cardinality.ts"
 import { choice } from "./navigation.ts"
 import { fieldMarking, projectObjectGovernance } from "./object-governance.ts"
-import { typeIdentities, type IdentityTone, type TypeIdentity } from "./identity.ts"
+import { type IdentityTone, type TypeIdentity } from "./identity.ts"
 
 const palette = ["violet", "emerald", "indigo", "amber", "rose", "sky", "gold"] as const
 type Tone = typeof palette[number]
@@ -55,8 +55,6 @@ function predicate(label: string) {
     default: return field
   }
 }
-
-export const ontologyLooks = (types: readonly Pick<OntologyType, "id" | "label">[]) => typeIdentities(types.map(({ id, label }) => ({ type: id, label })))
 
 type DirectedLink = {icon:string; id:string; targetType:string; name:string; fieldCount:number; tone:IdentityTone; label:string; statement:string}
 
@@ -531,13 +529,13 @@ function visibleTypes(types: OntologyType[]) {
   return types.map(t => ({...t,incoming:visible(t.incoming),outgoing:visible(t.outgoing)}))
 }
 
-export function exploreOntology(source: OntologyType[], limits: Limits, config: ExplorerConfig = explorerDefaults) {
+export function exploreOntology(source: OntologyType[], limits: Limits, config: ExplorerConfig = explorerDefaults, known?: ReadonlyMap<string, TypeIdentity>) {
   requirePresentation(declaredShapes.relations, "graph", limits)
   if (!Number.isSafeInteger(limits.graph) || limits.graph < 1 || limits.graph > 200 ||
       !Number.isSafeInteger(config.graph_limit) || config.graph_limit < 1 || config.graph_limit > 200) throw Error("Invalid graph window")
   const graphLimit = Math.min(limits.graph,config.graph_limit)
   const types = visibleTypes(source)
-  const looks = ontologyLooks(types)
+  const looks = known ?? ontologyLooks(types.map(type => type.id))
   const index = new Map(types.map(t => [t.id,{...t,icon:looks.get(t.id)!.icon}]))
   const items = types.map(t => {
     const related = (target: string) => index.get(target)?.label ?? shortName(target)

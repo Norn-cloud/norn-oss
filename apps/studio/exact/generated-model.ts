@@ -309,7 +309,9 @@ function suppliedBy(object: GeneratedObject | undefined, property: string, overr
   return object?.fields.find(field => field.key === property)?.technical ? "source" : ""
 }
 
-export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[]): MemberModel & { access: Policy; words: Words; duties: Map<string, string[]> } {
+export type StoredLooks = ReadonlyMap<string, IdentityChoice>
+
+export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[], looks?: StoredLooks): MemberModel & { access: Policy; words: Words; duties: Map<string, string[]> } {
   const rows = artifacts.flatMap(raw => {
     if (!dict(raw)) return []
     return [dict(raw.artifact) ? raw.artifact : raw]
@@ -378,7 +380,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     })
   }
   const identities = typeIdentities([...objects.values()].map(({ type, label }) => {
-    const { icon, tone } = overrides.get(type) ?? {}
+    const { icon, tone } = looks?.get(type) ?? overrides.get(type) ?? {}
     const identity: IdentityChoice = { ...icon ? { icon } : {}, ...tone ? { tone } : {} }
     return { type, label, identity }
   }))
@@ -508,8 +510,8 @@ function keyParts(objects: ReadonlyMap<string, GeneratedObject>, bindings: reado
   })
 }
 
-export function memberModel(artifacts: readonly unknown[], roles: readonly string[], revision: string, spec?: AppletSpec[]): MemberModel {
-  const full = projectModel(artifacts, spec)
+export function memberModel(artifacts: readonly unknown[], roles: readonly string[], revision: string, spec?: AppletSpec[], looks?: StoredLooks): MemberModel {
+  const full = projectModel(artifacts, spec, looks)
   const held = new Set(roles)
   const granted = full.actions.filter(action => action.roles.some(role => held.has(role)))
     .map(action => ({ ...action, roles: action.roles.filter(role => held.has(role)) }))
@@ -528,6 +530,13 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   const domains = full.domains.map(domain => ({ ...domain, objects: domain.objects.filter(type => kept.has(type)) }))
     .filter(domain => domain.objects.length)
   return { format: "norn-member-model/1", revision, domains, objects, actions, currencies: full.currencies, locales: full.locales }
+}
+
+export type MemberLooks = { format: "norn-member-looks/1"; revision: string; looks: Record<string, IdentityChoice> }
+
+export function memberLooks(artifacts: readonly unknown[], roles: readonly string[], revision: string, spec: AppletSpec[], looks: StoredLooks, editor: boolean): MemberLooks {
+  const own = memberModel(artifacts, roles, revision, spec, looks).objects.map(({ type, identity }) => [type, identity] as const)
+  return { format: "norn-member-looks/1", revision, looks: Object.fromEntries([...editor ? looks : [], ...own].map(([type, { icon, tone }]) => [type, { icon, tone }])) }
 }
 
 function inputProperty(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], key: string) {

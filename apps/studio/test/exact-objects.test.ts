@@ -5,7 +5,8 @@ import { openScreen } from "../scripts/open-screen.ts"
 import { present } from "../exact/screens.ts"
 import { collectionOptions, fixedOptions, requirePresentation, uiLimits } from "../exact/cardinality.ts"
 import { choice, navigation } from "../exact/navigation.ts"
-import { exploreOntology, ontologyLooks } from "../exact/ontology.ts"
+import { exploreOntology } from "../exact/ontology.ts"
+import { ontologyLooks } from "../exact/objects.ts"
 import { installedAction, openDrawer, purchaseSnapshot, purchasingRead, scopedPath } from "../exact/installed.ts"
 import { evidence, fieldLineage, installedMaps, installedObjects, installedOntology, objectLinks, objectTimeline, projectOntology, proposeDashboard, recordReply, reply } from "../exact/objects.ts"
 import { proposalCards, recordCards } from "../worker/record-cards.ts"
@@ -219,7 +220,7 @@ test("ontology projection reads declared object types, edges, fields, owners and
 
 test("ontology color follows the type through regrouping, search windows and relationships", async () => {
   const {types} = projectOntology(await read("three-systems.definitions.json").json())
-  const looks = ontologyLooks(types)
+  const looks = ontologyLooks(types.map(type => type.id))
   const catalog = exploreOntology([...types].reverse(),uiLimits({NORN_UI_GRAPH_NODES:"3"}))
   for(const plan of catalog.layouts)
     for(const node of plan.windows.flatMap(w => w.nodes))

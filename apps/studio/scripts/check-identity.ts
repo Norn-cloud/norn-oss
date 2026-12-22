@@ -1,6 +1,9 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join, relative, resolve } from "node:path"
-import { typeIdentities } from "../exact/identity.ts"
+import { packLooks, typeIdentities, identityTones } from "../exact/identity.ts"
+import type { Blueprint, DraftObject } from "../exact/studio-schema.ts"
+import { keepLooks } from "./studio-identity.ts"
+import { blank } from "./studio-project.ts"
 import { resolveBase } from "./check-ui-lint.ts"
 
 export const parts = ["initials", "icon", "tone"] as const
@@ -44,9 +47,53 @@ function packTypes(root: string) {
   })]
   return sources.flatMap(path => {
     const source = readFileSync(path, "utf8"), domain = /namespace: "(\w+)"/.exec(source)?.[1]
-    return domain ? [...source.matchAll(/^export const (\w+) = Norn\.object\(/gm)].map(match => ({ type: domain + "." + match[1] })) : []
+    return domain ? [...source.matchAll(/^export const \w+ = Norn\.object\(\w+, \{\s*name: "(\w+)"/gm)].map(match => ({ type: domain + "." + match[1] })) : []
   })
 }
+
+export function lookErrors(types: readonly string[], looks: Readonly<Record<string, { icon: string; tone: string }>> = packLooks) {
+  const alike = (domain: string, own: readonly string[]) => (["icon", "tone"] as const).flatMap(part => {
+    const used = own.flatMap(type => looks[type] ? [looks[type][part]] : [])
+    const spare = part === "icon" || new Set(used).size < identityTones.length
+    return spare && new Set(used).size < used.length ? [`${domain}: two types share ${part === "icon" ? "an icon" : "a colour while another is free"}; change packLooks in identity.ts`] : []
+  })
+  return [
+    ...types.filter(type => !looks[type]).map(type => `${type}: has no saved icon and colour; add it to packLooks in identity.ts`),
+    ...Object.keys(looks).filter(type => !types.includes(type)).map(type => `${type}: is not a pack type; remove it from packLooks in identity.ts`),
+    ...[...Map.groupBy(types, type => type.slice(0, type.lastIndexOf(".")))].flatMap(([domain, own]) => alike(domain, own)),
+  ]
+}
+
+export function keptErrors(names: readonly string[]) {
+  const errors: string[] = []
+  const draft = (count: number, kept: ReadonlyMap<string, DraftObject["identity"]>): Blueprint => ({ ...blank(), domains: [{ namespace: "shop", version: "", scope: [], access: "shop.reader", interfaces: [], settings: [], declarations: [],
+    objects: names.slice(0, count).map(name => { const identity = kept.get(name); return { name, fields: [], links: [], unique: [], ownedRows: [], implements: ["core.Process"], ...identity ? { identity } : {} } }) }] })
+  let before = blank(), kept: ReadonlyMap<string, DraftObject["identity"]> = new Map()
+  for (let count = 1; count <= names.length; count++) {
+    const next = draft(count, kept)
+    keepLooks(before, next)
+    const now = new Map(next.domains![0]!.objects.map(object => [object.name, object.identity]))
+    const added = names[count - 1]!, looks = [...now.values()]
+    if (looks.some(look => !look?.icon || !look.tone)) errors.push(`${added}: was saved without an icon and colour`)
+    for (const [name, look] of kept) if (look?.icon !== now.get(name)?.icon || look?.tone !== now.get(name)?.tone) errors.push(`${name}: changed its look when ${added} was added`)
+    if (new Set(looks.map(look => look?.tone)).size < Math.min(count, identityTones.length)) errors.push(`${added}: shares a colour while another is free`)
+    if (new Set(looks.map(look => look?.icon + "/" + look?.tone)).size < count) errors.push(`${added}: looks the same as another type`)
+    before = next
+    kept = now
+  }
+  const bare = draft(names.length, new Map()), first = structuredClone(bare), extra = structuredClone(bare)
+  keepLooks(bare, first)
+  extra.domains![0]!.objects.unshift({ ...structuredClone(extra.domains![0]!.objects[0]!), name: "AddedLater" })
+  keepLooks(bare, extra)
+  for (const object of first.domains![0]!.objects) {
+    const later = extra.domains![0]!.objects.find(item => item.name === object.name)?.identity
+    if (later?.icon !== object.identity?.icon || later?.tone !== object.identity?.tone) errors.push(`${object.name}: an unsaved look changed when a type was added`)
+  }
+  return errors
+}
+
+const words = ["Order", "OrderList", "Supplier", "Zorb", "Invoice", "Payment", "Refund", "Leave", "Employee", "Vehicle", "Site", "Frob", "Count", "Review", "Ticket", "Case"]
+const orders = Array.from({ length: 40 }, (_, seed) => words.map((word, at) => ({ word, key: Math.imul(at + 1, 2654435761 + seed * 40503) >>> 0 })).sort((a, b) => a.key - b.key).map(item => item.word))
 
 if (import.meta.main) {
   const root = resolve(import.meta.dir, ".."), path = join(root, "ui-identity.json"), args = process.argv.slice(2)
@@ -60,11 +107,13 @@ if (import.meta.main) {
   const at = args.indexOf("--base"), base = resolveBase(root, at < 0 ? undefined : args[at + 1])
   const prior = git(["show", `${base}:${relative(git(["rev-parse", "--show-toplevel"])!.trim(), path)}`])
   const errors = markErrors(found, JSON.parse(readFileSync(path, "utf8")) as IdentityList, prior ? JSON.parse(prior) as IdentityList : undefined)
+  const types = packTypes(root), looks = typeIdentities(types)
+  errors.push(...lookErrors(types.map(item => item.type)), ...new Set(orders.flatMap(keptErrors)))
   if (errors.length) {
     for (const error of errors) console.error(error)
     process.exit(1)
   }
-  const looks = typeIdentities(packTypes(root)), clashes = [...looks].filter(([, look]) => look.clash)
+  const clashes = [...looks].filter(([, look]) => look.clash)
   console.log(`identity: ${found.length} places still pick their own mark; ${looks.size} pack types, ${clashes.length} with a second-choice icon`)
   for (const [type, look] of clashes) console.log(`${type} shows ${look.icon} because ${look.clash} has its usual icon`)
 }

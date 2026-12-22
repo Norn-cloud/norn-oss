@@ -141,7 +141,25 @@ function meaningOf(value: string): Meaning | undefined {
   return undefined
 }
 
-export type IdentityType = { type: string; label?: string; identity?: IdentityChoice | undefined }
+export type IdentityType = { type: string; label?: string; group?: string; identity?: IdentityChoice | undefined }
+
+export const packLooks: Readonly<Record<string, Readonly<{ icon: string; tone: IdentityTone }>>> = {
+  "purchasing.Order": { icon: "purchasing", tone: "sky" },
+  "treasury.CashAccount": { icon: "till", tone: "plum" },
+  "treasury.CashCount": { icon: "count", tone: "blue" },
+  "treasury.CountReview": { icon: "approval", tone: "violet" },
+  "treasury.CountVariance": { icon: "issue", tone: "slate" },
+  "company_leave.Record": { icon: "leave", tone: "petrol" },
+  "company_leave.StepEvent": { icon: "history", tone: "slate" },
+  "receivables.Receivable": { icon: "receivable", tone: "plum" },
+  "receivables.BuyerReport": { icon: "document", tone: "sky" },
+  "receivables.BankCredit": { icon: "payment", tone: "blue" },
+  "receivables.CreditSource": { icon: "layers", tone: "slate" },
+  "receivables.EvidenceRequest": { icon: "mail", tone: "petrol" },
+  "receivables.AllocationProposal": { icon: "review", tone: "violet" },
+  "report_reconciliation.ReconciliationCase": { icon: "ticket", tone: "blue" },
+  "report_reconciliation.RevisionLink": { icon: "history", tone: "slate" },
+}
 
 const known = (tone: string | undefined): tone is IdentityTone => identityTones.some(item => item === tone)
 
@@ -153,36 +171,48 @@ export function identityChoice(choice: IdentityChoice | undefined) {
 const domainOf = (type: string) => type.includes(".") ? type.slice(0, type.lastIndexOf(".")) : ""
 
 export function typeIdentities(types: readonly IdentityType[]): ReadonlyMap<string, TypeIdentity> {
-  const domains = Map.groupBy(types, item => domainOf(item.type))
-  return new Map([...domains.values()].flatMap(domain => [...domainIdentities(domain)]))
+  const groups = Map.groupBy(types, item => item.group ?? domainOf(item.type))
+  return new Map([...groups.values()].flatMap(group => [...groupIdentities(group)]))
 }
 
-function domainIdentities(types: readonly IdentityType[]): ReadonlyMap<string, TypeIdentity> {
+function typeMeaning(type: string, label: string) {
+  const domain = domainOf(type), local = type.slice(type.lastIndexOf(".") + 1)
+  if (domain && local === "StepEvent") return icons.get("history")
+  const name = domain && local === "Record" ? domain : local
+  return meaningOf(name.replace(/^(?:company|app)_/, "")) ?? meaningOf(label)
+}
+
+function groupIdentities(types: readonly IdentityType[]): ReadonlyMap<string, TypeIdentity> {
   const result = new Map<string, TypeIdentity>()
-  const used = new Set<string>()
-  const local = (type: string) => type.slice(type.lastIndexOf(".") + 1).replace(/^company_/, "")
-  const ordered = [...types].sort((a, b) => a.type < b.type ? -1 : a.type > b.type ? 1 : 0)
   const owners = new Map<string, string>()
+  const ordered = [...types].sort((a, b) => a.type < b.type ? -1 : a.type > b.type ? 1 : 0)
+  const read = ordered.map(item => {
+    const meaning = typeMeaning(item.type, item.label ?? "")
+    const given = Object.hasOwn(packLooks, item.type) ? packLooks[item.type] : undefined
+    const icon = item.identity?.icon !== undefined && icons.has(item.identity.icon) ? item.identity.icon : given?.icon
+    const tone = known(item.identity?.tone) ? item.identity.tone : given?.tone
+    return { type: item.type, meaning, icon, tone, kind: meaning?.[2] ?? (icon ? icons.get(icon)![2] : "other") }
+  })
+  const tones = new Set(read.flatMap(item => item.tone ? [item.tone] : []))
+  const freeTone = (kind: IdentityKind) => {
+    const start = identityTones.indexOf(kindTones[kind])
+    const free = identityTones.map((_, at) => identityTones[(start + at) % identityTones.length]!).find(tone => !tones.has(tone))
+    return free ?? kindTones[kind]
+  }
   const place = (type: string, icon: string, tone: IdentityTone, kind: IdentityKind, clash = "") => {
     result.set(type, { icon, tone, kind, clash })
     if (!owners.has(icon)) owners.set(icon, type)
-    used.add(icon)
+    tones.add(tone)
   }
-  const read = ordered.map(item => {
-    const meaning = meaningOf(local(item.type)) ?? meaningOf(item.label ?? "")
-    const icon = item.identity?.icon !== undefined && icons.has(item.identity.icon) ? item.identity.icon : undefined
-    const tone = known(item.identity?.tone) ? item.identity.tone : undefined
-    return { type: item.type, meaning, icon, tone, kind: meaning?.[2] ?? (icon ? icons.get(icon)![2] : "other") }
-  })
-  for (const item of read) if (item.icon) place(item.type, item.icon, item.tone ?? kindTones[item.kind], item.kind)
+  for (const item of read) if (item.icon) place(item.type, item.icon, item.tone ?? freeTone(item.kind), item.kind)
   for (const item of read) {
     if (item.icon) continue
     const wanted = item.meaning?.[0]
     const start = hash(item.type) % spare.length
     const options = [...wanted ? [wanted] : [], ...spare.map((_, at) => spare[(start + at) % spare.length]!)]
-    const free = options.find(icon => !used.has(icon))
+    const free = options.find(icon => !owners.has(icon))
     if (free) {
-      place(item.type, free, item.tone ?? kindTones[item.kind], item.kind, wanted && free !== wanted ? owners.get(wanted) ?? "" : "")
+      place(item.type, free, item.tone ?? freeTone(item.kind), item.kind, wanted && free !== wanted ? owners.get(wanted) ?? "" : "")
       continue
     }
     const taken = new Set([...result.values()].map(mark => mark.icon + "/" + mark.tone))

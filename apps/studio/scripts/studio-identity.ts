@@ -1,30 +1,55 @@
 import { identityChoice, identityIcons, identityTones, typeIdentities, type IdentityChoice, type TypeIdentity } from "../exact/identity.ts"
-import type { Blueprint } from "../exact/studio-schema.ts"
+import { modelNamespace } from "../exact/blueprint.ts"
+import type { Blueprint, CompanyObject } from "../exact/studio-schema.ts"
 import { choice, fieldValue, type Form } from "./studio-form.ts"
 import type { Values } from "./studio-form.ts"
 
 const mainTypes: Record<string, string> = { receivables: "receivables.Receivable", "cash-count": "treasury.CashCount" }
 const toneNames = { blue: "Blue", sky: "Sky blue", petrol: "Petrol", violet: "Violet", plum: "Plum", clay: "Clay", slate: "Slate" }
 
-export function projectIdentities(project: Blueprint, plain?: string): ReadonlyMap<string, TypeIdentity> {
-  const types = [
-    ...(project.domains ?? []).flatMap(domain => domain.objects.map(object => ({ type: domain.namespace + "." + object.name, label: object.title || object.name, identity: object.identity }))),
-    ...project.objects.map(object => ({ type: object.source, label: mainTypes[object.kind] ?? object.name, identity: object.identity })),
+type Holder = { identity?: IdentityChoice | undefined }
+type ProjectType = { type: string; label: string; group?: string; holder: Holder }
+
+export const objectType = (object: Pick<CompanyObject, "source" | "kind">) => mainTypes[object.kind] ?? modelNamespace(object) + ".Record"
+
+function projectTypes(project: Blueprint): ProjectType[] {
+  return [
+    ...(project.domains ?? []).flatMap(domain => domain.objects.map(object => ({ type: domain.namespace + "." + object.name, label: object.title || object.name, holder: object }))),
+    ...project.objects.map(object => ({ type: objectType(object), label: object.name, group: "", holder: object })),
   ]
-  return typeIdentities(types.map(item => item.type === plain ? { type: item.type, label: item.label } : item))
+}
+
+const resolve = (types: readonly ProjectType[], look: (item: ProjectType) => IdentityChoice | undefined) =>
+  typeIdentities(types.map(({ holder, ...item }) => ({ ...item, identity: look({ ...item, holder }) })))
+
+export const projectIdentities = (project: Blueprint): ReadonlyMap<string, TypeIdentity> => resolve(projectTypes(project), item => item.holder.identity)
+
+export function keepLooks(before: Blueprint, project: Blueprint) {
+  const looks = projectIdentities(before)
+  const choices = new Map(projectTypes(before).map(({ type, holder }) => [type, holder.identity]))
+  const full = (look: IdentityChoice | undefined) => !!look?.icon && !!look.tone
+  const same = (a: IdentityChoice | undefined, b: IdentityChoice | undefined) => a?.icon === b?.icon && a?.tone === b?.tone
+  const types = projectTypes(project)
+  const keep = ({ holder }: ProjectType, look: TypeIdentity) => { if (!full(holder.identity)) holder.identity = { icon: look.icon, tone: look.tone } }
+  for (const item of types) {
+    const earlier = looks.get(item.type)
+    if (earlier && same(choices.get(item.type), item.holder.identity)) keep(item, earlier)
+  }
+  const fresh = resolve(types, item => item.holder.identity)
+  for (const item of types) keep(item, fresh.get(item.type)!)
 }
 
 export function identityFields(f: Form, project: Blueprint, type: string) {
-  const usual = projectIdentities(project, type).get(type)!
-  const chosen = [...(project.domains ?? []).flatMap(domain => domain.objects.map(object => [domain.namespace + "." + object.name, object.identity] as const)),
-    ...project.objects.map(object => [object.source, object.identity] as const)].find(([id]) => id === type)?.[1]
+  const types = projectTypes(project), now = projectIdentities(project)
+  const usual = resolve(types, item => item.type === type ? undefined : now.get(item.type)).get(type)!
+  const chosen = types.find(item => item.type === type)?.holder.identity
   f.panel.terms.push({ id: usual.icon + "/" + usual.tone, kind: "identity", flag: false },
     ...identityIcons.map(icon => ({ id: icon.words, kind: "icon/" + icon.id, flag: false })))
   f.select("identityIcon", "Icon", [choice("", "Automatic"), ...identityIcons.map(icon => choice(icon.id, icon.label))], chosen?.icon ?? "",
     "The same icon marks this object in lists, records, charts and graphs.")
   f.select("identityTone", "Colour", [choice("", "Automatic"), ...identityTones.map(tone => choice(tone, toneNames[tone]))], chosen?.tone ?? "",
     "Red, amber and green are kept for status.")
-  return (holder: { identity?: IdentityChoice | undefined }, values: Values) => {
+  return (holder: Holder, values: Values) => {
     const icon = fieldValue(values, "identityIcon"), tone = fieldValue(values, "identityTone")
     const next = { ...icon ? { icon } : {}, ...tone ? { tone } : {} }
     identityChoice(next)

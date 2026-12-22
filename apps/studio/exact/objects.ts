@@ -1,4 +1,4 @@
-import { recordMark, typeIdentity, type TypeIdentity } from "./identity.ts"
+import { recordMark, typeIdentities, typeIdentity, type IdentityChoice, type TypeIdentity } from "./identity.ts"
 import { responseSupport, workspace } from "./dashboard.ts"
 import { readDocument, member } from "../src/lib/exact.ts"
 
@@ -36,16 +36,16 @@ export const objectPageLimit = 200
 const defaultSections = ["Overview","Lineage","History","Rules"] as const
 type Section = typeof defaultSections[number]
 
-export function collection(type: string, items: RecordView[], stages: string[], types: string[], pin: string, next: string, after = "", last = "", total = 0, eager = false, sections:readonly Section[] = defaultSections) {
+export function collection(type: string, items: RecordView[], stages: string[], types: string[], pin: string, next: string, after = "", last = "", total = 0, eager = false, sections:readonly Section[] = defaultSections, known?: ReadonlyMap<string, TypeIdentity>) {
   const ids = new Set<string>()
   const counts = new Map<string, number>()
   for (const stage of stages) counts.set(stage, 0)
   const details: { tabs: { id: string; values: Field[] }[]; note: string }[] = []
   const indices = new Map<RecordView["detail"], number>()
-  const known = new Map<string, TypeIdentity>()
+  const usual = new Map<string, TypeIdentity>()
   const looks = (id: string) => {
-    const found = known.get(id) ?? typeIdentity({ type: id })
-    known.set(id, found)
+    const found = known?.get(id) ?? usual.get(id) ?? typeIdentity({ type: id })
+    usual.set(id, found)
     return found
   }
   const rows = items.map((item, index) => {
@@ -72,7 +72,7 @@ export function collection(type: string, items: RecordView[], stages: string[], 
   }))
   const offset = total ? Number(after) : 0
   const previous = total && offset > items.length ? String(offset - items.length) : ""
-  return { id: type, offset, previous, rows, details, states, types: types.map(id => ({ id })), pin, sample: !pin, next, after, last, total, eager, incomplete:false }
+  return { id: type, tone: looks(type).tone, offset, previous, rows, details, states, types: types.map(id => ({ id })), pin, sample: !pin, next, after, last, total, eager, incomplete:false }
 }
 
 export function admittedCatalog(value: unknown, org: string, env: string) {
@@ -113,12 +113,44 @@ function inputProperty(expression:unknown): string | undefined {
 
 type Send = Parameters<typeof workspace>[0]
 
+type Workspace = Awaited<ReturnType<typeof workspace>>
+const served = new Map<string, Promise<Record<string, IdentityChoice>>>()
+const shownLooks = new Map<string, ReadonlyMap<string, TypeIdentity>>()
+
+export const ontologyLooks = (types: readonly string[], stored: Readonly<Record<string, IdentityChoice>> = {}) =>
+  typeIdentities(types.map(type => ({ type, label: humanizeType(type), identity: Object.hasOwn(stored, type) ? stored[type] : undefined })))
+
+export const shownTone = (pin: string, type: string) => (shownLooks.get(pin)?.get(type) ?? typeIdentity({ type })).tone
+
+export async function storedLooks(send: Send, { release }: Pick<Workspace, "release">): Promise<Record<string, IdentityChoice>> {
+  if (!release) return {}
+  const key = JSON.stringify([release.session, release.revision])
+  let pending = served.get(key)
+  if (!pending) {
+    pending = send("/api/work/looks", { credentials: "same-origin", redirect: "error", cache: "no-store",
+      headers: { "x-norn-session": release.session, "x-norn-revision": release.revision } }).then(async response => {
+      if (response.status === 403 || response.status === 404) return {}
+      const body: unknown = response.ok ? await response.json() : null
+      if (!dict(body) || body.format !== "norn-member-looks/1" || body.revision !== release.revision || !dict(body.looks) ||
+          !Object.values(body.looks).every(look => dict(look) && valid(look.icon) && valid(look.tone))) throw Error("Object icons unavailable")
+      return body.looks as Record<string, IdentityChoice>
+    })
+    if (served.size > 8) served.clear()
+    served.set(key, pending)
+    pending.catch(() => served.delete(key))
+  }
+  return pending
+}
+
 async function installedSources(send:Send, expected:string) {
   if (!expected) throw Error("Missing workspace scope")
   const scope = await workspace(send,expected)
   const {document} = readDocument<unknown>(await scope.request("/api/host/v1/definitions?" + scope.query),"live")
   const {artifacts} = admittedCatalog(document,scope.active.org,scope.active.env)
-  return {...scope,artifacts,counts:dict(document) && dict(document.objectCounts) ? document.objectCounts : {}}
+  const looks = ontologyLooks(artifacts.flatMap(unpack).map(def => def.id),await storedLooks(send,scope))
+  if (shownLooks.size > 8) shownLooks.clear()
+  shownLooks.set(scope.pin,looks)
+  return {...scope,artifacts,looks,counts:dict(document) && dict(document.objectCounts) ? document.objectCounts : {}}
 }
 
 async function installedProjection<T>(send:Send, expected:string, project:(artifacts:unknown[])=>T) {
@@ -373,8 +405,11 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
   return { types }
 }
 
-export function installedOntology(send:Send, expected:string) {
-  return installedProjection(send,expected,projectOntology)
+export async function installedOntology(send:Send, expected:string) {
+  const {artifacts,looks,confirm} = await installedSources(send,expected)
+  const catalog = projectOntology(artifacts)
+  await confirm()
+  return {...catalog,looks}
 }
 
 function display(value: unknown) {
@@ -387,7 +422,7 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
   if (!expected) throw Error("Missing workspace scope")
   if (after && (!name || !valid(after))) throw Error("Missing cursor scope")
   if (focus && (!name || !valid(focus) || focus === "." || focus === ".." || after)) throw Error("Missing record scope")
-  const { request, active, pin, query, confirm, artifacts, counts } = await installedSources(send, expected)
+  const { request, active, pin, query, confirm, artifacts, looks, counts } = await installedSources(send, expected)
   const defs = artifacts.flatMap(unpack)
   const ontologyTypes = projectOntology(artifacts).types
   const ontologyById = new Map(ontologyTypes.map(type => [type.id, type]))
@@ -483,7 +518,7 @@ export async function installedObjects(send: (path: string, init: RequestInit) =
   await confirm()
   if (focus && items.length !== 1) throw Error("Record unavailable")
   const next = focus ? "" : body.next ?? body.scannedThrough
-  const page = collection(id,items,stages,defs.map(d => d.id),pin,valid(next) && next !== after ? next : "",after,"",focus ? 1 : 0,false,sections)
+  const page = collection(id,items,stages,defs.map(d => d.id),pin,valid(next) && next !== after ? next : "",after,"",focus ? 1 : 0,false,sections,looks)
   return {...page,assistant:active.assistant,incomplete:items.length !== records.length || (typeof body.quarantineCount === "number" && body.quarantineCount > 0)}
 }
 
