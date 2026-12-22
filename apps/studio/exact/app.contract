@@ -614,7 +614,8 @@ component App
     visitTool(installedPage, "test", "")
   action choosePublishedSpace(id: string)
     if id == "studio" and canLaunch
-      follow(appStudio)
+      peeking = false
+      nav = open(nav, appStudio)
     else
       match first(identity.workspaces.filter(group => group.id == id))
         case some(group)
@@ -627,8 +628,10 @@ component App
     if toolRoute ? app != toolApp or section != toolSection or entry != toolItem : !home
       if toolRoute and app == toolApp and section == toolSection
         nav = replace(nav, url)
-      else
+      else if nav.tab == "studio"
         follow(url)
+      else
+        nav = open(nav, url)
   action leaveTool(page: string)
     if page == "@studio" and nav.tab == "studio"
       refresh identity
