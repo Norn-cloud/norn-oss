@@ -14,7 +14,7 @@ export type SurfaceField = { key: string; label: string; kind: string; group?: s
 export type SurfaceLink = { type: string; label?: string }
 
 export type RecordState = { id: string; label: string; state: "done" | "current" | "upcoming" | "terminal"; terminal: boolean }
-export type RecordTransition = { id: string; label: string; from: string; to: string; available: boolean; reason: string }
+export type RecordTransition = { id: string; label: string; from: string; fromId: string; to: string; toId: string; available: boolean; reason: string }
 export type RecordTimer = { id: string; label: string; due: string; after: string; detail: string }
 export type RecordClaim = { id: string; label: string; mode: "pinned" | "single-use" | "consumed"; detail: string }
 export type RecordLifecycle = { states: RecordState[]; transitions: RecordTransition[]; timers: RecordTimer[]; claims: RecordClaim[] }
@@ -276,7 +276,8 @@ export function tableRows(fields: readonly SurfaceField[], records: readonly Tab
   statusColumn = "status", locale = "en"): TableRow[] {
   const columns = tableColumns(fields)
   const ranks = new Map(fields.map(item => [item.key, new Map(sorted(fields, records, item.key, false).map((record, index) => [record, index]))]))
-  return sorted(fields, records, sortColumn, descending).map(record => ({
+  const decimals = (value: string) => /[.](\d+)$/.exec(value)?.[1]!.length ?? 0
+  const rows = sorted(fields, records, sortColumn, descending).map(record => ({
     id: record.id, tone: record.tone ?? "", status: record.status ?? "",
     cells: fields.map((item, index) => {
       const isStatus = item.key === statusColumn
@@ -286,4 +287,12 @@ export function tableRows(fields: readonly SurfaceField[], records: readonly Tab
         rank: ranks.get(item.key)!.get(record)! }
     }),
   }))
+  for (const [index, column] of columns.entries()) if (column.align === "end") {
+    const longest = Math.max(0, ...rows.map(row => decimals(row.cells[index]!.value)))
+    for (const row of rows) {
+      const cell = row.cells[index]!, short = longest - decimals(cell.value)
+      if (cell.ltr && short) cell.value += (decimals(cell.value) ? "" : "\u2008") + "\u2007".repeat(short)
+    }
+  }
+  return rows
 }

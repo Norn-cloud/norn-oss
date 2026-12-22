@@ -75,7 +75,7 @@ assert.equal(panel.fields.find(field=>field.key==="column0")?.label,"Client name
 assert.equal(panel.fields.find(field=>field.key==="column0")?.value,"name","matching destination field suggests the equivalent source field")
 assert.equal(panel.fields.some(field=>field.key==="column2"),false,"the record key is supplied by the source reference")
 assert(panel.notes.some(note=>note.includes("2 can read from Accounts") && note.includes("1 can create in Cases")))
-assert(panel.notes.some(note=>note.includes("People with both duties · Sam")))
+assert(panel.notes.some(note=>note.includes("People with both roles · Sam")))
 assert.equal(panel.fields.find(field=>field.key==="inbox")?.label,"Add new source records to My work")
 assert.equal(panel.fields.find(field=>field.key==="inbox")?.value,"no","manual import is the default")
 const values=panel.fields.map(field=>({

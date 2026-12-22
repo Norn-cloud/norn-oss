@@ -15,7 +15,7 @@ export type VersionDay = { id: string; day: string; changed: string }
 export type RecordVersions = { stops: VersionStop[]; days: VersionDay[]; partial: boolean; truncated: boolean; named: boolean; complete: boolean }
 
 export type CurrentField = Omit<VersionField, "touched">
-export type VersionStep = { version: number; at: number; by: string; label: string; from: string; to: string; stage: string }
+export type VersionStep = { version: number; at: number; by: string; label: string; from: string; to: string; stage: string; recorded: Readonly<Record<string, string>> }
 
 const stepLimit = 40
 const bookkeeping = new Set(["id", "code", "label", "reference", "revision", "created_by", "updated_by", "updated_at"])
@@ -44,8 +44,8 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
   }).reverse()
   const byVersion = new Map(steps.map(step => [step.version, step]))
   const ascending = [...rows].reverse().map((row, index) => {
-    const step = byVersion.get(row.version)
-    return { row, changed: changes[index]!, step: step && step.at === Date.parse(row.recordedAt) ? step : undefined }
+    const step = byVersion.get(row.version), before = Date.parse(rows[rows.length - index]?.recordedAt ?? "") || 0
+    return { row, changed: changes[index]!, step: step && step.at <= Date.parse(row.recordedAt) && step.at > before ? step : undefined }
   })
   const edited = new Set(ascending.slice(1).flatMap(({ changed }) => [...changed]))
   const ordered = [...current.filter(field => edited.has(field.id)), ...current.filter(field => !edited.has(field.id))]
@@ -57,7 +57,7 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
       if (field.state === "hidden") return { ...base, value: "", state: "hidden" }
       if (!touched.some(at => at > index)) return { ...base, value: field.value, state: field.state }
       if (last === undefined) return { ...base, value: "", state: !truncated ? "empty" : "unknown" }
-      const known = field.id === "stage" ? ascending[last]!.step?.stage : undefined
+      const step = ascending[last]!.step, known = field.id === "stage" ? step?.stage : step?.recorded[field.id]
       return known === undefined ? { ...base, value: "", state: "unknown" } : { ...base, value: known, state: known ? "value" : "empty" }
     })
   })
@@ -94,7 +94,7 @@ export function generatedFields(item: Pick<WorkItem, "facts" | "groups">): Curre
 }
 
 export function appSteps(events: readonly CellRow[], reference: string, revision: number, version: number,
-  names: ReadonlyMap<string, string>, words: Pick<RecordSteps, "stages" | "labels"> = {}): VersionStep[] {
+  names: ReadonlyMap<string, string>, words: Pick<RecordSteps, "stages" | "labels" | "recorded"> = {}): VersionStep[] {
   const stage = (key: string) => words.stages?.[key] ?? stageLabel(key)
   return events.slice(0, stepLimit).flatMap(({ values }) => {
     if (values.record_ref !== reference || !Number.isSafeInteger(values.revision) || typeof values.actor_id !== "string" ||
@@ -102,7 +102,7 @@ export function appSteps(events: readonly CellRow[], reference: string, revision
         typeof values.occurred_at !== "string") return []
     return [{ version: version - revision + Number(values.revision), at: Date.parse(values.occurred_at), label: values.step_label !== "Created" && typeof values.step_key === "string" && words.labels?.[values.step_key] || values.step_label,
       by: names.get(values.actor_id) ?? values.actor_id.replace(/^user:/, ""), from: values.from_stage && stage(values.from_stage), to: stage(values.to_stage),
-      stage: stage(values.to_stage) }]
+      stage: stage(values.to_stage), recorded: words.recorded?.(values) ?? {} }]
   })
 }
 

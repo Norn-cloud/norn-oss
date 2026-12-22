@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { chromium } from "playwright-core"
 import { admitInteraction, measureControl } from "./control-admission.ts"
 import { checkBrowserTools } from "./check-web-tools.ts"
+import { previewOrigin } from "./preview-origin.ts"
 
 const sweep = process.argv[2] === "--sweep"
 if (sweep && process.argv[3] === "--help") {
@@ -159,7 +160,7 @@ async function recordSamples(browser: import("playwright-core").Browser, root: s
 const before = digest()
 const themePath = join(temp, "app.forma")
 const original = readFileSync(join(import.meta.dir, "../exact/app.forma"), "utf8")
-const url = "http://127.0.0.1:8765/"
+const url = previewOrigin() + "/"
 
 async function startPreview(home:string) {
   const database = join(home,"preview.db")
@@ -397,7 +398,7 @@ async function checkPreview(url: string) {
     await button("Settings").click()
     await page.getByRole("dialog", { name: "Settings" }).waitFor()
     await page.getByTestId("theme-dark").click()
-    assert.equal(await page.getByTestId("theme-dark").getAttribute("aria-pressed"), "true")
+    assert.equal(await page.getByTestId("theme-dark").getAttribute("aria-checked"), "true")
     await page.getByTestId("language-ar").click()
     await page.getByRole("dialog", { name: "الإعدادات" }).waitFor()
     await page.getByTestId("language-en").click()

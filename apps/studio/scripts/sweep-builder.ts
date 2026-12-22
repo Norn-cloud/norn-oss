@@ -14,7 +14,7 @@ export async function builderMenu(page:Page) {
 }
 
 export function currentSection(page:Page,id:string) {
-  const active = page.locator('[aria-current="page"]:visible')
+  const active = page.locator('[aria-current="page"]:visible,[aria-selected="true"]:visible')
   return page.getByTestId("studio-section-"+id).or(page.getByTestId("mobile-"+id))
     .or(page.getByTestId("page-studio-"+id)).and(active).first()
 }

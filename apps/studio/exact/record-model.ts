@@ -217,6 +217,8 @@ function appRole(value: AppRole, path: string): AppRole {
   return value
 }
 
+export const enforcedRules = (model: Pick<RecordModel,"rules">) => model.rules.filter(rule => !rule.off)
+
 export function supportsComparison(kind:string,operator:string) {
   if (operator === "present") return kind === "text"
   if (operator === "eq" || operator === "ne") return true

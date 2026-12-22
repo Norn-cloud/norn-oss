@@ -86,9 +86,13 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
             await click("rule-message-"+value)
             continue
           }
-          if (await id("studio-choice-"+key).isVisible()) await click("studio-choice-"+key)
           const name=field.options.find(o=>o.id===value)!.label
-          await page.getByRole("radiogroup",{name:field.label,exact:true}).getByRole("radio",{name,exact:true}).click()
+          const list=key==="kind" ? id("studio-choice-kind") : page.locator(`[data-testid="studio-choice-${key}-trigger"],[data-testid="studio-choice-${key}-picker-trigger"]`).filter({visible:true})
+          const listed=await list.isVisible()
+          if (listed) await list.click()
+          const options=listed && key!=="kind" ? page.getByRole("listbox",{name:field.label,exact:true}).getByRole("option",{name,exact:true})
+            : page.getByRole("radiogroup",{name:field.label,exact:true}).getByRole("radio",{name,exact:true})
+          await options.click()
         } else if (field.multiline) {
           if (!await id("studio-field-"+key).isVisible()) await click("rule-formula-"+key)
           await id("studio-field-"+key).fill(value)

@@ -1,4 +1,3 @@
-import { appIcon } from "./blueprint.ts"
 import { workNavigation, type AuthorizedApp } from "./workspace-navigation.ts"
 import { organizationProfile } from "./workspace-context.ts"
 import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboard.ts"
@@ -8,7 +7,7 @@ import { cashCount } from "./cash-count.ts"
 import { openWork } from "./decide.ts"
 import { counterPage, counterParts } from "./counter-model.ts"
 import { readSpaces, spaceTiles } from "./spaces.ts"
-import { record, withGenerated, workSession, type Send } from "./work-session.ts"
+import { deskIcon, record, withGenerated, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
 export function sessionOwner(pin: string) {
@@ -25,7 +24,7 @@ function workPath(path: string) {
 }
 
 export function studioPath(origin: string, path: string) {
-  return origin.startsWith("https:") && workPath(path) ? "/work" + path : path
+  return origin.startsWith("https:") && origin !== sampleOrigin && workPath(path) ? "/work" + path : path
 }
 
 export function mountedWork(send: Send): Send {
@@ -92,7 +91,7 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
     const generated = active.generatedApps.find(app => app.id === id)
     if (generated) return {id,title,accent,source,view:"",initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}
     const design = active.designs.find(d => d.id === id)
-    return {id,title,accent,source,view:"",initialFilter:design?.initialFilter ?? "attention",space:active.say(design?.space ?? "Finance"),icon:appIcon(design ?? {kind:id === "receivables" || id === "cash-count" ? id : "records"})}
+    return {id,title,accent,source,view:"",initialFilter:design?.initialFilter ?? "attention",space:active.say(design?.space ?? "Finance"),icon:deskIcon(active.designs,id)}
   })]
   const work = active.spaces ? await openWork(send,adapters,active.pin,locale) : null
   const tiles = work ? spaceTiles(await readSpaces(work.get,active.org + "/" + active.env,active.spaces,active.roles),everything,locale) : []
@@ -113,13 +112,13 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
 export async function studioIdentity(send: Send, origin = "", accountOrigin = origin, locale = "en") {
   const sample = origin === sampleOrigin
   const {profile, data} = await readProfile(send, sample)
-  const accountUrl = accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
+  const accountUrl = !sample && accountOrigin.startsWith("https:") ? accountOrigin + "/" : ""
   const selected = !origin && scope(data) ? workspaceScope(data) : null
   const workspacePin = selected ? pinOf(data) : ""
   const browserTools = selected?.browserTools === true
   const owner = sessionOwner(profile.pin)
   const entry = { ...profile, ...ordinary, owner, sample, accountUrl, operations: !!origin, workspacePin, browserTools }
-  if (profile.signedOut) return entry
+  if (profile.signedOut || !locale) return entry
   if (record(data) && data.operations === true) return workEntry(send,profile,data,sample,accountUrl,locale)
   if (origin) throw Error("Missing Work session")
   const expected = scope(data)

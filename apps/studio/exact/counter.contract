@@ -4,95 +4,7 @@ use ActionToast, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Identity, IdentityMark from "./identity.contract"
 use PlanBase from "./decide.contract"
-
-shape CounterAsk
-  search: string
-  category: string
-  percent: string
-  reason: string
-  method: string
-  received: string
-  why: string
-  locale: string
-
-shape CounterGood
-  id: string
-  name: string
-  price: string
-  mark: IdentityMark
-  here: number
-  elsewhere: number
-  place: string
-  taken: number
-  open: bool
-
-shape CounterLine
-  id: string
-  item: string
-  name: string
-  price: string
-  quantity: number
-  amount: string
-  returned: number
-  left: number
-  more: bool
-
-shape CounterSale
-  id: string
-  ref: string
-  stage: string
-  units: number
-  subtotal: string
-  discount: number
-  discountAmount: string
-  total: string
-  asked: number
-  approval: string
-  method: string
-  received: string
-  change: string
-  refunded: string
-  when: string
-  mine: bool
-
-shape CounterChoice
-  id: string
-  label: string
-
-shape CounterView
-  state: string
-  part: string
-  store: string
-  goods: CounterGood[]
-  found: number
-  categories: CounterChoice[]
-  exact: string
-  sale: CounterSale
-  lines: CounterLine[]
-  sales: CounterSale[]
-  full: bool
-  limit: number
-  can: string[]
-  notes: CounterChoice[]
-  due: string
-  back: string
-  enough: bool
-  count: number
-  taken: string
-  refunded: string
-  percentOk: bool
-  over: bool
-  sought: string
-  missing: bool
-
-shape CounterResult
-  status: string
-  step: string
-  receipt: string
-  code: string
-  rule: string
-  sale: string
-  limit: number
+use CounterWant, CounterAsk, CounterGood, CounterLine, CounterSale, CounterChoice, CounterView, PlanningAsk, PlanningView, PlanningResult from "./planning.contract"
 
 fn counterMissing(reason: string): string = reason == "member" ? t("You are not on a store’s team yet. Ask a manager to add you.") : reason == "store" ? t("Your store can’t be opened. Ask a manager to check it.") : t("Some records are hidden from you, so this screen can’t be shown.")
 fn unitsText(n: number): string = n == 1 ? t("1 item") : t("{count} items", count=n)
@@ -108,7 +20,7 @@ component CounterItem
     still: bool
     add: action
   view
-    button press=add(good.id) disabled=(still or !good.open) aria-label=`${good.name}, ${good.price}, ${stockText(good)}` testId=`counter-good-${good.id}`
+    button press=add(good.code) disabled=(still or !good.open) aria-label=`${good.name}, ${good.price}, ${stockText(good)}` testId=`counter-good-${good.id}`
       display="flex" flex-direction="column" align-items="stretch" justify-content="space-between" gap="space.md" min-width=0 min-height="8.5rem" padding="space.lg" box-sizing="border-box" text-align="start" cursor="pointer"
       border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color=(good.taken > 0 ? "rail.focus" : "line.border") background-color="surface.island" color="ink.primary" box-shadow="shadow.panel"
       :hover
@@ -130,21 +42,22 @@ component CounterStepper
   props
     line: CounterLine
     still: bool
-    perform: action
+    set: action
   view
     row align-items="center" gap="space.xs" flex-shrink=0 role="group" aria-label=t("Quantity of {name}", name=line.name)
-      button class=PillAction padding=0 min-width="segment.compact" min-height="segment.compact" press=perform("less", line.id) disabled=still aria-label=(line.quantity == 1 ? t("Remove {name}", name=line.name) : t("One less {name}", name=line.name)) testId=`counter-less-${line.item}`
+      button class=PillAction padding=0 min-width="segment.compact" min-height="segment.compact" press=set(line.item, line.quantity, -1) disabled=still aria-label=(line.quantity == 1 ? t("Remove {name}", name=line.name) : t("One less {name}", name=line.name)) testId=`counter-less-${line.item}`
         image glyph("minus") class=IconControl aria-hidden=true
       text `${line.quantity}` font="type.strong" min-width="1.5rem" text-align="center" font-variant-numeric="tabular-nums" direction="ltr" aria-live="polite" testId=`counter-quantity-${line.item}`
-      button class=PillAction padding=0 min-width="segment.compact" min-height="segment.compact" press=perform("add", line.item) disabled=(still or !line.more) aria-label=t("One more {name}", name=line.name) testId=`counter-more-${line.item}`
+      button class=PillAction padding=0 min-width="segment.compact" min-height="segment.compact" press=set(line.item, line.quantity, 1) disabled=(still or !line.more) aria-label=t("One more {name}", name=line.name) testId=`counter-more-${line.item}`
         image glyph("plus") class=IconControl aria-hidden=true
 
 component CounterSums
   props
     sale: CounterSale
+    exact: bool
   view
     column gap="space.xs" min-width=0
-      if sale.discount > 0
+      if sale.discount > 0 and exact
         row justify-content="space-between" gap="space.md"
           text t("Before discount") font="type.row" color="ink.muted"
           text sale.subtotal font="type.row" font-variant-numeric="tabular-nums"
@@ -153,7 +66,7 @@ component CounterSums
           text `−${sale.discountAmount}` font="type.row" font-variant-numeric="tabular-nums" testId="counter-discount-amount"
       row justify-content="space-between" align-items="baseline" gap="space.md"
         text t("Total") font="type.strong"
-        text sale.total font="type.hero" font-variant-numeric="tabular-nums" aria-live="polite" testId="counter-total"
+        text (exact ? sale.total : t("Checking…")) font="type.hero" font-variant-numeric="tabular-nums" aria-live="polite" testId="counter-total"
 
 component CounterReceipt
   props
@@ -169,7 +82,7 @@ component CounterReceipt
           text `${line.quantity} × ${line.name}` font="type.row" min-width=0 overflow-wrap="anywhere"
           text line.amount font="type.row" font-variant-numeric="tabular-nums" flex-shrink=0
       view class=Rule
-      CounterSums(sale=view.sale)
+      CounterSums(sale=view.sale, exact=view.exact)
       row justify-content="space-between" gap="space.md"
         text payName(view.sale.method) font="type.row" color="ink.muted"
         text view.sale.received font="type.row" font-variant-numeric="tabular-nums"
@@ -186,6 +99,7 @@ component CounterPay
     ask: CounterAsk
     still: bool
     paying: bool
+    doubt: bool
     method: action
     receive: action
     confirm: action
@@ -196,7 +110,9 @@ component CounterPay
         text t("Take payment") font="type.stat" role="heading" aria-level=2 flex=1 min-width=0
         button class=PillAction press=leave disabled=paying testId="counter-pay-back"
           text t("Back to the sale")
-      CounterSums(sale=view.sale)
+      CounterSums(sale=view.sale, exact=view.exact)
+      if doubt
+        text t("The payment was not recorded. You can confirm it again.") font="type.row" role="status" overflow-wrap="anywhere" testId="counter-not-recorded"
       OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="card", label=t("Card"), icon=""), Choice(owner="", short="", tone="", id="cash", label=t("Cash"), icon="")], pills=true), selected=ask.method, label=t("How they pay"), pick=method, tid="counter-method")
       if ask.method == "cash"
         column gap="space.sm" min-width=0
@@ -210,10 +126,12 @@ component CounterPay
             row justify-content="space-between" gap="space.md" role="status"
               text t("Change to give") font="type.strong"
               text view.back font="type.stat" font-variant-numeric="tabular-nums"
+          if view.short != ""
+            text t("{money} more is needed to cover the total.", money=view.short) font="type.row" role="status" overflow-wrap="anywhere" testId="counter-short"
       else
         text t("Take the card on the card machine first, then confirm here.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
-      button class=PrimaryAction press=confirm disabled=(still or !view.enough) align-self="stretch" min-height="segment.compact" testId="counter-confirm"
-        text (paying ? t("Recording…") : t("Confirm {money}", money=view.due))
+      button class=PrimaryAction press=confirm disabled=(still or view.saving or !view.enough) align-self="stretch" min-height="segment.compact" testId="counter-confirm"
+        text (paying ? t("Recording…") : view.saving ? t("Checking the total…") : t("Confirm {money}", money=view.due))
 
 component CounterDiscount
   props
@@ -251,6 +169,7 @@ component CounterBasket
     ask: CounterAsk
     still: bool
     paying: bool
+    doubt: bool
     stage: string
     over: bool
     show: action
@@ -258,11 +177,12 @@ component CounterBasket
     explain: action
     method: action
     receive: action
+    set: action
     perform: action
   derive waiting = view.sale.approval == "waiting"
   view
     if stage == "pay" and view.sale.units > 0
-      CounterPay(view=view, ask=ask, still=still, paying=paying, method=method, receive=receive, confirm=perform("pay", ""), leave=show(""))
+      CounterPay(view=view, ask=ask, still=still, paying=paying, doubt=doubt, method=method, receive=receive, confirm=perform("pay", ""), leave=show(""))
     else
       column gap="space.lg" min-width=0 flex=1 min-height=0 testId="counter-basket"
         row align-items="baseline" gap="space.md" min-width=0
@@ -276,10 +196,11 @@ component CounterBasket
           column gap=0 min-width=0 role="list" aria-label=t("Items in this sale")
             for line in view.lines key=line.id
               row align-items="center" gap="space.md" min-width=0 padding="space.md 0" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" role="listitem" testId=`counter-line-${line.item}`
+                Identity(mark=line.mark, size="row")
                 column flex=1 min-width=0 gap=0
                   text line.name font="type.strong" overflow-wrap="anywhere"
                   text line.amount font="type.row" color="ink.muted" font-variant-numeric="tabular-nums"
-                CounterStepper(line=line, still=(still or waiting or view.sale.approval == "approved"), perform=perform)
+                CounterStepper(line=line, still=(still or waiting or view.sale.approval == "approved"), set=set)
         if view.sale.units > 0
           if waiting
             column gap="space.md" padding="space.lg" border-radius="radius.well" background-color="surface.well" min-width=0 role="status" testId="counter-waiting"
@@ -294,7 +215,7 @@ component CounterBasket
               StatusPill(label=t("{percent}% was not approved", percent=view.sale.asked), tone="rose", tid="counter-approval")
             if stage == "discount"
               CounterDiscount(view=view, ask=ask, still=still, over=over, percent=percent, explain=explain, perform=perform, leave=show(""))
-          CounterSums(sale=view.sale)
+          CounterSums(sale=view.sale, exact=view.exact)
           row gap="space.sm" flex-wrap="wrap" min-width=0
             if !waiting and stage != "discount"
               if view.sale.discount > 0
@@ -388,6 +309,10 @@ component CounterPage
     record: string
     visit: action
   resource writing = exactPage() as shape Writing
+  state wants: CounterWant[] = []
+  state later = ""
+  state doubt = ""
+  state place = ""
   state search = ""
   state category = ""
   state percent = ""
@@ -405,13 +330,16 @@ component CounterPage
   state receipt = ""
   state code = ""
   state said = ""
-  derive ask = CounterAsk(search=search, category=category, percent=percent, reason=reason, method=method, received=received, why=why, locale=writing.lang)
+  derive ask = CounterAsk(wants=wants, search=search, category=category, percent=percent, reason=reason, method=method, received=received, why=why, locale=writing.lang)
   derive key = shown == "" ? page : `${page}@${shown}`
   resource base = loadPlan(key, pin, writing.lang) as shape PlanBase else empty()
-  resource view = previewCounter(base.facts, ask) as shape CounterView else empty()
-  mutation acted as shape CounterResult then settleAct
+  resource answered = previewPlanning(base.facts, PlanningAsk(budget=[], schedule=[], counter=[ask])) as shape PlanningView else empty()
+  derive view = answered.counter
+  mutation acted as shape PlanningResult then settleAct
+  mutation saved as shape PlanningResult then settleSave
   derive ready = base.state == "ready" and view.state == "ready"
-  derive still = !ready or !current(base) or pending(acted)
+  derive busy = !ready or pending(acted)
+  derive still = busy or !current(base)
   derive paid = view.part == "sale" and view.sale.stage == "paid"
   action clearOutcome
     outcome = ""
@@ -447,16 +375,48 @@ component CounterPage
   action again
     clearOutcome()
     refresh base
+  action run(kind: string, target: string)
+    clearOutcome()
+    place = page
+    later = ""
+    send acted = actPlanning(key, pin, base.facts, PlanningAsk(budget=[], schedule=[], counter=[ask]), kind, target)
   action perform(kind: string, target: string)
-    if !still
+    if !busy
+      if view.part == "sale" and view.unsaved > 0 and kind != "pay"
+        later = kind
+        save()
+      else if kind != "pay" or (!still and !view.saving)
+        run(kind, target)
+  action save
+    if !pending(saved)
+      place = page
+      send saved = actPlanning(key, pin, base.facts, PlanningAsk(budget=[], schedule=[], counter=[ask]), "save", "")
+  action set(item: string, now: number, by: number)
+    if !busy
       clearOutcome()
-      send acted = actCounter(key, pin, base.facts, ask, kind, target)
-  action add(id: string)
-    perform("add", id)
+      let open = wants.filter(w => w.item == item and w.version == 0)
+      if open.length > 0
+        wants = wants.map(w => w.item == item ? CounterWant(item=item, quantity=max(0, w.quantity + by), version=0) : w)
+      else
+        wants = wants.filter(w => w.item != item).concat([CounterWant(item=item, quantity=max(0, now + by), version=0)])
+      save()
+  action add(code: string)
+    match first(view.goods.filter(g => g.code == code))
+      case some(g)
+        set(code, g.taken, 1)
+      case none
+        outcome = ""
   action scan
-    if view.exact != "" and !still
-      perform("add", view.exact)
+    if view.scanned != "" and !busy
+      add(view.scanned)
       search = ""
+    else if view.goods.length == 0
+      place = page
+      outcome = "refused"
+      said = t("No item has the code {code}.", code=search)
+      search = ""
+  action check
+    refresh base
   action seek(value: string)
     seeking = value
   action look
@@ -468,6 +428,8 @@ component CounterPage
     clearOutcome()
   action fresh
     shown = ""
+    doubt = ""
+    wants = []
     stage = ""
     received = ""
     method = "card"
@@ -479,6 +441,28 @@ component CounterPage
   action openReturn(sale: CounterSale)
     shown = sale.ref
     clearOutcome()
+  action settleSave
+    match saved
+      case some(r)
+        wants = wants.filter(w => w.version > 0 or !r.undone.includes(w.item)).map(w => match first(r.kept.filter(k => k.item == w.item and k.quantity == w.quantity)) { case some(k) => k, case none => w })
+        refresh base
+        if r.status == "confirmed" or r.undone.length > 0
+          if r.undone.length > 0
+            later = ""
+            outcome = r.status
+            code = r.code
+            said = r.item == "" ? counterRule(r.reason, r.limit) : t("{name} was put back as it was.", name=r.item) + " " + (r.status == "denied" ? "" : counterRule(r.reason, r.limit))
+          if wants.filter(w => w.version == 0).length > 0
+            save()
+          else if later != ""
+            run(later, "")
+        else
+          later = ""
+          outcome = "unsaved"
+          code = r.code
+      case none
+        later = ""
+        outcome = "unsaved"
   action settleAct
     match acted
       case some(r)
@@ -488,8 +472,11 @@ component CounterPage
         if r.status == "confirmed"
           outcome = counterDone(r.step) == "" ? "" : "confirmed"
           said = counterDone(r.step)
+          if r.step != "giveBack"
+            wants = []
           if r.step == "pay"
             shown = r.sale
+            doubt = ""
             stage = ""
           else if r.step == "discount" or r.step == "ask" or r.step == "hold"
             stage = ""
@@ -501,13 +488,22 @@ component CounterPage
           if r.step == "resume"
             visit(page.replaceAll("-held", ""), "")
           refresh base
-        else if r.status == "refused" and r.rule == "over_discount_limit"
+        else if r.step == "pay" and r.status == "unknown"
+          shown = r.sale
+          doubt = r.sale
+          refresh base
+        else if r.status == "refused" and r.reason == "over_discount_limit"
           over = true
         else
           outcome = r.status
-          said = r.status == "refused" ? counterRule(r.rule, r.limit) : r.status == "stale" ? t("This sale or its items changed. Load it again to go on.") : ""
+          said = r.status == "refused" ? counterRule(r.reason, r.limit) : r.status == "stale" ? t("This sale or its items changed. Load it again to go on.") : ""
       case none
-        outcome = "unknown"
+        if stage == "pay"
+          shown = view.sale.ref
+          doubt = view.sale.ref
+          refresh base
+        else
+          outcome = "unknown"
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden" background-color="surface.ground"
       if base.state == "missing"
@@ -516,7 +512,15 @@ component CounterPage
           text counterMissing(base.reason) font="type.row" color="ink.muted" text-align="center" role="status" testId="counter-missing"
           button class=PillAction press=again
             text t("Check again")
-      else if failed(base) or failed(view)
+      else if doubt != "" and (failed(base) or !current(base) or view.sale.ref != doubt)
+        column padding="page.side" width="100%" max-width="30rem" margin-inline="auto" box-sizing="border-box"
+          column class=Panel gap="space.lg" min-width=0 role="alert" testId="counter-doubt"
+            text t("We don’t know yet if this payment was recorded") font="type.stat" role="heading" aria-level=1 overflow-wrap="anywhere"
+            text t("The connection was lost. Don’t take the money again. Check the sale first.") font="type.row" overflow-wrap="anywhere"
+            text doubt font="type.meta" color="ink.muted" direction="ltr" text-align="start"
+            button class=PrimaryAction press=check align-self="stretch" min-height="segment.compact" testId="counter-check"
+              text t("Check the sale")
+      else if failed(base) or failed(answered)
         column padding="page.side"
           ActionRefusal(status="failed", reason=t("This screen couldn’t be loaded."), code="", busy=false, again=again, tid="counter-failed")
       else if !ready
@@ -540,7 +544,7 @@ component CounterPage
                   input class=TextField value=search input=find submit=scan min-height="segment.compact" aria-label=t("Find or scan an item") placeholder=t("Find or scan an item") testId="counter-search"
                   row gap="space.sm" min-width=0 flex-wrap="wrap" role="group" aria-label=t("Kinds of item")
                     for c in view.categories key=c.id
-                      button class=PillAction min-height="segment.desktop" press=narrowTo(c.id) aria-pressed=(category == c.id) background-color=(category == c.id ? "surface.selection" : "surface.island") testId=`counter-kind-${c.id}`
+                      button class=PillAction min-height="segment.compact" press=narrowTo(c.id) aria-pressed=(category == c.id) background-color=(category == c.id ? "surface.selection" : "surface.island") testId=`counter-kind-${c.id}`
                         text c.label
                 scroll flex=1 min-height=0 min-width=0 testId="counter-goods"
                   if view.goods.length == 0
@@ -549,7 +553,7 @@ component CounterPage
                     @media (max-width: 819px)
                       padding="space.xs space.xl page.foot"
                     for good in view.goods key=good.id
-                      CounterItem(good=good, still=(still or view.sale.approval == "waiting" or view.sale.approval == "approved"), add=add)
+                      CounterItem(good=good, still=(busy or view.sale.approval == "waiting" or view.sale.approval == "approved"), add=add)
                   if view.found > view.goods.length
                     text t("{count} more. Search to narrow the list.", count=view.found - view.goods.length) font="type.meta" color="ink.muted" padding="0 page.side page.foot"
                 if compact
@@ -569,7 +573,7 @@ component CounterPage
                       row gap="space.sm" align-items="center"
                         image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
                         text t("Add more items")
-                  CounterBasket(view=view, ask=ask, still=still, paying=(pending(acted) and stage == "pay"), stage=stage, over=over, show=show, percent=write, explain=explain, method=pay, receive=receive, perform=perform)
+                  CounterBasket(view=view, ask=ask, still=(busy or (stage == "pay" and !current(base))), paying=(pending(acted) and stage == "pay"), doubt=(doubt != ""), stage=stage, over=over, show=show, percent=write, explain=explain, method=pay, receive=receive, set=set, perform=perform)
       else
         scroll flex=1 min-height=0 min-width=0
           column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="60rem" margin-inline="auto" box-sizing="border-box"
@@ -599,5 +603,11 @@ component CounterPage
               CounterList(view=view, still=still, label=title, empty=t("You have no paid sales today."), verb="", choose=openReturn)
             if view.full and view.part != "held"
               text t("Only the latest 200 sales are shown.") font="type.meta" color="ink.muted"
-      if outcome != ""
+      if outcome == "unsaved" and place == page
+        row position="absolute" bottom="space.xl" inset-inline="space.xl" z-index=1 justify-content="center" pointer-events="none"
+          row class=Panel align-items="center" gap="space.lg" pointer-events="auto" max-width="page.aside" width="100%" min-width=0 role="alert" testId="counter-unsaved"
+            text t("The last change is not saved yet. It stays here. Payment waits until it is saved.") font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
+            button class=PillAction min-height="segment.compact" press=save disabled=pending(saved) testId="counter-save"
+              text (pending(saved) ? t("Saving…") : t("Try again"))
+      else if outcome != "" and place == page
         ActionToast(status=outcome, message=said, code=code, receipt=receipt, busy=pending(acted), closable=true, again=again, dismiss=clearOutcome, tid="counter-result")

@@ -1,6 +1,7 @@
 fn glyph(name: string): string = `symbol:icon.${name}`
 fn iconSource(source: string): string = source.startsWith("symbol:") and !source.startsWith("symbol:icon.") ? glyph(source.slice(7)) : source
 fn glyphDir(name: string, dir: string): string = glyph(dir == "rtl" ? (name == "back" ? "chevronRight" : name == "forward" ? "chevronLeft" : name == "previous" ? "arrowRight" : name == "next" ? "arrowLeft" : name == "first" ? "chevronsRight" : name == "last" ? "chevronsLeft" : name == "sidebar" ? "panelRight" : name) : (name == "back" ? "chevronLeft" : name == "forward" ? "chevronRight" : name == "previous" ? "arrowLeft" : name == "next" ? "arrowRight" : name == "first" ? "chevronsLeft" : name == "last" ? "chevronsRight" : name == "sidebar" ? "panelLeft" : name))
+fn counted(n: number, lang: string, one: string, two: string, few: string, many: string, other: string): string = n == 1 ? one : !lang.startsWith("ar") ? `${formatNumber(n, "decimal")} ${other}` : n == 2 ? two : `${formatNumber(n, "decimal")} ${n % 100 >= 3 and n % 100 <= 10 ? few : n % 100 >= 11 ? many : other}`
 
 shape Writing
   dir: string
@@ -101,19 +102,7 @@ style Rule
   height=1 flex-shrink=0 background-color="line.hairline"
 
 style Track
-  height=12 border-radius="radius.chip" flex-shrink=0 background-color="viz.track"
-
-style TabAction
-  display="flex" flex-direction="row" align-items="center" gap=6 min-height=38 padding=0 cursor="pointer"
-  border-width=0 border-bottom-width=2 border-bottom-style="solid" background-color="transparent" font="type.strong"
-  :hover
-    color="ink.primary"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=2
-  :disabled
-    opacity=0.5
-  @media (max-width: 819px)
-    min-height=44
+  height=12 border-radius=4 flex-shrink=0 background-color="viz.track"
 
 style RangeControl
   height="size.head" margin=0 min-width=0 cursor="pointer" accent-color="rail.focus" border-radius="radius.pill"

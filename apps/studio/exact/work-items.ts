@@ -1,8 +1,9 @@
+import type { DetailLayers } from "./generated-detail.ts"
 import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
-import type { RecordGroup, RecordLifecycle, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
+import type { RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
@@ -168,7 +169,7 @@ export type WorkProgress = { id: string; label: string; state: "done" | "current
 
 export type Reveal = { label: string; subject?: string; objectType: string; id: string; version: number; property: string }
 
-export type RecordSteps = { reference: string; revision: number; stages?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>> }
+export type RecordSteps = { reference: string; revision: number; stages?: Readonly<Record<string, string>>; labels?: Readonly<Record<string, string>>; recorded?: (event: Readonly<Record<string, unknown>>) => Readonly<Record<string, string>> }
 
 export type WorkItem = {
   id: string
@@ -192,11 +193,15 @@ export type WorkItem = {
   reveals?: Reveal[]
   groups?: RecordGroup[]
   lifecycle?: RecordLifecycle
+  lane?: string
+  aside?: string
+  moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string
   steps?: RecordSteps
   guarded?: boolean
   fieldNames?: Readonly<Record<string, string>>
+  layers?: () => Promise<DetailLayers>
   history: WorkEvent[]
   offers: Offer[]
 }
@@ -210,6 +215,7 @@ export type WorkList = {
   importHint?: string
   table?: { columns: TableColumn[]; rows: TableRow[] }
   shape?: Cardinality
+  lanes?: RecordState[]
   offers: Offer[]
 }
 

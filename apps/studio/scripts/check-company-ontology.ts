@@ -49,15 +49,15 @@ async function setup(alex:Client) {
   assert(preview.lines.some(line=>line.includes("company_leave")))
   await alex.run("transfer","copy","import",copy,first)
   const previewPerson=await alex.get("test","kim",second)
-  assert.equal(previewPerson.rows.find(row=>row.id==="kim")?.detail,"1 company duty")
+  assert.equal(previewPerson.rows.find(row=>row.id==="kim")?.detail,"1 company role")
   assert.equal(previewPerson.notes.filter(note=>note.includes(duty)).length,1)
   await alex.run("model","+","save",{label:"Reason",kind:"text",required:"no"},second)
-  await alex.run("rules","+","save",{key:"positive",label:"Choose at least one day",field:"days",operator:"gt",value:"0"},first)
+  await alex.run("rules","","add",{"edit.row":"all","edit.label":"Choose at least one day","edit.column":"days","edit.operator":"le","edit.value":"0"},first)
   await alex.run("page","company_leave.approve","save",{after:"record"},second)
   await alex.run("page","@","save",{size:"7",title:"My leave",summaryField:"days"},first)
   for (const id of [first,second]) {
     assert((await alex.get("model","reason",id)).rows.some(row=>row.id==="reason"))
-    assert((await alex.get("rules","positive",id)).rows.some(row=>row.id==="positive"))
+    assert((await alex.get("rules","choose_at_least_one_day",id)).rows.some(row=>row.id==="choose_at_least_one_day"))
     assert.equal((await alex.get("data","field/reason",id)).item,"field/reason")
   }
   await alex.run("apps","+records","create",{title:"Purchases",space:"Finance",id:"purchases",objectKey:"purchase"})
@@ -144,7 +144,7 @@ export async function checkCompanyOntology() {
     assert.equal(row.detail[0]?.status,"Approved")
     assert.equal(row.detail[0]?.history.length,3)
     assert.equal((await (await login(host,"kim")).profile()).workApps.length,0)
-    console.log("Company ontology · 2 objects · 1 shared duty · approvals, revocation, app removal, restart and history passed")
+    console.log("Company ontology · 2 objects · 1 shared role · approvals, revocation, app removal, restart and history passed")
   } finally {
     await host?.close()
     await rm(home,{recursive:true,force:true})

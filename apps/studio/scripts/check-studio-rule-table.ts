@@ -1,0 +1,131 @@
+import { strict as assert } from "node:assert"
+import type { AppRule, Blueprint } from "../exact/blueprint.ts"
+import type { StudioPanel } from "../exact/studio-view.ts"
+import { ruleSheet } from "../exact/rule-grid.ts"
+import { emptyPast, trialRow, type RuleInput } from "../exact/rule-table.ts"
+import { modelSource, starterModel } from "./model-source.ts"
+import { form, type Active, type Result } from "./studio-form.ts"
+import { dutyOf, projectOf } from "./studio-ontology.ts"
+import { makeDesign } from "./studio-project.ts"
+import type { PastSource } from "./studio-past-records.ts"
+import { ruleTable } from "./studio-rule-table.ts"
+
+const app = makeDesign("records", "Site requests", "People", "site-requests")
+app.model = starterModel()
+app.model.fields.push({ key: "amount", label: "Amount", kind: "int", required: true }, { key: "urgent", label: "Urgent", kind: "bool", required: false }, { key: "note", label: "Note", kind: "text", required: false })
+const rule = (key: string, on: string, more: Partial<AppRule>): AppRule => ({ key, label: "Stop " + key, on, field: "amount", operator: "le", value: "5000", ...more })
+app.model.rules = [
+  rule("too_large", "create", {}),
+  rule("explain", "create", { field: "note", operator: "present", value: "", when: [{ field: "urgent", operator: "eq", value: "true" }] }),
+  rule("outside", "submit", { operator: "ge", value: "10", conditions: [{ field: "amount", operator: "le", value: "4000" }], combine: "all" }),
+  rule("same_person", "approve", { kind: "different_creator", field: "", operator: "present", value: "", when: [{ field: "amount", operator: "gt", value: "1000" }] }),
+]
+app.model.steps.find(step => step.key === "approve")!.independent = false
+const people = [{ id: "sam", name: "Sam" }, { id: "kim", name: "Kim" }, { id: "alex", name: "Alex" }]
+const project: Blueprint = projectOf([app], [{ user: "sam", duty: dutyOf(app, "editor") }, { user: "kim", duty: dutyOf(app, "reviewer") }, { user: "alex", duty: dutyOf(app, "editor") }, { user: "alex", duty: dutyOf(app, "reviewer") }])
+const ctx: Active = { app, project, people, dir: "/tmp", editor: { id: "alex", assign: true, publish: true } }
+
+const nothing: PastSource = { place: "published", person: "Alex", rows: [], broken: 0, events: [], unclear: [], model: structuredClone(app.model) }
+let past = nothing
+function open(item = "") {
+  const panel: StudioPanel = { app: app.id, section: "rules", item, stamp: "rules", release: "", state: "Draft", stale: false, saved: false, apps: [], tools: [], title: "", caption: "", group: "", rows: [], heading: "", description: "", decisions: [], graphs: [], layouts: [], terms: [], vocabulary: [], fields: [], controls: [], notes: [], review: "", testing: "" }
+  const table = form(panel)
+  ruleTable(table, ctx, () => {}, async () => past)
+  const inputs = (values: readonly string[]): RuleInput[] => panel.fields.map((field, i) => ({ key: field.key, value: values[i]! }))
+  const run = (command: string, changes: Record<string, string>) => table.submit({ command, digest: "", values: panel.fields.map(field => changes[field.key] ?? field.value) }) as Promise<Result>
+  return { panel, sheet: panel.sheet!, inputs, run }
+}
+const edit = (row: string, column: string, operator: string, value: string, part = "", label = "") => ({ "edit.row": row, "edit.column": column, "edit.operator": operator, "edit.value": value, "edit.part": part, "edit.label": label })
+
+const table = open()
+let proved = 0
+for (const sample of table.sheet.samples) for (const [kind, values] of [["refused", sample.refused], ["passed", sample.passed]] as const) {
+  assert(values.length, sample.row + " has a " + kind + " example")
+  const inputs = table.inputs(values), local = trialRow(table.sheet, inputs)
+  const engine = await table.run("try", Object.fromEntries(inputs.map(item => [item.key, item.value])))
+  assert.equal(engine.outcome, local.outcome, sample.row + " " + kind)
+  if (kind === "refused") assert.equal(engine.stopped, sample.row)
+  if (kind === "refused") assert.equal(local.row, sample.row)
+  proved++
+}
+assert.equal(proved, 8)
+
+await assert.rejects(table.run("add", edit("create", "name", "present", "", "", "Name it")), /cannot refuse a record on its own/)
+await assert.rejects(table.run("cell", edit("too_large", "amount", "gt", "lots", "need0")), /Enter a (?:whole )?number for Amount/)
+for (const large of ["9999999999", "-1,000,000,001"]) await assert.rejects(table.run("cell", edit("too_large", "amount", "gt", large, "need0")), /Use a number from \u22121,000,000,000 to 1,000,000,000 for Amount/)
+for (const wrong of ["", "2.5", "1e3", "--4"]) await assert.rejects(table.run("cell", edit("too_large", "amount", "gt", wrong, "need0")), /Enter a (?:whole )?number for Amount/)
+await assert.rejects(table.run("set", edit("too_large", "label", "", "")), /Write the message people will see/)
+await assert.rejects(table.run("set", edit("too_large", "person", "", "creator")), /Choose Edit or a workflow step/)
+assert.equal(app.model.rules.length, 4)
+
+await table.run("cell", edit("too_large", "amount", "gt", "3000", "need0"))
+assert.deepEqual(app.model.rules[0], { key: "too_large", label: "Stop too_large", on: "create", field: "amount", operator: "le", value: "3000" })
+await open().run("add", edit("create", "amount", "gt", "2000", "", "Keep it small"))
+assert.equal(app.model.rules.at(-1)!.key, "keep_it_small")
+await open().run("move", edit("keep_it_small", "", "", "too_large"))
+assert.deepEqual(app.model.rules.map(item => item.key), ["keep_it_small", "too_large", "explain", "outside", "same_person"])
+const shadowed = open()
+assert.deepEqual(shadowed.sheet.findings.filter(item => item.kind === "covered"), [{ key: "too_large", kind: "covered", by: ["keep_it_small"] }])
+const view = ruleSheet("en", shadowed.sheet, shadowed.inputs(shadowed.panel.fields.map(field => field.key === "try.value.amount" ? "3500" : field.value)), { outcome: "", stopped: "", at: "", past: emptyPast(), looking: false }, { row: "", column: "" }, false)
+assert.equal(view.verdict.row, "keep_it_small")
+assert.deepEqual(view.grid.rows.map(row => row.lit), [true, false, false, false, false])
+assert.equal(view.grid.foot[0]!.lit, false)
+await open().run("remove", edit("keep_it_small", "", "", ""))
+await open().run("keep", {})
+assert.equal(app.examples?.length, 1)
+const kept = open()
+assert.equal(kept.sheet.saved[0]!.values.length, kept.panel.fields.length)
+assert.equal((await kept.run("cases", {})).outcome, "matched")
+
+const settled = structuredClone(app.model.rules)
+for (const [typed, stored] of [["0", "0"], ["-0", "0"], ["-250", "-250"], ["40,000", "40000"], ["\u0664\u0660\u066c\u0660\u0660\u0660", "40000"], ["1000000000", "1000000000"]] as const) {
+  await open().run("cell", edit("too_large", "amount", "gt", typed, "need0"))
+  assert.equal(app.model.rules.find(item => item.key === "too_large")!.value, stored, typed)
+}
+app.model.rules = [rule("small", "create", { operator: "ge", value: "100" }), rule("large", "create", { operator: "le", value: "1000" })]
+assert.deepEqual(open().sheet.gaps, [{ action: "create", field: "amount", from: "100", to: "1000", above: "small", below: "large" }])
+app.model.rules = [rule("small", "create", { operator: "ge", value: "1000" }), rule("large", "create", { operator: "le", value: "999" })]
+assert.deepEqual(open().sheet.gaps, [])
+app.model.rules = settled
+
+app.history = true
+const recorded = (id: string, amount: number, creator: string, approver = "") => {
+  const event = (revision: number, step: string, actor: string) => ({ id: id + "-" + revision, version: 1, state: "", values: { record_ref: id, revision, step_key: step, actor_id: "user:" + actor } })
+  return {
+    row: { id, version: 1, state: "", values: { reference: id, label: "Gate " + id, name: "Gate " + id, amount, urgent: false, note: "", stage: approver ? "approved" : "draft", revision: approver ? 3 : 1, created_by: "user:" + creator, updated_by: "user:" + (approver || creator), updated_at: "2026-02-01T10:00:0" + id.length + "Z" } },
+    events: [event(1, "create", creator), ...(approver ? [event(2, "submit", creator), event(3, "approve", approver)] : [])],
+  }
+}
+const stored = [recorded("R-1", 900, "sam"), recorded("R-2", 3500, "sam", "kim"), recorded("R-3", 2500, "alex", "alex"), recorded("R-4", 3001, "alex")]
+const partial = recorded("R-5", 1, "sam")
+delete (partial.row.values as Record<string, unknown>).amount
+past = { ...nothing, rows: [...stored, partial].map(item => item.row), events: stored.flatMap(item => item.events) }
+app.model.rules = app.model.rules.filter(item => ["too_large", "same_person"].includes(item.key))
+const looked = (await open().run("past", {})).past!
+assert.deepEqual([looked.checked, looked.refused, looked.missing, looked.added, looked.freed], [4, 3, 1, 2, 0])
+assert.deepEqual(looked.records.map(item => [item.id, item.change]).sort(), [["R-2", "added"], ["R-3", ""], ["R-4", "added"]])
+assert.deepEqual(looked.rows, [{ key: "too_large", refused: 2, checked: 4, waiting: 0, elsewhere: 0 }, { key: "same_person", refused: 1, checked: 2, waiting: 2, elsewhere: 0 }])
+assert.deepEqual(looked.records.map(item => [item.id, item.row, item.person]).sort(), [["R-2", "too_large", ""], ["R-3", "same_person", "Alex"], ["R-4", "too_large", ""]])
+const damaged = ([["amount", 1.5], ["amount", 5e12], ["amount", "1"], ["reference", 7], ["created_by", false]] as const).map(([key, value], at) => {
+  const { row } = recorded("D-" + at, 5000, "sam")
+  return { ...row, values: { ...row.values, [key]: value } }
+})
+const usable = past
+for (const rows of [[...damaged, ...past.rows], [...past.rows, ...damaged].reverse()]) {
+  past = { ...usable, rows, broken: 2 }
+  const { broken, ...rest } = (await open().run("past", {})).past!, { broken: none, ...clean } = looked
+  assert.deepEqual([broken, none], [damaged.length + 2, 0])
+  assert.deepEqual({ ...rest, records: rest.records.map(item => item.id).sort() }, { ...clean, records: clean.records.map(item => item.id).sort() }, "a damaged record never changes the answer for the others")
+}
+past = usable
+const again = open(), replay = looked.records.find(item => item.id === "R-3")!
+assert.equal((await again.run("try", Object.fromEntries(again.inputs(replay.values).map(item => [item.key, item.value])))).stopped, "same_person")
+await open().run("set", edit("too_large", "live", "", "false"))
+assert.equal(app.model.rules.find(item => item.key === "too_large")!.off, true)
+assert(!modelSource(app).includes(`code: "too_large"`), "an off rule is left out of the published source")
+await open().run("cell", edit("too_large", "amount", "gt", "1", "need0"))
+assert.equal(app.model.rules.find(item => item.key === "too_large")!.off, true, "editing keeps a rule off")
+assert.deepEqual((await open().run("past", {})).past!.rows.map(item => item.key), ["same_person"])
+await open().run("set", edit("too_large", "live", "", "true"))
+assert(modelSource(app).includes(`code: "too_large"`))
+console.log("Rule table checks passed: past records, rules turned off, " + proved + " examples agree with the engine, edits, order, overlaps and saved tests.")

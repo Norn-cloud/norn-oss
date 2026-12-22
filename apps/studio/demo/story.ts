@@ -17,6 +17,7 @@ const lines = [
   { product: "Tahini 300 g", supplier: "Stone Mill", units: 900, price: 420, cost: 260, later: 260, late: 0, wait: 0 },
 ]
 const placed = ["2026-08-03", "2026-09-07", "2026-10-05", "2026-11-02", "2026-11-16", "2026-12-01"]
+export const orderPage = "g-supply-purchase-order"
 export const priceRise = "2026-11-02"
 
 export const suppliers = lines.map((line, row) => ({ reference: `SUP-${row + 1}`, display_name: line.supplier }))
@@ -37,7 +38,7 @@ export const olderOrders: Order[] = Array.from({ length: 141 }, (_, at) => {
 export const costingOver = (limit: number) => [...olderOrders, ...orders].filter(order => order.units * order.cost > limit).map(order => order.reference)
 
 export const nextOrder = { reference: "PO-107", supplier: "Cedar Oils", product: "Olive oil 1 L", units: "1200",
-  unit_cost_minor: "5.46", unit_price_minor: "6.00", ordered_on: "2026-12-22", promised_on: "2027-01-01" }
+  unit_cost: "5.46", unit_price: "6.00", ordered_on: "2026-12-22", promised_on: "2027-01-01" }
 
 const olive = orders.filter(order => order.supplier === "Cedar Oils")
 export const answers = {

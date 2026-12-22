@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import type { Locator, Page } from "playwright-core"
+import type { BrowserContext, Locator, Page } from "playwright-core"
 import type { Journey } from "./sweep-record.ts"
 
 const sample = "http://127.0.0.1:8791"
@@ -18,9 +18,11 @@ type Person = "sam" | "kim" | "alex"
 type Place = "practice" | "team"
 
 async function choosePerson(page: Page, actor: Person, workspace: Place) {
+  const entry = page.getByTestId("sample-" + actor)
+  await page.locator('[data-testid^="sample-"]:focus').press(actor.slice(0,1))
   const [response] = await Promise.all([
     page.waitForResponse(r => r.url() === sample+"/api/demo/actors/"+actor && r.request().method() === "POST"),
-    page.getByTestId("sample-" + actor).click(),
+    entry.and(page.locator(":focus")).press("Enter"),
   ])
   if (!response.ok()) throw Error("Sample sign-in failed: "+response.status())
   await page.getByTestId("choose-" + workspace).filter({visible:true}).click({timeout:15000})
@@ -55,6 +57,32 @@ export async function checkPersonSwitch(page:Page) {
   }
 }
 
+export async function checkOpenTabs(context:BrowserContext) {
+  const [first,second] = [await context.newPage(),await context.newPage()]
+  for (const page of [first,second]) page.setDefaultTimeout(12000)
+  const entry = (page:Page) => page.getByTestId("sample-sam").filter({visible:true})
+  const queue = (page:Page) => page.getByTestId("work-refresh").filter({visible:true})
+  const open = async () => {
+    await enterWork(first)
+    for (const page of [first,second]) {
+      await page.goto(sample+"/apps/receivables")
+      await queue(page).waitFor()
+    }
+  }
+  const cleared = async (page:Page,timeout:number) => {
+    await entry(page).waitFor({timeout})
+    assert.equal(await queue(page).count(),0)
+  }
+  await open()
+  await first.getByRole("button",{name:/Switch organization$/}).filter({visible:true}).first().click()
+  await first.getByTestId("org-change-person").click()
+  await cleared(second,3000)
+  await cleared(first,3000)
+  await open()
+  await leaveSample(first)
+  await Promise.all([cleared(first,20000),cleared(second,20000)])
+}
+
 export async function enterWork(page: Page,actor:"sam"|"kim" = "sam") {
   await signIn(page,actor,"practice")
   await page.getByTestId("inbox-refresh").or(page.getByTestId("work-refresh")).filter({visible:true}).first().waitFor()
@@ -76,7 +104,7 @@ export async function queueTarget(page:Page,id:string):Promise<Locator> {
   }
   const link = visible("app-link-"+id).or(visible("mobile-"+id))
   if (await link.isVisible()) {
-    if (await link.getAttribute("aria-current") === "page") return visible("work-refresh")
+    if (await link.and(page.locator('[aria-current="page"],[aria-selected="true"]')).isVisible()) return visible("work-refresh")
     return link
   }
   const rail = page.locator('[data-testid^="rail-"]:visible').first()
@@ -125,19 +153,27 @@ export function assertSampleAccess(gains:string[]) {
 async function reviewAccess(page:Page) {
   const wider = page.getByRole("radiogroup",{name:"Wider access",exact:true})
   const heading = page.getByRole("heading",{name:"Access widens",exact:true})
-  if (!await wider.isVisible()) {
+  const picker = page.getByRole("button",{name:/^Wider access/})
+  if (!await wider.or(picker).isVisible()) {
     assert(!await heading.isVisible(),"Unconfirmed access gains")
     return
   }
   const lines = await heading.locator("../..").locator("[data-exact-text]").allInnerTexts()
   assert.equal(lines.shift(),"Access widens")
   assertSampleAccess(lines)
-  await page.getByText("Expenses · Unassigned duties · Editor, Reviewer",{exact:true}).waitFor()
+  await page.getByText("Expenses · Unassigned roles · Editor, Reviewer",{exact:true}).waitFor()
+  const confirmed = "I confirm these people gain access"
+  if (await picker.isVisible()) {
+    assert.equal(await picker.getAttribute("aria-label"),"Wider access: Not confirmed")
+    await picker.click()
+    await page.getByRole("option",{name:confirmed,exact:true}).click()
+    assert.equal(await picker.getAttribute("aria-label"),"Wider access: "+confirmed)
+    return
+  }
   const radio = (name:string) => wider.getByRole("radio",{name,exact:true})
   assert.equal(await radio("Not confirmed").getAttribute("aria-checked"),"true")
-  const confirm = radio("I confirm these people gain access")
-  await confirm.click()
-  assert.equal(await confirm.getAttribute("aria-checked"),"true")
+  await radio(confirmed).click()
+  assert.equal(await radio(confirmed).getAttribute("aria-checked"),"true")
 }
 
 export const journeys: Record<string,Journey> = {

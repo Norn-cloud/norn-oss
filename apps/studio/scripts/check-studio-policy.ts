@@ -129,7 +129,7 @@ dual.model.roles.push({key:"reviewer",label:"Reviewer",create:false,edit:false})
 checkModel(dual)
 const both = await projected(dual,"alice",1,"draft",["editor","reviewer"])
 assert.equal(both.owner,"Editor / Reviewer")
-assert(both.offers.find(offer=>offer.id==="request_changes")?.consequence.includes("Reviewer duty"))
+assert(both.offers.find(offer=>offer.id==="request_changes")?.consequence.includes("Reviewer role"))
 assert.equal((await projected(dual,"alice",1)).owner,"Editor")
 dual.model.steps[1]!.task=false
 assert.equal((await projected(dual,"alice",1,"draft",["editor","reviewer"])).owner,"Editor")

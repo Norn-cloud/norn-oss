@@ -35,7 +35,7 @@ fn flowCard(node: GraphCard): GraphCard = GraphCard(node, foot=flowWord(node.foo
 fn insertWord(id: string, name: string): string = id == "" ? "" : id.startsWith("before/") ? t("Insert a step before {name}", name=name) : t("Insert a step after {name}", name=flowWord(name))
 fn flowWords(graph: GraphInput): GraphInput = GraphInput(graph, cards=graph.cards.map(n => flowCard(n)), links=graph.links.map(l => GraphLink(l, insertLabel=insertWord(l.insert, l.insertLabel))), forks=graph.forks.map(f => GraphFork(f, insertLabel=insertWord(f.insert, f.insertLabel))))
 
-fn stopText(step: TraceStep): string = step.code == "permission_denied" ? t("{name} does not have the duty this step needs.", name=step.person) : step.code == "independent_step" ? t("{name} created or last changed this record, so someone else must do this.", name=step.person) : step.code == "route_condition" ? t("The sample values do not match when this step may run.") : step.code == "missing_field" ? t("A required value is empty.") : step.reason
+fn stopText(step: TraceStep): string = step.code == "permission_denied" ? t("{name} does not have the role this step needs.", name=step.person) : step.code == "independent_step" ? t("{name} created or last changed this record, so someone else must do this.", name=step.person) : step.code == "route_condition" ? t("The sample values do not match when this step may run.") : step.code == "missing_field" ? t("A required value is empty.") : step.reason
 fn traceTone(step: TraceStep): string = step.outcome == "allowed" ? "emerald" : "rose"
 fn traceMarks(trace: TraceStep[]): GraphMark[] = reached(trace).map(s => GraphMark(id=s.id, tone=traceTone(s), icon=(s.outcome == "allowed" ? "checkmark" : "close"))).concat(reached(trace).map(s => GraphMark(id=("in/" + s.id), tone="emerald", icon=""))).concat(reached(trace).map(s => GraphMark(id=((s.outcome == "allowed" ? "end/" : "refused/") + s.id), tone=traceTone(s), icon=""))).concat(reached(trace).filter(s => s.outcome == "allowed").map(s => GraphMark(id=("out/" + s.id), tone="emerald", icon="")))
 fn reached(trace: TraceStep[]): TraceStep[] = trace.filter(s => s.outcome != "waiting")
@@ -141,7 +141,7 @@ component StepPanel
               text checkText(check) font="type.row" color="ink.primary" flex=1 min-width=0 overflow-wrap="anywhere"
 
 fn stageWord(key: string): string = key.slice(0, 1).toUpperCase() + key.slice(1).split("_").join(" ")
-fn checkText(check: DecisionRow): string = check.id == "duty" ? t("The person has the duty: {name}", name=check.requirement) : check.id == "independent" ? t("The person did not create or last change the record") : check.requirement
+fn checkText(check: DecisionRow): string = check.id == "duty" ? t("The person has the role: {name}", name=check.requirement) : check.id == "independent" ? t("The person did not create or last change the record") : check.requirement
 fn signWord(id: string): string = id == "present" ? t("has a value") : id == "eq" ? t("is") : id == "ne" ? t("is not") : id == "gt" ? t("is above") : id == "ge" ? t("is at least") : id == "lt" ? t("is below") : t("is at most")
 fn kindOf(terms: StudioTerm[], key: string): string = match first(terms.filter(term => term.id == key and term.kind != "step" and term.kind != "stage")) { case some(term) => term.kind, case none => "text" }
 fn signFits(kind: string, id: string): bool = kind == "int" or id == "eq" or id == "ne" or (kind == "text" and id == "present")

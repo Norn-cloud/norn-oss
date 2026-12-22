@@ -157,7 +157,7 @@ function todayAt(book: Book) {
 
 export function previewBudget(text: string, raw: unknown): BudgetView {
   const ask = decodeStrict(AskSchema, raw)
-  if (!text) return blank()
+  if (!text) return blankBudget()
   const book = readBook(text), lines = linesOf(book), { currency } = book
   const version = book.versions.find(item => item.id === ask.version) ?? book.versions[0]!
   const chosen = assumed(book, version.name, version.stage === "draft" && !version.locked ? ask.changes : [])
@@ -208,7 +208,7 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
   }
 }
 
-const blank = (): BudgetView => ({
+export const blankBudget = (): BudgetView => ({
   state: "missing", version: "", name: "", stage: "", locked: false, by: "", when: "", currency: "", closed: 0, open: 0, versions: [], rows: [], sliders: [], dirty: 0, bad: false, year: "", budget: "", gap: "", gapSide: 0, exact: "", closedGap: "", closedSide: 0, openGap: "", openSide: 0,
   line: "", lineLabel: "", against: "", difference: "", differenceSide: 0, chart: chartData({ kind: "line", format: { style: "number" }, series: [], points: [] }),
   steps: chartData({ kind: "waterfall", format: { style: "number" }, digits: 0, tones: ["emerald", "rose"], steps: [], end: { id: "end", label: "", value: 0 } }), notes: [],

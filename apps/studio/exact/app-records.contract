@@ -1,5 +1,5 @@
 use glyph, IconAction, IconLarge, IconSmall, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use Workspace, RailView, softColor, tagInk, StatusPill, vizColor, Well from "./registry.contract"
+use Workspace, RailView, softColor, tagInk, StatusPill, vizColor, Well, PillSwitch, pill from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use Viewport, Line, Island, Tool, PageStep, RecordButton, RecordLabel, GraphNode from "./app-frame.contract"
 use PageNotice, Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
@@ -268,7 +268,7 @@ component DetailTabs
     small: bool
   slot
   view
-    row padding=(small ? "0 14px" : "0 26px") gap=(small ? 14 : 24) border-bottom-width=1 border-bottom-color="line.hairline" border-bottom-style="solid"
+    row padding=(small ? "0 14px" : "0 26px")
       children
 
 component DetailBody
@@ -593,11 +593,7 @@ component RecordExplorer
                       button class=Tool press=select("") aria-label="Close record"
                         image glyph("close") class=IconAction aria-hidden=true
                   DetailTabs(small=small)
-                    for tab in detail.tabs key=tab.id
-                      button min-height="segment.compact" press=openSection(tab.id) aria-pressed=(section == tab.id) padding="8px 0 12px" border-width=0 border-style="solid" border-bottom-width=2 border-color=(section == tab.id ? tagInk(page.tone) : "transparent") background-color="surface.island" color=(section == tab.id ? tagInk(page.tone) : "ink.muted") cursor="pointer"
-                        :focus-visible
-                          outline="2px solid rail.focus" outline-offset=-2
-                        text (!page.sample and tab.id == "History" and !page.reads.history ? t("Version") : tab.id) font="type.strong"
+                    PillSwitch(items=detail.tabs.map(tab => pill(tab.id, (!page.sample and tab.id == "History" and !page.reads.history ? t("Version") : tab.id))), selected=section, label=t("Record sections"), tabs=true, panel="", fill=false, rail=false, busy=false, hintId="", pick=openSection, tid="record-sections")
                   DetailBody(small=small)
                     if section == "Overview" and item.state != "Unknown"
                       row align-items="center" gap=8

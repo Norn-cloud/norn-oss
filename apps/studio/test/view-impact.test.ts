@@ -196,7 +196,7 @@ describe("dutyChanges widget view capabilities", () => {
     })
   })
 
-  test("follows assigned surface, duty rebinding, unassigned page, and record object semantics", () => {
+  test("follows assigned surface, role rebinding, unassigned page, and record object semantics", () => {
     withCashWorkspace(({ dir, setDomain }) => {
       setDomain(extraViews)
       const scoped = cashProject()

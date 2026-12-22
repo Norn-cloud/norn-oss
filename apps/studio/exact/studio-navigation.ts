@@ -4,14 +4,14 @@ import { group } from "./workspace-navigation.ts"
 
 const groups = [
   ["applications","Apps","layers","indigo",["apps","page","blocks","views","surfaces","transfer"]],
-  ["ontology","Model and rules","ontology","emerald",["model","rules","decisions","vocabulary","source"]],
+  ["ontology","Model and rules","ontology","emerald",["model","rules","vocabulary","source"]],
   ["mapper","Data","lake","violet",["data","feeds"]],
   ["flows","Workflow","flows","amber",["workflow","declarations","scenarios"]],
   ["access","Access","people","sky",["access","roles","groups"]],
   ["releases","Test and publish","review","emerald",["test","releases"]],
 ] as const
 const icons: Record<string,string> = {
-  apps:"layers",transfer:"mapper",page:"document",surfaces:"dashboards",blocks:"chart",views:"list",model:"ontology",rules:"adjust",decisions:"review",vocabulary:"book",source:"document",data:"lake",feeds:"connections",
+  apps:"layers",transfer:"mapper",page:"document",surfaces:"dashboards",blocks:"chart",views:"list",model:"ontology",rules:"adjust",vocabulary:"book",source:"document",data:"lake",feeds:"connections",
   workflow:"activity",declarations:"list",scenarios:"history",access:"lock",groups:"people",roles:"bookmark",test:"timer",releases:"send",
 }
 

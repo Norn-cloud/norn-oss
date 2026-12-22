@@ -46,7 +46,7 @@ function validatePortable(app: unknown): PortableApp {
   const model = row.model
   if (row.kind !== "records" && (model.initial !== "" || list(model.fields,"model.fields",0).length ||
       list(model.roles,"model.roles",0).length || list(model.steps,"model.steps",0).length))
-    throw Error("Keep the pack’s fields, permissions and steps. Bind company duties in Studio.")
+    throw Error("Keep the pack’s fields, permissions and steps. Bind company roles in Studio.")
   if ((row.kind === "cash-count") !== (row.pipeline === null) && row.kind !== "records") throw Error("Use the import settings of the supplied template.")
   const allowedDestinations=row.kind === "records"
     ? new Set(["create","edit",...model.steps.map(step => step.key)])

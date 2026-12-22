@@ -102,10 +102,10 @@
       "idempotencyKey": "open-pay",
       "input": {
         "ids": {
+          "plan": "expected",
           "assumption": "expected-pay"
         },
         "input": {
-          "version": "Expected",
           "line": "pay",
           "currency": "USD",
           "base": "33800.00",

@@ -1,15 +1,20 @@
 import ts from "typescript"
-import { addDesign, addObject, projectionOf, resolveApp } from "./studio-ontology.ts"
+import { addDesign, addObject, companyObject, projectionOf, resolveApp } from "./studio-ontology.ts"
 import { appIcon, type AppDesign } from "../exact/blueprint.ts"
 import type { WorkDestination } from "../exact/work-pages.ts"
 import { choice, directions, entry, fieldValue, names, option, options, quantity, type Active, type Context, type Form } from "./studio-form.ts"
 import { appIcons, designFor, makeDesign, makeObject, rolesOf, safeName } from "./studio-project.ts"
 import { objectGrants } from "./studio-permissions.ts"
+import { sourceApp } from "./studio-source-rules.ts"
+import { installedObjects, objectTitle } from "./studio-declarations.ts"
+import { moduleUses, rootOf } from "./source-modules.ts"
+import { plainName } from "../exact/model-graph.ts"
+import { recordSeparation } from "./studio-reuse.ts"
 import { starterModel } from "./model-source.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
-import { pageActions, typedSource } from "./studio-compile.ts"
+import { pageActions, typedSource, type RecordMatch } from "./studio-compile.ts"
 
-export function apps(f: Form, ctx:Context) {
+export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
   const {project,editor,dir}=ctx
   const available=studioPacks(dir).filter(pack=>!project.objects.some(object=>object.source===pack.object.source))
   const templates = [
@@ -18,8 +23,10 @@ export function apps(f: Form, ctx:Context) {
     entry("+domains","Domain model","Define types, keys and relationships","Ontology"),
     entry("+object","New company object","Define records before adding an app"),
   ]
-  const key = f.list("Apps","Use a company object in as many apps as you need. Fields, rules and duties apply everywhere.","Start with",[
+  const installed=installedObjects(project)
+  const key = f.list("Apps","Use a company object in as many apps as you need. Fields, rules and roles apply everywhere.","Start with",[
     ...templates,...project.objects.map(object=>entry("object/"+object.source,object.name,"Edit object or add an app","Company object")),
+    ...installed.map(object=>entry(sourceApp(object.name),objectTitle(object),plainName(rootOf(object.name)),"From source")),
     ...project.apps.map(app=>entry(app.id,app.title,app.space,"App")),
   ])
   const projection = project.apps.find(a => a.id === key)
@@ -29,7 +36,7 @@ export function apps(f: Form, ctx:Context) {
     const count = objectGrants(project).filter(g => g.source === existing.source).length
     f.heading(title,space + " · /apps/" + id)
     f.note("Company object · "+existing.name,
-      quantity(count,"assignment") + " · " + quantity(rolesOf(existing).length,"duty","duties"),
+      quantity(count,"assignment") + " · " + quantity(rolesOf(existing).length,"role"),
       existing.kind === "records" ? quantity(existing.model.fields.length,"field") + " · " + quantity(existing.model.steps.length,"workflow step") : "Managed domain template")
     f.action("open","Edit page",() => ({readOnly:true,app:id,section:"page",item:"@",message:""}))
     f.action("source","Open company object",()=>({readOnly:true,item:"object/"+existing.source,message:""}),"quiet")
@@ -37,8 +44,19 @@ export function apps(f: Form, ctx:Context) {
     if (editor.assign) f.action("remove","Remove from draft",() => {
       if (project.apps.some(app=>app.feed?.app===id)) throw Error("Disconnect the saved views used by other imports before removing this app.")
       project.apps.splice(project.apps.indexOf(projection),1)
-      return {app:"",section:"apps",item:"object/"+existing.source,message:"App removed. The company object, duties and stored records are unchanged."}
+      return {app:"",section:"apps",item:"object/"+existing.source,message:"App removed. The company object, roles and stored records are unchanged."}
     },"danger")
+    return
+  }
+  const shipped=installed.find(object=>sourceApp(object.name)===key)
+  if (shipped) {
+    const module=rootOf(shipped.name)
+    const parts=[...new Set(moduleUses(project).filter(use=>use.id===shipped.name).map(use=>use.part))]
+    f.heading(objectTitle(shipped),shipped.name)
+    f.note("Installed from source · "+plainName(module),
+      quantity(shipped.fields.length,"field")+" · "+quantity(shipped.links.length,"link"),
+      parts.length ? "Used in Studio by "+parts.join(", ") : "Studio parts can read and link to these records. Only "+plainName(module)+" changes them.")
+    f.action("rules","Edit rules",()=>({readOnly:true,app:key,section:"rules",item:"",message:""}),"quiet")
     return
   }
   const object=project.objects.find(o=>"object/"+o.source===key)
@@ -46,8 +64,8 @@ export function apps(f: Form, ctx:Context) {
     const apps=project.apps.filter(p=>p.source===object.source)
     f.heading(object.name,"Shared company object · "+object.source)
     f.note(apps.length ? "Used by "+apps.map(p=>p.title).join(", ") : "No apps use this object yet.",
-      "A new app uses the same records, history, rules and duties. Changing the page affects only that app.",
-      "Company duties · "+Object.values(object.bindings).map(id=>project.duties.find(d=>d.id===id)?.label ?? id).join(", "))
+      "A new app uses the same records, history, rules and roles. Changing the page affects only that app.",
+      "Company roles · "+Object.values(object.bindings).map(id=>project.duties.find(d=>d.id===id)?.label ?? id).join(", "))
     f.action("edit","Edit company object",()=>({readOnly:true,app:key,section:object.kind==="records" ? "model" : "rules",item:"",message:""}),"quiet")
     if (!editor.assign) return
     f.field("title","App name",apps.length?"":object.name)
@@ -58,6 +76,7 @@ export function apps(f: Form, ctx:Context) {
       project.apps.push(projectionOf(app))
       return {app:app.id,section:"page",item:"@",message:app.title+" now uses "+object.name+"."}
     })
+    recordSeparation(f,project,object,matches)
     return
   }
   if (key==="+domains") {
@@ -154,8 +173,8 @@ export function page(f: Form, {app,dir}: Active) {
   })
 }
 
-export function definitions(f: Form, {app,dir}: Active) {
-  const code = typedSource(dir,app)
+export function definitions(f: Form, {app,dir,project}: Active) {
+  const code = typedSource(dir,companyObject(project,app.source))
   const source = ts.createSourceFile("model.norn.ts",code,ts.ScriptTarget.Latest)
   const items = source.statements.flatMap(node => {
     if (!ts.isVariableStatement(node)) return []

@@ -1,6 +1,6 @@
 import { WorkCatalogSchema } from "./studio-boundary.ts"
 import { decodeStrict, WorkClockSchema } from "./studio-schema.ts"
-import { modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
+import { appIcon, modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
 import { boundFinanceAdapter } from "./finance-adapter.ts"
 import { viewMetrics } from "./record-views.ts"
 import { recordsAdapter } from "./records.ts"
@@ -17,6 +17,10 @@ import type { GeneratedBudget } from "./budget-model.ts"
 import { hasLocale, localizeModel, withDesks, type GeneratedDecision, type MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { speaker, spoken } from "./work-words.ts"
+
+export function deskIcon(designs: readonly Pick<AppDesign, "id" | "icon" | "kind">[], id: string) {
+  return appIcon(designs.find(design => design.id === id) ?? { kind: id === "receivables" || id === "cash-count" ? id : "records" })
+}
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>
 export const record = (value: unknown): value is Record<string, unknown> =>
@@ -37,7 +41,7 @@ function authorizedDesigns(app: AppDesign, roles: string[]) {
   for (const page of app.surfaces ?? []) {
     const duty=page.role ? (app.kind === "records" ? modelRole(app,page.role) : app.bindings[page.role]) : ""
     if (page.role && (!duty || !roles.includes(duty)))
-      throw Error("Page duty is no longer assigned")
+      throw Error("Page role is no longer assigned")
     if (page.view && !app.views?.some(v => v.key === page.view)) throw Error("Missing page view")
     const blocks = page.blocks.map(key => {
       const block = app.blocks?.find(b => b.key === key)
@@ -179,7 +183,7 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   if (!model) return active
   const taken = new Set(active.pages.map(page => page.id))
   const desks = active.pages.map(page => ({ id: page.id, source: page.source, actions: page.bindings.map(binding => binding.action) }))
-  const build = (source: MemberModel) => generatedPages(withDesks(source, desks)).filter(entry => !taken.has(entry.page.id))
+  const build = (source: MemberModel) => generatedPages(withDesks(source, desks), active.pages.map(page => deskIcon(active.designs, page.id))).filter(entry => !taken.has(entry.page.id))
   let shown = model, built = build(model)
   const area = view.page === undefined ? "" : [...active.pages, ...built.map(entry => entry.page)].find(page => page.id === view.page)?.source.split(".")[0]
   const english = sameLanguage(view.locale, "en")
@@ -202,7 +206,7 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
     generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, schedules: shown.schedules, counters: shown.counters, spaces: shown.spaces, say }
 }
 
-export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, only?: { where: Readonly<Record<string, string>>; latest: string }) {
+export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, unreadable?:Record<string,unknown>[], only?: { where: Readonly<Record<string, string>>; latest: string }) {
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
@@ -226,34 +230,41 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
     for (const [index, raw] of data.records.entries()) {
       if (!record(raw) || raw.objectType !== type || raw.scope !== scope || typeof raw.withheld !== "boolean")
         throw Error("Record outside collection")
-      const id = text(raw.id)
+      const id = unreadable && typeof raw.id === "string" ? raw.id : text(raw.id)
       if (seen.has(id)) throw Error("Repeated record")
       seen.add(id)
       if (raw.withheld || raw.suppressed) {
         incomplete = true
         continue
       }
-      if (!Number.isSafeInteger(raw.version) || Number(raw.version) < 1 || !record(raw.values) ||
-          !Array.isArray(raw.withheldProperties) || (raw.masked !== undefined && !record(raw.masked)))
-        throw Error("Invalid visible record")
-      const masked = raw.masked ?? {}
-      const withheld = raw.withheldProperties.map(text)
-      if (withheld.length || (requireUnmasked && Object.keys(masked).length)) incomplete = true
-      const hidden = new Set([...withheld, ...Object.keys(masked)])
-      const revealable = Object.entries(masked).flatMap(([key, info]) =>
-        record(info) && info.revealable === true && !withheld.includes(key) ? [key] : [])
-      const values = Object.fromEntries(Object.entries(raw.values).flatMap(([key, value]) => {
-        if (hidden.has(key)) return []
-        const number = numbers.get("/records/" + index + "/values/" + member(key))
-        if (number !== undefined) {
-          if (/^-?(0|[1-9]\d*)$/.test(number) && Number.isSafeInteger(value)) return [[key, value]]
-          if (/^-?(0|[1-9]\d*)\.\d+$/.test(number)) return [[key, number]]
-          throw Error("Unrepresentable number")
-        }
-        return [[key, value]]
-      }))
-      rows.push({ id, version: Number(raw.version), values, revealable,
-        state: typeof values.status === "string" ? values.status : "" })
+      try {
+        text(id)
+        if (!Number.isSafeInteger(raw.version) || Number(raw.version) < 1 || !record(raw.values) ||
+            !Array.isArray(raw.withheldProperties) || (raw.masked !== undefined && !record(raw.masked)))
+          throw Error("Invalid visible record")
+        const masked = raw.masked ?? {}
+        const withheld = raw.withheldProperties.map(text)
+        if (withheld.length || (requireUnmasked && Object.keys(masked).length)) incomplete = true
+        const hidden = new Set([...withheld, ...Object.keys(masked)])
+        const revealable = Object.entries(masked).flatMap(([key, info]) =>
+          record(info) && info.revealable === true && !withheld.includes(key) ? [key] : [])
+        const values = Object.fromEntries(Object.entries(raw.values).flatMap(([key, value]) => {
+          if (hidden.has(key)) return []
+          const number = numbers.get("/records/" + index + "/values/" + member(key))
+          if (number !== undefined) {
+            if (/^-?(0|[1-9]\d*)$/.test(number) && Number.isSafeInteger(value)) return [[key, value]]
+            if (/^-?(0|[1-9]\d*)\.\d+$/.test(number)) return [[key, number]]
+            throw Error("Unrepresentable number")
+          }
+          return [[key, value]]
+        }))
+        rows.push({ id, version: Number(raw.version), values, revealable,
+          state: typeof values.status === "string" ? values.status : "" })
+      } catch (error) {
+        if (!unreadable) throw error
+        incomplete = true
+        unreadable.push(raw)
+      }
     }
     if (data.next === null) {
       if (approximate ? seen.size < count : seen.size !== count) throw Error("Incomplete record page")
@@ -368,6 +379,7 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
 }
 
 export type ReadShare = Map<string, ReturnType<typeof readRows>>
+
 type NameMemory = { pin: string; known: Map<string, { name: string; until: number }>; asked: Map<string, Promise<void>> }
 let remembered: NameMemory = { pin: "", known: new Map(), asked: new Map() }
 const nameMemory = (pin: string) => remembered.pin === pin ? remembered : remembered = { pin, known: new Map(), asked: new Map() }

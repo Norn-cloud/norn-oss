@@ -63,14 +63,41 @@ async function financeAlias(sam:Client,kim:Client) {
 
 async function sameLabelDuties(alex:Client,kim:Client) {
   for (const [key,label] of [["left","Left records"],["right","Right records"]] as const) {
-    await alex.run("apps","+object","create",{name:label,objectKey:key,firstField:"Name"})
+    await alex.run("apps","+object","create",{name:label,objectKey:key,firstField:key==="left"?"Requester":"Claimant"})
     const source="object/company_"+key
     await alex.run("roles","role:reviewer","save",{label:"Reviewer"},source)
   }
+  await alex.run("apps","+object","create",{name:"Suppliers",objectKey:"suppliers",firstField:"Supplier",workflow:"simple"})
   const first="company_left_reviewer",second="company_right_reviewer"
   assert.notEqual(first,second)
   await alex.run("access","person:kim","change",{duty:first})
+  const review = () => alex.run("releases","@","review")
+  const right="object/company_right"
+  const offersSeparation=async ()=>(await alex.get("apps",right)).controls.some(control=>control.id==="separate")
+  assert(!await offersSeparation())
+  await assert.rejects(review(),/In Apps.*NORN-STRUCTURAL-DUPLICATE.*company_left\.Record.*company_right\.Record/)
+  const unrelated=await alex.get("apps","object/company_suppliers")
+  assert(!unrelated.controls.some(control=>control.id==="separate"))
+  assert(!unrelated.fields.some(field=>field.key==="separateFrom"))
+  const reason="Purchase requests and leave requests need independent reviewers and records."
+  const fields={separateFrom:"company_left",separationReason:reason}
+  const panel=await alex.get("apps",right)
+  assert.deepEqual(panel.fields.find(field=>field.key==="separateFrom")?.options.map(option=>option.id),["","company_left"])
+  await assert.rejects(alex.submit(panel,"separate",{...fields,separateFrom:"treasury"}),/Check the value of separateFrom/)
+  await assert.rejects(alex.submit(panel,"separate",{...fields,separationReason:"  "}),/Explain why/)
+  await alex.submit(panel,"separate",fields)
+  assert((await alex.get("apps",right)).notes.some(note=>note.includes(reason)))
+  assert(!(await alex.get("apps","object/company_left")).controls.some(control=>control.id==="separate"))
+  await alex.run("apps",right,"clear-separation")
+  await assert.rejects(review(),/NORN-STRUCTURAL-DUPLICATE/)
+  assert(await offersSeparation())
+  await alex.run("model","+","save",{label:"Duration",kind:"int"},right)
+  assert(!await offersSeparation())
+  await assert.rejects(review(),/NORN-STRUCTURAL-DUPLICATE.*candidate_near/)
+  assert(await offersSeparation())
+  await alex.run("apps",right,"separate",fields)
   await alex.release()
+  assert(!JSON.stringify(await kim.me()).includes(reason))
   assert((await kim.me()).roles.includes(first))
   assert(!(await kim.me()).roles.includes(second))
 }
@@ -86,7 +113,7 @@ export async function checkStudioProjections() {
     const sam=await login(host,"sam"),kim=await login(host,"kim")
     await financeAlias(sam,kim)
     await sameLabelDuties(alex,kim)
-    process.stdout.write("Studio projections checked finance aliases, native role enforcement, shared records, one inbox task and separate same-label duties.\n")
+    process.stdout.write("Studio projections checked finance aliases, native role enforcement, shared records, one inbox task and separate same-label roles.\n")
   } finally {
     await host?.close()
     await rm(home,{recursive:true,force:true})

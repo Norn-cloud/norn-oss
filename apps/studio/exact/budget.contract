@@ -1,127 +1,11 @@
-use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
+use PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice, StatusPill from "./registry.contract"
 use ActionToast, ActionRefusal from "./action.contract"
+use BudgetChange, BudgetWords, BudgetWhy, BudgetAsk, PlanningAsk, BudgetRow, BudgetSlider, BudgetView, PlanningView, PlanningResult from "./planning.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
-use Chart, ChartData from "./chart.contract"
+use Chart from "./chart.contract"
 use PlanBase, PlanSlider from "./decide.contract"
-use Explanation, ExplainPanel, Figure from "./explain.contract"
-
-shape BudgetChange
-  line: string
-  text: string
-
-shape BudgetWords
-  budget: string
-  result: string
-
-shape BudgetAsk
-  version: string
-  against: string
-  line: string
-  changes: BudgetChange[]
-  words: BudgetWords
-  why: BudgetWhy
-  locale: string
-
-shape BudgetWhy
-  open: bool
-  line: string
-  month: string
-
-shape BudgetVersion
-  id: string
-  name: string
-  stage: string
-  locked: bool
-  chosen: bool
-
-shape BudgetRow
-  line: string
-  label: string
-  kind: string
-  soFar: string
-  ahead: string
-  year: string
-  budget: string
-  gap: string
-  side: number
-  share: string
-  exact: string
-  tone: string
-  picked: bool
-
-shape BudgetSlider
-  line: string
-  label: string
-  income: bool
-  change: number
-  low: number
-  high: number
-  text: string
-  shown: string
-  ahead: string
-  effect: string
-  helps: string
-  dirty: bool
-  bad: bool
-
-shape BudgetNote
-  id: string
-  text: string
-  by: string
-  when: string
-
-shape BudgetView
-  state: string
-  version: string
-  name: string
-  stage: string
-  locked: bool
-  by: string
-  when: string
-  currency: string
-  closed: number
-  open: number
-  versions: BudgetVersion[]
-  rows: BudgetRow[]
-  sliders: BudgetSlider[]
-  dirty: number
-  bad: bool
-  year: string
-  budget: string
-  gap: string
-  gapSide: number
-  exact: string
-  closedGap: string
-  closedSide: number
-  openGap: string
-  openSide: number
-  line: string
-  lineLabel: string
-  against: string
-  difference: string
-  differenceSide: number
-  chart: ChartData
-  steps: ChartData
-  notes: BudgetNote[]
-  canSet: bool
-  still: bool
-  canLock: bool
-  canUnlock: bool
-  canSend: bool
-  canApprove: bool
-  canReturn: bool
-  canNote: bool
-  sentByYou: bool
-  why: Explanation
-
-shape BudgetResult
-  status: string
-  receipt: string
-  code: string
-  message: string
-  step: string
-  saved: number
+use ExplainPanel, Figure from "./explain.contract"
 
 fn budgetMissing(reason: string): string = reason == "lines" ? t("Add the budget for each month first.") : reason == "versions" ? t("Add between 1 and 6 plans to choose from.") : reason == "currency" ? t("The budget uses more than one currency. A plan needs one.") : reason == "months" ? t("Every line needs the same months, closed in order.") : reason == "assumptions" ? t("Each plan needs one assumption for each budget line.") : reason == "moved" ? t("The budget changed after the assumptions were made. Update the assumptions first.") : t("Some records are hidden from you, so a complete plan can’t be shown.")
 fn stageName(stage: string, shut: bool): string = stage == "approved" ? t("Approved") : stage == "sent" ? t("Waiting for approval") : shut ? t("Locked draft") : t("Draft")
@@ -198,8 +82,9 @@ component BudgetPage
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
   derive ask = BudgetAsk(version=(version == "" ? record : version), against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
-  resource plan = previewBudget(base.facts, ask) as shape BudgetView else empty()
-  mutation acted as shape BudgetResult then settle
+  resource answered = previewPlanning(base.facts, PlanningAsk(budget=[ask], schedule=[], counter=[])) as shape PlanningView else empty()
+  derive plan = answered.budget
+  mutation acted as shape PlanningResult then settle
   derive busy = pending(acted)
   derive open = base.state == "ready" and plan.state == "ready"
   derive steady = open and current(base) and !busy
@@ -231,7 +116,7 @@ component BudgetPage
   action perform(id: string)
     if steady
       step = id
-      send acted = actBudget(page, pin, base.facts, BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang), id, id == "note" ? note : "")
+      send acted = actPlanning(page, pin, base.facts, PlanningAsk(budget=[BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang)], schedule=[], counter=[]), id, id == "note" ? note : "")
   action settle
     match acted
       case some(r)
@@ -295,7 +180,7 @@ component BudgetPage
             text title font="type.stat" role="heading" aria-level=1 min-width=0 overflow-wrap="anywhere"
             if open
               StatusPill(label=stageName(plan.stage, plan.locked), tone=stageTone(plan.stage), tid="budget-stage")
-              OptionControl(options=Options(items=plan.versions.map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon="")), pills=true), selected=plan.version, label=t("Plan to show"), pick=show, tid="budget-version")
+              OptionControl(options=Options(items=plan.versions.map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon="")), pills=true), selected=plan.version, label=t("Plan to show"), pick=show, tabs=false, tid="budget-version")
               row gap="space.sm" align-items="center" flex-wrap="wrap" margin-inline-start="auto" min-width=0
                 if plan.canLock
                   button class=PillAction press=perform("lock") disabled=(!steady or plan.dirty > 0) testId="budget-lock"
@@ -318,7 +203,7 @@ component BudgetPage
               text budgetMissing(base.reason) font="type.row" color="ink.muted" text-align="center" role="status" testId="budget-missing"
               button class=PillAction press=again
                 text t("Check again")
-          else if failed(base) or failed(plan)
+          else if failed(base) or failed(answered)
             ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid="budget-failed")
           else if !open
             Skeleton(still=false, tid="budget-loading")
@@ -403,7 +288,7 @@ component BudgetPage
                   column flex="3 1 0" min-width=0 gap="space.sm"
                     row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
                       text t("Compare with") font="type.meta" color="ink.muted"
-                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "@budget" : against), label=t("Compare with"), pick=compare, tid="budget-against")
+                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "@budget" : against), label=t("Compare with"), pick=compare, tabs=false, tid="budget-against")
                     Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result")], across="", upward="", inspect=ask_step, tid="budget-steps")
                   column class=Panel flex="2 1 0" gap="space.md" testId="budget-notes"
                     text t("Notes on this plan") font="type.section" role="heading" aria-level=2

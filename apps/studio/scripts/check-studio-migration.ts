@@ -148,7 +148,7 @@ export async function checkStudioMigration() {
     tampered.query("UPDATE release SET content=? WHERE revision=2").run(pending.content.replace("Leave requests","Tampered requests"))
     tampered.close()
     assert.throws(()=>openStudioStore(home,dir,target,people,catalog),/changed on disk/)
-    console.log("Studio migration checks passed for legacy objects, duties, destinations, stored pages, receipts, pending recovery and tamper detection.")
+    console.log("Studio migration checks passed for legacy objects, roles, destinations, stored pages, receipts, pending recovery and tamper detection.")
   } finally {
     store?.close()
     rmSync(home,{recursive:true,force:true})

@@ -1,5 +1,9 @@
 use Chart, ChartData from "./chart.contract"
 use Grid, GridData, GridEvent from "./grid.contract"
+use LimitBar, LimitData, PartsBar, PartsData, TrendLine, TrendData, TwoMarks, MarksData, DateLine, DatesData from "./figure.contract"
+use Lanes, LanesData, LaneEvent from "./lanes.contract"
+use Calendar, CalendarView, CalendarEvent from "./calendar.contract"
+use Timeline, TimelineData, TimelineEvent, ActivityStrip, StripData, StripEvent from "./timeline.contract"
 use Schedule, ScheduleAnswer, ScheduleData, ScheduleEvent from "./schedule.contract"
 
 routes nav
@@ -7,6 +11,17 @@ routes nav
 
 shape Charts
   items: ChartData[]
+
+shape Figures
+  limit: LimitData
+  parts: PartsData
+  trend: TrendData
+  marks: MarksData
+  dates: DatesData
+  line: TimelineData
+  strip: StripData
+  lanes: LanesData
+  calendar: CalendarView
 
 component Catalog
   resource schedule = loadSchedule() as shape ScheduleData else empty()
@@ -16,6 +31,7 @@ component Catalog
   state limit = 200
   resource rows = loadRows(sortBy, sortDir, limit) as shape GridData else empty() keep
   state picked = ""
+  resource figures = loadFigures() as shape Figures else empty()
   action inspect(id: string)
     picked = id
   action act(e: GridEvent)
@@ -27,6 +43,14 @@ component Catalog
       limit = limit + 200
     else if e.kind == "open"
       picked = e.value
+  action event(e: TimelineEvent)
+    picked = e.id
+  action lane(e: LaneEvent)
+    picked = e.kind
+  action date(e: CalendarEvent)
+    picked = e.kind
+  action period(e: StripEvent)
+    picked = e.kind
   action shift(e: ScheduleEvent)
     picked = e.id
   view
@@ -37,6 +61,15 @@ component Catalog
             Chart(chart=c, title=c.kind, captions=[], across="", upward="", inspect=inspect, tid=`chart-${c.kind}`)
           Grid(grid=rows, label="Orders", height=480, selectable=true, emptyLabel="No orders", act=act, tid="orders")
             Bulk()
+          LimitBar(data=figures.limit, label="Used", limitLabel="Limit", tid="limit")
+          PartsBar(data=figures.parts, label="Value", restLabel="Unpaid", tid="parts")
+          TrendLine(data=figures.trend, label="Price", tid="trend")
+          TwoMarks(data=figures.marks, label="Cash", expectedLabel="Expected", actualLabel="Counted", tid="marks")
+          DateLine(data=figures.dates, label="Dates", tid="dates")
+          Lanes(data=figures.lanes, label="Lanes", selected="", act=lane, tid="lanes")
+          Calendar(calendar=figures.calendar, label="Dates", selected=picked, compact=false, act=date, tid="calendar")
+          ActivityStrip(data=figures.strip, label="Activity over time", from=0, to=0, act=period, tid="strip")
+          Timeline(data=figures.line, label="Activity", selected=picked, against="", follow=false, fit=true, act=event, tid="line")
           Schedule(schedule=schedule, label="People", selected=picked, compact=false, answer=ScheduleAnswer(id="", state="", text=""), act=shift, tid="schedule")
           text picked testId="picked"
 

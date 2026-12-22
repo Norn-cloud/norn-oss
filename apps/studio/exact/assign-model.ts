@@ -18,8 +18,8 @@ export type AssignSpec = typeof AssignSpecSchema.Type
 export type GeneratedAssign = Omit<AssignSpec, "label"> & { label: string; domain: string; can: AssignStep[]; decides: string; seesPay: boolean }
 
 const shapes = {
-  site: { name: "text", calendar: "list", shifts: "list", skill_names: "list", rest: "int", night_shift: "int", most: "list", nights: "list", skills: "list", away: "list", offs: "list" },
-  week: { monday: "date", first_day: "int", revision: "int", stage: "enum", places: "list", starts: "list", ends: "list", proposal: "list", published: "list", gaps: "list", gap_reason: "text", return_reason: "text", earliest: "list", latest: "list", sent_by: "text" },
+  site: { name: "text", calendar: "list", shifts: "list", skill_names: "list", rest: "int", night_shift: "int", late_from: "int", night_more: "int", overtime_more: "int", most: "list", nights: "list", skills: "list", away: "list", offs: "list" },
+  week: { monday: "date", first_day: "int", revision: "int", stage: "enum", places: "list", rides: "list", starts: "list", ends: "list", proposal: "list", published: "list", gaps: "list", gap_reason: "text", return_reason: "text", earliest: "list", latest: "list", sent_by: "text" },
   person: { number: "int", name: "text", name_ar: "text", contract: "int", most: "int", nights: "int" },
   wish: { number: "int", wish: "enum", weekday: "option", shift: "option", strength: "int", state: "enum" },
   pay: { number: "int", currency: "currency", hourly_minor: "int" },

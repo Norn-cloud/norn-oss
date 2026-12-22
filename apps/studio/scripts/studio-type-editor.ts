@@ -1,5 +1,7 @@
 import type { Blueprint, DraftDomain, DraftInterface, DraftObject, DraftSetting, DraftType } from "../exact/studio-schema.ts"
-import type { Form } from "./studio-form.ts"
+import { plainName } from "../exact/model-graph.ts"
+import { foundationValues } from "./foundation-values.ts"
+import type { Form, Result } from "./studio-form.ts"
 
 type Owner = DraftObject | DraftInterface
 const choices = (values: readonly string[]) => values.map((value) => ({ id: value, label: value }))
@@ -135,17 +137,24 @@ function typedValue(type: DraftType, value: string): string | number | boolean {
 }
 const defaultValue=(type:DraftType):string|number|boolean=>type.kind==="bool"?false:type.kind==="int"?0:type.kind==="decimal"?"0":type.kind==="enum"?type.values[0]??"":type.kind==="named"||type.kind==="option"?defaultValue(type.inner):""
 
-export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefined, base: string, parts: string[], project?: Blueprint): void {
+export function typeEditor(f: Form, domain: DraftDomain, owner: Owner | undefined, base: string, parts: string[], project?: Blueprint, missing: () => Result = () => ({})): void {
   const [section, indexText, sub, ...rest] = parts
   const fields = owner?.fields ?? []
   if (section === "field") {
-    if (indexText === "+") {
-      f.heading("New field", "Add a typed field to this declaration.")
-      f.field("name", "Field name", "")
-      f.select("kind", "Field type", kinds, "text")
-      f.action("add", "Add field", (v) => {
-        fields.push({ name: v.name!, type: scalar(v.kind!) })
-        return { item: base + "/field/" + (fields.length - 1), message: "Field added." }
+    if (indexText?.startsWith("+")) {
+      const [given = "", required = ""] = indexText.slice(1).split(":")
+      const known = given ? fields.findIndex(item => item.name === given) : -1
+      const allowed = given && owner && "implements" in owner ? foundationValues(owner.implements, given) : []
+      const basic = allowed.length > 100 ? "currency" : allowed.length ? "enum" : /timestamp|instant/.test(required) ? "instant" : /date$/.test(required) ? "date" : /quantity|amount/.test(required) ? "decimal" : "text"
+      f.heading(known < 0 ? "New field" : "Change field type", known < 0 ? "Add a typed field to this declaration." : given)
+      if (known < 0) f.field("name", "Field name", given)
+      f.select("kind", "Field type", kinds, basic)
+      if (allowed.length && allowed.length <= 100) f.note("Allowed values: " + allowed.map(plainName).join(", ") + ".")
+      f.action("add", known < 0 ? "Add field" : "Save type", (v) => {
+        const type: DraftType = v.kind === "enum" && allowed.length ? { kind: "enum", values: [...allowed] } : scalar(v.kind!), next: DraftType = required ? { kind: "named", name: required, inner: type } : type
+        if (known < 0) fields.push({ name: v.name!, type: next })
+        else fields[known]!.type = next
+        return { item: base + "/field/" + (known < 0 ? fields.length - 1 : known), message: known < 0 ? "Field added." : "Saved to your draft.", ...missing() }
       })
       return
     }

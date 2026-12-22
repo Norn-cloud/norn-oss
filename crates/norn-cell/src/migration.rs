@@ -10,7 +10,7 @@ use norn_kernel::counter_identity::{ParentCompatibility, TypeParent};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, OVERFLOW_COLUMN, PROPERTY_COLUMN_PREFIX, TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
 };
-use norn_projections::{PropertyColumn, ValueEncoding};
+use norn_projections::{ObjectTable, PropertyColumn, ValueEncoding};
 
 use crate::engine::{SqlEngine, SqlValue, SqlValueRef, params, params_ref};
 use crate::error::CellError;
@@ -164,46 +164,130 @@ fn sql_default_literal(
     }
 }
 
-fn check_or_apply_columns<E: SqlEngine>(
+#[derive(Clone, Copy)]
+enum ColumnPass<'a> {
+    Preflight(&'a Model),
+    RetainedBackfill,
+    Apply,
+}
+
+fn missing_required(ty: &str, name: &str) -> CellError {
+    refused(format!(
+        "cannot require property `{ty}.{name}` while stored rows lack a valid value"
+    ))
+}
+
+fn check_tightened_properties<E: SqlEngine>(
     engine: &E,
-    table: &str,
-    prev_cols: &[PropertyColumn],
-    next_cols: &[PropertyColumn],
-    props: &[EffectiveProperty],
-    apply: bool,
+    previous: &Model,
+    ty: &str,
+    required: &[(&EffectiveProperty, &EffectiveProperty)],
 ) -> Result<(), CellError> {
+    let root = previous
+        .tables(ty)?
+        .first()
+        .copied()
+        .ok_or_else(|| CellError::UnknownObjectType(ty.to_owned()))?;
+    let types: Vec<_> = previous
+        .object_types()
+        .filter(|t| previous.is_a(t.name.as_str(), ty))
+        .map(|t| t.name.as_str().to_owned())
+        .collect();
+    let reader = crate::read::HostReader::new(engine, previous);
+    let mut cursor = None;
+    loop {
+        let rows = query_invariant_object_page(engine, &root.table, &types, cursor.as_ref(), 500)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        for values in rows {
+            let row = crate::engine::SqlRow(values);
+            let world: String = row.get(0)?;
+            let id: String = row.get(1)?;
+            let record = reader
+                .object(&world, ty, &id)?
+                .ok_or_else(|| refused(format!("cannot resolve stored row of `{ty}`")))?;
+            for &(before, property) in required {
+                let name = property.id.as_str();
+                if record.values.get(name).is_none_or(|value| {
+                    value.is_null() || property.check_runtime_value_from(before, value).is_err()
+                }) {
+                    return Err(missing_required(ty, name));
+                }
+            }
+            cursor = Some(InvariantScanCursor { world, id });
+        }
+    }
+}
+
+fn check_or_apply_columns(
+    engine: &impl SqlEngine,
+    target: &ObjectTable,
+    prev_cols: &[PropertyColumn],
+    props: &[EffectiveProperty],
+    pass: ColumnPass<'_>,
+) -> Result<(), CellError> {
+    let table = &target.table;
     let prev_map: BTreeMap<&str, &PropertyColumn> =
         prev_cols.iter().map(|c| (c.property.as_str(), c)).collect();
-    for next in next_cols {
-        if let Some(prev) = prev_map.get(next.property.as_str()) {
+    let ty = target.object_type.as_str();
+    let mut tightened = Vec::new();
+    for next in &target.columns {
+        let name = next.property.as_str();
+        if let Some(prev) = prev_map.get(name) {
             if prev.encoding != next.encoding || prev.column != next.column {
                 return Err(refused(format!(
                     "incompatible column change on `{table}.{}`",
                     next.property.as_str()
                 )));
             }
-        } else if let Some(phys) = next.column.as_deref() {
-            let ty = next.encoding.sql_type();
-            let def = props
-                .iter()
-                .find(|p| p.id == next.property)
-                .map(|p| sql_default_literal(p, next))
-                .transpose()?
-                .flatten();
-            if !apply {
-                continue;
+            if prev.nullable
+                && !next.nullable
+                && let ColumnPass::Preflight(previous) = pass
+            {
+                let before = previous
+                    .query_contract(ty)?
+                    .property(name)
+                    .ok_or_else(|| missing_required(ty, name))?;
+                let property = props
+                    .iter()
+                    .find(|p| p.id == next.property)
+                    .ok_or_else(|| missing_required(ty, name))?;
+                tightened.push((before, property));
             }
+            continue;
+        }
+        let physical = next.column.as_deref();
+        let default = physical
+            .and_then(|_| props.iter().find(|p| p.id == next.property))
+            .map(|p| sql_default_literal(p, next))
+            .transpose()?
+            .flatten();
+        if matches!(pass, ColumnPass::Preflight(_))
+            && !next.nullable
+            && default.is_none()
+            && table_has_rows(engine, table)?
+        {
+            return Err(missing_required(ty, name));
+        }
+        if let (ColumnPass::Apply, Some(column_name)) = (pass, physical) {
             let mut ddl = format!(
-                "ALTER TABLE {} ADD COLUMN {} {ty}",
+                "ALTER TABLE {} ADD COLUMN {} {}",
                 quote_identifier(table),
-                quote_identifier(phys)
+                quote_identifier(column_name),
+                next.encoding.sql_type()
             );
-            if let Some(lit) = def {
+            if let Some(lit) = default {
                 ddl.push_str(" DEFAULT ");
                 ddl.push_str(&lit);
             }
             engine.execute_batch(&ddl)?;
         }
+    }
+    if let ColumnPass::Preflight(previous) = pass
+        && !tightened.is_empty()
+    {
+        check_tightened_properties(engine, previous, ty, &tightened)?;
     }
     Ok(())
 }
@@ -509,14 +593,14 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
                 .object_type_named(next.object_type.as_str())
                 .and_then(Result::ok)
                 .map_or(&[][..], |t| t.properties.as_slice());
-            check_or_apply_columns(
-                engine,
-                &next.table,
-                &prev.columns,
-                &next.columns,
-                props,
-                false,
-            )?;
+            let pass = if retained
+                .is_some_and(|record| record.receipt.body.is_incomplete_atomic_frontier())
+            {
+                ColumnPass::RetainedBackfill
+            } else {
+                ColumnPass::Preflight(previous)
+            };
+            check_or_apply_columns(engine, next, &prev.columns, props, pass)?;
         }
     }
     if retained.is_none() {
@@ -580,7 +664,7 @@ pub(crate) fn apply_model_migration<E: SqlEngine>(
                 .object_type_named(t.object_type.as_str())
                 .and_then(Result::ok)
                 .map_or(&[][..], |o| o.properties.as_slice());
-            check_or_apply_columns(engine, &t.table, &prev.columns, &t.columns, props, true)?;
+            check_or_apply_columns(engine, t, &prev.columns, props, ColumnPass::Apply)?;
         } else if let Some(create) = t.statements.first() {
             engine.execute_batch(create)?;
         }

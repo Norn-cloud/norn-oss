@@ -1,4 +1,4 @@
-import { additional } from "./studio-rules.ts"
+import { stepConditions } from "./studio-rules.ts"
 import { mappingSamples } from "./studio-mapping.ts"
 import { receivableColumns } from "../exact/receivables-import.ts"
 import type { TestImport } from "./studio-import.ts"
@@ -77,7 +77,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
   }
   if (key === "?" || key === "records") {
     const saved = app.sampleCsv ?? ""
-    f.heading(key === "records" ? "Saved sample trace" : "Test mapping","Preview how fields map, then test the import with a person’s draft duties.")
+    f.heading(key === "records" ? "Saved sample trace" : "Test mapping","Preview how fields map, then test the import with a person’s draft roles.")
     f.field("csv","CSV with headers",saved || example(ctx),[], "Use invented data. Saved samples stay in drafts and release history. Limit saved files to 12 KiB and 10 rows.",true)
     if (saved && key === "records") f.panel.samples = mappingSamples(app,mappingPreview(app,saved))
     if (saved) f.note("Saved test input",`${new TextEncoder().encode(saved).length} bytes · ${saved.replace(/\r?\n+$/g, "").split(/\r?\n/).length-1} rows`)
@@ -85,7 +85,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
       (app.kind === "receivables" || app.model.roles.some(role => role.key === grant.role && role.create))).map(grant => grant.user))
     const primary = ctx.people.find(person => imports.has(person.id))
     f.select("testAs","Test as",ctx.people.map(person => choice(person.id,person.name)),primary?.id,
-      "Run up to 10 rows with this person’s draft duties in a fresh test workspace. Live data stays separate.")
+      "Run up to 10 rows with this person’s draft roles in a fresh test workspace. Live data stays separate.")
     f.action("check","Preview rows",v => {
       const preview = mappingPreview(app,fieldValue(v,"csv"))
       const {rows} = preview
@@ -140,7 +140,7 @@ export function data(f: Form, ctx: Active, trial:TestImport) {
   f.select("operation","Operation",operations,step?.operation)
   f.field("value","Value or source field",step?.value,[],"For Copy field, use the field key. Leave Require value blank to require nonempty text.")
   f.field("replacement","Replace with",step?.replacement,[],"Only for the Replace operation.")
-  const when = app.kind==="records" ? additional(f,app.model.fields,"when",step?.when) : undefined
+  const when = app.kind==="records" ? stepConditions(f,app.model.fields,step?.when) : undefined
   function proposed(v:Values) {
     const guards=when?.(v)
     const next:DataStep = {key:step?.key ?? (fieldValue(v,"key") || stableKey(fieldValue(v,"label"))),label:fieldValue(v,"label"),field:fieldValue(v,"field"),

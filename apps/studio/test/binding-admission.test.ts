@@ -9,7 +9,7 @@ const dir = join(import.meta.dir,"../exact")
 test("all Exact host bindings receive native Norn admission and round trip", () => {
   const result = admitBindings(dir)
   expect(result.projection).toEqual(hostOperations)
-  expect(result.projection.length).toBe(66)
+  expect(result.projection.length).toBe(64)
   expect(result.projection.some(binding => binding.name === "signIn")).toBe(false)
   expect(result.projection.map(binding => binding.id)).toHaveLength(new Set(result.projection.map(binding => binding.id)).size)
   expect(new Set(result.projection.flatMap(binding => binding.surfaces))).toEqual(new Set(["preview","web","native"]))
@@ -33,7 +33,7 @@ test("native view admission refuses unsigned reads or a save described as a read
 },15000)
 
 test("the planning screens refuse a write named as a read, a read named as a write and any other surface", () => {
-  const planning = { loadPlan: "read", previewPlan: "read", checkPlan: "read", applyPlan: "action", previewBudget: "read", actBudget: "action", previewSchedule: "read", actSchedule: "action", previewCounter: "read", actCounter: "action" }
+  const planning = { loadPlan: "read", previewPlan: "read", checkPlan: "read", applyPlan: "action", previewPlanning: "read", actPlanning: "action" }
   for (const [name, effect] of Object.entries(planning)) {
     expect(hostOperations.find(op => op.name === name)?.effect).toBe(effect as "read")
     for (const change of [{ effect: effect === "read" ? "action" : "read" }, { surfaces: ["preview", "web"] }]) {

@@ -1,5 +1,6 @@
+import { enforcedRules } from "../exact/record-model.ts"
 import type { AppRole, Blueprint, Comparison, CompanyObject } from "../exact/blueprint.ts"
-import type { AccessChange, AccessCondition, AccessGain, AccessGridCell, AccessGridColumn, AccessGridGroup, AccessPerson, AccessRisk, AccessSource, PersonAccess } from "../exact/access-matrix.ts"
+import type { AccessChange, AccessCondition, AccessGain, AccessGridCell, AccessGridColumn, AccessGridGroup, AccessPerson, AccessRisk, AccessSource, PersonAccess, PersonRole } from "../exact/access-matrix.ts"
 import { recordAccess } from "../exact/records.ts"
 import type { FinancePolicyReader } from "./studio-finance.ts"
 import { keyFor } from "./studio-form.ts"
@@ -207,16 +208,18 @@ export function personAccess(project: Blueprint,live: Blueprint,person: Person,r
   const labels = roleLabels(project)
   const direct = new Set(project.assignments.filter(grant=>grant.user===person.id).map(grant=>grant.duty))
   const before = new Set(live.assignments.filter(grant=>grant.user===person.id).map(grant=>grant.duty))
-  const groupsFor = (duty: string) => (project.groups ?? []).filter(group=>group.members.includes(person.id) && group.duties.includes(duty)).map(group=>group.label)
+  const groupsFor = (duty: string) => (project.groups ?? []).filter(group=>group.members.includes(person.id) && group.duties.includes(duty)).map(({key,label})=>({id:key,label}))
+  const roles: PersonRole[] = project.duties.map(duty=>({id:duty.id,label:labels.get(duty.id)!,direct:direct.has(duty.id),groups:groupsFor(duty.id),
+    change:direct.has(duty.id)===before.has(duty.id) ? "" : direct.has(duty.id) ? "added" : "removed"}))
+  const holds = (role: PersonRole) => role.direct || role.groups.length>0
   const sources = (duty: string): AccessSource[] => [
     ...(direct.has(duty) ? [{role:duty,label:labels.get(duty) ?? duty,group:""}] : []),
-    ...groupsFor(duty).map(group=>({role:duty,label:labels.get(duty) ?? duty,group})),
+    ...groupsFor(duty).map(group=>({role:duty,label:labels.get(duty) ?? duty,group:group.label})),
   ]
   return {
     id:person.id,name:person.name,
     apps:assignedApps({blueprint:project,pages:[]},person.id).catalog.apps.map(app=>app.title),
-    roles:project.duties.map(duty=>({id:duty.id,label:labels.get(duty.id)!,direct:direct.has(duty.id),groups:groupsFor(duty.id),
-      change:direct.has(duty.id)===before.has(duty.id) ? "" : direct.has(duty.id) ? "added" : "removed"})),
+    roles:[...roles.filter(holds),...roles.filter(role=>!holds(role))],
     objects:accessObjects(project,readPolicy).map(object=>({id:object.source,label:object.label,actions:object.actions.map(action=>{
       const giving = [...action.holders.keys()].filter(duty=>duties.includes(duty))
       const allowed = action.endpoint ? permits(action.endpoint) : giving.length>0
@@ -248,7 +251,7 @@ export function accessRisks(project: Blueprint,people: Person[],readPolicy: Fina
       }
       const step = model?.steps.find(item=>item.key===action.key)
       if (!step || !create) continue
-      const rules = model!.rules.filter(rule=>(rule.on==="all" || rule.on===step.key) && (rule.kind==="different_creator" || rule.kind==="different_both"))
+      const rules = enforcedRules(model!).filter(rule=>(rule.on==="all" || rule.on===step.key) && (rule.kind==="different_creator" || rule.kind==="different_both"))
       const both = [...users].filter(user=>creators.has(user))
       if (step.independent || rules.some(rule=>!rule.when?.length)) {
         if (creators.size===1 && users.size===1 && both.length===1) risk("stuck",both)

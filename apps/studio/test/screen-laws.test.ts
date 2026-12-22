@@ -54,7 +54,7 @@ test("each shape of data allows exactly its own presentations, its default first
 test("the view switch offers only views the data supports and a part exists for, list and detail first", () => {
   const ids = (source: Cardinality, built?: Presentation[]) => collectionSwitch(source, limits, view => view, built)
   const all: Presentation[] = ["list-detail", "table", "board", "calendar", "timeline", "gallery", "map"]
-  expect(ids({kind:"collection",has:["status","date","period","files","place"]})).toEqual({items:["list-detail","table"],pills:true})
+  expect(ids({kind:"collection",has:["status","date","period","files","place"]})).toEqual({items:["list-detail","table","board"],pills:true})
   expect(ids({kind:"collection",has:["status"]}, all)).toEqual({items:["list-detail","table","board"],pills:true})
   expect(ids({kind:"collection",has:["status","date","period","files","place"]}, all)).toEqual({items:all,pills:false})
   expect(ids({kind:"tree"})).toEqual({items:["list-detail","table"],pills:true})

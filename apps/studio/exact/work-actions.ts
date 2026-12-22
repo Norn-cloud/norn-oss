@@ -1,11 +1,12 @@
-import { builtCollectionViews, collectionSwitch, uiLimits, type Presentation } from "./cardinality.ts"
+import { boardView } from "./board.ts"
+import { builtCollectionViews, collectionSwitch, fixedOptions, uiLimits, type Presentation } from "./cardinality.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
 import { stageLabel } from "./record-model.ts"
 import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
 import { recordVersions } from "./record-versions.ts"
-import { activityFrom, historyRows, type ActivityEntry } from "./record-surface.ts"
+import { activityFrom, historyRows, type ActivityEntry, type RecordTransition } from "./record-surface.ts"
 import { installedAction, preflightAction } from "./installed.ts"
 import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
@@ -27,6 +28,8 @@ const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: ""
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
   return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], ...review }
 }
+
+type FilterChoice = { id: string; label: string; owner: string; short: string; tone: string; icon: string }
 
 type Refused = { code: string; message: string; explanation: string }
 
@@ -141,14 +144,20 @@ function assignedStep(row: WorkItem, work: Workspace) {
   return hidden?.subject ? step(hidden.subject, "reveal") : step(hidden?.label)
 }
 
-function summary(row: WorkItem, work: Workspace, detail = false, metric?: string) {
+function headline(row: WorkItem, work: Workspace, detail = false, metric?: string) {
   const { id, title, amount, status, tone, owner, attention } = row
   const reason = !work.active.versionedReveal && row.reveals?.length
     ? "Protected values are unavailable until this workspace supports version checks." : row.reason
   const initials = recordInitials(title)
+  const reference = row.coded || title.split(" · ").includes(id) ? "" : id
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
   return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
-    owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference: row.coded || title.split(" · ").includes(id) ? "" : id, ...assignedStep(row,work) }
+    owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference, ...assignedStep(row,work) }
+}
+
+function summary(row: WorkItem, work: Workspace, metric?: string) {
+  const shown = headline(row, work, false, metric)
+  return { ...shown, aside: shown.reference ? "" : row.aside ?? "", lane: row.lane ?? "" }
 }
 
 async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
@@ -284,14 +293,22 @@ export function queueInput(page: string, pin: string, id: string, raw: unknown):
 const viewLabels: Partial<Record<Presentation, string>> = { "list-detail": "List", table: "Table", board: "Board", calendar: "Calendar",
   timeline: "Timeline", gallery: "Gallery", map: "Places" }
 
+const paneViews = 3
+
 function viewChoices(list?: WorkList) {
-  return collectionSwitch(list?.shape ?? { kind: "collection" }, uiLimits(), view => ({ id: view, label: viewLabels[view] ?? view, owner: "", short: "", tone: "", icon: "" }),
-    builtCollectionViews.filter(view => view !== "table" || !!list?.table?.columns.length))
+  const limits = uiLimits()
+  return collectionSwitch(list?.shape ?? { kind: "collection" }, { ...limits, pills: Math.min(limits.pills, paneViews) }, view => ({ id: view, label: viewLabels[view] ?? view, owner: "", short: "", tone: "", icon: "" }),
+    builtCollectionViews.filter(view => view === "table" ? !!list?.table?.columns.length : view !== "board" || !!list?.lanes?.length))
 }
+
+const queueFilters = () => fixedOptions(uiLimits(), ...(["attention", "all"] as const).map(id => ({ id, label: id, owner: "", short: "", tone: "", icon: "" })) as [FilterChoice, FilterChoice])
+
+const permitted = (moves: readonly RecordTransition[], opened: ReadonlySet<string>, incomplete: boolean) => moves.map(move =>
+  !move.available || opened.has(move.id) ? move : { ...move, available: false, reason: incomplete ? "paused" : "unavailable" })
 
 export function unavailableQueue() {
   return { available: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), board: boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() }), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -307,7 +324,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const { size, title, accent } = work.page
   const start = Math.max(0, Math.min(Math.floor(offset / size), Math.ceil(matching.length / size) - 1) * size)
   const measure = metric && !metric.id.startsWith("view:") && !metric.id.startsWith("stage:") ? metric.id : undefined
-  const rows = matching.slice(start, start + size).map(r => summary(r,work,false,measure))
+  const rows = matching.slice(start, start + size).map(r => summary(r,work,measure))
   const selected = id ? list.rows.find(r => r.id === id) : undefined
   const incomplete = work.incomplete
   const offers = incomplete || (id && !selected) ? [] :
@@ -332,29 +349,34 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     await recordHistory(work,list,selected) : selected?.history ?? []
   const activity = !selected?.activity ? { activity: [], activityState: "", activityMore: false } : incomplete ? { activity: [], activityState: "unavailable", activityMore: false } :
     await objectActivity(work,selected.activity,selected.id,selected.fieldNames,locale,!!selected.guarded)
+  const layers = selected?.layers ? [await selected.layers()] : []
   const versioned = selected && versions ? await recordVersions(work,list,selected,locale).catch(() => []) : []
   const opened = new Set(offers.map(offer => offer.id))
   const lifecycle = selected?.lifecycle
-  const transitions = (lifecycle?.transitions ?? []).map(move => !move.available || opened.has(move.id) ? move :
-    { ...move, available: false, reason: incomplete ? "paused" : "unavailable" })
+  const transitions = permitted(lifecycle?.transitions ?? [], opened, incomplete)
+  const onPage = new Map(matching.slice(start, start + size).map(row => [row.id, row]))
+  const lanes = list.lanes ?? []
   const reveals = (selected?.reveals ?? []).flatMap((field, i) => opened.has("reveal-" + i) ? [{ id: field.property, label: field.label, value: "reveal-" + i }] : [])
   const result = {
     days: dayEntry(), stepNames: [...work.adapter.stepNames ?? []],
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
     sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
-    views: viewChoices(list),
+    views: viewChoices(list), filters: queueFilters(),
+    board: boardView({ lanes, rows: lanes.length ? rows : [], moves: new Map(!lanes.length ? [] : rows.map(({ id }) => { const row = onPage.get(id)!
+      return [id, permitted(row.moves ?? [], new Set(incomplete ? [] : row.offers.filter(offer => permit(work, offer.action, "record")).map(offer => offer.id)), incomplete)] })),
+      counts: new Map(incomplete ? [] : lanes.map(lane => [lane.id, matching.filter(row => row.lane === lane.id).length])) }),
     columns: list.table?.columns ?? [], table: rows.flatMap(row => list.table?.rows.filter(line => line.id === row.id) ?? []),
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
     metrics: incomplete ? [] : list.metrics,
     empty: query ? "No records match this search." : metric ? "No records match this view." : list.empty,
     emptyCode: query ? "search" : metric ? "view" : list.emptyCode ?? "",
-    detail: selected ? [{ ...summary(selected,work,true), waiting: selected.waiting ?? "",
+    detail: selected ? [{ ...headline(selected,work,true), waiting: selected.waiting ?? "",
       intake: !incomplete && selected.intake && permit(work,selected.intake.action,"import") ? selected.intake.label : "",
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
       evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
-      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], related: selected.related ?? [], reveals, versions: versioned, ...activity }] : [],
+      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], layers, related: selected.related ?? [], reveals, versions: versioned, ...activity }] : [],
     offers, stamp: await stamp(work,list,selected), basis: await digest([work.active.pin, page, id, selected?.version ?? 0]), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),

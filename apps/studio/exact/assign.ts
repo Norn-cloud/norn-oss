@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema"
-import { breaks, inOrder, placeGroup, score, type AssignBreak, type AssignCell, type AssignFix, type AssignGroup, type AssignProblem, type AssignResult, type AssignScore } from "./assign-plan.ts"
+import { breaks, inOrder, placeGroup, placeSeats, score, type AssignBreak, type AssignCell, type AssignFix, type AssignGroup, type AssignProblem, type AssignResult, type AssignScore } from "./assign-plan.ts"
 import type { AssignStep, GeneratedAssign } from "./assign-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
 import { apart, localeText, Missing, openWork, type OpenWork } from "./decide.ts"
@@ -17,10 +17,11 @@ const Place = Schema.Struct({ day: Whole, shift: Whole, starts: Whole, ends: Who
 const Named = Schema.Struct({ en: Text, ar: Text })
 const readList = <S extends Schema.Decoder<unknown>>(item: S, value: unknown): readonly S["Type"][] => Schema.decodeUnknownSync(Schema.Array(item))(value)
 
+const Ride = Schema.Struct({ day: Whole, shift: Whole })
 const Book = Schema.Struct({
-  site: Schema.Struct({ id: Text, name: Text, rest: Whole, nightShift: Whole, shifts: Schema.Array(Schema.Struct({ en: Text, ar: Text, starts: Whole, ends: Whole })), skillNames: Schema.Array(Named),
+  site: Schema.Struct({ id: Text, name: Text, rest: Whole, nightShift: Whole, lateFrom: Whole, nightMore: Whole, overtimeMore: Whole, shifts: Schema.Array(Schema.Struct({ en: Text, ar: Text, starts: Whole, ends: Whole })), skillNames: Schema.Array(Named),
     skills: Schema.Array(Schema.Struct({ person: Whole, skill: Whole })), away: Schema.Array(Schema.Struct({ person: Whole, day: Whole })), offs: Schema.Array(Schema.Struct({ person: Whole, weekday: Whole, shift: Whole })) }),
-  weeks: Schema.Array(Schema.Struct({ id: Text, monday: Text, firstDay: Whole, revision: Whole, stage: Text, places: Schema.Array(Place), proposal: Schema.Array(Cell), published: Schema.Array(Cell), gaps: Schema.Array(Whole),
+  weeks: Schema.Array(Schema.Struct({ id: Text, monday: Text, firstDay: Whole, revision: Whole, stage: Text, places: Schema.Array(Place), rides: Schema.Array(Ride), proposal: Schema.Array(Cell), published: Schema.Array(Cell), gaps: Schema.Array(Whole),
     gapReason: Text, returned: Text, by: Text, at: Text })),
   people: Schema.Array(Schema.Struct({ id: Text, number: Whole, name: Text, nameAr: Text, contract: Whole, most: Whole, nights: Whole })),
   wishes: Schema.Array(Schema.Struct({ person: Whole, want: Schema.Boolean, weekday: Schema.NullOr(Whole), shift: Schema.NullOr(Whole), strength: Whole })),
@@ -48,15 +49,15 @@ export type SchedulePlan = {
   title: string; people: number; places: number; schedule: ScheduleData; current: ScheduleOption; shown: ScheduleOption; options: ScheduleOption[]
   outcome: string; proved: boolean; phases: SchedulePhase[]; variables: number; integers: number; rows: number; entries: number; families: { rule: string; rows: number }[]; seconds: string; solves: number; engine: string; method: string; model: string
   conflict: ScheduleRule[]; irreducible: boolean; fixes: ScheduleFix[]; tradeoff: ChartData; problems: ScheduleRule[]
-  crew: { id: string; name: string; out: boolean }[]; most: number; reach: number; counts: number[]; rest: string
+  crew: { id: string; name: string; out: boolean }[]; most: number; reach: number; counts: number[]; rest: string; noRide: string; noBase: boolean; timedOut: boolean; nightMore: number; overMore: number
   canMake: boolean; canEdit: boolean; canSend: boolean; canPublish: boolean; canReturn: boolean; sentByYou: boolean; seesPay: boolean; paid: boolean; planable: boolean
 }
 export type ScheduleResult = { status: string; answer: string; cells: string; block: string; receipt: string; code: string; message: string; step: string; rule: ScheduleRule }
 type Answered = Partial<ScheduleResult> & { status: string }
 
-const nightBonus = 2000, overtimeBonus = 5000, weekMinutes = 10080
+const weekMinutes = 10080
 const openRow = "@open"
-const noRule = (): ScheduleRule => ({ key: "", rule: "", name: "", day: "", shift: "", skill: "", otherDay: "", otherShift: "", hours: "", limit: "", busy: false, count: 0 })
+export const noRule = (): ScheduleRule => ({ key: "", rule: "", name: "", day: "", shift: "", skill: "", otherDay: "", otherShift: "", hours: "", limit: "", busy: false, count: 0 })
 
 const wholeOf = (row: CellRow, key: string) => {
   const value = row.values[key]
@@ -85,7 +86,7 @@ async function bookOf(open: OpenWork, page: string): Promise<{ plan: GeneratedAs
   if (!people!.rows.length) throw new Missing("people")
   if (!weeks!.rows.length) throw new Missing("weeks")
   const currency = pay!.rows[0]?.values.currency
-  const ids = [...new Set(weeks!.rows.map(row => textOf(row, "sent_by")))].filter(id => /^user:[^\s]{1,250}$/.test(id)).sort().slice(0, 40)
+  const ids = [...new Set(weeks!.rows.flatMap(row => [textOf(row, "sent_by"), textOf(row, "published_by")]))].filter(id => /^user:[^\s]{1,250}$/.test(id)).sort().slice(0, 40)
   const names = ids.length ? await send("/api/work/people?" + ids.map(id => "id=" + encodeURIComponent(id)).join("&"), { cache: "no-store", credentials: "same-origin", redirect: "error",
     headers: { "x-norn-session": active.session, "x-norn-revision": active.revision } }).then(async response => {
     const value: unknown = response.ok ? await response.json() : null
@@ -93,10 +94,10 @@ async function bookOf(open: OpenWork, page: string): Promise<{ plan: GeneratedAs
   }).catch(() => ({})) : {}
   const skillNames = readList(Named, site.values.skill_names)
   return { plan, book: {
-    site: { id: site.id, name: textOf(site, "name"), rest: wholeOf(site, "rest"), nightShift: wholeOf(site, "night_shift"), shifts: readList(Schema.Struct({ en: Text, ar: Text, starts: Whole, ends: Whole }), site.values.shifts), skillNames,
+    site: { id: site.id, name: textOf(site, "name"), rest: wholeOf(site, "rest"), nightShift: wholeOf(site, "night_shift"), lateFrom: wholeOf(site, "late_from"), nightMore: wholeOf(site, "night_more"), overtimeMore: wholeOf(site, "overtime_more"), shifts: readList(Schema.Struct({ en: Text, ar: Text, starts: Whole, ends: Whole }), site.values.shifts), skillNames,
       skills: readList(Schema.Struct({ person: Whole, skill: Whole }), site.values.skills), away: readList(Schema.Struct({ person: Whole, day: Whole }), site.values.away), offs: readList(Schema.Struct({ person: Whole, weekday: Whole, shift: Whole }), site.values.offs) },
-    weeks: weeks!.rows.map(row => ({ id: row.id, monday: textOf(row, "monday"), firstDay: wholeOf(row, "first_day"), revision: wholeOf(row, "revision"), stage: textOf(row, "stage"), places: readList(Place, row.values.places),
-      proposal: readList(Cell, row.values.proposal), published: readList(Cell, row.values.published), gaps: readList(Whole, row.values.gaps), gapReason: textOf(row, "gap_reason"), returned: textOf(row, "return_reason"), by: textOf(row, "sent_by"), at: textOf(row, "sent_at") }))
+    weeks: weeks!.rows.map(row => ({ id: row.id, monday: textOf(row, "monday"), firstDay: wholeOf(row, "first_day"), revision: wholeOf(row, "revision"), stage: textOf(row, "stage"), places: readList(Place, row.values.places), rides: readList(Ride, row.values.rides),
+      proposal: readList(Cell, row.values.proposal), published: readList(Cell, row.values.published), gaps: readList(Whole, row.values.gaps), gapReason: textOf(row, "gap_reason"), returned: textOf(row, "return_reason"), by: textOf(row, textOf(row, "stage") === "published" ? "published_by" : "sent_by"), at: textOf(row, textOf(row, "stage") === "published" ? "published_at" : "sent_at") }))
       .sort((a, b) => a.firstDay - b.firstDay),
     people: people!.rows.map(row => ({ id: row.id, number: wholeOf(row, "number"), name: textOf(row, "name"), nameAr: textOf(row, "name_ar"), contract: wholeOf(row, "contract"), most: wholeOf(row, "most"), nights: wholeOf(row, "nights") })).sort((a, b) => a.number - b.number),
     wishes: wishes!.rows.filter(row => row.values.state === "confirmed").map(row => ({ person: wholeOf(row, "number"), want: row.values.wish === "want", weekday: maybe(row.values.weekday), shift: maybe(row.values.shift), strength: wholeOf(row, "strength") }))
@@ -143,12 +144,15 @@ export function problemOf(book: Book, week: Week, out: readonly string[], most: 
   const latest = (person: number) => Math.min(20160, ...(after?.published ?? []).filter(cell => cell.person === person).map(cell => after!.places[cell.place]!.starts + weekMinutes - site.rest))
   const paid = pay && book.people.every(person => pay.has(person.number)) ? pay : null
   const absent = book.people.filter(person => out.includes(String(person.number))).flatMap(person => [0, 1, 2, 3, 4, 5, 6, 7].map(day => ({ person: person.number, day })))
-  const last = before?.published.flatMap(cell => { const key = placeGroup(before.places[cell.place]!), at = week.places.findIndex(place => placeGroup(place) === key); return at < 0 ? [] : [{ person: cell.person, place: at }] }) ?? []
+  const seats = placeSeats(week.places), held = before ? placeSeats(before.places) : []
+  const last = before?.published.flatMap(cell => { const at = seats.indexOf(held[cell.place]!); return at < 0 ? [] : [{ person: cell.person, place: at }] }) ?? []
   return { people: book.people.map(({ number, contract, most, nights }) => ({ number, contract, most, nights, rate: paid?.get(number) ?? null, earliest: earliest(number), latest: latest(number) })),
     places: [...week.places], skills: [...site.skills], offs: [...site.offs], wishes: [...book.wishes],
     away: [...site.away.map(item => ({ person: item.person, day: item.day - week.firstDay })).filter(item => item.day >= 0 && item.day <= 7 && !out.includes(String(item.person))), ...absent],
-    base: week.published.length ? [...week.published] : last, locked: [], rest: site.rest, nightShift: site.nightShift, nightBonus, overtime: overtimeBonus, maxChanges: most < 0 ? null : most }
+    base: week.published.length ? [...week.published] : last, rest: site.rest, nightShift: site.nightShift, nightBonus: site.nightMore * 100, overtime: site.overtimeMore * 100, maxChanges: most < 0 ? null : most }
 }
+
+const stranded = (book: Book, week: Week) => week.places.findIndex(place => place.ends - place.day * 1440 > book.site.lateFrom && !week.rides.some(ride => ride.day === place.day && ride.shift === place.shift))
 
 const Answer = Schema.Struct({ week: Text, revision: Whole, places: Whole, token: Text, result: Text })
 type Kept = { token: string; result: AssignResult | null }
@@ -207,10 +211,10 @@ function sayGroup(group: AssignGroup, p: AssignProblem, say: Speaker): ScheduleR
 }
 
 const blankOption = (): ScheduleOption => ({ id: "", standing: "", gap: "", cost: "", costMore: "", costLess: "", changes: 0, refused: 0, wishes: 0, burden: 0, overtime: "0", open: 0, chosen: false, edited: false })
-const blank = (): SchedulePlan => ({ state: "missing", week: "", weeks: [], dates: [], stage: "", by: "", when: "", returned: "", gapReason: "", title: "", people: 0, places: 0,
+export const blankSchedule = (): SchedulePlan => ({ state: "missing", week: "", weeks: [], dates: [], stage: "", by: "", when: "", returned: "", gapReason: "", title: "", people: 0, places: 0,
   schedule: scheduleView({ rows: [], blocks: [], needs: [], closed: [], from: "2026-01-01", days: 7, today: "2026-01-01", locale: "en", adds: false }),
   current: blankOption(), shown: blankOption(), options: [], outcome: "", proved: false, phases: [], variables: 0, integers: 0, rows: 0, entries: 0, families: [], seconds: "", solves: 0, engine: "", method: "", model: "", conflict: [], irreducible: false, fixes: [],
-  tradeoff: chartData({ kind: "scatter", series: [], axes: [{ label: "", format: { style: "number" } }, { label: "", format: { style: "number" } }], points: [] }), problems: [], crew: [], most: -1, reach: 0, counts: [], rest: "",
+  tradeoff: chartData({ kind: "scatter", series: [], axes: [{ label: "", format: { style: "number" } }, { label: "", format: { style: "number" } }], points: [] }), problems: [], crew: [], most: -1, reach: 0, counts: [], rest: "", noRide: "", noBase: false, timedOut: false, nightMore: 0, overMore: 0,
   canMake: false, canEdit: false, canSend: false, canPublish: false, canReturn: false, sentByYou: false, seesPay: false, paid: false, planable: false })
 
 const percent = (gap: number) => gap === 0 ? "0%" : gap < 0.0001 ? "<0.01%" : (gap * 100).toFixed(2) + "%"
@@ -247,26 +251,28 @@ function drawSchedule(book: Book, week: Week, p: AssignProblem, cells: readonly 
 
 export function previewSchedule(text: string, raw: unknown): SchedulePlan {
   const ask = decodeStrict(AskSchema, raw)
-  if (!text) return blank()
+  if (!text) return blankSchedule()
   const book = readBook(text), week = pick(book, ask.week), { token, result } = readAnswer(ask.answer, week), pay = ratesFor(token), p = problemOf(book, week, ask.out, ask.most, pay), say = speaker(book, week, ask.locale)
   const { before, after } = neighbours(book, week), planable = !!before && !!after
   const cash = (minor: number) => apart(money(minor, book.currency || "USD"), ask.locale), cells = shownCells(ask, week, p, result), base = score(p, p.base), found = breaks(p, cells, week.stage === "sent" ? week.gaps : p.places.map((_, at) => at).filter(at => !cells.some(cell => cell.place === at)))
-  const own = (id: string, standing: string, gap: number, made: AssignScore, chosen: boolean, edited = false): ScheduleOption => {
+  const own = (id: string, standing: string, gap: number | null, made: AssignScore, chosen: boolean, edited = false): ScheduleOption => {
     const more = made.cost === null || base.cost === null ? 0 : made.cost - base.cost
-    return { id, standing, gap: percent(gap), cost: made.cost === null ? "" : cash(made.cost), costMore: more > 0 ? cash(more) : "", costLess: more < 0 ? cash(-more) : "", changes: made.changes, refused: made.refused, wishes: made.wishes, burden: made.burden,
+    return { id, standing, gap: gap === null ? "" : percent(gap), cost: made.cost === null ? "" : cash(made.cost), costMore: more > 0 ? cash(more) : "", costLess: more < 0 ? cash(-more) : "", changes: made.changes, refused: made.refused, wishes: made.wishes, burden: made.burden,
       overtime: hoursText(made.overtime), open: made.open, chosen, edited }
   }
   const point = /^c(\d{1,2})$/.exec(ask.chosen), at = point ? result?.tradeoff.find(item => item.changes === Number(point[1])) : undefined
   const named = result?.options.find(item => item.id === ask.chosen), edited = ask.cells !== "" && week.stage !== "sent"
   const amount = (aim: string, value: number) => !Number.isFinite(value) ? "—" : aim === "cost" ? cash(Math.round(value)) : aim === "overtime" ? hoursText(value) : String(Math.round(value * 1000) / 1000)
   const waiting = week.stage === "sent", mine = week.by === book.actor, can = (step: AssignStep) => book.can.includes(step), edit = can("send") && !waiting && planable
-  const usable = (fix: AssignFix) => fix.kind === "open" && !fix.where.length
+  const usable = (fix: AssignFix) => (fix.kind === "open" || fix.kind === "changes") && !fix.where.length
+  const noBase = week.stage === "open" && !p.base.length
+  const late = week.stage === "open" ? week.places[stranded(book, week)] : undefined
   const scale = 10 ** currencyDigits(book.currency || "USD")
   return {
     state: "ready", week: week.id, weeks: book.weeks.map(item => ({ id: item.id, label: localShortDate(item.monday, ask.locale) })), dates: book.weeks.flatMap(item => weekDays.map(day => ({ day: dateAfter(item.monday, day), week: item.id }))), stage: week.stage, by: book.names[week.by] ?? "", when: week.at ? localInstant(week.at, ask.locale) : "", returned: week.stage === "open" ? week.returned : "", gapReason: waiting ? week.gapReason : "",
     title: localShortDate(week.monday, ask.locale) + " – " + localShortDate(say.iso(6), ask.locale), people: book.people.length, places: week.places.length, schedule: drawSchedule(book, week, p, cells, found, ask, say, edit),
-    current: own("now", "", 0, base, !named && !at && !edited), shown: own(edited ? "own" : at ? ask.chosen : named?.id ?? "now", edited ? "" : at?.standing ?? named?.standing ?? "", named?.gap ?? 0, score(p, cells), true, edited),
-    options: (result?.options ?? []).map(item => own(item.id, item.standing, item.gap, score(p, item.cells), item === named && !edited)), outcome: result?.state ?? "", proved: !!result?.options.length && result.options.every(item => item.standing === "proved"),
+    current: own("now", "", 0, base, !named && !at && !edited), shown: own(edited ? "own" : at ? ask.chosen : named?.id ?? "now", edited ? "" : at?.standing ?? (named ? standingOf(named) : ""), at ? null : named?.gap ?? null, score(p, cells), true, edited),
+    options: (result?.options ?? []).map(item => own(item.id, standingOf(item), item.gap, score(p, item.cells), item === named && !edited)), outcome: result?.state ?? "", proved: !!result?.options.length && result.options.every(item => item.standing === "proved"),
     phases: (result?.options ?? []).flatMap(item => item.phases.map(phase => ({ option: item.id, aim: phase.aim, status: phase.status, figures: [{ id: "value", text: amount(phase.aim, phase.value) }, { id: "bound", text: amount(phase.aim, phase.bound) }, { id: "gap", text: percent(phase.gap) }, { id: "nodes", text: String(Math.max(0, phase.nodes)) }, { id: "seconds", text: phase.seconds.toFixed(2) }] }))),
     variables: result?.size.variables ?? 0, integers: result?.size.integers ?? 0, rows: result?.size.rows ?? 0, entries: result?.size.entries ?? 0, families: result?.size.families ?? [], seconds: result ? result.seconds.toFixed(1) : "", solves: result?.solves ?? 0,
     engine: result?.engine ?? "", method: result?.method ?? "", model: pay || !book.seesPay ? result?.model ?? "" : "",
@@ -276,12 +282,13 @@ export function previewSchedule(text: string, raw: unknown): SchedulePlan {
     tradeoff: chartData({ kind: "scatter", series: [{ id: "plan", label: ask.words.plan, tone: "indigo" }], axes: [{ label: ask.words.changes, format: { style: "number" }, whole: true }, { label: ask.words.cost, format: { style: "currency", currency: book.currency || "USD", digits: 0 } }],
       points: (result?.tradeoff ?? []).map(item => ({ id: "c" + item.changes, label: ask.words.plan, series: "plan", at: [item.changes, item.cost / scale] as const, shown: [String(item.changes), cash(item.cost)] as const, picked: item === at || (!edited && named?.score.changes === item.changes && named.score.cost === item.cost) })) }),
     problems: found.filter(item => item.rule !== "every_place_counted").map(item => sayBreak(item, p, say)), crew: book.people.map(person => ({ id: String(person.number), name: say.person(person.number), out: ask.out.includes(String(person.number)) })),
-    most: ask.most, reach: week.places.length, counts: Array.from({ length: week.places.length + 1 }, (_, i) => i), rest: hoursText(p.rest),
-    canMake: edit, canEdit: edit, canSend: edit && cells.length > 0 && (named !== undefined || at !== undefined || edited) && ask.out.length === 0, canPublish: can("publish") && waiting && !mine, canReturn: can("giveBack") && waiting,
+    most: ask.most, reach: week.places.length, counts: Array.from({ length: week.places.length + 1 }, (_, i) => i), rest: hoursText(p.rest), noRide: late ? say.day(late.day) + ", " + say.shift(late.shift) : "", nightMore: book.site.nightMore, overMore: book.site.overtimeMore, noBase, timedOut: result?.timedOut ?? false,
+    canMake: edit && !late && !noBase, canEdit: edit, canSend: edit && !late && cells.length > 0 && (named !== undefined || at !== undefined || edited) && ask.out.length === 0, canPublish: can("publish") && waiting && !mine, canReturn: can("giveBack") && waiting,
     sentByYou: waiting && mine, seesPay: book.seesPay, paid: base.cost !== null, planable,
   }
 }
 
+const standingOf = (item: AssignResult["options"][number]) => item.standing === "found" && item.phases[0]!.status === "Optimal" ? "first" : item.standing
 const sameFacts = (book: Book, text: string) => JSON.stringify({ ...book, names: {} }) === JSON.stringify({ ...readBook(text), names: {} })
 
 async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, payOnly: boolean): Promise<Answered> {
@@ -293,6 +300,7 @@ async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page:
     if (payOnly) return { status: "opened", answer: answer("") }
     if (!book.can.includes("send")) return { status: "denied", answer: "" }
     const problem = problemOf(book, week, ask.out, ask.most, ratesFor(token))
+    if (!problem.base.length || (week.stage === "open" && stranded(book, week) >= 0)) return { status: "stale", answer: "" }
     const response = await send("/api/work/assign", { method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error", headers: { "content-type": "application/json", "x-norn-session": open.active.session, "x-norn-revision": open.active.revision }, body: JSON.stringify(problem) })
     if (response.status === 409) return { status: "stale", answer: "" }
     if (response.status === 429) return { status: "busy", answer: "" }

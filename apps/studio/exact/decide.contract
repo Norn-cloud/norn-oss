@@ -358,7 +358,7 @@ component DecidePage
                   grid-row="2"
                 column gap="space.sm" min-width=0
                   text t("What do you want?") font="type.section" role="heading" aria-level=2
-                  OptionControl(options=Options(items=["@cost", "@served", "@changes"].map(g => Choice(owner="", short="", tone="", id=g, label=(g == "@cost" ? t("Cost") : g == "@served" ? t("Service") : t("Stability")), icon="")), pills=true), selected=goal, label=t("What do you want?"), pick=aim, tid="decide-goal")
+                  OptionControl(options=Options(items=["@cost", "@served", "@changes"].map(g => Choice(owner="", short="", tone="", id=g, label=(g == "@cost" ? t("Cost") : g == "@served" ? t("Service") : t("Stability")), icon="")), pills=true), selected=goal, label=t("What do you want?"), pick=aim, tabs=false, tid="decide-goal")
                   text goalName(goal) font="type.meta" color="ink.muted"
                 view class=Rule
                 column gap="space.md" min-width=0
