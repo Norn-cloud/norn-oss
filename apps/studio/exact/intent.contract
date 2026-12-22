@@ -76,7 +76,7 @@ component StudioOptions
       else if field.options.length <= 3 or (direct and field.options.length <= 6)
         PillSwitch(items=field.options.map(o => pill(o.id, o.label)), selected=value, label=field.label, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`)
       else
-        OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note="")), selected=value, label=field.label, empty=chooseLabel(locale), entry=true, optional=false, typed=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`)
+        OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note="", look=[])), selected=value, label=field.label, empty=chooseLabel(locale), entry=true, optional=false, typed=false, busy=busy, hintId=describedBy, pick=choose, tid=`studio-choice-${field.key}`)
 
 shape CompanyTerm
   key: string
