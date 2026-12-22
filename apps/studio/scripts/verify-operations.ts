@@ -306,7 +306,8 @@ async function follow(host: string, who: Identity, path: string, origin = host) 
       await new Promise<void>(done => { wake = done; setTimeout(done, 100) })
     }
   }
-  return { texts, until, ended: () => ended, close: () => socket.close() }
+  const caughtUp = () => socket.send(JSON.stringify({ type: "catchUp", id: "c1" }))
+  return { texts, until, caughtUp, ended: () => ended, close: () => socket.close() }
 }
 
 async function checkLive(host: string, collector: Identity, reviewer: Identity, delegate: Identity, outsider: Identity) {
@@ -331,7 +332,10 @@ async function checkLive(host: string, collector: Identity, reviewer: Identity, 
   await new Promise(done => setTimeout(done, 1_100))
   const seen = rotated.texts.length
   await report(host, collector, order, "report-live-v1", 500000, "PO-7790 deposit")
-  await watcher.until(() => watcher.texts.some(text => text.includes("report-live-v1") || text.includes("500000")), "Another person's change did not arrive")
+  watcher.caughtUp()
+  await watcher.until(() => watcher.texts.some(text => text.includes('"type":"caughtUp"')), "A follower was never told it is caught up")
+  const told = watcher.texts.findIndex(text => text.includes('"type":"caughtUp"'))
+  assert(watcher.texts.slice(0, told).some(text => text.includes("report-live-v1") || text.includes("500000")), "Another person's change did not arrive before the follower was caught up")
   await rotated.until(() => rotated.ended() !== null, "A rotated session kept its live connection")
   assert(rotated.ended() === 4401 && rotated.texts.length === seen, "A rotated session received another person's change")
   for (const connection of [watcher, denied, unlisted]) connection.close()
