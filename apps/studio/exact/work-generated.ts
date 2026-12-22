@@ -275,6 +275,12 @@ function transitionFor(object: GeneratedObject, action: GeneratedAction) {
   return object.lifecycle?.transitions.find(item => item.action === name)
 }
 
+function settles(object: GeneratedObject, action: GeneratedAction) {
+  const own = action.bindings.find(item => item.mode !== "produce" && item.objectType === object.type)?.name, status = statusKey(object)
+  return !!own && !!status && action.needs.some(need => need.binding === own && need.property === status && need.value !== null && !need.not) &&
+    action.saved.some(item => item.binding === own && item.property === status && action.input.some(input => input.key === item.input && inner(input.type).kind === "enum"))
+}
+
 const refKey = (binding: string) => "x_ref_" + binding
 const inputKind = (input: GeneratedInput) => inner(input.type).kind
 
@@ -689,7 +695,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
   }
   return {
     action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields, limit, ...row ? { changes } : {},
-    ...(row ? !transition && !action.moves.some(move => move.binding === own?.name && !move.back) && action.id !== object.primary : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
+    ...(row ? !transition && !action.moves.some(move => move.binding === own?.name && !move.back) && !settles(object, action) && action.id !== object.primary : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
     ...object.primary === action.id ? { primary: true } : {},
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },
@@ -792,10 +798,11 @@ export function toldApart(object: GeneratedObject, items: readonly WorkItem[], r
   return !best ? [...items] : items.map(entry => best.told.has(entry.id) ? { ...entry, apart: best.told.get(entry.id)! } : entry)
 }
 
-function turnOf(object: GeneratedObject, state: string, tasks: readonly Offer[], waiting: readonly string[]): { kind: DetailTurn; step: string } {
+function turnOf(object: GeneratedObject, actions: readonly GeneratedAction[], state: string, tasks: readonly Offer[], waiting: readonly string[]): { kind: DetailTurn; step: string } {
   if (roundOf(object.path, state) === "resting") return { kind: "done", step: "" }
   if (!tasks.length) return { kind: waiting.length ? "other" : "", step: waiting[0] ?? "" }
-  return { kind: tasks.length > 1 && !!object.path && !object.path.starts.includes(state) ? "decide" : "mine", step: (tasks.find(offer => offer.primary) ?? tasks[0]!).label }
+  const choice = tasks.some(offer => actions.some(action => action.id === offer.action && settles(object, action)))
+  return { kind: choice || tasks.length > 1 && !!object.path && !object.path.starts.includes(state) ? "decide" : "mine", step: (tasks.find(offer => offer.primary) ?? tasks[0]!).label }
 }
 
 function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
@@ -826,6 +833,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     const onward = walked(object.path, state), to = onward[onward.indexOf(state) + 1]
     const ahead = tasks.filter(offer => actions.some(action => action.id === offer.action && (transitionFor(object, action)?.to === to || action.moves.some(move => move.to === to && action.bindings.some(binding => binding.name === move.binding && binding.objectType === object.type)))))
     if (to && ahead.length === 1) ahead[0]!.primary = true
+    else if (tasks.length === 1) tasks[0]!.primary = true
   }
   const attention = tasks.length > 0 && roundOf(object.path, state) !== "resting"
   const amountField = money_(object)
@@ -854,7 +862,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale),
     ...shared.dated ? { when: whenOf(shared.dated, row, offers, context) } : {},
-    layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks.find(offer => offer.primary) ?? tasks[0] ?? offers[0])?.action), turnOf(object, state, tasks, waiting), state, context, rowsOf),
+    layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks.find(offer => offer.primary) ?? tasks[0] ?? offers[0])?.action), turnOf(object, actions, state, tasks, waiting), state, context, rowsOf),
     activity: object.type, ...steps, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }
