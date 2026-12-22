@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { formatDay, formatNumeric, gridData, gridKind, nextSort, sortOrder, type GridSource } from "../exact/grid.ts"
+import { formatDay, formatNumeric, gridData, gridKind, gridRanks, nextSort, sortOrder, type GridSource } from "../exact/grid.ts"
 
 function random(seed: number) {
   let s = seed >>> 0
@@ -108,6 +108,19 @@ test("every sort is a stable permutation ordered by its column", () => {
       }
     }
   }
+})
+
+test("column ranks order rows exactly as the grid sorts them, with equal values sharing a rank", () => {
+  const source = orders(500, 21)
+  const ranks = gridRanks(source)
+  source.columns.forEach((column, at) => {
+    if (column.sortable === false) return
+    const byRank = source.rows.map((_, i) => i).sort((a, b) => ranks[a]![at]! - ranks[b]![at]! || a - b)
+    expect(byRank).toEqual([...sortOrder(source, column.id, "asc")])
+  })
+  const tied = gridRanks({ columns: [{ id: "n", label: "N", kind: "number" }], rows: [3, 1, 3].map((n, i) => ({ key: "k" + i, values: { n } })) })
+  expect(tied).toEqual([[1], [0], [1]])
+  expect(gridRanks({ ...source, rows: [] })).toEqual([])
 })
 
 test("100k rows sort once and page by slicing the cached order", () => {

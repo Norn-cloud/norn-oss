@@ -140,6 +140,21 @@ export function sortOrder(source: GridSource, sortBy: string, dir: SortDir) {
   return order
 }
 
+export function gridRanks(source: GridSource) {
+  checkSource(source)
+  const ranks = source.rows.map(() => [] as number[])
+  for (const column of source.columns) {
+    let rank = 0, last: Key = null
+    sortOrder(source, column.id, "asc").forEach((row, i) => {
+      const key = sortKey(column, source.rows[row]!.values[column.id])
+      if (i > 0 && key !== last) rank++
+      last = key
+      ranks[row]!.push(rank)
+    })
+  }
+  return ranks
+}
+
 export function gridData(source: GridSource, options: GridOptions): GridData {
   checkSource(source)
   if (!Number.isInteger(options.limit) || options.limit < 1) throw RangeError("Grid limit must be a positive whole number")
