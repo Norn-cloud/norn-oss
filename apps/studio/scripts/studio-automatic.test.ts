@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { automaticSteps, projectAutomaticSteps, stepStart, stepTitle, waits } from "../exact/automatic-steps.ts"
 import { stepPlace } from "./studio-automatic.ts"
 
@@ -33,4 +35,16 @@ test("a step in a declared area opens its action, and an unknown step opens noth
   const project = { apps: [], objects: [], duties: [], domains: [{ namespace: "till", declarations: [{ kind: "action", id: "settle" }] }] } as unknown as Parameters<typeof stepPlace>[0]["project"]
   expect(stepPlace({ dir: "", project }, step)).toEqual({ app: "", section: "declarations", item: "till/action/settle" })
   expect(stepPlace({ dir: "", project: { ...project, domains: [] } }, step)).toBeUndefined()
+})
+
+test("the page receives exactly the fields its shape declares", async () => {
+  const me = { user: { id: "sam" }, organization: { id: "org", role: "member" }, environmentId: "dev" }
+  const pin = JSON.stringify({ org: "org", env: "dev", user: "sam", role: "member" })
+  const result = await automaticSteps(async path => Response.json(path === "/api/me" ? me : { version: 1, admitted: true, receiptSha256: "a".repeat(64), artifacts }), pin)
+  const contract = readFileSync(join(import.meta.dir, "../exact/app-automation.contract"), "utf8")
+  const shape = (name: string) => contract.split("shape " + name + "\n")[1]!.split("\n\n")[0]!.split("\n").map(line => line.trim().split(":")[0]!).sort()
+  expect(Object.keys(result).sort()).toEqual(shape("AutomaticSteps"))
+  expect(result.steps).toHaveLength(4)
+  for (const step of result.steps) expect(Object.keys(step).sort()).toEqual(shape("AutomaticStep"))
+  expect(result.apps).toEqual([{ id: "till", label: "Till" }])
 })

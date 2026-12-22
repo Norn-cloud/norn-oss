@@ -66,5 +66,6 @@ export function stepStart(step: AutomaticStep): string {
 
 export async function automaticSteps(send: Parameters<typeof workspace>[0], pin: string) {
   const steps = await installedProjection(send, pin, projectAutomaticSteps)
-  return { pin, steps, apps: [...new Map(steps.map(step => [step.domain, step.app]))].map(([id, label]) => ({ id, label })) }
+  return { pin, steps: steps.map(({ app: _app, action: _action, ...step }) => step),
+    apps: [...new Map(steps.map(step => [step.domain, step.app]))].map(([id, label]) => ({ id, label })) }
 }
