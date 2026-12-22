@@ -852,7 +852,7 @@ export const messages = {
   "+{count} more": "+{count} أخرى",
   "Apps and pages": "التطبيقات والصفحات",
   "Back to pages": "العودة إلى الصفحات",
-  "{count} waiting": "{count} بانتظارك",
+  "Needs your attention: {count}": "يحتاج إلى انتباهك: {count}",
   "{name}, choose a page": "{name}، اختر صفحة",
   "Close search": "إغلاق البحث",
   "Test": "اختبار",
