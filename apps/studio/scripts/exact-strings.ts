@@ -1136,7 +1136,6 @@ export const messages = {
   "Change sample person": "تغيير الشخص التجريبي",
   "Saved dashboards": "لوحات المعلومات المحفوظة",
   "Local sample": "عيّنة محلية",
-  "Choose a person": "اختر شخصًا",
   "Switch people in Settings to try another part of the workflow.": "بدّل الشخص من الإعدادات لتجربة جزء آخر من سير العمل.",
   "Build apps and workflows in Studio": "أنشئ التطبيقات ومسارات العمل في الاستوديو",
   "Enter records and submit work for review": "أدخل السجلات وأرسل العمل للمراجعة",
