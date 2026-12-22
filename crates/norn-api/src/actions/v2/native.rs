@@ -183,6 +183,25 @@ fn installed<E: SqlEngine>(
     Ok(retained)
 }
 
+pub(crate) fn binding_types<E: SqlEngine>(
+    host: &DevHost<E>,
+    action_id: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let _epoch = host.definition_read()?;
+    let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+    let cell = host.cell()?;
+    let retained = installed(&mut mount, &cell, None)?;
+    let contract = retained
+        .actions
+        .get(action_id)
+        .and_then(|(_, action)| crate::actions::timers::v2_contract(action));
+    Ok(contract
+        .into_iter()
+        .flat_map(|contract| contract.bindings)
+        .map(|binding| (binding.name, binding.object_type.0))
+        .collect())
+}
+
 pub(crate) fn call_pinned<E: SqlEngine>(
     host: &DevHost<E>,
     hosted: &super::HostedCell,
