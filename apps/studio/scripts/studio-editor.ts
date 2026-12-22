@@ -125,10 +125,10 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
   }
   const previous = history.find(h => String(h.revision) === id)
   if (previous) {
-    f.heading("Release " + id,previous.titles.join(" · "))
+    f.heading("Release " + id,"")
     f.panel.releaseGroups = [releaseGroup("Published",[previous.at]),releaseGroup("Definition receipt",[previous.receipt],"receipt")]
     const check = store.applied(previous.revision)
-    if (check) f.panel.releaseGroups.push(releaseGroup("Checked",[check.at]),releaseGroup("Records checked",[check.snapshot],"receipt"))
+    f.panel.releaseGroups.push(...(check ? [releaseGroup("Checked",[check.at]),releaseGroup("Records checked",[check.snapshot],"receipt")] : []),releaseGroup("Contents",previous.titles))
     if (previous.revision < live.revision) {
       f.note("Restoring copies the earlier apps to your draft. Current assignments are retained where compatible. Stored records stay in place.")
       f.action("restore","Restore to draft",() => {
