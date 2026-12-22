@@ -130,11 +130,14 @@ test("every build keeps one app id, so saved choices survive a release", () => {
 })
 
 test("an app passes its pages to workNavigation and lands on the attention queue", () => {
-  const page = (id: string, space: string) => ({ id, title: id, accent: "indigo", space, icon: "list" })
-  const model = workNavigation([page("claims", "Finance"), page("refunds", "Finance"), page("visits", "Field")], true)
-  expect(model.spaces.map(space => space.id)).toEqual(["inbox", "group-claims", "group-visits", "studio"])
-  expect(model.workspaces.map(space => [space.id, space.home])).toEqual([["inbox", "@inbox"], ["group-claims", "claims"], ["group-visits", "visits"]])
-  expect(model.workspaces[0]!.pages.map(item => item.id)).toEqual(["@inbox", "claims", "refunds", "visits"])
+  const page = (id: string, app: string) => ({ id, title: id, accent: "indigo", app, icon: "list" })
+  const app = (id: string, space: string) => ({ id, label: id, icon: "" as const, space })
+  const space = (id: string) => ({ id, label: id, icon: "" })
+  const model = workNavigation([page("claims", "finance"), page("refunds", "finance"), page("visits", "field")],
+    { spaces: [space("office"), space("empty"), space("road")], apps: [app("finance", "office"), app("unread", "empty"), app("field", "road")] }, true)
+  expect(model.spaces.map(space => space.id)).toEqual(["office", "road", "studio"])
+  expect(model.workspaces.map(space => [space.id, space.home])).toEqual([["office", "@inbox"], ["road", "visits"]])
+  expect(model.workspaces[0]!.pages.map(item => item.id)).toEqual(["@inbox", "claims", "refunds"])
   expect(readFileSync(join(dir, "operations.ts"), "utf8")).toContain('workHome: workApps.length ? "@inbox" : ""')
 })
 
@@ -161,7 +164,7 @@ test("every Studio page has its own address and unsaved edits hold their place",
 
 test("built-in workspace names are translated and company names are not", () => {
   const app = read("app.contract")
-  expect(app).toContain('id == "inbox" and label == "My work" ? t("My work") : id == "studio" and label == "Studio" ? t("Studio") : label')
+  expect(app).toContain('id == "work" and label == "Work" ? t("Work") : id == "studio" and label == "Studio" ? t("Studio") : label')
   expect(app).not.toContain("spaces=identity.spaces")
 })
 
