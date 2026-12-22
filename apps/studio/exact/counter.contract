@@ -116,7 +116,7 @@ component CounterItem
       :focus-visible
         outline="focus.ring solid rail.focus" outline-offset="focus.ring"
       :disabled
-        background-color="action.inactive" box-shadow="none" cursor="default"
+        background-color="action.inactive" box-shadow="none"
       row align-items="flex-start" justify-content="space-between" gap="space.sm" min-width=0
         Identity(mark=good.mark, size="card")
         if good.taken > 0
@@ -499,7 +499,7 @@ component CounterPage
           if r.step == "hold"
             basket = false
           if r.step == "resume"
-            visit(page.replace("-held", ""), "")
+            visit(page.replaceAll("-held", ""), "")
           refresh base
         else if r.status == "refused" and r.rule == "over_discount_limit"
           over = true
@@ -559,8 +559,10 @@ component CounterPage
                       text view.sale.total font="type.stat" font-variant-numeric="tabular-nums"
                     button class=PrimaryAction min-height="segment.compact" align-self="center" press=openBasket disabled=(view.sale.units == 0) testId="counter-view-sale"
                       text t("View sale")
+            if !compact
+              view width="space.hair" flex-shrink=0 background-color="line.hairline" aria-hidden=true
             if !compact or basket
-              scroll width=(compact ? "100%" : "22.5rem") flex-shrink=0 min-height=0 min-width=0 background-color="surface.island" border-inline-start-width=(compact ? "0" : "space.hair") border-inline-start-style="solid" border-inline-start-color="line.hairline"
+              scroll width=(compact ? "100%" : "22.5rem") flex-shrink=0 min-height=0 min-width=0 background-color="surface.island"
                 column gap="space.lg" padding="space.xl" min-width=0 box-sizing="border-box"
                   if compact
                     button class=PillAction align-self="flex-start" press=closeBasket testId="counter-basket-back"
