@@ -166,6 +166,19 @@ async function boot(scratch, extra) {
   return { child, request, good, write }
 }
 
+async function settle(pid) {
+  const [began, start] = [now(), cpuMs(pid)]
+  let [last, quiet, spent] = [start, 0, 0]
+  while (quiet < 3 && now() - began < 300_000) {
+    await Bun.sleep(1000)
+    const next = cpuMs(pid)
+    quiet = next - last < 20 ? quiet + 1 : 0
+    if (quiet === 0) spent = now() - began
+    last = next
+  }
+  return { cpuMs: round(last - start), wallMs: round(spent) }
+}
+
 async function stop(child) {
   child.kill("SIGTERM")
   await child.exited
@@ -242,6 +255,8 @@ async function measure(count) {
     running = await boot(scratch, "\n    memo: T.option(T.text({ maxBytes: 64 })),")
     out.reopenMs = round(now() - reopened)
     ;({ child, request, good, write } = running)
+    out.reopenedReadMs = round((await good(reads.page)).wall)
+    out.settled = await settle(child.pid)
     await phase(out.revised, true)
     const writes = []
     for (let turn = 0; turn < 200; turn++) writes.push((await add()).wall)
