@@ -1,0 +1,479 @@
+use glyph, IconSmall, IconControl from "./controls.contract"
+use OptionPicker, PickItem from "./registry.contract"
+use StudioInput, StudioIntent, StudioPress, StudioLink, StudioText, FieldProblem from "./intent.contract"
+use ExpressionDrawer from "./expression.contract"
+
+shape Said
+  en: string
+  ar: string
+
+shape ActionCheck
+  id: string
+  kind: string
+  name: Said
+  requirement: Said
+  reason: Said
+  app: string
+  section: string
+  item: string
+
+shape ActionPart
+  id: string
+  group: string
+  label: Said
+  detail: Said
+
+shape ActionPerson
+  id: string
+  label: Said
+
+shape ActionOverview
+  item: string
+  label: string
+  people: ActionPerson[]
+  checks: ActionCheck[]
+  parts: ActionPart[]
+
+shape RuleChoice
+  id: string
+  label: string
+  detail: string
+  next: string
+
+shape RuleWord
+  id: string
+  text: string
+  label: string
+  value: string
+  choices: RuleChoice[]
+  literal: string
+  typed: string
+  template: string
+  unit: string
+
+shape RuleLine
+  id: string
+  depth: number
+  lead: string
+  join: RuleWord[]
+  words: RuleWord[]
+  branch: string
+  branches: RuleChoice[]
+  add: RuleChoice[]
+  remove: string
+
+shape RuleAdd
+  id: string
+  label: string
+  choices: RuleChoice[]
+
+shape RuleView
+  key: string
+  kind: string
+  summary: string
+  error: string
+  lines: RuleLine[]
+  adds: RuleAdd[]
+  start: RuleChoice[]
+  refs: string[]
+
+shape RuleSet
+  rules: RuleView[]
+
+shape RuleValue
+  value: string
+  error: string
+
+fn spoken(text: Said, locale: string): string = locale == "ar" ? text.ar : text.en
+
+fn partGroup(id: string): string = id == "guards" ? t("Rule") : id == "bindings" ? t("Record") : id == "inputs" ? t("Input") : id == "writes" ? t("Change") : id == "links" ? t("Link") : id == "ownedRows" ? t("Rows") : id == "timers" ? t("Timer") : id == "transfers" ? t("Transfer") : t("Connector command")
+
+fn partTitle(id: string): string = id == "bindings" ? t("Records") : id == "inputs" ? t("Inputs") : id == "writes" ? t("Changes") : id == "links" ? t("Links") : id == "ownedRows" ? t("Rows") : id == "timers" ? t("Timers") : id == "transfers" ? t("Transfers") : t("Connector commands")
+
+fn checkState(outcome: string, stopped: string, ids: string, id: string): string = outcome == "allowed" ? "passed" : outcome != "blocked" or stopped == "" ? "" : id == stopped ? "stopped" : (match ids.split("|" + stopped + "|").at(0) { case some(prefix) => prefix + "|", case none => "" }).includes("|" + id + "|") ? "passed" : "waiting"
+
+component RuleWordPick
+  props
+    word: RuleWord
+    anchor: string
+    change: action
+    typing: action
+    busy: bool
+  action picked(id: string)
+    match first(word.choices.filter(c => c.id == id))
+      case some(choice)
+        change(choice.next)
+      case none
+        typing(word.template, word.literal, id)
+  view
+    row align-items="center" gap="space.sm" min-width=0 max-width="100%"
+      row min-width=0 max-width="100%" border-radius="rail.radius" background-color="surface.well"
+        OptionPicker(items=word.choices.map(c => PickItem(id=c.id, label=c.label, note=c.detail)), selected=word.value, label=word.label, empty=word.text, entry=true, optional=false, typed=(word.literal != ""), busy=busy, hintId="", pick=picked, tid=("rule-word-" + anchor + "-" + word.id))
+      if word.unit != ""
+        text word.unit font="type.row" color="ink.primary" overflow-wrap="anywhere"
+
+component RuleAddPick
+  props
+    choices: RuleChoice[]
+    label: string
+    empty: string
+    change: action
+    busy: bool
+    tid: string
+  action picked(id: string)
+    match first(choices.filter(c => c.id == id))
+      case some(choice)
+        change(choice.next)
+      case none
+        focus(tid + "-trigger")
+  view
+    OptionPicker(items=choices.map(c => PickItem(id=c.id, label=c.label, note=c.detail)), selected="", label=label, empty=empty, entry=true, optional=false, typed=false, busy=busy, hintId="", pick=picked, tid=tid)
+
+component RuleField
+  props
+    field: StudioInput
+    value: string
+    rule: RuleView
+    problem: string
+    typeWord: action
+    lead: string
+    changeValue: action
+    busy: bool
+    locale: string
+  state formula = false
+  derive wording = rule.kind == "sentence" or rule.kind == "start" or rule.kind == "value"
+  derive anchor = "rule-word-" + field.key + "-"
+  action typing(template: string, literal: string, text: string)
+    typeWord(field.index, template, literal, text)
+  action change(next: string)
+    typeWord(field.index, "", "", "")
+    changeValue(field.index, next)
+  action begin(next: string)
+    change(next)
+    focus(anchor + "c/field-trigger")
+  action write(index: number, next: string)
+    changeValue(index, next)
+  action removeLine(next: string)
+    change(next)
+    focus("rule-add-" + field.key + "-and-trigger")
+  action showFormula
+    typeWord(field.index, "", "", "")
+    formula = !formula
+  view
+    column gap="space.lg" min-width=0 direction=(locale == "ar" ? "rtl" : "ltr") testId=("rule-" + field.key)
+      if formula or !wording
+        if rule.summary != ""
+          text (lead + " " + rule.summary) font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0 testId="rule-summary"
+        ExpressionDrawer(field=StudioInput(field, hint=(field.hint.startsWith("!") ? field.hint : "")), value=value, changeValue=write, busy=busy, locale=locale)
+      else if rule.kind == "start"
+        row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
+          text lead font="type.row" color="ink.primary" overflow-wrap="anywhere"
+          row min-width=0 max-width="100%" border-radius="rail.radius" background-color="surface.well"
+            RuleAddPick(choices=rule.start, label=t("What to check"), empty=t("choose what to check"), change=begin, busy=busy, tid=("rule-start-" + field.key))
+      else
+        for line in rule.lines key=line.id
+          row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0 padding-inline-start=(line.depth == 0 ? "0" : line.depth == 1 ? "rule.nest" : "rule.nestDeep")
+            if line.id == "c" or line.id == "c.0" or line.id == "v"
+              text lead font="type.row" color="ink.primary" overflow-wrap="anywhere"
+            for word in line.join key=word.id
+              RuleWordPick(word=word, anchor=field.key, change=change, typing=typing, busy=busy)
+            for word in line.words key=word.id
+              if word.label == ""
+                text word.text font="type.row" color="ink.primary"
+              else
+                RuleWordPick(word=word, anchor=field.key, change=change, typing=typing, busy=busy)
+            if line.add.length > 0
+              RuleAddPick(choices=line.add, label=t("Add to this group"), empty=t("Add to this group"), change=change, busy=busy, tid=("rule-add-" + field.key + "-" + line.id))
+            if line.branches.length > 0 or line.remove != ""
+              row gap="space.sm" align-items="center" min-width=0
+                if line.branches.length > 0
+                  RuleAddPick(choices=line.branches, label=(t("Group with another condition") + " · " + line.branch), empty=("+ " + line.branch), change=change, busy=busy, tid=("rule-branch-" + field.key + "-" + line.id))
+                if line.remove != ""
+                  button class=StudioLink press=removeLine(line.remove) disabled=busy aria-label=(t("Remove condition") + " · " + line.words.map(w => w.text).join(" ")) title=t("Remove condition") testId=("rule-remove-" + line.id)
+                    image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
+      if !formula and wording and (problem != "" or field.hint.startsWith("!"))
+        text (problem != "" ? problem : field.hint) font="type.meta" color="ink.rose" role="status" overflow-wrap="anywhere"
+      row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0
+        if !formula
+          for entry in rule.adds key=entry.id
+            RuleAddPick(choices=entry.choices, label=(t("Add") + " · " + entry.label), empty=("+ " + entry.label), change=change, busy=busy, tid=("rule-add-" + field.key + "-" + entry.id))
+        if wording
+          button class=StudioLink press=showFormula disabled=busy aria-pressed=formula testId=("rule-formula-" + field.key)
+            text (formula ? t("Back to the sentence") : t("Edit as formula")) font="type.meta" color="ink.muted"
+        else if rule.kind == "formula"
+          text t("This rule is written as a formula. A sentence cannot say it exactly.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
+component RuleMessage
+  props
+    field: StudioInput
+    message: StudioInput
+    changeValue: action
+    busy: bool
+    locale: string
+  derive creating = field.value == "+"
+  action picked(id: string)
+    changeValue(field.index, id)
+  view
+    row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0 direction=(locale == "ar" ? "rtl" : "ltr")
+      text t("and say") font="type.row" color="ink.primary"
+      row min-width=0 max-width="100%" border-radius="rail.radius" background-color="surface.well"
+        OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=(o.id == "+" ? t("Write a new message") : o.label), note="")), selected=field.value, label=t("Message"), empty=t("choose a message"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=picked, tid="rule-message")
+      if creating
+        input class=StudioText value=message.value input=changeValue(message.index) aria-label=t("New message") placeholder=t("What people see when this is refused") disabled=busy id="studio-input-message" aria-invalid=message.hint.startsWith("!") aria-describedby=(message.hint.startsWith("!") ? "studio-problem-message" : "") testId="studio-field-message" flex=1 min-width="rule.message"
+        FieldProblem(name="message", hint=message.hint)
+
+component RulePhrase
+  props
+    intent: StudioIntent
+    problem: string
+    changeValue: action
+    busy: bool
+    locale: string
+  view
+    column gap="space.lg" min-width=0 direction=(locale == "ar" ? "rtl" : "ltr") testId="rule-phrase"
+      row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
+        for word in intent.words key=word.id
+          match first(word.input)
+            case some(field)
+              PhraseWord(field=field, text=word.text, changeValue=changeValue, busy=busy, tid=("phrase-" + word.id))
+              if word.suffix != "" and word.suffix != "."
+                text word.suffix font="type.row" color="ink.primary"
+            case none
+              if word.text != "."
+                text (word.text + word.suffix) font="type.row" color="ink.primary" overflow-wrap="anywhere"
+      for field in intent.fields.filter(f => f.key == "label") key=field.key
+        row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
+          text t("and say") font="type.row" color="ink.primary"
+          input class=StudioText value=field.value input=changeValue(field.index) aria-label=t("Message") placeholder=t("What people see when this is refused") disabled=busy id="studio-input-label" aria-invalid=(problem != "") aria-describedby=(problem == "" ? "" : "studio-problem-label") testId="studio-field-label" flex=1 min-width="rule.message"
+          FieldProblem(name="label", hint=("! " + problem))
+      if intent.warning != ""
+        text intent.warning font="type.meta" color="ink.amber" role="status" overflow-wrap="anywhere"
+      if intent.add.length > 0
+        row gap="space.md" flex-wrap="wrap" align-items="center"
+          for entry in intent.add key=entry.id
+            button class=StudioLink press=changeValue(entry.index, entry.value) disabled=busy testId=("add-" + entry.id)
+              image glyph("plus") class=IconSmall color="ink.muted" aria-hidden=true
+              text entry.label font="type.row" color="ink.primary"
+
+component PhraseWord
+  props
+    field: StudioInput
+    text: string
+    changeValue: action
+    busy: bool
+    tid: string
+  action picked(id: string)
+    changeValue(field.index, id)
+  view
+    row min-width=0 max-width="100%" border-radius="rail.radius" background-color="surface.well"
+      if field.options.length > 0
+        OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=(o.id == field.value ? text : o.label), note="")), selected=field.value, label=field.label, empty=text, entry=true, optional=false, typed=false, busy=busy, hintId="", pick=picked, tid=tid)
+      else
+        input class=StudioText value=field.value input=changeValue(field.index) aria-label=field.label placeholder=text disabled=busy testId=("studio-field-" + field.key) width="rule.literal"
+
+component RuleBoard
+  props
+    overview: ActionOverview
+    groups: string[]
+    selected: string
+    fields: StudioInput[]
+    rules: RuleView[]
+    problem: string
+    typeWord: action
+    failure: string
+    editing: bool
+    outcome: string
+    stopped: string
+    busy: bool
+    canSave: bool
+    modified: bool
+    pick: action
+    cancel: action
+    visit: action
+    run: action
+    changeValue: action
+    locale: string
+  derive ordered = groups.filter(g => g == "guards").concat(groups.filter(g => g != "guards"))
+  derive guards = overview.item + "/guards/"
+  derive creating = selected == guards + "+"
+  derive fresh = creating and overview.checks.filter(c => c.id == stopped).length == 0 ? [stopped] : []
+  derive ids = "|" + overview.checks.filter(c => c.kind != "always").map(c => c.id).concat(fresh).concat(overview.checks.filter(c => c.kind == "always").map(c => c.id)).join("|") + "|"
+  action add(id: string)
+    pick(overview.item + "/" + id + "/+")
+  view
+    column gap=0 min-width=0 testId="model-declarations" direction=(locale == "ar" ? "rtl" : "ltr")
+      row padding-top="space.lg" padding-bottom="space.lg" padding-inline="space.xl" gap="space.md" align-items="center" flex-shrink=0 min-width=0
+        text overview.label font="type.stat" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
+        row min-width=0 flex-shrink=0 border-radius="rail.radius" background-color="surface.well"
+          OptionPicker(items=ordered.map(id => PickItem(id=id, label=partGroup(id), note="")), selected="", label=t("Add"), empty=t("Add"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=add, tid="action-add")
+      column min-width=0 role="group" aria-label=t("Checks")
+        row padding-top="space.md" padding-bottom="space.md" padding-inline="space.xl" gap="space.xl" background-color="surface.well"
+          @media (max-width: 819px)
+            display="none"
+          text t("Check") font="type.meta" color="ink.muted" width="24%"
+          text t("Requirement") font="type.meta" color="ink.muted" flex=3 min-width=0
+          text t("If refused") font="type.meta" color="ink.muted" flex=2 min-width=0
+        for check in overview.checks.filter(c => c.kind != "always") key=check.id
+          if editing and selected == check.item
+            RuleEdit(label=overview.label, fields=fields, rules=rules, problem=problem, typeWord=typeWord, failure=failure, busy=busy, canSave=canSave, modified=modified, creating=false, shut=cancel, run=run, changeValue=changeValue, locale=locale)
+          else
+            CheckRow(check=check, mark=checkState(outcome, stopped, ids, check.id), busy=busy, visit=visit, locale=locale)
+        if creating
+          RuleEdit(label=overview.label, fields=fields, rules=rules, problem=problem, typeWord=typeWord, failure=failure, busy=busy, canSave=canSave, modified=modified, creating=true, shut=cancel, run=run, changeValue=changeValue, locale=locale)
+        for check in overview.checks.filter(c => c.kind == "always") key=check.id
+          CheckRow(check=check, mark=checkState(outcome, stopped, ids, check.id), busy=busy, visit=visit, locale=locale)
+      text t("Not available yet: choosing people for one action, and requiring a different person.") font="type.meta" color="ink.muted" padding-inline="space.xl" padding-top="space.lg" padding-bottom="space.lg" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" overflow-wrap="anywhere" testId="rule-unavailable"
+      for group in groups.filter(g => overview.parts.filter(p => p.group == g).length > 0) key=group
+        column min-width=0 border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+          text partTitle(group) font="type.meta" color="ink.muted" padding-inline="space.xl" padding-top="space.lg" padding-bottom="space.xs" role="heading" aria-level=3
+          for part in overview.parts.filter(p => p.group == group) key=part.id
+            button class=StudioLink press=pick(part.id) disabled=busy aria-pressed=(selected == part.id or selected.startsWith(part.id + "/type")) testId=("studio-member-" + part.id)
+              padding-inline="space.xl" border-radius=0 flex-shrink=0 gap="space.xl" background-color=(selected == part.id or selected.startsWith(part.id + "/type") ? "surface.well" : "transparent")
+              :hover
+                background-color="fill.hover"
+              @media (max-width: 819px)
+                flex-wrap="wrap" gap="space.xs"
+              text spoken(part.label, locale) font="type.row" color="ink.primary" width="40%" overflow-wrap="anywhere"
+                @media (max-width: 819px)
+                  width="100%"
+              text spoken(part.detail, locale) font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
+
+component CheckRow
+  props
+    check: ActionCheck
+    mark: string
+    busy: bool
+    visit: action
+    locale: string
+  view
+    button class=StudioLink press=visit(check.app, check.section, check.item) disabled=busy testId=("studio-member-" + check.item) aria-label=(spoken(check.name, locale) + " · " + spoken(check.requirement, locale) + " · " + spoken(check.reason, locale) + " · " + t("Edit"))
+      padding-top="space.lg" padding-bottom="space.lg" padding-inline="space.xl" gap="space.xl" border-radius=0 align-items="flex-start" flex-shrink=0 border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+      background-color=(mark == "stopped" ? "viz.amber.soft" : "transparent")
+      :hover
+        background-color="fill.hover"
+      @media (max-width: 819px)
+        flex-direction="column" gap="space.xs"
+      column width="24%" gap="space.xs" min-width=0
+        @media (max-width: 819px)
+          width="100%"
+        text spoken(check.name, locale) font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+        if mark != ""
+          row gap="space.sm" align-items="center"
+            image glyph(mark == "passed" ? "checkmark" : mark == "stopped" ? "close" : "dropdown") class=IconSmall color=(mark == "passed" ? "viz.emerald" : mark == "stopped" ? "viz.amber" : "ink.muted") aria-hidden=true
+            text (mark == "passed" ? t("Passed") : mark == "stopped" ? t("Refused here") : t("Not reached")) font="type.meta" color=(mark == "stopped" ? "ink.amber" : "ink.muted")
+      text spoken(check.requirement, locale) font="type.row" color="ink.primary" flex=3 min-width=0 overflow-wrap="anywhere"
+        @media (max-width: 819px)
+          flex="none"
+      text spoken(check.reason, locale) font="type.row" color="ink.muted" flex=2 min-width=0 overflow-wrap="anywhere"
+        @media (max-width: 819px)
+          flex="none"
+
+component RuleEdit
+  props
+    label: string
+    fields: StudioInput[]
+    rules: RuleView[]
+    problem: string
+    typeWord: action
+    failure: string
+    busy: bool
+    canSave: bool
+    modified: bool
+    creating: bool
+    shut: action
+    run: action
+    changeValue: action
+    locale: string
+  derive chosen = match first(fields.filter(f => f.key == "refusal")) { case some(f) => f.value, case none => "" }
+  view
+    column gap="space.lg" min-width=0 padding-top="space.lg" padding-bottom="space.lg" padding-inline="space.xl" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" background-color="surface.raised" testId="rule-editor" id="rule-editing" tabindex=-1 outline="none" role="group" aria-label=t("Edit rule")
+      column gap="space.md" min-width=0
+        for field in fields.filter(f => f.key == "condition") key=field.key
+          for rule in rules.filter(r => r.key == field.key) key=rule.key
+            RuleField(field=StudioInput(field, label=t("Formula"), hint=(failure == "" ? field.hint : "! " + failure)), value=field.value, rule=rule, problem=problem, typeWord=typeWord, lead=(t("Refuse") + " " + label + " " + t("when")), changeValue=changeValue, busy=busy, locale=locale)
+        for field in fields.filter(f => f.key == "refusal") key=field.key
+          for note in fields.filter(f => f.key == "message") key=note.key
+            RuleMessage(field=field, message=note, changeValue=changeValue, busy=busy, locale=locale)
+        for field in fields.filter(f => f.key.startsWith(chosen + ".")) key=field.key
+          for rule in rules.filter(r => r.key == field.key) key=rule.key
+            RuleField(field=field, value=field.value, rule=rule, problem=problem, typeWord=typeWord, lead=(t("with") + " " + field.key.split(".").slice(1).join(" ") + ":"), changeValue=changeValue, busy=busy, locale=locale)
+      row gap="space.md" align-items="center" flex-wrap="wrap"
+        button class=StudioPress press=run("save") disabled=(busy or !canSave or !modified) background-color="action.fill" color="action.text" testId="studio-action-save"
+          text t("Save rule")
+        button class=StudioLink press=shut disabled=busy testId="rule-close"
+          text (modified ? t("Cancel") : t("Close")) color="ink.muted"
+        view flex=1
+        if !creating
+          button class=StudioLink press=run("remove") disabled=busy testId="studio-action-remove"
+            text t("Remove rule") color="ink.rose"
+
+fn trialLabel(field: StudioInput): string = field.key == "try.actor" ? t("Person") : field.label == "Stage" ? t("Stage") : field.label
+
+fn trialChoice(people: ActionPerson[], id: string, label: string, locale: string): string = id == "studio_visitor" ? t("Someone with no role") : id == "true" ? t("Yes") : id == "false" ? t("No") : id == "" ? t("Empty") : match first(people.filter(p => p.id == id)) { case some(person) => spoken(person.label, locale), case none => label }
+
+component TryPick
+  props
+    field: StudioInput
+    people: ActionPerson[]
+    changeValue: action
+    busy: bool
+    locale: string
+  action picked(id: string)
+    changeValue(field.index, id)
+  view
+    OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=trialChoice(people, o.id, o.label, locale), note="")), selected=field.value, label=trialLabel(field), empty=t("Empty"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=picked, tid=field.key)
+
+component TryPanel
+  props
+    overview: ActionOverview
+    fields: StudioInput[]
+    used: string[]
+    outcome: string
+    stopped: string
+    detail: string
+    problem: string
+    primary: bool
+    enabled: bool
+    busy: bool
+    running: bool
+    run: action
+    changeValue: action
+    locale: string
+  derive check = first(overview.checks.filter(c => c.id == stopped))
+  derive shown = fields.filter(f => f.key == "try.actor" or used.includes(f.key))
+  view
+    column gap="space.lg" min-width=0 testId="rule-try"
+      column gap="space.xs"
+        text t("Try it") font="type.stat" role="heading" aria-level=2
+        text t("Runs the real checks on a sample record. Nothing is saved.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      for field in shown key=field.key
+        column gap="space.sm" min-width=0
+          text trialLabel(field) font="type.row" color="ink.primary" overflow-wrap="anywhere"
+          if field.options.length > 0
+            column min-width=0 border-radius="rail.radius" background-color="surface.well"
+              TryPick(field=field, people=overview.people, changeValue=changeValue, busy=busy, locale=locale)
+          else
+            input class=StudioText value=field.value input=changeValue(field.index) aria-label=trialLabel(field) placeholder=field.hint disabled=busy testId=("studio-field-" + field.key)
+      button class=StudioPress press=run("try") disabled=(busy or !enabled) align-self="flex-start" background-color=(primary ? "action.fill" : "surface.island") color=(primary ? "action.text" : "ink.primary") testId="studio-action-try"
+        text (running ? t("Trying…") : t("Try it"))
+      column gap="space.xs" min-width=0 role="status" testId="rule-outcome"
+        if problem != ""
+          text problem font="type.row" color="ink.rose" overflow-wrap="anywhere"
+        else if outcome != ""
+          row gap="space.sm" align-items="center"
+            image glyph(outcome == "allowed" ? "checkmark" : "close") class=IconControl color=(outcome == "allowed" ? "viz.emerald" : "viz.amber") aria-hidden=true
+            text (outcome == "allowed" ? t("Allowed") : outcome == "earlier" ? t("This record cannot exist") : t("Refused")) font="type.stat" color="ink.primary"
+          match check
+            case some(found)
+              text (outcome == "earlier" ? spoken(found.requirement, locale) : spoken(found.reason, locale)) font="type.row" color="ink.primary" overflow-wrap="anywhere"
+              if outcome == "blocked"
+                text (spoken(found.name, locale) + " · " + spoken(found.requirement, locale)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            case none
+              if outcome == "allowed"
+                text t("Every check passed.") font="type.row" color="ink.muted"
+              else if stopped != ""
+                text t("The rule you are writing decided this.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              else if outcome == "earlier"
+                text t("The sample values break a rule that must always hold.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+              else
+                text (detail == "" ? t("The action was refused before its checks ran.") : detail) font="type.row" color="ink.muted" overflow-wrap="anywhere"

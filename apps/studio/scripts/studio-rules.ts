@@ -1,7 +1,7 @@
 import type { AppField, AppRule, Comparison } from "../exact/blueprint.ts"
 import { checkExamples } from "./studio-counterexample.ts"
 import type { Pick } from "../exact/studio-view.ts"
-import { choice, entry, fieldValue, keyFor, option, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, stableKey, option, type Active, type Form, type Values } from "./studio-form.ts"
 
 const operators = [
   choice("present","Has a value"),choice("eq","Equals"),choice("ne","Differs from"),
@@ -39,7 +39,7 @@ export function modelRules(f: Form, {app}: Active) {
       [label(fields.map(option),r.field),label(operators,r.operator).toLowerCase(),r.value].filter(Boolean).join(" ")
     return basis + (r.conditions?.length ? " +" + r.conditions.length : "") + (r.when?.length ? " · Conditional" : "")
   }
-  const key = f.list("Rules","Choose the words in the sentence or change the fields below it. Each rule also applies to imports and direct actions.","Rules",[
+  const key = f.list("Rules","Choose the words in the sentence. Each rule also applies to imports and direct actions.","Rules",[
     ...rules.map(r => entry(r.key,r.label,describe(r),label(actions,r.on))),
     entry("+","+ Add rule"),
   ])
@@ -61,7 +61,7 @@ export function modelRules(f: Form, {app}: Active) {
     if (kind !== "condition" && ["all","create"].includes(on))
       throw Error("Choose Edit or a workflow action for an independent review.")
     const next: AppRule = {
-      key:rule?.key ?? (fieldValue(v,"key") || keyFor(fieldValue(v,"label"))),label:fieldValue(v,"label"),on,
+      key:rule?.key ?? (fieldValue(v,"key") || stableKey(fieldValue(v,"label"))),label:fieldValue(v,"label"),on,
       ...(guard.length ? {when:guard} : {}),
       ...(kind === "condition" ? {
         ...comparison(v),...(extra.length ? {conditions:extra,combine:fieldValue(v,"combine") as "all" | "any"} : {}),

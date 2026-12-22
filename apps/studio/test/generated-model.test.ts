@@ -3,8 +3,12 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { appletSpec, eligiblePeople, entryPoints, generatedCoverage, generatedPageId, localizeModel, memberLabels, memberModel, projectModel, withDesks, type AppletSpec,
   type DeskPage } from "../exact/generated-model.ts"
-import { filledSort, generatedAdapter, generatedPages, phrase } from "../exact/work-generated.ts"
-import { digest, recordInitials, type CellRow, type Offer } from "../exact/work-items.ts"
+import { actionShape, fieldShape, objectShape, periodOf, presentations, recordFile, relationShapes } from "../exact/cardinality.ts"
+import { completeDesk, filledSort, generatedAdapter, generatedPages, phrase } from "../exact/work-generated.ts"
+import { digest, recordInitials, type CellRow, type Offer, type WorkAdapter } from "../exact/work-items.ts"
+import { speaker, spoken } from "../exact/work-words.ts"
+import { cashCount } from "../exact/cash-count.ts"
+import type { WorkPage } from "../exact/work-pages.ts"
 import { nativeCli } from "../scripts/native-cli.ts"
 import { admitWorkPage } from "../scripts/work-admission.ts"
 import { installedAdapters } from "../scripts/work-sources.ts"
@@ -80,6 +84,46 @@ describe("generated surfaces", () => {
     expect(lead.objects.find(item => item.type === "shop.Order")!.fields.find(f => f.key === "note")!.revealable).toBe(true)
     expect(memberModel(artifacts, ["auditor"], "r1").objects.map(item => item.type)).toEqual(["shop.AuditEvent"])
     expect(memberModel(artifacts, ["nobody"], "r1").domains).toEqual([])
+  })
+
+  test("the backend type, its links and its declared values choose the shape, never the number of rows", () => {
+    const one = (target: string) => ({ target, cardinality: { to: "one" } })
+    const digest = { document_uri: { type: text }, document_digest: { type: text }, media_type: { type: text } }
+    const model = projectModel([
+      entity("shop.Unit", { code: { type: text }, name: { type: text } }, { links: { parent: one("shop.Unit") } }),
+      entity("shop.Part", { code: { type: text } }),
+      entity("shop.PartLine", { code: { type: text }, quantity: { type: { kind: "quantity", amount: { scale: 3 }, unit: { system: "ucum", code: "1" } } } },
+        { links: { assembly: one("shop.Part"), component: one("shop.Part") } }),
+      entity("shop.Case", { code: { type: text } }),
+      entity("shop.CaseLink", { code: { type: text } }, { links: { prior: one("shop.Case"), next: one("shop.Case") } }),
+      entity("shop.Scan", { code: { type: text }, scanned: { type: { kind: "date" } }, ...digest }),
+      entity("shop.Visit", { code: { type: text }, starts_on: { type: { kind: "date" } }, ends_on: { type: { kind: "date" } },
+        latitude: { type: { kind: "decimal", scale: 6 } }, longitude: { type: { kind: "decimal", scale: 6 } } }),
+      entity("shop.Tag", { code: { type: text }, status: { type: { kind: "enum", values: ["on", "off"] } }, starts_on: { type: { kind: "date" } }, seen_on: { type: { kind: "date" } } }),
+      entity("shop.Page", { code: { type: text }, media_type: { type: text } }),
+      ...artifacts,
+    ], [])
+    const object = (type: string) => model.objects.find(item => item.type === type)!
+    expect(objectShape(object("shop.Unit"))).toEqual({ kind: "tree" })
+    expect(objectShape(object("shop.Order"))).toEqual({ kind: "collection", has: ["status", "date"] })
+    expect(objectShape(object("shop.Order"), () => false)).toEqual({ kind: "collection", has: ["date"] })
+    expect(objectShape(object("shop.Visit"))).toEqual({ kind: "collection", has: ["date", "period", "place"] })
+    expect(periodOf(object("shop.Visit"))).toEqual({ start: "starts_on", end: "ends_on" })
+    expect(objectShape(object("shop.Tag"))).toEqual({ kind: "collection", has: ["date"] })
+    expect(objectShape(object("shop.Scan"))).toEqual({ kind: "collection", has: ["date", "files"] })
+    expect(objectShape(object("shop.Page"))).toEqual({ kind: "collection" })
+    expect([recordFile(object("shop.Scan")), recordFile(object("shop.Page"))]).toEqual([{ kind: "file", many: false }, null])
+    expect(relationShapes(model.objects).sort((a, b) => a.through.localeCompare(b.through))).toEqual([
+      { through: "shop.CaseLink", target: "shop.Case", shape: { kind: "graph" } },
+      { through: "shop.PartLine", target: "shop.Part", shape: { kind: "tree" } },
+      { through: "shop.Unit", target: "shop.Unit", shape: { kind: "tree" } },
+    ])
+    expect(presentations(fieldShape(object("shop.Order").fields.find(field => field.key === "status")!.type)!)[0]).toBe("pills")
+    expect(presentations(fieldShape({ kind: "enum", values: ["a", "b", "c", "d", "e"] })!)[0]).toBe("grouped-list")
+    expect([fieldShape({ kind: "option", inner: { kind: "int" } }), fieldShape({ kind: "list", elem: { kind: "date" } }), fieldShape({ kind: "date" })])
+      .toEqual([{ kind: "scalar" }, { kind: "collection" }, null])
+    const readable = projectModel([entity("shop.Secret", { code: { type: text }, due: { type: { kind: "date" }, markings: ["shop.private"] } })], []).objects[0]!
+    expect(objectShape(readable)).toEqual({ kind: "collection" })
   })
 
   test("names come from the model, never technical ids, and stubs stay out", () => {
@@ -303,12 +347,12 @@ describe("bundled demo domains", () => {
         const model = withDesks(memberModel(artifacts, [role], "r1", specs), installed)
         const granted = model.actions.map(action => action.id).sort()
         const points = entryPoints(model)
-        expect([domain, role, points.map(point => point.action).sort()]).toEqual([domain, role, granted])
+        expect([domain, role, [...new Set(points.map(point => point.action))].sort()]).toEqual([domain, role, granted])
         const pages = generatedPages(model)
         const generated = new Set(pages.map(entry => entry.page.id))
         const deskIds = new Set(installed.map(page => page.id))
-        for (const point of points) expect([point.action, point.scope === "desk" ? deskIds.has(point.page) : generated.has(point.page)]).toEqual([point.action, true])
-        expect(pages.flatMap(entry => entry.adapter.actions).sort()).toEqual(points.filter(point => point.scope !== "desk").map(point => point.action).sort())
+        for (const point of points) expect([point.action, deskIds.has(point.page) || generated.has(point.page)]).toEqual([point.action, true])
+        expect(pages.flatMap(entry => entry.adapter.actions).sort()).toEqual(points.filter(point => generated.has(point.page)).map(point => point.action).sort())
         const coverage = new Set(generatedCoverage(model).map(item => item.surface))
         for (const { page } of pages) for (const kind of ["list", "record"]) expect(coverage.has("generated." + kind + ":" + page.source)).toBe(true)
         expect(coverage.size).toBe(pages.length * 2)
@@ -320,12 +364,71 @@ describe("bundled demo domains", () => {
     expect(checked).toBe(10)
   })
 
+  test("a form is asked in steps only when one choice limits the next", () => {
+    const { artifacts, specs } = demo.get("receivables")!
+    const staged = projectModel(artifacts, specs).actions.filter(item => actionShape(item).staged).map(item => item.id.split(".")[1]).sort()
+    expect(staged).toContain("propose_allocation")
+    expect(staged).not.toContain("record_credit")
+  })
+
+  test("an installed page never hides an action the person may take, even when it offers nothing itself", async () => {
+    let compared = 0
+    for (const [domain, { artifacts, specs }] of demo) {
+      const all = projectModel(artifacts, specs)
+      const stock = new Map(all.objects.map(object => [object.type, (object.lifecycle?.states ?? ["open"]).map((state, index): CellRow => ({
+        id: object.type + "-" + index, version: 1, state, values: { id: object.type + "-" + index, currency: "USD", ...object.lifecycle ? { [object.lifecycle.property]: state } : {} } }))]))
+      const offered = async (pages: { page: WorkPage; adapter: WorkAdapter }[], role: string) => {
+        const lists = await Promise.all(pages.map(({ adapter }) => adapter.load({ actor: "user:kim", roles: [role], practice: false, clock, read: async type => stock.get(type) ?? [] })))
+        return new Set(lists.flatMap(list => [...list.offers ?? [], ...list.rows.flatMap(row => row.offers)]).map(offer => offer.action))
+      }
+      const roles = [...new Set([...all.access.grants.values(), ...all.access.reads.values()].flatMap(set => [...set]))]
+      for (const role of roles) {
+        const member = memberModel(artifacts, [role], "r1", specs)
+        const reach = await offered(generatedPages(withDesks(member, [])), role)
+        for (const object of member.objects) {
+          const desk = { id: "own-page", source: object.type, actions: member.actions.map(action => action.id) }
+          const model = withDesks(member, [desk])
+          const page: WorkPage = { id: desk.id, title: "Own page", accent: "blue", source: object.type, size: 24, bindings: [], definition: "own" }
+          const silent: WorkAdapter = { id: desk.id, namespace: domain, roles: [role], actions: [], load: async () => ({ rows: [], records: [], metrics: [], offers: [], empty: "" }) }
+          const own = completeDesk(model, page, silent)
+          const claimed = entryPoints(model).filter(point => point.page === desk.id).map(point => point.action)
+          const shown = await offered([own, ...generatedPages(model)], role)
+          expect([role, object.type, [...reach].filter(action => !shown.has(action))]).toEqual([role, object.type, []])
+          expect(claimed.filter(action => !own.page.bindings.some(binding => binding.action === action))).toEqual([])
+          const bare = await offered([{ page, adapter: silent }, ...generatedPages(model)], role)
+          const natural = entryPoints(withDesks(member, [])).filter(point => point.object === object.type && reach.has(point.action)).map(point => point.action)
+          expect(natural.filter(action => bare.has(action))).toEqual([])
+          compared += natural.length
+        }
+        expect([domain, role, member.actions.map(action => action.id).filter(action => !reach.has(action))]).toEqual([domain, role, []])
+      }
+    }
+    expect(compared).toBeGreaterThan(10)
+  })
+
+  test("an installed page speaks the member's language and leaves unknown text alone", async () => {
+    const { artifacts, specs } = demo.get("treasury")!
+    const own = memberModel(artifacts, ["supervisor"], "r1", specs)
+    const shown = localizeModel(own, memberLabels(artifacts, ["supervisor"], "r1", "treasury", "ar", specs).labels)
+    const till: CellRow = { id: "till-2", version: 1, state: "closed", values: { resource_code: "Close", status: "closed", currency: "EGP", shift_number: 0, assigned_cashier_id: "user:lee", account_kind: "cash_till" } }
+    const load = async (locale: string) => (await spoken(cashCount, speaker(locale, own, shown)).load({ actor: "user:kim", roles: ["supervisor"], practice: false, clock,
+      read: async type => type === "treasury.CashAccount" ? [till] : [] })).rows[0]!
+    const row = await load("ar-EG")
+    const arabic = /[\u0600-\u06ff]/
+    expect([row.status, row.owner, row.reason, ...row.facts.map(fact => fact.label), ...row.progress!.map(step => step.label), ...row.highlights!.map(item => item.label)]
+      .filter(label => !arabic.test(label))).toEqual([])
+    expect(row.title).toBe("Close")
+    expect((await load("en")).status).toBe("Ready for a first shift")
+    expect(speaker("fr", own, own)("Ready for a first shift")).toBe("Ready for a first shift")
+  })
+
   test("the cash count applet keeps its desk, groups the count records and hides variances", () => {
     const { artifacts, specs } = demo.get("treasury")!
     const supervisor = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), desks)
     expect(supervisor.domains[0]!.objects).not.toContain("treasury.CountVariance")
     expect(generatedPages(supervisor).map(({ app }) => [app.space, app.title])).toEqual([["Finance", "Cash counts"], ["Finance", "Count reviews"]])
     expect(entryPoints(supervisor).every(point => point.page === "cash-count")).toBe(true)
+    expect(entryPoints(supervisor).filter(point => point.scope === "list").map(point => point.action)).toEqual(["treasury.register_account"])
     const counts = supervisor.objects.find(object => object.type === "treasury.CashCount")!
     expect([counts.columns.length, counts.sort]).toEqual([5, { field: "shift_number", descending: true }])
     const alone = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), [])
@@ -372,6 +475,8 @@ describe("bundled demo domains", () => {
     expect(made.input).toMatchObject({ amount_minor: 1250505, currency: "KWD", source_version: 1, observed_at: clock.asOf, booking_date: "2026-12-21" })
     expect(made.ids).toEqual({ credit: "credit-" + (await digest(["bank", "stmt-9", "1"])).slice(0, 40), source: "source-" + (await digest(["bank", "stmt-9"])).slice(0, 40) })
     expect(made.input.credit_code).toBe(made.ids.credit!)
+    expect(offer.lands).toEqual({ page: "g-receivables-bank-credit", binding: "credit" })
+    expect(offer.told!(answers, made.input)).toEqual(["KWD\u00a01,250.505", "ORD-2", "Beacon Bakery"])
     expect(made.input.digest).toMatch(/^[0-9a-f]{64}$/)
     expect(made.review.checked).toEqual(expect.arrayContaining([{ key: "amount_minor", value: "KWD\u00a01,250.505" }, { key: "booking_date", value: "21 Dec 2026" }]))
     expect(made.review.filled.filter(item => !item.stated).map(item => item.key)).toEqual(["credit_code", "digest", "observed_at", "source_version"])

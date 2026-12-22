@@ -6,7 +6,7 @@ test("the finite lifecycle reaches every recorded state with no depth cutoff", (
   const result = exploreScreens()
   expect(result).toEqual({
     trackedIds:3,capacity:24,states:866,events:21,transitions:18186,refused:9888,saves:1212,
-    revisions:{invalid:18372,conflict:29814,full:4,exhausted:99,retry:2175,write:2084},layouts:4422,presentations:58752,
+    revisions:{invalid:18372,conflict:29814,full:4,exhausted:99,retry:2175,write:2084},layouts:4422,presentations:102816,
   })
 })
 

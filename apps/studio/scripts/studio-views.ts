@@ -1,12 +1,12 @@
 import type { Comparison, RecordView } from "../exact/blueprint.ts"
 import { checkViews } from "../exact/record-views.ts"
-import { choice, entry, fieldValue, keyFor, option, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, stableKey, names, option, type Active, type Form, type Values } from "./studio-form.ts"
 
 const operators = [
   choice("present","Has a value"),choice("eq","Equals"),choice("ne","Differs from"),
   choice("gt","Above"),choice("ge","At least"),choice("lt","Below"),choice("le","At most"),
 ]
-const describe = (view: RecordView) => `${view.stage ? view.stage.replaceAll("_"," ") : "All stages"} · ${view.conditions.length ? `${view.conditions.length} condition${view.conditions.length === 1 ? "" : "s"}` : "all records"}`
+const describe = (view: RecordView) => `${view.stage ? names(view.stage) : "All stages"} · ${view.conditions.length ? `${view.conditions.length} condition${view.conditions.length === 1 ? "" : "s"}` : "all records"}`
 
 export function views(f: Form, {app}: Active) {
   if (app.kind !== "records") throw Error("Saved views are available for record apps.")
@@ -17,7 +17,7 @@ export function views(f: Form, {app}: Active) {
     entry("+","+ Add saved view"),
   ])
   const target = views.find(view => view.key === selected)
-  const stages = [choice("","All stages"),...[...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => choice(stage,stage.replaceAll("_"," ")))]
+  const stages = [choice("","All stages"),...[...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => choice(stage,names(stage)))]
   f.heading(target ? "Edit saved view" : "New saved view",target ? "Changes apply to this app's Work queue." : "Choose a stage, then add optional field conditions.")
   f.field("label","View name",target?.label)
   if (!target) f.field("key","Stable key","",[],"Optional. Use lowercase letters, digits and underscores.")
@@ -34,7 +34,7 @@ export function views(f: Form, {app}: Active) {
     f.field(prefix+"value",`Condition ${index+1} value`,condition?.value ?? "")
   })
   const prepare = (values:Values) => {
-    const key = target?.key ?? (fieldValue(values,"key") || keyFor(fieldValue(values,"label")))
+    const key = target?.key ?? (fieldValue(values,"key") || stableKey(fieldValue(values,"label")))
     const nextConditions:Comparison[] = []
     for (let index=0; index<8; index++) {
       const field = values[`condition${index+1}_field`]

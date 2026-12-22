@@ -26,7 +26,7 @@ async function bind(alex:Client,object:string,capability:string,dutyId:string) {
 }
 
 async function grant(alex:Client,user:string,dutyId:string,object:string) {
-  await alex.run("people","+","save",{user,duty:dutyId},object)
+  await alex.run("access","person:"+user,"change",{duty:dutyId},object)
 }
 
 async function assertCatalog(user:Client,expectedApps:string[],expectedDuties:string[]) {
@@ -181,20 +181,19 @@ export async function checkStudioFinanceDuties() {
       [cash,"treasury.reconcile_count","assigned_cashier_id"],
       [receivables,"receivables.decide_allocation","requested_by"],
     ] as const) {
-      const people=await alex.get("people","@",object)
-      const reviewer=people.matrices[0]?.rows.find(row=>row.id==="user:kim")
-      const permission=reviewer?.cells.find(cell=>cell.id===action)
-      assert.equal(permission?.state,"constrained",action)
-      assert(permission?.detail.includes(field),action)
+      const reviewer=(await alex.get("access","person:kim",object)).access?.[0]?.person[0]
+      const permission=reviewer?.objects.flatMap(item=>item.actions).find(item=>item.id===action)
+      assert.equal(permission?.allowed,true,action)
+      assert(permission?.conditions.some(item=>item.kind==="requester" && item.field===field),action)
     }
-    const grid=await alex.get("grants","@","cash-count")
-    assert(grid.matrices.some(matrix=>matrix.actions.some(action=>action.id===cashReviewer)),"cash-count action matrix names company duty IDs")
+    const grid=await alex.get("access","","cash-count")
+    assert(grid.access?.[0]?.columns.some(column=>column.id===cashReviewer),"cash-count access grid names company duty IDs")
     const role=await alex.get("roles","role:supervisor",cash)
     assert.equal(role.fields.find(field=>field.key==="binding")?.value,cashReviewer,"cash role editor preserves the independent company binding")
-    const receivableGrid=await alex.get("grants","@","receivables")
-    assert(receivableGrid.matrices.some(matrix=>matrix.actions.some(action=>action.id===collector))&&
-      receivableGrid.matrices.some(matrix=>matrix.actions.some(action=>action.id===paymentReviewer)),
-      "receivables action matrix names each company duty")
+    const receivableGrid=await alex.get("access","","receivables")
+    assert(receivableGrid.access?.[0]?.columns.some(column=>column.id===collector)&&
+      receivableGrid.access[0].columns.some(column=>column.id===paymentReviewer),
+      "receivables access grid names each company duty")
     const collectorRole=await alex.get("roles","role:collector",receivables)
     const reviewerRole=await alex.get("roles","role:reviewer",receivables)
     assert.equal(collectorRole.fields.find(field=>field.key==="binding")?.value,collector,"collector editor preserves the company duty")

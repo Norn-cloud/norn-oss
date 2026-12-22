@@ -6,7 +6,9 @@ import { checkBlocks } from "../exact/record-blocks.ts"
 import { appIcons, rolesOf, safeName } from "./studio-project.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { workModule } from "./work-sources.ts"
-import { choice, entry, fieldValue, keyFor, type Active, type Form, type Values } from "./studio-form.ts"
+import { choice, entry, fieldValue, stableKey, type Active, type Form, type Values } from "./studio-form.ts"
+
+const accentNames: Readonly<Record<string,string>> = {indigo:"Blue",amber:"Orange"}
 
 const routePattern = /^[a-z][a-z0-9-]{0,23}$/
 const accents = ["indigo","amber","emerald","violet"] as const
@@ -19,7 +21,7 @@ function appSource(dir: string, app: AppDesign) {
 }
 
 function surfaceId(values: Values, before?: SharedPage) {
-  return before?.id ?? (fieldValue(values,"id") || keyFor(fieldValue(values,"title")).replaceAll("_","-"))
+  return before?.id ?? (fieldValue(values,"id") || stableKey(fieldValue(values,"title")).replaceAll("_","-"))
 }
 
 function assignedPeople(project: Blueprint, app: AppDesign, role: string) {
@@ -104,7 +106,7 @@ export function surfaces(f: Form, {app,project,editor,dir}: Active) {
   f.field("title","Page name",title,[],"For example, My approvals")
   if (!target) f.field("id","Page address","",[],"Optional. Generated from the name, up to 24 lowercase letters, digits and hyphens.")
   f.field("space","Space",target?.space ?? app.space,[],"Shared pages can live beside other work in a space.")
-  f.select("accent","Accent",accents.map(value=>choice(value,value[0]!.toUpperCase()+value.slice(1))),target?.accent ?? app.accent)
+  f.select("accent","Accent",accents.map(value=>choice(value,accentNames[value] ?? value[0]!.toUpperCase()+value.slice(1))),target?.accent ?? app.accent)
   f.select("icon","App icon",appIcons.map(value=>choice(value,value[0]!.toUpperCase()+value.slice(1))),target?.icon ?? appIcon(app))
   f.field("size","Rows per page",String(target?.size ?? app.size),[],"Choose between 1 and 24.")
   f.select("role","Visible to",editor.assign?duties:duties.filter(duty=>duty.id===target?.role),target?.role ?? "")

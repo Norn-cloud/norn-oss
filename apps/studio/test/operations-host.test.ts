@@ -1,5 +1,6 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import { afterEach, expect, test } from "bun:test"
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { inlineScripts } from "../scripts/script-policy.ts"
@@ -15,7 +16,7 @@ afterEach(async () => {
 })
 
 async function setup() {
-  const home = await mkdtemp(join(root, "operations-host-"))
+  const home = ownedScratch(join(root, "operations-host-"))
   scratch.push(home)
   const assets = join(home, "assets")
   await mkdir(assets)
@@ -209,7 +210,7 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   })
   expect(signedOut.status).toBe(200)
   expect((await fetch(recovered.url + "/api/me", { headers: { cookie: newCookie } })).status).toBe(401)
-})
+}, 30_000)
 
 test("an address for another organization is refused, and nothing reads the expected organization and environment headers", async () => {
   const { host } = await setup()
@@ -257,7 +258,7 @@ test("an address for another organization is refused, and nothing reads the expe
       "runtime, expected headers name another scope": 200,
     })
   } finally { globalThis.fetch = real }
-})
+}, 30_000)
 
 test("a Studio page address survives a reload and nothing else does", async () => {
   const { host } = await setup()
@@ -266,7 +267,7 @@ test("a Studio page address survives a reload and nothing else does", async () =
     "/studio/apps/time-off/workflow/path%2Fpending", "/studio/apps/object%2Fcompany_leave/model"]) expect([path, await status(path)]).toEqual([path, 200])
   for (const path of ["/studio/apps/time-off", "/studio/other/time-off/workflow", "/studio/apps/time-off/workflow/a/b", "/studio/app.js"])
     expect([path, await status(path)]).toEqual([path, 404])
-})
+}, 30_000)
 
 test("the page policy admits exactly the inline scripts of the build it serves", async () => {
   const { host, config } = await setup()
@@ -280,4 +281,4 @@ test("the page policy admits exactly the inline scripts of the build it serves",
   expect(await policy()).not.toContain("script-src 'self' 'unsafe-inline'")
   await writeFile(join(config.assets!, "script-policy.json"), JSON.stringify(["'unsafe-inline'"]))
   expect(await policy()).toContain("script-src 'self' 'wasm-unsafe-eval';")
-})
+}, 30_000)

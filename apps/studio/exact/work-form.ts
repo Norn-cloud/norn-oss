@@ -379,9 +379,8 @@ export function formFields(spec: readonly FormSpec[], values: Readonly<Record<st
     : formField(key, type, { label: label ?? humanize(key), value: values[key] ?? "" }))
 }
 
-const language = (tag: string) => tag.toLowerCase().split("-")[0]
 const slashed = (day: Date) => [day.getDate(), day.getMonth() + 1, day.getFullYear()].map(part => String(part).padStart(2, "0")).join("/")
 
-export function dayEntry(lang: string, browser = new Intl.DateTimeFormat().resolvedOptions().locale, now = new Date()) {
-  return { picker: language(lang) === language(browser), today: slashed(now), yesterday: slashed(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)) }
+export function dayEntry(now = new Date()) {
+  return { today: slashed(now), yesterday: slashed(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)) }
 }

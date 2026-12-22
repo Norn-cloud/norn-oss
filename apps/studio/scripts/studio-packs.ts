@@ -73,7 +73,7 @@ export function packSetup(f:Form,ctx:Context,pack:StudioPack) {
     for (const role of roles) {
       const duty=duties.length ? fieldValue(values,"bind/"+role.key) : ""
       if (duty) {
-        if (fieldValue(values,"person/"+role.key)) throw Error("Use People and duties to change who holds an existing duty.")
+        if (fieldValue(values,"person/"+role.key)) throw Error("Use Access to change who holds an existing duty.")
         reuse.set(role.key,duty)
       }
     }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
-import { readRows, workSession, type Send } from "../exact/work-session.ts"
+import { openWork, readRows, workNames, workReturn, workSession, type Send } from "../exact/work-session.ts"
 import { receivables } from "../exact/receivables.ts"
 import { sessionOwner, studioIdentity } from "../exact/operations.ts"
 import { cashCount } from "../exact/cash-count.ts"
@@ -164,6 +164,39 @@ test("a session change on read clears the projection and a stale proof never rea
   expect(calls.some(path => path.includes("/actions/"))).toBe(false)
 })
 
+test("an ended session asks for sign-in, and only a lost read says the records are unavailable", async () => {
+  const input = [page.id,pin,"ORD-201","request_evidence","","stamp"] as const
+  const answer = (status: number): Send => async () => new Response("{}",{status})
+  expect((await prepareStep(answer(401),programs,...input)).status).toBe("expired")
+  expect((await submitStep(answer(401),programs,...input)).status).toBe("expired")
+  expect((await prepareStep(answer(503),programs,...input)).status).toBe("failed")
+  const gate = async (send: Send) => (await workReturn(send,pin,"","","","",{ value:"", answers:[] })).gate
+  expect(await gate(answer(401))).toBe("expired")
+  expect(await gate(answer(503))).toBe("")
+  expect(await gate(async () => { throw new TypeError("offline") })).toBe("")
+  expect(await gate(async () => Response.json(me))).toBe("")
+  expect(await gate(async () => Response.json({ ...me,sessionPin:"changed" }))).toBe("changed")
+  expect(await gate(async () => Response.json({ ...me,organization:null,principal:undefined }))).toBe("changed")
+})
+
+test("a draft survives sign-in for the same person and workspace and nobody else", async () => {
+  const send: Send = async () => new Response(null,{status:401})
+  const none = { value:"", answers:[] }, form = { value:"", locale:"ar", answers:[{ key:"reason", value:"Slip is missing" }] }
+  const again = (change: (parts: any[]) => void) => { const parts = JSON.parse(pin); change(parts); return JSON.stringify(parts) }
+  const hold = (answers: unknown[] = form.answers) => workReturn(send,pin,"",page.id,"ORD-201","request_evidence",{ ...form, answers },1000)
+  const read = (who: string, saved: string, now = 2000) => workReturn(send,who,saved,"","","",none,now)
+  const kept = { page:page.id, record:"ORD-201", step:"request_evidence", value:"", answers:[{ key:"reason", value:"Slip is missing" }] }
+  const { saved } = await hold()
+  expect(saved).not.toBe("")
+  expect(await read(again(parts => { parts[5] = "next session" }),saved)).toMatchObject({ ...kept, saved, gate:"expired" })
+  for (const other of [again(parts => { parts[0] = "user:other" }), again(parts => { parts[1] = "elsewhere" }), again(parts => { parts[2] = "prod" })])
+    expect(await read(other,saved)).toMatchObject({ saved:"", page:"", step:"", answers:[] })
+  expect((await read(pin,saved,1000 + 12 * 60 * 60 * 1000 + 1)).saved).toBe("")
+  for (const broken of ["","{}","not json",saved.slice(1)]) expect((await read(pin,broken)).step).toBe("")
+  expect((await hold([{ key:1 }])).saved).toBe("")
+  expect((await hold([{ key:"reason", value:"\"".repeat(9000) }])).saved).toBe("")
+})
+
 test("an installed action has one destination, scope, set of targets and input schema", () => {
   const binding = page.bindings[0]!
   const command = { action:binding.action, ids:{receivable:"A",request:"B"}, input:{request_code:"B",reason:"Follow up"} }
@@ -182,4 +215,40 @@ test("hand-composed records add no generated record surfaces", async () => {
   expect([queue.columns, queue.table]).toEqual([[], []])
   expect(queue.detail[0]).toMatchObject({ groups: [], states: [], transitions: [], timers: [], claims: [], related: [], reveals: [],
     activity: [], activityState: "" })
+})
+
+function naming(answer: (path: string) => Promise<Response>) {
+  const { send } = transport(), calls: string[] = []
+  const named: Send = async (path, init) => {
+    calls.push(path.split("?")[0]!)
+    if (path.startsWith("/api/work/people?")) return answer(path)
+    const response = await send(path, init)
+    if (!path.includes("/objects/" + objectType)) return response
+    const body = await response.json() as { records: { values: Record<string, unknown> }[] }
+    body.records[0]!.values.last_applied_by = "user:lee"
+    return Response.json(body)
+  }
+  return { send: named, calls }
+}
+const lee = () => Response.json({ format: "norn-member-names/1", revision: me.revision, names: { "user:lee": "Lee" } })
+
+test("records never wait for a name, and a known name is not asked for again", async () => {
+  let arrive = (_: Response) => {}
+  const { send, calls } = naming(() => new Promise(done => { arrive = done }))
+  const early = await openWork(send, programs, page.id, pin)
+  await early.context.read(objectType)
+  expect([early.context.names!.get("user:lee"), early.naming]).toEqual(["…", true])
+  expect(calls.slice(-2)).toEqual(["/api/work/people", "/api/me"])
+  const before = calls.length
+  await early.check()
+  expect(calls.length).toBe(before)
+  await early.check()
+  expect(calls.length).toBe(before + 1)
+  const waiting = workNames(pin, "")
+  arrive(lee())
+  expect(await waiting).toEqual({ ready: true })
+  const later = await openWork(send, programs, page.id, pin)
+  await later.context.read(objectType)
+  expect([later.context.names!.get("user:lee"), later.naming]).toEqual(["Lee", false])
+  expect(calls.filter(path => path === "/api/work/people")).toHaveLength(1)
 })

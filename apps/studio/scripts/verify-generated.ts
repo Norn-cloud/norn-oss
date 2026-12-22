@@ -1,12 +1,16 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
+import { assertShape } from "./contract-shapes.ts"
 import { domainPath } from "./work-sources.ts"
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOperationsHost } from "./operations-host.ts"
 import { adapters, studioIdentity } from "../exact/operations.ts"
 import { entryPoints, generatedPageId, withDesks, type MemberModel } from "../exact/generated-model.ts"
 import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
-import type { Send } from "../exact/work-session.ts"
+import { admitWorkPage } from "./work-admission.ts"
+import type { WorkPage } from "../exact/work-pages.ts"
+import { openWork, type Send } from "../exact/work-session.ts"
 
 const namespace = "generated-lab"
 const environment = "dev"
@@ -17,6 +21,7 @@ const users = [
   { id: "supervisor-four", name: "Supervisor", workspaceRoles: { [namespace]: ["supervisor"] } },
   { id: "cashier-five", name: "Cashier", workspaceRoles: { [namespace]: ["cashier"] } },
 ]
+let installed: WorkPage[] = []
 const definitions = join(import.meta.dir, "../exact")
 const workspaces = [{ id: namespace, name: "Generated screens", environmentId: environment, practice: true,
   sourcePaths: { receivables: domainPath(definitions, "receivables"), treasury: domainPath(definitions, "cash-desk") } }]
@@ -58,13 +63,29 @@ async function step(send: Send, pin: string, page: string, record: string, offer
 }
 
 async function verify() {
-  const run = await mkdtemp(join(tmpdir(), "generated-"))
+  const run = ownedScratch(join(tmpdir(), "generated-"))
   const assets = join(run, "assets")
   await mkdir(assets, { mode: 0o700 })
   await writeFile(join(assets, "index.html"), "<!doctype html><title>Generated screens</title>", { mode: 0o600 })
-  const host = await runOperationsHost({ home: join(run, "host"), assets, port: 0, pages: () => [], revision: () => "generated-1",
+  const host = await runOperationsHost({ home: join(run, "host"), assets, port: 0, pages: () => installed, revision: () => "generated-1",
     users, workspaces, identity: { kind: "sample" as const } })
   const journey: string[] = []
+  const reach = async (send: Send) => {
+    const who = await studioIdentity(send), offers = new Set<string>()
+    for (const app of who.workApps) {
+      const list = await loadQueue(send, adapters, app.id, who.workPin, "", "", 0, "all")
+      assert(list.available, "The page " + app.id + " did not load")
+      const records = await Promise.all(list.rows.map(row => loadQueue(send, adapters, app.id, who.workPin, row.id, "", 0, "all")))
+      for (const line of list.table) for (const cell of line.cells) if (cell.status)
+        assert(cell.value === list.rows.find(row => row.id === line.id)?.status, "The table and the list of " + app.id + " disagree about " + line.id)
+      for (const result of [list, ...records]) assertShape(join(import.meta.dir, ".."), "WorkQueue", result, "work.contract")
+      const work = await openWork(send, adapters, app.id, who.workPin)
+      const known = await work.adapter.load(work.context)
+      const actions = new Map([...known.offers, ...known.rows.flatMap(row => row.offers)].map(offer => [offer.id, offer.action]))
+      for (const offer of [...list.offers, ...records.flatMap(record => record.offers)]) if (!offer.recovery && !offer.reveal) offers.add(actions.get(offer.id)!)
+    }
+    return offers
+  }
   try {
     const collector = await member(host.url, "collector-one")
     const reviewer = await member(host.url, "reviewer-two")
@@ -81,7 +102,7 @@ async function verify() {
     journey.push("navigation: " + identity.workApps.length + " generated areas under Receivables, " + points.length + "/" + owned.actions.length + " actions reachable")
 
     const page = "g-receivables-receivable", pin = identity.workPin, order = "ORD-2001"
-    const opened = { order_ref: order, customer: "Harbor Supplies", account_ref: "account-usd-1", currency: "USD", amount_minor: "2,500.00" }
+    const opened = { order_ref: order, customer: "Harbor Supplies", account_ref: "Operating", currency: "USD", amount_minor: "2,500.00" }
     const refused = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, order_ref: "ORD-2000", customer: "   " })
     assert(refused.check.status === "invalid" && refused.check.message === "Enter Customer", "A blank required field reached the engine: " + JSON.stringify(refused))
     journey.push("form: blank customer stopped before submit (" + refused.check.message + ")")
@@ -131,7 +152,9 @@ async function verify() {
     assert(credited.check.status === "ready" && credited.check.filled.filter(item => !item.stated).length === 4 && credited.check.filled.some(item => item.stated && item.value === "by_hand") && credited.outcome?.status === "confirmed" && credited.outcome.receipt,
       "Recording a credit without system values did not return a receipt: " + JSON.stringify(credited))
     const entry = (await loadQueue(reviewer, adapters, credits, creditPin, "", "", 0, "all")).rows[0]
-    assert(entry && credited.outcome.after === entry.id, "A recorded credit does not lead to its own record: " + JSON.stringify(credited.outcome))
+    assert(entry && credited.outcome.after === "record" && credited.outcome.page === credits && credited.outcome.record === entry.id, "A recorded credit does not lead to its own record: " + JSON.stringify(credited.outcome))
+    assert(["$1,000.00", order].every(part => credited.outcome!.about.split(" · ").includes(part)) && credited.outcome.about.split(" · ").length === 3,
+      "The credit receipt does not name its amount, order and customer: " + credited.outcome.about)
     const shown = entry && (await loadQueue(reviewer, adapters, credits, creditPin, entry.id, "", 0, "all")).detail[0]
     assert(shown?.amount === "$1,000.00" && shown.groups.find(group => group.code === "unset")?.values.some(value => value.id === "allocated_at"),
       "An unallocated credit shows an allocation time: " + JSON.stringify(shown?.groups))
@@ -190,6 +213,22 @@ async function verify() {
     const hidden = await studioIdentity(observer)
     assert(!hidden.workApps.some(app => app.id.startsWith("g-treasury-") || app.id.startsWith("g-receivables-")), "The outsider can navigate to generated areas")
     journey.push("outsider: no generated areas in receivables or treasury")
+    const members = [collector, reviewer, supervisor], open = await Promise.all(members.map(reach))
+    installed = adapters.map(adapter => admitWorkPage(definitions, adapter).projection)
+    const composed = await Promise.all(members.map(reach))
+    const names = new Map([["Record credit", "receivables"], ["Open receivable", "receivables"], ["Register account", "cash-count"]])
+    for (const [index, offers] of open.entries()) {
+      const actions = (await model(members[index]!)).actions
+      const lost = [...offers].filter(action => !composed[index]!.has(action))
+      assert(!lost.length, "Installing the hand-written pages hid " + lost.join(", "))
+      for (const [label, page] of names) if (actions.some(action => action.label === label)) {
+        const who = await studioIdentity(members[index]!)
+        const list = await loadQueue(members[index]!, adapters, page, who.workPin, "", "", 0, "all")
+        assert(list.offers.some(offer => offer.label === label), "The installed page " + page + " has no way to " + label)
+      }
+    }
+    journey.push("installed pages: " + installed.map(page => page.id).join(" and ") + " keep every action offered before they were installed (" +
+      open.map(offers => offers.size).join(", ") + ")")
     process.stdout.write("Generated journey passed\n" + journey.map(line => "- " + line).join("\n") + "\n")
   } finally {
     await host.close()

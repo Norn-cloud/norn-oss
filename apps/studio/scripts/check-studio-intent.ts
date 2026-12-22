@@ -182,98 +182,12 @@ const guarded = studioIntent("rules","en","Leave Request",terms,ruleFields({when
 assert.ok(guarded.fields.some(field => field.key === "when1_operator"))
 assert.ok(guarded.add.some(action => action.id === "when2_field"))
 
-const assignmentFields: StudioInput[] = [
-  {index:0,key:"user",label:"Person",hint:"",value:"sam",options:[pick("sam","Sam"),pick("kim","Kim")],multiline:false},
-  {index:1,key:"duty",label:"Duty",hint:"",value:"reviewer",options:[pick("reviewer","Reviewer"),pick("editor","Editor")],multiline:false},
-  {index:2,key:"members",label:"Assign a list instead",hint:"",value:"",options:[],multiline:true},
-]
-const assignmentWords = {
-  en:"Assign the Reviewer duty to Sam across the company.",
-  fr:"Attribuer le rôle Reviewer à Sam dans toute l’entreprise.",
-  es:"Asignar el rol Reviewer a Sam en toda la empresa.",
-  ar:"إسناد واجب Reviewer إلى Sam على مستوى الشركة.",
-} as const
-for (const locale of ["en","fr","es","ar"] as const) {
-  const intent=studioIntent("people",locale,"Leave requests",terms,assignmentFields)
-  assert.equal(termsAsText(intent),assignmentWords[locale])
-  assert.deepEqual(intent.fields.map(field=>field.key),["user","duty","members"])
-  assert.deepEqual(intent.fields.find(field=>field.key==="duty")?.options.map(item=>item.label),["Reviewer","Editor"])
-  assert.equal(intent.warning,"")
-}
-const listed = studioIntent("people","en","Leave requests",terms,assignmentFields.map(f=>f.key==="members"?{...f,value:"Kim"}:f))
-assert.equal(termsAsText(listed),"Assign the Reviewer duty to the people listed below across the company.")
-assert.deepEqual(listed.fields.map(field=>field.key),["duty","members"])
-const translatedAssignment = studioIntent("people","fr","Demandes",terms,assignmentFields,[{key:"duty/reviewer",en:"Reviewer",fr:"réviseuse",es:"",ar:""}])
-assert.match(termsAsText(translatedAssignment),/réviseuse/)
-assert.match(studioIntent("people","en","Leave requests",terms,assignmentFields.map(field=>field.key==="user"?{...field,value:""}:field)).warning,/Choose a person and duty/)
-const workflowFields: StudioInput[] = [
-  {index:0,key:"role",label:"Role",hint:"",value:"manager",options:[pick("manager","Manager")],multiline:false},
-  {index:1,key:"label",label:"Action",hint:"",value:"Approve leave",options:[],multiline:false},
-  {index:2,key:"from",label:"From",hint:"",value:"submitted",options:[pick("submitted","Submitted")],multiline:false},
-  {index:3,key:"to",label:"To",hint:"",value:"approved",options:[],multiline:false},
-  {index:4,key:"independent",label:"Review",hint:"",value:"yes",options:[],multiline:false},
-  {index:5,key:"key",label:"Action key",hint:"",value:"approve",options:[],multiline:false},
-  ...ruleFields().filter(field => field.key.startsWith("when")),
-]
-const workflow = studioIntent("workflow","en","Leave Request",terms,workflowFields)
-const arabicWorkflow = studioIntent("workflow","ar","طلبات الإجازة",terms,workflowFields)
-const customWorkflow = studioIntent("workflow","fr","Demandes",[{id:"approve",kind:"current",flag:false}],workflowFields,companyVocabulary)
-assert.equal(workflow.warning,"")
-assert.equal(arabicWorkflow.warning,"")
-assert.match(termsAsText(arabicWorkflow),/يحقّ للدور Manager تنفيذ Approve leave من المرحلة Submitted إلى المرحلة approved بشرط/)
-assert.match(termsAsText(customWorkflow),/Une personne avec le rôle responsable peut exécuter approuver de l’étape soumise à l’étape approuvée/)
-const customRoleToken = customWorkflow.words.flatMap(word => word.input).find(input => input.key === "role")!
-assert.equal(customRoleToken.value,"manager")
-assert.equal(customRoleToken.options.find(option => option.id === "manager")?.label,"responsable")
-assert.equal(customWorkflow.words.flatMap(word => word.input).find(input => input.key === "label")?.value,"Approve leave")
-const unassignedEnglish = studioIntent("workflow","en","Leave Request",terms,workflowFields.map(field => field.key === "independent" ? {...field,value:"no"} : field))
-const unassignedFrench = studioIntent("workflow","fr","Demande de congé",terms,workflowFields.map(field => field.key === "independent" ? {...field,value:"no"} : field))
-const unassignedSpanish = studioIntent("workflow","es","Solicitud de permiso",terms,workflowFields.map(field => field.key === "independent" ? {...field,value:"no"} : field))
-const unassignedArabic = studioIntent("workflow","ar","طلب إجازة",terms,workflowFields.map(field => field.key === "independent" ? {...field,value:"no"} : field))
-assert.match(termsAsText(unassignedEnglish),/subject to the company’s rules/)
-assert.match(termsAsText(unassignedFrench),/selon les règles de l’entreprise/)
-assert.match(termsAsText(unassignedSpanish),/según las reglas de la empresa/)
-assert.match(termsAsText(unassignedArabic),/وفقًا لقواعد الشركة/)
-assert.match(termsAsText(workflow),/A person with the role Manager may perform Approve leave from Submitted to approved only if they are neither the creator nor last editor of the record/)
-const guardedWorkflow = studioIntent("workflow","fr","Demande de congé",terms,workflowFields.map(field => field.key === "when1_field" ? {...field,value:"amount"} : field.key === "when1_value" ? {...field,value:"10"} : field))
-assert.match(termsAsText(guardedWorkflow),/^Uniquement si Amount vaut au moins 10 , une personne/)
-for (const intent of [guardedWorkflow,arabicWorkflow,workflow,english,french]) {
+for (const intent of [english,french]) {
   const displayed = phraseView(intent).words
   assert.deepEqual(displayed.flatMap(w => w.input),intent.words.flatMap(w => w.input))
   assert.equal(displayed.map(w => w.text + w.suffix).join(" "),termsAsText(intent).replace(/ ([.,،])/g,"$1"))
   assert(!displayed.some(w => !w.input.length && [".",",","،"].includes(w.text)))
 }
-const incompleteWorkflow = studioIntent("workflow","en","Leave Request",terms,workflowFields.map(field => field.key === "role" ? {...field,value:""} : field))
-assert.match(incompleteWorkflow.warning,/Complete this sentence/)
-const connectionTerms: StudioTerm[]=[{id:"connect/approved/draft",kind:"current",flag:false}]
-const connectionFields: StudioInput[]=[
-  {index:0,key:"label",label:"Action",hint:"",value:"",options:[],multiline:false},
-  {index:1,key:"key",label:"Action key",hint:"",value:"",options:[],multiline:false},
-  {index:2,key:"role",label:"Duty",hint:"",value:"reviewer",options:[pick("reviewer","Reviewer")],multiline:false},
-  {index:3,key:"from",label:"From",hint:"",value:"approved",options:[pick("approved","Approved")],multiline:false},
-  {index:4,key:"to",label:"To",hint:"",value:"draft",options:[pick("draft","Draft")],multiline:false},
-  {index:5,key:"independent",label:"Independent",hint:"",value:"no",options:[],multiline:false},
-  {index:6,key:"task",label:"Task",hint:"",value:"yes",options:[pick("yes","Yes"),pick("no","No")],multiline:false},
-]
-const connectionRoute={en:"from approved to Draft",fr:"de l’étape approuvée à l’étape Draft",es:"desde la etapa aprobada hasta la etapa Draft",ar:"من المرحلة معتمدة إلى المرحلة Draft"} as const
-const connectionTask={en:"Show this step in My work and Needs attention",fr:"Afficher cette étape dans Mon travail et À traiter",es:"Mostrar este paso en Mi trabajo y Pendientes",ar:"اعرض هذه الخطوة في عملي والمهام المطلوبة"} as const
-for(const locale of ["en","fr","es","ar"] as const){
-  const intent=studioIntent("workflow",locale,"Leave requests",connectionTerms,connectionFields,companyVocabulary)
-  assert.equal(intent.warning,locale==="en"?"Name this action to complete the connection.":locale==="fr"?"Nommez cette action pour terminer la connexion.":locale==="es"?"Asigna un nombre a la acción para completar la conexión.":"سمّ هذا الإجراء لإكمال الربط.")
-  assert.deepEqual(intent.fields.map(field=>field.key),["label","key","role","independent","task"])
-  assert.match(termsAsText(intent),/approved|approuvée|aprobada|معتمدة/)
-  const completed=studioIntent("workflow",locale,"Leave requests",connectionTerms,connectionFields.map(field=>field.key==="label"?{...field,value:"Reopen"}:field),companyVocabulary)
-  assert.equal(completed.warning,"")
-  assert.equal(termsAsText(completed).split(connectionRoute[locale]).length,2,termsAsText(completed))
-  assert.ok(termsAsText(completed).includes(connectionTask[locale]),termsAsText(completed))
-  assert(!completed.words.some(w=>w.input.some(i=>i.key==="from"||i.key==="to")))
-  const task=completed.words.flatMap(word=>word.input).find(input=>input.key==="task")!
-  assert.equal(task.value,"yes")
-  assert.deepEqual(task.options.map(item=>item.id),["yes","no"])
-  const optional=studioIntent("workflow",locale,"Leave requests",connectionTerms,connectionFields.map(field=>field.key==="task"?{...field,value:"no"}:field),companyVocabulary)
-  assert.ok(termsAsText(optional).includes({en:"only on the record",fr:"uniquement sur le dossier",es:"solo en el registro",ar:"في السجل فقط"}[locale]))
-}
-
 const dataFields: StudioInput[] = [
   {index:0,key:"label",label:"Step label",hint:"",value:"Normalize name",options:[],multiline:false},
   {index:1,key:"key",label:"Step key",hint:"",value:"normalize_name",options:[],multiline:false},

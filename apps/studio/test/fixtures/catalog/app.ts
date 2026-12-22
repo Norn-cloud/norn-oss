@@ -1,5 +1,5 @@
-import type { Answer, Draw, Result, Sources } from "./app.contract.d.ts"
-import { chartData, chartSurfaces, drawChart, type ChartKind } from "./chart.ts"
+import type { Answer, Result, Sources } from "./app.contract.d.ts"
+import { chartData, type ChartKind } from "./chart.ts"
 import { gridData, type GridSource, type SortDir } from "./grid.ts"
 
 export const grants = ""
@@ -21,5 +21,3 @@ const sources: Sources = {
   loadRows: ([sortBy, sortDir, limit]): Result<"loadRows"> => gridData(orders, { sortBy, sortDir: sortDir as SortDir, limit }),
 }
 export const answer: Answer = (source, args, store, storage, native) => sources[source](args, store, storage, native)
-export const surfaces = chartSurfaces
-export const draw: Draw = (surface, args, ctx, frame) => drawChart(surface, args, ctx, frame)

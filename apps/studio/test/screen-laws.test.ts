@@ -1,33 +1,72 @@
 import { expect, test } from "bun:test"
-import { collectionOptions, fixedOptions, requirePresentation, uiLimits, type Cardinality, type Presentation } from "../exact/cardinality.ts"
+import { chosenPresentation, collectionOptions, collectionSwitch, fixedOptions, presentations, requirePresentation, uiLimits, type Cardinality, type Presentation } from "../exact/cardinality.ts"
 import { present, screen, row, note, chart, orders, columns } from "../exact/screens.ts"
 
 const limits = uiLimits()
-const presentations: Presentation[] = ["metric", "pills", "cards", "picker", "table", "list-detail", "gallery", "graph"]
+const every: Presentation[] = ["metric", "chart", "pills", "cards", "picker", "grouped-list", "table", "list-detail", "board", "calendar",
+  "timeline", "gallery", "map", "tree-table", "graph", "rule-table", "grid", "form", "steps", "viewer", "versions"]
 
 test("presentation laws hold for every fixed-set cardinality through the configured boundary", () => {
   for (let size = 0; size <= 200; size++) {
     const source: Cardinality = {kind:"fixed", size}
-    for (const view of presentations) {
-      const allowed = (size > 0 && ((view === "pills" && size <= limits.pills) ||
-        (view === "cards" && size <= limits.cards))) ||
-        ["picker", "table", "list-detail", "gallery", "graph"].includes(view)
+    const small = size > 0 && size <= limits.pills
+    for (const view of every) {
+      const allowed = view === "picker" || (view === "pills" && small) || (view === "cards" && size > 0 && size <= limits.cards) ||
+        (!small && ["grouped-list", "table"].includes(view))
       if (allowed) expect(() => requirePresentation(source, view, limits)).not.toThrow()
       else expect(() => requirePresentation(source, view, limits)).toThrow("UI cardinality")
     }
   }
   expect(() => requirePresentation({kind:"scalar"}, "metric", limits)).not.toThrow()
-  for (const view of presentations.filter(v => v !== "metric"))
-    expect(() => requirePresentation({kind:"scalar"}, view, limits)).toThrow("UI cardinality")
-  for (const view of presentations.filter(v => v !== "table" && v !== "list-detail" && v !== "gallery" && v !== "picker" && v !== "graph"))
-    expect(() => requirePresentation({kind:"collection"}, view, limits)).toThrow("UI cardinality")
+})
+
+test("each shape of data allows exactly its own presentations, its default first", () => {
+  const table: [Cardinality, Presentation[]][] = [
+    [{kind:"scalar"}, ["metric"]],
+    [{kind:"collection"}, ["list-detail", "table", "picker"]],
+    [{kind:"collection",has:["status"]}, ["list-detail", "table", "board", "picker"]],
+    [{kind:"collection",has:["date"]}, ["list-detail", "table", "calendar", "picker"]],
+    [{kind:"collection",has:["date","period"]}, ["list-detail", "table", "calendar", "timeline", "picker"]],
+    [{kind:"collection",has:["files"]}, ["list-detail", "table", "gallery", "picker"]],
+    [{kind:"collection",has:["place"]}, ["list-detail", "table", "map", "picker"]],
+    [{kind:"series"}, ["chart", "table"]],
+    [{kind:"tree"}, ["tree-table", "graph", "list-detail", "table"]],
+    [{kind:"graph"}, ["graph", "table"]],
+    [{kind:"rules"}, ["rule-table"]],
+    [{kind:"cross"}, ["grid", "table"]],
+    [{kind:"form",staged:false}, ["form"]],
+    [{kind:"form",staged:true}, ["form", "steps"]],
+    [{kind:"file",many:false}, ["viewer"]],
+    [{kind:"file",many:true}, ["viewer", "gallery"]],
+    [{kind:"history"}, ["versions", "table"]],
+  ]
+  for (const [source, allowed] of table) {
+    expect([...presentations(source, limits)]).toEqual(allowed)
+    for (const view of every) {
+      if (allowed.includes(view)) expect(() => requirePresentation(source, view, limits)).not.toThrow()
+      else expect(() => requirePresentation(source, view, limits)).toThrow("UI cardinality")
+      expect(chosenPresentation(source, view, limits)).toBe(allowed.includes(view) ? view : allowed[0]!)
+    }
+    expect(chosenPresentation(source, undefined, limits)).toBe(allowed[0]!)
+  }
+})
+
+test("the view switch offers only views the data supports and a part exists for, list and detail first", () => {
+  const ids = (source: Cardinality, built?: Presentation[]) => collectionSwitch(source, limits, view => view, built)
+  const all: Presentation[] = ["list-detail", "table", "board", "calendar", "timeline", "gallery", "map"]
+  expect(ids({kind:"collection",has:["status","date","period","files","place"]})).toEqual({items:["list-detail","table"],pills:true})
+  expect(ids({kind:"collection",has:["status"]}, all)).toEqual({items:["list-detail","table","board"],pills:true})
+  expect(ids({kind:"collection",has:["status","date","period","files","place"]}, all)).toEqual({items:all,pills:false})
+  expect(ids({kind:"tree"})).toEqual({items:["list-detail","table"],pills:true})
+  expect(ids({kind:"scalar"})).toEqual({items:[],pills:false})
 })
 
 test("cardinality checks reject forged metadata and out-of-range limit values", () => {
   for (const source of [
     null, {}, {kind:"fixed"}, {kind:"fixed",size:-1}, {kind:"fixed",size:1.5},
     {kind:"fixed",size:Number.MAX_SAFE_INTEGER+1}, {kind:"fixed",size:2,source:"rows"},
-    {kind:"collection",size:2}, {kind:"scalar",hidden:true},
+    {kind:"collection",size:2}, {kind:"scalar",hidden:true}, {kind:"tree",size:2}, {kind:"form"}, {kind:"form",staged:"yes"}, {kind:"file"},
+    {kind:"collection",has:["rows"]}, {kind:"collection",has:["date","date"]}, {kind:"collection",has:"date"}, {kind:"toString"}, {kind:"unknown"},
   ] as unknown as Cardinality[])
     expect(() => requirePresentation(source, "table", limits)).toThrow("Invalid declared cardinality")
   expect(() => requirePresentation({kind:"collection", [Symbol("hidden")]:true} as never, "table", limits))

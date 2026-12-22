@@ -56,7 +56,7 @@ assert.throws(() => viewMetrics(app,[item("a")],[rows[0]!,rows[0]!]),/duplicate/
 
 function panel(itemKey:string):StudioPanel {
   return {app:app.id,section:"views",item:itemKey,stamp:"",release:"",state:"draft",stale:false,saved:false,
-    apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",matrices:[],graphs:[],layouts:[],terms:[],vocabulary:[],
+    apps:[],tools:[],title:"",caption:"",group:"",rows:[],heading:"",description:"",graphs:[],layouts:[],terms:[],vocabulary:[],
     fields:[],controls:[],notes:[],review:"",testing:""}
 }
 const editor = {dir:"",project:projectOf([app]),people:[],editor:{id:"tester",assign:true,publish:false}}
@@ -65,7 +65,7 @@ views(formEdit, {...editor,app})
 const terms = app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required}))
 const sentence = studioIntent("views","en",app.title,terms,formEdit.panel.fields)
 assert.equal(sentence.warning,"")
-assert.equal(sentence.words.map(word => word.text).join(" "),"Show records in draft where Amount is at least 100 .")
+assert.equal(sentence.words.map(word => word.text).join(" "),"Show records in Draft where Amount is at least 100 .")
 assert.deepEqual(sentence.fields.map(field => field.key),["label","stage","condition1_field","condition1_operator","condition1_value"])
 assert.equal(sentence.add[0]!.id,"condition2_field")
 const saved = await formEdit.submit({command:"save",digest:"",values:formEdit.panel.fields.map(field => field.value)})
