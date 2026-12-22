@@ -69,7 +69,7 @@ export async function seedRules(url: string) {
 
   const { key } = (await read("rules")).sheet!.rows[0]!
   const timings: number[] = []
-  for (const amount of [1, 25_000, 30_000, 39_999, limit]) {
+  for (const amount of [25_000, limit]) {
     await run("rules", "", "cell", { ...edit, "edit.row": key, "edit.part": "need0", "edit.operator": "gt", "edit.value": String(amount) })
     const started = performance.now(), report = (await run("rules", "", "past")).past!
     timings.push(Math.round(performance.now() - started))
