@@ -441,13 +441,13 @@ impl LiveReads {
         line
     }
 
-    fn answer(&self, line: &Line, cell: &dyn LiveCell) -> (Arc<Answer>, u64) {
+    fn answer(&self, line: &Line, cell: &dyn LiveCell) -> (Arc<Answer>, Option<u64>) {
         let answer = self.read(line, cell);
         self.stay_within_limit();
         answer
     }
 
-    fn read(&self, line: &Line, cell: &dyn LiveCell) -> (Arc<Answer>, u64) {
+    fn read(&self, line: &Line, cell: &dyn LiveCell) -> (Arc<Answer>, Option<u64>) {
         let mut held = line.held();
         let now = cell.now_ms();
         if let Some(read) = held.read
@@ -456,7 +456,7 @@ impl LiveReads {
             && now.saturating_sub(read.at) < SHARED_FOR_MS
             && let Some(latest) = held.answers.back()
         {
-            return (Arc::clone(latest), read.seq);
+            return (Arc::clone(latest), Some(read.seq));
         }
         let mut retries = MOVED_RETRIES;
         loop {
@@ -467,13 +467,11 @@ impl LiveReads {
                 retries = retries.saturating_sub(1);
                 continue;
             }
-            if reply.status == 409
-                && cell.head() != seq
-                && let Some(latest) = held.answers.back()
-            {
-                return (Arc::clone(latest), held.read.map_or(0, |read| read.seq));
-            }
+            let moving = reply.status == 409 && cell.head() != seq;
             let answer = Arc::new(Answer::new(reply, &line.question, now));
+            if moving {
+                return (answer, None);
+            }
             held.read = Some(Read {
                 epoch,
                 seq,
@@ -483,11 +481,11 @@ impl LiveReads {
             if let Some(latest) = held.answers.back()
                 && latest.digest == answer.digest
             {
-                return (Arc::clone(latest), seq);
+                return (Arc::clone(latest), Some(seq));
             }
             held.keep(&answer);
             self.weigh(line, &held);
-            return (answer, seq);
+            return (answer, Some(seq));
         }
     }
 }
@@ -563,7 +561,7 @@ struct Subscription {
     line: Arc<Line>,
     sent: Option<Arc<Answer>>,
     seen: u64,
-    covers: u64,
+    covers: Option<u64>,
 }
 
 pub struct LiveSession {
@@ -770,11 +768,15 @@ impl LiveSession {
 
     fn catch_up(&mut self, reads: &LiveReads, cell: &dyn LiveCell, id: &str) -> Vec<Outgoing> {
         let own = reads.last_write_of(self.actor.as_ref());
-        let mut out = self.refresh_where(reads, cell, |held| held.covers < own);
+        let mut out = self.refresh_where(reads, cell, |held| held.covers < Some(own));
         if out.last() == Some(&EXPIRED) {
             return out;
         }
-        if self.subscriptions.values().any(|held| held.covers < own) {
+        if self
+            .subscriptions
+            .values()
+            .any(|held| held.covers < Some(own))
+        {
             out.extend(refused(
                 Some(id),
                 "live.still_moving",
@@ -838,7 +840,7 @@ impl LiveSession {
             line,
             sent,
             seen,
-            covers: 0,
+            covers: None,
         };
         let resumed = subscription.sent.is_some();
         let mut out = self.update(reads, cell, &id, &mut subscription);
@@ -860,6 +862,9 @@ impl LiveSession {
         subscription: &mut Subscription,
     ) -> Vec<Outgoing> {
         let (answer, covers) = reads.answer(&subscription.line, cell);
+        if covers.is_none() && subscription.sent.is_some() {
+            return Vec::new();
+        }
         subscription.covers = covers;
         if answer.status == 401 {
             return vec![EXPIRED];
