@@ -5,9 +5,10 @@ import { fieldError, formField, formInput, majorUnits, referenceField } from "./
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink, type RecordTransition } from "./record-surface.ts"
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
-  type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkList, type WorkOutcome, emptyList, pendingName, recordInitials } from "./work-items.ts"
+  type RecordDates, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkList, type WorkOutcome, emptyList, pendingName, recordInitials } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { chosenFacts, detailDates, detailEvents, detailFigure, detailLimits, detailSteps, detailTrend, emptyFigures, fieldIcon, figure, readsOf, traceEvents, type DetailFact, type DetailLayers, type DetailLine, type DetailLines, type DetailOnward, type DetailSecret, type FactSource, type Figure, type DetailTurn, type DetailVisual } from "./generated-detail.ts"
+import { periodOf } from "./cardinality.ts"
 import { walked } from "./generated-measures.ts"
 import { brokenLimit, type ChangeText, type LimitText } from "./rule-limits.ts"
 
@@ -325,8 +326,8 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const settled = !movesOn(object, row), drawn = locked || ["pair", "part"].includes(shown.visual)
   const figured = drawn || (shown.visual === "limit" && !settled)
   const dates = figured ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
-  const used = new Set([...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && figured ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : [],
-    ...object.traces.flatMap(trace => trace.type !== object.type || trace.join.length || !events.length || model.actions.find(action => action.id === trace.action)?.bindings.some(binding => binding.mode === "produce" && binding.objectType === object.type) ? [] : [trace.at, trace.by])])
+  const drawnKeys = new Set([...dates.stops.map(stop => stop.id.replace(/^own:/, "")), lead?.key ?? "", statusKey(object), ...measure && figured ? measure.kind === "pair" ? pair.map(item => item.id) : measure.kind === "part" ? [measure.field, measure.of] : [measure.field] : []])
+  const used = new Set([...drawnKeys, ...object.traces.flatMap(trace => trace.type !== object.type || trace.join.length || !events.length || model.actions.find(action => action.id === trace.action)?.bindings.some(binding => binding.mode === "produce" && binding.objectType === object.type) ? [] : [trace.at, trace.by])])
   const today = (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), dated = days(object, row, "own", locale)
   if (dated.some(day => day.at > today && !used.has(day.id.slice(4)))) for (const day of dated) if (day.at <= today) used.add(day.id.slice(4))
   const told = new Set(events.slice(0, detailLimits.events).map(event => event.by).filter(Boolean))
@@ -352,7 +353,8 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   }
   const reads = readsOf(object, next)
   const first = object.fields.filter(field => linkOf(object, field.key)).map(field => field.key)
-  const facts = chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], used, titleOf(object, row), source)
+  const choose = (skip: ReadonlySet<string>) => chosenFacts(object, row, [...first, ...trend ? [trend.field] : [], ...reads], skip, titleOf(object, row), source)
+  const fresh = choose(used), facts = fresh.length ? fresh : choose(drawnKeys)
   const incoming = linesOf(model, object, row, held, (context.clock?.asOf ?? new Date().toISOString()).slice(0, 10), locale)
   const visual: DetailVisual = locked ? "locked" : figured ? shown.visual : dates.ready ? "dates" : incoming.lines.count ? "" : steps.length > 1 ? "steps" : ""
   const onward = onwardOf(model, object, row, held, context)
@@ -728,6 +730,27 @@ function separated(action: GeneratedAction, row: CellRow, context: WorkContext) 
   return action.separation.some(property => samePerson(row.values[property], context.actor))
 }
 
+type Dated = { start: string; end: string; action: GeneratedAction | null; startKey: string; endKey: string }
+
+function datedOf(object: GeneratedObject, actions: readonly GeneratedAction[]): Dated | null {
+  const period = periodOf(object)
+  const plain = object.fields.filter(field => !field.marking && !field.technical && !object.detail.stamped.includes(field.key))
+  const days = plain.filter(field => inner(field.type).kind === "date"), places = days.length ? days : plain.filter(field => inner(field.type).kind === "instant")
+  const asks = (action: GeneratedAction, property: string) => action.input.find(input => inner(input.type).kind === "date" && input.from?.type === object.type && input.from.property === property)?.key ?? ""
+  const changing = actions.filter(action => action.bindings.some(binding => binding.mode !== "produce" && binding.objectType === object.type))
+  const start = period?.start ?? (places.findLast(field => changing.some(action => asks(action, field.key))) ?? places.at(-1))?.key
+  if (!start) return null
+  const end = period?.end ?? "", action = changing.find(action => asks(action, start) && (!end || asks(action, end))) ?? changing.find(action => asks(action, start)) ?? null
+  return { start, end, action, startKey: action ? asks(action, start) : "", endKey: action && end ? asks(action, end) : "" }
+}
+
+function whenOf(dated: Dated, row: CellRow, offers: readonly Offer[], context: WorkContext): RecordDates {
+  const text = (key: string) => key && typeof row.values[key] === "string" ? row.values[key] : ""
+  const { action } = dated, offer = action && offers.find(offer => offer.action === action.id)
+  return { start: text(dated.start), end: text(dated.end), change: !action ? null : { step: offerId(action), startKey: dated.startKey, endKey: dated.endKey,
+    available: !!offer && !offer.blocked, reason: offer && !offer.blocked ? "" : offer || separated(action, row, context) ? "separation" : "stage" } }
+}
+
 function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefined, locale?: string) {
   const status = statusKey(object)
   for (const key of object.columns) {
@@ -772,7 +795,7 @@ function turnOf(object: GeneratedObject, state: string, tasks: readonly Offer[],
 }
 
 function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
-  context: WorkContext, people: People, shared: Pick<OfferScope, "rows" | "currencies"> & { own: readonly CellRow[] }): WorkItem {
+  context: WorkContext, people: People, shared: Pick<OfferScope, "rows" | "currencies"> & { own: readonly CellRow[]; dated: Dated | null }): WorkItem {
   const object = worded(given, row)
   const state = stateOf(object, row)
   const offers: Offer[] = []
@@ -826,6 +849,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale),
+    ...shared.dated ? { when: whenOf(shared.dated, row, offers, context) } : {},
     layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks.find(offer => offer.primary) ?? tasks[0] ?? offers[0])?.action), turnOf(object, state, tasks, waiting), state, context, rowsOf),
     activity: object.type, ...steps, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
@@ -884,7 +908,8 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const byId = new Map(rows.map(row => [row.id, row.values]))
       const people: People = {}
       for (const [id, found] of await members) if (found) people[id] = found
-      const items = rows.map(row => item(model, object, row, recordActions, lookup, context, people, { ...shared, own: rows }))
+      const dated = datedOf(object, recordActions)
+      const items = rows.map(row => item(model, object, row, recordActions, lookup, context, people, { ...shared, own: rows, dated }))
       const sort = object.sort ?? filledSort(object.dated, rows)
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || (sort
         ? compareValues(byId.get(a.id)![sort.field], byId.get(b.id)![sort.field], sort.descending)

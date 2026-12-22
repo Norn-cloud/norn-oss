@@ -1304,6 +1304,7 @@ export const messages = {
   "within the allowed": "ضمن المسموح",
   "Waiting for your decision.": "بانتظار قرارك.",
   "Next step:": "الخطوة التالية:",
+  "Not possible at this stage.": "غير ممكن في هذه المرحلة.",
   "Waiting for someone else:": "بانتظار شخص آخر:",
   "Nothing left to do.": "لا شيء متبقٍ لفعله.",
   "Not allowed": "غير مسموح",

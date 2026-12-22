@@ -816,7 +816,7 @@ component WorkInbox
               if !compact
                 match first(inboxes.filter(i => i.id == active))
                   case some(group)
-                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
+                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, returning=false, leave=openPage, shelf=shelf, shelve=shelve)
                   case none
                     column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                       if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1066,6 +1066,7 @@ component WorkBoard
     reload()
   action openRecord(id: string)
     last = id
+    returning = false
     clearMode()
     dismiss()
     if selected != id
@@ -1074,6 +1075,7 @@ component WorkBoard
     start = position
     openRecord(id)
   action list
+    returning = false
     if current(board)
       start = board.start
     clearMode()
@@ -1124,19 +1126,24 @@ component WorkBoard
     sortColumn = column
   state movingRow = ""
   state movingStep = ""
-  derive opening = movingStep == "" ? resume : HeldDraft(gate="", saved="", page=app.id, record=movingRow, step=movingStep, value="", answers=[])
+  state movingTo: WorkFormAnswer[] = []
+  state returning = false
+  derive opening = movingStep == "" ? resume : HeldDraft(gate="", saved="", page=app.id, record=movingRow, step=movingStep, value="", answers=movingTo)
   action opened
     if movingStep == ""
       resumed()
     movingStep = ""
     movingRow = ""
-  action moveRow(row: string, step: string)
+    movingTo = []
+  action moveRow(row: string, step: string, changes: WorkFormAnswer[])
+    openRecord(row)
     movingRow = row
     movingStep = step
-    openRecord(row)
+    movingTo = changes
+    returning = true
   action onBoard(e: BoardEvent)
     if e.kind == "move"
-      moveRow(e.row, e.move)
+      moveRow(e.row, e.move, [])
     else
       openRecord(e.row)
   action pane(name: string)
@@ -1155,6 +1162,8 @@ component WorkBoard
       arriving = place
       clearMode()
       visit(place, ref)
+    else if returning
+      list()
     else if after == "record" and ref != ""
       openRecord(ref)
     else if after == "queue" or mode == "create"
@@ -1226,7 +1235,7 @@ component WorkBoard
                         button class=WorkIcon press=toggleViews title=t("Filter records") aria-label=t("Filter records") aria-expanded=showViews background-color=(showViews or activeMetric != "" ? "surface.well" : "transparent") testId="work-views"
                           image glyph("filter") class=IconAction aria-hidden=true
                       if board.rows.length > 0 and board.views.items.length > 1
-                        OptionControl(options=Options(board.views, items=board.views.items.map(o => Choice(o, label=viewTerm(o.id)))), selected=shownView, label=t("View"), pick=chooseView, tid="work-view")
+                        OptionControl(options=Options(board.views, items=board.views.items.map(o => Choice(o, label=viewTerm(o.id))), pills=(board.views.pills and (board.views.items.length < 3 or (!compact and shownView != "list-detail")))), selected=shownView, label=t("View"), pick=chooseView, tid="work-view")
                     if query.trim().length > 200
                       text t("Use up to 200 characters to search.") role="alert" color="ink.rose" font="type.meta" padding="0 17px 9px"
                     if app.initialFilter == "attention" or board.waiting > 0 or filter == "attention" or board.incomplete
@@ -1279,7 +1288,7 @@ component WorkBoard
           if !compact
             view class=WorkDivider aria-hidden=true
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
+            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, returning=returning, leave=list, shelf=shelf, shelve=shelve)
           else if !ready
             if compact and showPane
               column flex=1 min-width=0 min-height=0
@@ -1634,6 +1643,8 @@ component WorkRecord
     visit: action
     resume: HeldDraft
     resumed: action
+    returning: bool
+    leave: action
     shelf: string
     shelve: action
   resource writing = exactPage() as shape Writing
@@ -1714,6 +1725,10 @@ component WorkRecord
     offer = ""
     draftOf = ""
     importing = false
+  action quitStep
+    cancel()
+    if returning
+      leave()
   action intake
     importing = true
     importOutcome = ""
@@ -1809,7 +1824,7 @@ component WorkRecord
               else if offer != "" and chosenAt == info.stamp
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)
-                    WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=cancel, again=reread, shelf=shelf, shelve=shelve)
+                    WorkSteps(page=page, pin=pin, recordId=record.id, stamp=info.stamp, basis=info.basis, step=step, days=info.days, draftOf=draftOf, draft=draft, keep=keep, done=complete, quit=quitStep, again=reread, shelf=shelf, shelve=shelve)
                   case none
                     row gap=10 align-items="center" flex-wrap="wrap"
                       text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160

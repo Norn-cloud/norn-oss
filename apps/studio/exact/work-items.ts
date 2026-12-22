@@ -197,6 +197,7 @@ export type WorkItem = {
   lifecycle?: RecordLifecycle
   lane?: string
   aside?: string
+  when?: RecordDates
   apart?: string
   moves?: RecordTransition[]
   related?: RelatedGroup[]
@@ -215,6 +216,10 @@ export function emptyList(held: boolean, addable: boolean) {
   const emptyCode: keyof typeof emptyWords = held ? "attention" : addable ? "first" : "none"
   return { emptyCode, empty: emptyWords[emptyCode] }
 }
+
+export type DateChange = { step: string; startKey: string; endKey: string; available: boolean; reason: string }
+export type RecordDates = { start: string; end: string; change: DateChange | null }
+export type DayWindow = { from: string; to: string }
 
 export type WorkList = {
   records?: CellRow[]

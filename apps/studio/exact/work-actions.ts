@@ -12,12 +12,12 @@ import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
 import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
-import { digest, recordInitials, timestamp } from "./work-items.ts"
+import { type DayWindow, digest, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, hideProtected, openWork, revealField, StaleSelection, type ReadShare, type Send } from "./work-session.ts"
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
-export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string, versions?: boolean]
+export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string, versions?: boolean, days?: DayWindow]
 
 const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "" }
 
@@ -292,9 +292,12 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
 
 export function queueInput(page: string, pin: string, id: string, raw: unknown): QueueInput {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid queue window")
-  const { term, start, filter, locale, versions } = raw as Record<string, unknown>
+  const { term, start, filter, locale, versions, from, to } = raw as Record<string, unknown>
   if (typeof term !== "string" || typeof start !== "number" || typeof filter !== "string") throw Error("Invalid queue window")
-  return [page, pin, id, term, start, filter, localeOf(locale), versions === true]
+  const plain = [page, pin, id, term, start, filter, localeOf(locale), versions === true] as const
+  if (from === undefined && to === undefined) return [...plain]
+  if (typeof from !== "string" || typeof to !== "string") throw Error("Invalid queue window")
+  return [...plain, { from, to }]
 }
 
 const viewLabels: Partial<Record<Presentation, string>> = { "list-detail": "List", table: "Table", board: "Board", calendar: "Calendar",
@@ -318,9 +321,26 @@ export function unavailableQueue() {
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), board: boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() }), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
+const longestWindow = 62
+function dayNumber(day: string) {
+  const at = /^\d{4}-\d\d-\d\d$/.test(day) ? Date.parse(day) : NaN
+  return Number.isFinite(at) && new Date(at).toISOString().startsWith(day) ? at / 86_400_000 : NaN
+}
+const validWindow = ({ from, to }: DayWindow) => dayNumber(to) >= dayNumber(from) && dayNumber(to) - dayNumber(from) < longestWindow
+
+function daysIn({ from, to }: DayWindow, rows: readonly WorkItem[], work: Workspace) {
+  const placed = rows.flatMap(row => row.when?.start ? [{ row, start: row.when.start, end: row.when.end, change: row.when.change }] : [])
+  return { from, to, undated: rows.filter(row => row.when && !row.when.start).length,
+    rows: placed.filter(({ start, end }) => start.slice(0, 10) <= to && (end > start ? end : start).slice(0, 10) >= from).map(({ row, start, end, change }) => ({
+      row: { id: row.id, title: row.title, status: row.status, tone: row.tone ?? "" }, start, end, change: !change || !change.available ? change
+        : work.incomplete ? { ...change, available: false, reason: "paused" }
+        : row.offers.some(offer => offer.id === change.step && permit(work, offer.action, "record")) ? change : { ...change, available: false, reason: "unavailable" } })) }
+}
+
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
-  const [page, pin, id, term, offset, filter, locale = "en", versions = false] = args
+  const [page, pin, id, term, offset, filter, locale = "en", versions = false, days] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
+  if (days && !validWindow(days)) throw Error("Invalid queue window")
   const work = await openWork(send, adapters, page, pin, {detail:id,locale})
   const list = await work.adapter.load(work.context)
   const query = term.trim().toLowerCase()
@@ -389,7 +409,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
   await work.check()
-  return { ...result, available: true, naming: work.naming, hideAfter: work.hideAfter }
+  return { ...result, ...days ? { calendar: daysIn(days, matching, work) } : {}, available: true, naming: work.naming, hideAfter: work.hideAfter }
 }
 
 const localeOf = (value: unknown) => typeof value === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : "en"
