@@ -256,7 +256,7 @@ export async function actBudget(send: Send, adapters: readonly WorkAdapter[], pa
       const token = await digest([task.action, task.ids, task.input, book.versions, book.assumptions, known === "note" ? book.notes.length : 0])
       const result = await installedAction(submit, task.action, task.ids, task.input, token)
       if (result.kind === "committed") { saved++; receipt = result.receipt; continue }
-      if (result.kind === "unknown") return answered("unknown", { saved })
+      if (result.kind === "unknown" || result.kind === "sent") return answered("unknown", { saved })
       if (/snapshot_moved|\.stale/.test(result.code)) return answered("stale", { saved })
       if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return answered("denied", { saved })
       const refusal = active.installed.map(adapter => adapter.refusalMessage?.(result.code)).find(Boolean)
