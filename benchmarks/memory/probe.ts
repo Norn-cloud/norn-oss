@@ -1,7 +1,7 @@
 import {readFileSync,writeFileSync,mkdirSync,rmSync,copyFileSync,readdirSync} from "node:fs"
 import {spawnSync} from "node:child_process"
 const [exe,label,db,mode="plain"]=process.argv.slice(2)
-const S=import.meta.dir, d=`${S}/run-${label}`; rmSync(d,{recursive:true,force:true}); mkdirSync(d); if(db!="none")copyFileSync(db,`${d}/cell.db`)
+const S=import.meta.dir, d=`${S}/run-${label}`; rmSync(d,{recursive:true,force:true}); mkdirSync(d); if(db!="none")for(const x of ["","-wal"])try{copyFileSync(db+x,`${d}/cell.db${x}`)}catch(e){if(!x)throw e}
 const N=Number(process.env.PUBLISH??10), W=Number(process.env.WRITES??128)
 writeFileSync(`${d}/token`,"a".repeat(64),{mode:0o600})
 spawnSync("mkfifo",[`${d}/ctl.in`,`${d}/ctl.out`])
@@ -45,7 +45,7 @@ const rd=[] as number[]; if(!LOAD) for(let i=0;i<W;i++){const x=await req("/v1/o
 await st("reads")
 if(process.env.WRITE){const [act,ids,input]=JSON.parse(process.env.WRITE); const w=[] as number[]; for(let i=0;i<W;i++){const x=await req("/v2/actions/"+act,JSON.stringify({ids,input,idempotencyKey:`w-${i}`}).replaceAll("$i",String(i))); if(x.status!=200||!JSON.parse(x.s).ok){console.log("write",x.status,x.s.slice(0,500));break}; w.push(x.ms)} await st("writes"); console.log("writes ms p50,p95",med(w))}
 if(process.env.MANY){const L=JSON.parse(LOAD!);await drive("many writes",4,Number(process.env.MANY),(i:number)=>req("/v2/actions/"+L.act,JSON.stringify({ids:L.ids,input:L.input,idempotencyKey:"m-$i"}).replaceAll("$i","m"+i)));for(let r=0;r<3;r++)await drive("reads after "+r,8,2000,()=>req(L.read));await Bun.sleep(10000);await st("10 s later")}
-if(process.env.KEEP)copyFileSync(`${d}/cell.db`,process.env.KEEP);if(process.env.DUMP){await ctl("d");copyFileSync(`${d}/ctl.prof`,`${S}/${label}.prof`)}
+if(process.env.DUMP){await ctl("d");copyFileSync(`${d}/ctl.prof`,`${S}/${label}.prof`)}
 if(process.env.TRIM){const i=await ctl("t"); await st("trimmed")}
 console.table(rows); console.log("ready ms",Math.round(ready),"list read ms p50,p95",med(rd),"threads",readdirSync(`/proc/${c.pid}/task`).length)
-writeFileSync(`${S}/out-${label}.json`,JSON.stringify({rows,lat,ready}));if(LOAD)console.log(JSON.stringify(lat)); c.kill("SIGTERM"); await c.exited; rmSync(d,{recursive:true,force:true}); process.exit(0)
+writeFileSync(`${S}/out-${label}.json`,JSON.stringify({rows,lat,ready}));if(LOAD)console.log(JSON.stringify(lat)); c.kill("SIGTERM"); await c.exited; if(process.env.KEEP){for(const x of ["","-wal"])try{copyFileSync(`${d}/cell.db${x}`,process.env.KEEP+x)}catch(e){if(!x)throw e};console.log("kept",readdirSync(d).join(" "))} rmSync(d,{recursive:true,force:true}); process.exit(0)

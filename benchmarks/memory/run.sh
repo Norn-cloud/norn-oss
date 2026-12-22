@@ -49,9 +49,9 @@ allocators)
     done
     for c in 10 0; do echo "=== mimalloc purge $c run $r"; MIMALLOC_PURGE_DELAY=$c NOSHIM=1 PRE=$M bun probe.ts "$exe" "mi-$r" none 2>&1 | tee "mi-$r-$c.log"; done
   done ;;
-history)
-  MANY=30000 TRIM=1 PUBLISH=1 bun probe.ts "$exe" h1 none | tee h1.log
-  SHIM=$PWD/prof.so DUMP=1 MANY=30000 PUBLISH=1 KEEP=$PWD/many.db bun probe.ts "$exe" h2 none | tee h2.log
-  python3 sym.py h2.prof "$exe" | tee h2.sym.log
-  MANY=10 PUBLISH=1 TRIM=1 LOAD="${LOAD//b\$i/z\$i}" bun probe.ts "$exe" h3 many.db | tee h3.log ;;
+history-old|history-new)
+  b=$exe; [[ $1 == history-old ]] && b=$old
+  export NOSHIM=1 PUBLISH=1
+  MANY=30000 KEEP=$PWD/many.db bun probe.ts "$b" h1 none 2>&1 | tee h1.log; ls -la many.db*
+  MANY=10 LOAD="${LOAD//b\$i/z\$i}" bun probe.ts "$b" h3 many.db 2>&1 | tee h3.log ;;
 esac
