@@ -3,7 +3,7 @@ import { aheadOf, changed, forecastLine, resultOf, stepsBetween, type BudgetLine
 import type { BudgetStep, GeneratedBudget } from "./budget-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
 import { explainBudget, unexplained, type Explanation } from "./explain.ts"
-import { apart, localeText, openWork } from "./decide.ts"
+import { apart, basisOf, localeText, Missing, openWork, type OpenWork, type PlanBase } from "./decide.ts"
 import { installedAction } from "./installed.ts"
 import { localInstant } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
@@ -42,10 +42,7 @@ export type BudgetView = {
   chart: ChartData; steps: ChartData; notes: { id: string; text: string; by: string; when: string }[]
   canSet: boolean; canLock: boolean; canUnlock: boolean; canSend: boolean; canApprove: boolean; canReturn: boolean; canNote: boolean; sentByYou: boolean; why: Explanation
 }
-export type BudgetBase = { state: "ready" | "missing"; reason: string; facts: string }
 export type BudgetResult = { status: string; receipt: string; code: string; message: string; step: string; saved: number }
-
-class Missing extends Error {}
 
 const limits = { months: 36, lines: 24, versions: 6 }
 const readText = (row: CellRow, key: string) => {
@@ -64,8 +61,8 @@ const readFlag = (row: CellRow, key: string) => {
   return value
 }
 
-async function openBook(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string) {
-  const open = await openWork(send, adapters, pin, locale), { active, get } = open
+async function bookOf(open: OpenWork, page: string) {
+  const { active, send, get } = open
   const plan = active.budgets.find(item => item.id === page)
   if (!plan) throw Error("Plan unavailable")
   const scope = active.org + "/" + active.env
@@ -175,13 +172,13 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
   const scale = 10 ** currencyDigits(currency), monthName = new Intl.DateTimeFormat(ask.locale, { month: "short", timeZone: "UTC" })
   const plain = (value: bigint | null) => value === null ? null : Number(value) / scale
   const nameMonth = (month: string, long: boolean) => (long ? longMonth : monthName).format(new Date(month + "T00:00:00Z"))
-  const monthly = (item: LineForecast) => chartData({ kind: "line", format: { style: "currency", currency, digits: 0 },
-    series: [{ id: "actual", label: "Actual", tone: "indigo" }, { id: "forecast", label: "Forecast", tone: "amber", hollow: true, joins: "actual" }, { id: "budget", label: "Budget", tone: "neutral" }], totals: false, ...todayAt(book),
+  const monthly = (item: LineForecast, at = -1) => chartData({ kind: "line", at, format: { style: "currency", currency, digits: 0 },
+    series: [{ id: "actual", label: "Actual", tone: "indigo" }, { id: "forecast", label: "Forecast", tone: "violet", hollow: true, joins: "actual" }, { id: "budget", label: "Budget", tone: "neutral" }], totals: false, ...todayAt(book),
     points: item.months.map(month => ({ id: month.month, label: nameMonth(month.month, false), values: [plain(month.actual), plain(month.forecast), plain(month.budget)] })) })
   const other = book.versions.find(item => item.id === ask.against && item.id !== version.id)
   const before = other ? assumed(book, other.name, []).map((item, i) => forecastLine(lines[i]!, item.next).year) : forecasts.map(item => item.budget)
   const steps = stepsBetween(lines, before, forecasts.map(item => item.year)), difference = steps.reduce((sum, step) => sum + step.value, 0n)
-  const waterfall = chartData({ kind: "waterfall", format: { style: "currency", currency, digits: 0 }, digits: currencyDigits(currency), start: { id: "@start", label: other?.name ?? ask.words.budget, value: Number(resultOf(lines, forecasts).year - difference) },
+  const waterfall = chartData({ kind: "waterfall", format: { style: "currency", currency }, digits: currencyDigits(currency), tones: ["emerald", "rose"], start: { id: "@start", label: other?.name ?? ask.words.budget, value: Number(resultOf(lines, forecasts).year - difference) },
     steps: steps.map(step => ({ id: step.line, label: step.label, value: Number(step.value) })), end: { id: "@end", label: ask.words.result, value: Number(result.year) } })
   const gap = result.year - result.budget, draft = version.stage === "draft", dirty = chosen.filter(item => item.next !== item.change).length, can = (step: BudgetStep) => book.can.includes(step)
   const bad = chosen.some(item => item.bad)
@@ -212,13 +209,14 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
 const blank = (): BudgetView => ({
   state: "missing", version: "", name: "", stage: "", locked: false, by: "", when: "", currency: "", closed: 0, open: 0, versions: [], rows: [], sliders: [], dirty: 0, bad: false, year: "", budget: "", gap: "", gapSide: 0, exact: "", closedGap: "", closedSide: 0, openGap: "", openSide: 0,
   line: "", lineLabel: "", against: "", difference: "", differenceSide: 0, chart: chartData({ kind: "line", format: { style: "number" }, series: [], points: [] }),
-  steps: chartData({ kind: "waterfall", format: { style: "number" }, digits: 0, steps: [], end: { id: "end", label: "", value: 0 } }), notes: [],
+  steps: chartData({ kind: "waterfall", format: { style: "number" }, digits: 0, tones: ["emerald", "rose"], steps: [], end: { id: "end", label: "", value: 0 } }), notes: [],
   canSet: false, canLock: false, canUnlock: false, canSend: false, canApprove: false, canReturn: false, canNote: false, sentByYou: false, why: unexplained(),
 })
 
-export async function loadBudget(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string): Promise<BudgetBase> {
+export async function loadPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string): Promise<PlanBase> {
+  const open = await openWork(send, adapters, pin, decodeStrict(localeText, locale))
   try {
-    return { state: "ready", reason: "", facts: JSON.stringify((await openBook(send, adapters, page, pin, decodeStrict(localeText, locale))).book) }
+    return open.active.budgets.some(item => item.id === page) ? { state: "ready", reason: "", facts: JSON.stringify((await bookOf(open, page)).book) } : await basisOf(open, page)
   } catch (error) {
     if (error instanceof Missing) return { state: "missing", reason: error.message, facts: "" }
     throw error
@@ -248,7 +246,7 @@ export async function actBudget(send: Send, adapters: readonly WorkAdapter[], pa
   const answered = (status: string, more: Partial<BudgetResult> = {}): BudgetResult => ({ status, receipt: "", code: "", message: "", step, saved: 0, ...more })
   let started = false, saved = 0, receipt = ""
   try {
-    const { plan, book, request, active } = await openBook(send, adapters, page, pin, ask.locale)
+    const { plan, book, request, active } = await bookOf(await openWork(send, adapters, pin, ask.locale), page)
     if (!plan.can.includes(known)) return answered("denied")
     if (known !== "note" && planned(book) !== planned(readBook(facts))) return answered("stale")
     const noteId = known === "note" ? "note-" + (await digest([ask.version, active.actor, text.trim(), book.notes.length])).replace(/[^a-f0-9]/g, "").slice(-32) : ""

@@ -3,7 +3,7 @@ use OptionControl, Options, Choice, StatusPill from "./registry.contract"
 use ActionToast, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData from "./chart.contract"
-use PlanSlider from "./decide.contract"
+use PlanBase, PlanSlider from "./decide.contract"
 use Explanation, ExplainPanel, Figure from "./explain.contract"
 
 shape BudgetChange
@@ -27,11 +27,6 @@ shape BudgetWhy
   open: bool
   line: string
   month: string
-
-shape BudgetBase
-  state: string
-  reason: string
-  facts: string
 
 shape BudgetVersion
   id: string
@@ -200,7 +195,7 @@ component BudgetPage
   state code = ""
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
   derive ask = BudgetAsk(version=(version == "" ? record : version), against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
-  resource base = loadBudget(page, pin, writing.lang) as shape BudgetBase else empty()
+  resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource plan = previewBudget(base.facts, ask) as shape BudgetView else empty()
   mutation acted as shape BudgetResult then settle
   derive busy = pending(acted)
@@ -367,7 +362,7 @@ component BudgetPage
               column min-width=0 gap="space.lg" grid-row="2" grid-column="2"
                 @media (max-width: 1039px)
                   grid-row="3" grid-column="1"
-                Chart(chart=plan.chart, title=(plan.lineLabel == "" ? t("Result by month") : t("{line} by month", line=plan.lineLabel)), captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], height=0, inspect=ask_month, tid="budget-chart")
+                Chart(chart=plan.chart, title=(plan.lineLabel == "" ? t("Result by month") : t("{line} by month", line=plan.lineLabel)), captions=[t("Actual"), t("Forecast"), t("Budget")], across="", upward=plan.currency, inspect=ask_month, tid="budget-chart")
                 column class=Panel padding=0 overflow-x="auto"
                   table width="100%" border-spacing=0 aria-label=t("The plan by line") testId="budget-table"
                     thead
@@ -401,7 +396,7 @@ component BudgetPage
                     row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
                       text t("Compare with") font="type.meta" color="ink.muted"
                       OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "@budget" : against), label=t("Compare with"), pick=compare, tid="budget-against")
-                    Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result"), "", plan.currency], height=0, inspect=ask_step, tid="budget-steps")
+                    Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result")], across="", upward=plan.currency, inspect=ask_step, tid="budget-steps")
                   column class=Panel flex="2 1 0" gap="space.md" testId="budget-notes"
                     text t("Notes on this plan") font="type.section" role="heading" aria-level=2
                     if plan.notes.length == 0

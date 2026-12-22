@@ -7,10 +7,10 @@ import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
-import { actBudget, loadBudget, previewBudget } from "./budget.ts"
-import { applyPlan, checkPlan, loadPlan, previewPlan } from "./decide.ts"
+import { actBudget, loadPlan, previewBudget } from "./budget.ts"
+import { applyPlan, checkPlan, previewPlan } from "./decide.ts"
 import { importData, transferRecords } from "./work-import.ts"
-import { workReturn } from "./work-session.ts"
+import { workNames, workReturn } from "./work-session.ts"
 import { choice, sessionSources, workspaceNavigation } from "./navigation.ts"
 import { installedStudio, studioRecords } from "./studio-access.ts"
 import { assertHostBinding } from "./bindings.ts"
@@ -389,12 +389,12 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
   if (name === "previewPlan") return previewPlan(...args as [string,unknown])
   if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
-  if (name === "loadBudget") return loadBudget(workSend,adapters,...args as [string,string,string])
   if (name === "previewBudget") return previewBudget(...args as [string,unknown])
   if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
+  if (name === "workNames" && typeof args[0] === "string") return workNames(...args as [string,string])
   if (name === "workReturn") return workReturn(workSend,...args as [string,string,string,string,string,unknown])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string,string])
   if (name === "inspectImport") return importRecords(workSend,storage,...args as [string,string,string,string,string],"")

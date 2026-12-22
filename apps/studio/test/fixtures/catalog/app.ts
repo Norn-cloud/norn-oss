@@ -9,9 +9,9 @@ const plots: (ScatterInput | RangeInput | WaterfallInput)[] = [
   { kind: "scatter", axes: [{ label: "Cost", format: usd }, { label: "Weeks served", format: { style: "number" }, whole: true }],
     series: [{ id: "fits", label: "Fits", tone: "emerald", shape: "dot" }, { id: "over", label: "Breaks a limit", tone: "rose", shape: "diamond" }],
     points: Array.from({ length: 12 }, (_, i) => ({ id: "p" + i, label: "Plan " + i, series: i > 8 ? "over" : "fits", at: [2400 + i * 180, Math.min(8, i)], picked: i === 5 })) },
-  { kind: "range", format: { style: "number" }, series: [{ id: "expected", label: "Expected visits", tone: "indigo" }, { id: "served", label: "Can serve", tone: "amber", hollow: true }],
+  { kind: "range", format: { style: "number" }, series: [{ id: "expected", label: "Expected visits", tone: "indigo" }, { id: "served", label: "Can serve", tone: "violet", shape: "line" }],
     points: Array.from({ length: 7 }, (_, i) => ({ id: "r" + i, label: "Day " + (i + 1), values: [40 + i * 6, 60], low: 30 + i * 5, high: 52 + i * 7 })) },
-  { kind: "waterfall", format: usd, digits: 0, start: { id: "budget", label: "Budget", value: 84000 }, end: { id: "result", label: "Expected result", value: 74965 },
+  { kind: "waterfall", format: usd, digits: 0, tones: ["emerald", "rose"], start: { id: "budget", label: "Budget", value: 84000 }, end: { id: "result", label: "Expected result", value: 74965 },
     steps: [{ id: "closed", label: "Closed months", value: -5398 }, { id: "sales", label: "Sales of machines and spare parts", value: -7637 }, { id: "rent", label: "Rent", value: 4000 }] },
 ]
 const days = Array.from({ length: 24 }, (_, i) => ({ id: "d" + i, label: String(i + 1) + " Dec" }))

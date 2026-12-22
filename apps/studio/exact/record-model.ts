@@ -258,9 +258,13 @@ function ruleValue(rule: AppRule, field: AppField, path: string) {
     fail(`${path}.value`, "use an integer from -1000000000 through 1000000000")
 }
 
-export function appComparison(comparison: Comparison, path: string, fields: Map<string, AppField>) {
-  if (!fields.has(comparison.field)) fail(`${path}.field`, "choose a field from this model")
+function comparable(comparison: Pick<Comparison, "field" | "value">, path: string, fields: Map<string, AppField>, needsField = true) {
+  if (needsField && !fields.has(comparison.field)) fail(`${path}.field`, "choose a field from this model")
   if (controls.test(comparison.value) || !recordTextFits(comparison.value)) fail(`${path}.value`, "remove control characters and use at most 120 bytes")
+}
+
+export function appComparison(comparison: Comparison, path: string, fields: Map<string, AppField>) {
+  comparable(comparison, path, fields)
   ruleValue(comparison as unknown as AppRule, fields.get(comparison.field)!, path)
 }
 
@@ -269,8 +273,7 @@ function appRule(value: AppRule, path: string, fields: Map<string, AppField>): A
   if (fixedRefusals.has(key)) fail(`${path}.key`, "this refusal name is reserved by the model runtime")
   label(value.label, `${path}.label`)
   if (value.kind !== undefined && value.kind !== "condition" && (value.field !== "" || value.operator !== "present" || value.value !== "")) fail(path, "independent review rules use an empty primary comparison")
-  if ((value.kind === undefined || value.kind === "condition") && !fields.has(value.field)) fail(`${path}.field`, "choose a field from this model")
-  if (controls.test(value.value) || !recordTextFits(value.value)) fail(`${path}.value`, "remove control characters and use at most 120 bytes")
+  comparable(value, path, fields, value.kind === undefined || value.kind === "condition")
   if (value.kind === undefined || value.kind === "condition") ruleValue(value, fields.get(value.field)!, path)
   if (value.kind && value.kind !== "condition" && (value.conditions?.length || value.combine !== undefined)) fail(path, "independent review rules cannot have a primary condition or combine mode")
   if (value.conditions !== undefined) {

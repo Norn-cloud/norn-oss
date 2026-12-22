@@ -425,9 +425,9 @@ component DecidePage
                     @media (max-width: 819px)
                       flex-direction="column"
                     column flex="1 1 0" min-width=0
-                      Chart(chart=plan.tradeoff, title=t("What more service costs"), captions=[t("Fits your limits"), t("Breaks a limit"), t("Current schedule"), t("Cost this week, {currency}", currency=plan.currency), t("Past weeks fully served")], height=0, inspect=choose, tid="decide-tradeoff")
+                      Chart(chart=plan.tradeoff, title=t("What more service costs"), captions=[t("Fits your limits"), t("Breaks a limit"), t("Current schedule")], across=t("Cost this week, {currency}", currency=plan.currency), upward=t("Past weeks fully served"), inspect=choose, tid="decide-tradeoff")
                     column flex="1 1 0" min-width=0
-                      Chart(chart=plan.schedule, title=t("Expected visits and what this plan can serve"), captions=[t("Expected visits"), t("This plan can serve"), t("Day"), t("Visits a day")], height=0, inspect=ask_about, tid="decide-schedule")
+                      Chart(chart=plan.schedule, title=t("Expected visits and what this plan can serve"), captions=[t("Expected visits"), t("This plan can serve")], across=t("Day"), upward=t("Visits a day"), inspect=ask_about, tid="decide-schedule")
                   column class=Panel padding=0 overflow-x="auto"
                     table width="100%" border-spacing=0 aria-label=t("Plans to choose from") testId="decide-options"
                       thead
@@ -440,7 +440,7 @@ component DecidePage
                           tr background-color=(o.chosen ? "surface.well" : "transparent") testId=`decide-row-${o.id}`
                             th font="type.row" padding="space.md space.lg" text-align="start" scope="row" min-width="10.5rem"
                               row align-items="center" gap="space.sm"
-                                ChartSwatch(tone=(o.current ? "amber" : o.fits ? "indigo" : "neutral"), hollow=(!o.current and !o.fits), shape=(o.current ? "diamond" : o.fits ? "dot" : "square"))
+                                ChartSwatch(tone=(o.current ? "violet" : o.fits ? "indigo" : "neutral"), hollow=(!o.current and !o.fits), shape=(o.current ? "diamond" : o.fits ? "dot" : "square"))
                                 column gap=0 min-width=0
                                   if o.fits
                                     button press=choose(o.id) aria-pressed=o.chosen background-color="transparent" border-width=0 padding=0 cursor="pointer" color="ink.primary" font="type.strong" text-align="start" testId=`decide-option-${o.id}`

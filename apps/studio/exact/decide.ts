@@ -68,7 +68,7 @@ const without = (state: PlanView["state"], more: Partial<PlanView> = {}): PlanVi
   budgetBad: false, budgetLow: 0, budgetHigh: 1, budgetStep: 1, budgetAt: 1, reach: 0, counts: [], why: unexplained(), ...blank(), ...more,
 })
 
-class Missing extends Error {}
+export class Missing extends Error {}
 
 const whole = (value: unknown) => {
   if (!Number.isSafeInteger(value) || Number(value) < 0 || Number(value) > 65535) throw Error("Invalid schedule number")
@@ -95,15 +95,18 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], pin
     if (!response.ok) throw Error("Read unavailable")
     return response.text()
   }
-  return { active, request, get }
+  return { active, send, request, get }
 }
 
-async function openPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string) {
-  const open = await openWork(send, adapters, pin, locale)
+export type OpenWork = Awaited<ReturnType<typeof openWork>>
+
+function planOf(open: OpenWork, page: string) {
   const decision = open.active.decisions.find(item => item.id === page)
   if (!decision) throw Error("Plan unavailable")
   return { ...open, decision }
 }
+
+const openPlan = async (send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string) => planOf(await openWork(send, adapters, pin, locale), page)
 
 async function planFacts(open: Awaited<ReturnType<typeof openPlan>>) {
   const { decision, get, active } = open
@@ -215,7 +218,7 @@ function planDays({ facts, forecast }: Basis, units: readonly number[], spread: 
 
 function scheduleChart(days: readonly PlanDay[]) {
   return chartData({ kind: "range", format: { style: "number" },
-    series: [{ id: "expected", label: "Expected visits", tone: "amber" }, { id: "plan", label: "This plan can serve", tone: "indigo", shape: "line" }],
+    series: [{ id: "expected", label: "Expected visits", tone: "violet" }, { id: "plan", label: "This plan can serve", tone: "indigo", shape: "line" }],
     points: days.map(day => ({ id: day.id, label: day.day, values: [day.mid, day.serves], low: day.low, high: day.high })) })
 }
 
@@ -228,7 +231,7 @@ function tradeoffChart(basis: Basis, made: Prepared, chosen: PlanScore, current:
     if (!spots.has(spot) || plan === chosen || (plan === current && spots.get(spot) !== chosen)) spots.set(spot, plan)
   }
   return chartData({ kind: "scatter",
-    series: [{ id: "fits", label: "Fits your limits", tone: "indigo" }, { id: "breaks", label: "Breaks a limit", tone: "neutral", hollow: true, shape: "square" }, { id: "now", label: "Current schedule", tone: "amber", shape: "diamond" }],
+    series: [{ id: "fits", label: "Fits your limits", tone: "indigo" }, { id: "breaks", label: "Breaks a limit", tone: "neutral", hollow: true, shape: "square" }, { id: "now", label: "Current schedule", tone: "violet", shape: "diamond" }],
     axes: [{ label: "Cost this week", format: { style: "currency", currency, digits: 0 } }, { label: "Past weeks fully served", format: { style: "number" }, whole: true }],
     points: [...spots.values()].map(plan => ({ id: planKey(plan.units), label: name(plan), series: plan === current ? "now" : fitsLimits(plan, made.limits) ? "fits" : "breaks",
       at: [plan.cost / scale, plan.covered] as const, shown: [shortMoney(plan.cost, currency), plan.covered + " / " + made.problem.paths.length] as const, picked: plan === chosen })) })
@@ -277,15 +280,9 @@ export function previewPlan(text: string, raw: unknown): PlanView {
   }
 }
 
-export async function loadPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string): Promise<PlanBase> {
-  const open = await openPlan(send, adapters, page, pin, decodeStrict(localeText, locale))
-  try {
-    const { unsure, basis } = await openBasis(open)
-    return { state: unsure ? "unsure" : "ready", reason: "", facts: JSON.stringify(basis) }
-  } catch (error) {
-    if (error instanceof Missing) return { state: "missing", reason: error.message, facts: "" }
-    throw error
-  }
+export async function basisOf(open: OpenWork, page: string): Promise<PlanBase> {
+  const { unsure, basis } = await openBasis(planOf(open, page))
+  return { state: unsure ? "unsure" : "ready", reason: "", facts: JSON.stringify(basis) }
 }
 
 export async function checkPlan(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, text: string, raw: unknown): Promise<PlanCheck> {

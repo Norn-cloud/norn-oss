@@ -12,17 +12,17 @@ fn actionNext(status: string): string = status == "denied" ? t("Ask a workspace 
 fn actionRetry(status: string): string = status == "expired" ? t("Reload workspace") : status == "offline" or status == "failed" ? t("Try again") : status == "stale" or status == "unknown" or status == "updating" ? t("Refresh") : ""
 
 style ActionTool
-  display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
-  height=32 min-width=32 padding="0 8px" border-radius="radius.row" border-width=0 cursor="pointer"
+  display="flex" flex-direction="row" align-items="center" justify-content="center" gap="space.sm"
+  height="segment.desktop" min-width="segment.desktop" padding="0 space.md" border-radius="radius.row" border-width=0 cursor="pointer"
   font="type.meta" color="ink.muted" background-color="transparent"
   :hover
     background-color="fill.hover"
   :focus-visible
-    outline="2px solid rail.focus" outline-offset=-2
+    outline="focus.ring solid rail.focus" outline-offset=-2
   :disabled
     opacity=0.5
   @media (max-width: 819px)
-    height=44 min-width=44
+    height="segment.compact" min-width="segment.compact"
 
 component ActionStatus
   props
@@ -30,7 +30,7 @@ component ActionStatus
     label: string
     tid: string
   view
-    row align-items="center" gap=6 min-width=0 testId=tid
+    row align-items="center" gap="space.sm" min-width=0 testId=tid
       view width=7 height=7 border-radius="radius.pill" flex-shrink=0 background-color=vizColor(actionTone(status)) aria-hidden=true
       text (label != "" ? label : actionTitle(status)) font="type.strong" color=tagInk(actionTone(status)) overflow-wrap="anywhere"
 
@@ -48,9 +48,9 @@ component ActionConfirm
     tid: string
   slot
   view
-    column gap=12 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="group" aria-label=(title != "" ? title : confirmLabel) aria-busy=busy testId=tid
+    column gap="space.lg" padding="space.lg size.iconControl" min-width=0 border-radius="radius.well" background-color="surface.well" role="group" aria-label=(title != "" ? title : confirmLabel) aria-busy=busy testId=tid
       if title != "" or effect != ""
-        column gap=4 min-width=0
+        column gap="space.xs" min-width=0
           if title != ""
             text title font="type.strong" overflow-wrap="anywhere"
           if effect != ""
@@ -58,7 +58,7 @@ component ActionConfirm
       children
       if policy != ""
         ActionStatus(status=(allowed ? "confirmed" : "denied"), label=policy, tid=`${tid}-policy`)
-      row gap=8 align-items="center" flex-wrap="wrap"
+      row gap="space.md" align-items="center" flex-wrap="wrap"
         button class=PrimaryAction press=confirm disabled=(busy or !allowed) testId=`${tid}-confirm`
           text (!busy ? confirmLabel : busyLabel != "" ? busyLabel : t("Recording…")) aria-live="polite"
         button class=PillAction press=cancel disabled=busy testId=`${tid}-cancel`
@@ -130,7 +130,7 @@ component ActionReceipt
     dismiss: action
     tid: string
   view
-    column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color=softColor(actionTone(status)) testId=tid
+    column gap="space.md" padding="space.lg size.iconControl" min-width=0 border-radius="radius.well" background-color=softColor(actionTone(status)) testId=tid
       row align-items="center" gap=10 min-width=0 role="status"
         image glyph("checkmark") class=IconControl color=tagInk(actionTone(status)) aria-hidden=true
         column flex=1 min-width=0
@@ -143,7 +143,7 @@ component ActionReceipt
       if who != "" or at != "" or version != ""
         text [who, at, version].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-facts`
       if receipt != "" or linkLabel != ""
-        row align-items="center" gap=8 flex-wrap="wrap" min-width=0
+        row align-items="center" gap="space.md" flex-wrap="wrap" min-width=0
           if receipt != ""
             ReceiptLine(receipt=receipt, receiptTid=receiptTid, tid=tid)
           if linkLabel != ""
@@ -159,8 +159,8 @@ component ActionRefusal
     again: action
     tid: string
   view
-    column gap=8 padding="12px 14px" min-width=0 border-radius="radius.well" background-color="surface.well" role="alert" testId=tid
-      row align-items="center" gap=8 min-width=0
+    column gap="space.md" padding="space.lg size.iconControl" min-width=0 border-radius="radius.well" background-color="surface.well" role="alert" testId=tid
+      row align-items="center" gap="space.md" min-width=0
         column flex=1 min-width=0
           ActionStatus(status=status, label="", tid=`${tid}-status`)
         if actionRetry(status) != ""
