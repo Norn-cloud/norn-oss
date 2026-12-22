@@ -58,6 +58,12 @@ pub(super) struct Policy {
     engine: bool,
 }
 
+pub(super) struct Screens {
+    surfaces: Surfaces,
+    exceptions: Exceptions,
+    engine: bool,
+}
+
 fn commands(parent: &clap::Command, prefix: &str, found: &mut Vec<String>) {
     for command in parent.get_subcommands() {
         let name = format!("{prefix}{}", command.get_name());
@@ -172,13 +178,7 @@ impl Policy {
             .transpose()
     }
 
-    fn covered(
-        &self,
-        stdout: &str,
-        artifacts: &str,
-        root: &TrustedDir,
-        today: Day,
-    ) -> Result<(String, bool), String> {
+    pub(super) fn read(&self, root: &TrustedDir) -> Result<Screens, String> {
         let mut budget = InvocationBudget::new();
         let surfaces: Surfaces = decode(&self.surfaces, &read(root, &self.surfaces, &mut budget)?)?;
         let exceptions: Exceptions = decode(
@@ -186,12 +186,22 @@ impl Policy {
             &read(root, &self.exceptions, &mut budget)?,
         )?;
         sources_are_current(&surfaces, root, &mut budget)?;
+        Ok(Screens {
+            surfaces,
+            exceptions,
+            engine: self.engine,
+        })
+    }
+}
+
+impl Screens {
+    fn covered(&self, stdout: &str, artifacts: &str, today: Day) -> Result<(String, bool), String> {
         let artifacts: Vec<Value> = decode("compiled model", artifacts)?;
         let mut inventory = model_inventory(&artifacts);
         if self.engine {
             inventory.extend(engine_inventory()?);
         }
-        let result = check_coverage(&inventory, &surfaces, &exceptions, today);
+        let result = check_coverage(&inventory, &self.surfaces, &self.exceptions, today);
         let mut report: Value = decode("check report", stdout)?;
         let refused = !result.diagnostics.is_empty();
         merge(
@@ -205,26 +215,33 @@ impl Policy {
         )?;
         Ok((report.to_string(), refused))
     }
+}
 
-    pub(super) fn apply(&self, mut run: CheckRun, artifacts: &str, root: &TrustedDir) -> CheckRun {
-        if run.output.stdout.is_empty() {
-            return run;
-        }
-        match today().and_then(|day| self.covered(&run.output.stdout, artifacts, root, day)) {
-            Ok((stdout, refused)) => {
-                run.output.stdout = stdout;
-                if refused {
-                    run.output.exit_code = run.output.exit_code.max(1);
-                }
-                run
+pub(super) fn apply(
+    screens: Result<Screens, String>,
+    mut run: CheckRun,
+    artifacts: &str,
+) -> CheckRun {
+    if run.output.stdout.is_empty() {
+        return run;
+    }
+    let covered = screens.and_then(|screens| {
+        today().and_then(|day| screens.covered(&run.output.stdout, artifacts, day))
+    });
+    match covered {
+        Ok((stdout, refused)) => {
+            run.output.stdout = stdout;
+            if refused {
+                run.output.exit_code = run.output.exit_code.max(1);
             }
-            Err(error) => CommandOutput {
-                stdout: String::new(),
-                stderr: format!("norn: {error}"),
-                exit_code: 1,
-            }
-            .into(),
+            run
         }
+        Err(error) => CommandOutput {
+            stdout: String::new(),
+            stderr: format!("norn: {error}"),
+            exit_code: 1,
+        }
+        .into(),
     }
 }
 
@@ -271,10 +288,9 @@ mod tests {
         } } } }]);
         let root = TrustedDir::open(workspace.path())?;
         let day = Day::parse("2026-12-24").ok_or("date")?;
-        let (report, refused) = policy.covered(
+        let (report, refused) = policy.read(&root)?.covered(
             r#"{"admitted":true,"diagnostics":[]}"#,
             &artifacts.to_string(),
-            &root,
             day,
         )?;
         Ok((serde_json::from_str(&report)?, refused))

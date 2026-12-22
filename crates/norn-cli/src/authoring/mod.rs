@@ -896,6 +896,10 @@ pub(crate) fn execute_check_source_run(
         },
     };
     let single_file = matches!(&target, PinnedSourceTarget::File { .. });
+    let screens = coverage
+        .zip(app_root.as_ref())
+        .filter(|_| !single_file)
+        .map(|(policy, matched)| policy.read(matched.as_dir(start_dir)));
     let artifacts_json = match ts::v2::with_base_context_json(&context_json, || {
         compile_check_target(target, manifest.as_ref(), &opts, &mut budget)
     }) {
@@ -920,10 +924,8 @@ pub(crate) fn execute_check_source_run(
         context_json,
         &base_scope.scope,
     );
-    match (coverage, app_root.as_ref()) {
-        (Some(coverage), Some(matched)) if !single_file => {
-            coverage.apply(run, &artifacts_json, matched.as_dir(start_dir))
-        }
-        _ => run,
+    match screens {
+        Some(screens) => ui_coverage::apply(screens, run, &artifacts_json),
+        None => run,
     }
 }
