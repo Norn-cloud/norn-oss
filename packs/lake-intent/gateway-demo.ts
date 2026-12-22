@@ -1,6 +1,5 @@
-import assert from "node:assert/strict"
 import { classify, type Inference } from "./adapter/decide.ts"
-import { configuredGateway, gateway } from "./adapter/gateway.ts"
+import { configuredGateway } from "./adapter/gateway.ts"
 import { resolver, scopedReader, sha } from "./adapter/resolve.ts"
 import { message, scope, tasks, transfers } from "./inbox.ts"
 
@@ -72,9 +71,6 @@ async function sample(input: Sample, run: Inference) {
     },
     run,
   )
-  assert.deepEqual(adapter.inspect(scope, kind), before)
-  assert(!("graph" in result))
-  if (kind === "transfer") assert.equal(before.reason, "ambiguous")
   const choices = Object.fromEntries(
     Object.entries(result.decisions).map(([name, value]) => [name, value.choice]),
   )
@@ -97,74 +93,11 @@ const cases = [
   { kind: "leave", state: "Can I take time off next weekend?" },
   { kind: "transfer", state: "I sent Ahmed 5k for site expenses." },
 ]
-async function offline() {
-  const route = { accountId: "a".repeat(32), gatewayId: "default", token: "example" }
-  assert.throws(() => gateway({ ...route, accountId: "../" }))
-  assert.throws(() => gateway({ ...route, gatewayId: "bad\nheader" }))
-  const run = gateway(route)
-  const original = globalThis.fetch
-  let calls = 0
-  try {
-    globalThis.fetch = (async (url, init) => {
-      calls++
-      assert.equal(
-        url,
-        "https://api.cloudflare.com/client/v4/accounts/" +
-          route.accountId +
-          "/ai/run/@cf/cloudflare/clef-omni",
-      )
-      assert.equal(init?.redirect, "error")
-      const headers = new Headers(init?.headers)
-      assert.equal(headers.get("authorization"), "Bearer example")
-      assert.equal(headers.get("cf-aig-gateway-id"), "default")
-      assert.equal(headers.get("cf-aig-skip-cache"), "true")
-      assert.equal(headers.get("cf-aig-collect-log"), "false")
-      assert.equal(headers.get("cf-aig-collect-log-payload"), "false")
-      assert(!String(init?.body).includes("east site"))
-      const result = {
-        model: "clef-omni",
-        answers: Object.fromEntries(
-          Object.entries(tasks).map(([name, t]) => [
-            name,
-            {
-              choice: "other",
-              confidence: 1,
-              probabilities: { ...Object.fromEntries(Object.keys(t.choices).map((k) => [k, 0])), other: 1 },
-            },
-          ]),
-        ),
-      }
-      if (calls === 2) return Response.json({ success: true, result })
-      if (calls === 3) return new Response("sensitive body", { status: 429 })
-      if (calls === 4)
-        return Response.json(
-          { success: true, result },
-          { headers: { "cf-aig-request-id": "example", "cf-aig-cache-status": "HIT" } },
-        )
-      return Response.json({ success: true, result }, { headers: { "cf-aig-request-id": "example" } })
-    }) as typeof fetch
-    const transfer = cases[2]!
-    assert.deepEqual((await sample(transfer, run)).abstained, {
-      intent: "none_of_the_choices",
-      priority: "none_of_the_choices",
-      queue: "none_of_the_choices",
-    })
-    await assert.rejects(sample(transfer, run), /Missing fresh/)
-    await assert.rejects(sample(transfer, run), /^Error: Gateway refused request \(HTTP 429\)$/)
-    await assert.rejects(sample(transfer, run), /Missing fresh/)
-    assert.equal(calls, 4)
-  } finally {
-    globalThis.fetch = original
-  }
-  console.log("Offline gateway checks passed with simulated responses.")
-}
-
 if (import.meta.main) {
   const args = Bun.argv.slice(2)
-  if (!args.length) await offline()
-  else if (args[0] === "--live" && args.length <= 2 && (!args[1] || args[1] === "--media")) {
+  if (args[0] === "--live" && args.length <= 2 && (!args[1] || args[1] === "--media")) {
     const run = configuredGateway()
     const samples: Sample[] = args[1] ? (["image", "audio", "video"] as const).map(generated) : cases
     for (const input of samples) console.log(JSON.stringify(await sample(input, run)))
-  } else throw Error("Expected no arguments, --live or --live --media")
+  } else throw Error("Expected --live or --live --media")
 }

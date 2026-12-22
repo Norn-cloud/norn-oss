@@ -1,9 +1,8 @@
 # Optional live decision adapter
 
-Run from this directory with Bun. The default exercise is offline. The live commands each make three authenticated inference requests with fixed synthetic inputs. They require a configured account and may incur usage charges. The media exercise needs FFmpeg with flite, drawtext, PNG and libx264.
+Run from this directory with Bun. The laws in `laws.test.ts` check the gateway offline. The live commands each make three authenticated inference requests with fixed synthetic inputs. They require a configured account and may incur usage charges. The media exercise needs FFmpeg with flite, drawtext, PNG and libx264.
 
 ```sh
-bun gateway-demo.ts
 bun gateway-demo.ts --live
 bun gateway-demo.ts --live --media
 ```
