@@ -80,11 +80,12 @@ jobs:
           else
             python3 -I "$RUNNER_TEMP/gate/name_gate.py" --terms "$RUNNER_TEMP/gate/name-gate.json" changed --base "$BASE" --rev HEAD
           fi
-      - name: Title, body or commit messages
+      - name: Title, body and commit messages
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE: ${{ steps.base.outputs.sha }}
           MODE: ${{ steps.gate.outputs.mode }}
+          PUBLISHED: b5a5d270663d7890c1e392c790d15f2ff88c68d1
           TITLE: ${{ github.event.pull_request.title }}
           BODY: ${{ github.event.pull_request.body }}
         run: |
@@ -98,9 +99,12 @@ jobs:
           }
           if [[ $EVENT_NAME == pull_request ]]; then
             printf '%s\n%s\n' "$TITLE" "$BODY" | run_text
-          else
-            git log --format=%B "$BASE..HEAD" | run_text
           fi
+          published=()
+          if [[ $EVENT_NAME == pull_request ]] && git cat-file -e "$PUBLISHED^{commit}" 2>/dev/null; then
+            published=(--not "$PUBLISHED")
+          fi
+          git log --format=%B "$BASE..HEAD" "${published[@]}" | run_text
 
   discussion:
     name: Issue title and body
