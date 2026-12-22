@@ -140,13 +140,16 @@ async function bindWorkspace(data: string, workspace: OperationsWorkspace, autho
   return dir
 }
 
-function allowedNativeRoute(method: string, path: string) {
-  if (method === "GET") return /^\/v1\/(?:definitions|defs|labels|objects\/[^/]+(?:\/[^/]+(?:\/lineage)?)?|views\/[^/]+)$/.test(path)
-  if (method !== "POST") return false
-  return /^\/v2\/actions\/[A-Za-z0-9._~-]+(?:\/(?:capability|accept-review|review|preflight|definitions|snapshot|apply-capacity))?$/.test(path) ||
-    /^\/v1\/views\/[A-Za-z0-9._~-]+\/decision$/.test(path) ||
-    /^\/v1\/objects\/[^/]+\/[^/]+(?::reveal|\/reveal)$/.test(path)
+type EngineRoute = "/v1/definitions" | "/v1/defs" | "/v1/labels" | `/v1/objects/{any}${string}` | `/v1/views/{${"any" | "name"}}${string}` | `/v2/actions/{name}${string}`
+const engineRoutes: Record<"GET" | "POST", readonly EngineRoute[]> = {
+  GET: ["/v1/definitions", "/v1/defs", "/v1/labels", "/v1/objects/{any}", "/v1/objects/{any}/{any}", "/v1/objects/{any}/{any}/lineage", "/v1/views/{any}"],
+  POST: ["/v2/actions/{name}", "/v2/actions/{name}/capability", "/v2/actions/{name}/accept-review", "/v2/actions/{name}/review", "/v2/actions/{name}/preflight",
+    "/v2/actions/{name}/definitions", "/v2/actions/{name}/snapshot", "/v2/actions/{name}/apply-capacity", "/v1/views/{name}/decision",
+    "/v1/objects/{any}/{any}:reveal", "/v1/objects/{any}/{any}/reveal"],
 }
+const matchers = Object.fromEntries(Object.entries(engineRoutes).map(([method, routes]) =>
+  [method, routes.map(route => RegExp("^" + route.replaceAll("{any}", "[^/]+").replaceAll("{name}", "[A-Za-z0-9._~-]+") + "$"))]))
+const allowedNativeRoute = (method: string, path: string) => Object.hasOwn(matchers, method) && matchers[method]!.some(route => route.test(path))
 
 const studioAddress = /^\/studio(?:\/(?:[A-Za-z][A-Za-z-]*|company\/[a-z]+(?:\/[^/]{1,240})?|apps\/(?:object%2F)?[A-Za-z][A-Za-z0-9_-]*\/[a-z]+(?:\/[^/]{1,240})?))?$/
 
