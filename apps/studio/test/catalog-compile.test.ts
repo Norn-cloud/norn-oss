@@ -23,7 +23,7 @@ test.skipIf(!checkout)("the chart and grid compile with every chart kind and a 1
     mkdirSync(join(app, "assets"))
     run(["bun", join(studio, "scripts/stage-icons.ts"), join(app, "assets")], studio)
     const keys = ["chart.contract", "grid.contract"].flatMap(f =>
-      [...readFileSync(join(app, f), "utf8").matchAll(/\bt\("([^"]+)"\)/g)].map(m => m[1]!))
+      [...readFileSync(join(app, f), "utf8").matchAll(/\bt\("([^"]+)"[,)]/g)].map(m => m[1]!))
     mkdirSync(join(app, "strings"))
     for (const locale of ["en", "ar"]) writeFileSync(join(app, "strings", locale + ".json"), JSON.stringify(Object.fromEntries(keys.map(k => [k, k]))))
     const diagnostics = JSON.parse(run(["bun", "exact.mjs", "contract", "build", "app.contract", "--json"], app)) as { id: string; message: string }[]

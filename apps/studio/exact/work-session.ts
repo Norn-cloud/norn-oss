@@ -11,7 +11,8 @@ import { businessDay, pendingName, type CellRow, type WorkAdapter, type WorkCont
 import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { completeDesk, generatedPages } from "./work-generated.ts"
-import { hasLocale, localizeModel, withDesks, type MemberModel } from "./generated-model.ts"
+import type { GeneratedBudget } from "./budget-model.ts"
+import { hasLocale, localizeModel, withDesks, type GeneratedDecision, type MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { speaker, spoken } from "./work-words.ts"
 
@@ -126,7 +127,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,generated:new Set<string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], say:(text: string) => text }
+    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -135,7 +136,7 @@ const labelTables = new Map<string, Promise<Record<string, string>>>()
 
 function memberModel(value: unknown, revision: string): MemberModel {
   if (!record(value) || value.format !== "norn-member-model/1" || value.revision !== revision || !Array.isArray(value.domains) ||
-      !Array.isArray(value.objects) || !Array.isArray(value.actions) || value.objects.length > 400 || value.actions.length > 2000)
+      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || value.objects.length > 400 || value.actions.length > 2000)
     throw Error("Invalid member model")
   return value as MemberModel
 }
@@ -195,7 +196,8 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   const filled = new Map(complete.flatMap(entry => entry.adapter ? [[entry.page.id, entry.adapter] as const] : []))
   return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
-    generatedApps: built.map(entry => entry.app), say }
+    approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, shown.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? ""])),
+    generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, say }
 }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false) {

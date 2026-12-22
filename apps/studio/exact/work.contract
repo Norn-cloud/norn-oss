@@ -3,6 +3,8 @@ use OptionControl, OptionPicker, Options, PickItem, Workspace, WorkspaceFrame, P
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
+use DecidePage from "./decide.contract"
+use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordFields, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 
@@ -678,10 +680,16 @@ component WorkSpace
                             button class=WorkButton press=openOrganizations
                               text t("Switch organization")
                   case some(app)
-                    WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
+                    if app.view == "plan"
+                      DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit)
+                    else if app.view == "budget"
+                      BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit)
+                    else
+                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
 
 shape InboxGroup
   id: string
+  plan: string
   available: bool
   title: string
   space: string
@@ -711,9 +719,9 @@ component WorkInbox
   state subject = ""
   state receipt = ""
   state outcome = ""
-  derive firstGroup = match first(inboxes.filter(g => g.rows.length > 0)) { case some(g) => g.id, case none => "" }
+  derive firstGroup = match first(inboxes.filter(g => g.rows.length > 0 and g.plan == "")) { case some(g) => g.id, case none => "" }
   derive active = inspecting != "" ? inspecting : firstGroup
-  derive firstRow = match first(inboxes.filter(g => g.rows.length > 0)) { case some(g) => match first(g.rows) { case some(r) => r.id, case none => "" }, case none => "" }
+  derive firstRow = match first(inboxes.filter(g => g.rows.length > 0 and g.plan == "")) { case some(g) => match first(g.rows) { case some(r) => r.id, case none => "" }, case none => "" }
   derive currentRow = selected != "" ? selected : firstRow
   action selectDefault
     if inspecting == ""
@@ -811,6 +819,10 @@ component WorkInbox
                         image glyph("link") font-size="size.iconHero" color="ink.muted" aria-hidden=true
                         text t("New source records") font="type.stat" role="status" text-align="center"
                         text t("Choose a source to review the records before importing them.") font="type.row" color="ink.muted" text-align="center"
+                      else if inboxes.filter(g => g.waiting > 0).length > 0
+                        image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true
+                        text t("Waiting for you") font="type.stat" role="status" text-align="center"
+                        text t("Choose an item to open it.") font="type.row" color="ink.muted" text-align="center"
                       else
                         row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.pill"
                           image glyph("checkmark") class=IconLarge color="ink.emerald" aria-hidden=true
@@ -840,10 +852,15 @@ component AppInbox
     retry: action
   resource writing = exactPage() as shape Writing
   action inspect(id: string)
-    inspecting(inbox.id, id)
+    if inbox.plan == ""
+      inspecting(inbox.id, id)
+    else
+      visit(inbox.plan, id)
+  action openQueue
+    visit(inbox.plan == "" ? inbox.id : inbox.plan, "")
   view
     WorkGroupBox()
-      button class=WorkLink press=visit(inbox.id, "") aria-label=(t("Open queue") + " · " + inbox.title) testId=`inbox-open-${inbox.id}` padding="5px 9px"
+      button class=WorkLink press=openQueue aria-label=(t("Open queue") + " · " + inbox.title) testId=`inbox-open-${inbox.id}` padding="5px 9px"
         @media (min-width: 820px)
           min-height=34
         text inbox.title color="ink.primary" font="type.strong" overflow-wrap="anywhere"
@@ -872,7 +889,7 @@ component AppInbox
           button class=WorkListEntry press=inspect(record.id) testId=`inbox-${inbox.id}-${record.id}` aria-current=(selected == record.id ? "true" : "false") background-color=(selected == record.id ? "surface.well" : "transparent") border-radius="radius.card" border-bottom-width=0 padding="9px 9px" min-height=56 title=(record.title + " · " + record.id)
             WorkListLabel(initials=record.initials, title=record.title, amount=record.amount, amountLabel="", status=(record.next == "" ? record.status : nextText(record)), tone=record.tone, reference=record.reference)
         if inbox.waiting > inbox.rows.length
-          button class=WorkLink press=visit(inbox.id, "") align-self="flex-start" margin="6px 6px 0"
+          button class=WorkLink press=openQueue align-self="flex-start" margin="6px 6px 0"
             text (t("Open queue") + ` · ${inbox.waiting} ` + t("waiting for you")) font="type.meta"
             image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
 
@@ -903,7 +920,7 @@ component SourceReview
     column class=WorkSection
       row gap="space.lg" align-items="center" flex-wrap="wrap"
         column gap=4 flex=1 min-width=144
-          text ("Import into " + inbox.title) font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
+          text t("Import into {name}", name=inbox.title) font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere"
           text inbox.sourceTitle font="type.row" color="ink.muted" overflow-wrap="anywhere"
       if busy
         text (pending(incomingResult) ? t("Recording rows…") : t("Checking source records…")) font="type.row" role="status"
@@ -2090,11 +2107,11 @@ component ImportRecords
         button class=WorkButton press=inspectRows disabled=(waiting or pasted.trim() == "") align-self="flex-start"
           text t("Review rows")
       if waiting
-        text (pending(saved) ? "Recording rows…" : sourceKind == "records" ? "Checking source records…" : "Checking the file…") role="status" font="type.row"
+        text (pending(saved) ? t("Recording rows…") : sourceKind == "records" ? t("Checking source records…") : t("Checking the file…")) role="status" font="type.row"
       else if failed(plan) or failed(saved)
         row role="alert" align-items="center" gap=10 flex-wrap="wrap" testId="work-import-failed"
           view class=Dot background-color="viz.rose" aria-hidden=true
-          text (failed(saved) ? "Couldn’t confirm the import. Check the queue for new records before importing again." : "Couldn’t check these rows, so nothing was imported. Try again.") font="type.row" color="ink.primary" flex=1 min-width=160
+          text (failed(saved) ? t("Couldn’t confirm the import. Check the queue for new records before importing again.") : t("Couldn’t check these rows, so nothing was imported. Try again.")) font="type.row" color="ink.primary" flex=1 min-width=160
           button class=WorkButton press=retryPlan testId="work-import-retry"
             image glyph("refresh") class=IconControl aria-hidden=true
             text t("Check again")
@@ -2106,7 +2123,7 @@ component ImportRecords
             ImportResults(result=result, retry=retryPlan)
             if result.ready > 0 and !result.failed
               button class=WorkPrimary press=save testId="record-import" align-self="flex-start"
-                text `Import ready rows · ${result.ready}`
+                text (t("Import ready rows") + ` · ${result.ready}`)
           case none
             match saved
               case some(result)

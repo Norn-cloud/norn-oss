@@ -251,6 +251,12 @@ const memberOptions = (people: Readonly<Record<string, readonly { id: string; na
     ({ id, label: all.some(other => other.id !== id && other.name === name) ? name + " · " + personName(id) : name })) : undefined
 
 type Rows = ReadonlyMap<string, readonly CellRow[]>
+export function approves(object: GeneratedObject, action: GeneratedAction) {
+  const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
+  return !!own && action.separation.some(property => object.fields.some(field => field.key === property)) &&
+    (!!transitionFor(object, action)?.from.length || action.needs.some(need => need.binding === own.name && !need.other))
+}
+
 export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "clock" | "locale"> }
 
 export function currencyOptions(codes: readonly string[], rows: readonly CellRow[], locale = "en"): WorkFieldOption[] {
@@ -433,7 +439,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
   }
   return {
     action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields,
-    ...(row ? !transition && action.id !== object.primary : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
+    ...(row ? !transition && action.id !== object.primary && !approves(object, action) : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
     ...object.primary === action.id ? { primary: true } : {},
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },
@@ -678,7 +684,7 @@ export function generatedPages(model: MemberModel) {
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
       bindings }
     const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: object.icon || (object.lifecycle ? "activity" : "list"),
-      initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all" }
+      initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all", approves: model.actions.some(action => approves(object, action)) }
     return [{ adapter, page, app }]
   })
 }

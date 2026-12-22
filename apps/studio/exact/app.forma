@@ -142,6 +142,12 @@ theme
   size.row: length = 40px
   focus.ring: length = 2px
   size.stroke: length = 1.5px
+  page.side: length = 24px
+  page.foot: length = 32px
+  page.aside: length = 400px
+  chart.names: length = 48px
+  chart.tall: length = 320px
+  chart.namesTall: length = 68px
   rule.nest: length = 22px
   rule.nestDeep: length = 44px
   rule.message: length = 220px
