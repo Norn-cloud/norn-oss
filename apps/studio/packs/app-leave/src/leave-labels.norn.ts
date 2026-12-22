@@ -7,6 +7,10 @@ export const companyLeaveLabels = Norn.lexicon(company_leave__domain, {
   requiredLocales: ["ar"],
   reviewStatus: "needs_review",
   entries: [
+    { target: { kind: "enumValue", objectType: "company_leave.Record", property: "stage", value: "draft" }, label: { ar: "مسودة" } },
+    { target: { kind: "enumValue", objectType: "company_leave.Record", property: "stage", value: "pending" }, label: { ar: "قيد المراجعة" } },
+    { target: { kind: "enumValue", objectType: "company_leave.Record", property: "stage", value: "approved" }, label: { ar: "تمت الموافقة" } },
+    { target: { kind: "enumValue", objectType: "company_leave.Record", property: "stage", value: "declined" }, label: { ar: "مرفوض" } },
     { target: { kind: "action", actionId: "company_leave.approve" }, label: { ar: "موافقة" } },
     { target: { kind: "action", actionId: "company_leave.create" }, label: { ar: "إنشاء" } },
     { target: { kind: "action", actionId: "company_leave.decline" }, label: { ar: "رفض" } },
