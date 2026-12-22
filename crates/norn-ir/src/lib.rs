@@ -47,6 +47,7 @@ pub mod marking;
 pub mod members;
 pub mod metric;
 pub mod osi;
+pub mod ossie_v030;
 #[allow(
     missing_docs,
     reason = "exact posting wire contract moved unchanged from accounting"

@@ -12,6 +12,8 @@ mod artifact_governance;
 mod limit_profile;
 #[path = "osi.rs"]
 mod osi;
+#[path = "ossie_v030.rs"]
+mod ossie_v030;
 #[path = "runtime_values.rs"]
 mod runtime_values;
 mod typed_payload_roots_schema {

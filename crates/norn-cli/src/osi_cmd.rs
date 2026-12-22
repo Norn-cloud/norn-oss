@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
+use norn_ir::osi::OssieBundle;
+use norn_ir::ossie_v030::{OssieNote, OssieNoteKind};
 use serde_json::Value;
 
 mod reader;
@@ -402,12 +404,31 @@ fn serialize_osi_for_abi(document: &norn_ir::osi::MetricIR) -> Result<String, St
     }
 }
 
+fn with_notes(mut output: CommandOutput, notes: &[OssieNote]) -> CommandOutput {
+    for note in notes {
+        let kind = match note.kind {
+            OssieNoteKind::Dropped => "dropped",
+            OssieNoteKind::Changed => "changed",
+        };
+        if !output.stderr.is_empty() {
+            output.stderr.push('\n');
+        }
+        let detail = sanitize_ts_comment(&note.detail);
+        let pointer = sanitize_ts_comment(&note.pointer);
+        let _written = write!(output.stderr, "{kind} {pointer}: {detail}");
+    }
+    output
+}
+
 fn execute_import(args: &OsiImportArgs) -> CommandOutput {
     let mut budget = InvocationBudget::new();
-    let bundle = match reader::parse_osi_path(&args.input, &mut budget) {
-        Ok(bundle) => bundle,
-        Err(error) => return CommandOutput::usage_or_io_error(&error),
-    };
+    match reader::parse_osi_path(&args.input, &mut budget) {
+        Ok(bundle) => with_notes(import_bundle(args, &bundle), &bundle.notes),
+        Err(error) => CommandOutput::usage_or_io_error(&error),
+    }
+}
+
+fn import_bundle(args: &OsiImportArgs, bundle: &OssieBundle) -> CommandOutput {
     let osi_json = match serialize_osi_for_abi(&bundle.semantic_model) {
         Ok(json) => json,
         Err(error) => return CommandOutput::usage_or_io_error(&error),
@@ -522,12 +543,11 @@ fn prepend_governance_comments(
     clippy::too_many_lines,
     reason = "single CLI scaffold workflow combining brownfield matching, binding draft, and v2 TypeScript emission"
 )]
-fn execute_scaffold(args: &OsiScaffoldArgs) -> CommandOutput {
-    let mut budget = InvocationBudget::new();
-    let bundle = match reader::parse_osi_path(&args.input, &mut budget) {
-        Ok(bundle) => bundle,
-        Err(error) => return CommandOutput::usage_or_io_error(&error),
-    };
+fn scaffold_bundle(
+    args: &OsiScaffoldArgs,
+    bundle: &OssieBundle,
+    notes: &[OssieNote],
+) -> CommandOutput {
     let osi_json = match serialize_osi_for_abi(&bundle.semantic_model) {
         Ok(json) => json,
         Err(error) => return CommandOutput::usage_or_io_error(&error),
@@ -577,7 +597,7 @@ fn execute_scaffold(args: &OsiScaffoldArgs) -> CommandOutput {
         return CommandOutput::refused(pretty);
     }
 
-    let tables = match reader::tables_from_metric_ir(&bundle.semantic_model) {
+    let tables = match reader::tables_from_metric_ir(&bundle.semantic_model, &bundle.types) {
         Ok(tables) => tables,
         Err(error) => return CommandOutput::usage_or_io_error(&error),
     };
@@ -603,6 +623,12 @@ fn execute_scaffold(args: &OsiScaffoldArgs) -> CommandOutput {
 
     if let Some(obj) = parsed.as_object_mut() {
         obj.insert("typescript".to_owned(), Value::String(typescript.clone()));
+        if !notes.is_empty() {
+            match serde_json::to_value(notes) {
+                Ok(value) => obj.insert("conversionNotes".to_owned(), value),
+                Err(error) => return CommandOutput::usage_or_io_error(&error.to_string()),
+            };
+        }
         if let Some(ontology) = &bundle.ontology {
             let concepts: Vec<Value> = ontology
                 .ontology
@@ -645,6 +671,17 @@ fn execute_scaffold(args: &OsiScaffoldArgs) -> CommandOutput {
     }
 }
 
+fn execute_scaffold(args: &OsiScaffoldArgs) -> CommandOutput {
+    let mut budget = InvocationBudget::new();
+    let bundle = match reader::parse_osi_path(&args.input, &mut budget) {
+        Ok(bundle) => bundle,
+        Err(error) => return CommandOutput::usage_or_io_error(&error),
+    };
+    let mut notes = bundle.notes.clone();
+    notes.extend(reader::draft_notes(&bundle.semantic_model, &bundle.types));
+    with_notes(scaffold_bundle(args, &bundle, &notes), &notes)
+}
+
 pub(crate) fn execute(args: &OsiArgs) -> CommandOutput {
     match &args.command {
         OsiCommand::Export(export_args) => execute_export(export_args),
@@ -652,6 +689,10 @@ pub(crate) fn execute(args: &OsiArgs) -> CommandOutput {
         OsiCommand::Scaffold(scaffold_args) => execute_scaffold(scaffold_args),
     }
 }
+
+#[cfg(test)]
+#[path = "osi_cmd/ossie_v030_tests.rs"]
+mod ossie_v030_tests;
 
 #[cfg(test)]
 #[allow(

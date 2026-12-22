@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::metric::{DimensionPath, MetricNorn};
+use crate::ossie_v030::{OssieFieldTypes, OssieNote, OssieReading, read_ossie_value};
 use crate::{JsonValue, LinkCardinality, LinkId, ObjectTypeName};
 
 pub const OSI_VERSION: &str = "0.1.1";
@@ -511,6 +512,8 @@ pub struct OssieMappingDocument {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OssieBundle {
     pub semantic_model: MetricIR,
+    pub types: OssieFieldTypes,
+    pub notes: Vec<OssieNote>,
     pub ontology: Option<OssieOntologyDocument>,
     pub mapping: Option<OssieMappingDocument>,
 }
@@ -688,7 +691,11 @@ pub fn parse_ossie_bundle_values(
     ontology: Option<&Value>,
     mapping: Option<&Value>,
 ) -> Result<OssieBundle, OsiParseError> {
-    let model = parse_osi_value(semantic_model)?;
+    let OssieReading {
+        model,
+        types,
+        notes,
+    } = read_ossie_value(semantic_model)?;
     if mapping.is_some() && ontology.is_none() {
         return Err(OsiParseError::at(
             "/mapping/ontology_ref",
@@ -767,6 +774,8 @@ pub fn parse_ossie_bundle_values(
 
     Ok(OssieBundle {
         semantic_model: model,
+        types,
+        notes,
         ontology: ontology_doc,
         mapping: mapping_doc,
     })

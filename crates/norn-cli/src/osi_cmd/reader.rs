@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use norn_ir::osi::{Field, MetricIR, OssieBundle, parse_osi_value, parse_ossie_bundle_values};
+use norn_ir::osi::{Dialect, Field, MetricIR, OssieBundle, parse_ossie_bundle_values};
+use norn_ir::ossie_v030::{OssieDataType, OssieFieldTypes, OssieNote, OssieNoteKind};
 use serde_json::Value;
 
 use crate::authoring::{InvocationBudget, TrustedDir};
@@ -147,11 +148,6 @@ pub(super) fn parse_yaml_or_json(text: &str) -> Result<Value, String> {
     }
 }
 
-fn parse_osi_text(text: &str) -> Result<MetricIR, String> {
-    let value = parse_yaml_or_json(text)?;
-    parse_osi_value(&value).map_err(|error| error.to_string())
-}
-
 fn read_unique_bundle_file(
     dir: &TrustedDir,
     candidates: &[&str],
@@ -221,12 +217,8 @@ pub(super) fn parse_osi_path(
     let text = parent
         .try_read_regular_file_rel(file_name, budget)?
         .ok_or_else(|| format!("{}: file disappeared", path.display()))?;
-    let semantic_model = parse_osi_text(&text)?;
-    Ok(OssieBundle {
-        semantic_model,
-        ontology: None,
-        mapping: None,
-    })
+    parse_ossie_bundle_values(&parse_yaml_or_json(&text)?, None, None)
+        .map_err(|error| error.to_string())
 }
 
 fn infer_ossie_field_native_type(field: &Field) -> &'static str {
@@ -264,7 +256,70 @@ fn infer_ossie_field_native_type(field: &Field) -> &'static str {
     "STRING"
 }
 
-pub(super) fn tables_from_metric_ir(document: &MetricIR) -> Result<Vec<OsiTable>, String> {
+const fn declared_native_type(datatype: OssieDataType) -> &'static str {
+    match datatype {
+        OssieDataType::Integer => "INTEGER",
+        OssieDataType::Decimal | OssieDataType::Float => "DECIMAL(18, 2)",
+        OssieDataType::Boolean => "BOOLEAN",
+        OssieDataType::Date => "DATE",
+        OssieDataType::DateTime | OssieDataType::DateTimeTz => "TIMESTAMP",
+        OssieDataType::String | OssieDataType::Time | OssieDataType::Opaque => "STRING",
+    }
+}
+
+fn computed_notes(document: &MetricIR) -> impl Iterator<Item = OssieNote> {
+    document
+        .semantic_model
+        .iter()
+        .flat_map(|model| &model.datasets)
+        .flat_map(|dataset| dataset.fields.iter().map(move |field| (dataset, field)))
+        .filter_map(|(dataset, field)| {
+            let expression = field
+                .expression
+                .dialects
+                .iter()
+                .find(|item| item.dialect == Dialect::AnsiSql)
+                .or_else(|| field.expression.dialects.first())
+                .map(|item| item.expression.as_str())?;
+            (expression != field.name).then(|| OssieNote {
+                kind: OssieNoteKind::Dropped,
+                pointer: format!("{}.{}", dataset.name, field.name),
+                detail: format!("expression `{expression}`; drafted as a stored field"),
+            })
+        })
+}
+
+pub(super) fn draft_notes(document: &MetricIR, types: &OssieFieldTypes) -> Vec<OssieNote> {
+    types
+        .iter()
+        .flat_map(|(dataset, fields)| fields.iter().map(move |field| (dataset, field)))
+        .filter_map(|(dataset, (field, datatype))| {
+            let detail = match datatype {
+                OssieDataType::Decimal => "Decimal has no declared scale; drafted with 2 places",
+                OssieDataType::Float => "Float drafted as an exact decimal with 2 places",
+                OssieDataType::DateTime => "DateTime has no time zone; drafted as an instant",
+                OssieDataType::Time => "Time drafted as text",
+                OssieDataType::Opaque => "Opaque drafted as text",
+                OssieDataType::String
+                | OssieDataType::Integer
+                | OssieDataType::Boolean
+                | OssieDataType::Date
+                | OssieDataType::DateTimeTz => return None,
+            };
+            Some(OssieNote {
+                kind: OssieNoteKind::Changed,
+                pointer: format!("{dataset}.{field}"),
+                detail: detail.to_owned(),
+            })
+        })
+        .chain(computed_notes(document))
+        .collect()
+}
+
+pub(super) fn tables_from_metric_ir(
+    document: &MetricIR,
+    types: &OssieFieldTypes,
+) -> Result<Vec<OsiTable>, String> {
     let mut by_name: BTreeMap<String, OsiTable> = BTreeMap::new();
     for model in &document.semantic_model {
         let model_datasets: BTreeSet<&str> = model
@@ -284,7 +339,13 @@ pub(super) fn tables_from_metric_ir(document: &MetricIR) -> Result<Vec<OsiTable>
                     continue;
                 }
                 let is_pk = dataset.primary_key.contains(&field.name);
-                let native = infer_ossie_field_native_type(field);
+                let native = types
+                    .get(&dataset.name)
+                    .and_then(|fields| fields.get(&field.name))
+                    .map_or_else(
+                        || infer_ossie_field_native_type(field),
+                        |datatype| declared_native_type(*datatype),
+                    );
                 table
                     .columns
                     .push(OsiColumn::declared(field.name.clone(), native, !is_pk));
@@ -341,6 +402,7 @@ mod legacy {
 
     use super::{OsiColumn, OsiReference, OsiTable, parse_yaml_or_json, tables_from_metric_ir};
     use norn_ir::osi::parse_osi_value;
+    use norn_ir::ossie_v030::OssieFieldTypes;
 
     fn value_get<'a>(map: &'a Map<String, Value>, aliases: &[&str]) -> Option<&'a Value> {
         aliases.iter().find_map(|key| map.get(*key))
@@ -517,7 +579,7 @@ mod legacy {
         }
         if has_osi_or_v020 {
             let metric_ir = parse_osi_value(&value).map_err(|error| error.to_string())?;
-            return tables_from_metric_ir(&metric_ir);
+            return tables_from_metric_ir(&metric_ir, &OssieFieldTypes::new());
         }
         if has_legacy {
             return read_legacy_ossie(root);
