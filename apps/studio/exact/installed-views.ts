@@ -3,14 +3,14 @@ import { requirePresentation } from "./cardinality.ts"
 import { dashboardIndex, workspace } from "./dashboard.ts"
 import { IncompletePurchase, purchasingRead, purchasingSummary, scopedPath } from "./installed.ts"
 import { admittedCatalog, objectPageLimit } from "./objects.ts"
-import { purchasingIssue, purchasingViewIds, viewSource } from "./view-sources.ts"
+import { currencyOf, mixedCurrencies, purchasingIssue, purchasingViewIds, viewSource } from "./view-sources.ts"
 import { pageWidgets } from "./view-surfaces.ts"
 import { caseView, caseObject, reportDuties, reviewBinding, reviewPermissions, reviewProjection } from "./review-binding.ts"
 import { formatBoolean, formatDate, formatInstant, formatMoney, formatNumber, humanize } from "./record-model.ts"
 import { decodeEnvelope } from "@norn/authoring/client"
 
 type Transport = Parameters<typeof workspace>[0]
-type Column = { name: string; label: string; kind: string; nullable: boolean; schema: Record<string, unknown>; source: ReturnType<typeof viewSource> }
+type Column = { name: string; label: string; kind: string; nullable: boolean; schema: Record<string, unknown>; source: ReturnType<typeof viewSource>; currency: string | null }
 type View = { id: string; title: string; from: string; columns: Column[]; limit: number; orderBy: unknown; access: unknown; purchasing:boolean }
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
 const integer = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0
@@ -21,14 +21,15 @@ export function viewLabel(id: string) {
     .replace(/^[a-z]/, c => c.toUpperCase()).replace(/\bid\b/gi, "ID")
 }
 
-function column(raw: unknown, from: string, shown: unknown): Column {
+function column(raw: unknown, from: string, shown: unknown, properties: unknown): Column {
   if (!record(raw) || !name(raw.name) || !record(raw.ty)) throw Error("Invalid view column")
   const nullable = raw.ty.kind === "option"
   const type = nullable ? raw.ty.inner : raw.ty
   if (!record(type) || typeof type.kind !== "string") throw Error("Missing view column type")
   const entry = record(shown) ? shown[raw.name] : undefined
   const label = record(entry) ? entry.label : undefined
-  return { name: raw.name, label: typeof label === "string" && label.trim() ? label : viewLabel(raw.name), kind: type.kind, nullable, schema: type, source: viewSource(raw, from) }
+  const source = viewSource(raw, from)
+  return { name: raw.name, label: typeof label === "string" && label.trim() ? label : viewLabel(raw.name), kind: type.kind, nullable, schema: type, source, currency: currencyOf(source, properties) }
 }
 
 export function installedCatalog(text: string, org: string, env: string) {
@@ -55,7 +56,8 @@ export function installedCatalog(text: string, org: string, env: string) {
           !Array.isArray(v.select) || !v.select.length) throw Error("Invalid installed view")
       const from = v.from
       const shown: Record<string, unknown> = record(v.presentation) ? v.presentation : {}
-      const columns = v.select.map((item: unknown) => column(item, from, shown.fields))
+      const properties = payload.objectType.properties
+      const columns = v.select.map((item: unknown) => column(item, from, shown.fields, properties))
       if (new Set(columns.map(c => c.name)).size !== columns.length) throw Error("Ambiguous view column")
       const title = typeof shown.title === "string" && shown.title.trim() ? shown.title : viewLabel(v.viewId.slice(v.viewId.lastIndexOf(".") + 1))
       views.set(v.viewId, { id: v.viewId, title, from: v.from, columns, limit: Math.min(objectPageLimit, v.defaultLimit), orderBy: v.orderBy, access: v.access,
@@ -175,7 +177,8 @@ function projection(text: string, view: View) {
       const c = view.columns[index]!
       const bound = currencies.get(field.id)
       const code = bound === undefined ? undefined : raw.find(other => other.id === bound && !other.missing)?.value
-      return { ...field, display: field.missing ? "" : text ?? formatted(field.value, c.kind, c.schema, c.name, code) }
+      const money = c.currency === null ? {} : { currency: raw.find(other => !other.missing && other.source.kind === "field" && other.source.field === c.currency)?.value ?? "" }
+      return { ...field, ...money, display: field.missing ? "" : money.currency === "" && c.source.kind !== "field" ? mixedCurrencies : text ?? formatted(field.value, c.kind, c.schema, c.name, code) }
     })
     return { id: String(i), fields }
   })

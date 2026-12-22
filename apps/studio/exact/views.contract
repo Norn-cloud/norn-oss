@@ -702,9 +702,9 @@ component FieldValues
               text (field.missing ? t("No value") : t("Empty text")) font="type.row" color="ink.muted"
             else
               if field.technical or field.type == "decimal" or field.type == "currency" or field.type == "int" or field.type == "quantity"
-                text (field.technical ? field.value : field.display) font=(field.technical ? "type.mono" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+                text (field.technical ? field.value : viewText(field.display)) font=(field.technical ? "type.mono" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
               else
-                text field.display font="type.strong" overflow-wrap="anywhere"
+                text viewText(field.display) font="type.strong" overflow-wrap="anywhere"
               if technical and more and !field.technical and field.display != field.value
                 text field.value font="type.mono" color="ink.faint" overflow-wrap="anywhere" direction="ltr"
             if sources and field.source.field != ""
@@ -981,6 +981,8 @@ style ViewTile
     outline="2px solid rail.focus" outline-offset=2
 
 
+fn viewText(raw: string): string = raw == "Not split by currency" ? t("Not split by currency") : raw
+
 component ViewMetricStrip
   props
     metrics: ViewMetric[]
@@ -997,7 +999,7 @@ component ViewMetricStrip
             view class=Track height=26 width="72%"
           else
             text metric.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-            text metric.value font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+            text viewText(metric.value) font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
 
 component ViewChartLoading
   props
@@ -1036,7 +1038,7 @@ component ViewTable
                 if loading
                   view class=Track flex="1 1 0" min-width=0
                 else
-                  text (c.missing ? "—" : c.display) flex="1 1 0" min-width=0 font=(c.numeric ? "type.strong" : "type.row") color=(c.missing ? "ink.faint" : "ink.primary") font-variant-numeric="tabular-nums" text-align=(c.numeric ? "end" : "start") overflow-wrap="anywhere"
+                  text (c.missing ? "—" : viewText(c.display)) flex="1 1 0" min-width=0 font=(c.numeric ? "type.strong" : "type.row") color=(c.missing ? "ink.faint" : "ink.primary") font-variant-numeric="tabular-nums" text-align=(c.numeric ? "end" : "start") overflow-wrap="anywhere"
 
 component ViewSchedule
   props
