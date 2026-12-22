@@ -148,7 +148,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
       return { value: value || "any", ...(value ? {} : { mark: "quiet" as const }), text: value ? behaviorText(value === "true" ? "Yes" : "No", locale) : say("Any"), editor: "choice",
         options: [{ value: "any", label: say("Any") }, { value: "true", label: say("Yes") }, { value: "false", label: say("No") }] }
     }
-    return { value: text || "any", text: text || say("Any"), ...(text ? {} : { mark: "quiet" as const }), ...(row.either && parts.some(part => part.need) ? { note: say("or") } : {}) }
+    return { value: text || "any", text: text.replaceAll("_", "_\u200b") || say("Any"), ...(text ? {} : { mark: "quiet" as const }), ...(row.either && parts.some(part => part.need) ? { note: say("or") } : {}) }
   }
   const quiet = (value: GridInputValue): GridValueInput => ({ ...(typeof value === "object" && value ? value : { value }), mark: "off" })
   const seen = (row: RuleRow): GridValueInput => {
@@ -163,7 +163,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const line = (row: RuleRow): GridSourceRow => ({
     key: row.key, lit: verdict.row === row.key,
     values: {
-      order: { value: String(place.get(row.key)), text: place.get(row.key) + ". " + row.label, note: [say(row.off ? "Turned off" : "Refuses"), state(row)].filter(Boolean).join(" · ") }, on: row.on, person: { value: row.person || "", text: people.find(item => item.value === row.person)!.label },
+      order: { value: String(place.get(row.key)), text: place.get(row.key) + ". \u2068" + row.label + "\u2069", note: [say(row.off ? "Turned off" : "Refuses"), state(row)].filter(Boolean).join(" · ") }, on: row.on, person: { value: row.person || "", text: people.find(item => item.value === row.person)!.label },
       ...Object.fromEntries(used.map(field => ["field/" + field.key, cell(row, field)])),
       add: { value: "+", text: "+ " + say("Condition") }, past: seen(row),
     },

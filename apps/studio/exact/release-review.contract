@@ -80,8 +80,8 @@ component ReleaseReview
         text story.heading font="type.strong" role="heading" aria-level=3
         for change in story.changes key=change.id
           column gap="space.sm" min-width=0 testId=("release-change-" + change.item)
-            button class=StudioLink press=open(change.app, "rules", change.item) disabled=busy padding=0 align-self="flex-start" gap="space.md"
-              text change.title font="type.strong" color="ink.primary" overflow-wrap="anywhere"
+            button class=StudioLink press=open(change.app, "rules", change.item) disabled=busy padding=0 align-self="flex-start" min-width=0 max-width="100%" flex-direction=(compact ? "column" : "row") align-items=(compact ? "flex-start" : "center") gap=(compact ? "space.xs" : "space.md")
+              text change.title font="type.strong" color="ink.primary" text-align="start" overflow-wrap="anywhere"
               text change.place font="type.row" color="ink.muted" overflow-wrap="anywhere"
             row gap="space.lg" align-items=(compact ? "stretch" : "center") flex-direction=(compact ? "column" : "row") min-width=0 padding="space.lg" border-radius="radius.well" background-color="surface.well"
               ReviewSide(label=story.now, value=change.before, strong=false)
