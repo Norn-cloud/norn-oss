@@ -122,7 +122,7 @@ struct Screen {
     session: LiveSession,
     held: Option<(String, u16, Value)>,
     scope: Option<String>,
-    seq: u64,
+    at: u64,
 }
 
 fn place(items: &[Value], step: &Value) -> usize {
@@ -198,7 +198,7 @@ impl Screen {
             ),
             held: None,
             scope: None,
-            seq: 0,
+            at: 0,
         }
     }
 
@@ -239,7 +239,7 @@ impl Screen {
                 }
                 continue;
             }
-            self.seq = message["seq"].as_u64().unwrap();
+            self.at = message["at"].as_u64().unwrap();
             let digest = || message["digest"].as_str().unwrap().to_owned();
             match message["type"].as_str().unwrap() {
                 "snapshot" => {
@@ -368,6 +368,6 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
     for screen in screens.values_mut() {
         let out = screen.session.pulse(&reads, &cell);
         screen.settle(&cell, out);
-        assert_eq!(screen.seq, cell.0.borrow().seq);
+        assert_eq!(screen.at, cell.0.borrow().seq);
     }
 }

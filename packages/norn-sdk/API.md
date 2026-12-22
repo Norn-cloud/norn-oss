@@ -379,21 +379,21 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`IntentOptions`](src/client.ts#L249) | TypeAlias | `` Omit<CallOptions, "idempotencyKey" \| "signal"> & { readonly idempotencyKey?: string } `` |
 | [`LIVE_CHANGES_PROTOCOL`](src/live.ts#L8) | Variable | — |
 | [`LIVE_PROTOCOL`](src/live.ts#L7) | Variable | — |
-| [`LIVE_UNAVAILABLE`](src/live.ts#L104) | Variable | `` LiveRefusal `` |
-| [`LiveAccess`](src/live.ts#L31) | Interface | Required fields: `scope`, `model`. |
+| [`LIVE_UNAVAILABLE`](src/live.ts#L102) | Variable | `` LiveRefusal `` |
+| [`LiveAccess`](src/live.ts#L30) | Interface | Required fields: `scope`, `model`. |
 | [`LiveChangesClientMessage`](src/live.ts#L12) | TypeAlias | — |
-| [`LiveClient`](src/live.ts#L121) | Class | — |
+| [`LiveClient`](src/live.ts#L119) | Class | — |
 | [`LiveClientMessage`](src/live.ts#L10) | TypeAlias | `` components["schemas"]["LiveClientMessage"] `` |
-| [`LiveClientRefusal`](src/live.ts#L49) | Interface | Required fields: `id`, `path`. |
-| [`LiveListener`](src/live.ts#L56) | TypeAlias | `` (snapshot: LiveSnapshot) => void `` |
-| [`LiveOptions`](src/live.ts#L77) | Interface | Required fields: `url`. Optional fields: `connect`, `maxFailures`, `delay`, `schedule`, `onState`, `onRefused`, `onCurrent`, `onAccess`. |
-| [`LivePoint`](src/live.ts#L37) | Interface | Required fields: `seq`, `at`. |
-| [`LiveRefusal`](src/live.ts#L43) | Interface | Required fields: `code`, `message`. |
+| [`LiveClientRefusal`](src/live.ts#L47) | Interface | Required fields: `id`, `path`. |
+| [`LiveListener`](src/live.ts#L54) | TypeAlias | `` (snapshot: LiveSnapshot) => void `` |
+| [`LiveOptions`](src/live.ts#L75) | Interface | Required fields: `url`. Optional fields: `connect`, `maxFailures`, `delay`, `schedule`, `onState`, `onRefused`, `onCurrent`, `onAccess`. |
+| [`LivePoint`](src/live.ts#L36) | Interface | Required fields: `at`. |
+| [`LiveRefusal`](src/live.ts#L41) | Interface | Required fields: `code`, `message`. |
 | [`LiveServerMessage`](src/live.ts#L11) | TypeAlias | `` components["schemas"]["LiveServerMessage"] `` |
-| [`LiveSnapshot`](src/live.ts#L19) | Interface | Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `seq`, `at`, `keep`. |
-| [`LiveState`](src/live.ts#L54) | TypeAlias | `` "idle" \| "connecting" \| "open" \| "unavailable" `` |
+| [`LiveSnapshot`](src/live.ts#L19) | Interface | Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `at`, `keep`. |
+| [`LiveState`](src/live.ts#L52) | TypeAlias | `` "idle" \| "connecting" \| "open" \| "unavailable" `` |
 | [`LiveStreamItem`](src/live-iterable.ts#L4) | TypeAlias | `` \| { readonly kind: "snapshot"; readonly snapshot: LiveSnapshot } \| { readonly kind: "refused"; readonly refusal: LiveRefusal } `` |
-| [`LiveSubscribeOptions`](src/live.ts#L59) | Interface | Optional fields: `fields`, `resume`, `onStale`, `onRefused`. |
+| [`LiveSubscribeOptions`](src/live.ts#L57) | Interface | Optional fields: `fields`, `resume`, `onStale`, `onRefused`. |
 | [`LoroDocLike`](src/session.ts#L50) | Interface | — |
 | [`MAX_OFFLINE_QUEUE`](src/session.ts#L14) | Variable | — |
 | [`MAX_RECEIPT_SUMMARY_BYTES`](src/perform.ts#L8) | Variable | — |
@@ -464,7 +464,7 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | [`SessionFrame`](src/session.ts#L27) | TypeAlias | — |
 | [`SessionKind`](src/session.ts#L16) | TypeAlias | `` "crdt" \| "presence" \| "connector" \| "stream" `` |
 | [`SessionMode`](src/session.ts#L17) | TypeAlias | `` "read" \| "write" \| "admin" `` |
-| [`SocketLike`](src/live.ts#L67) | Interface | Required fields: `readyState`. Optional fields: `protocol`, `binaryType`. |
+| [`SocketLike`](src/live.ts#L65) | Interface | Required fields: `readyState`. Optional fields: `protocol`, `binaryType`. |
 | [`Success`](src/client.ts#L196) | TypeAlias | `` O extends { readonly responses: infer R } ? ResponseJson<R[Extract<keyof R, SuccessStatus>]> : never `` |
 | [`SuccessMedia`](src/client.ts#L145) | TypeAlias | `` O extends { readonly responses: infer R } ? MediaOf<R[Extract<keyof R, SuccessStatus>]> : never `` |
 | [`SuccessOutcome`](src/perform.ts#L61) | Interface | Required fields: `outputManifest`, `outputs`, `summary`. |
@@ -525,22 +525,22 @@ Generated from package exports and TypeScript declarations with `bun tools/lint/
 | --- | --- | --- |
 | [`LIVE_CHANGES_PROTOCOL`](src/live.ts#L8) | Variable | — |
 | [`LIVE_PROTOCOL`](src/live.ts#L7) | Variable | — |
-| [`LIVE_UNAVAILABLE`](src/live.ts#L104) | Variable | `` LiveRefusal `` |
-| [`LiveAccess`](src/live.ts#L31) | Interface | Required fields: `scope`, `model`. |
+| [`LIVE_UNAVAILABLE`](src/live.ts#L102) | Variable | `` LiveRefusal `` |
+| [`LiveAccess`](src/live.ts#L30) | Interface | Required fields: `scope`, `model`. |
 | [`LiveChangesClientMessage`](src/live.ts#L12) | TypeAlias | — |
-| [`LiveClient`](src/live.ts#L121) | Class | — |
+| [`LiveClient`](src/live.ts#L119) | Class | — |
 | [`LiveClientMessage`](src/live.ts#L10) | TypeAlias | `` components["schemas"]["LiveClientMessage"] `` |
-| [`LiveClientRefusal`](src/live.ts#L49) | Interface | Required fields: `id`, `path`. |
-| [`LiveListener`](src/live.ts#L56) | TypeAlias | `` (snapshot: LiveSnapshot) => void `` |
-| [`LiveOptions`](src/live.ts#L77) | Interface | Required fields: `url`. Optional fields: `connect`, `maxFailures`, `delay`, `schedule`, `onState`, `onRefused`, `onCurrent`, `onAccess`. |
-| [`LivePoint`](src/live.ts#L37) | Interface | Required fields: `seq`, `at`. |
-| [`LiveRefusal`](src/live.ts#L43) | Interface | Required fields: `code`, `message`. |
+| [`LiveClientRefusal`](src/live.ts#L47) | Interface | Required fields: `id`, `path`. |
+| [`LiveListener`](src/live.ts#L54) | TypeAlias | `` (snapshot: LiveSnapshot) => void `` |
+| [`LiveOptions`](src/live.ts#L75) | Interface | Required fields: `url`. Optional fields: `connect`, `maxFailures`, `delay`, `schedule`, `onState`, `onRefused`, `onCurrent`, `onAccess`. |
+| [`LivePoint`](src/live.ts#L36) | Interface | Required fields: `at`. |
+| [`LiveRefusal`](src/live.ts#L41) | Interface | Required fields: `code`, `message`. |
 | [`LiveServerMessage`](src/live.ts#L11) | TypeAlias | `` components["schemas"]["LiveServerMessage"] `` |
-| [`LiveSnapshot`](src/live.ts#L19) | Interface | Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `seq`, `at`, `keep`. |
-| [`LiveState`](src/live.ts#L54) | TypeAlias | `` "idle" \| "connecting" \| "open" \| "unavailable" `` |
+| [`LiveSnapshot`](src/live.ts#L19) | Interface | Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `at`, `keep`. |
+| [`LiveState`](src/live.ts#L52) | TypeAlias | `` "idle" \| "connecting" \| "open" \| "unavailable" `` |
 | [`LiveStreamItem`](src/live-iterable.ts#L4) | TypeAlias | `` \| { readonly kind: "snapshot"; readonly snapshot: LiveSnapshot } \| { readonly kind: "refused"; readonly refusal: LiveRefusal } `` |
-| [`LiveSubscribeOptions`](src/live.ts#L59) | Interface | Optional fields: `fields`, `resume`, `onStale`, `onRefused`. |
-| [`SocketLike`](src/live.ts#L67) | Interface | Required fields: `readyState`. Optional fields: `protocol`, `binaryType`. |
+| [`LiveSubscribeOptions`](src/live.ts#L57) | Interface | Optional fields: `fields`, `resume`, `onStale`, `onRefused`. |
+| [`SocketLike`](src/live.ts#L65) | Interface | Required fields: `readyState`. Optional fields: `protocol`, `binaryType`. |
 | [`liveSubscriptionIterable`](src/live-iterable.ts#L8) | Function | `` AsyncIterable<LiveStreamItem> `` |
 
 ## `@norn/sdk/legacy/schema`

@@ -15,14 +15,13 @@ export type LiveChangesClientMessage =
   | { readonly type: "renew"; readonly id: string; readonly token: string }
   | { readonly type: "confirmed" }
 
-/** Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `seq`, `at`, `keep`. */
+/** Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `at`, `keep`. */
 export interface LiveSnapshot {
   readonly status: number
   readonly digest: string
   readonly body: unknown
   readonly exact: ExactJson
   readonly refusal?: Refusal
-  readonly seq?: number
   readonly at?: number
   readonly keep?: "device" | "memory" | "none"
 }
@@ -33,9 +32,8 @@ export interface LiveAccess {
   readonly model: number | null
 }
 
-/** Required fields: `seq`, `at`. */
+/** Required fields: `at`. */
 export interface LivePoint {
-  readonly seq: number
   readonly at: number
 }
 
@@ -383,9 +381,8 @@ export class LiveClient {
     const frame = parseExactJson(text)
     if (!isFrame(frame)) return
     const message = JSON.parse(text) as Readonly<Record<string, unknown>>
-    const seq = typeof message.seq === "number" ? message.seq : undefined
     const at = typeof message.at === "number" ? message.at : undefined
-    const point = seq === undefined || at === undefined ? undefined : { seq, at }
+    const point = at === undefined ? undefined : { at }
     const keep: NonNullable<LiveSnapshot["keep"]> = message.keep === "device" || message.keep === "none" ? message.keep : "memory"
     const version = point === undefined ? undefined : { ...point, keep }
     if (message.type === "confirm") return this.#send({ type: "confirmed" })

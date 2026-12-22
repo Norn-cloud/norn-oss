@@ -90,7 +90,6 @@ struct Answer {
     status: u16,
     digest: String,
     keep: &'static str,
-    seq: u64,
     at: u64,
     body: Option<String>,
 }
@@ -101,7 +100,7 @@ fn short_digest(text: &str) -> String {
 }
 
 impl Answer {
-    fn new(reply: Reply, question: &Question, seq: u64, at: u64) -> Self {
+    fn new(reply: Reply, question: &Question, at: u64) -> Self {
         let Reply { status, mut body } = reply;
         let mut document = Document::parse(&body);
         if let Some(fields) = &question.fields
@@ -123,7 +122,6 @@ impl Answer {
             status,
             digest: short_digest(&format!("{scope}\n{status}\n{body}")),
             keep,
-            seq,
             at,
             body: serde_json::from_str::<&RawValue>(&body)
                 .is_ok()
@@ -145,14 +143,13 @@ impl Answer {
             status,
             digest,
             keep,
-            seq,
             at,
             body,
         } = self;
         let id = quoted(id);
         let body = body.as_deref().unwrap_or("null");
         let version = if changes {
-            format!(r#""seq":{seq},"at":{at},"keep":"{keep}","#)
+            format!(r#""at":{at},"keep":"{keep}","#)
         } else {
             String::new()
         };
@@ -163,15 +160,11 @@ impl Answer {
 
     fn change(&self, id: &str, from: &str, ops: &str) -> String {
         let Self {
-            digest,
-            keep,
-            seq,
-            at,
-            ..
+            digest, keep, at, ..
         } = self;
         let id = quoted(id);
         format!(
-            r#"{{"type":"change","id":{id},"from":"{from}","digest":"{digest}","seq":{seq},"at":{at},"keep":"{keep}","ops":{ops}}}"#
+            r#"{{"type":"change","id":{id},"from":"{from}","digest":"{digest}","at":{at},"keep":"{keep}","ops":{ops}}}"#
         )
     }
 }
@@ -441,7 +434,7 @@ impl LiveReads {
                 retries = retries.saturating_sub(1);
                 continue;
             }
-            let answer = Arc::new(Answer::new(reply, &line.question, seq, now));
+            let answer = Arc::new(Answer::new(reply, &line.question, now));
             held.read = Some(Read {
                 epoch,
                 seq,
@@ -859,11 +852,11 @@ impl LiveSession {
     }
 
     pub fn pulse(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
-        let (seq, at) = (cell.head(), cell.now_ms());
+        let at = cell.now_ms();
         let mut out = self.refresh(reads, cell);
         if self.changes && out.last() != Some(&EXPIRED) {
             out.push(Outgoing::Message(format!(
-                r#"{{"type":"current","seq":{seq},"at":{at}}}"#
+                r#"{{"type":"current","at":{at}}}"#
             )));
         }
         out

@@ -89,8 +89,8 @@ test("a screen that follows changes holds exactly what the server holds, once an
       socket.emit("message", { data: packed ? Bun.deflateSync(Buffer.from(text)) : text })
     }
     const asked = () => sockets.at(-1)!.sent.at(-1) as { readonly id: string; readonly since?: string }
-    const snapshot = () => `{"type":"snapshot","id":"${asked().id}","status":200,"digest":"d${version}","seq":${version},"at":${version},"body":${pageText(rows)}}`
-    const change = (from: number, ops: string) => `{"type":"change","id":"${asked().id}","from":"d${from}","digest":"d${version}","seq":${version},"at":${version},"ops":${ops}}`
+    const snapshot = () => `{"type":"snapshot","id":"${asked().id}","status":200,"digest":"d${version}","at":${version},"body":${pageText(rows)}}`
+    const change = (from: number, ops: string) => `{"type":"change","id":"${asked().id}","from":"d${from}","digest":"d${version}","at":${version},"ops":${ops}}`
     sockets[0]!.emit("open")
     deliver(snapshot(), false)
     for (const { action, packed, rows: next } of steps) {
