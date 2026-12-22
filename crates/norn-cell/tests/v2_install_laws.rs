@@ -5,7 +5,9 @@ use norn_cell::{CellError, HostStore, InstalledDefinitionInput, Model, SqliteCel
 use norn_ir::RuntimeValue;
 use serde_json::{Value, from_value, json};
 
-use crate::builders::{install_input, put_row, writes_batch};
+use crate::builders::{
+    install_input, limit_reserved, put_row, stock_bundle, stock_entities, writes_batch,
+};
 use crate::governed::GovernedCommit as _;
 
 #[hegel::test(cases(6))]
@@ -232,48 +234,6 @@ fn a_narrower_field_installs_exactly_when_the_stored_value_fits(tc: TestCase) {
     result.unwrap_or_else(|error| panic!("{error}"));
 }
 
-fn part(doc: &Value, at: &str) -> Result<Value, String> {
-    doc.pointer(at).cloned().ok_or_else(|| at.to_owned())
-}
-
-fn replace(doc: &mut Value, at: &str, value: Value) -> Result<(), String> {
-    *doc.pointer_mut(at).ok_or_else(|| at.to_owned())? = value;
-    Ok(())
-}
-
-type Bundle = (Model, InstalledDefinitionInput);
-
-fn stock_entities() -> Result<(Value, Value), Box<dyn std::error::Error>> {
-    let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
-    let mut entities: Vec<Value> = serde_json::from_str(text)?;
-    entities.retain(|doc| doc.get("kind").and_then(Value::as_str) == Some("entity"));
-    for doc in &mut entities {
-        replace(doc, "/scope", json!({}))?;
-    }
-    let [bin, location] = entities.as_mut_slice() else {
-        return Err("expected stock.Bin and inventory.Location".into());
-    };
-    replace(bin, "/payload/objectType/invariants", json!([]))?;
-    Ok((bin.take(), location.take()))
-}
-
-fn stock_bundle(
-    bin: &Value,
-    location: &Value,
-    at: u64,
-) -> Result<Bundle, Box<dyn std::error::Error>> {
-    let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
-    defs.push(from_value(part(bin, "/payload/objectType")?)?);
-    let interface = from_value(part(location, "/payload/interface")?)?;
-    let model = Model::from_definitions_with_interfaces(&defs, &[], &[interface])?;
-    let canonical =
-        String::from_utf8(RuntimeValue::from_json(json!([bin, location]))?.canonical_json()?)?;
-    Ok((
-        model,
-        install_input(canonical, format!("stored-fit-{at}"), json!({}), at),
-    ))
-}
-
 fn check_narrower(
     id: &str,
     held: u64,
@@ -287,18 +247,7 @@ fn check_narrower(
     store.install_definitions(model, first, Some(0), scope)?;
     let row = from_value(json!({"on_hand": 1, "reserved": held, "blocked": false}))?;
     store.commit(&writes_batch(scope, 2, vec![put_row("stock.Bin", id, row)]))?;
-    replace(
-        &mut bin,
-        "/payload/extensions/norn.v2~11.0.0/object/properties/reserved/type/hi",
-        json!(limit),
-    )?;
-    if !refined_only {
-        replace(
-            &mut bin,
-            "/payload/objectType/properties/2/constraints/max",
-            json!(limit.to_string()),
-        )?;
-    }
+    limit_reserved(&mut bin, limit, refined_only)?;
     let (candidate, change) = stock_bundle(&bin, &location, 3)?;
     let before = store.verified_head()?;
     match store.install_definitions(candidate, change, Some(1), scope) {

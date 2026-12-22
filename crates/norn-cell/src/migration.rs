@@ -520,11 +520,7 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
         .unwrap_or_default();
     let after = Model::v2_write_laws(candidate_canonical_set)?;
     if !retained.is_some_and(|record| record.receipt.body.is_incomplete_atomic_frontier()) {
-        let scope = if retained.is_some() {
-            stored_fit::FitScope::Replay
-        } else {
-            stored_fit::FitScope::Current
-        };
+        let scope = stored_fit::FitScope::of_install(retained.is_some());
         stored_fit::check_stored_records(engine, (previous, &before), (candidate, &after), scope)?;
     }
     if retained.is_none()

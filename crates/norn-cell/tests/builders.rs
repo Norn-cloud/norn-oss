@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 
-use norn_cell::{CommitBatch, FactWriteRow, InstalledDefinitionInput, LinkChange, MAIN_WORLD};
+use norn_cell::{
+    CommitBatch, FactWriteRow, InstalledDefinitionInput, LinkChange, MAIN_WORLD, Model,
+};
 use norn_ir::RuntimeValue;
-use serde_json::Value;
+use serde_json::{Value, from_value, json};
 
 pub(crate) fn put_row(
     object_type: impl Into<String>,
@@ -114,4 +116,60 @@ pub(crate) fn install_input(
         installed_at,
         layout: None,
     }
+}
+
+fn part(doc: &Value, at: &str) -> Result<Value, String> {
+    doc.pointer(at).cloned().ok_or_else(|| at.to_owned())
+}
+
+fn replace(doc: &mut Value, at: &str, value: Value) -> Result<(), String> {
+    *doc.pointer_mut(at).ok_or_else(|| at.to_owned())? = value;
+    Ok(())
+}
+
+pub(crate) type Bundle = (Model, InstalledDefinitionInput);
+
+pub(crate) fn stock_entities() -> Result<(Value, Value), Box<dyn std::error::Error>> {
+    let text = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
+    let mut entities: Vec<Value> = serde_json::from_str(text)?;
+    entities.retain(|doc| doc.get("kind").and_then(Value::as_str) == Some("entity"));
+    for doc in &mut entities {
+        replace(doc, "/scope", json!({}))?;
+    }
+    let [bin, location] = entities.as_mut_slice() else {
+        return Err("expected stock.Bin and inventory.Location".into());
+    };
+    replace(bin, "/payload/objectType/invariants", json!([]))?;
+    Ok((bin.take(), location.take()))
+}
+
+pub(crate) fn stock_bundle(
+    bin: &Value,
+    location: &Value,
+    at: u64,
+) -> Result<Bundle, Box<dyn std::error::Error>> {
+    let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
+    defs.push(from_value(part(bin, "/payload/objectType")?)?);
+    let interface = from_value(part(location, "/payload/interface")?)?;
+    let model = Model::from_definitions_with_interfaces(&defs, &[], &[interface])?;
+    let canonical =
+        String::from_utf8(RuntimeValue::from_json(json!([bin, location]))?.canonical_json()?)?;
+    Ok((
+        model,
+        install_input(canonical, format!("stored-fit-{at}"), json!({}), at),
+    ))
+}
+
+pub(crate) fn limit_reserved(
+    bin: &mut Value,
+    limit: u64,
+    refined_only: bool,
+) -> Result<(), String> {
+    let refined = "/payload/extensions/norn.v2~11.0.0/object/properties/reserved/type/hi";
+    replace(bin, refined, json!(limit))?;
+    if refined_only {
+        return Ok(());
+    }
+    let core = "/payload/objectType/properties/2/constraints/max";
+    replace(bin, core, json!(limit.to_string()))
 }

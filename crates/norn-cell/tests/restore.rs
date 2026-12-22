@@ -6,7 +6,9 @@
     reason = "integration-test assertions"
 )]
 
-use super::builders::{add_link, put_row};
+use super::builders::{
+    add_link, limit_reserved, put_row, stock_bundle, stock_entities, writes_batch,
+};
 use super::common::export_all;
 use crate::hegel_support::{TestCase, cases, draw};
 use norn_cell::test_door::TestCommit as _;
@@ -16,7 +18,7 @@ use norn_cell::export::{
     ExportError, ExportManifest, ExportRecord, Exporter, MANIFEST_PATH, object_path,
 };
 use norn_cell::{
-    CommitBatch, Consumption, EffectRow, HostStore, Model, OutboxCommand, RestoreError,
+    CellError, CommitBatch, Consumption, EffectRow, HostStore, Model, OutboxCommand, RestoreError,
     StoreOptions, TimerEntry,
 };
 use norn_ir::RuntimeValue as Value;
@@ -391,4 +393,63 @@ fn restore_refuses_semantic_model_hash_mismatch() {
         );
         assert!(!dst.exists());
     });
+}
+
+#[hegel::test(cases(8))]
+fn a_store_narrowed_by_an_earlier_engine_rebuilds_whatever_it_holds(tc: TestCase) {
+    let (held, limit) = (draw(&tc, 0u64..12), draw(&tc, 0u64..12));
+    let refined_only = draw(&tc, 0u64..2) == 1;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|error| panic!("{error}"));
+    rt.block_on(check_narrowed_rebuild(held, limit, refined_only))
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
+async fn check_narrowed_rebuild(
+    held: u64,
+    limit: u64,
+    refined_only: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let scope = "org_demo/dev";
+    let (mut bin, location) = stock_entities()?;
+    let (wide, first) = stock_bundle(&bin, &location, 1)?;
+    let mut store = HostStore::open_in_memory(wide.clone())?;
+    store.bind("scope", scope)?;
+    store.install_definitions(wide, first, Some(0), scope)?;
+    let row = serde_json::from_value(json!({"on_hand": 1, "reserved": held, "blocked": false}))?;
+    store.commit(&writes_batch(
+        scope,
+        2,
+        vec![put_row("stock.Bin", "b", row)],
+    ))?;
+    limit_reserved(&mut bin, limit, refined_only)?;
+    let (narrow, change) = stock_bundle(&bin, &location, 3)?;
+    if held > limit {
+        let refused = store.install_definitions(narrow.clone(), change.clone(), Some(1), scope);
+        assert!(matches!(
+            refused,
+            Err(CellError::DefinitionStoredMisfit { .. })
+        ));
+    }
+    norn_cell::test_door::as_earlier_engine(|| {
+        store.install_definitions(narrow.clone(), change, Some(1), scope)
+    })?;
+    let dir = tempfile::tempdir()?;
+    let mut exporter = Exporter::local(&dir.path().join("export"))?;
+    export_all(&store, &mut exporter).await;
+    let rebuilt = dir.path().join("rebuilt.sqlite");
+    super::common::restore_with_source_identity(&mut exporter, &rebuilt, narrow.clone(), scope)
+        .await?;
+    let reopened = HostStore::open(&rebuilt, narrow, StoreOptions::default())?;
+    assert_eq!(
+        reopened.read().object("main", "stock.Bin", "b")?,
+        store.read().object("main", "stock.Bin", "b")?
+    );
+    assert_eq!(
+        reopened.read().verify_ledger()?,
+        store.read().verify_ledger()?
+    );
+    Ok(())
 }

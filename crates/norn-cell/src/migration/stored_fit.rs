@@ -20,6 +20,20 @@ pub(crate) enum FitScope {
     Replay,
 }
 
+impl FitScope {
+    pub(crate) fn of_install(retained: bool) -> Self {
+        #[cfg(test)]
+        if crate::test_door::installs_as_earlier_engine() {
+            return Self::Replay;
+        }
+        if retained {
+            Self::Replay
+        } else {
+            Self::Current
+        }
+    }
+}
+
 struct FieldFit<'m> {
     after: &'m EffectiveProperty,
     before: Option<&'m EffectiveProperty>,
