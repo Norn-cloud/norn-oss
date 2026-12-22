@@ -459,7 +459,8 @@ impl Definitions {
                 .contains_key(&ObjectTypeName(name.to_owned()))
         };
         let mut implements = false;
-        let mut next = Some(ObjectTypeName(object_type.to_owned()));
+        let start = ObjectTypeName(object_type.to_owned());
+        let mut next = Some(&start);
         for _ in 0..=self.object_parents.len() {
             let Some(name) = next else {
                 return (!implements || known(ancestor)).then_some(false);
@@ -467,12 +468,12 @@ impl Definitions {
             if name.as_str() == ancestor {
                 return Some(true);
             }
-            let interfaces = self.object_interfaces.get(&name)?;
+            let interfaces = self.object_interfaces.get(name)?;
             if interfaces.contains(ancestor) {
                 return Some(true);
             }
             implements |= !interfaces.is_empty();
-            next = self.object_parents.get(&name)?.clone();
+            next = self.object_parents.get(name)?.as_ref();
         }
         None
     }
