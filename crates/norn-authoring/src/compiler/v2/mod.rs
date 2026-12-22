@@ -458,7 +458,7 @@ struct Session {
     registry: dx::Registry,
     access: Vec<(String, P<Node>)>,
     policies: BTreeSet<String>,
-    project_policies: BTreeMap<String, usize>,
+    project_policies: BTreeMap<String, (usize, P<Node>)>,
     domain_access: Vec<(String, usize, P<Node>)>,
     project_domains: BTreeSet<String>,
     namespaced: Vec<(String, usize, P<Node>)>,
@@ -510,6 +510,7 @@ impl Session {
         }
         self.close_namespaces(diagnostics);
         self.close_domain_access(&failed_components, diagnostics);
+        self.close_access(diagnostics);
     }
 
     fn lower_invariants(
@@ -709,7 +710,7 @@ impl Session {
             Payload::Access(policy) => {
                 self.policies.insert(policy.policy_id.clone());
                 self.project_policies
-                    .insert(policy.policy_id.clone(), component);
+                    .insert(policy.policy_id.clone(), (component, call));
                 self.grants.extend(
                     policy
                         .grants
@@ -893,6 +894,15 @@ impl Session {
         }
     }
 
+    fn close_access(&self, diagnostics: &mut Vec<ProfileDiagnostic>) {
+        for (policy, message) in dx_abac::conflicts(&self.output.definitions) {
+            if let Some((_, call)) = self.project_policies.get(policy) {
+                diagnostics
+                    .push(CompileError::new("NORN-V2-ACCESS", message, *call).into_diagnostic());
+            }
+        }
+    }
+
     fn close_domain_access(
         &self,
         failed_components: &BTreeSet<usize>,
@@ -904,7 +914,7 @@ impl Session {
                 continue;
             }
             let message = match self.project_policies.get(policy) {
-                Some(owner) if owner != component => format!(
+                Some((owner, _)) if owner != component => format!(
                     "this domain references access policy {policy}, which belongs to another module"
                 ),
                 None if !undeclared.insert(policy) => {

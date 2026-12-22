@@ -1,0 +1,316 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use norn_cell::Model;
+use norn_ir::access::{AccessCondition, AccessRule};
+use norn_ir::v2::claims::BindingMode;
+use norn_ir::v2::core::RulePayloadV3;
+use norn_ir::{ActionRoot, ArtifactEnvelope, ArtifactKind};
+use norn_kernel::authz::ScopeKey;
+use serde::Deserialize as _;
+use serde_json::Value;
+
+use super::actions;
+use crate::actions::timers::v2_contract;
+use crate::authz::ReadCapability;
+use crate::declared_reads::{
+    DeclaredReads, READ_ACTION, ReadCaller, ReadStage, has_read_or_slice_action,
+    read_capability_name,
+};
+use crate::kernel_set::AccessFinding;
+
+type NamedRule = (String, AccessRule);
+
+struct Probe<'a> {
+    model: &'a Model,
+    reads: DeclaredReads,
+    scope: ScopeKey,
+}
+
+pub(crate) fn scopes_reads(artifacts: &[ArtifactEnvelope]) -> bool {
+    !actions::scoped_reads(artifacts).is_empty()
+}
+
+pub(crate) fn subject_rules(artifacts: &[ArtifactEnvelope]) -> Vec<String> {
+    actions::access_policies(artifacts)
+        .flat_map(|(_, access)| {
+            let policy_id = access.policy_id;
+            access
+                .rules
+                .into_iter()
+                .filter(AccessRule::names_subject)
+                .map(move |rule| format!("rule {} of {policy_id}", rule.rule_id))
+        })
+        .collect()
+}
+
+pub(crate) fn unapplied_reads(model: &Model, artifacts: &[ArtifactEnvelope]) -> Vec<String> {
+    let reads = actions::scoped_reads(artifacts);
+    if reads.is_empty() {
+        return Vec::new();
+    }
+    let skips = |bound: &str, limited: &str| {
+        bound != limited
+            && !model.is_a(bound, limited)
+            && model.object_types().any(|object| {
+                let object = object.name.as_str();
+                model.is_a(object, bound) && model.is_a(object, limited)
+            })
+    };
+    artifacts
+        .iter()
+        .filter(|artifact| artifact.kind() == ArtifactKind::Action)
+        .filter_map(|artifact| {
+            artifact
+                .payload
+                .to_json_value()
+                .decode::<ActionRoot>()
+                .ok()
+        })
+        .flat_map(|action| {
+            let bindings = v2_contract(&action).map(|contract| contract.bindings);
+            bindings
+                .into_iter()
+                .flatten()
+                .filter(|binding| binding.mode != BindingMode::Produce)
+                .flat_map(|binding| {
+                    let bound = binding.object_type.as_str();
+                    reads
+                        .iter()
+                        .filter(|(limited, _)| skips(bound, limited))
+                        .filter_map(|(limited, rules)| {
+                            Some(format!(
+                                "rule {} limits who can read {limited}, but action {} takes any {bound}, and a {limited} record used as {bound} would skip that rule; put the read rule on {bound}",
+                                rules.first()?.rule_id,
+                                action.action_id
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+pub(crate) fn access_report(
+    model: &Model,
+    artifacts: &[ArtifactEnvelope],
+) -> Result<BTreeSet<(AccessFinding, String)>, String> {
+    let name = || Some("check".to_owned());
+    let probe = Probe {
+        model,
+        reads: DeclaredReads::compile_model(model, artifacts)?,
+        scope: ScopeKey {
+            org: "check".to_owned(),
+            tenant: name(),
+            workspace: name(),
+            environment: name(),
+            business_unit: name(),
+        },
+    };
+    let grants = probe.unusable_grants(&actions::unconfined_rules(model, artifacts));
+    let reads = probe.reads_of_every_record(artifacts);
+    let links = probe.unchecked_links(artifacts)?;
+    let named = |finding, found: Vec<String>| found.into_iter().map(move |text| (finding, text));
+    Ok(named(AccessFinding::UnusableGrant, grants)
+        .chain(named(AccessFinding::ReadsEveryRecord, reads))
+        .chain(named(AccessFinding::UncheckedLink, links))
+        .collect())
+}
+
+fn core_rules(value: &Value, found: &mut Vec<RulePayloadV3>) -> Result<(), String> {
+    match value {
+        Value::Object(fields)
+            if fields.contains_key("ruleVersion") && fields.contains_key("program") =>
+        {
+            found.push(RulePayloadV3::deserialize(value).map_err(|error| error.to_string())?);
+            Ok(())
+        }
+        Value::Object(fields) => fields.values().try_for_each(|item| core_rules(item, found)),
+        Value::Array(items) => items.iter().try_for_each(|item| core_rules(item, found)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
+    }
+}
+
+fn listed<'a>(items: impl IntoIterator<Item = &'a str>, joint: &str) -> String {
+    let mut seen = BTreeSet::new();
+    items
+        .into_iter()
+        .filter(|item| seen.insert(*item))
+        .collect::<Vec<_>>()
+        .join(joint)
+}
+
+fn limited_fields(rule: &AccessRule) -> impl Iterator<Item = &str> {
+    rule.all_of.iter().filter_map(|condition| match condition {
+        AccessCondition::Resource(resource) => Some(resource.name.as_str()),
+        AccessCondition::Role(_)
+        | AccessCondition::Rel(_)
+        | AccessCondition::Context(_)
+        | AccessCondition::Marking(_)
+        | AccessCondition::Entitlement(_) => None,
+    })
+}
+
+impl Probe<'_> {
+    fn permits(&self, slice: bool, role: &str, object_type: &str, stage: ReadStage<'_>) -> bool {
+        let (roles, attributes) = ([role.to_owned()], BTreeMap::new());
+        let caller = ReadCaller {
+            subject_id: "check",
+            roles: &roles,
+            actor_kind: "user",
+            attributes: &attributes,
+            verified: true,
+        };
+        let target = (object_type, object_type, &self.scope);
+        let capability = read_capability_name(ReadCapability::Values);
+        if slice {
+            self.reads
+                .permits_slice(&caller, Some(&self.scope), target, capability, stage)
+        } else {
+            self.reads
+                .permits(&caller, Some(&self.scope), target, capability, stage)
+        }
+    }
+
+    fn unusable_grants(&self, rules: &[NamedRule]) -> Vec<String> {
+        let mut found = Vec::new();
+        for (policy_id, rule) in rules {
+            let object_type = rule.resource_type.as_str();
+            if !self.reads.is_caller_scoped(object_type) {
+                continue;
+            }
+            for role in rule.roles() {
+                if !self.permits(true, role, object_type, ReadStage::Collection) {
+                    found.push(format!(
+                        "rule {} of {policy_id} lets role {role:?} run {} on {object_type}, and role {role:?} can read none of its records, so it can change none of them unless the person also holds a role that reads them",
+                        rule.rule_id,
+                        rule.actions.join(", ")
+                    ));
+                }
+            }
+        }
+        found
+    }
+
+    fn within(&self, object_type: &str, ancestor: &str) -> bool {
+        object_type == ancestor || self.model.is_a(object_type, ancestor)
+    }
+
+    fn link_target(&self, source: &str, link: &str) -> Option<&str> {
+        self.model
+            .object_types()
+            .filter(|object| self.within(source, object.name.as_str()))
+            .flat_map(|object| &object.links)
+            .find(|found| found.id.as_str() == link)
+            .map(|found| found.target.as_str())
+    }
+
+    fn is_limited(&self, target: &str) -> bool {
+        self.model.object_types().any(|object| {
+            let object = object.name.as_str();
+            self.within(object, target) && self.reads.is_caller_scoped(object)
+        })
+    }
+
+    fn unchecked_links(&self, artifacts: &[ArtifactEnvelope]) -> Result<Vec<String>, String> {
+        let mut found = Vec::new();
+        for artifact in artifacts {
+            if !matches!(
+                artifact.kind(),
+                ArtifactKind::Action | ArtifactKind::Entity | ArtifactKind::Law
+            ) {
+                continue;
+            }
+            let payload = serde_json::to_value(artifact.payload.to_json_value())
+                .map_err(|error| error.to_string())?;
+            let mut rules = Vec::new();
+            core_rules(&payload, &mut rules)
+                .map_err(|error| format!("{}: {error}", artifact.artifact_id))?;
+            for rule in &rules {
+                for path in rule.program.read_paths() {
+                    let mut at = rule
+                        .slice
+                        .iter()
+                        .find(|entry| entry.name == path.alias)
+                        .map(|entry| entry.object_type.as_str());
+                    for hop in &path.hops {
+                        at = at.and_then(|source| self.link_target(source, hop.as_str()));
+                        let Some(target) = at.filter(|target| self.is_limited(target)) else {
+                            continue;
+                        };
+                        found.push(format!(
+                            "rule {} of {} follows link {:?} into {target}, whose records are limited for some roles, and does not check that the caller can read that record. Its result can show something about a record the caller cannot see",
+                            rule.rule_id,
+                            artifact.artifact_id,
+                            hop.as_str()
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn sees_every(&self, role: &str, object_type: &str) -> bool {
+        self.model.object_types().any(|concrete| {
+            let concrete = concrete.name.as_str();
+            self.within(concrete, object_type)
+                && self.reads.is_caller_scoped(concrete)
+                && self.permits(false, role, concrete, ReadStage::Row(&BTreeMap::new()))
+        })
+    }
+
+    fn reads_of_every_record(&self, artifacts: &[ArtifactEnvelope]) -> Vec<String> {
+        let (limits, plain): (Vec<NamedRule>, Vec<NamedRule>) = actions::access_policies(artifacts)
+            .flat_map(|(_, access)| {
+                let policy_id = access.policy_id;
+                access
+                    .rules
+                    .into_iter()
+                    .map(move |rule| (policy_id.clone(), rule))
+            })
+            .filter(|(_, rule)| has_read_or_slice_action(&rule.actions))
+            .partition(|(_, rule)| rule.scopes_rows());
+        let mut found = Vec::new();
+        for (policy_id, rule) in &plain {
+            if !rule.actions.iter().any(|action| action == READ_ACTION) {
+                continue;
+            }
+            let wide = rule.resource_type.as_str();
+            let mut limited: BTreeMap<&str, Vec<&NamedRule>> = BTreeMap::new();
+            for limit in &limits {
+                let narrow = limit.1.resource_type.as_str();
+                if self.within(wide, narrow) {
+                    limited.entry(wide).or_default().push(limit);
+                } else if self.within(narrow, wide) {
+                    limited.entry(narrow).or_default().push(limit);
+                }
+            }
+            for (object_type, limits) in limited {
+                let fields = listed(
+                    limits.iter().flat_map(|(_, limit)| limited_fields(limit)),
+                    " and ",
+                );
+                let every = if fields.is_empty() { "record" } else { &fields };
+                let sources: Vec<String> = limits
+                    .iter()
+                    .map(|(policy, limit)| {
+                        let roles = listed(limit.roles(), ", ");
+                        format!("rule {} of {policy} limits {roles}", limit.rule_id)
+                    })
+                    .collect();
+                for role in rule
+                    .roles()
+                    .filter(|role| self.sees_every(role, object_type))
+                {
+                    found.push(format!(
+                        "{role} can see every {every} of {object_type}: rule {} of {policy_id} has no condition on the record, while {}",
+                        rule.rule_id,
+                        sources.join(", ")
+                    ));
+                }
+            }
+        }
+        found
+    }
+}

@@ -2,6 +2,7 @@ pub(crate) mod structural;
 
 use std::collections::BTreeSet;
 
+use norn_api::kernel_set::AccessFinding;
 use serde_json::Value;
 
 use crate::authoring::{CommandOutput, ExplicitScope};
@@ -119,29 +120,137 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
     };
     let mut value: Value = serde_json::from_str(&report).map_err(|error| error.to_string())?;
     let admitted = value.get("admitted").and_then(Value::as_bool) == Some(true);
-    if !admitted {
+    let parsed = serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(artifacts_json).and_then(
+        |artifacts| {
+            Ok((
+                artifacts,
+                serde_json::from_str::<AdvisoryContext>(context_json)?,
+            ))
+        },
+    );
+    let (artifacts, context) = match parsed {
+        Ok(parsed) => parsed,
+        Err(_) if !admitted => return Ok((report, false)),
+        Err(error) => return Err(error.to_string()),
+    };
+    let conflicts = access_conflicts(&artifacts, &context.base);
+    if !conflicts.is_empty() {
+        refuse_report(&mut value, conflicts);
+    } else if admitted {
+        let _advisory = crate::cache::stage("checker_advisory");
+        let (verification, obligations, red_team, cardinality) =
+            run_advisory_analyses((artifacts_json, &artifacts), (context_json, &context))?;
+        if let Some(object) = value.as_object_mut() {
+            attach_scope_checks(object, &verification, cardinality)?;
+            object.insert("redTeam".into(), red_team);
+            object.insert("obligations".into(), obligations);
+            object.insert("verification".into(), Value::Array(verification));
+        }
+        report_diagnostics(&mut value, access_warnings(&artifacts, &context.base));
+    } else {
         return Ok((report, false));
     }
-    let _advisory = crate::cache::stage("checker_advisory");
-    let (verification, obligations, red_team, cardinality) =
-        run_advisory_analyses(artifacts_json, context_json)?;
-    if let Some(object) = value.as_object_mut() {
-        attach_scope_checks(object, &verification, cardinality)?;
-        object.insert("redTeam".into(), red_team);
-        object.insert("obligations".into(), obligations);
-        object.insert("verification".into(), Value::Array(verification));
-    }
-    let enriched = serde_json::to_string(&value).map_err(|error| error.to_string())?;
-    Ok((enriched, true))
+    let checked = serde_json::to_string(&value).map_err(|error| error.to_string())?;
+    Ok((
+        checked,
+        value.get("admitted").and_then(Value::as_bool) == Some(true),
+    ))
+}
+
+fn access_conflicts(
+    artifacts: &[norn_ir::ArtifactEnvelope],
+    base: &[norn_ir::ArtifactEnvelope],
+) -> Vec<Value> {
+    use norn_api::kernel_set::{project_scope_conflicts, project_unapplied_reads};
+    let named = |code: &'static str, fix: &'static str| {
+        move |message: String| {
+            serde_json::json!({
+                "severity": "error",
+                "code": code,
+                "artifactId": Value::Null,
+                "message": message,
+                "fix": fix,
+            })
+        }
+    };
+    let overlaps = project_scope_conflicts(artifacts, base)
+        .into_iter()
+        .map(named(
+            "access.scope_conflict",
+            "Change one of the two rules so that they do not overlap, then check again.",
+        ));
+    let skipped = project_unapplied_reads(artifacts, base)
+        .into_iter()
+        .map(named(
+            "access.unapplied_read",
+            "Move the read rule to the type the action takes, then check again.",
+        ));
+    overlaps.chain(skipped).collect()
+}
+
+fn access_warnings(
+    artifacts: &[norn_ir::ArtifactEnvelope],
+    base: &[norn_ir::ArtifactEnvelope],
+) -> Vec<Value> {
+    let warning = |code: &str, message: String, fix: &str| {
+        serde_json::json!({
+            "severity": "warning",
+            "code": code,
+            "artifactId": Value::Null,
+            "message": message,
+            "fix": fix,
+        })
+    };
+    let subject = norn_api::kernel_set::project_subject_rules(artifacts, base);
+    let unverified = (!subject.is_empty()).then(|| {
+        warning(
+            "access.needs_verified_callers",
+            format!(
+                "{} compare a record with the caller's own id, which only a verified sign-in gives. They permit nobody who uses norn dev or a shared token",
+                subject.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+            "Serve people through --oidc-issuer or --jwks-url. In scenarios, set verified on the actor.",
+        )
+    });
+    let found = match norn_api::kernel_set::project_access_report(artifacts, base) {
+        Ok(found) => found,
+        Err(error) => {
+            return unverified
+                .into_iter()
+                .chain([warning(
+                    "access.not_checked",
+                    format!("grants, wide reads and linked reads were not checked: {error}"),
+                    "Correct the access rules, then check again.",
+                )])
+                .collect();
+        }
+    };
+    let found = found
+        .into_iter()
+        .map(|(finding, message)| match finding {
+            AccessFinding::UnusableGrant => warning(
+                "access.unusable_grant",
+                message,
+                "Give the role a read rule for these records, or remove the grant.",
+            ),
+            AccessFinding::ReadsEveryRecord => warning(
+                "access.reads_every_record",
+                message,
+                "Keep it if the role should see everything, or give the role a read rule with a condition.",
+            ),
+            AccessFinding::UncheckedLink => warning(
+                "access.unchecked_link",
+                message,
+                "Copy the value onto the record itself, or keep the rule if its result may be known.",
+            ),
+        });
+    unverified.into_iter().chain(found).collect()
 }
 
 fn run_advisory_analyses(
-    artifacts_json: &str,
-    context_json: &str,
+    (artifacts_json, artifacts): (&str, &[norn_ir::ArtifactEnvelope]),
+    (context_json, context): (&str, &AdvisoryContext),
 ) -> Result<(Vec<Value>, Value, Value, Value), String> {
-    let artifacts: Vec<norn_ir::ArtifactEnvelope> =
-        serde_json::from_str(artifacts_json).map_err(|e| e.to_string())?;
-    let context: AdvisoryContext = serde_json::from_str(context_json).map_err(|e| e.to_string())?;
     let (verification, obligations, cardinality_res) = std::thread::scope(|scope| {
         let obligations_task = scope.spawn(|| {
             match norn_checker_wasm::analyze_obligations_json(artifacts_json, context_json)
@@ -166,7 +275,7 @@ fn run_advisory_analyses(
                 .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|e| e.to_string()))
         });
         let verification =
-            norn_api::kernel_set::scope_reports(&artifacts, &context.base, &context.registry);
+            norn_api::kernel_set::scope_reports(artifacts, &context.base, &context.registry);
         let obligations = obligations_task.join().unwrap_or(Value::Null);
         let cardinality = cardinality_task
             .join()
@@ -251,6 +360,14 @@ pub(crate) fn refuse_report(report: &mut Value, added: Vec<Value>) {
         object.insert("admitted".to_owned(), Value::Bool(false));
         object.insert("receipt".to_owned(), Value::Null);
         object.insert("receiptSha256".to_owned(), Value::Null);
+    }
+    report_diagnostics(report, added);
+}
+
+fn report_diagnostics(report: &mut Value, added: Vec<Value>) {
+    if let Some(object) = report.as_object_mut()
+        && !added.is_empty()
+    {
         let diagnostics = object
             .entry("diagnostics".to_owned())
             .or_insert_with(|| Value::Array(Vec::new()));
@@ -364,6 +481,7 @@ mod tests {
     use crate::test_support::{flag, rx};
     use norn_authoring::{EnvelopeOptions, v2};
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     #[test]
     fn unavailable_ancestry_survives_scope_order_and_only_refuses_strict_checks()
@@ -387,8 +505,11 @@ mod tests {
     }
 
     fn fixture_envelopes(path: &str, src: &str) -> Result<String, Box<dyn std::error::Error>> {
-        let v2::Outcome::Ok(out) = v2::compile_source(path, src, &v2::Options::default())? else {
-            return Err(format!("{path} failed to compile").into());
+        let out = match v2::compile_source(path, src, &v2::Options::default())? {
+            v2::Outcome::Ok(out) => out,
+            v2::Outcome::Err { diagnostics } => {
+                return Err(format!("{path} failed to compile: {diagnostics:?}").into());
+            }
         };
         let opts = EnvelopeOptions {
             scope: [
@@ -485,18 +606,118 @@ mod tests {
         Ok(())
     }
 
-    fn count_fixture_admission(src: &str) -> Result<(String, bool), String> {
-        let artifacts = match fixture_envelopes("count_recording.ts", src) {
-            Ok(artifacts) => artifacts,
-            Err(error) => return Ok((error.to_string(), false)),
-        };
+    fn foundation_check(artifacts: &str) -> Result<(String, bool), String> {
         let base: Vec<norn_ir::ArtifactEnvelope> =
             serde_json::from_str(crate::authoring::base_packs::foundation_artifacts_json())
                 .map_err(|error| error.to_string())?;
         let context = serde_json::json!({"base": base}).to_string();
         let artifacts =
-            crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(&artifacts, &context)?;
-        let (report, admitted) = check_with_red_team(&artifacts, &context)?;
+            crate::authoring::base_packs::strip_shadowed_v2_interface_stubs(artifacts, &context)?;
+        check_with_red_team(&artifacts, &context)
+    }
+
+    #[test]
+    fn access_warnings_are_reported_and_admitted() -> Result<(), String> {
+        let source = format!(
+            "{}{}",
+            include_str!("../tests/fixtures/v2/scoped.ts"),
+            r#"
+export const Slip = Norn.object(floor, { name: "Slip", implements: ["core.Process"], properties: { settled: T.bool() }, links: { expense: T.link(Expense, "one") } })
+export const settle = Norn.action(floor, { id: "settle", pins: { slip: Slip }, decide: ctx => ({ write: { slip: { settled: ctx.slip.expense.approved } } }) })
+"#
+        );
+        let artifacts =
+            fixture_envelopes("scoped.ts", &source).map_err(|error| error.to_string())?;
+        let (report, admitted) = foundation_check(&artifacts)?;
+        assert!(admitted, "{report}");
+        let report: serde_json::Value =
+            serde_json::from_str(&report).map_err(|error| error.to_string())?;
+        let messages = |code: &str| -> Vec<&str> {
+            report
+                .pointer("/diagnostics/diagnostics")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|diagnostic| diagnostic["code"] == code)
+                .filter_map(|diagnostic| diagnostic["message"].as_str())
+                .collect()
+        };
+        let unusable = messages("access.unusable_grant");
+        assert!(
+            matches!(unusable[..], [only] if only.contains("role \"approver\"") && only.contains("floor.approve")),
+            "{unusable:?}"
+        );
+        let verified = messages("access.needs_verified_callers");
+        assert!(
+            matches!(verified[..], [only] if only.contains("of floor.desk")),
+            "{verified:?}"
+        );
+        let linked = messages("access.unchecked_link");
+        assert!(
+            matches!(linked[..], [only] if only.contains("floor.settle") && only.contains("into floor.Expense")),
+            "{linked:?}"
+        );
+        let wide: BTreeSet<String> = messages("access.reads_every_record")
+            .into_iter()
+            .filter_map(|message| message.split_once(':'))
+            .map(|(claim, _)| claim.to_owned())
+            .collect();
+        let expected: BTreeSet<String> = ["auditor", "owner"]
+            .into_iter()
+            .flat_map(|role| {
+                [
+                    format!("{role} can see every branch and company of floor.Expense"),
+                    format!("{role} can see every holder of floor.Mandate"),
+                ]
+            })
+            .collect();
+        assert_eq!(wide, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn a_read_rule_that_a_parent_binding_skips_is_refused() -> Result<(), String> {
+        let source = format!(
+            "{}{}",
+            include_str!("../tests/fixtures/v2/scoped.ts"),
+            "\nexport const Refund = Norn.object(floor, { name: \"Refund\", extends: Expense, properties: { reason: name } })\n"
+        );
+        let artifacts =
+            fixture_envelopes("scoped.ts", &source).map_err(|error| error.to_string())?;
+        for (object, refused) in [("Expense", false), ("Refund", true)] {
+            let mut set: Vec<serde_json::Value> =
+                serde_json::from_str(&artifacts).map_err(|error| error.to_string())?;
+            set.push(serde_json::json!({
+                "irVersion": "0.1", "artifactId": "floor.review.policy", "kind": "policy",
+                "namespace": "floor", "name": "review", "version": "1.0.0", "lifecycle": "active",
+                "scope": {"orgId": "org_demo", "environmentId": "dev"}, "provenance": {"source": "system"},
+                "dependencies": [{"artifactId": format!("floor.{object}.entity"), "kind": "entity", "version": "1.0.0", "required": true}],
+                "payload": {"accessVersion": "0.1", "policyId": "floor.review", "rules": [{
+                    "ruleId": "own", "actions": ["norn.read"], "resourceType": format!("floor.{object}"),
+                    "scope": {"dimensions": ["org", "environment"]},
+                    "allOf": [
+                        {"role": {"anyOf": ["inspector"]}},
+                        {"resource": {"name": "company", "op": "eq", "value": {"principalAttribute": "company"}}}
+                    ]
+                }]}
+            }));
+            let (report, admitted) = foundation_check(&serde_json::Value::from(set).to_string())?;
+            assert_eq!(admitted, !refused, "{report}");
+            assert_eq!(
+                report.contains("access.unapplied_read"),
+                refused,
+                "{report}"
+            );
+        }
+        Ok(())
+    }
+
+    fn count_fixture_admission(src: &str) -> Result<(String, bool), String> {
+        let artifacts = match fixture_envelopes("count_recording.ts", src) {
+            Ok(artifacts) => artifacts,
+            Err(error) => return Ok((error.to_string(), false)),
+        };
+        let (report, admitted) = foundation_check(&artifacts)?;
         if !admitted {
             let details: serde_json::Value =
                 serde_json::from_str(&report).map_err(|e| e.to_string())?;
@@ -660,6 +881,37 @@ mod tests {
             assert_ne!(unsafe_source, source, "unchanged negative control {label}");
             let (report, admitted) = count_fixture_admission(&unsafe_source)?;
             assert!(!admitted, "{label} was admitted: {report}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_declared_authority_needs_a_check_that_the_action_cannot_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = crate::test_support::authorized_visit()?;
+        let (report, admitted) = count_fixture_admission(&source)?;
+        assert!(admitted, "{report}");
+        for (from, to, reason) in [
+            (
+                "authority: \"auth\"",
+                "authority: \"site\"",
+                "no refusal checks authority",
+            ),
+            (
+                "authority: \"auth\"",
+                "authority: \"visit\"",
+                "is not a valid name here",
+            ),
+            (
+                "  id: \"suspend_authority\",\n",
+                "  id: \"suspend_authority\",\n  authority: \"auth\",\n",
+                "which the action can change",
+            ),
+        ] {
+            let changed = source.replacen(from, to, 1);
+            assert_ne!(changed, source);
+            let (report, admitted) = count_fixture_admission(&changed)?;
+            assert!(!admitted && report.contains(reason), "{reason}: {report}");
         }
         Ok(())
     }
@@ -886,6 +1138,17 @@ export const desk=Norn.access(d,{id:"desk",roles:["staff"]})
                 check_with_red_team(&format!("[{ent}]"), ctx.as_deref().unwrap_or("{}"))?;
             let msg = wp.then_some(r#""missingReadPolicies":[]"#);
             assert!(ok == wp && out.contains(msg.unwrap_or("missing_read_policy")));
+            let mut own = br.clone();
+            own["artifactId"] = json!("acme.own.read.policy");
+            own["payload"]["policyId"] = json!("acme.own.read");
+            own["payload"]["rules"][0]["allOf"] = json!([{"role":{"anyOf":["member"]}},{"resource":{"name":"id","op":"eq","value":{"principalAttribute":"company"}}}]);
+            let (set, base) = if wp {
+                (json!([ent, own]), json!({"base":[br]}))
+            } else {
+                (json!([ent, own, br]), json!({}))
+            };
+            let (out, ok) = check_with_red_team(&set.to_string(), &base.to_string())?;
+            assert!(!ok && out.contains("access.scope_conflict"), "{out}");
             Ok(())
         });
         let mut it = include_str!("../tests/fixtures/sod_typed_cases.ts.txt").split("===CASE===");

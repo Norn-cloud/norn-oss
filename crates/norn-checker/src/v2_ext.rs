@@ -1,4 +1,5 @@
 mod action_timers;
+mod authority;
 mod confidential_outcome;
 mod connector_binding;
 pub(crate) mod count;
@@ -506,6 +507,13 @@ impl World {
             site.push(
                 codes::CORE_ADMIT,
                 &format!("{SLOT}/action/decisionBasis"),
+                format!("{action_id}: {reason}"),
+            );
+        }
+        if let Err(reason) = authority::check(self, action) {
+            site.push(
+                codes::CORE_ADMIT,
+                &format!("{SLOT}/action/authority"),
                 format!("{action_id}: {reason}"),
             );
         }

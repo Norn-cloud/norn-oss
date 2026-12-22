@@ -1,0 +1,771 @@
+use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, iconSource, Writing, glyphDir from "./controls.contract"
+use RailView, softColor, tagInk, OptionControl, PanelControl, vizColor, Well from "./registry.contract"
+use ObjectGovernance from "./object-governance.contract"
+use Viewport, Line, Island, Tool, SampleChip, PageStep, RecordLabel, GraphNode from "./app-frame.contract"
+use Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
+use RelatedType, TypeField, ObjectType, GraphLayout, OntologyIndex, SystemMark, SourceTile, mappingSummary, LinkProperty, GraphQuery, graphSlice from "./app-ontology-model.contract"
+use ObjectBrowser, BrowserFrame, RecordsSkeleton from "./app-records.contract"
+
+component ObjectSpace
+  props
+    catalog: OntologyIndex
+    loading: bool
+    unavailable: bool
+    retry: action
+    expected: string
+    width: number
+    initialMap: bool
+    selected: string
+    remember: action
+    tab: string
+    setTab: action
+    recordOwner: string
+    retainedRecord: string
+    retainedSection: string
+    retainedField: string
+    keepRecord: action
+  resource writing = exactPage() as shape Writing
+  resource viewport = exactViewport() as shape Viewport
+  state mode = ""
+  state directory = false
+  derive single = width < 1110 or tab == "Records"
+  action toggleDirectory
+    directory = !directory
+  state traceTarget = ""
+  state sourceId = ""
+  state term = ""
+  state filter = ""
+  state grouping = "Links"
+  state hidden: string[] = []
+  state isolate = false
+  state controls = false
+  derive needle = term.trim().toLowerCase()
+  derive map = mode == "Map" or (mode == "" and initialMap)
+  derive panelLabel = match first(catalog.tabs.items.filter(option => option.id == tab)) { case some(option) => option.label, case none => tab }
+  derive results = catalog.items.filter(t => t.search.includes(needle))
+  derive active = match first(catalog.items.filter(t => t.id == selected)) { case some(t) => t.id, case none => catalog.initial }
+  action find(value: string)
+    term = value
+  action chooseMode(value: string)
+    directory = false
+    mode = value
+  action searchNodes(value: string)
+    filter = value
+  action focusType(id: string)
+    directory = false
+    traceTarget = ""
+    sourceId = ""
+    if map and active != id
+      term = ""
+    remember(id)
+  action inspect(id: string)
+    directory = false
+    sourceId = ""
+    traceTarget = ""
+    remember(id)
+    term = ""
+    if map
+      mode = "Types"
+      setTab("Relationships")
+  action sourceMappings(id: string)
+    sourceId = id
+    traceTarget = ""
+    setTab("Lineage")
+  action traceMapping(target: string)
+    sourceId = ""
+    traceTarget = target
+    setTab("Lineage")
+  action changeTab(value: string)
+    directory = false
+    sourceId = ""
+    traceTarget = ""
+    setTab(value)
+  action regroup(value: string)
+    grouping = value
+  action toggleNode(id: string)
+    if hidden.includes(id)
+      hidden = hidden.filter(t => t != id)
+    else
+      hidden = hidden.concat([id])
+  action toggleControls
+    controls = !controls
+  action toggleFocus
+    isolate = !isolate
+  action clearFilters
+    hidden = []
+    filter = ""
+    isolate = false
+  view
+    column role="region" aria-label="Ontology" flex=1 min-width=0 min-height=0 gap=8 padding=(width < 820 ? "0" : "8px 0") padding-inline=(width < 820 ? "0" : "0 8px")
+      if unavailable
+        column class=Island flex=1 justify-content="center" align-items="center" gap=12 padding=24
+          text t("Object definitions unavailable in this workspace.") role="alert" font="type.strong" text-align="center"
+          text t("Check your connection, then try again.") font="type.row" color="ink.muted" text-align="center"
+          button class=PillAction press=retry testId="types-retry"
+            text t("Try again")
+      else if loading
+        if map
+          column class=Island flex=1 min-height=0
+            Skeleton(still=viewport.prefersReducedMotion, tid="ontology-loading")
+              MapBar()
+                SegmentSkeleton(width="8rem")
+                column flex=1
+                  SkeletonLine(size="meta", width="40%")
+                SegmentSkeleton(width="10rem")
+                SkeletonBlock(kind="button", width="5.5rem")
+        else if tab == "Records" and !directory
+          SubjectBar(tid="object-subject-loading")
+            SkeletonBlock(kind="button", width="9rem")
+            view flex=1
+            SegmentSkeleton(width="16rem")
+          column flex=1 min-width=0 min-height=0
+            BrowserFrame(width=width)
+              RecordsSkeleton(width=width, still=viewport.prefersReducedMotion)
+        else
+          row class=Island flex=1 min-width=0 min-height=0
+            if !single or directory
+              DirectoryPane(single=single, width=width)
+                Skeleton(still=viewport.prefersReducedMotion, tid="ontology-types-loading")
+                  DirectoryHead()
+                    SegmentSkeleton(width="8rem")
+                    TypeSearch()
+                      SkeletonLine(size="row", width="60%")
+                  TypeListBody()
+                    for line in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] key=line
+                      row min-height=40 padding="6px 9px" gap=10 align-items="center"
+                        TypeTile(tint="viz.track")
+                        SkeletonLine(size="row", width=(line % 3 == 0 ? "48%" : line % 3 == 1 ? "66%" : "56%"))
+            if !single
+              PaneRule()
+            if !single or !directory
+              scroll flex=1 min-height=0 min-width=0
+                Skeleton(still=viewport.prefersReducedMotion, tid="ontology-loading")
+                  TypeDetailColumn(width=width)
+                    row gap=12 align-items="center"
+                      view width=46 height=46 flex-shrink=0 border-radius=14 background-color="viz.track"
+                      TypeSubjectText()
+                        SkeletonLine(size="figure", width="40%")
+                        SkeletonLine(size="meta", width="28%")
+                    SegmentSkeleton(width="18rem")
+                    column
+                      for line in [1, 2, 3, 4, 5, 6] key=line
+                        row class=Line
+                          SkeletonLine(size="row", width="28%")
+                          SkeletonLine(size="meta", width=(line % 2 == 0 ? "18%" : "24%"))
+      else if catalog.items.length == 0
+        column class=Island flex=1 padding=26 gap=6
+          row gap=10 align-items="center" flex-wrap="wrap"
+            text t("No visible object types") role="status" font="type.strong" flex=1
+            if expected == ""
+              SampleChip()
+          text t("Object types appear here once this workspace defines them.") font="type.row" color="ink.muted"
+      else
+        match first(catalog.items.filter(t => t.id == active))
+          case none
+            text "Select an object type" font="type.row"
+          case some(item)
+            if map
+              for plan in catalog.layouts.filter(p => p.id == grouping) key=plan.id
+                OntologyMap(catalog=catalog, listed=(width < 1110), chooseMode=chooseMode, plan=plan, item=item, focus=focusType, inspect=inspect, group=regroup, hidden=hidden, toggle=toggleNode, isolate=isolate, toggleFocus=toggleFocus, controls=controls, toggleControls=toggleControls, clearFilters=clearFilters, term=filter, search=searchNodes, sample=(expected == ""))
+            else if tab == "Records" and !directory
+              SubjectBar(tid=`object-subject-${item.id}`)
+                button class=RailView press=toggleDirectory aria-label=t("Browse object types") testId="open-directory" min-height=34 min-width=0 max-width="100%"
+                  image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
+                  view height=9 width=9 border-radius=5 background-color=tagInk(item.tone)
+                  text item.label font="type.strong" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
+                view flex=1
+                if expected == ""
+                  SampleChip()
+                PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
+              column flex=1 min-width=0 min-height=0 role="tabpanel" aria-label=panelLabel testId="object-panel-Records"
+                ObjectBrowser(width=width, initial=item.id, definitions=catalog.items, expected=expected, retryAccess=retry, recordOwner=recordOwner, retainedRecord=retainedRecord, retainedSection=retainedSection, retainedField=retainedField, keepRecord=keepRecord, inspect=inspect, browse=toggleDirectory)
+            else
+              row class=Island flex=1 min-width=0 min-height=0 testId="ontology-surface"
+                if !single or directory
+                  DirectoryPane(single=single, width=width)
+                    DirectoryHead()
+                      row align-items="center" gap=8
+                        if single
+                          button class=Tool press=toggleDirectory aria-label="Close object list" testId="close-directory" width="segment.compact" height="segment.compact"
+                            image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
+                        OptionControl(options=catalog.modes, selected="Types", pick=chooseMode, label="Ontology view", tid="ontology-view")
+                      TypeSearch()
+                        image glyph("search") color="ink.muted" font-size=14 aria-hidden=true
+                        input class=TextField value=term input=find placeholder="Type or field" aria-label="Find object types" flex=1 min-width=0 background-color="transparent"
+                        text `${results.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" direction="ltr"
+                    scroll flex=1 min-height=0
+                      TypeListBody()
+                        if results.length == 0
+                          text "No matching types" padding=12 font="type.row" color="ink.muted"
+                        for t in results key=t.id
+                          button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
+                            TypeTile(tint=(active == t.id ? tagInk(t.tone) : softColor(t.tone)))
+                              image iconSource(t.icon) font-size=15 color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
+                            text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
+                    if expected != ""
+                      text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
+                if !single
+                  PaneRule()
+                if !single or !directory
+                  scroll flex=1 min-height=0 min-width=0
+                    TypeDetailColumn(width=width)
+                      row gap=12 align-items="center" flex-wrap="wrap" testId=`object-subject-${item.id}`
+                        if single
+                          button class=Tool press=toggleDirectory testId="open-directory" aria-label="Browse object types" width="segment.compact" height="segment.compact"
+                            image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
+                        row height=46 width=46 border-radius=14 background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
+                          image iconSource(item.icon) font-size=26 color="surface.island" aria-hidden=true
+                        TypeSubjectText()
+                          text item.label role="heading" aria-level=1 font="type.hero" testId="object-title" overflow-wrap="anywhere"
+                          row gap=12 align-items="center" flex-wrap="wrap"
+                            if item.owner != ""
+                              TypeFact(label="Owned by", value=item.owner)
+                            if item.manager != ""
+                              TypeFact(label="Managed by", value=item.manager)
+                            if tab == "Fields"
+                              text item.id color="ink.muted" font="type.mono" overflow-wrap="anywhere" direction="ltr"
+                        if expected == ""
+                          SampleChip()
+                        if item.sourceCount > 0 and tab != "Lineage"
+                          button class=PillAction press=changeTab("Lineage") testId="all-source-mappings" gap=7
+                            image glyph("link") font-size=14 color=tagInk(item.tone) aria-hidden=true
+                            text mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) font="type.strong"
+                            image glyphDir("forward", writing.dir) font-size=12 aria-hidden=true
+                      if item.description != "" and (tab == "Relationships" or tab == "Fields")
+                        text (tab == "Fields" ? item.description : item.summary) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                      PanelControl(options=catalog.tabs, selected=tab, pick=changeTab, label="Object view", tid="object-view")
+                      column gap=14 min-width=0 role="tabpanel" aria-label=panelLabel testId=`object-panel-${tab}`
+                        if (tab == "Relationships" or (tab == "Lineage" and traceTarget == "")) and item.datasets.length > 0
+                          row gap=10 flex-wrap="wrap"
+                            for src in item.datasets key=src.id
+                              button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.hairline") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.island") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
+                                row width=38 height=38 flex-shrink=0 border-radius="radius.card" background-color=(sourceId == src.id ? "surface.island" : "surface.well") border-width=1 border-style="solid" border-color="line.well" align-items="center" justify-content="center"
+                                  SystemMark(system=src.system, size=22)
+                                column flex=1 min-width=0 gap=2
+                                  text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
+                                  text (src.system == "" ? "Source dataset" : src.source) font="type.meta" color="ink.muted" class=RecordLabel
+                                text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums" white-space="nowrap"
+                                image (sourceId == src.id ? glyph("checkmark") : glyphDir("forward", writing.dir)) font-size=13 color=(sourceId == src.id ? tagInk(item.tone) : "ink.faint") aria-hidden=true
+                        if tab == "Relationships"
+                          TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
+                          if item.previewFields.length > 0
+                            column gap=2
+                              row gap=8 align-items="center" padding-bottom=2
+                                text "Fields" font="type.section"
+                                text `${item.fields.length}` font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums" flex=1
+                                if item.fields.length > item.previewFields.length
+                                  button class=RailView press=changeTab("Fields") testId="show-all-fields" height="segment.desktop" gap=4 padding="0 8px"
+                                    text "View all" font="type.meta" color="ink.muted"
+                                    image glyphDir("forward", writing.dir) font-size=11 color="ink.faint" aria-hidden=true
+                              TypeFields(fields=item.previewFields, technical=false, typeId=item.id, trace=traceMapping)
+                          ObjectGovernance(governance=item.governance, objectLabel=item.label, fieldCount=item.fields.length, linkCount=item.incoming.length + item.outgoing.length, mappingCount=item.mappings.length, openRecords=changeTab("Records"), openMappings=changeTab("Lineage"))
+                        else if tab == "Fields"
+                          text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}` font="type.section" testId="field-count"
+                          TypeFields(fields=item.fields, technical=true, typeId=item.id, trace=traceMapping)
+                        else
+                          for scope in [item.id + ":" + traceTarget + ":" + sourceId] key=scope
+                            TypeMappings(item=item, target=traceTarget, origin=sourceId, dismiss=traceMapping)
+
+component SegmentSkeleton
+  props
+    width: string
+  view
+    row padding="segment.inset" border-radius="radius.segmentTrack" background-color="surface.well" align-self="flex-start" flex-shrink=0 max-width="100%"
+      SkeletonBlock(kind="field", width=width)
+
+component MapBar
+  slot
+  view
+    row gap=12 padding="12px 14px" align-items="center" flex-wrap="wrap"
+      children
+
+component SubjectBar
+  props
+    tid: string
+  slot
+  view
+    row class=Island padding="8px 12px" align-items="center" gap=10 flex-wrap="wrap" testId=tid
+      children
+
+component DirectoryPane
+  props
+    single: bool
+    width: number
+  slot
+  view
+    column width=(single ? "100%" : (width < 1260 ? "184px" : "214px")) flex-shrink=0 min-width=0 min-height=0
+      children
+
+component DirectoryHead
+  slot
+  view
+    column padding="12px 14px 10px" gap=10
+      children
+
+component TypeSearch
+  slot
+  view
+    row padding="0 12px" height=38 border-radius=12 background-color="surface.well" gap=8 align-items="center"
+      children
+
+component TypeListBody
+  slot
+  view
+    column padding="0 10px 12px" gap=3
+      children
+
+component TypeTile
+  props
+    tint: string
+  slot
+  view
+    row width=25 height=25 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=tint
+      children
+
+component PaneRule
+  view
+    view width=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
+
+component TypeDetailColumn
+  props
+    width: number
+  slot
+  view
+    column padding=(width < 1260 ? 14 : 22) gap=14
+      children
+
+component TypeSubjectText
+  slot
+  view
+    column flex=1 gap=4 min-width=120
+      children
+
+component TypeFact
+  props
+    label: string
+    value: string
+  view
+    row gap=6 align-items="center"
+      text label color="ink.muted" font="type.meta"
+      text value font="type.strong" overflow-wrap="anywhere"
+
+component TypeFields
+  props
+    fields: TypeField[]
+    technical: bool
+    typeId: string
+    trace: action
+  resource writing = exactPage() as shape Writing
+  view
+    column
+      for f in fields key=f.id
+        row class=Line gap=14 min-height=32 padding="8px 2px"
+          text f.label font="type.row" flex=1 overflow-wrap="anywhere"
+          if technical
+            text f.id font="type.mono" color="ink.faint" flex=1 overflow-wrap="anywhere" direction="ltr"
+          if f.marking != ""
+            row gap=6 align-items="center" min-height=22 padding="0 8px" border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" flex-shrink=0
+              view width=6 height=6 border-radius="radius.pill" background-color=vizColor(f.markingTone) aria-hidden=true
+              text f.marking font="type.meta" color="ink.muted" white-space="nowrap"
+          text (technical ? f.type : f.kind) font="type.meta" color="ink.faint" min-width=44 text-align="end" overflow-wrap="anywhere"
+          if f.mapped > 0
+            button class=RailView press=trace(typeId + "." + f.id) min-height="segment.desktop" height="auto" gap=4 padding="0 8px" testId=`field-mappings-${f.id}` aria-label=`Source mappings for ${f.label}`
+              @media (max-width: 819px)
+                min-height="segment.compact"
+              text `${f.mapped} ${f.mapped == 1 ? "mapping" : "mappings"}` font="type.meta" font-variant-numeric="tabular-nums"
+              image glyphDir("forward", writing.dir) font-size=11 color="ink.faint" aria-hidden=true
+
+component TypeRelationships
+  props
+    item: ObjectType
+    inspect: action
+    wide: bool
+    openTab: action
+  resource writing = exactPage() as shape Writing
+  state expandedType = ""
+  derive details = expandedType == item.id
+  derive canDraw = wide and item.neighborhood.diagram
+  derive scene = item.neighborhood
+  action toggle
+    expandedType = details ? "" : item.id
+  view
+    if item.incoming.length + item.outgoing.length > 0
+      column gap=12
+        row align-items="center" gap=10 flex-wrap="wrap"
+          text `${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" flex=1
+          if canDraw
+            button class=RailView min-height="segment.desktop" height="auto" gap=7 padding="0 8px" press=toggle aria-pressed=details testId="link-presentation"
+              @media (max-width: 819px)
+                min-height="segment.compact"
+              image (details ? glyph("layers") : glyph("list")) font-size=14 aria-hidden=true
+              text (details ? "Diagram" : scene.more ? "View all links" : "Link details") font="type.meta"
+        if canDraw and !details
+          column padding="20px 0" align-items="center" overflow="hidden" border-radius="radius.panel" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"
+            view position="relative" left=(scene.incoming.length == 0 ? -126 : scene.outgoing.length == 0 ? 126 : 0) width=680 height=scene.height testId="type-diagram" direction="ltr"
+              TypeNeighbors(nodes=scene.incoming, inspect=inspect, incoming=true, height=scene.height)
+              TypeNeighbors(nodes=scene.outgoing, inspect=inspect, incoming=false, height=scene.height)
+              view position="absolute" left=246 top=(scene.height / 2 - 74) width=188 height=148 border-radius=21 background-color=softColor(item.tone) pointer-events="none"
+              button class=GraphNode press=openTab(item.mappings.length > 0 ? "Lineage" : "Fields") aria-label=(item.mappings.length > 0 ? t("Open source mappings") : t("Open type fields")) cursor="pointer" display="flex" flex-direction="column" justify-content="center" gap=9 position="absolute" left=252 top=(scene.height / 2 - 68) box-sizing="border-box" width=176 height=136 padding="10px 12px" border-radius=15 border-color=tagInk(item.tone) background-color="surface.island" box-shadow="shadow.overlay" testId="type-center"
+                row gap=8 align-items="center"
+                  row width=26 height=26 flex-shrink=0 border-radius=8 align-items="center" justify-content="center" background-color=softColor(item.tone)
+                    image iconSource(item.icon) font-size=16 color=tagInk(item.tone) aria-hidden=true
+                  text item.label class=RecordLabel font="type.strong" color="ink.primary"
+                if item.datasets.length > 0
+                  column gap=4
+                    for dataset in item.datasets.slice(0, 2) key=dataset.id
+                      row gap=7 align-items="center"
+                        SystemMark(system=dataset.system, size=15)
+                        text (dataset.system == "" ? dataset.source : dataset.system) class=RecordLabel font="type.row" color="ink.primary" title=dataset.source
+                    if item.datasets.length > 2
+                      text `+${item.datasets.length - 2} more` font="type.meta" color="ink.muted" text-align="start" testId="type-center-more"
+                row gap=6 align-items="center" padding="4px 8px" border-radius=8 background-color=softColor(item.tone)
+                  text (item.mappings.length > 0 ? mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) : `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}`) font="type.meta" color=tagInk(item.tone) flex=1 text-align="start"
+                  image glyphDir("forward", writing.dir) font-size=12 color=tagInk(item.tone) aria-hidden=true
+        else
+          scroll max-height=360
+            column
+              for edge in item.outgoing key=edge.id
+                LinkProperty(edge=edge, inspect=inspect, incoming=false)
+              for edge in item.incoming key=edge.id
+                LinkProperty(edge=edge, inspect=inspect, incoming=true)
+    else
+      text "No incoming or outgoing links are declared for this type." font="type.row" color="ink.muted"
+
+component TypeNeighbors
+  props
+    nodes: RelatedType[]
+    inspect: action
+    incoming: bool
+    height: number
+  view
+    svg position="absolute" inset=0 width=680 height=height aria-hidden=true pointer-events="none" testId=(incoming ? "incoming-links" : "outgoing-links")
+      for node in nodes key=node.id
+        path d=node.d fill="none" stroke=tagInk(node.tone) stroke-width=1.25 opacity=0.55
+        path d=node.arrow fill=tagInk(node.tone)
+    for node in nodes key=node.id
+      button class=GraphNode press=inspect(node.id) title=node.title aria-label=node.title testId=`neighbor-${incoming ? "in" : "out"}-${node.id}` display="flex" flex-direction="column" cursor="pointer" gap=4 justify-content="center" position="absolute" left=(incoming ? 0 : 532) top=(node.y - 38) height=76 width=148 box-sizing="border-box" padding="8px 10px" border-radius="radius.well" border-color="line.hairline" box-shadow="shadow.panel" background-color="surface.island" overflow="visible"
+        row gap=7 align-items="center" min-width=0
+          row width=24 height=24 flex-shrink=0 border-radius=8 background-color=softColor(node.tone) align-items="center" justify-content="center"
+            image iconSource(node.icon) color=tagInk(node.tone) font-size=16 aria-hidden=true
+          text node.label font="type.strong" color="ink.primary" text-align="start" min-width=0 flex=1 line-clamp=2 overflow-wrap="anywhere"
+        text `${node.fieldCount} ${node.fieldCount == 1 ? "field" : "fields"}` padding-left=31 font="type.meta" color="ink.faint" text-align="start"
+        column position="absolute" left=(incoming ? 153 : -99) top=(node.labelY - node.y + 35) width=92 height=56 margin-top=-28 justify-content="center" align-items="center" gap=2
+          for role in node.roles key=role.id
+            text role.label class=RecordLabel flex-shrink=0 padding="1px 7px" border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" font="type.meta" color=tagInk(node.tone) max-width=78 testId=`relation-${role.id}`
+          if node.extra > 0
+            text `+${node.extra}` font="type.meta" color="ink.faint" padding="0 6px" border-radius="radius.pill" background-color="surface.island"
+
+fn wire(start: number, end: number): string = `M0 ${start * 46 + 23} C48 ${start * 46 + 23} 48 ${end * 46 + 23} 96 ${end * 46 + 23}`
+
+component TypeMappings
+  props
+    origin: string
+    item: ObjectType
+    target: string
+    dismiss: action
+  resource writing = exactPage() as shape Writing
+  resource viewport = exactViewport() as shape Viewport
+  state selected = ""
+  state keyword = ""
+  state offset = 0
+  state pagingFor = ""
+  action search(value: string)
+    keyword = value
+    offset = 0
+    selected = ""
+  action move(value: number)
+    offset = value
+    pagingFor = item.id
+    selected = ""
+  action exitFilter
+    search("")
+    dismiss("")
+  derive needle = keyword.trim().toLowerCase()
+  derive scoped = origin != "" ? item.mappings.filter(m => m.origin == origin) : target == "" ? item.mappings : item.mappings.filter(m => m.to == target)
+  derive results = needle == "" ? scoped : scoped.filter(m => (m.from + " " + m.to + " " + m.target + " " + m.source + " " + m.system).toLowerCase().includes(needle))
+  derive start = pagingFor == item.id and offset < results.length ? offset : 0
+  derive visible = results.slice(start, start + item.mappingLimit)
+  derive targets = sortBy(visible.filter(m => visible.filter(v => v.to == m.to and v.rank < m.rank).length == 0), m => m.rank, "asc")
+  derive shift = (visible.length - targets.length) / 2
+  derive source = match first(visible) { case some(m) => m.source, case none => "" }
+  derive brand = match first(visible) { case some(m) => m.system, case none => "" }
+  derive shared = visible.filter(m => m.source != source or m.system != brand).length == 0
+  derive chosen = match first(visible.filter(m => m.id == selected)) { case some(m) => m.id, case none => match first(visible) { case some(m) => m.id, case none => "" } }
+  derive activeTarget = match first(visible.filter(m => m.id == chosen)) { case some(m) => m.to, case none => "" }
+  derive selectedPosition = match first(visible.filter(m => m.id == chosen)) { case some(m) => m.position, case none => -1 }
+  action selectTarget(value: string)
+    match first(visible.filter(m => m.to == value and m.position > selectedPosition))
+      case some(next)
+        selected = next.id
+      case none
+        match first(visible.filter(m => m.to == value))
+          case some(sourceField)
+            selected = sourceField.id
+          case none
+            selected = ""
+  action select(id: string)
+    selected = id
+  view
+    column gap=12 min-width=0
+      row gap=10 align-items="center" flex-wrap="wrap"
+        column flex=1 gap=4 min-width=156
+          row gap=8 align-items="center" flex-wrap="wrap"
+            text t("Source mappings") font="type.strong"
+            if item.mappings.length > 0
+              text mappingSummary(scoped.length, scoped.filter(m => m.gap).length) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" testId="mapping-summary" direction="ltr"
+          if item.mappings.length > 0
+            text "Choose a field to see how it gets populated." font="type.row" color="ink.muted"
+        if target != "" or origin != ""
+          button class=PillAction press=exitFilter testId="mapping-clear" gap=5
+            text t("Show all") font="type.meta"
+            image glyph("close") font-size=11 aria-hidden=true
+        if item.mappings.length > 0
+          input value=keyword input=search aria-label="Search transformations" placeholder="Find field or source" class=TextField width=162
+        if results.length > item.mappingLimit
+          text `${start + 1}–${start + visible.length} / ${results.length}` font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" direction="ltr"
+          button class=PageStep press=move(start - item.mappingLimit) disabled=(start == 0) testId="mapping-prev" aria-label=t("Previous page")
+            image glyphDir("back", writing.dir) font-size=14 aria-hidden=true
+          button class=PageStep press=move(start + item.mappingLimit) disabled=(start + visible.length >= results.length) testId="mapping-next" aria-label=t("Next page")
+            image glyphDir("forward", writing.dir) font-size=14 aria-hidden=true
+      if item.mappings.length == 0
+        text "No field mappings are available for this type." font="type.row" color="ink.muted"
+      else if results.length == 0
+        text "No matching transformations" font="type.row" color="ink.muted"
+      else
+        if viewport.width < 820
+          column class=Well padding=12 min-width=0 gap=8 box-sizing="border-box" testId="mapping-weave"
+            for m in visible key=m.id
+              column gap=6 min-width=0 padding="8px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+                button class=MappingRow press=select(m.id) aria-pressed=(m.id == chosen) background-color=(m.id == chosen ? softColor(m.tone) : "transparent") height="auto" min-height=44 testId=`mapping-path-${m.position}`
+                  SystemMark(system=m.system, size=20)
+                  text (m.gap ? t("No source mapped") : m.source + " · " + m.from) font="type.strong" color=tagInk(m.tone) overflow-wrap="anywhere" min-width=0
+                row gap=10 align-items="center" padding-inline=14
+                  image glyph("down") class=IconAction color="ink.muted" aria-hidden=true
+                  text m.rule font="type.row" color="ink.muted" overflow-wrap="anywhere" flex=1 min-width=0
+                button class=MappingRow press=selectTarget(m.to) aria-pressed=(m.to == activeTarget) background-color=(m.to == activeTarget ? softColor(m.tone) : "transparent") height="auto" min-height=44 testId=`mapping-target-${m.position}`
+                  image iconSource(item.icon) font-size=19 color=tagInk(item.tone) aria-hidden=true
+                  text (item.label + " · " + m.target) font="type.strong" color=tagInk(m.tone) overflow-wrap="anywhere" min-width=0
+        else
+          row class=Well padding=12 min-width=0 align-items="center" testId="mapping-weave" direction="ltr"
+            column min-width=0 flex=1 padding="0 0 6px"
+              row height=40 padding="0 14px" gap=8 align-items="center"
+                SystemMark(system=(shared ? brand : ""), size=21)
+                text (shared ? (brand == "" ? source : brand + " · " + source) : "Source field") class=RecordLabel font="type.strong"
+              for m in visible key=m.id
+                button class=MappingRow press=select(m.id) aria-label=`${m.source} · ${m.from} to ${m.to}` aria-pressed=(m.id == chosen) background-color=(m.id == chosen ? softColor(m.tone) : "transparent") testId=`mapping-path-${m.position}`
+                  if !shared
+                    SystemMark(system=m.system, size=20)
+                  column flex=1 min-width=0 gap=2
+                    text m.from class=RecordLabel font="type.tag" color=tagInk(m.tone)
+                    if !shared
+                      text m.source class=RecordLabel color="ink.muted" font="type.meta"
+                  view height=8 width=8 border-radius=4 background-color=vizColor(m.tone)
+            column padding="40px 0 6px" flex-shrink=0
+              svg width=96 height=(visible.length * 46) aria-hidden=true pointer-events="none"
+                for m in visible.filter(x => !x.gap) key=m.id
+                  path d=wire(visible.filter(v => v.position < m.position).length, shift + targets.filter(v => v.rank < m.rank and v.to != m.to).length) fill="none" stroke=vizColor(m.tone) stroke-width=(m.id == chosen ? 2 : 1.5) opacity=(m.id == chosen ? 1 : 0.55)
+            column min-width=0 flex=1 padding="0 0 6px"
+              row height=40 padding="0 14px" gap=8 align-items="center"
+                image iconSource(item.icon) font-size=19 color=tagInk(item.tone) aria-hidden=true
+                text item.label class=RecordLabel font="type.strong"
+              for m in targets key=m.id
+                button class=MappingRow press=selectTarget(m.to) aria-label=`Inspect sources for ${m.to}` aria-pressed=(m.to == activeTarget) background-color=(m.to == activeTarget ? softColor(m.tone) : "transparent") testId=`mapping-target-${m.position}`
+                  view height=8 width=8 border-radius=4 background-color=vizColor(m.tone)
+                  text m.target class=RecordLabel font="type.strong" color=tagInk(m.tone) flex=1
+                  if m.kind != "" and m.kind != m.target
+                    text m.kind class=RecordLabel font="type.meta" color="ink.muted"
+        for m in visible.filter(x => x.id == chosen) key=m.id
+          row padding="14px 16px" background-color=softColor(m.tone) border-radius=14 gap=12 align-items="center" testId="mapping-detail"
+            row width=36 height=36 align-items="center" justify-content="center" background-color="surface.island" box-shadow="shadow.control" border-radius=11
+              SystemMark(system=m.system, size=21)
+            column gap=4 flex=1 min-width=0
+              text (m.gap ? "No source mapped" : (m.system == "" ? m.source : m.system) + " → " + item.label + " · " + m.target) font="type.strong" overflow-wrap="anywhere"
+              text m.rule font="type.row" overflow-wrap="anywhere"
+            text t("Mapping definition") font="type.meta" color=tagInk(m.tone)
+
+style MappingRow
+  display="flex" flex-direction="row" gap=10 align-items="center" height=46 min-width=0 box-sizing="border-box" border-width=0 cursor="pointer" padding="0 14px"
+  :hover
+    box-shadow="shadow.control"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=-2
+
+component OntologyMap
+  props
+    catalog: OntologyIndex
+    listed: bool
+    chooseMode: action
+    plan: GraphLayout
+    item: ObjectType
+    focus: action
+    inspect: action
+    group: action
+    hidden: string[]
+    toggle: action
+    controls: bool
+    toggleControls: action
+    isolate: bool
+    toggleFocus: action
+    term: string
+    search: action
+    clearFilters: action
+    sample: bool
+  resource writing = exactPage() as shape Writing
+  state offset = 0
+  state pagingFor = ""
+  state showConnections = false
+  derive matches = catalog.items.filter(t => t.search.includes(term.trim().toLowerCase()))
+  derive allVisible = hidden.length == 0 and !isolate and term.trim() == ""
+  derive ids = allVisible ? [] : matches.filter(t => !hidden.includes(t.id) and (!isolate or item.neighbors.includes(t.id))).map(t => t.id)
+  derive slice = graphSlice(plan, GraphQuery(focus=item.id, offset=(pagingFor == item.id ? offset : -1), across=showConnections, ids=ids, allVisible=allVisible))
+  derive index = slice.index
+  derive across = slice.across
+  derive visible = match first(slice.page) { case some(w) => w.nodes.map(n => n.id), case none => [] }
+  derive lines = match first(slice.page) { case some(w) => w.paths, case none => [] }
+  action toggleConnections
+    showConnections = !across
+    pagingFor = ""
+    offset = 0
+  action move(i: number)
+    offset = i
+    pagingFor = item.id
+  view
+    column class=Island flex=1 min-height=0 testId=`graph-layout-${plan.id}`
+      MapBar()
+        OptionControl(options=catalog.modes, selected="Map", pick=chooseMode, label="Ontology view", tid="ontology-view")
+        column gap=4 flex=1
+          text `${visible.length} of ${catalog.items.length} types · ${lines.length} ${lines.length == 1 ? "relationship" : "relationships"}` testId="graph-count" color="ink.muted" font="type.meta"
+        if sample
+          SampleChip()
+        if slice.hasLinks
+          button class=PillAction gap=6 press=toggleConnections aria-pressed=across testId="map-connections"
+            image glyph("link") font-size=15 aria-hidden=true
+            text (across ? "Back to map" : "Cross-page links")
+        if slice.total > 1
+          button class=Tool press=move(index - 1) disabled=(index == 0) aria-label="Previous map page"
+            image glyphDir("back", writing.dir) font-size=15 aria-hidden=true
+          text `${index + 1} / ${slice.total}` font="type.meta" color="ink.muted" direction="ltr"
+          button class=Tool press=move(index + 1) disabled=(index + 1 >= slice.total) aria-label="Next map page"
+            image glyphDir("forward", writing.dir) font-size=15 aria-hidden=true
+        OptionControl(options=catalog.groupings, selected=plan.id, pick=group, label="Group objects", tid="graph-group")
+        button class=PillAction gap=7 press=toggleControls aria-expanded=controls testId="graph-filters"
+          image glyph("adjust") font-size=14 aria-hidden=true
+          text (hidden.length > 0 ? `Filters · ${hidden.length} hidden` : "Filters")
+      if controls or term != "" or hidden.length > 0 or isolate
+        row gap=12 align-items="center" padding="0 22px 10px" flex-wrap="wrap"
+          input value=term input=search aria-label="Filter map" placeholder="Find objects or fields" class=TextField flex=1
+          button class=PillAction press=clearFilters testId="graph-reset"
+            text "Reset filters"
+        if controls
+          list appearance="none" virtualized=true estimated-item-height=34 initial-item-count=12 height=140 min-height=0
+            for t in matches key=t.id
+              button class=RailView margin="1px 16px" press=toggle(t.id) testId=`show-${t.id}` aria-pressed=(!hidden.includes(t.id)) height="segment.desktop" gap=10
+                view height=8 width=8 border-radius=4 background-color=tagInk(t.tone)
+                text t.label flex=1 text-align="start" font="type.row" color=(hidden.includes(t.id) ? "ink.muted" : "ink.primary")
+                text (hidden.includes(t.id) ? "Hidden" : "Visible") font="type.meta" color="ink.muted"
+      if visible.length == 0
+        column flex=1 align-items="center" justify-content="center" gap=12
+          text "No object types match these filters." font="type.row"
+          button class=PillAction press=clearFilters
+            text "Show all types"
+      else if listed
+        scroll flex=1 min-height=0 min-width=0 testId=`graph-subject-${item.id}`
+          match first(slice.page)
+            case none
+              text "No objects on this page" font="type.row" padding=16
+            case some(window)
+              column padding="4px 12px 14px" gap=14 testId="graph-list"
+                for zone in window.islands.filter(z => z.ids.filter(id => visible.includes(id)).length > 0) key=zone.id
+                  column gap=6
+                    row gap=8 padding="2px 4px" align-items="center"
+                      view width=7 height=7 border-radius=4 flex-shrink=0 background-color=(zone.id == "Unlinked" ? "dot.quiet" : vizColor(zone.tone))
+                      text zone.label color="ink.primary" font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
+                      text `${zone.ids.filter(id => visible.includes(id)).length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" direction="ltr"
+                    column gap=6 padding=6 border-radius="radius.well" border-width=1 border-style="solid" border-color="line.hairline" background-color=(zone.id == "Unlinked" ? "surface.well" : "surface.ground")
+                      for node in window.nodes.filter(n => zone.ids.includes(n.id) and visible.includes(n.id)) key=node.id
+                        button press=focus(node.id) aria-pressed=(node.id == item.id) testId=`node-${node.id}` display="flex" flex-direction="column" align-items="stretch" gap=6 min-height=44 box-sizing="border-box" padding="8px 10px" border-radius="radius.card" border-style="solid" border-width=(node.id == item.id ? 1.5 : 1) border-color=(node.id == item.id ? tagInk(node.tone) : "line.hairline") background-color=(node.id == item.id ? softColor(node.tone) : "surface.island") box-shadow="shadow.control" color="ink.primary" text-align="start" cursor="pointer"
+                          :focus-visible
+                            outline="2px solid rail.focus" outline-offset=2
+                          row gap=10 align-items="center" min-width=0
+                            row width=26 height=26 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone))
+                              image iconSource(node.icon) font-size=14 aria-hidden=true color=tagInk(node.tone)
+                            text node.label flex=1 min-width=0 font="type.strong" color="ink.primary" text-align="start" overflow-wrap="anywhere"
+                            text node.summary font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" flex-shrink=0
+                          if node.outLabels.length > 0
+                            row gap=4 flex-wrap="wrap" padding-inline-start=36 min-width=0
+                              for line in node.outLabels key=line
+                                text line font="type.meta" color=tagInk(node.tone) padding="1px 7px" border-radius="radius.pill" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone)) overflow-wrap="anywhere"
+      else
+        scroll flex=1 min-height=0 min-width=0 testId=`graph-subject-${item.id}`
+          match first(slice.page)
+            case none
+              text "No objects on this page" font="type.row"
+            case some(window)
+              column align-items="center" justify-content="center" min-width=window.width min-height="100%"
+                view position="relative" width=window.width height=window.height flex-shrink=0
+                  for zone in window.islands key=zone.id
+                    view position="absolute" left=zone.x top=zone.y width=zone.w height=zone.h box-sizing="border-box" border-radius="radius.island" border-width=1 border-style="solid" border-color="line.hairline" background-color=(zone.id == "Unlinked" ? "surface.well" : "surface.ground")
+                      row gap=8 padding="12px 16px" align-items="center"
+                        view width=7 height=7 border-radius=4 flex-shrink=0 background-color=(zone.id == "Unlinked" ? "dot.quiet" : vizColor(zone.tone))
+                        text zone.label color="ink.primary" font="type.strong"
+                        text `${zone.ids.length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" direction="ltr"
+                  svg position="absolute" inset=0 width=window.width height=window.height aria-hidden=true pointer-events="none"
+                    for edge in lines.filter(e => e.start != item.id and e.end != item.id) key=edge.id
+                      path d=edge.d fill="none" stroke="ink.faint" stroke-width=1.4 opacity=0.62
+                      path d=edge.arrow fill="ink.faint" opacity=0.8
+                    for edge in lines.filter(e => e.start == item.id or e.end == item.id) key=edge.id
+                      path d=edge.d fill="none" stroke=tagInk(item.tone) stroke-width=2.2
+                      path d=edge.arrow fill=tagInk(item.tone)
+                      circle cx=edge.sx cy=edge.sy r=3 fill="surface.island" stroke=tagInk(item.tone) stroke-width=1.5
+                      circle cx=edge.ex cy=edge.ey r=3 fill="surface.island" stroke=tagInk(item.tone) stroke-width=1.5
+                  for edge in lines.filter(e => e.x >= 0 and e.start != item.id and e.end != item.id) key=edge.id
+                    row position="absolute" left=(edge.x - 68) top=(edge.y - 11) width=136 height=22 align-items="center" justify-content="center" pointer-events="none"
+                      text edge.label max-width=136 box-sizing="border-box" padding="1px 7px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.hairline" background-color="surface.island" color="ink.muted" font="type.meta" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  for edge in lines.filter(e => e.x >= 0 and (e.start == item.id or e.end == item.id)) key=edge.id
+                    row position="absolute" left=(edge.x - 68) top=(edge.y - 11) width=136 height=22 align-items="center" justify-content="center" pointer-events="none"
+                      text edge.label max-width=136 box-sizing="border-box" padding="1px 7px" border-radius="radius.pill" background-color=softColor(item.tone) color=tagInk(item.tone) font="type.meta" font-weight=500 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  for node in window.nodes key=node.id
+                    button press=focus(node.id) aria-pressed=(node.id == item.id) testId=`node-${node.id}` position="absolute" left=(node.x - (node.isolated ? 80 : 82)) top=(node.y - (node.isolated ? 24 : 31)) width=(node.isolated ? 160 : 164) height=(node.isolated ? 48 : 62) padding=0 border-width=0 border-radius="radius.card" background-color="transparent" color="ink.primary" cursor="pointer" opacity=(item.neighbors.length > 1 and !item.neighbors.includes(node.id) ? 0.65 : 1)
+                      :focus-visible
+                        outline="2px solid rail.focus" outline-offset=2
+                      row width="100%" height="100%" box-sizing="border-box" gap=9 padding="0 10px" align-items="center" border-radius="radius.card" border-style="solid" border-width=(node.id == item.id ? 1.5 : 1) border-color=(node.id == item.id ? tagInk(node.tone) : "line.hairline") background-color=(node.id == item.id ? softColor(node.tone) : "surface.island") box-shadow=(node.id == item.id ? "shadow.overlay" : "shadow.control")
+                        row width=26 height=26 border-radius=8 flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone))
+                          image iconSource(node.icon) font-size=14 aria-hidden=true color=tagInk(node.tone)
+                        column flex=1 min-width=0 gap=1 align-items="stretch"
+                          text node.label font="type.strong" color="ink.primary" text-align="start" line-clamp=(node.isolated ? 1 : 2) overflow-wrap="anywhere"
+                          text node.summary font="type.meta" color="ink.muted" text-align="start" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      row padding="14px 20px" gap=14 align-items="center" border-top-width=1 border-top-color="line.hairline" border-top-style="solid" flex-wrap="wrap"
+        if visible.includes(item.id)
+          column gap=6 flex=1 min-width=0
+            row gap=9 align-items="center" flex-wrap="wrap"
+              view height=9 width=9 border-radius=5 background-color=vizColor(item.tone)
+              text item.label font="type.strong" testId="map-selection"
+              text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"} · ${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted"
+            if item.summary != ""
+              text item.summary font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            if item.sourceDomain != ""
+              text `Source · ${item.sourceDomain}` font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            if item.incoming.length + item.outgoing.length > 0
+              row gap=6 align-items="center" flex-wrap="wrap" testId="map-neighbors"
+                for edge in item.incoming key=edge.id
+                  button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
+                    view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(edge.tone)
+                    image glyphDir("previous", writing.dir) class=IconSmall aria-hidden=true
+                    text `${edge.label} · ${edge.name}` font="type.meta" overflow-wrap="anywhere"
+                for edge in item.outgoing key=edge.id
+                  button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
+                    view width=7 height=7 border-radius=4 flex-shrink=0 background-color=vizColor(edge.tone)
+                    image glyphDir("next", writing.dir) class=IconSmall aria-hidden=true
+                    text `${edge.label} · ${edge.name}` font="type.meta" overflow-wrap="anywhere"
+            if lines.filter(e => e.x < 0).length > 0
+              row gap=6 align-items="center" flex-wrap="wrap" testId="map-overflow-labels"
+                text "Additional links" font="type.meta" color="ink.muted"
+                for edge in lines.filter(e => e.x < 0) key=edge.id
+                  button class=PillAction press=focus(edge.start) gap=5 min-height=26 padding="0 9px" align-self="auto"
+                    text `${edge.label} (${edge.start} → ${edge.end})` font="type.meta" overflow-wrap="anywhere"
+          button class=PillAction press=toggleFocus aria-pressed=isolate testId="graph-isolate"
+            text (isolate ? "Show network" : "Only neighbors")
+          button class=PrimaryAction align-self="center" press=inspect(item.id) testId="graph-inspect"
+            text "Open type"
+        else
+          text "Select a visible node to inspect its relationships." font="type.row" color="ink.muted"

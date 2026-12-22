@@ -45,6 +45,15 @@ where
     ) -> Result<(), norn_kernel::ActionDenial> {
         self.inner.action(request)
     }
+    fn refuses_caller(&self, request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        self.inner.refuses_caller(request)
+    }
+    fn hides_target(&self, request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        self.inner.hides_target(request)
+    }
+    fn conceals_ids(&self, object_type: &str) -> bool {
+        self.inner.conceals_ids(object_type)
+    }
     fn action_read(
         &self,
         request: &norn_kernel::ActionReadAuthzRequest<'_>,
@@ -72,6 +81,9 @@ where
     fn requires_authority_identity(&self) -> bool {
         self.inner.requires_authority_identity()
     }
+    fn authority_failure(&self) -> Option<String> {
+        self.inner.authority_failure()
+    }
     fn admits_model(&self, object_types: &[norn_ir::ObjectTypeDef]) -> Result<(), Refusal> {
         self.inner.admits_model(object_types)
     }
@@ -80,6 +92,9 @@ where
     }
     fn declassify(&self, actor: &str, marking_id: &str) -> bool {
         self.inner.declassify(actor, marking_id)
+    }
+    fn audits(&self, actor: &str) -> bool {
+        self.inner.audits(actor)
     }
     fn disclose_refusal_detail(&self, request: &RefusalDetailRequest<'_>) -> bool {
         (self.build_request)(request)

@@ -6,7 +6,7 @@ export default Norn.page({
   id: "cash-count",
   title: "Cash count",
   source: CashAccount,
-  accent: "amber",
+  accent: "emerald",
   view: [
     UI.workQueue(12),
     UI.interaction("treasury.register_account", "setup", "queue"),

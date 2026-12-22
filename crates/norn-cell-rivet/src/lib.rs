@@ -18,6 +18,7 @@ pub mod crdt_seal;
 pub mod engine;
 #[doc = "`pub mod git_actor`"]
 pub mod git_actor;
+mod ignored_rule;
 #[doc = "`pub mod labels`"]
 pub mod labels;
 #[doc = "`pub mod router`"]

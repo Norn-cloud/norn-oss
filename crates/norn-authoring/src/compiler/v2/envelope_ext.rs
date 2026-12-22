@@ -206,14 +206,33 @@ pub(super) fn abac_rules(
     let Some(abac) = &access.abac else {
         return Vec::new();
     };
-    abac.rules
-        .iter()
-        .enumerate()
-        .map(|(index, rule)| {
-            let mut all_of = vec![json!({ "role": { "anyOf": rule.roles } })];
-            all_of.extend(rule.resource.iter().map(
-                |(name, value)| json!({ "resource": { "name": name, "op": "eq", "value": value } }),
-            ));
+    let mut rules = Vec::new();
+    for (index, rule) in abac.rules.iter().enumerate() {
+        let mut all_of = vec![json!({ "role": { "anyOf": rule.roles } })];
+        all_of.extend(rule.resource.iter().map(
+            |(name, value)| json!({ "resource": { "name": name, "op": "eq", "value": value } }),
+        ));
+        all_of.extend(rule.principal.iter().map(|(name, matched)| {
+            let attribute = match matched.attribute.as_str() {
+                "id" | SUBJECT_ATTRIBUTE => norn_ir::access_scope::SUBJECT_OPERAND,
+                attribute => attribute,
+            };
+            json!({ "resource": {
+                "name": name,
+                "op": matched.op,
+                "value": { "principalAttribute": attribute },
+            } })
+        }));
+        let read = rule.reads.then(|| {
+            json!({
+                "ruleId": format!("abac_{index}_read"),
+                "actions": [norn_ir::access::READ_ACTION],
+                "resourceType": rule.resource_type,
+                "scope": { "dimensions": dimensions },
+                "allOf": all_of,
+            })
+        });
+        if !rule.actions.is_empty() {
             let mut seen: BTreeSet<String> = all_of.iter().map(Value::to_string).collect();
             for condition in rule.actions.iter().flat_map(|action_id| {
                 let mut conds = maker_checker(access, action_id);
@@ -226,15 +245,17 @@ pub(super) fn abac_rules(
                     all_of.push(condition);
                 }
             }
-            json!({
+            rules.push(json!({
                 "ruleId": format!("abac_{index}"),
                 "actions": rule.actions,
                 "resourceType": rule.resource_type,
                 "scope": { "dimensions": dimensions },
                 "allOf": all_of,
-            })
-        })
-        .collect()
+            }));
+        }
+        rules.extend(read);
+    }
+    rules
 }
 
 pub(super) fn scope_keys(scope: &[String]) -> (Vec<&'static str>, Vec<&'static str>) {

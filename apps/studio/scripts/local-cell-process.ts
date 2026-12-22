@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 export async function start(dir: string, name = "cash-desk") {
   const token = crypto.randomUUID()
   const binary = Bun.which("norn") ?? join(homedir(), ".local/bin/norn")
+  const started = performance.now()
   const child = Bun.spawn([binary, "dev", "--org", "local", "--env", "dev", "--bind", "127.0.0.1:0",
     "--source", join(dir, name + ".ts"), "--db", join(dir, name === "cash-desk" ? "cell.sqlite" : name + ".sqlite")], {
     env: { HOME: homedir(), PATH: process.env.PATH, NORN_DEV_TOKEN: token },
@@ -13,20 +14,31 @@ export async function start(dir: string, name = "cash-desk") {
   process.once("exit", stop)
   void child.exited.then(() => process.off("exit", stop))
   const ready = Promise.withResolvers<string>()
+  const tails = { stdout: "", stderr: "" }
+  const elapsed = () => Math.round(performance.now() - started)
+  function failure(reason: string) {
+    const tail = [tails.stdout.trim(), tails.stderr.trim()].filter(Boolean).join("\n")
+    return Error(name + " cell " + reason + " after " + elapsed() + "ms\n" + (tail || "No cell output"))
+  }
   const read = async (pipe: ReadableStream<Uint8Array>) => {
-    let line = ""
+    const stream = pipe === child.stderr ? "stderr" : "stdout"
+    const decoder = new TextDecoder()
     for await (const chunk of pipe) {
-      line = (line + new TextDecoder().decode(chunk)).slice(-2048)
+      const line = tails[stream] + decoder.decode(chunk, { stream: true })
+      tails[stream] = line.replaceAll(token, "[redacted]").slice(-2048)
       const match = /norn dev listening on (http:\/\/127\.0\.0\.1:\d+) /.exec(line)
       if (match) ready.resolve(match[1]!)
     }
   }
-  void Promise.all([read(child.stdout), read(child.stderr)]).then(() => ready.reject(Error("Cell stopped")), ready.reject)
-  const timer = setTimeout(() => ready.reject(Error("Cell startup timed out")), 10000)
+  void Promise.all([read(child.stdout), read(child.stderr)]).then(() => ready.reject(failure("stopped")), ready.reject)
+  const timer = setTimeout(() => ready.reject(failure("startup timed out")), 20000)
   try {
-    return { base: await ready.promise, token, child }
+    const base = await ready.promise
+    console.error(name + " cell ready in " + elapsed() + "ms")
+    return { base, token, child }
   } catch (error) {
     stop()
+    await child.exited
     throw error
   } finally { clearTimeout(timer) }
 }
