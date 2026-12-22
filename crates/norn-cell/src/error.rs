@@ -102,6 +102,7 @@ pub struct TypeMisfits {
     pub object_type: String,
     pub members: Vec<String>,
     pub records: Vec<StoredMisfit>,
+    pub complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -305,13 +305,23 @@ pub(crate) fn check_stored_records<E: SqlEngine>(
         let Some(fit) = TypeFit::between(previous, candidate, name, scope)? else {
             continue;
         };
-        let records = scan(engine, &reader, candidate.0, &fit, scope, &mut checked)?;
+        let (records, complete) = scan(engine, &reader, candidate.0, &fit, scope, &mut checked)?;
+        if !complete && records.is_empty() && types.is_empty() {
+            return Err(CellError::DefinitionLawUnbounded {
+                object_type: name.to_owned(),
+                limit: MAX_LAW_CHECKED_OBJECTS,
+            });
+        }
         if !records.is_empty() {
             types.push(TypeMisfits {
                 object_type: name.to_owned(),
                 members: fit.members(),
                 records,
+                complete,
             });
+        }
+        if !complete {
+            break;
         }
     }
     if types.is_empty() {
@@ -328,7 +338,7 @@ fn scan<E: SqlEngine>(
     fit: &TypeFit<'_>,
     scope: FitScope,
     checked: &mut u64,
-) -> Result<Vec<StoredMisfit>, CellError> {
+) -> Result<(Vec<StoredMisfit>, bool), CellError> {
     let name = fit.object_type.to_owned();
     let root = reader
         .model()
@@ -347,24 +357,21 @@ fn scan<E: SqlEngine>(
             500,
         )?;
         if rows.is_empty() {
-            return Ok(found);
+            return Ok((found, true));
         }
         for values in rows {
             let row = SqlRow(values);
             let (world, id): (String, String) = (row.get(0)?, row.get(1)?);
             *checked = checked.saturating_add(1);
             if scope == FitScope::Current && *checked > MAX_LAW_CHECKED_OBJECTS {
-                return Err(CellError::DefinitionLawUnbounded {
-                    object_type: name,
-                    limit: MAX_LAW_CHECKED_OBJECTS,
-                });
+                return Ok((found, false));
             }
             let record = reader
                 .object(&world, &name, &id)?
                 .ok_or_else(|| refused(format!("cannot resolve stored row of `{name}`")))?;
             found.extend(fit.misfit(reader, candidate, &world, record)?);
             if scope == FitScope::Replay && !found.is_empty() {
-                return Ok(found);
+                return Ok((found, true));
             }
             cursor = Some(InvariantScanCursor { world, id });
         }

@@ -81,8 +81,13 @@ pub(crate) fn readable_misfits(
         }
     }
     if count > 0 {
+        let least = if types.iter().all(|ty| ty.complete) {
+            ""
+        } else {
+            "At least "
+        };
         refusal.explanation = format!(
-            "{}. {count} of the records you can read do not fit; records that you cannot read, or that fail only on a link, are not counted",
+            "{}. {least}{count} of the records you can read do not fit; records that you cannot read, or that fail only on a link, are not counted",
             refusal.explanation
         );
     }
