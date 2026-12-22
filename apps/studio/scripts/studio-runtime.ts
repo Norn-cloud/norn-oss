@@ -10,7 +10,7 @@ import { resolveApps, dutyOf } from "./studio-ontology.ts"
 import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { join } from "node:path"
-import { Outdated, Unanswered, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
+import { Outdated, type InstalledCatalog, type NativeRequest, type Target } from "./studio-compile.ts"
 import { mappingPreview } from "../exact/pipeline.ts"
 import { testImport } from "./studio-import.ts"
 import { testDecision } from "./studio-decision-run.ts"
@@ -26,6 +26,7 @@ import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation
 import { admittedCatalog } from "../exact/objects.ts"
 import type { MemberModel } from "../exact/generated-model.ts"
 import { limitsFor } from "./value-limits.ts"
+import { Unpublished } from "./studio-form-errors.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
 import type { StudioSession } from "./studio-session.ts"
 
@@ -59,7 +60,7 @@ async function answered(url:string,init:RequestInit) {
   try {
     const response=await fetch(url,init)
     return {response,data:await response.json() as Record<string,unknown>}
-  } catch (cause) { throw new Unanswered("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
+  } catch (cause) { throw Error("The workspace did not answer in time. Your draft is saved. Try again.",{cause}) }
 }
 
 export async function studioRuntime({root,dir,target,authority,users,origin,launch,sign,signAs,reports,sources,firstRoles,publishWaitSeconds,pageProblems}: Runtime) {
@@ -342,7 +343,6 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     }
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
-    if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
     let command
     if (body) {
       try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
@@ -350,10 +350,12 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     }
     const input = isRecord(command?.input) ? command.input : {}
     const sent = command && typeof input.digest === "string" ? sentAs(editor.id,command.stamp,input.digest) : ""
-    if (command && sent && input.command === "published") {
+    const publishes = input.command === "publish"
+    if (command && sent && (publishes || input.command === "published")) {
       while (publishing.has(sent)) await publishing.get(sent)
-      const {revision,ready} = store.settled(editor,command.stamp,String(input.digest),test.impact.binding)
-      return {ok:true,outcome:revision ? "published" : ready ? "ready" : "changed",message:"",
+      const {revision,outcome} = store.settled(editor,command.stamp,String(input.digest),test.impact.binding)
+      if (publishes && editor.publish && outcome !== "published" && outcome !== "ready") throw new Unpublished(outcome)
+      if (!publishes || outcome === "published") return {ok:true,outcome,message:"",
         app:param("app"),section:param("section"),item:revision ? String(revision) : param("item"),
         stopped:"",observed:"",checks:[],lines:[],samples:[],trace:[],restart:false} satisfies Outcome
     }
@@ -364,13 +366,13 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const answer = view.submit(command.stamp,command.input)
     answering.set(request,answer)
     const running = Promise.allSettled([publishing.get(sent),answer])
-    if (input.command === "publish") {
+    if (publishes) {
       publishing.set(sent,running)
       void running.then(() => { if (publishing.get(sent) === running) publishing.delete(sent) })
     }
     try {
       const outcome = await answer
-      if (input.command === "publish") published.set(editor.id,{request,outcome})
+      if (publishes) published.set(editor.id,{request,outcome})
       return outcome
     } finally { answering.delete(request) }
   }
