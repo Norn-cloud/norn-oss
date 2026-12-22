@@ -31,7 +31,6 @@ export const pageTexts: Readonly<Record<string, Ours>> = {
   orderBook: { range: true, rows: { day: true }, chart: { points: labelled } },
   ontology: explorer,
   studioAccess: { index: explorer, datasets },
-  workspaceMaps: datasets,
   connectorCatalog: { scope: true, apps: { account: true } },
   connectorRequirements: { status: true, sync: true, permissions: true },
   objects: { details: { note: true, tabs: { values: { value: "value" } } } },

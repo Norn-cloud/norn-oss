@@ -26,6 +26,8 @@ import { openStudioStore } from "./studio-store.ts"
 import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
+import type { MemberModel } from "../exact/generated-model.ts"
+import { limitsFor } from "./value-limits.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
 import type { StudioSession } from "./studio-session.ts"
 
@@ -357,7 +359,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     await Promise.all([...trials.keys()].map(stop))
     store.close()
   }
-  return {context,handle,close,beginWrite:store.beginWrite,blocked:store.blocked}
+  return {context,handle,close,valueLimits:(model:MemberModel)=>limitsFor(model,store.valueLimits(),people),beginWrite:store.beginWrite,blocked:store.blocked}
 }
 
 export type StudioRuntime = Awaited<ReturnType<typeof studioRuntime>>

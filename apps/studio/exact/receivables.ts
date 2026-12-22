@@ -168,11 +168,11 @@ function summarize(say: Speak, context: WorkContext, order: Row, sources: Map<st
   const pending = reported > received && due > 0
   const offers: Offer[] = []
   const facts: Fact[] = [
-    { id: "ordered", label: say("Order value"), value: show(total) },
-    { id: "reported", label: say("Buyer reported"), reading: say("Buyer report · {record}", { record: order.id }), value: reported ? show(reported) : say("No report") },
-    ...(reported ? [{ id: "report_reference", label: say("Report reference"), value: text(order,"report_reference") }] : []),
-    { id: "received", label: say("Recorded received"), value: show(received), reading: say("Receivable · {record}", { record: order.id }) },
-    { id: "outstanding", label: say("Outstanding"), value: show(due) },
+    { id: "ordered", label: say("Order value"), value: show(total), from: { how: "same", fields: ["amount_minor"] } },
+    { id: "reported", label: say("Buyer reported"), reading: say("Buyer report · {record}", { record: order.id }), value: reported ? show(reported) : say("No report"), from: { how: "same", fields: ["reported_minor"] } },
+    ...(reported ? [{ id: "report_reference", label: say("Report reference"), value: text(order,"report_reference"), from: { how: "same" as const, fields: ["report_reference"] } }] : []),
+    { id: "received", label: say("Recorded received"), value: show(received), reading: say("Receivable · {record}", { record: order.id }), from: { how: "same", fields: ["received_minor"] } },
+    { id: "outstanding", label: say("Outstanding"), value: show(due), from: { how: "minus", fields: ["amount_minor", "received_minor"] } },
   ]
   const customer = text(order,"customer"), account = text(order,"account_ref")
   const row: WorkItem = {
