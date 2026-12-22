@@ -21,6 +21,7 @@ pub const CHANGES_PROTOCOL: &str = "norn.live.v2";
 pub const SNAPSHOTS_PROTOCOL: &str = "norn.live.v1";
 pub const MAX_MESSAGE: usize = 4096;
 pub const MAX_SUBSCRIPTIONS: usize = 64;
+pub const MAX_PERSON_CONNECTIONS: usize = 16;
 pub const PULSE_MS: u64 = 10_000;
 pub const TOO_SLOW_MS: u64 = 60_000;
 pub const TOO_SLOW: (u16, &str) = (4408, "reader too slow");
@@ -69,12 +70,25 @@ pub struct Written {
     pub key: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    head: u64,
+    rules: Rules,
+}
+
 pub trait LiveCell {
     fn now_ms(&self) -> u64;
     fn head(&self) -> u64;
     fn rules(&self) -> Rules;
     fn written_after(&self, seq: u64) -> Vec<(u64, Written)>;
     fn ask(&self, question: &Question) -> Reply;
+
+    fn position(&self) -> Position {
+        Position {
+            head: self.head(),
+            rules: self.rules(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,6 +398,19 @@ pub struct LiveReads {
 }
 
 impl LiveReads {
+    pub fn committed_since(
+        &self,
+        before: &Position,
+        cell: &dyn LiveCell,
+        writer: Option<&str>,
+    ) -> bool {
+        let moved = cell.position() != *before;
+        if moved {
+            self.committed(cell, writer);
+        }
+        moved
+    }
+
     pub fn committed(&self, cell: &dyn LiveCell, writer: Option<&str>) {
         let head = cell.head();
         self.writers
@@ -651,6 +678,12 @@ impl LiveSession {
     #[must_use]
     pub const fn keeps_up(&self) -> bool {
         !self.asked || self.unconfirmed < UNCONFIRMED_BYTES
+    }
+
+    #[must_use]
+    pub fn confirms(message: &str) -> bool {
+        serde_json::from_str::<Value>(message)
+            .is_ok_and(|message| message.get("type").and_then(Value::as_str) == Some("confirmed"))
     }
 
     pub const fn sent(&mut self, bytes: usize) -> Option<&'static str> {

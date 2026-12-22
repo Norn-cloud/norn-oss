@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::actor::{CELL_ACTOR, CELL_HEADER, cell_key};
 use crate::analytics_actor::ANALYTICS_ACTOR;
 use crate::git_actor::{GIT_REPO_ACTOR, git_repo_key};
-use crate::live_route::{Opening, opening, relay};
+use crate::live_route::{Asked, Opening, asked, relay};
 use crate::search_actor::SEARCH_ACTOR;
 use crate::services::{ActorKind, StorageServices};
 use crate::thread::global_ingress_budget;
@@ -86,6 +86,7 @@ pub struct Router {
     tenant_environments: Option<Vec<String>>,
     allowed_origins: Vec<String>,
     services: StorageServices,
+    live_updates: bool,
 }
 
 impl fmt::Debug for Router {
@@ -113,7 +114,15 @@ impl Router {
             tenant_environments: None,
             allowed_origins,
             services,
+            live_updates: false,
         }
+    }
+
+    #[must_use]
+    #[doc = "`pub const fn with_live_updates(mut self, enabled: bool) -> Self`"]
+    pub const fn with_live_updates(mut self, enabled: bool) -> Self {
+        self.live_updates = enabled;
+        self
     }
 
     #[doc = "`pub fn with_tenant_environments(mut self, names: &str) -> Result<Self, &'static str>`\n\n# Errors\n\n`Result<Self, &'static str>`"]
@@ -206,9 +215,21 @@ impl Router {
         ) {
             return json_refusal(StatusCode::BAD_REQUEST, &err.code, &err.message);
         }
-        if let Some(opening) = opening(request.method(), &path, request.headers()) {
-            let actor = (actor_name, actor_key);
-            return self.open_live(request, opening, actor, &scope).await;
+        if self.live_updates {
+            match asked(request.method(), &path, request.headers()) {
+                Asked::Answer => {}
+                Asked::Unsupported => {
+                    return json_refusal(
+                        StatusCode::BAD_REQUEST,
+                        "live.unsupported_protocol",
+                        "open the WebSocket with the norn.live.v2 protocol",
+                    );
+                }
+                Asked::Live(opening) => {
+                    let actor = (actor_name, actor_key);
+                    return self.open_live(request, opening, actor, &scope).await;
+                }
+            }
         }
         let (parts, body) = request.into_parts();
         let has_body = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);

@@ -1,18 +1,18 @@
-use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use flate2::{Compress, Compression, FlushCompress, Status};
 use norn_api::HttpRequest;
 use norn_api::live::{
-    CHANGES_PROTOCOL, LiveReads, LiveSession, MAX_MESSAGE, Outgoing, PULSE_MS, SUBSCRIBE_PATH,
-    TOO_SLOW, TOO_SLOW_MS,
+    CHANGES_PROTOCOL, LiveCell, LiveReads, LiveSession, MAX_MESSAGE, MAX_PERSON_CONNECTIONS,
+    Outgoing, PULSE_MS, Position, SUBSCRIBE_PATH, TOO_SLOW, TOO_SLOW_MS,
 };
 use norn_api::scope::CellScope;
 use rivetkit::{WebSocket, WsMessage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::actor::{CellActor, now_ms, parse_cell_header, runtime_on_slot};
@@ -26,37 +26,53 @@ const SETTLE: Duration = Duration::from_millis(50);
 const BETWEEN_TURNS: Duration = Duration::from_millis(1);
 const PULSE: Duration = Duration::from_millis(PULSE_MS);
 const EXPIRED: (u16, &str) = (4401, "token expired");
+const TOO_MANY: (u16, &str) = (1013, "too many live readers");
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Hello {
     pub(crate) headers: BTreeMap<String, Vec<String>>,
-    pub(crate) protocol: Option<String>,
 }
 
 pub(crate) struct Live {
-    pub(crate) reads: Arc<LiveReads>,
+    reads: LiveReads,
     commits: watch::Sender<u64>,
     sockets: Arc<Semaphore>,
+    people: Mutex<BTreeMap<String, Weak<Semaphore>>>,
 }
 
 impl Default for Live {
     fn default() -> Self {
         Self {
-            reads: Arc::default(),
+            reads: LiveReads::default(),
             commits: watch::Sender::new(0),
             sockets: Arc::new(Semaphore::new(MAX_SOCKETS)),
+            people: Mutex::default(),
         }
     }
 }
 
 impl Live {
-    pub(crate) fn wake(&self) {
-        self.commits
-            .send_modify(|count| *count = count.wrapping_add(1));
+    pub(crate) fn wake_since(&self, before: &Position, cell: &dyn LiveCell, writer: Option<&str>) {
+        if self.reads.committed_since(before, cell, writer) {
+            self.commits
+                .send_modify(|count| *count = count.wrapping_add(1));
+        }
     }
 
-    pub(crate) fn admit(&self) -> Option<OwnedSemaphorePermit> {
+    fn admit(&self) -> Option<OwnedSemaphorePermit> {
         Arc::clone(&self.sockets).try_acquire_owned().ok()
+    }
+
+    fn seat(&self, person: &str) -> Option<OwnedSemaphorePermit> {
+        let mut people = self.people.lock().unwrap_or_else(PoisonError::into_inner);
+        people.retain(|_, seats| seats.strong_count() > 0);
+        let seats = people
+            .get(person)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| Arc::new(Semaphore::new(MAX_PERSON_CONNECTIONS)));
+        people.insert(person.to_owned(), Arc::downgrade(&seats));
+        drop(people);
+        seats.try_acquire_owned().ok()
     }
 }
 
@@ -116,7 +132,6 @@ struct Follower {
     request: HttpRequest,
     person: Option<String>,
     session: Option<LiveSession>,
-    compress: bool,
 }
 
 pub(crate) fn follow(actor: Arc<CellActor>, socket: WebSocket, scope: Option<CellScope>) {
@@ -131,7 +146,7 @@ pub(crate) fn follow(actor: Arc<CellActor>, socket: WebSocket, scope: Option<Cel
                 });
                 serving.await.unwrap_or((1011, "internal error"))
             }
-            None => (1013, "too many live readers"),
+            None => TOO_MANY,
         };
         if let Some(reason) = crate::live_delivery::failure(code, reason) {
             tracing::error!(reason, "a live connection stopped unexpectedly");
@@ -147,7 +162,7 @@ async fn serve(
     mut inbox: Inbox,
 ) -> (u16, &'static str) {
     let hello = timeout(HELLO_WITHIN, inbox.messages.recv()).await;
-    let Some(Hello { headers, protocol }) = hello
+    let Some(Hello { headers }) = hello
         .ok()
         .flatten()
         .and_then(|text| serde_json::from_str(&text).ok())
@@ -179,14 +194,20 @@ async fn serve(
         },
         person: None,
         session: None,
-        compress: protocol.as_deref() == Some(CHANGES_PROTOCOL),
     };
     let Some(caller) = follower.caller().await else {
         return EXPIRED;
     };
     follower.person = caller.as_ref().map(|actor| actor.user_id.clone());
-    follower.session = Some(LiveSession::new(protocol.as_deref(), caller));
-    let mut pulse = tokio::time::interval(PULSE);
+    let person = follower.person.as_deref();
+    let seat = person.map(|person| follower.actor.live.seat(person));
+    if matches!(seat, Some(None)) {
+        return TOO_MANY;
+    }
+    follower.session = Some(LiveSession::new(Some(CHANGES_PROTOCOL), caller));
+    let mut pulse = interval(PULSE);
+    pulse.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut held = VecDeque::new();
     let mut settle: Option<Instant> = None;
     let mut waiting = false;
     let mut kept_up = Instant::now();
@@ -196,6 +217,7 @@ async fn serve(
             () = inbox.gone.cancelled() => {
                 return inbox.refused.get().copied().unwrap_or((1000, "done"));
             }
+            Some(text) = async { held.pop_front() }, if follower.keeps_up() => Turn::Message(text),
             message = inbox.messages.recv() => match message {
                 Some(text) if text.len() <= MAX_MESSAGE => Turn::Message(text),
                 Some(_) => return (1009, "message too large"),
@@ -208,7 +230,6 @@ async fn serve(
             },
             () = sleep_until(settle.unwrap_or(kept_up)), if settle.is_some() => Turn::Oldest,
         };
-        let asked = matches!(turn, Turn::Message(_));
         let oldest = matches!(turn, Turn::Oldest);
         settle = match turn {
             Turn::Likely => settle.or_else(|| Instant::now().checked_add(SETTLE)),
@@ -220,10 +241,19 @@ async fn serve(
         } else if kept_up.elapsed() >= Duration::from_millis(TOO_SLOW_MS) {
             return TOO_SLOW;
         }
-        if !asked && !follower.keeps_up() {
-            waiting = true;
-            continue;
-        }
+        let turn = match turn {
+            turn if follower.keeps_up() => turn,
+            Turn::Message(text) if LiveSession::confirms(&text) => Turn::Message(text),
+            Turn::Message(text) if held.len() < MAX_WAITING_MESSAGES => {
+                held.push_back(text);
+                continue;
+            }
+            Turn::Message(_) => return (1008, "too many waiting messages"),
+            Turn::Likely | Turn::All | Turn::Oldest | Turn::Pulse | Turn::Renew => {
+                waiting = true;
+                continue;
+            }
+        };
         if let Err(closed) = follower.take_turn(turn).await {
             return closed;
         }
@@ -269,20 +299,21 @@ impl Follower {
                 return Err(EXPIRED);
             }
             let mut session = self.session.take().ok_or((1011, "session lost"))?;
-            let reads = Arc::clone(&self.actor.live.reads);
+            let live = Arc::clone(&self.actor.live);
             let scope = self.scope.clone();
             let (session, out) = self
                 .actor
                 .cell
                 .call(move |slot| {
                     let runtime = runtime_on_slot(slot, scope, now_ms()).ok()?;
-                    let mut out = session.hold(&reads, runtime, caller);
+                    let reads = &live.reads;
+                    let mut out = session.hold(reads, runtime, caller);
                     out.extend(match turn {
-                        Turn::Message(text) => session.receive(&reads, runtime, &text),
-                        Turn::Likely => session.refresh_likely(&reads, runtime),
-                        Turn::All => session.refresh(&reads, runtime),
-                        Turn::Oldest => session.refresh_oldest(&reads, runtime),
-                        Turn::Pulse | Turn::Renew => session.pulse(&reads, runtime),
+                        Turn::Message(text) => session.receive(reads, runtime, &text),
+                        Turn::Likely => session.refresh_likely(reads, runtime),
+                        Turn::All => session.refresh(reads, runtime),
+                        Turn::Oldest => session.refresh_oldest(reads, runtime),
+                        Turn::Pulse | Turn::Renew => session.pulse(reads, runtime),
                     });
                     Some((session, out))
                 })
@@ -322,7 +353,7 @@ impl Follower {
         text: String,
         current: Option<&str>,
     ) -> Result<(), (u16, &'static str)> {
-        let packed = (self.compress && text.len() >= COMPRESS_FROM)
+        let packed = (text.len() >= COMPRESS_FROM)
             .then(|| deflated(text.as_bytes()))
             .flatten();
         let message = packed.map_or(WsMessage::Text(text), WsMessage::Binary);

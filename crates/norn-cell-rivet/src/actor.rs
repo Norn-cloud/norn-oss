@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use norn_api::http_server::PrincipalResolver;
+use norn_api::live::LiveCell as _;
 use norn_api::refusal::Refusal;
 use norn_api::scope::CellScope;
 use norn_api::{CellRuntime, HttpRequest, HttpResponse, LocalCellPacks};
@@ -83,7 +84,7 @@ pub struct CellActor {
     pub(crate) cell: CellThread,
     alarm: Alarm,
     pub(crate) resolver: Arc<PrincipalResolver>,
-    pub(crate) live: Live,
+    pub(crate) live: Arc<Live>,
 }
 
 #[async_trait::async_trait]
@@ -106,7 +107,7 @@ impl Actor for CellActor {
             cell,
             alarm: Alarm::default(),
             resolver: resolver(),
-            live: Live::default(),
+            live: Arc::default(),
         })
     }
 
@@ -175,22 +176,20 @@ impl CellActor {
         let Some(scope) = self.resolve_alarm_scope(ctx).await? else {
             return Ok(());
         };
-        let reads = Arc::clone(&self.live.reads);
+        let live = Arc::clone(&self.live);
         let next_due = self
             .cell
             .call(move |slot| -> Result<Option<u64>, String> {
                 let runtime =
                     runtime_on_slot(slot, scope, now_u64).map_err(|refusal| refusal.message)?;
-                let work = runtime
-                    .run_due_timers()
-                    .map_err(|refusal| refusal.message)?;
-                reads.committed(runtime, None);
-                Ok(work.next)
+                let before = runtime.position();
+                let work = runtime.run_due_timers();
+                live.wake_since(&before, runtime, None);
+                Ok(work.map_err(|refusal| refusal.message)?.next)
             })
             .await
             .map_err(|gone| anyhow::anyhow!("timer delivery failed: {gone}"))?
             .map_err(|msg| anyhow::anyhow!("timer delivery refused: {msg}"))?;
-        self.live.wake();
         if let Some(next_at) = next_due {
             let at = i64::try_from(next_at).unwrap_or(i64::MAX);
             self.alarm.set(ctx, at).await?;
@@ -264,31 +263,20 @@ impl CellActor {
             }
         };
         let scope_for_alarm = scope.clone();
-        let commits = is_mutating
-            && norn_api::route_table::effect(&http_req.method, &http_req.path)
+        let may_commit = is_mutating
+            || norn_api::route_table::effect(&http_req.method, &http_req.path)
                 == Some(norn_api::route_table::RouteEffect::Commits);
-        let reads = commits.then(|| Arc::clone(&self.live.reads));
+        let live = may_commit.then(|| Arc::clone(&self.live));
         let (response, next_due) = match self
             .cell
             .call(move |slot| {
-                let answered =
-                    dispatch_on_slot(slot, scope, &http_req, actor.as_ref(), now, is_mutating);
-                if let Some(reads) = reads
-                    && let Some(runtime) = &slot.runtime
-                {
-                    let writer = actor.as_ref().map(|actor| actor.user_id.as_str());
-                    reads.committed(runtime, writer);
-                }
-                answered
+                dispatch_on_slot(slot, scope, &http_req, actor.as_ref(), now, live.as_deref())
             })
             .await
         {
             Ok(outcome) => outcome,
             Err(_) => (unavailable_response("cell worker unavailable"), None),
         };
-        if commits {
-            self.live.wake();
-        }
         if let Some(next_at) = next_due {
             self.arm_next_timer(ctx, &scope_for_alarm, next_at).await;
         }
@@ -339,19 +327,20 @@ fn dispatch_on_slot(
     http_req: &HttpRequest,
     actor: Option<&norn_api::LocalActor>,
     now: u64,
-    is_mutating: bool,
+    live: Option<&Live>,
 ) -> (HttpResponse, Option<u64>) {
     let runtime = match runtime_on_slot(slot, scope, now) {
         Ok(runtime) => runtime,
         Err(refusal) => return (HttpResponse::refusal(&refusal), None),
     };
-    let resp = runtime.dispatch(http_req, actor);
-    let next_due = if is_mutating {
-        runtime.next_due_timer().ok().flatten()
-    } else {
-        None
+    let Some(live) = live else {
+        return (runtime.dispatch(http_req, actor), None);
     };
-    (resp, next_due)
+    let before = runtime.position();
+    let resp = runtime.dispatch(http_req, actor);
+    let writer = actor.map(|actor| actor.user_id.as_str());
+    live.wake_since(&before, runtime, writer);
+    (resp, runtime.next_due_timer().ok().flatten())
 }
 
 fn actor_key_matches_scope(key: &[rivetkit::ActorKeySegment], scope: &CellScope) -> bool {

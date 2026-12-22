@@ -58,6 +58,15 @@ cell has moved or gone to sleep, the push fails closed. Judgment receipts
 record policy decisions.
 A later refusal or manifest conflict can still prevent the batch from landing.
 
+## Live updates
+
+`NORN_LIVE_UPDATES_ENABLED=true` accepts `GET /v1/subscribe` as a WebSocket
+with the `norn.live.v2` protocol. The switch is off by default and takes only
+true or false. Any other protocol gets `live.unsupported_protocol`. A cell
+holds 256 connections and 16 per signed-in person; a further one is closed
+with code 1013. An open connection keeps its cell awake. The router closes a
+connection after 90 seconds without a sign of life from either side.
+
 See the [actor](src/actor.rs), [transaction adapter](src/engine.rs) and
 [durable alarm](src/alarm.rs) for writer serialization and wake recovery.
 
