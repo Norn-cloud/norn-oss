@@ -312,18 +312,17 @@ pub(crate) fn read_manifest_check_options_from_dir(
     read_manifest_options(app_root, budget).map(|(packs, strict, _)| (packs, strict))
 }
 
+type CheckManifest = (
+    Vec<PathBuf>,
+    bool,
+    Option<super::relationship_reachability::Policy>,
+    Option<super::ui_coverage::Policy>,
+);
+
 pub(super) fn read_check_manifest(
     app_root: &TrustedDir,
     budget: &mut InvocationBudget,
-) -> Result<
-    (
-        Vec<PathBuf>,
-        bool,
-        Option<super::relationship_reachability::Policy>,
-        Option<super::ui_coverage::Policy>,
-    ),
-    String,
-> {
+) -> Result<CheckManifest, String> {
     let (packs, strict, parsed) = read_manifest_options(app_root, budget)?;
     let policy = parsed
         .as_ref()

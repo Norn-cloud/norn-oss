@@ -214,7 +214,7 @@ export async function checkStudioPacks(project:string,gateway?:StudioGateway) {
   try {
     const installed=join(home,"project")
     const file=join(installed,"norn.json")
-    const manifest=JSON.parse(await readFile(join(project,"norn.json"),"utf8"))
+    const {uiCoverage:_,...manifest}=JSON.parse(await readFile(join(project,"norn.json"),"utf8"))
     await mkdir(installed)
     await cp(join(project,"packs"),join(installed,"packs"),{recursive:true})
     const lock=join(project,"norn-packs.lock.json")

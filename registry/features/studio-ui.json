@@ -56,7 +56,7 @@
       "evidenceTier": "unverified",
       "surfaces": [],
       "sourcePaths": [
-        "apps/studio/exact/automation.ts",
+        "apps/studio/exact/automatic-steps.ts",
         "crates/norn-kernel/src/decision_commit.rs",
         "crates/norn-cell/src/flow_run.rs"
       ],
@@ -65,7 +65,7 @@
         "drive": "Open pending work through a signed session. Use an independent reviewer, try a stale item and inspect the decision after reopening the record.",
         "observableEndState": "The decision is durable, the prior item cannot execute twice and the requester cannot act as their own reviewer.",
         "gotchas": [
-          "The automation reader still uses the retired definition-list and run endpoints. A preview cannot exercise this handoff."
+          "Automations lists what the installed definitions do by themselves. It shows no run history, so check a run through its record."
         ]
       }
     },
@@ -219,7 +219,7 @@
       "evidenceTier": "unverified",
       "surfaces": [],
       "sourcePaths": [
-        "apps/studio/exact/automation.ts",
+        "apps/studio/exact/automatic-steps.ts",
         "apps/studio/exact/objects.ts",
         "apps/studio/exact/ontology.ts"
       ],

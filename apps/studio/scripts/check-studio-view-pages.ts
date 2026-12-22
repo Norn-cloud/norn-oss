@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { cp, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { adapters } from "../exact/operations.ts"
@@ -32,7 +32,8 @@ async function installed(dir:string) {
   const app=resolve(import.meta.dir,"..")
   const definitions=join(dir,"definitions")
   await mkdir(definitions)
-  await copyFile(join(app,"norn.json"),join(dir,"norn.json"))
+  const { uiCoverage: _, ...project } = JSON.parse(await readFile(join(app,"norn.json"),"utf8"))
+  await writeFile(join(dir,"norn.json"),JSON.stringify(project))
   await cp(join(app,"packs"),join(dir,"packs"),{recursive:true})
   await cp(resolve(app,"../../packs/studio-ui"),join(definitions,"studio-ui"),{recursive:true})
   const pack=join(dir,"packs/app-cash-count")

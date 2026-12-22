@@ -51,7 +51,8 @@ async function installed(dir: string) {
   projection.reports=[{id:"till-report",source:"treasury.CashAccount",file:"cash-desk",screen:"tills"}]
   await writeFile(manifest, JSON.stringify(projection))
   await writeFile(join(pack,"exact/tills.screen.ts"),reportScreen)
-  await cp(join(app,"norn.json"),join(dir,"norn.json"))
+  const { uiCoverage: _, ...project } = JSON.parse(await readFile(join(app,"norn.json"),"utf8"))
+  await writeFile(join(dir,"norn.json"),JSON.stringify(project))
   copyCatalog(dir, snapshot, nativeCli())
   expect(packIds(definitions)).toContain("app-cash-count")
   expect(viewPackIds(definitions)).toEqual([])

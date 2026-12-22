@@ -2010,7 +2010,8 @@ mod tests {
         assert_eq!(bob_resp.issue_id, alice_resp.issue_id);
         assert_eq!(bob_resp.principal, "bob");
         assert_ne!(bob_resp.report_id, alice_resp.report_id);
-        assert_eq!(bob_resp.receipt_id, r_bob);
+        let key = receipt_key(&host, None).unwrap();
+        assert_eq!(bob_resp.receipt_id, keyed_receipt_handle(&key, &r_bob));
         assert_ne!(bob_resp.receipt_id, r_alice);
         assert_eq!(bob_resp.caller_model.as_deref(), Some("bob-model"));
         assert_eq!(bob_resp.affected_sessions, 1);

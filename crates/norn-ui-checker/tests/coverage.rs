@@ -54,7 +54,7 @@ fn removed(pointer: &str, index: usize) -> Result<Value, Box<dyn std::error::Err
 fn run(
     inventory: &[Capability],
     surfaces: Value,
-    exceptions: Value,
+    exceptions: &Value,
 ) -> Result<Report, Box<dyn std::error::Error>> {
     let surfaces: Surfaces = serde_json::from_value(surfaces)?;
     let exceptions: Exceptions = serde_json::from_value(
@@ -90,7 +90,7 @@ fn exception(subject: &str, mode: &str, expires: &str) -> Value {
 
 #[test]
 fn a_complete_path_for_see_do_and_author_passes() -> TestResult {
-    let report = run(&inventory(), surfaces(), json!([]))?;
+    let report = run(&inventory(), surfaces(), &json!([]))?;
     assert_eq!(codes(&report), []);
     assert_eq!((report.needed, report.covered, report.excepted), (3, 3, 0));
     Ok(())
@@ -101,7 +101,7 @@ fn removing_a_route_fails_the_screen_that_still_calls_it() -> TestResult {
     let mut engine = inventory();
     engine.retain(|capability| capability.id != PAY);
     assert_eq!(
-        codes(&run(&engine, surfaces(), json!([]))?),
+        codes(&run(&engine, surfaces(), &json!([]))?),
         [(UNKNOWN, PAY)]
     );
     Ok(())
@@ -116,7 +116,7 @@ fn removing_a_binding_fails() -> TestResult {
         .ok_or("controls")?
         .remove(1);
     assert_eq!(
-        codes(&run(&inventory(), value, json!([]))?),
+        codes(&run(&inventory(), value, &json!([]))?),
         [(UNBOUND, PAY)]
     );
     Ok(())
@@ -126,7 +126,7 @@ fn removing_a_binding_fails() -> TestResult {
 fn removing_a_control_fails() -> TestResult {
     let value = removed("/controls", 1)?;
     assert_eq!(
-        codes(&run(&inventory(), value, json!([]))?),
+        codes(&run(&inventory(), value, &json!([]))?),
         [(UNREACHABLE, PAY)]
     );
     Ok(())
@@ -143,7 +143,7 @@ fn removing_any_needed_outcome_fails() -> TestResult {
     ] {
         let value = removed(&format!("/controls/{control}/outcomes"), outcome)?;
         assert_eq!(
-            codes(&run(&inventory(), value, json!([]))?),
+            codes(&run(&inventory(), value, &json!([]))?),
             [(NO_OUTCOME, subject)]
         );
     }
@@ -157,7 +157,7 @@ fn a_control_on_a_page_nobody_can_open_does_not_count() -> TestResult {
         *links = json!({ "App": ["Orders"], "Hidden": ["Editor"] });
     }
     assert_eq!(
-        codes(&run(&inventory(), value, json!([]))?),
+        codes(&run(&inventory(), value, &json!([]))?),
         [(UNREACHABLE, RULE)]
     );
     Ok(())
@@ -173,7 +173,7 @@ fn a_gateway_that_blocks_the_call_fails() -> TestResult {
         admission.insert("blocked".to_owned(), json!(true));
     }
     assert_eq!(
-        codes(&run(&inventory(), value, json!([]))?),
+        codes(&run(&inventory(), value, &json!([]))?),
         [(BLOCKED, READ)]
     );
     Ok(())
@@ -186,7 +186,7 @@ fn seeing_a_capability_does_not_count_as_doing_it() -> TestResult {
         *mode = json!("see");
     }
     assert_eq!(
-        codes(&run(&inventory(), value, json!([]))?),
+        codes(&run(&inventory(), value, &json!([]))?),
         [(UNBOUND, PAY)]
     );
     Ok(())
@@ -201,7 +201,7 @@ fn outcomes_split_over_two_controls_do_not_add_up() -> TestResult {
         .ok_or("controls")?
         .push(json!({ "page": "Orders", "binding": "pay", "site": "orders.contract:9", "outcomes": ["refused"] }));
     assert_eq!(
-        codes(&run(&inventory(), value, json!([]))?),
+        codes(&run(&inventory(), value, &json!([]))?),
         [(NO_OUTCOME, PAY)]
     );
     Ok(())
@@ -219,7 +219,7 @@ fn a_new_engine_feature_and_a_module_without_a_host_fail_by_default() -> TestRes
         Need::Host(Mode::See),
     ));
     assert_eq!(
-        codes(&run(&engine, surfaces(), json!([]))?),
+        codes(&run(&engine, surfaces(), &json!([]))?),
         [
             (UNHOSTED, "module:norn-cell/compose"),
             (UNBOUND, "route:GET /v1/new")
@@ -234,14 +234,14 @@ fn a_current_exception_covers_exactly_one_gap() -> TestResult {
     let report = run(
         &inventory(),
         value.clone(),
-        json!([exception(PAY, "do", "2027-01-31")]),
+        &json!([exception(PAY, "do", "2027-01-31")]),
     )?;
     assert_eq!(codes(&report), []);
     assert_eq!((report.covered, report.excepted), (2, 1));
     let wrong_mode = run(
         &inventory(),
         value,
-        json!([exception(PAY, "see", "2027-01-31")]),
+        &json!([exception(PAY, "see", "2027-01-31")]),
     )?;
     assert_eq!(codes(&wrong_mode), [(STALE, PAY), (UNREACHABLE, PAY)]);
     Ok(())
@@ -253,13 +253,13 @@ fn an_exception_lasts_through_its_expiry_day_and_then_fails() -> TestResult {
     let last_day = run(
         &inventory(),
         value.clone(),
-        json!([exception(PAY, "do", "2026-12-24")]),
+        &json!([exception(PAY, "do", "2026-12-24")]),
     )?;
     assert_eq!(codes(&last_day), []);
     let expired = run(
         &inventory(),
         value,
-        json!([exception(PAY, "do", "2026-12-23")]),
+        &json!([exception(PAY, "do", "2026-12-23")]),
     )?;
     assert_eq!(codes(&expired), [(EXPIRED, PAY), (UNREACHABLE, PAY)]);
     Ok(())
@@ -272,7 +272,7 @@ fn unusable_exceptions_fail() -> TestResult {
         let report = run(
             &inventory(),
             value.clone(),
-            json!([exception(PAY, "do", expires)]),
+            &json!([exception(PAY, "do", expires)]),
         )?;
         assert_eq!(
             codes(&report),
@@ -285,19 +285,19 @@ fn unusable_exceptions_fail() -> TestResult {
         *owner = json!(" ");
     }
     assert_eq!(
-        codes(&run(&inventory(), value.clone(), json!([anonymous]))?),
+        codes(&run(&inventory(), value.clone(), &json!([anonymous]))?),
         [(INVALID, PAY), (UNREACHABLE, PAY)]
     );
     let entry = exception(PAY, "do", "2027-01-31");
     assert_eq!(
-        codes(&run(&inventory(), value, json!([entry.clone(), entry]))?),
+        codes(&run(&inventory(), value, &json!([entry.clone(), entry]))?),
         [(INVALID, PAY)]
     );
     assert_eq!(
         codes(&run(
             &inventory(),
             surfaces(),
-            json!([exception(PAY, "do", "2027-01-31")])
+            &json!([exception(PAY, "do", "2027-01-31")])
         )?),
         [(STALE, PAY)]
     );
@@ -310,7 +310,7 @@ fn a_wildcard_exception_is_refused() -> TestResult {
     let report = run(
         &inventory(),
         value,
-        json!([exception("route:*", "do", "2027-01-31")]),
+        &json!([exception("route:*", "do", "2027-01-31")]),
     )?;
     assert_eq!(codes(&report), [(INVALID, ""), (UNREACHABLE, PAY)]);
     Ok(())
@@ -319,11 +319,11 @@ fn a_wildcard_exception_is_refused() -> TestResult {
 #[test]
 fn facts_that_contradict_themselves_are_refused() -> TestResult {
     let orphan = removed("/bindings", 1)?;
-    let report = run(&inventory(), orphan, json!([]))?;
+    let report = run(&inventory(), orphan, &json!([]))?;
     assert_eq!(codes(&report), [(INVALID, "")]);
     let rootless = removed("/roots", 0)?;
     assert_eq!(
-        codes(&run(&inventory(), rootless, json!([]))?),
+        codes(&run(&inventory(), rootless, &json!([]))?),
         [(INVALID, "")]
     );
     Ok(())
