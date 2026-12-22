@@ -5,6 +5,8 @@ use super::{
     validate_readmission, validate_readmission_transition, verify_admission_receipt,
 };
 
+use norn_ir::ArtifactEnvelope;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct DefinitionSnapshot {
     context: String,
@@ -19,7 +21,7 @@ impl DefinitionSnapshot {
 
     pub fn law_dates(canonical_set: &str, at: u64) -> Result<Vec<String>, CellError> {
         use norn_kernel::action_commit::v2_row_laws::{RowSettings, reads_settings};
-        let policy = Model::v2_write_laws(canonical_set)?;
+        let policy = Model::v2_write_laws(&serde_json::from_str::<Vec<_>>(canonical_set)?)?;
         policy
             .laws
             .iter()
@@ -128,8 +130,12 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         install.input.canonical_set.as_str(),
         previous.as_ref().map(|i| i.canonical_set.as_str()),
     );
-    crate::definition_scope::check_candidate_in_scope(cand_set, candidate, &scope_ref)?;
-    candidate.check_governing_laws(cand_set)?;
+    let artifacts = crate::definition_scope::scoped_artifacts(cand_set, "candidate", &scope_ref)?;
+    crate::definition_scope::bind_model(candidate, &artifacts)?;
+    candidate.check_governing_laws(&artifacts)?;
+    let previous_artifacts = prev_set
+        .map(serde_json::from_str::<Vec<ArtifactEnvelope>>)
+        .transpose()?;
     let quantity = crate::quantity::install::additions(prev_set, cand_set)?;
     if let Some(requests) = &quantity {
         let batch = CommitBatch {
@@ -145,13 +151,19 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         engine,
         previous_model,
         candidate,
-        (prev_set, cand_set),
+        (previous_artifacts.as_deref(), &artifacts),
         retained,
         (&scope_ref, None),
         (!install.deferred_law_check).then_some(install.input.installed_at),
     )?;
     preflight_marking_definition_changes(previous_model, candidate)?;
-    preflight_reveal_policy_changes(engine, previous_model, candidate, prev_set, cand_set)?;
+    preflight_reveal_policy_changes(
+        engine,
+        previous_model,
+        candidate,
+        previous_artifacts.as_deref(),
+        &artifacts,
+    )?;
     let version = actual_version
         .unwrap_or(0)
         .checked_add(1)
@@ -232,7 +244,8 @@ impl<E: SqlEngine> HostStore<E> {
             installation.readmission.as_ref(),
         )?;
         let installed_model = Model::from_retained_snapshot(&installation.model)?;
-        installed_model.check_governing_laws(&version.canonical_set)?;
+        installed_model
+            .check_governing_laws(&serde_json::from_str::<Vec<_>>(&version.canonical_set)?)?;
         if installation.installed != *version
             || record.receipt != *receipt
             || installed_model.model_hash() != version.model_hash

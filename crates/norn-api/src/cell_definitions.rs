@@ -1,6 +1,8 @@
+mod analysis;
 mod disclosure;
 mod refusals;
 mod review;
+pub(crate) use analysis::PlannedChange;
 pub(crate) use review::stale_snapshot;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
@@ -18,7 +20,7 @@ use serde_json::value::RawValue;
 use utoipa::ToSchema;
 
 use crate::authz::{AccessRequest, Operation, read_denied};
-use crate::host::{DevHost, reopen_model, serves_actions};
+use crate::host::{DevHost, serves_actions};
 use crate::kernel_set::{self, AdmittedSet, KernelRefusal};
 use crate::refusal::{Refusal, RefusalDiagnostic};
 use crate::scope::ScopeQuery;
@@ -191,6 +193,13 @@ fn preflight_refusal(error: CellError) -> Refusal {
     unservable(error.to_string())
 }
 
+use analysis::Analysis;
+
+enum Basis {
+    Active(Vec<ArtifactEnvelope>),
+    Planned(Analysis),
+}
+
 struct Candidate {
     disclosure_catalog: Option<norn_checker::EffectiveCatalog>,
     input: InstalledDefinitionInput,
@@ -342,7 +351,11 @@ fn candidate<E: SqlEngine>(
 ) -> Result<(Candidate, review::Guard), Refusal> {
     let (request, tenant) = submission(host.scope(), body)?;
     let active = active_set(host)?;
-    let admitted = admit_submission(&active, &tenant)?;
+    let key = analysis::Key::of(host, &active, &request.artifacts, mode.advisory())?;
+    let (admitted, basis) = match host.planned.take(&key) {
+        Some((admitted, analysis)) => (admitted, Basis::Planned(analysis)),
+        None => admit_submission(&active, &tenant)?,
+    };
     let as_of = request
         .impact_context
         .as_ref()
@@ -360,8 +373,17 @@ fn candidate<E: SqlEngine>(
         (&admitted.receipt_sha256, &dates),
         mode,
     )?;
-    let mut prepared = prepare_change(host, active, admitted, &tenant, mode.advisory(), as_of)
-        .map_err(|error| guard.disclose(error))?;
+    let remember = matches!(mode, review::Mode::Plan).then_some(key);
+    let mut prepared = prepare_change(
+        host,
+        active,
+        (admitted, basis),
+        &tenant,
+        mode.advisory(),
+        as_of,
+        remember,
+    )
+    .map_err(|error| guard.disclose(error))?;
     if let Some(snapshot) = &guard.snapshot {
         let current = review::Guard::capture(
             host,
@@ -383,40 +405,46 @@ fn candidate<E: SqlEngine>(
 fn prepare_change<E: SqlEngine>(
     host: &DevHost<E>,
     active: InstalledDefinitionSet,
-    admitted: AdmittedSet,
+    (admitted, basis): (AdmittedSet, Basis),
     tenant: &[ArtifactEnvelope],
     include_advisory: bool,
     as_of: Option<u64>,
+    remember: Option<analysis::Key>,
 ) -> Result<Candidate, Refusal> {
     host.check_pack_seal(&active, &admitted.canonical_set)?;
-    let before_artifacts =
-        kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
-    let after_artifacts =
-        kernel_set::retained_artifacts(&admitted.canonical_set).map_err(Refusal::host)?;
-    let (added, changed, same) = diff(tenant, &before_artifacts)?;
-    let diagnostics = if include_advisory {
-        admission_diagnostics(tenant, &after_artifacts, &admitted)?
-    } else {
-        Vec::new()
+    let serving = serves_actions(host.cell()?.owner().model());
+    let analysis = match basis {
+        Basis::Planned(analysis) => analysis,
+        Basis::Active(before) => {
+            Analysis::of(&before, &admitted, tenant, include_advisory, serving)?
+        }
     };
+    if let Some(key) = remember {
+        host.planned.keep(key, &admitted, &analysis);
+    }
+    let Analysis {
+        added,
+        changed,
+        same,
+        diagnostics,
+        model,
+        upgrade,
+    } = analysis;
     let mut input = install_input(admitted, &active);
     if let Some(at) = as_of {
         input.installed_at = at;
     }
-    let (model, unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
+    let (unchanged, new_object_types, next_version, checked_objects, disclosure_catalog) = {
         let cell = host.cell()?;
         let store = cell.owner();
         let disclosure_catalog = disclosure::disclosure_catalog(
             store,
             &host.scope().as_scope_ref(),
             tenant,
-            &after_artifacts,
+            &input.canonical_set,
             &same,
         )?;
         kernel_set::check_retained_disclosure(store, disclosure_catalog.as_ref())?;
-        let serving = serves_actions(store.model());
-        let model = reopen_model(&input.canonical_set, serving)
-            .map_err(|refusal| unservable(refusal.explanation))?;
         let unchanged = input.canonical_set == active.canonical_set
             && !kernel_set::gains_function_commands(serving, &model);
         let (next_version, checked) = if unchanged {
@@ -426,7 +454,6 @@ fn prepare_change<E: SqlEngine>(
         };
         let new_object_types = unserved_object_types(store.model(), &model);
         (
-            model,
             unchanged,
             new_object_types,
             next_version,
@@ -434,7 +461,9 @@ fn prepare_change<E: SqlEngine>(
             disclosure_catalog,
         )
     };
-    check_upgrade(&before_artifacts, &after_artifacts, tenant)?;
+    if !upgrade.is_empty() {
+        return Err(refused(crate::provision::placed(&upgrade, tenant)));
+    }
     Ok(Candidate {
         disclosure_catalog,
         plan: DefinitionsPlan {
@@ -469,33 +498,17 @@ fn active_set<E: SqlEngine>(host: &DevHost<E>) -> Result<InstalledDefinitionSet,
 fn admit_submission(
     active: &InstalledDefinitionSet,
     tenant: &[ArtifactEnvelope],
-) -> Result<AdmittedSet, Refusal> {
-    kernel_set::admit_over(
-        &active.canonical_set,
-        active.admission_receipt.as_deref(),
-        tenant,
-    )
-    .map_err(|refusal| match refusal {
-        KernelRefusal::Refused(findings) => refused(crate::provision::placed(&findings, tenant)),
-        KernelRefusal::Invalid(detail) => unservable(detail),
-    })
-}
-
-fn check_upgrade(
-    before_artifacts: &[ArtifactEnvelope],
-    after_artifacts: &[ArtifactEnvelope],
-    tenant: &[ArtifactEnvelope],
-) -> Result<(), Refusal> {
-    let upgrade = norn_checker::formal::check_upgrade(
-        before_artifacts,
-        after_artifacts,
-        &std::collections::BTreeSet::new(),
-    );
-    if upgrade.is_empty() {
-        Ok(())
-    } else {
-        Err(refused(crate::provision::placed(&upgrade, tenant)))
-    }
+) -> Result<(AdmittedSet, Basis), Refusal> {
+    let before = kernel_set::retained_artifacts(&active.canonical_set).map_err(unservable)?;
+    let admitted =
+        kernel_set::admit_over_artifacts(&before, active.admission_receipt.as_deref(), tenant)
+            .map_err(|refusal| match refusal {
+                KernelRefusal::Refused(findings) => {
+                    refused(crate::provision::placed(&findings, tenant))
+                }
+                KernelRefusal::Invalid(detail) => unservable(detail),
+            })?;
+    Ok((admitted, Basis::Active(before)))
 }
 
 fn preflight_version<E: SqlEngine>(

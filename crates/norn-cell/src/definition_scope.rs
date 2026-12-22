@@ -87,7 +87,7 @@ pub(crate) fn effective_cell_scope<E: SqlEngine>(
         })
 }
 
-fn scoped_artifacts(
+pub(crate) fn scoped_artifacts(
     canonical_set: &str,
     label: &str,
     cell_scope: &ScopeRef,
@@ -125,20 +125,18 @@ fn scoped_artifacts(
 }
 
 pub(crate) fn validated_effective_catalog(
-    canonical_set: &str,
+    artifacts: &[ArtifactEnvelope],
     label: &str,
     cell_scope: &ScopeRef,
 ) -> Result<EffectiveCatalog, CellError> {
-    let artifacts = scoped_artifacts(canonical_set, label, cell_scope)?;
-    let catalog = ScopedView::bound(cell_scope, &artifacts, &[], &BTreeSet::new()).into_catalog();
-    for artifact in &artifacts {
-        let value = serde_json::to_value(artifact).map_err(CellError::Json)?;
-        let Some(ty) = value.get("payload").and_then(|p| {
-            p.get("objectType")
-                .and_then(|o| o.get("name"))
-                .and_then(serde_json::Value::as_str)
-                .or_else(|| p.get("objectKind").and_then(serde_json::Value::as_str))
-        }) else {
+    let catalog = ScopedView::bound(cell_scope, artifacts, &[], &BTreeSet::new()).into_catalog();
+    for artifact in artifacts {
+        let payload = artifact.payload.as_object_map();
+        let Some(ty) = payload
+            .get("objectType")
+            .and_then(|object| object.as_object()?.get("name")?.as_str())
+            .or_else(|| payload.get("objectKind")?.as_str())
+        else {
             continue;
         };
         match catalog.object_type_named(ty) {
@@ -156,14 +154,6 @@ pub(crate) fn validated_effective_catalog(
         }
     }
     Ok(catalog)
-}
-
-pub(crate) fn check_candidate_in_scope(
-    canonical_set: &str,
-    model: &Model,
-    scope: &ScopeRef,
-) -> Result<(), CellError> {
-    bind_model(model, &scoped_artifacts(canonical_set, "candidate", scope)?)
 }
 
 pub(crate) fn check_active_model(
@@ -525,7 +515,7 @@ pub fn kernel_record_types_recording_claim_deltas() -> Vec<ObjectTypeDef> {
     )
 }
 
-fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellError> {
+pub(crate) fn bind_model(model: &Model, artifacts: &[ArtifactEnvelope]) -> Result<(), CellError> {
     let (mut extensions, mut objects, mut interfaces, mut properties) = (
         Vec::new(),
         BTreeMap::new(),
