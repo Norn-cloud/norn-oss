@@ -120,8 +120,7 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
         let name = object_type.as_str().to_owned();
         let tz_changed =
             previous_policy.timezones.get(object_type) != policy.timezones.get(object_type);
-        if laws.is_empty()
-            || (!post_backfill && !previous.has_type(&name))
+        if (!post_backfill && !previous.has_type(&name))
             || (before.get(object_type) == Some(laws)
                 && declared(previous, &name) == declared(candidate, &name)
                 && !((settings_changed || tz_changed) && reads_settings(laws)))
