@@ -1047,7 +1047,8 @@ component WorkBoard
   state seen = ""
   derive offline = failed(board) or (current(board) and !board.available)
   state typedOn = ""
-  derive typing = mode == "import" or (mode == "create" and draftOf != "") or (activeId != "" and typedOn == app.id + ":" + activeId)
+  derive typingRecord = activeId != "" and typedOn == app.id + ":" + activeId
+  derive typing = mode == "import" or (mode == "create" and draftOf != "") or typingRecord
   action typeOn(place: string)
     typedOn = place
   derive ready = current(board) or (seen == app.id and !failed(board))
@@ -1265,7 +1266,7 @@ component WorkBoard
     focus("work-result")
     refresh board
     recount()
-  derive paned = !offline and shownView == "list-detail" and (!compact or showPane)
+  derive paned = (!offline or typingRecord) and shownView == "list-detail" and (!compact or showPane)
   derive split = paned and !compact
   derive roomy = wide and !split
   derive stocked = ready and board.available and (board.all > 0 or board.incomplete)
@@ -1330,7 +1331,7 @@ component WorkBoard
         if !paned
           if notice != ""
             WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-          if ready and board.incomplete
+          if ready and board.incomplete and !offline
             row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
               text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160
               button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
@@ -1392,7 +1393,7 @@ component WorkBoard
         column class=Island flex=1
           if notice != ""
             WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-          if ready and board.incomplete
+          if ready and board.incomplete and !offline
             row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
               text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160
               button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
