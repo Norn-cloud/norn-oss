@@ -59,6 +59,9 @@ jobs:
           if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
           bun benchmarks/performance/measure.mjs "$bin" 128 > loopback.json
           bun benchmarks/performance/live.mjs "$bin" 200 > live.json
+          sudo modprobe sch_netem || { sudo apt-get update; sudo apt-get install -y "linux-modules-extra-$(uname -r)"; sudo modprobe sch_netem; }
+          (cd packages/norn-sdk && bun install --frozen-lockfile --ignore-scripts)
+          bun benchmarks/performance/slow-link.mjs "$bin" > slow-link.json
       - name: Read recent CI durations
         env:
           GH_TOKEN: ${{ github.token }}

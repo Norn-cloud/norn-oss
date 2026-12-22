@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hegel::generators as gs;
 use norn_api::LocalActor;
 use norn_api::live::{
-    CHANGES_PROTOCOL, LiveCell, LiveReads, LiveSession, Outgoing, Question, Reply,
+    CHANGES_PROTOCOL, LiveCell, LiveReads, LiveSession, Outgoing, Question, Reply, Written,
 };
 use serde_json::{Value, json};
 
@@ -81,6 +81,22 @@ impl LiveCell for Cell {
 
     fn head(&self) -> u64 {
         self.0.borrow().seq
+    }
+
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
+        let world = self.0.borrow();
+        let row = |kind: &str| Written {
+            kinds: [kind.to_owned()].into(),
+            key: "r0".to_owned(),
+        };
+        (seq..world.seq)
+            .map(|at| {
+                (
+                    at + 1,
+                    row(["demo.Row", "demo.Other"][usize::from(at % 3 == 0)]),
+                )
+            })
+            .collect()
     }
 
     fn ask(&self, question: &Question) -> Reply {
@@ -185,7 +201,14 @@ impl Screen {
         }
         let out = self.session.receive(reads, cell, &message.to_string());
         assert_eq!(out.len(), 1);
+        self.settle(cell, out);
+    }
+
+    fn settle(&mut self, cell: &Cell, out: Vec<Outgoing>) {
         self.take(cell, out);
+        let world = cell.0.borrow();
+        let (_, status, document) = self.held.as_ref().unwrap();
+        assert_eq!((*status, document.clone()), world.body(self.person));
     }
 
     fn take(&mut self, cell: &Cell, out: Vec<Outgoing>) {
@@ -216,9 +239,6 @@ impl Screen {
                 other => panic!("unknown message {other}"),
             }
         }
-        let world = cell.0.borrow();
-        let (_, status, document) = self.held.as_ref().unwrap();
-        assert_eq!((*status, document.clone()), world.body(self.person));
     }
 }
 
@@ -285,7 +305,7 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
         world.seq += u64::from(committed);
         drop(world);
         if committed {
-            reads.committed();
+            reads.committed(&cell);
         }
         match action {
             7 => {
@@ -307,21 +327,24 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
                     screen.person = who;
                     let actor = Some(LocalActor::new(PEOPLE[who], vec![]));
                     let out = screen.session.renew(&reads, &cell, actor);
-                    screen.take(&cell, out);
+                    screen.settle(&cell, out);
                 }
             }
             _ => {}
         }
         for (slot, screen) in &mut screens {
             if (pick >> slot) & 1 == 0 {
-                let out = screen.session.refresh(&reads, &cell);
+                let out = screen.session.refresh_likely(&reads, &cell);
                 screen.take(&cell, out);
+            } else if pick % 5 == 0 {
+                let out = screen.session.refresh(&reads, &cell);
+                screen.settle(&cell, out);
             }
         }
     }
     for screen in screens.values_mut() {
         let out = screen.session.pulse(&reads, &cell);
-        screen.take(&cell, out);
+        screen.settle(&cell, out);
         assert_eq!(screen.seq, cell.0.borrow().seq);
     }
 }

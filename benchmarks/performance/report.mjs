@@ -55,6 +55,7 @@ if (mode === "collect") {
     },
     ...read("loopback.json"),
     fanout: read("live.json"),
+    slowLink: read("slow-link.json"),
   }
   if (examples) {
     for (const name of ["core", "checker", "cell", "olap"]) {
@@ -105,6 +106,12 @@ if (mode === "collect") {
       for (const p of ["p50", "p99"])
         metrics["Write to last update, " + label + " × " + count + " " + p + " (ms)"] =
           "fanout." + name + "." + index + ".lastUpdateMs." + p
+  Object.assign(metrics, {
+    "Slow link, wire bytes per write": "slowLink.bytesPerWrite",
+    "Slow link, write to update median (ms)": "slowLink.updateMs.p50",
+    "Slow link, caught up after the last write (ms)": "slowLink.settledMs",
+    "Slow link, full answers sent": "slowLink.messages.snapshot",
+  })
   for (const name of ["core", "checker", "cell", "olap"])
     metrics[name + " peak RSS (KiB)"] = name + ".process.peakRssKiB"
   for (const [label, path] of Object.entries(metrics)) {

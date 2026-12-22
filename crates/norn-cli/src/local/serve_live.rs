@@ -21,8 +21,10 @@ use super::dev_server::wall_clock_ms;
 use super::http_wire::{HttpRequest, HttpResponse, parse_query, single_header, synthetic_refusal};
 
 const COMPRESS_FROM: usize = 512;
+const UNCONFIRMED_BYTES: usize = 16 * 1_024;
 const MAX_LIVE_SOCKETS: usize = 64;
 const STOP_CHECK: Duration = Duration::from_millis(100);
+const SETTLE: Duration = Duration::from_millis(50);
 const MAX_WAITING_FRAMES: usize = 16;
 const SHUTDOWN_POLL_SLICE: Duration = Duration::from_millis(50);
 const FRAME_IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -107,10 +109,10 @@ impl Mailbox {
         true
     }
 
-    fn take(&self) -> Option<FrameRead> {
+    fn take(&self, longest: Duration) -> Option<FrameRead> {
         let (mut pending, _waited) = self
             .arrived
-            .wait_timeout_while(self.lock(), STOP_CHECK, |pending| {
+            .wait_timeout_while(self.lock(), longest, |pending| {
                 !pending.committed && pending.frames.is_empty()
             })
             .unwrap_or_else(PoisonError::into_inner);
@@ -135,8 +137,8 @@ pub(super) struct LiveHub {
 }
 
 impl LiveHub {
-    pub(super) fn notify_commit(&self) {
-        self.reads.committed();
+    pub(super) fn notify_commit(&self, cell: &LocalCell) {
+        self.reads.committed(cell);
         let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
         for mailbox in sockets.open.values() {
             mailbox.wake();
@@ -351,7 +353,9 @@ pub(super) fn serve_live_socket(
                 runtime,
                 session: LiveSession::new(protocol, caller.actor.clone()),
                 caller,
-                compress: protocol == Some(CHANGES_PROTOCOL),
+                changes: protocol == Some(CHANGES_PROTOCOL),
+                unconfirmed: 0,
+                asked: false,
             };
             write_answers(&mut socket, &mut stream, &permit.mailbox);
         }
@@ -377,7 +381,9 @@ struct Socket<'a> {
     runtime: &'a LiveRuntime<'a>,
     session: LiveSession,
     caller: LiveCaller,
-    compress: bool,
+    changes: bool,
+    unconfirmed: usize,
+    asked: bool,
 }
 
 impl Socket<'_> {
@@ -388,6 +394,31 @@ impl Socket<'_> {
             let _advanced = self.runtime.cell.advance_clock_to(now_ms);
         }
     }
+
+    const fn keeps_up(&self) -> bool {
+        !self.asked || self.unconfirmed < UNCONFIRMED_BYTES
+    }
+
+    fn write_text(&mut self, stream: &mut TcpStream, text: &str) -> std::io::Result<()> {
+        let packed = (self.changes && text.len() >= COMPRESS_FROM)
+            .then(|| deflated(text.as_bytes()))
+            .flatten();
+        let (opcode, payload) = packed
+            .as_deref()
+            .map_or((0x1, text.as_bytes()), |packed| (0x2, packed));
+        write_ws_frame(stream, opcode, payload)?;
+        self.unconfirmed = self.unconfirmed.saturating_add(payload.len());
+        self.ask_receipt(stream)
+    }
+
+    fn ask_receipt(&mut self, stream: &mut TcpStream) -> std::io::Result<()> {
+        if !self.changes || self.asked || self.unconfirmed < UNCONFIRMED_BYTES {
+            return Ok(());
+        }
+        self.asked = true;
+        self.unconfirmed = 0;
+        write_ws_frame(stream, 0x9, &[])
+    }
 }
 
 fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mailbox) {
@@ -395,6 +426,7 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
     let mut seen_epoch = runtime.hub.reads.epoch();
     let mut pulsed = Instant::now();
     let mut fragmented: Option<Vec<u8>> = None;
+    let mut settle: Option<Instant> = None;
 
     loop {
         if runtime.stop.load(Ordering::Acquire) {
@@ -406,21 +438,36 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
             break;
         }
         let current_epoch = runtime.hub.reads.epoch();
-        let pulse = pulsed.elapsed() >= PULSE;
-        if current_epoch != seen_epoch || pulse {
-            seen_epoch = current_epoch;
+        let now = Instant::now();
+        let pulse = now.duration_since(pulsed) >= PULSE;
+        let settled = settle.is_some_and(|at| at <= now);
+        if (current_epoch != seen_epoch || pulse || settled) && socket.keeps_up() {
             socket.advance_clock();
+            let reads = &runtime.hub.reads;
             let out = if pulse {
-                pulsed = Instant::now();
-                socket.session.pulse(&runtime.hub.reads, runtime.cell)
+                pulsed = now;
+                socket.session.pulse(reads, runtime.cell)
+            } else if settled {
+                socket.session.refresh(reads, runtime.cell)
             } else {
-                socket.session.refresh(&runtime.hub.reads, runtime.cell)
+                socket.session.refresh_likely(reads, runtime.cell)
             };
+            settle = if pulse || settled {
+                None
+            } else {
+                settle.or_else(|| now.checked_add(SETTLE))
+            };
+            seen_epoch = current_epoch;
             if !send_live_messages(socket, stream, out) {
                 break;
             }
         }
-        let Some(frame) = mailbox.take() else {
+        let longest = settle
+            .filter(|_| socket.keeps_up())
+            .map_or(STOP_CHECK, |at| {
+                at.saturating_duration_since(Instant::now())
+            });
+        let Some(frame) = mailbox.take(longest.min(STOP_CHECK)) else {
             continue;
         };
         match frame {
@@ -470,7 +517,10 @@ fn handle_frame(
             false
         }
         0x9 => write_ws_frame(stream, 0xA, &payload).is_ok(),
-        0xA => true,
+        0xA => {
+            socket.asked = false;
+            socket.ask_receipt(stream).is_ok()
+        }
         0x2 => {
             let _closed = write_ws_close(stream, 1003, "text frames only");
             false
@@ -535,7 +585,7 @@ fn handle_text_message(socket: &mut Socket<'_>, stream: &mut TcpStream, payload:
 fn send_live_messages(socket: &mut Socket<'_>, stream: &mut TcpStream, out: Vec<Outgoing>) -> bool {
     for outgoing in out {
         let sent = match outgoing {
-            Outgoing::Message(text) => write_message(stream, &text, socket.compress).is_ok(),
+            Outgoing::Message(text) => socket.write_text(stream, &text).is_ok(),
             Outgoing::Close { code, reason } => {
                 let _closed = write_ws_close(stream, code, reason);
                 false
@@ -565,16 +615,6 @@ fn renew(socket: &mut Socket<'_>, stream: &mut TcpStream, token: &str) -> bool {
         .session
         .renew(&runtime.hub.reads, runtime.cell, actor);
     send_live_messages(socket, stream, out)
-}
-
-fn write_message(stream: &mut TcpStream, text: &str, compress: bool) -> std::io::Result<()> {
-    let packed = (compress && text.len() >= COMPRESS_FROM)
-        .then(|| deflated(text.as_bytes()))
-        .flatten();
-    match packed {
-        Some(packed) => write_ws_frame(stream, 0x2, &packed),
-        None => write_ws_frame(stream, 0x1, text.as_bytes()),
-    }
 }
 
 fn deflated(text: &[u8]) -> Option<Vec<u8>> {

@@ -128,7 +128,7 @@ struct ConnectionCtx<'env, 'scope> {
 }
 
 fn record_committed_write(ctx: &ConnectionCtx<'_, '_>) {
-    ctx.live_hub.notify_commit();
+    ctx.live_hub.notify_commit(ctx.cell);
     if let Some(wal) = ctx.hooks.wal
         && wal.record_write()
     {

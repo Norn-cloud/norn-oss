@@ -2,8 +2,9 @@ import { test } from "bun:test"
 import assert from "node:assert/strict"
 import { Effect } from "effect"
 import { Arbitrary, between, checkProperty, literals, matching, oneOf } from "../../../tools/norn-ts/test/property.ts"
-import { type LiveRefusal } from "@norn/sdk/legacy/live"
-import { harness } from "./live-fixtures.ts"
+import { LIVE_CHANGES_PROTOCOL, LiveClient, type LiveRefusal, type LiveSnapshot } from "@norn/sdk/legacy/live"
+import { parseExactJson } from "../src/exact-json.ts"
+import { FakeSocket, harness } from "./live-fixtures.ts"
 
 test("the encoded frame limit isolates oversize subscriptions from healthy ones", () => Effect.runPromise(checkProperty(
   "a subscribe frame up to 4096 encoded bytes is sent and a larger one is refused without disturbing others",
@@ -28,6 +29,93 @@ test("the encoded frame limit isolates oversize subscriptions from healthy ones"
     socket.snapshot("s1", "after", {})
     assert.deepEqual(received, ["after"])
     unsubscribe()
+    stop()
+  }),
+)))
+
+type Row = { readonly id: string; readonly amount: number }
+const rowText = (row: Row) => `{"id":"${row.id}","values":{"amount":${row.amount}.10}}`
+const pageText = (rows: readonly Row[]) => `{"total":${rows.length}.0,"records":[${rows.map(rowText).join(",")}]}`
+
+function opsBetween(before: readonly Row[], after: readonly Row[]): string {
+  const ops = [`{"op":"set","at":["total"],"value":${after.length}.0}`]
+  for (const row of before) if (!after.some(kept => kept.id === row.id)) ops.push(`{"op":"remove","at":["records","${row.id}"]}`)
+  after.forEach((row, index) => {
+    const previous = index === 0 ? "null" : `"${after[index - 1]!.id}"`
+    const held = before.find(candidate => candidate.id === row.id)
+    if (held === undefined) ops.push(`{"op":"insert","at":["records"],"after":${previous},"value":${rowText(row)}}`)
+    else {
+      ops.push(`{"op":"move","at":["records","${row.id}"],"after":${previous}}`)
+      if (held.amount !== row.amount) ops.push(`{"op":"set","at":["records","${row.id}","values","amount"],"value":${row.amount}.10}`)
+    }
+  })
+  return `[${ops.join(",")}]`
+}
+
+const step = Arbitrary.all({
+  action: literals(["change", "change", "change", "snapshot", "drop", "forgotten"]),
+  packed: literals([true, false]),
+  rows: Arbitrary.map(Arbitrary.array(Arbitrary.all({ id: literals(["a", "b", "c", "d", "e"]), amount: between(0, 9) }), { maxLength: 8 }),
+    rows => rows.filter((row, index) => rows.findIndex(first => first.id === row.id) === index)),
+})
+
+test("a screen that follows changes holds exactly what the server holds, once and in order, across drops", () => Effect.runPromise(checkProperty(
+  "every answer arrives once, in order, equal to the server's own document, however it was packed or resumed",
+  Arbitrary.array(step, { minLength: 1, maxLength: 12 }),
+  steps => Effect.gen(function* () {
+    const sockets: FakeSocket[] = []
+    const timers: (() => void)[] = []
+    const client = new LiveClient({
+      url: () => "wss://studio/api/host/v1/subscribe",
+      connect: (target) => {
+        const socket = Object.assign(new FakeSocket(target), { protocol: LIVE_CHANGES_PROTOCOL })
+        sockets.push(socket)
+        return socket
+      },
+      schedule: (callback) => timers.push(callback),
+    })
+    const settle = () => Effect.promise(() => new Promise(done => setTimeout(done, 2)))
+    const received: LiveSnapshot[] = []
+    const stop = client.subscribe("/page", snapshot => received.push(snapshot))
+    yield* settle()
+    let version = 0
+    let rows: readonly Row[] = []
+    const sent: string[] = []
+    const texts: string[] = []
+    const deliver = (text: string, packed: boolean) => {
+      const socket = sockets.at(-1)!
+      sent.push(`d${version}`)
+      texts.push(pageText(rows))
+      socket.emit("message", { data: packed ? Bun.deflateSync(Buffer.from(text)) : text })
+    }
+    const asked = () => sockets.at(-1)!.sent.at(-1) as { readonly id: string; readonly since?: string }
+    const snapshot = () => `{"type":"snapshot","id":"${asked().id}","status":200,"digest":"d${version}","seq":${version},"at":${version},"body":${pageText(rows)}}`
+    const change = (from: number, ops: string) => `{"type":"change","id":"${asked().id}","from":"d${from}","digest":"d${version}","seq":${version},"at":${version},"ops":${ops}}`
+    sockets[0]!.emit("open")
+    deliver(snapshot(), false)
+    for (const { action, packed, rows: next } of steps) {
+      const before = rows
+      const from = version
+      if (action === "drop" || action === "forgotten") {
+        yield* settle()
+        sockets.at(-1)!.emit("close", { code: 1006 })
+        timers.splice(0).forEach(run => run())
+        yield* settle()
+        rows = next
+        version += 1
+        sockets.at(-1)!.emit("open")
+        assert.equal(asked().since, `d${from}`)
+        deliver(action === "drop" ? change(from, opsBetween(before, rows)) : snapshot(), packed)
+      } else {
+        rows = next
+        version += 1
+        deliver(action === "change" ? change(from, opsBetween(before, rows)) : snapshot(), packed)
+      }
+    }
+    yield* settle()
+    assert.deepEqual(received.map(held => held.digest), sent)
+    assert.deepEqual(received.map(held => held.exact), texts.map(parseExactJson))
+    assert.deepEqual(received.map(held => held.body), texts.map(text => JSON.parse(text)))
     stop()
   }),
 )))

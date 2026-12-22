@@ -2,19 +2,33 @@ import { Effect, Option, Result, Schema } from "effect"
 import type { components } from "./legacy/generated/norn-api.ts"
 import { routeRefusalOf, type Refusal } from "./client.ts"
 import { parseExactJson, type ExactJson } from "./exact-json.ts"
+import { applyLiveChanges } from "./live-changes.ts"
 
 export const LIVE_PROTOCOL = "norn.live.v1"
+export const LIVE_CHANGES_PROTOCOL = "norn.live.v2"
 
 export type LiveClientMessage = components["schemas"]["LiveClientMessage"]
 export type LiveServerMessage = components["schemas"]["LiveServerMessage"]
+export type LiveChangesClientMessage =
+  | LiveClientMessage
+  | { readonly type: "subscribe"; readonly id: string; readonly path: string; readonly fields?: readonly string[]; readonly since?: string }
+  | { readonly type: "renew"; readonly id: string; readonly token: string }
 
-/** Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`. */
+/** Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `seq`, `at`. */
 export interface LiveSnapshot {
   readonly status: number
   readonly digest: string
   readonly body: unknown
   readonly exact: ExactJson
   readonly refusal?: Refusal
+  readonly seq?: number
+  readonly at?: number
+}
+
+/** Required fields: `seq`, `at`. */
+export interface LivePoint {
+  readonly seq: number
+  readonly at: number
 }
 
 /** Required fields: `code`, `message`. */
@@ -33,21 +47,25 @@ export type LiveState = "idle" | "connecting" | "open" | "unavailable"
 
 export type LiveListener = (snapshot: LiveSnapshot) => void
 
-/** Optional fields: `onStale`, `onRefused`. */
+/** Optional fields: `onStale`, `onRefused`, `fields`, `resume`. */
 export interface LiveSubscribeOptions {
+  readonly fields?: readonly string[]
+  readonly resume?: LiveSnapshot
   readonly onStale?: () => void
   readonly onRefused?: (refusal: LiveRefusal) => void
 }
 
-/** Required fields: `readyState`. */
+/** Required fields: `readyState`. Optional fields: `protocol`, `binaryType`. */
 export interface SocketLike {
   readonly readyState: number
+  readonly protocol?: string
+  binaryType?: string
   send(data: string): void
   close(code?: number, reason?: string): void
   addEventListener(type: "open" | "close" | "message" | "error", listener: (event: { readonly code?: number; readonly data?: unknown }) => void): void
 }
 
-/** Required fields: `url`. Optional fields: `connect`, `maxFailures`, `delay`, `schedule`, `onState`, `onRefused`. */
+/** Required fields: `url`. Optional fields: `connect`, `maxFailures`, `delay`, `schedule`, `onState`, `onRefused`, `onCurrent`. */
 export interface LiveOptions {
   readonly url: () => string | Promise<string>
   readonly connect?: (url: string) => SocketLike
@@ -56,6 +74,7 @@ export interface LiveOptions {
   readonly schedule?: (callback: () => void, ms: number) => unknown
   readonly onState?: (state: LiveState) => void
   readonly onRefused?: (refusal: LiveClientRefusal) => void
+  readonly onCurrent?: (point: LivePoint) => void
 }
 
 interface Subscriber extends LiveSubscribeOptions {
@@ -66,8 +85,11 @@ const decodeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Re
 
 interface Entry {
   id: string
+  readonly key: string
   readonly path: string
+  readonly fields: readonly string[] | undefined
   readonly subscribers: Set<Subscriber>
+  held: LiveSnapshot | undefined
   last: LiveSnapshot | undefined
   refused: LiveRefusal | undefined
 }
@@ -76,7 +98,17 @@ export const LIVE_UNAVAILABLE: LiveRefusal = { code: "live.unavailable", message
 
 const OPEN = 1
 const MAX_MESSAGE = 4096
+const SILENT_MS = 30_000
 const utf8 = new TextEncoder()
+
+const sortedFields = (fields: readonly string[] | undefined) => fields === undefined ? undefined : [...new Set(fields)].sort()
+const entryKey = (path: string, fields: readonly string[] | undefined) => fields === undefined ? path : `${path}\n${JSON.stringify(fields)}`
+
+function unpacked(data: unknown): Promise<string | undefined> {
+  const bytes = data instanceof ArrayBuffer || data instanceof Blob || ArrayBuffer.isView(data) ? new Response(data as BodyInit).body : null
+  if (bytes === null) return Promise.resolve(undefined)
+  return new Response(bytes.pipeThrough(new DecompressionStream("deflate-raw"))).text().catch(() => undefined)
+}
 
 export class LiveClient {
   readonly #options: LiveOptions
@@ -90,6 +122,10 @@ export class LiveClient {
   #pending = false
   #generation = 0n
   #timer: unknown = null
+  #watch: unknown = null
+  #heard = 0
+  #point: LivePoint | undefined
+  #reading: Promise<void> | null = null
 
   constructor(options: LiveOptions) {
     this.#options = options
@@ -99,20 +135,39 @@ export class LiveClient {
     return this.#state
   }
 
-  snapshot(path: string): LiveSnapshot | undefined {
-    return this.#entries.get(path)?.last
+  get current(): LivePoint | undefined {
+    return this.#point
   }
 
-  refusal(path: string): LiveRefusal | undefined {
-    return this.#entries.get(path)?.refused
+  snapshot(path: string, fields?: readonly string[]): LiveSnapshot | undefined {
+    return this.#entries.get(entryKey(path, sortedFields(fields)))?.last
+  }
+
+  refusal(path: string, fields?: readonly string[]): LiveRefusal | undefined {
+    return this.#entries.get(entryKey(path, sortedFields(fields)))?.refused
+  }
+
+  renew(token: string): void {
+    if (this.#speaksChanges()) this.#send({ type: "renew", id: "renew", token })
+  }
+
+  retry(): void {
+    if (this.#socket !== null || this.#pending || this.#entries.size === 0) return
+    this.#stopTimer()
+    this.#failures = 0
+    this.#authRetries = 0
+    this.#setState("connecting")
+    this.#ensure()
   }
 
   subscribe(path: string, listener: LiveListener, options?: LiveSubscribeOptions): () => void {
-    let entry = this.#entries.get(path)
+    const fields = sortedFields(options?.fields)
+    const key = entryKey(path, fields)
+    let entry = this.#entries.get(key)
     const isNew = entry === undefined
     if (!entry) {
-      entry = { id: `s${++this.#next}`, path, subscribers: new Set(), last: undefined, refused: undefined }
-      this.#entries.set(path, entry)
+      entry = { id: `s${++this.#next}`, key, path, fields, subscribers: new Set(), held: options?.resume, last: undefined, refused: undefined }
+      this.#entries.set(key, entry)
     }
     const subscriber: Subscriber = { ...options, listener }
     entry.subscribers.add(subscriber)
@@ -140,7 +195,7 @@ export class LiveClient {
       subscribed = false
       held.subscribers.delete(subscriber)
       if (held.subscribers.size > 0) return
-      if (this.#entries.get(held.path) === held) this.#entries.delete(held.path)
+      if (this.#entries.get(held.key) === held) this.#entries.delete(held.key)
       if (this.#byId.get(held.id) === held && this.#byId.delete(held.id)) {
         this.#send({ type: "unsubscribe", id: held.id })
       }
@@ -153,16 +208,41 @@ export class LiveClient {
     this.#pending = false
     this.#failures = 0
     this.#authRetries = 0
-    if (this.#timer !== null) {
-      if (this.#options.schedule === undefined) clearTimeout(this.#timer as ReturnType<typeof setTimeout>)
-      this.#timer = null
-    }
+    this.#stopTimer()
     const socket = this.#socket
     this.#socket = null
     this.#byId.clear()
     socket?.close(1000, "done")
     this.#forgetSnapshots()
+    for (const entry of this.#entries.values()) entry.held = undefined
     this.#setState("idle")
+  }
+
+  #stopTimer() {
+    for (const timer of [this.#timer, this.#watch]) {
+      if (timer !== null && this.#options.schedule === undefined) clearTimeout(timer as ReturnType<typeof setTimeout>)
+    }
+    this.#timer = null
+    this.#watch = null
+  }
+
+  #later(callback: () => void, ms: number): unknown {
+    return (this.#options.schedule ?? ((run: () => void, wait: number) => setTimeout(run, wait)))(callback, ms)
+  }
+
+  #speaksChanges(): boolean {
+    return this.#socket?.protocol === LIVE_CHANGES_PROTOCOL
+  }
+
+  #watchSilence(socket: SocketLike) {
+    this.#watch = this.#later(() => {
+      if (this.#socket !== socket) return
+      if (Date.now() - this.#heard < SILENT_MS) return this.#watchSilence(socket)
+      this.#socket = null
+      this.#watch = null
+      socket.close(4000, "silent")
+      this.#lost(1006)
+    }, SILENT_MS / 3)
   }
 
   #forgetSnapshots() {
@@ -188,7 +268,7 @@ export class LiveClient {
     }
   }
 
-  #send(message: LiveClientMessage) {
+  #send(message: LiveChangesClientMessage) {
     if (this.#socket?.readyState === OPEN) this.#socket.send(JSON.stringify(message))
   }
 
@@ -199,13 +279,20 @@ export class LiveClient {
 
   #sendSubscribe(entry: Entry) {
     if (entry.refused?.code === "live.not_subscribable") return
-    const wire = JSON.stringify({ type: "subscribe", id: entry.id, path: entry.path } satisfies LiveClientMessage)
+    const changes = this.#speaksChanges()
+    const wire = JSON.stringify({
+      type: "subscribe",
+      id: entry.id,
+      path: entry.path,
+      ...changes && entry.fields !== undefined ? { fields: entry.fields } : {},
+      ...changes && entry.held !== undefined ? { since: entry.held.digest } : {},
+    } satisfies LiveChangesClientMessage)
     if (utf8.encode(wire).byteLength > MAX_MESSAGE) {
       const refusal: LiveRefusal = { code: "live.not_subscribable", message: "subscription exceeds the live protocol frame limit" }
       entry.refused = refusal
       const subscribers = [...entry.subscribers]
       queueMicrotask(() => {
-        if (this.#entries.get(entry.path) !== entry || entry.refused !== refusal) return
+        if (this.#entries.get(entry.key) !== entry || entry.refused !== refusal) return
         for (const subscriber of subscribers) {
           if (entry.subscribers.has(subscriber)) subscriber.onRefused?.(refusal)
         }
@@ -240,7 +327,7 @@ export class LiveClient {
   }
 
   #open(url: string) {
-    const connect = this.#options.connect ?? ((target: string) => new WebSocket(target, LIVE_PROTOCOL) as unknown as SocketLike)
+    const connect = this.#options.connect ?? ((target: string) => new WebSocket(target, [LIVE_CHANGES_PROTOCOL, LIVE_PROTOCOL]) as unknown as SocketLike)
     const opened = Result.try(() => connect(url))
     if (Result.isFailure(opened)) {
       this.#lost(1006)
@@ -248,8 +335,12 @@ export class LiveClient {
     }
     const socket = opened.success
     this.#socket = socket
+    this.#reading = null
+    socket.binaryType = "arraybuffer"
     socket.addEventListener("open", () => {
       if (this.#socket !== socket) return
+      this.#heard = Date.now()
+      if (this.#speaksChanges()) this.#watchSilence(socket)
       this.#setState("open")
       for (const entry of this.#entries.values()) this.#sendSubscribe(entry)
     })
@@ -257,45 +348,23 @@ export class LiveClient {
       if (this.#socket === socket) {
         this.#failures = 0
         this.#authRetries = 0
+        this.#heard = Date.now()
       }
     })
     socket.addEventListener("message", (event) => {
-      if (this.#socket !== socket || typeof event.data !== "string") return
-      const decoded = decodeMessage(event.data)
-      if (Option.isNone(decoded)) return
-      const message = decoded.value
-      if (message.type === "refused" && typeof message.code === "string" && typeof message.message === "string") {
-        const id = typeof message.id === "string" ? message.id : null
-        const entry = id !== null ? this.#byId.get(id) : undefined
-        if (id !== null && !entry) return
-        const refusal: LiveRefusal = { code: message.code, message: message.message }
-        if (entry) {
-          const stale = entry.last !== undefined
-          entry.last = undefined
-          entry.refused = refusal
-          this.#rotateSubscription(entry)
-          for (const subscriber of [...entry.subscribers]) {
-            if (stale && entry.subscribers.has(subscriber)) subscriber.onStale?.()
-            if (entry.subscribers.has(subscriber)) subscriber.onRefused?.(refusal)
-          }
-        }
-        this.#options.onRefused?.({ ...refusal, id, path: entry?.path ?? null })
-        return
-      }
-      const entry = typeof message.id === "string" ? this.#byId.get(message.id) : undefined
-      if (!entry || message.type !== "snapshot" || typeof message.status !== "number" || typeof message.digest !== "string") return
-      const frame = parseExactJson(event.data) as { readonly body?: ExactJson } | undefined
-      if (frame === undefined) return
-      const exact = frame.body ?? null
-      const { status, digest, body } = message
-      const refusal = status >= 200 && status < 300 ? null : routeRefusalOf(status, body, () => exact)
-      entry.refused = undefined
-      const snapshot = { status, digest, body, exact, ...refusal === null ? {} : { refusal } }
-      entry.last = snapshot
-      for (const subscriber of [...entry.subscribers]) {
-        if (entry.last !== snapshot || entry.id !== message.id || this.#socket !== socket) break
-        if (entry.subscribers.has(subscriber)) subscriber.listener(snapshot)
-      }
+      if (this.#socket !== socket) return
+      const { data } = event
+      if (typeof data === "string" && this.#reading === null) return this.#read(socket, data)
+      const text = typeof data === "string" ? Promise.resolve(data) : unpacked(data)
+      const reading = Promise.all([text, this.#reading]).then(([message]) => {
+        if (this.#reading === reading) this.#reading = null
+        if (this.#socket !== socket) return
+        if (message !== undefined) return this.#read(socket, message)
+        this.#socket = null
+        socket.close(4000, "unreadable")
+        this.#lost(1006)
+      })
+      this.#reading = reading
     })
     socket.addEventListener("close", (event) => {
       if (this.#socket !== socket) return
@@ -304,8 +373,78 @@ export class LiveClient {
     })
   }
 
+  #read(socket: SocketLike, text: string) {
+    const decoded = decodeMessage(text)
+    if (Option.isNone(decoded)) return
+    const message = decoded.value
+    const seq = typeof message.seq === "number" ? message.seq : undefined
+    const at = typeof message.at === "number" ? message.at : undefined
+    const point = seq === undefined || at === undefined ? undefined : { seq, at }
+    if (message.type === "current") {
+      this.#point = point
+      if (point !== undefined) this.#options.onCurrent?.(point)
+      return
+    }
+    if (message.type === "refused" && typeof message.code === "string" && typeof message.message === "string") {
+      const id = typeof message.id === "string" ? message.id : null
+      const entry = id !== null ? this.#byId.get(id) : undefined
+      if (id !== null && !entry) return
+      const refusal: LiveRefusal = { code: message.code, message: message.message }
+      if (entry) {
+        const stale = entry.last !== undefined
+        entry.last = undefined
+        entry.held = undefined
+        entry.refused = refusal
+        this.#rotateSubscription(entry)
+        for (const subscriber of [...entry.subscribers]) {
+          if (stale && entry.subscribers.has(subscriber)) subscriber.onStale?.()
+          if (entry.subscribers.has(subscriber)) subscriber.onRefused?.(refusal)
+        }
+      }
+      this.#options.onRefused?.({ ...refusal, id, path: entry?.path ?? null })
+      return
+    }
+    const entry = typeof message.id === "string" ? this.#byId.get(message.id) : undefined
+    if (!entry || typeof message.digest !== "string") return
+    const frame = parseExactJson(text) as { readonly body?: ExactJson; readonly ops?: ExactJson } | undefined
+    if (message.type === "change") {
+      const held = entry.held
+      const changed = held === undefined || message.from !== held.digest ? undefined : applyLiveChanges(held, message.ops, frame?.ops)
+      if (held === undefined || changed === undefined) return this.#startAgain(entry)
+      this.#publish(socket, entry, { ...held, ...point, digest: message.digest, body: changed.body, exact: changed.exact })
+      return
+    }
+    if (message.type !== "snapshot" || typeof message.status !== "number") return
+    if (frame === undefined) return
+    const exact = frame.body ?? null
+    const { status, digest, body } = message
+    const refusal = status >= 200 && status < 300 ? null : routeRefusalOf(status, body, () => exact)
+    this.#publish(socket, entry, { status, digest, body, exact, ...point, ...refusal === null ? {} : { refusal } })
+  }
+
+  #publish(socket: SocketLike, entry: Entry, snapshot: LiveSnapshot) {
+    const { id } = entry
+    entry.refused = undefined
+    entry.held = snapshot
+    entry.last = snapshot
+    for (const subscriber of [...entry.subscribers]) {
+      if (entry.last !== snapshot || entry.id !== id || this.#socket !== socket) break
+      if (entry.subscribers.has(subscriber)) subscriber.listener(snapshot)
+    }
+  }
+
+  #startAgain(entry: Entry) {
+    const previous = entry.id
+    entry.held = undefined
+    this.#rotateSubscription(entry)
+    this.#send({ type: "unsubscribe", id: previous })
+    this.#sendSubscribe(entry)
+  }
+
   #lost(code: number) {
     this.#byId.clear()
+    this.#stopTimer()
+    this.#point = undefined
     this.#forgetSnapshots()
     if (this.#entries.size === 0) return this.#setState("idle")
     if (code === 4401) {
@@ -320,9 +459,8 @@ export class LiveClient {
     if (this.#failures >= (this.#options.maxFailures ?? 5)) return this.#setState("unavailable")
     this.#setState("connecting")
     const wait = (this.#options.delay ?? ((attempt: number) => Math.min(30_000, 1000 * 2 ** (attempt - 1))))(this.#failures)
-    const schedule = this.#options.schedule ?? ((callback: () => void, ms: number) => setTimeout(callback, ms))
     const generation = this.#generation
-    this.#timer = schedule(() => {
+    this.#timer = this.#later(() => {
       if (generation !== this.#generation) return
       this.#timer = null
       this.#ensure()

@@ -16,9 +16,9 @@ export type { DiffOptions, ForkOptions, Scenario, ScenarioDiff, ScenarioList, Sc
 export { parseExactJson } from "./exact-json.ts"
 export type { ExactJson } from "./exact-json.ts"
 
-export { LIVE_PROTOCOL, LIVE_UNAVAILABLE, LiveClient, liveSubscriptionIterable } from "./live.ts"
+export { LIVE_CHANGES_PROTOCOL, LIVE_PROTOCOL, LIVE_UNAVAILABLE, LiveClient, liveSubscriptionIterable } from "./live.ts"
 export type {
-  LiveClientMessage, LiveClientRefusal, LiveListener, LiveOptions, LiveRefusal, LiveServerMessage, LiveSnapshot, LiveState, LiveStreamItem,
+  LiveChangesClientMessage, LiveClientMessage, LiveClientRefusal, LiveListener, LiveOptions, LivePoint, LiveRefusal, LiveServerMessage, LiveSnapshot, LiveState, LiveStreamItem,
   LiveSubscribeOptions, SocketLike,
 } from "./live.ts"
 

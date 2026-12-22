@@ -32,6 +32,7 @@ const MAX_HELD_ANSWERS: usize = 64;
 const MAX_LINE_BYTES: usize = 512 * 1_024;
 const MAX_HELD_BYTES: usize = 64 * 1_024 * 1_024;
 const MAX_CACHED_CHANGES: usize = 4;
+const MAX_RECENT_COMMITS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
@@ -47,9 +48,16 @@ pub struct Reply {
     pub body: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub kinds: BTreeSet<String>,
+    pub key: String,
+}
+
 pub trait LiveCell {
     fn now_ms(&self) -> u64;
     fn head(&self) -> u64;
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)>;
     fn ask(&self, question: &Question) -> Reply;
 }
 
@@ -216,14 +224,45 @@ impl Line {
 }
 
 #[derive(Default)]
+struct Recent {
+    from: u64,
+    to: u64,
+    rows: VecDeque<(u64, Written)>,
+}
+
+#[derive(Default)]
 pub struct LiveReads {
     epoch: AtomicU64,
     lines: Mutex<Vec<Arc<Line>>>,
+    recent: Mutex<Recent>,
 }
 
 impl LiveReads {
-    pub fn committed(&self) {
+    pub fn committed(&self, cell: &dyn LiveCell) {
+        let head = cell.head();
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        if recent.to == 0 {
+            recent.from = head.saturating_sub(1);
+            recent.to = recent.from;
+        }
+        let written = cell.written_after(recent.to);
+        recent.rows.extend(written);
+        recent.to = recent.to.max(head);
+        while recent.rows.len() > MAX_RECENT_COMMITS {
+            if let Some((seq, _)) = recent.rows.pop_front() {
+                recent.from = seq;
+            }
+        }
+        drop(recent);
         self.epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn written_after(&self, seq: u64) -> Option<(u64, Vec<Written>)> {
+        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        (seq >= recent.from).then(|| {
+            let rows = recent.rows.iter().filter(|(at, _)| *at > seq);
+            (recent.to, rows.map(|(_, row)| row.clone()).collect())
+        })
     }
 
     #[must_use]
@@ -312,6 +351,43 @@ impl<E: SqlEngine> LiveCell for CellRuntime<E> {
         self.head_commit_seq().unwrap_or(0)
     }
 
+    fn written_after(&self, seq: u64) -> Vec<(u64, Written)> {
+        let Ok(cell) = self.host().cell() else {
+            return Vec::new();
+        };
+        let reader = cell.owner().read();
+        let model = reader.model();
+        let names = model
+            .object_types()
+            .map(|kind| kind.name.as_str())
+            .chain(model.interfaces().map(|kind| kind.name.as_str()))
+            .collect::<Vec<_>>();
+        let receipts = reader
+            .receipts_after(seq, MAX_RECENT_COMMITS)
+            .unwrap_or_default();
+        receipts
+            .into_iter()
+            .flat_map(|receipt| {
+                let at = receipt.body.commit_seq;
+                receipt.body.written.into_iter().map(move |row| (at, row))
+            })
+            .map(|(at, row)| {
+                let kinds = names
+                    .iter()
+                    .filter(|name| model.is_a(&row.object_type, name))
+                    .map(|name| (*name).to_owned())
+                    .collect();
+                (
+                    at,
+                    Written {
+                        kinds,
+                        key: row.key,
+                    },
+                )
+            })
+            .collect()
+    }
+
     fn ask(&self, question: &Question) -> Reply {
         let request = HttpRequest {
             method: "GET".to_owned(),
@@ -333,7 +409,26 @@ struct Subscription {
 pub struct LiveSession {
     changes: bool,
     actor: Option<LocalActor>,
+    glanced: u64,
     subscriptions: BTreeMap<String, Subscription>,
+}
+
+impl Question {
+    fn likely_changed_by(&self, written: &[Written]) -> bool {
+        let Some(route) = self
+            .pathname
+            .strip_prefix("/v1/objects/")
+            .filter(|route| !route.contains('%'))
+        else {
+            return true;
+        };
+        let (kind, key) = route
+            .split_once('/')
+            .map_or((route, None), |(kind, key)| (kind, Some(key)));
+        written
+            .iter()
+            .any(|row| row.kinds.contains(kind) && key.is_none_or(|key| row.key == key))
+    }
 }
 
 #[derive(Deserialize)]
@@ -380,6 +475,7 @@ impl LiveSession {
         Self {
             changes: protocol == Some(CHANGES_PROTOCOL),
             actor,
+            glanced: 0,
             subscriptions: BTreeMap::new(),
         }
     }
@@ -521,10 +617,34 @@ impl LiveSession {
         )]
     }
 
+    pub fn refresh_likely(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
+        let recent = reads.written_after(self.glanced);
+        self.glanced = recent
+            .as_ref()
+            .map_or_else(|| cell.head(), |(head, _)| *head);
+        self.refresh_where(reads, cell, |question| {
+            recent
+                .as_ref()
+                .is_none_or(|(_, written)| question.likely_changed_by(written))
+        })
+    }
+
     pub fn refresh(&mut self, reads: &LiveReads, cell: &dyn LiveCell) -> Vec<Outgoing> {
+        self.refresh_where(reads, cell, |_| true)
+    }
+
+    fn refresh_where(
+        &mut self,
+        reads: &LiveReads,
+        cell: &dyn LiveCell,
+        wanted: impl Fn(&Question) -> bool,
+    ) -> Vec<Outgoing> {
         let mut subscriptions = std::mem::take(&mut self.subscriptions);
         let mut out = Vec::new();
         for (id, subscription) in &mut subscriptions {
+            if !wanted(&subscription.line.question) {
+                continue;
+            }
             out.extend(self.update(reads, cell, id, subscription));
             if out.last() == Some(&EXPIRED) {
                 break;

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
+import { inflateRawSync } from "node:zlib"
 
 const exe = resolve(process.argv[2])
 const writes = Number(process.argv[3] ?? 200)
@@ -69,13 +70,13 @@ async function measure({ base, headers }) {
   const fanout = async (subscriptions, path) => {
     const sockets = []
     let waiting = 0
-    let marker = '"type":"snapshot"'
+    let shows = (text) => text.includes('"type":"snapshot"')
     let settle
     let arrivals = []
     let bytes = []
-    const expect = (count, text) => {
+    const expect = (count, matches) => {
       waiting = count
-      marker = text
+      shows = matches
       arrivals = []
       bytes = []
       return new Promise((ok, fail) => {
@@ -86,16 +87,18 @@ async function measure({ base, headers }) {
         }
       })
     }
-    const ready = expect(subscriptions, marker)
+    const ready = expect(subscriptions, shows)
     for (let from = 0; from < subscriptions; from += perSocket) {
       const socket = new WebSocket(base.replace("http:", "ws:") + "/v1/subscribe" + query, {
         headers,
-        protocols: ["norn.live.v1"],
+        protocols: ["norn.live.v2"],
       })
+      socket.binaryType = "nodebuffer"
       sockets.push(socket)
       socket.onmessage = ({ data }) => {
-        if (!data.includes(marker)) return
-        arrivals.push(now())
+        const arrived = now()
+        if (!shows(typeof data === "string" ? data : inflateRawSync(data).toString())) return
+        arrivals.push(arrived)
         bytes.push(Buffer.byteLength(data))
         if (--waiting === 0) settle()
       }
@@ -112,7 +115,8 @@ async function measure({ base, headers }) {
     for (let write = 0; write < writes; write++) {
       await Bun.sleep(5 + (write % 7))
       quantity += 1
-      const updated = expect(interested, '"quantity":' + quantity)
+      const wanted = quantity
+      const updated = expect(interested, (text) => text.includes('"quantity"],"value":' + wanted) || text.includes('"quantity":' + wanted))
       const began = now()
       await act("count", key(0), quantity)
       confirmed.push(now() - began)
