@@ -48,8 +48,11 @@ export async function seedReport(ui:Controls) {
   const {name} = route(owner)
   const ns = space, base = ns+"/object/"+name
   if (!outline.some(r => r.id === ns))
-    await edit(ui,"+","save",{namespace:ns,...object.domain,access:"__new__",accessId:"reports",readerRoles:"report_reader"})
+    await edit(ui,"+","save",{namespace:ns,...object.domain,access:"__new__",accessId:"reports"})
   await edit(ui,ns+"/object/+","save",{name})
+  const saved = await ui.submit(await ui.view("domain/"+ns,"security","+role"),"create-role",{label:"Report reader",key:"report_reader"})
+  if (!saved.ok) throw Error(saved.message)
+  await edit(ui,ns,"save",{readerRoles:"report_reader"})
   for (const anchor of object.anchors ?? []) await edit(ui,base+"/implements/+","create",{interface:anchor})
   const fields = brief.filter(c => c.kind === "field" && c.owner === owner && c.type)
   for (const field of [...fields.filter(f => !f.type!.currencySource),...fields.filter(f => f.type!.currencySource)]) {

@@ -1,3 +1,4 @@
+import { panelWithZoneCatalog } from "./studio-zones.ts"
 import { allowedEndpoints } from "./studio-permissions.ts"
 import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
 import { projectWidgets } from "./view-access.ts"
@@ -20,6 +21,7 @@ import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { openStudioStore } from "./studio-store.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
+import { accessRelation, type AccessRelation } from "../exact/access-relation.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
 import type { StudioSession } from "./studio-session.ts"
 
@@ -32,7 +34,7 @@ type Runtime = {
 }
 
 type Trial = Installation & {
-  stamp:string; id:string; person:Person; origin:string; financePolicy:FinancePolicyReader
+  stamp:string; id:string; person:Person; origin:string; financePolicy:FinancePolicyReader; relation:AccessRelation
   timer: ReturnType<typeof setTimeout>; close:() => Promise<void>
 }
 
@@ -172,7 +174,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         capture:async request=>{
           const actor=session.user.id
           const roles=assignedRoles(request.live.blueprint,actor)
-          const allowed=allowedEndpoints(request.live.blueprint,roles,store.publishedFinance())
+          const allowed=allowedEndpoints(request.live.blueprint,roles,store.publishedRelation(),store.publishedFinance())
           const read=async (type:string)=>{
             if (!allowed("/v1/objects/"+type) || !await current()) throw Error("Input unavailable")
             const page=await readRows(async path=>{
@@ -212,7 +214,8 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         await runInDraft(stamp,compiled,async trial => {
           await stop(pin)
           if (closing) throw Error("The workspace is closing.")
-          trials.set(pin,{stamp,id:randomUUID(),person,...trial,financePolicy:installedFinance(trial.blueprint,JSON.parse(compiled.artifacts)),timer:timer(pin)})
+          trials.set(pin,{stamp,id:randomUUID(),person,...trial,financePolicy:installedFinance(trial.blueprint,JSON.parse(compiled.artifacts)),
+            relation:accessRelation(JSON.parse(compiled.artifacts)),timer:timer(pin)})
         })
       },
       decision:async (stamp,appId,cases) => {
@@ -257,14 +260,15 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const {blueprint,pages} = test ?? live
     const release = test ? "test-" + test.id : "live-" + live.revision + "-" + live.digest
     const roles = assignedRoles(blueprint,person.id)
-    const assigned = assignedApps({blueprint,pages},person.id)
+    const relation = test?.relation ?? store.publishedRelation()
+    const assigned = assignedApps({blueprint,pages},person.id,relation)
     const cashObjects=blueprint.objects.filter(object=>object.kind==="cash-count" && roles.includes(dutyOf(object,"supervisor")))
     const assignees=cashObjects.length ? people.filter(candidate=>candidate.id!==person.id &&
       cashObjects.some(object=>assignedRoles(blueprint,candidate.id).includes(dutyOf(object,"cashier")))) : []
     const policy=test?.financePolicy ?? store.publishedFinance()
     const receivables=blueprint.objects.find(object=>object.kind==="receivables")
     const timezone=receivables ? policy(receivables).timezone : "UTC"
-    const allowed=allowedEndpoints(blueprint,roles,policy,assigned.pages)
+    const allowed=allowedEndpoints(blueprint,roles,relation,policy,assigned.pages)
     const visible=assigned.pages.map(page=>projectWidgets(page,view=>allowed("/v1/views/"+view)))
     const viewPages=test ? [] : store.reportPages(roles)
     return { person,roles,editor,assignees,catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
@@ -278,7 +282,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
     const view = studioEditor({dir,editor,people,store,current,test,native:admitted,financePolicy:store.financePolicy},
       {app:param("app"),section:param("section"),item:param("item")})
-    if (!body) return view.panel
+    if (!body) return panelWithZoneCatalog(view.panel,url.searchParams.get("zones"))
     let command
     try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
     catch { throw Error("Invalid Studio action.") }

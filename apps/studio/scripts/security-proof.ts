@@ -68,7 +68,8 @@ export async function securityProof(users: { alex: Session; sam: Session; kim: S
   await alex.run("security", "policy:audit", "save", {
     ["act:duty_auditor:" + namespace + ".approve"]: "yes", "reveal:duty_auditor:account_number": "yes",
   }, app)
-  await alex.run("separation", "+", "save", { action: namespace + ".approve", rule: "makerChecker", field: "created_by" }, app)
+  await alex.run("separation", "+", "choose", { action: namespace + ".approve" }, app)
+  await alex.run("separation", "new:" + namespace + ".approve", "save", { rule: "makerChecker", field: "created_by" }, app)
   await alex.run("people", "+", "save", { user: "pat", duty: "duty_auditor" }, app)
   await alex.run("people", "+", "save", { user: "sam", duty: "duty_auditor" }, app)
   const matrix = (await alex.get("security", "@", app)).matrices[0]

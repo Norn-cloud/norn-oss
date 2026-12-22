@@ -256,6 +256,8 @@ bun -e '
           if (configured.split(mark).length !== 2) throw Error("Unexpected Work origin")
           writeFileSync(tmp, configured.replace(mark, "const operationsOrigin: string = " + JSON.stringify(origin)))
         } else writeFileSync(tmp, configured)
+      } else if (file === "behavior-locale.ts") {
+        writeFileSync(tmp, readFileSync(source, "utf8").replace("../scripts/exact-strings.ts", "./studio-strings.ts"))
       } else if (file === "dashboard.ts" || file === "objects.ts" || file === "installed.ts" || file === "installed-views.ts" || file === "review-input.ts" || file === "work-session.ts") {
         const module = readFileSync(source, "utf8").replace("../src/lib/exact.ts", "./exact.ts")
         if (file === "installed.ts" && module.split(live).length !== 2) throw Error("Unexpected action origin")
@@ -299,9 +301,12 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts behavior-locale.ts access-matrix.ts access-relation.ts record-model.ts studio-client.ts studio-zones.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
+if [[ $EXACT_STUDIO_MODE == sweep-work || ( $mode == pack && ${EXACT_SWEEP_BINDINGS:-0} == 1 ) ]]; then
+  bun "$source_dir/../scripts/sweep-bindings.ts"
+fi
 if [[ "$mode" == pack ]]; then
 
   generation=$(mktemp -d "$home/build.XXXXXXXX")

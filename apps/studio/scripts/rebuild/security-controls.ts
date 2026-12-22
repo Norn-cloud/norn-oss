@@ -133,14 +133,20 @@ export async function authorAccess(ui: Controls, { access, markings }: PolicyCon
         })
   }
   await edit("security", item, "save", choices)
+  const separate = async (action: string, data: Record<string, string>, binding?: string) => {
+    const item = await edit("separation", "+", "choose", { action })
+    if (item !== "new:" + action) throw Error("Separation opened the wrong action")
+    const panel = await ui.view(app, "separation", item)
+    const choosable = panel.fields.find((f) => f.key === "binding")
+    await edit("separation", item, "save", { ...data, ...(binding && choosable ? { binding } : {}) })
+  }
   for (const maker of access.abac?.makerChecker ?? [])
-    await edit("separation", "+", "save", { action: maker.action, rule: "makerChecker", field: maker.requesterField })
+    await separate(maker.action, { rule: "makerChecker", field: maker.requesterField })
   for (const rule of access.separationOfDuties ?? []) {
-    const data: Record<string, string> = { action: rule.action, rule: rule.kind }
+    const data: Record<string, string> = { rule: rule.kind }
     if (rule.kind !== "independentActor" && rule.lifecycle !== "status")
       throw Error("The typed separation control requires a status lifecycle")
     if (rule.kind === "independentActor") {
-      if (rule.binding) data.binding = rule.binding
       if (
         !rule.actorFields.length ||
         rule.actorFields.length > 8 ||
@@ -153,6 +159,6 @@ export async function authorAccess(ui: Controls, { access, markings }: PolicyCon
       if (rule.approvalActions.length !== 1) throw Error("Prior approval requires a single approval action")
       data.approval = rule.approvalActions[0]!
     }
-    await edit("separation", "+", "save", data)
+    await separate(rule.action, data, rule.kind === "independentActor" ? rule.binding : undefined)
   }
 }

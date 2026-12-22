@@ -63,7 +63,7 @@ test("the merged permissions policy admits exactly the generated and declared gr
   const reported = runScenario(modelProgram(draft.objects, securityLowering(draft)), steps)
   const setup = reported.filter((_, index) => index !== alpha && !attempts.some(item => item.at === index))
   expect(setup.every(item => item.passed)).toBe(true)
-  const outcome = (index: number) => reported[index]!.passed ? "admitted" : /refused \((403|404)\)/.test(reported[index]!.error ?? "") ? "refused" : reported[index]!.error
+  const outcome = (index: number) => reported[index]!.passed ? "admitted" : /refused \(403\)/.test(reported[index]!.error ?? "") ? "refused" : reported[index]!.error
   expect(Object.fromEntries(attempts.map(item => [item.key, outcome(item.at)])))
     .toEqual(Object.fromEntries(attempts.map(item => [item.key, admitted.has(item.key) ? "admitted" : "refused"])))
   expect(outcome(alpha)).toBe("admitted")

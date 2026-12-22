@@ -48,7 +48,9 @@ function growth(before:Counts,after:Counts) {
   return errors
 }
 
-export function checkFindings(file:string|undefined,out:string,rows:{findings:{kind:string,source:string}[]}[],write:boolean) {
+const chromeRules = new Set(["collapsed-space","duplicate-title","unnamed-control","untranslated-chrome"])
+
+export function checkFindings(file:string|undefined,out:string,rows:{findings:{kind:string,source:string}[]}[],write:boolean,chromeFile?:string) {
   const counts = new Map<string,number>()
   for (const row of rows) for (const {kind,source} of row.findings) {
     const key = kind+" · "+source
@@ -57,8 +59,22 @@ export function checkFindings(file:string|undefined,out:string,rows:{findings:{k
   const observed = Object.fromEntries([...counts].sort(([a],[b]) => a.localeCompare(b,"en")))
   const json = JSON.stringify(observed,null,2)+"\n"
   writeFileSync(join(out,"findings.json"),json)
-  const {budget,previous} = file ? baseline<Counts>(file) : {budget:undefined,previous:undefined}
-  const limits = budget ?? {}
+  const files = chromeFile ? [file,chromeFile] : [file]
+  const limits:Counts = Object.create(null)
+  const errors:string[] = []
+  const updates = new Map<string,Counts>()
+  for (const path of files) {
+    const {budget,previous} = path ? baseline<Counts>(path) : {budget:undefined,previous:undefined}
+    const belongs = (key:string) => !chromeFile || chromeRules.has(key.split(" · ")[0]!) === (path === chromeFile)
+    const actual = Object.fromEntries(Object.entries(observed).filter(([key]) => belongs(key)))
+    for (const key of Object.keys(budget ?? {})) if (!belongs(key)) errors.push("Misplaced "+key+" in "+path)
+    if (previous) errors.push(...growth(previous,budget ?? {}))
+    if (previous && !budget) errors.push("Missing findings budget "+path)
+    if (budget || previous || !write || !path) errors.push(...growth(budget ?? {},
+      Object.fromEntries(Object.entries(actual).filter(([key]) => !key.startsWith("untranslated-chrome · ")))))
+    Object.assign(limits,budget)
+    if (path) updates.set(path,actual)
+  }
   const table = ["| Rule | Component | Allowed | Found | Delta |","|---|---|---:|---:|---:|"]
   for (const key of [...new Set([...Object.keys(limits),...counts.keys()])].sort()) {
     const allowed = limits[key] ?? 0, found = counts.get(key) ?? 0
@@ -68,29 +84,68 @@ export function checkFindings(file:string|undefined,out:string,rows:{findings:{k
   const summary = table.join("\n")+"\n"
   console.log(summary)
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY,summary)
-  const errors = previous ? growth(previous,limits) : []
-  if (previous && !budget) errors.push("Missing findings budget "+file)
-  if (budget || previous || !write || !file) errors.push(...growth(limits,observed))
-  if (file && write && !errors.length) writeFileSync(file,json)
+  if (write && !errors.length) for (const [path,actual] of updates)
+    writeFileSync(path,JSON.stringify(actual,null,2)+"\n")
   return errors
 }
 
-export function checkBudget(file:string, out:string, observations:{group:string,ms?:Timing}[]) {
+export const repetitions = 3
+type Field = keyof Timing
+type Metric = {values:number[],median:number,min:number,max:number,limit?:number}
+export type Summary = Partial<Record<Field,Metric>>
+export type Timings = Record<string,Summary>
+
+export function summarize(samples:Timing[],limits:Timing = {}) {
+  const median:Timing = {}
+  const metrics:Summary = {}
+  const fields = Object.keys(samples[0] ?? {}) as Field[]
+  for (const field of fields) {
+    const values = samples.map(sample => sample[field]!)
+    assert.equal(values.length,repetitions)
+    assert(values.every(value => Number.isFinite(value) && value >= 0))
+    const sorted = [...values].sort((a,b) => a-b)
+    const middle = sorted[Math.floor(values.length/2)]!
+    median[field] = middle
+    metrics[field] = {values,median:middle,min:sorted[0]!,max:sorted.at(-1)!,
+      ...(limits[field] === undefined ? {} : {limit:limits[field]})}
+  }
+  return {median,metrics}
+}
+
+export function checkBudget(file:string|undefined, out:string, observations:{group:string,samples?:Timing[]}[]) {
+  const groups = new Map<string,Timing[]>()
+  for (const {group,samples} of observations) {
+    if (!samples || samples.length !== repetitions) continue
+    const peaks:Timing[] = groups.get(group) ?? Array.from({length:repetitions},() => ({}))
+    for (const [i,ms] of samples.entries()) {
+      const peak = peaks[i]!
+      for (const field of Object.keys(ms) as Field[]) peak[field] = Math.max(peak[field] ?? 0,ms[field]!)
+    }
+    groups.set(group,peaks)
+  }
+  const {budget = {},previous = {}} = file ? baseline<Budget>(file) : {}
   const observed:Budget = Object.create(null)
-  for (const {group,ms} of observations) {
-    if (!ms) continue
-    const peak = observed[group] ??= {}
-    for (const field of Object.keys(ms) as (keyof Timing)[])
-      peak[field] = Math.max(peak[field] ?? 0,ms[field]!)
+  const timings:Timings = Object.create(null)
+  for (const [key,peaks] of groups) {
+    const {median,metrics} = summarize(peaks,budget[key])
+    observed[key] = median
+    timings[key] = metrics
   }
   writeFileSync(join(out,"observed.json"),JSON.stringify(observed,null,2)+"\n")
-  const {budget = {},previous = {}} = baseline<Budget>(file)
-  return [...tighten(previous,budget),...tighten(budget,observed),
-    ...Object.keys(observed).filter(k => !Object.hasOwn(budget,k)).map(k => "Unbudgeted " + k)]
+  writeFileSync(join(out,"timings.json"),JSON.stringify(timings,null,2)+"\n")
+  const errors = file ? [...tighten(previous,budget),...tighten(budget,observed),
+    ...Object.keys(observed).filter(k => !Object.hasOwn(budget,k)).map(k => "Unbudgeted " + k)] : []
+  return {timings,errors}
 }
 
 export function testBudget() {
   const limits = {clipped:3}
+  const samples = [{stable:20},{stable:900},{stable:10}]
+  const result = summarize(samples,{stable:20})
+  assert.deepEqual(result.metrics.stable,{values:[20,900,10],min:10,max:900,median:20,limit:20})
+  assert.deepEqual(tighten({page:{stable:20}},{page:result.median}),[])
+  assert.equal(tighten({page:{stable:19}},{page:result.median}).length,1)
+  assert.throws(() => summarize(samples.slice(1)))
   assert.deepEqual(growth(limits,{clipped:2}),[])
   assert.deepEqual(growth(limits,{}),[])
   assert.equal(growth(limits,{clipped:4}).length,1)

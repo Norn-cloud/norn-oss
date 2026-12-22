@@ -24,9 +24,9 @@ type Body = { lets: { id: number; op: Op }[]; result: number }
 type Rule = { program: { params: { name: string }[]; body: Body } }
 type Target = {
   domain?: { namespace: string; access: string }
-  access?: { policyId: string; roles?: string[] }
   object?: {
     name: string
+    implements?: string[]
     lifecycle?: { initial: string; states: string[] }
     properties: Record<string, { type: ValueType }>
   }
@@ -86,13 +86,10 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
     if (t?.domain) {
       const ns = t.domain.namespace
       const access = t.domain.access
-      const readers = targets.find((entry) => entry?.access?.policyId === access)?.access?.roles
       if (access?.startsWith(ns + "."))
         for (const row of rows)
-          if (row.kind === "object" && row.domain && row.owner.slice(0, row.owner.lastIndexOf(".")) === ns) {
+          if (row.kind === "object" && row.domain && row.owner.slice(0, row.owner.lastIndexOf(".")) === ns)
             row.domain.accessId = access.slice(ns.length + 1)
-            if (readers?.length) row.domain.readerRoles = readers.join(",")
-          }
       for (const r of t.refusals ?? [])
         add(find("refusal", r.code), ns + "/refusal/+", { id: short(r.code), status: r.category })
     }
@@ -100,6 +97,13 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
       const { name, lifecycle } = t.object
       const ns = name.slice(0, name.lastIndexOf("."))
       const owner = short(name)
+      const observation = find("observation", name)
+      if (
+        observation &&
+        t.object.implements?.includes("source.Synced") &&
+        find("object", name)?.anchors?.includes("source.Synced")
+      )
+        observation.via = { kind: "object", key: name }
       if (lifecycle) {
         add(find("lifecycle", name), ns + "/lifecycle/+/" + owner, {
           id: "flow_" + owner.toLowerCase(),
@@ -146,7 +150,7 @@ export function declarationControls(rows: Construct[], artifacts: Artifact[]) {
       })
     for (const command of a.commands ?? []) {
       const { fields, ...values } = command
-      add(action, base + "/commands/+", {
+      add(find("connector", command.connector), base + "/commands/+", {
         ...values,
         fields: Object.entries(fields ?? {})
           .map(([k, v]) => k + "=" + v)

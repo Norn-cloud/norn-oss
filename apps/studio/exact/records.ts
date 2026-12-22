@@ -4,6 +4,7 @@ import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
 import type { WorkAccess } from "./studio-boundary.ts"
+import type { AccessRelation, Condition } from "./access-relation.ts"
 
 const actor = (value: unknown) => typeof value === "string" && value.startsWith("user:") ? value.slice(5) : ""
 const rawText = (value: unknown) => typeof value === "string" ? value : ""
@@ -77,6 +78,33 @@ export function recordAccess(object: Pick<CompanyObject,"source"|"model"|"bindin
       })),
     ],
   }
+}
+
+const requester = (condition: Condition) => !("raw" in condition) && condition.principal && condition.op === "ne" && condition.value === "subject_id" ? condition.field : ""
+
+export function relationAccess(source: string, relation: AccessRelation): WorkAccess | undefined {
+  const runs = new Map<string, AccessRelation["grants"]>()
+  for (const grant of relation.grants) if (grant.capability === "run" && grant.namespace === source)
+    runs.set(grant.target, [...runs.get(grant.target) ?? [], grant])
+  const grants = new Map<string, WorkAccess["grants"][number]>()
+  const separate: { action: string; fields: string[] }[] = []
+  for (const [action, held] of runs) {
+    const apart = held[0]!.conditions.map(requester).filter(field => field && held.every(grant => grant.conditions.some(item => requester(item) === field)))
+    const independent = relation.constraints.flatMap(constraint => {
+      if (constraint.kind !== "separation" || constraint.target !== action) return []
+      const rule: unknown = JSON.parse(constraint.detail)
+      return typeof rule === "object" && rule !== null && "kind" in rule && rule.kind === "independentActor" && "actorFields" in rule &&
+        Array.isArray(rule.actorFields) ? rule.actorFields.filter((field): field is string => typeof field === "string") : []
+    })
+    const fields = [...new Set([...apart, ...independent])]
+    if (fields.length) separate.push({ action, fields })
+    for (const grant of held) {
+      const rest = grant.conditions.filter(item => !apart.includes(requester(item)))
+      const when = rest.flatMap(item => "raw" in item || item.principal || item.op !== "eq" ? [] : [{ field: item.field, equals: item.value }])
+      if (when.length === rest.length) grants.set(JSON.stringify([grant.role, action, when]), { role: grant.role, action, when })
+    }
+  }
+  return grants.size || separate.length ? { source, grants: [...grants.values()], separate } : undefined
 }
 
 function declared(app: AppDesign, access: WorkAccess | undefined, context: WorkContext, key: string, values?: Record<string, unknown>) {

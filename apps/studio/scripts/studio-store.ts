@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite"
+import { accessRelation } from "../exact/access-relation.ts"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
@@ -31,6 +32,14 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
   const sources=new Set(next.objects.map(object=>object.source))
   for (const object of before.objects) if (!sources.has(object.source))
     throw Error("Keep the published company object "+object.name+" even when no app uses it.")
+}
+
+function keepPublishedPolicies(before:Blueprint,next:Blueprint) {
+  const policies=(project:Blueprint)=>(project.domains ?? []).flatMap(domain=>domain.declarations.filter(item=>item.kind==="policy")
+    .map(item=>({id:domain.namespace+"."+item.id,label:(item.spec as {label?:string}).label ?? item.id})))
+  const kept=new Set(policies(next).map(policy=>policy.id))
+  for (const policy of policies(before)) if (!kept.has(policy.id))
+    throw Error("Policy "+policy.label+" is live, and the cell keeps every installed policy. Remove its grants and reveals instead of deleting it.")
 }
 
 function directChanges(before:Blueprint,next:Blueprint,people:Person[]) {
@@ -71,6 +80,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   const directory = hash(people)
   const financePolicy=createFinancePolicyReader(dir)
   let publishedFinance=installedFinance(blank(),[])
+  let publishedRelation=accessRelation([])
   let publishedReports:ReportIndex|undefined
   const decode = (row: Row): LiveVersion => {
     const raw = JSON.parse(row.content)
@@ -175,6 +185,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       checkAccessChange(current.project,project,editor)
       checkBlueprint(project,people)
       if (typeof input !== "number") checkAddresses(current.project,project)
+      if (typeof input !== "number") keepPublishedPolicies(live.blueprint,project)
       const content = JSON.stringify(decodeBlueprint(project))
       if (Buffer.byteLength(content) > 400_000) throw Error("This draft is too large to save.")
       db.query("INSERT OR REPLACE INTO draft VALUES (?,?,?,?)").run(editor.id,current.base,randomUUID(),content)
@@ -230,6 +241,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
         throw Error("Studio and the cell disagree about the active definitions. Check the installed release.")
       const reportsAtRelease=reports?.(target,installed.artifacts,value.receipt,value.pages)
       publishedFinance=installedFinance(value.blueprint,scoped(target,installed.artifacts))
+      publishedRelation=accessRelation(scoped(target,installed.artifacts))
       publishedReports=reportsAtRelease
     }
     if (row) {
@@ -305,7 +317,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const confirmed=await native("plan",compiled.artifacts,plan.baseVersion,{impactContext,expectedSnapshot:plan.impactSnapshot})
     if (!isDeepStrictEqual(confirmed,plan)) throw Error("The reviewed inputs changed. Check the release again.")
     assertCurrent(editor,stamp)
-    const capabilities=dutyChanges(live.blueprint,project,publishedFinance,compiled,live.pages,{before:publishedReports,after:nextReports})
+    const capabilities=dutyChanges(live.blueprint,project,{relation:publishedRelation,finance:publishedFinance},compiled,live.pages,{before:publishedReports,after:nextReports})
     const assignments = objectGrants(project)
     const before = objectGrants(live.blueprint)
     const coverage = project.objects.flatMap(object => {
@@ -377,6 +389,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
           throw Error("The installed definitions differ from the review.")
         commit(value,plan.unchanged)
         publishedFinance=policies
+        publishedRelation=accessRelation(JSON.parse(compiled.artifacts))
         publishedReports=nextReports
       } catch {
         previews.delete(editor.id)
@@ -393,7 +406,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     return () => { writes--; previews.clear() }
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
-  return { active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
+  return { active, financePolicy, publishedFinance:()=>publishedFinance, publishedRelation:()=>publishedRelation, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,
     reviewed:activeReview,revalidate,

@@ -3,7 +3,7 @@ import type { Blueprint, CompanyObject } from "../exact/blueprint.ts"
 import { recordAccess } from "../exact/records.ts"
 import { companyGrants, dutyOf, rolesOf } from "./studio-ontology.ts"
 import type { FinancePolicyReader } from "./studio-finance.ts"
-import { abilities } from "../exact/security-model.ts"
+import type { AccessRelation } from "../exact/access-relation.ts"
 
 export function objectPolicy(object:CompanyObject) {
   const {source,kind,history,bindings,model}=object
@@ -33,9 +33,9 @@ export function objectGrants(project:Blueprint) {
   return grants
 }
 
-export function governedSources(project:Blueprint,user:string) {
+export function governedSources(project:Blueprint,user:string,relation:AccessRelation) {
   const roles=new Set(companyGrants(project).filter(grant=>grant.user===user).map(grant=>grant.duty))
-  return [...new Set(abilities(project).filter(item=>item.source!=="generated" && roles.has(item.role)).map(item=>item.namespace))]
+  return [...new Set(relation.grants.filter(grant=>roles.has(grant.role)).map(grant=>grant.namespace))]
 }
 
 export function objectActions(object:CompanyObject,readPolicy?:FinancePolicyReader) {
@@ -66,29 +66,17 @@ export function readableViews(project:Blueprint,roles:string[],policy:FinancePol
   return views
 }
 
-export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:FinancePolicyReader,assignedPages:readonly WorkPage[]=[]) {
-  const sources=new Set<string>(), actions=new Set<string>()
+export function allowedEndpoints(project:Blueprint,roles:string[],relation:AccessRelation,readPolicy:FinancePolicyReader,assignedPages:readonly WorkPage[]=[]) {
   const assigned=new Set(roles)
-  for (const ability of abilities(project)) if (ability.source!=="generated" && assigned.has(ability.role)) {
-    sources.add(ability.namespace)
-    if (ability.kind==="act") actions.add(ability.target)
-  }
-  for (const object of project.objects) {
-    if (!Object.values(object.bindings).some(role=>assigned.has(role))) continue
-    sources.add(object.source)
-    for (const action of objectActions(object,readPolicy)) if (action.roles.some(role=>assigned.has(role))) actions.add(action.id)
-  }
-  for (const domain of project.domains ?? []) {
-    if (!domain.readerRoles?.some(role=>assigned.has(role))) continue
-    for (const declaration of domain.declarations) if (declaration.kind==="action")
-      actions.add(domain.namespace+"."+declaration.id)
-  }
+  const held=relation.grants.filter(grant=>assigned.has(grant.role))
+  const actions=new Set(held.filter(grant=>grant.capability==="run").map(grant=>grant.target))
+  const reads=new Set(held.filter(grant=>grant.capability==="read").map(grant=>grant.target))
   const views=readableViews(project,roles,readPolicy,assignedPages)
   return (endpoint:string) => {
     if (endpoint.startsWith("/v1/views/")) return views.has(endpoint.slice("/v1/views/".length))
     const action = /^\/v2\/actions\/([a-z0-9_]+(?:\.[a-z0-9_]+)+)(?:\/|$)/.exec(endpoint)
     if (action) return actions.has(action[1]!)
-    const object = /^\/v1\/objects\/([a-z][a-z0-9_]*)\.[A-Z][A-Za-z0-9_]*(?:\/|$)/.exec(endpoint)
-    return !!object && sources.has(object[1]!)
+    const object = /^\/v1\/objects\/((?:[a-z][a-z0-9_]*\.)+[A-Z][A-Za-z0-9_]*)(?:\/|$)/.exec(endpoint)
+    return !!object && reads.has(object[1]!)
   }
 }

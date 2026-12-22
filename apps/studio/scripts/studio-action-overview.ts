@@ -1,10 +1,14 @@
 import { readSecurity } from "../exact/security-model.ts"
+import type { Condition, Grant } from "../exact/access-relation.ts"
+import { draftRelation } from "./studio-compile.ts"
 import type { Blueprint, DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
 import type { Expression } from "../exact/expression.ts"
 import { formatExpression } from "../exact/expression.ts"
 import type { actionSpec } from "./studio-actions.ts"
 import { transitionsFor } from "./studio-laws.ts"
 import { names } from "./studio-form.ts"
+import { behaviorText } from "../exact/behavior-locale.ts"
+import { defaultDuty } from "./studio-ontology.ts"
 
 type Action = ReturnType<typeof actionSpec>
 export function declarationName(decl: DraftDeclaration) {
@@ -39,27 +43,44 @@ function describe(expr: Expression, arabic: boolean): string {
   return formatExpression(expr)
 }
 
-export function actionSummary(project: Blueprint, d: DraftDomain, action: Action, id: string, arabic: boolean) {
+function compiledRelation(dir: string, project: Blueprint) {
+  try {
+    return draftRelation(dir, project)
+  } catch {
+    return undefined
+  }
+}
+
+const canonicalCondition = (c: Condition) => JSON.stringify("raw" in c ? [c.raw] : [c.field, c.op, c.value, c.principal])
+
+export function actionSummary(project: Blueprint, dir: string, d: DraftDomain, action: Action, id: string, arabic: boolean) {
   const text = (en: string, ar: string) => (arabic ? ar : en)
   const list = (items: readonly string[]) => items.join(text(", ", "، "))
   const security = readSecurity(project)
-  const policy = security.policies.find(
-    (p) => p.namespace === d.namespace && p.namespace + "." + p.id === d.access,
-  )?.spec
-  const grants = policy?.grants ?? []
   const actionId = d.namespace + "." + id
-  const label = (role: string) => project.duties.find((d) => d.id === role)?.label || names(role)
-  const roles = grants.length
-    ? grants
-        .filter((g) => g.action === actionId)
-        .map(
-          (g) =>
-            label(g.role) +
-            (g.when?.length
-              ? text(" when ", " عندما ") + g.when.map((x) => x.field + " = " + x.equals).join(text(" and ", " و "))
-              : ""),
-        )
-    : [...new Set([...(d.readerRoles ?? []), ...(policy?.readers ?? [])])].map(label)
+  const label = (role: string) => {
+    const title = project.duties.find((d) => d.id === role)?.label || names(role)
+    const preset = project.objects.some((object) =>
+      ["editor", "reviewer"].some((key) => title === names(key) && role === defaultDuty(object.source, key)),
+    )
+    return arabic && preset ? behaviorText(title, "ar") : title
+  }
+  const relation = compiledRelation(dir, project)
+  const grants = relation?.grants.filter((g) => g.capability === "run" && g.target === actionId) ?? []
+  const requester = (c: Condition) => !("raw" in c) && c.principal && c.op === "ne" && c.value === "subject_id"
+  const hoisted = (c: Condition) => requester(c) && grants.every((g) => g.conditions.some((x) => canonicalCondition(x) === canonicalCondition(c)))
+  const condition = (c: Condition) => {
+    if ("raw" in c) return text("a native condition", "شرط أصلي")
+    if (requester(c)) return c.field + text(" is not you", " ليس أنت")
+    const value = c.principal ? text("your ", "") + c.value : c.value
+    return c.field + (c.op === "eq" ? " = " : " " + (operators[c.op]?.[arabic ? 1 : 0] ?? c.op) + " ") + value
+  }
+  const grantee = (g: Grant) => {
+    const when = g.conditions.filter((c) => !hoisted(c)).map(condition)
+    return label(g.role) + (g.member ? text(" (member)", " (عضو)") : "") +
+      (when.length ? text(" when ", " عندما ") + when.join(text(" and ", " و ")) : "")
+  }
+  const roles = [...new Set([...grants.filter((g) => g.member), ...grants.filter((g) => !g.member)].map(grantee))]
   const needs = action.inputs.map((i) => names(i.name))
   for (const { spec } of security.separations.filter((rule) => rule.action === actionId)) {
     if (spec.rule === "makerChecker" || spec.rule === "independentActor") {
@@ -128,7 +149,7 @@ export function actionSummary(project: Blueprint, d: DraftDomain, action: Action
     )
   const who = roles.length
     ? text("Available to ", "متاح لـ ") + list(roles)
-    : grants.length
+    : relation?.actions.some((a) => a.id === actionId)
       ? text("No role has this action", "لم تُمنح صلاحية هذا الإجراء لأي دور")
       : d.access
         ? text("Access follows ", "تُحدّد الصلاحية وفق ") + d.access

@@ -3,6 +3,8 @@ import { emptyGovernance, projectObjectGovernance } from "../exact/object-govern
 import { projectOntology } from "../exact/objects.ts"
 import { exploreOntology } from "../exact/ontology.ts"
 import { uiLimits } from "../exact/cardinality.ts"
+import { draftRelation } from "../scripts/studio-compile.ts"
+import { definitionsDir, typedAccess } from "./typed-access-fixture.ts"
 
 const contract = await Bun.file(new URL("../exact/object-governance.contract", import.meta.url)).text()
 const artifacts: unknown[] = await Bun.file(new URL("./fixtures/object-governance.definitions.json", import.meta.url)).json()
@@ -59,3 +61,91 @@ test("absent facts stay empty and nothing is invented from names", () => {
   expect([bare.roles, bare.separations, bare.laws, bare.actions, bare.columns]).toEqual([[], [], [], [], []])
   expect(contract).not.toMatch(/sha256|sampleValue|Preview/)
 })
+
+const order = { id: "shop.Order", label: "Order", fields: [{ id: "status", label: "Status" }] }
+const action = (id: string, access: string) => ({ artifact: { artifactId: id + ".action", kind: "action", payload: {
+  actionId: id, access: { artifactId: access + ".policy", version: "1.0.0" },
+  extensions: { "norn.v2/1.0.0": { action: { access, contract: { actionId: id, bindings: [{ mode: "pin", name: "order", objectType: "shop.Order" }] } } } },
+} } })
+const policy = (id: string, members: string[], rules: unknown[], separationOfDuties: unknown[] = []) => ({ artifact: {
+  artifactId: id + ".policy", kind: "policy", payload: { policyId: id, rules, separationOfDuties,
+    extensions: { "norn.v2/1.0.0": { access: { policyId: id, roles: members, separationOfDuties, version: "1.0.0" }, declared: true } } },
+} })
+const rule = (actions: string[], roles: string[], ...conditions: unknown[]) =>
+  ({ actions, resourceType: "shop.Order", allOf: [{ role: { anyOf: roles } }, ...conditions] })
+const notRequester = (name: string) => ({ resource: { name, op: "ne", value: { principalAttribute: "subject_id" } } })
+const allowedOn = (data: ReturnType<typeof projectObjectGovernance>, column: string) =>
+  data.roles.filter(role => role.cells.some(cell => cell.id === column && cell.allowed)).map(role => role.id)
+
+test("only the policy an action names as its access admits it", () => {
+  const data = projectObjectGovernance([
+    action("shop.ship", "shop.main"),
+    policy("shop.main", [], [rule(["shop.ship"], ["packer"])]),
+    policy("shop.other", ["outsider"], [rule(["shop.ship"], ["intruder"], notRequester("created_by"))], [
+      { action: "shop.ship", actorFields: ["created_by"], binding: "order", kind: "independentActor", resourceType: "shop.Order" }]),
+  ], order)
+  expect(allowedOn(data, "shop.ship")).toEqual(["packer"])
+  expect(data.roles.map(role => role.id)).toEqual(["packer"])
+  expect(data.actions.map(row => [row.id, row.policy, row.roles])).toEqual([["shop.ship", "shop.main", "Packer"]])
+  expect(data.actions[0]!.sentence).toBe("Ship changes an existing Order under shop.main; Packer may run it.")
+  expect(data.separations).toEqual([])
+})
+
+test("members of the access policy run every action that names it", () => {
+  const data = projectObjectGovernance([
+    action("shop.ship", "shop.main"), action("shop.pack", "shop.main"), action("shop.audit", "shop.review"),
+    policy("shop.main", ["staff"], [rule(["shop.ship"], ["staff"]), rule(["shop.pack"], ["staff", "packer"])]),
+    policy("shop.review", ["reviewer"], [rule(["shop.audit"], ["reviewer"])]),
+  ], order)
+  expect(allowedOn(data, "shop.ship")).toEqual(["staff"])
+  expect(allowedOn(data, "shop.pack")).toEqual(["packer", "staff"])
+  expect(allowedOn(data, "shop.audit")).toEqual(["reviewer"])
+  const sentence = (id: string) => data.actions.find(row => row.id === id)!.sentence
+  expect(sentence("shop.ship")).toBe("Ship changes an existing Order under shop.main; Staff runs every action through shop.main as a member.")
+  expect(sentence("shop.pack")).toBe("Pack changes an existing Order under shop.main; Staff runs every action through shop.main as a member; Packer may run it.")
+  expect(data.roles.find(role => role.id === "staff")!.sentence)
+    .toBe("Staff may run Pack and Ship. As a member of shop.main it runs every action through that policy.")
+  expect(data.roles.find(role => role.id === "packer")!.sentence).toBe("Packer may run Pack.")
+})
+
+test("an attribute condition is shown wherever the grant is", () => {
+  const data = projectObjectGovernance([
+    action("shop.ship", "shop.main"),
+    policy("shop.main", ["staff"], [rule(["shop.ship"], ["staff"]),
+      rule(["shop.ship"], ["courier"], { resource: { name: "status", op: "eq", value: "packed" } })]),
+  ], order)
+  const courier = data.roles.find(role => role.id === "courier")!
+  expect(courier.cells.find(cell => cell.id === "shop.ship")).toEqual({ id: "shop.ship", allowed: true, condition: "only when status is packed" })
+  expect(courier.sentence).toBe("Courier may run Ship only when status is packed.")
+  expect(data.roles.find(role => role.id === "staff")!.cells.find(cell => cell.id === "shop.ship")!.condition).toBe("")
+  expect(data.actions[0]!.sentence).toBe(
+    "Ship changes an existing Order under shop.main; Staff runs every action through shop.main as a member; Courier may run it only when status is packed.")
+  expect(data.actions[0]!.roles).toBe("Courier (only when status is packed), Staff")
+})
+
+test("independent actor rules on different bindings of one action are all shown", () => {
+  const data = projectObjectGovernance([
+    action("shop.ship", "shop.main"),
+    policy("shop.main", ["staff"], [rule(["shop.ship"], ["staff"])], [
+      { action: "shop.ship", actorFields: ["created_by"], binding: "order", kind: "independentActor", resourceType: "shop.Order" },
+      { action: "shop.ship", actorFields: ["packed_by"], binding: "parcel", kind: "independentActor", resourceType: "shop.Order" }]),
+  ], order)
+  expect(data.separations.map(rule => [rule.id, rule.sentence])).toEqual([
+    ["independentActor:shop.ship:order", "Ship must be done by someone other than the person recorded in created by on order."],
+    ["independentActor:shop.ship:parcel", "Ship must be done by someone other than the person recorded in packed by on parcel."],
+  ])
+})
+
+test("a compiled typed member runs every admitted action and a conditional grant shows its condition", () => {
+  const data = projectObjectGovernance([], { id: "depot.Parcel", label: "Parcel", fields: [{ id: "code", label: "Code" }] },
+    draftRelation(definitionsDir, typedAccess()))
+  const cell = (role: string, column: string) => data.roles.find(item => item.id === role)?.cells.find(item => item.id === column)
+  expect(cell("duty_clerk", "depot.approve")).toEqual({ id: "depot.approve", allowed: true, condition: "" })
+  expect(cell("duty_clerk", "depot.ship")).toEqual({ id: "depot.ship", allowed: true, condition: "" })
+  expect(cell("duty_auditor", "depot.approve")).toEqual({ id: "depot.approve", allowed: true, condition: "only when code is open" })
+  expect(cell("duty_auditor", "depot.ship")!.allowed).toBe(false)
+  expect(data.roles.find(item => item.id === "duty_clerk")!.sentence)
+    .toBe("Duty clerk may read Parcel and run Approve and Ship. As a member of depot.reader it runs every action through that policy.")
+  expect(data.actions.find(item => item.id === "depot.approve")!.sentence).toBe(
+    "Approve changes an existing Parcel under depot.reader; Duty clerk runs every action through depot.reader as a member; Duty auditor may run it only when code is open.")
+}, 60_000)

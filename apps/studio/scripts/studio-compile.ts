@@ -8,15 +8,16 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Norn } from "@norn/authoring/v2"
 import { appIcon, type AppDesign, type CompanyObject, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
-import { recordPage, recordsAdapter } from "../exact/records.ts"
+import { recordPage, recordsAdapter, relationAccess } from "../exact/records.ts"
 import { interaction, workQueue, type WorkPage } from "../exact/work-pages.ts"
 import { applyTemplateRules, templateCondition } from "./studio-template-limits.ts"
 import { bindFinanceAccess } from "./studio-finance.ts"
 import { boundFinanceAdapter } from "../exact/finance-adapter.ts"
 import { domainProgram, modelProgram, modelSource } from "./model-source.ts"
 import { securityLowering, typedSecurity } from "./security-source.ts"
-import { isOverlay, workAccess } from "../exact/security-model.ts"
+import { isOverlay } from "../exact/security-model.ts"
 import { hash, type load } from "./screen-admission.ts"
+import { accessRelation, type AccessRelation } from "../exact/access-relation.ts"
 import { checkBlueprint, pack, rolesOf, type Person, type LiveVersion } from "./studio-project.ts"
 import { admitPage, declaredPage } from "./work-admission.ts"
 
@@ -62,8 +63,8 @@ export function checkPackPages(dir:string,project:Blueprint,pages:readonly Pick<
   if (sources.size) throw Error("Unexpected admitted page in the app packs")
 }
 
-function pagesFor(dir: string, blueprint: Blueprint, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
-  const baseAdapter = app.kind === "records" ? recordsAdapter(app,workAccess(blueprint,new Set([app.source]))[0]) : pack(app.kind)
+function pagesFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
+  const baseAdapter = app.kind === "records" ? recordsAdapter(app,relationAccess(app.source,accessRelation(artifacts))) : pack(app.kind)
   const adapter = app.kind === "records" ? baseAdapter : boundFinanceAdapter(baseAdapter,app)
   const name = app.kind === "records" ? "Record" : workModule(dir,app.kind).source
   const plan = pagePlan(dir,app)
@@ -101,7 +102,7 @@ export function installedPages(dir:string,target:Target,release:LiveVersion,cata
   return resolveApps(release.blueprint).flatMap(app => {
     const page = release.pages.find(p => p.id === app.id)
     if (!page) throw Error("Installed app missing its checked page.")
-    return pagesFor(dir,release.blueprint,app,local,catalog.receiptSha256)
+    return pagesFor(dir,app,local,catalog.receiptSha256)
   })
 }
 
@@ -123,8 +124,7 @@ function diagnosticText(text:string) {
   return text.slice(0,480)
 }
 
-export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[]) {
-  checkBlueprint(project,people,true)
+function staged<T>(dir: string, target: Target, project: Blueprint, use: (run: (...args: string[]) => string, staging: string, definitions: ReturnType<typeof load>["artifacts"], compiled: string) => T) {
   const binary = nativeCli()
   const staging = mkdtempSync(join(tmpdir(),"norn-draft-"))
   try {
@@ -157,7 +157,25 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     const definitions = all.filter(definition=>!inheritedInterface(definition) || interfaces.has(definition.artifactId))
     if (definitions.length!==all.length && JSON.stringify(all)!==compiled)
       throw Error("The compiled definitions cannot be submitted without changing values.")
-    const artifacts = definitions.length===all.length ? compiled : JSON.stringify(definitions)
+    return use(run,staging,definitions,definitions.length===all.length ? compiled : JSON.stringify(definitions))
+  } finally { rmSync(staging,{recursive:true,force:true}) }
+}
+
+const relationTarget: Target = { id:"company", environmentId:"dev" }
+const relations = new Map<string,AccessRelation>()
+export function draftRelation(dir: string, project: Blueprint): AccessRelation {
+  const key = hash([dir,project])
+  const known = relations.get(key)
+  if (known) return known
+  const relation = staged(dir,relationTarget,project,(_run,_staging,definitions)=>accessRelation(definitions))
+  if (relations.size >= 32) relations.delete(relations.keys().next().value!)
+  relations.set(key,relation)
+  return relation
+}
+
+export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[]) {
+  checkBlueprint(project,people,true)
+  return staged(dir,target,project,(run,staging,definitions,artifacts) => {
     const file = join(staging,"admitted.json")
     writeFileSync(file,artifacts,{mode:0o600,flag:"wx"})
     const check = JSON.parse(run("check","--artifacts",file,"--foundation","--strict-anchoring","--forbid-structural-duplicates","--json"))
@@ -174,9 +192,9 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     const receipt = String(check.receiptSha256)
     const local=scoped(target,definitions)
     if (local.length!==definitions.length) throw Error("The definitions must belong to this workspace.")
-    const pages = resolveApps(project).flatMap(app => pagesFor(dir,project,app,local,receipt))
+    const pages = resolveApps(project).flatMap(app => pagesFor(dir,app,local,receipt))
     return { artifacts, receipt, pages, report:check }
-  } finally { rmSync(staging,{recursive:true,force:true}) }
+  })
 }
 
 export function impact(live: Blueprint, draft: Blueprint): string[] {

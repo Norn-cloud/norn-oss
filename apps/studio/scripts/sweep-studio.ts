@@ -15,11 +15,14 @@ export function studio(url:string): SweepConfig {
     journeys,
     budget:"sweep-budget.json",
     findingsBudget:"sweep-findings.json",
+    chromeBudget:"sweep-chrome.json",
     leave:leaveSample,
     breakpoints:[819,820,1019,1020],
     async configure(page,locale,theme) {
       const main = page.locator('[data-testid^="rail-"]:visible,[data-testid="switch-spaces"]:visible').first()
       await main.waitFor()
+      if (locale === "ar" && !await page.locator("[data-sweep-text]").count())
+        throw Error("Build Studio with EXACT_SWEEP_BINDINGS=1 before measuring Arabic chrome")
       const expected = locale === "ar" ? "rtl" : "ltr"
       const appearance = () => main.evaluate(el => [getComputedStyle(el).direction,getComputedStyle(el).colorScheme])
       const [dir,color] = await appearance()

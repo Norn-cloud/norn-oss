@@ -23,8 +23,9 @@ export async function installGeometrySources(page:Page, directory = join(import.
   }, sources)
 }
 
-export function detectGeometry(): Finding[] {
+export function detectGeometry() {
   const findings: Finding[] = []
+  const chrome = {latin:0,bound:0,unmarked:0}
   const sources = (window as Window & {studioGeometrySources?:Sources}).studioGeometrySources
   const root = document.documentElement
   const tolerance = 2
@@ -98,6 +99,78 @@ export function detectGeometry(): Finding[] {
   const range = document.createRange()
   const shown = (el:Element) => el.checkVisibility({opacityProperty:true,visibilityProperty:true})
   const overlaps = (a:DOMRect,b:DOMRect) => Math.min(a.bottom,b.bottom) > Math.max(a.top,b.top)
+  const rail = 'nav,[role=navigation],[role=toolbar],[data-exact-sidebar],[data-exact-bar],[data-testid^="rail-"],[data-testid*="toolbar"]'
+  const heading = "h1,h2,h3,h4,h5,h6,[role=heading]"
+  const chromeSelector = [rail,heading,control,'label,header,footer,legend,summary,[role=banner],[role=menu],[role=menuitem],[role=tablist],[role=status],[data-chrome]'].join(",")
+  const data = '[data-user-data],[data-user],[data-identifier],[data-id-value],[data-fixture="data"],[data-content="user"],[translate=no],code,pre,kbd,samp,[contenteditable=true]'
+  const arabic = /^ar(?:-|$)/i.test(navigator.language) || /^ar(?:-|$)/i.test(root.lang)
+  const titles = new Map<string,Element>()
+  const normalized = (s:string) => s.trim().replace(/\s+/g," ").toLowerCase()
+  function visibleRect(el:Element,box:DOMRect) {
+    let l=Math.max(0,box.left), t=Math.max(0,box.top)
+    let r=Math.min(root.clientWidth,box.right), b=Math.min(root.clientHeight,box.bottom)
+    for (let p=el.parentElement; p && p!==root && l<r && t<b; p=p.parentElement) {
+      const css = style(p)
+      if (css.display === "contents" || css.overflow === "visible") continue
+      const bounds = p.getBoundingClientRect()
+      if (css.overflowX !== "visible") { l=Math.max(l,bounds.left); r=Math.min(r,bounds.right) }
+      if (css.overflowY !== "visible") { t=Math.max(t,bounds.top); b=Math.min(b,bounds.bottom) }
+    }
+    return l<r && t<b
+  }
+  function checkTitle(el:HTMLElement,box:DOMRect) {
+    const title = normalized(el.innerText)
+    if (!title || !visibleRect(el,box)) return
+    const first = titles.get(title)
+    if (!first) titles.set(title,el)
+    else if (!first.contains(el) && !el.contains(first) && (first.matches(heading) || el.matches(heading)))
+      report(el,"duplicate-title","Repeats "+label(first)+" · "+title.slice(0,80))
+  }
+  function checkControl(el:HTMLElement) {
+    const named = [el.getAttribute("aria-label"),el.title,el.innerText,
+      ...((el.getAttribute("aria-labelledby") ?? "").split(/\s+/).map(id => document.getElementById(id)?.textContent))]
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)
+      named.push(...Array.from(el.labels ?? [],item => item.innerText))
+    if (el instanceof HTMLInputElement && /^(submit|button|reset)$/.test(el.type)) named.push(el.value)
+    if (named.some(text => text?.trim())) return
+    for (const icon of el.querySelectorAll("img,svg,[data-icon],[data-symbol-source],[role=img]")) {
+      const box = icon.getBoundingClientRect()
+      if (shown(icon) && box.width && box.height && (!(icon instanceof HTMLImageElement) || icon.naturalWidth)) return
+    }
+    if (style(el).backgroundImage === "none" && style(el).maskImage === "none")
+      report(el,"unnamed-control",el.localName+" has no icon or accessible name")
+  }
+  function checkWords(el:HTMLElement,node:Text) {
+    const text = node.data
+    range.selectNodeContents(node)
+    if (!visibleRect(el,range.getBoundingClientRect())) return
+    if (arabic && el.closest(chromeSelector) && !el.closest(data) && /^[\p{Script=Latin}]+(?:\s+[\p{Script=Latin}]+)*$/u.test(text.trim())) {
+      chrome.latin++
+      const marker = el.closest("[data-sweep-text]")?.getAttribute("data-sweep-text")
+      const [kind,file,component,line] = marker?.split(":") ?? []
+      if (!kind) chrome.unmarked++
+      if (kind === "data") chrome.bound++
+      else if (file && component) findings.push({kind:"untranslated-chrome",source:file+":"+component,
+        detail:kind+" line "+line+" · "+text.trim().slice(0,80)})
+      else report(el,"untranslated-chrome",text.trim().slice(0,80))
+    }
+    const font = parseFloat(style(el).fontSize)
+    for (const match of text.matchAll(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/gu)) {
+      const i = match.index
+      range.setStart(node,i)
+      range.setEnd(node,i+1)
+      const space = range.getBoundingClientRect()
+      if (space.width >= font/8) continue
+      range.setStart(node,i-1)
+      range.setEnd(node,i)
+      const left = range.getBoundingClientRect()
+      range.setStart(node,i+1)
+      range.setEnd(node,i+2)
+      const right = range.getBoundingClientRect()
+      if (overlaps(left,right) && visibleRect(el,left) && visibleRect(el,right))
+        report(el,"collapsed-space",label(el)+" space at "+i+" advances "+space.width.toFixed(2)+"px at "+font+"px · "+text.slice(Math.max(0,i-24),i+25))
+    }
+  }
   function checkScroll(el:HTMLElement,box:DOMRect,css:CSSStyleDeclaration) {
     if (!["auto","scroll"].includes(css.overflowX) || el.scrollWidth <= el.clientWidth + tolerance) return
     const left = box.left + el.clientLeft, right = left + el.clientWidth
@@ -157,6 +230,11 @@ export function detectGeometry(): Finding[] {
         !el.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue
     const box = el.getBoundingClientRect()
     if (box.width <= 1 || box.height <= 1) continue
+    if (el.matches(heading) || (box.top < 72 && el.matches("header [data-exact-text],[data-exact-text],[data-screen-title]") &&
+        !el.closest(control+","+rail+","+heading+","+data))) checkTitle(el,box)
+    if (el.matches(control) && el.closest(rail) && visibleRect(el,box)) checkControl(el)
+    for (const node of el.childNodes)
+      if (node instanceof Text && node.data.trim()) checkWords(el,node)
     const start = findings.length
     const content = el.matches(control + ",img,canvas,video,[data-testid],[data-exact-text]")
     const css = style(el)
@@ -174,11 +252,15 @@ export function detectGeometry(): Finding[] {
       if (findings.length !== start) break
     }
   }
-  return findings
+  return {findings,chrome}
 }
 
 export async function testGeometry(page:Page) {
   const cases = [
+    ["collapsed-space",'<div style="font:20px/32px monospace;word-spacing:-11px">Test app</div>'],
+    ["duplicate-title",'<div data-screen-title>My work</div><div role="heading">My work</div>'],
+    ["unnamed-control",'<nav><button style="width:40px;height:40px"></button></nav>'],
+    ["untranslated-chrome",'<div role="toolbar"><button data-sweep-text="key:fixture.contract:Menu:12">Review changes</button></div>'],
     ["hidden-by-scroll",'<div style="width:60px;display:flex;overflow:auto;scrollbar-width:none"><button style="min-width:60px">One</button><button style="min-width:60px">Two</button></div>'],
     ["icon-scale",'<div style="display:flex"><span>Row</span><span data-icon style="width:40px;height:40px"></span></div>'],
     ["header-squeeze",'<div style="display:flex"><div style="width:70px"><strong role="heading" aria-level="1">Orders</strong><div>Sample data</div></div><button>Review</button></div>'],
@@ -192,14 +274,20 @@ export async function testGeometry(page:Page) {
     ["overflowing-text",'<div style="position:relative;width:20px">Account</div>'],
     ["overflowing-control",'<div style="width:20px"><button>Account</button></div>'],
   ] as const
-  const render = async (html:string) => {
-    await page.setContent('<!doctype html><style>body{margin:0;font:16px/24px monospace}</style>' + html)
-    return page.evaluate(detectGeometry)
+  const render = async (html:string,arabic=false) => {
+    await page.setContent('<!doctype html><html '+(arabic ? 'lang="ar" dir="rtl"' : '')+'><style>body{margin:0;font:16px/24px monospace}</style>' + html)
+    return (await page.evaluate(detectGeometry)).findings
   }
   for (const [kind,html] of cases) {
-    const found = await render(html)
+    const found = await render(html,kind === "untranslated-chrome")
     if (!found.some(item => item.kind === kind)) throw Error(kind + " missing for " + html + JSON.stringify(found))
   }
+  deepStrictEqual(await render(`
+    <div role="toolbar"><button aria-label="حفظ"></button><button><svg width="12" height="12"><circle r="4"/></svg></button></div>
+    <button data-identifier>Order</button><button data-user-data>Example Customer</button><button data-sweep-text="data">Sample name</button>
+    <div style="width:40px">Test app</div><div>Source and key</div>
+    <div role="heading">العنوان</div><div role="heading" style="margin-top:110vh">العنوان</div>
+  `,true), [])
   deepStrictEqual(await render(`
     <div style="width:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Account</div>
     <div style="width:20px;overflow:hidden" title="Account">Account</div>

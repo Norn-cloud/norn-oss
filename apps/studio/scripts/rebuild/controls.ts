@@ -28,7 +28,7 @@ export type ViewBrief = {
 export type Construct = {
   security?:PolicyControls; edits?:ControlEdit[]; via?:{kind:Kind;key:string}
   kind:Kind; owner:string; key:string; type?:ValueType; marking?:string
-  domain?:{version:string;scope:string;timezone:string;accessId?:string;readerRoles?:string}; anchors?:string[]
+  domain?:{version:string;scope:string;timezone:string;accessId?:string}; anchors?:string[]
   link?:{target:string;cardinality:string}; series?:{prefix:string;reset:string;pad:string;property:string}
   view?:ViewBrief
 }
@@ -118,7 +118,7 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
   const views=new Set<string>()
   const basis=(c:Construct)=>c.kind==="field" && !c.via && !c.type?.currencySource
   const ordered=[...brief.filter(c=>c.kind==="object"),...brief.filter(basis),
-    ...brief.filter(c=>c.kind==="link"),...brief.filter(c=>c.kind!=="object" && c.kind!=="link" && !basis(c))]
+    ...brief.filter(c=>c.kind==="link"),...brief.filter(c=>c.kind!=="object" && c.kind!=="link" && c.kind!=="seed" && !basis(c)),...brief.filter(c=>c.kind==="seed")]
   for (const construct of ordered) {
     const {owner,kind,key,type,marking}=construct
     const {ns,name,base}=route(owner)
@@ -134,7 +134,7 @@ export async function drive(ui:Controls, brief:readonly Construct[], keepGoing:b
         if (!source?.saved) throw new Missing("missing "+kind+" control")
         result.file=source.file
       } else if (construct.edits?.length) {
-        result.file="apps/studio/scripts/studio-"+(["law","invariant","lifecycle"].includes(kind)?"laws":"actions")+".ts"
+        result.file="apps/studio/scripts/studio-"+(kind==="scenario"?"draft-scenario":["law","invariant","lifecycle"].includes(kind)?"laws":"actions")+".ts"
         for (const {item,values} of construct.edits) {
           const panel=await ui.view("","declarations",item)
           if (panel.section!=="declarations" || panel.item!==item || !available(panel,"save",values))

@@ -36,8 +36,7 @@ function separationMembers(rules: readonly Separation[], catalog: SecurityCatalo
   return { makers, duties }
 }
 
-export function securityLowering(project: Blueprint): SecurityLowering {
-  const security: Security = checkSecurity(project)
+export function securityLowering(project: Blueprint, security: Security = checkSecurity(project)): SecurityLowering {
   const catalogs = new Map(securityCatalogs(project).map(catalog => [catalog.namespace, catalog]))
   const generated = (item: { namespace: string }) => !!catalogs.get(item.namespace)?.generated
   security.policies = security.policies.filter(generated)
@@ -100,15 +99,15 @@ export function securityLowering(project: Blueprint): SecurityLowering {
 const empty = (policy: { spec: { label: string; readers: readonly unknown[]; grants: readonly unknown[]; reveal: readonly unknown[]; declassify: readonly unknown[] } }) =>
   !policy.spec.readers.length && !policy.spec.grants.length && !policy.spec.reveal.length && !policy.spec.declassify.length
 
-export function typedSecurity(project: Blueprint, domains: readonly DraftDomain[]) {
-  const security = checkSecurity(project)
+export function typedSecurity(project: Blueprint, domains: readonly DraftDomain[], security: Security = checkSecurity(project)) {
   const catalogs = new Map(securityCatalogs(project).map(catalog => [catalog.namespace, catalog]))
   const statements: string[] = []
   const prepared = domains.map((domain, index) => {
     const { namespace } = domain
     const own = <T extends { namespace: string }>(items: readonly T[]) => items.filter(item => item.namespace === namespace)
     const policies = own(security.policies), separations = own(security.separations), markings = own(security.markings)
-    const declarations = domain.declarations.filter(item => !(securityKinds as readonly string[]).includes(item.kind))
+    const declarations = domain.declarations.filter(item => !(securityKinds as readonly string[]).includes(item.kind) ||
+      (item.kind === "marking" && markings.some(m => m.id === item.id && m.spec.confidentialOutcomes.length)))
     const objects = domain.objects.map(object => ({ ...object, fields: object.fields.map(field => {
       const marking = markings.find(item => item.spec.fields.some(target => target.object === object.name && target.field === field.name))
       if (!marking) return field
@@ -122,12 +121,11 @@ export function typedSecurity(project: Blueprint, domains: readonly DraftDomain[
       for (const entry of entries) byRole.set(entry.role, [...new Set([...byRole.get(entry.role) ?? [], namespace + "." + entry.marking])])
       return "{ " + [...byRole].map(([role, ids]) => `${quote(role)}: ${list(ids)}`).join(", ") + " }"
     }
-    const attached = new Set<string>()
     let folded = false
     for (const policy of policies) {
       const { spec } = policy
-      if (empty(policy)) throw Error("Policy " + spec.label + " grants nothing. Add a reader, an action or a reveal grant, or delete it.")
       const roles = [...new Set([...spec.readers, ...(policy.id === access ? domain.readerRoles ?? [] : [])])]
+      if (empty(policy) && !roles.length) throw Error("Policy " + spec.label + " grants nothing. Add a member, an action or a reveal grant, or delete it.")
       folded ||= policy.id === access
       const plain = new Map<string, string[]>()
       const rules: string[] = []
@@ -135,10 +133,7 @@ export function typedSecurity(project: Blueprint, domains: readonly DraftDomain[
         if (grant.when?.length) rules.push(`{ roles: [${quote(grant.role)}], actions: [${quote(grant.action)}], resource: { ${grant.when.map(condition => `${quote(condition.field)}: ${quote(condition.equals)}`).join(", ")} } }`)
         else plain.set(grant.role, [...new Set([...plain.get(grant.role) ?? [], grant.action])])
       }
-      const granted = new Set(spec.grants.map(grant => grant.action))
-      const governed = separations.filter(rule => granted.has(rule.action))
-      for (const rule of governed) attached.add(rule.id)
-      const { makers, duties } = separationMembers(governed, catalogs.get(namespace))
+      const { makers, duties } = separationMembers(policy.id === access ? separations : [], catalogs.get(namespace))
       const abac = [...(makers.length ? [`makerChecker: [${makers.join(", ")}]`] : []), ...(rules.length ? [`rules: [${rules.join(", ")}]`] : [])]
       const members = [
         `  id: ${quote(policy.id)},`,
@@ -151,8 +146,6 @@ export function typedSecurity(project: Blueprint, domains: readonly DraftDomain[
       ]
       statements.push(`export const security${index}_${policy.id} = Norn.access(domain${index}, {\n${members.join("\n")}\n})\n`)
     }
-    const loose = separations.find(rule => !attached.has(rule.id))
-    if (loose) throw Error("Separation rule " + loose.id + " applies to " + loose.action + ", which no policy grants. Grant the action in a policy first.")
     return { ...domain, declarations, objects, ...(folded ? { readerRoles: undefined } : {}) }
   })
   return { domains: prepared, statements: statements.join("\n") }

@@ -95,7 +95,7 @@ describe("draft cell preview",() => {
     ])
     d.objects[1]!.fields=d.objects[1]!.fields.filter(f => f.name !== "placed")
     expect(domainProgram([d])).toContain("Agg.sum")
-    const {seeded,results} = await readDraftViews({domains:[d],objects:[],duties:[],apps:[],assignments:[]},d,["totals"],d.declarations[2])
+    const {seeded,results} = await readDraftViews({domains:[d],objects:[],duties:[{id:"store_reader",label:"Store reader"}],apps:[],assignments:[]},d,["totals"],d.declarations[2])
     expect(seeded).toBe(3)
     expect(results.get("totals")).toEqual({ok:true,rows:[{currency:"EGP",total:"10.00",orders:2},{currency:"USD",total:"2.00",orders:1}]})
   },60000)

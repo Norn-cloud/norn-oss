@@ -18,6 +18,7 @@ jobs:
       PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ubuntu24.04-x64
       SWEEP_BASE: ${{ github.event.before || 'HEAD' }}
       EXACT_STUDIO_PREBUILT_ONLY: "1"
+      EXACT_SWEEP_BINDINGS: "1"
       EXACT_CHECKOUT: ${{ github.workspace }}/sdk
       EXACT_PREVIEW_HOME: ${{ github.workspace }}/preview
     steps:

@@ -12,7 +12,9 @@ import type { ReportIndex } from "./installed-reports.ts"
 import type { Compilation, DefinitionsPlan } from "./studio-compile.ts"
 import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
 import { dutyOf, resolveApps, rolesOf } from "./studio-ontology.ts"
-import { objectActions, objectPolicy, readableViews } from "./studio-permissions.ts"
+import { objectPolicy, readableViews } from "./studio-permissions.ts"
+import { principalsOf } from "./access-principals.ts"
+import { accessRelation, constraintChanges, relationChanges, tuples, type AccessRelation, type Capability, type Condition } from "../exact/access-relation.ts"
 import { appsForGrants, assignedRoles, type Installation, type LiveVersion } from "./studio-project.ts"
 
 type Side = "current" | "candidate"
@@ -32,37 +34,55 @@ export type ImpactRuntime = {
   trial:(compiled:Compilation,receipt:string,roles:string[],run:(send:Send)=>Promise<void>)=>Promise<void>
 }
 
-function roleViews(project:Blueprint,policy:FinancePolicyReader,pages:Installation["pages"],reports?:ReportIndex) {
+function roleViews(project:Blueprint,relation:AccessRelation,policy:FinancePolicyReader,pages:Installation["pages"],reports?:ReportIndex) {
   if (!reports?.pages.length && !pages.some(page=>page.widgets?.length)) return []
   const duties=new Set(project.objects.filter(object=>object.kind!=="records").flatMap(object=>Object.values(object.bindings)))
   if (reports?.pages.length) for (const {id} of project.duties) duties.add(id)
   return [...duties].flatMap(role=>{
     const granted=project.objects.flatMap(object=>rolesOf(object)
       .filter(({key})=>dutyOf(object,key)===role).map(({key})=>({source:object.source,role:key})))
-    const assigned=appsForGrants({blueprint:project,pages},granted)
+    const assigned=appsForGrants({blueprint:project,pages},granted,relation)
     const views=readableViews(project,[role],policy,assigned.pages)
     for (const page of reports?.select([role]) ?? []) for (const widget of page.widgets) views.add(widget.view)
     return [...views].map(view=>({role,capability:"view "+view}))
   })
 }
 
-export function dutyChanges(live:Blueprint,project:Blueprint,current:FinancePolicyReader,compiled:Compilation,priorPages:Installation["pages"]=[],
-  reports?:{before:ReportIndex|undefined;after:ReportIndex|undefined}) {
-  const capabilities=(project:Blueprint,policy:FinancePolicyReader,pages:Installation["pages"],reports?:ReportIndex)=>[
-    ...project.objects.flatMap(object=>{
-      const actions=objectActions(object,policy)
-      const readers=object.kind==="records" ? recordAccess(object).read.roles : Object.values(object.bindings)
-      return [...readers.map(role=>({role,capability:"read "+object.source})),
-        ...actions.flatMap(action=>action.roles.map(role=>({role,capability:action.id})))]
-    }),
-    ...(project.domains ?? []).flatMap(domain=>(domain.readerRoles ?? []).flatMap(role=>
-      domain.objects.map(object=>({role,capability:"read "+domain.namespace+"."+object.name})))),
-    ...roleViews(project,policy,pages,reports),
-  ]
-  return compareCapabilities(
-    capabilities(live,current,priorPages,reports?.before),
-    capabilities(project,installedFinance(project,JSON.parse(compiled.artifacts)),compiled.pages,reports?.after),
+export type PriorAccess = { relation:AccessRelation; finance:FinancePolicyReader }
+type DutyChange = { role:string; capability:string; change:"gained"|"lost" }
+
+const verbs:Record<Capability,string>={run:"run",read:"read",reveal:"reveal",declassify:"share"}
+const principal=(id:string)=>id.startsWith("role:") ? id.slice(5) : "person "+id.slice(id.indexOf(":")+1)
+const when=(conditions:readonly Condition[])=>conditions.map(item=>"raw" in item ? "a native condition"
+  : item.principal && item.value==="subject_id" && item.op==="ne" ? "the actor is not "+item.field
+  : item.principal && item.value==="subject_id" && item.op==="eq" ? "the actor is "+item.field
+  : item.field+" "+item.op+" "+(item.principal ? "actor "+item.value : item.value)).join(" and ")
+const scoped=(conditions:readonly Condition[])=>conditions.length ? " only when "+when(conditions) : ""
+
+function accessChanges(before:AccessRelation,live:Blueprint,after:AccessRelation,project:Blueprint):DutyChange[] {
+  const relation=relationChanges(tuples(before,principalsOf(live)),tuples(after,principalsOf(project))).map(({kind,tuple,before}):DutyChange=>{
+    const base=verbs[tuple.capability]+" "+tuple.target
+    const was=before.map(item=>item.length ? when(item) : "always").join(" or ")
+    const capability=kind==="gain" || kind==="lose" ? base+scoped(tuple.conditions)
+      : base+(tuple.conditions.length ? " now only when "+when(tuple.conditions) : " now always")+" (was "+was+")"
+    return {role:principal(tuple.principal),capability,change:kind==="gain" || kind==="loosen" ? "gained" : "lost"}
+  })
+  const constraints=constraintChanges(before,after).map(({kind,constraint}):DutyChange=>({role:constraint.target,
+    capability:(kind==="drop" ? "no longer " : "now ")+(constraint.kind==="guard" ? "checks " : constraint.kind==="marking" ? "marked " : constraint.kind+" ")+(constraint.label || constraint.detail),
+    change:kind==="drop" ? "gained" : "lost"}))
+  return [...relation,...constraints]
+}
+
+export function dutyChanges(live:Blueprint,project:Blueprint,prior:PriorAccess,compiled:Compilation,priorPages:Installation["pages"]=[],
+  reports?:{before:ReportIndex|undefined;after:ReportIndex|undefined}):DutyChange[] {
+  const after=accessRelation(JSON.parse(compiled.artifacts))
+  const views=compareCapabilities(
+    roleViews(live,prior.relation,prior.finance,priorPages,reports?.before),
+    roleViews(project,after,installedFinance(project,JSON.parse(compiled.artifacts)),compiled.pages,reports?.after),
   )
+  const key=(item:DutyChange)=>JSON.stringify([item.role,item.capability,item.change])
+  const unique=new Map([...accessChanges(prior.relation,live,after,project),...views].map(item=>[key(item),item]))
+  return [...unique.values()].sort((a,b)=>a.role<b.role ? -1 : a.role>b.role ? 1 : a.capability<b.capability ? -1 : a.capability>b.capability ? 1 : 0)
 }
 
 function jobs(live:LiveVersion, project:Blueprint, actor:string) {

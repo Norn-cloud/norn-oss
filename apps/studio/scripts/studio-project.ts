@@ -10,7 +10,9 @@ import { checkSurfaces } from "./studio-surfaces.ts"
 import { checkTemplateRules } from "./studio-template-limits.ts"
 import { checkDomains } from "./domain-source.ts"
 import { checkModel, starterModel } from "./model-source.ts"
-import { checkSecurity, securityKinds, workAccess } from "../exact/security-model.ts"
+import { checkSecurity, securityKinds } from "../exact/security-model.ts"
+import type { AccessRelation } from "../exact/access-relation.ts"
+import { relationAccess } from "../exact/records.ts"
 import { checkViews } from "../exact/record-views.ts"
 import { checkVocabulary } from "./studio-vocabulary.ts"
 import { checkBlocks } from "../exact/record-blocks.ts"
@@ -65,13 +67,13 @@ export function assignedRoles(blueprint: Blueprint, user: string) {
   return companyGrants(blueprint).filter(grant => grant.user===user).map(grant => grant.duty).sort()
 }
 
-export function assignedApps(install: Installation, user: string) {
+export function assignedApps(install: Installation, user: string, relation: AccessRelation) {
   const granted=objectGrants(install.blueprint).filter(grant=>grant.user===user)
-  for (const source of governedSources(install.blueprint,user)) if (!granted.some(grant=>grant.source===source)) granted.push({user,duty:"",source,role:""})
-  return appsForGrants(install,granted)
+  for (const source of governedSources(install.blueprint,user,relation)) if (!granted.some(grant=>grant.source===source)) granted.push({user,duty:"",source,role:""})
+  return appsForGrants(install,granted,relation)
 }
 
-export function appsForGrants({blueprint,pages}:Installation, granted:readonly {source:string;role:string}[]) {
+export function appsForGrants({blueprint,pages}:Installation, granted:readonly {source:string;role:string}[], relation: AccessRelation) {
   const sources=new Set(granted.map(grant=>grant.source))
   const visible=blueprint.apps.filter(app=>sources.has(app.source))
   const used=new Set(visible.map(app=>app.source))
@@ -87,7 +89,7 @@ export function appsForGrants({blueprint,pages}:Installation, granted:readonly {
     for (const page of routes) ids.add(page.id)
     return {...shared,surfaces:routes}
   })
-  const access=workAccess(blueprint,used)
+  const access=objects.flatMap(object=>object.kind==="records" ? relationAccess(object.source,relation) ?? [] : [])
   const catalog=decodeStrict(WorkCatalogSchema,{objects,apps,...(access.length ? {access} : {})})
   return {catalog,pages:pages.filter(page=>ids.has(page.id))}
 }
