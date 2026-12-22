@@ -1282,7 +1282,7 @@ export const messages = {
   "Already recorded": "مُسجّل مسبقًا",
   "Original receipt": "الإيصال الأصلي",
   "Accepted · pending": "مقبول · قيد الانتظار",
-  "Sent. You can’t see the result of this one.": "أُرسل الطلب. لا يمكنك الاطلاع على نتيجته.",
+  "Sent. You can’t see the result of this one. Someone who can see it can confirm.": "أُرسل الطلب. لا يمكنك الاطلاع على نتيجته. يمكن لمن يستطيع رؤيتها أن يؤكدها لك.",
   "Not allowed": "غير مسموح",
   "Not accepted": "لم يُقبل",
   "Record changed": "تغيّر السجل",

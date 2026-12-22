@@ -63,7 +63,7 @@ function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: R
 }
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
-const sent = (after: string) => response("sent", "Sent. You can’t see the result of this one.", "", "", after)
+const sent = (after: string) => response("sent", "Sent. You can’t see the result of this one. Someone who can see it can confirm.", "", "", after)
 const unchecked = () => response("unchecked", "Couldn’t check this change, so nothing was submitted. Try again.")
 const stale = () => response("stale", "The record or your access changed. Refresh and review the current details.")
 const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
