@@ -7,7 +7,9 @@ const servers = [
   serve(here + "v3", 4871, p => p.startsWith("/operations/") ? "routes/1.html" : p.startsWith("/orders/") ? "routes/2.html" : null),
   serve(here + "v2", 4872, p => p === "/signin" || p.startsWith("/operations/") || p.startsWith("/orders/") ? "index.html" : null),
 ]
-const sites = { "Exact 3": 4871, "Exact 2": 4872 }
+const pages3 = p => p.startsWith("/operations/") ? "routes/1.html" : p.startsWith("/orders/") ? "routes/2.html" : null
+servers.push(serve(here + "v3b", 4873, pages3))
+const sites = { "Exact 3 with table in TypeScript": 4873, "Exact 3": 4871, "Exact 2": 4872 }
 const report = (label, p) => {
   const self = new Map(), total = new Map(), by = new Map(p.nodes.map(n => [n.id, n])), up = new Map()
   for (const n of p.nodes) for (const c of n.children ?? []) up.set(c, n.id)
@@ -37,7 +39,7 @@ for (let run = 0; run < 21; run++) for (const [site, port] of Object.entries(sit
   cdp.on("Network.responseReceived", e => files.set(e.requestId, e.response.url.replace(/^http:..[^/]*/, "")))
   cdp.on("Network.loadingFinished", e => { bytes += e.encodedDataLength; if (run === 1 && !(files.get(e.requestId) ?? "data:").startsWith("data:")) console.log(site, Math.round(e.encodedDataLength), files.get(e.requestId)) })
   await page.addInitScript(want => { const look = () => { if (new Function("return " + want)()) globalThis.rowsAt = performance.now(); else requestAnimationFrame(look) }; requestAnimationFrame(look) }, rows)
-  const shot = name => run === 0 ? page.screenshot({ path: `${here}shots/${site.replace(" ", "")}-${name}.png` }) : null
+  const shot = name => run === 0 ? page.screenshot({ path: `${here}shots/${site.replaceAll(" ", "")}-${name}.png` }) : null
   try {
     await page.goto(`http://127.0.0.1:${port}/`)
     await page.waitForFunction(() => globalThis.rowsAt)
@@ -76,7 +78,7 @@ for (let run = 0; run < 21; run++) for (const [site, port] of Object.entries(sit
     if (run === 0) { await page.goto(`http://127.0.0.1:${port}/signin`); await page.waitForTimeout(800); await shot("signin") }
   } catch (e) {
     console.log(site, "run", run, e.message.slice(0, 500)); process.exitCode = 1
-    await page.screenshot({ path: `${here}shots/${site.replace(" ", "")}-failed.png` })
+    await page.screenshot({ path: `${here}shots/${site.replaceAll(" ", "")}-failed.png` })
     console.log(await page.evaluate(() => [...document.querySelectorAll("[data-testid]")].map(n => n.dataset.testid).slice(0, 90).join(" ")))
     if (run === 0) { await context.close(); delete sites[site]; continue }
   }
