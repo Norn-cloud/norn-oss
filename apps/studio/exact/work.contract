@@ -2050,6 +2050,7 @@ component WorkSteps
   state seenLang = ""
   state renewing = false
   mutation asked as shape HeldDraft then renew
+  mutation watched as shape HeldDraft then heed
   mutation kept as shape HeldDraft then store
   mutation prepared as shape WorkResult then land
   mutation applied as shape WorkResult then settle
@@ -2116,8 +2117,18 @@ component WorkSteps
           renewing = false
           gate = "updated"
         shelve("")
+  action watch
+    if confirming and !busy
+      send watched = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale=writing.lang))
+  task watching when confirming and !busy
+    every(5000, watch)
+  action heed
+    let found = match watched { case some(r) => r.gate, case none => "" }
+    if confirming and !busy and found != ""
+      restate(found)
   action renew
-    let found = match asked { case some(r) => r.gate, case none => "" }
+    restate(match asked { case some(r) => r.gate, case none => "" })
+  action restate(found: string)
     prepared = none
     applied = none
     if found == "updated"
