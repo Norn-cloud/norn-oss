@@ -29,12 +29,17 @@ jobs:
           set +e -uo pipefail
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          bad=0
           if [[ $PART == forks ]]; then
-            for seed in 1 2; do echo "== before, seed $seed"; cargo run --locked -q -p norn-cell --example protocol_trace -- "$seed" 2>&1 | tail -c 400; echo " exit ${PIPESTATUS[0]}"; done
-            sed -i 's/^            world: MAIN_WORLD.to_owned(),$/            world: self.store.fork_pin().map_or_else(|| MAIN_WORLD.to_owned(), |pin| pin.world.clone()),/' crates/norn-cell/src/host.rs
-            git diff --stat
-            for seed in 1 2; do echo "== with the fork's own world, seed $seed"; cargo run --locked -q -p norn-cell --example protocol_trace -- "$seed" 2>&1 | tail -c 400; echo " exit ${PIPESTATUS[0]}"; done
+            cargo clippy --locked -p norn-cell --all-targets -- -D warnings 2>&1 | tail -60; [[ ${PIPESTATUS[0]} == 0 ]] || bad=1
+            for seed in 1 2; do echo "== seed $seed"; cargo run --locked -q -p norn-cell --example protocol_trace -- "$seed" 2>&1 | tail -c 400; [[ ${PIPESTATUS[0]} == 0 ]] || bad=1; done
+            cargo test --locked -p norn-cell --test suites -- fork_reopen 2>&1 | cut -c1-600 | tail -40; [[ ${PIPESTATUS[0]} == 0 ]] || bad=1
+            cargo test --locked -p norn-api --lib -- fork 2>&1 | cut -c1-600 | tail -20; [[ ${PIPESTATUS[0]} == 0 ]] || bad=1
+            echo "== the law without the fix"
+            git fetch -q --depth=1 origin main && git checkout -q FETCH_HEAD -- crates/norn-cell/src/fork_evidence.rs
+            cargo test --locked -p norn-cell --test suites -- fork_reopen 2>&1 | cut -c1-600 | tail -20
           else
-            cargo test --locked -p norn-cell --test suites -- cell_host:: recovery:: 2>&1 | cut -c1-600 | tail -80
-            cargo test --locked -p norn-checker --test suites -- quantity_ledger_properties:: 2>&1 | tail -30
+            cargo test --locked -p norn-cell --lib -- recovery:: 2>&1 | cut -c1-600 | tail -40; [[ ${PIPESTATUS[0]} == 0 ]] || bad=1
+            cargo test --locked -p norn-checker --test suites -- quantity_ledger_properties:: 2>&1 | cut -c1-600 | tail -60; [[ ${PIPESTATUS[0]} == 0 ]] || bad=1
           fi
+          exit $bad
