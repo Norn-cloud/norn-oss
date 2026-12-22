@@ -1598,6 +1598,7 @@ export const messages = {
   "More results": "نتائج إضافية",
   "Access recorded. The value is available for this review.": "سُجِّل الاطلاع. القيمة متاحة لهذه المراجعة.",
   "Refine the search to see them.": "ضيّق البحث لعرضها.",
+  "A record with this number already exists. Use a different number.": "يوجد سجل بهذا الرقم. استخدم رقمًا آخر.",
   "One of the records you chose can’t be used here. Choose another one.": "أحد السجلات التي اخترتها لا يصلح هنا. اختر سجلًا آخر.",
   "actions available": "إجراءات متاحة",
   "Choose a workspace": "اختر مساحة عمل",

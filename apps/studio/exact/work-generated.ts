@@ -476,12 +476,13 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const apart = (text: string) => text && scope.context.locale?.startsWith("ar") && !/^[\u2066\u2067]/.test(text) ? "\u2068" + text + "\u2069" : text
   const limit = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]): LimitText | undefined => {
     const changed = action.input.filter(item => row && Object.hasOwn(row.values, item.key) && row.values[item.key] !== input[item.key]).map(item => item.key)
+    const preferred = [...changed, ...action.input.filter(item => !item.money).map(item => item.key)]
     const range = (key: string) => {
       const type = action.input.find(item => item.key === key)?.type
       return type?.kind === "int" ? { lo: BigInt(type.lo ?? Number.MIN_SAFE_INTEGER), hi: BigInt(type.hi ?? Number.MAX_SAFE_INTEGER) } : undefined
     }
     for (const rule of action.limits) {
-      const broken = rule.code === code ? brokenLimit(rule, input, binding => held(binding, answers), changed, range) : null
+      const broken = rule.code === code ? brokenLimit(rule, input, binding => held(binding, answers), preferred, range) : null
       if (!broken) continue
       const target = rule.field && model.objects.find(item => item.type === rule.field!.type)
       const field = target?.fields.find(item => item.key === rule.field!.property)
