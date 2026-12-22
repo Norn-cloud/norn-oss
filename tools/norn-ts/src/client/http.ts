@@ -158,8 +158,7 @@ export function transportFor(options: Omit<HttpTransportOptions, "orgId" | "envi
         if (field(raw, "ok") !== true || typeof receiptHash !== "string" || !receiptHash.trim() || output === undefined || field(raw, "refusal") !== undefined) {
           return { ok: false, status: "refused", refusal: unknown }
         }
-        const commitSeq = field(raw, "commitSeq")
-        return { ok: true, status: "accepted", output, receiptHash, ...(typeof commitSeq === "number" && Number.isSafeInteger(commitSeq) && commitSeq >= 0 ? { commitSeq } : {}) }
+        return { ok: true, status: "accepted", output, receiptHash }
       }
       if (response.status === 202) {
         const decision = decodePending(raw)

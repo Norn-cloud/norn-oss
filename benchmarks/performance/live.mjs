@@ -71,7 +71,7 @@ async function measure({ child, base, headers }) {
   const page = "/v1/objects/inventory.Bin" + query + "&limit=50"
   const row = (index) => "/v1/objects/inventory.Bin/" + key(index % records) + query
   let quantity = 20000
-  const fanout = async (subscriptions, path) => {
+  const fanout = async (subscriptions, path, reader = () => headers) => {
     const sockets = []
     const heldBefore = heldKiB(child.pid)
     let waiting = 0
@@ -95,7 +95,7 @@ async function measure({ child, base, headers }) {
     const ready = expect(subscriptions, shows)
     for (let from = 0; from < subscriptions; from += perSocket) {
       const socket = new WebSocket(base.replace("http:", "ws:") + "/v1/subscribe" + query, {
-        headers,
+        headers: reader(from / perSocket),
         protocols: ["norn.live.v2"],
       })
       socket.binaryType = "nodebuffer"
@@ -131,6 +131,7 @@ async function measure({ child, base, headers }) {
       first.push(Math.min(...arrivals) - began)
       last.push(Math.max(...arrivals) - began)
     }
+    await Bun.sleep(10000)
     const heldAfter = heldKiB(child.pid)
     for (const socket of sockets) socket.close()
     return {
@@ -144,7 +145,7 @@ async function measure({ child, base, headers }) {
       lastUpdateMs: summary(last),
     }
   }
-  const result = { records, samePage: [], ownRecord: [] }
+  const result = { records, samePage: [], ownRecord: [], pagePerPerson: [] }
   const report = (name, level) => {
     result[name].push(level)
     console.error(name, JSON.stringify(level))
@@ -152,6 +153,7 @@ async function measure({ child, base, headers }) {
   for (const subscriptions of [1, 50, 500]) {
     report("ownRecord", await fanout(subscriptions, row))
     report("samePage", await fanout(subscriptions, () => page))
+    report("pagePerPerson", await fanout(subscriptions, () => page, (person) => ({ ...headers, "x-norn-actor": "clerk-" + person })))
   }
   return result
 }

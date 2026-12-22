@@ -13,18 +13,13 @@ pub(super) fn render(status: StatusCode, body: &impl Serialize) -> (StatusCode, 
     }
 }
 
-pub(super) fn committed(
-    output: &impl Serialize,
-    receipt_hash: &str,
-    commit_seq: u64,
-) -> (StatusCode, String) {
+pub(super) fn committed(output: &impl Serialize, receipt_hash: &str) -> (StatusCode, String) {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Accepted<'a, T> {
         ok: bool,
         output: &'a T,
         receipt_hash: &'a str,
-        commit_seq: u64,
     }
     render(
         StatusCode::OK,
@@ -32,7 +27,6 @@ pub(super) fn committed(
             ok: true,
             output,
             receipt_hash,
-            commit_seq,
         },
     )
 }

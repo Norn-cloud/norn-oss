@@ -13,16 +13,16 @@ export type LiveChangesClientMessage =
   | LiveClientMessage
   | { readonly type: "subscribe"; readonly id: string; readonly path: string; readonly fields?: readonly string[]; readonly since?: string }
   | { readonly type: "renew"; readonly id: string; readonly token: string }
+  | { readonly type: "catchUp"; readonly id: string }
   | { readonly type: "confirmed" }
 
-/** Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `seq`, `at`, `keep`. */
+/** Required fields: `status`, `digest`, `body`, `exact`. Optional fields: `refusal`, `at`, `keep`. */
 export interface LiveSnapshot {
   readonly status: number
   readonly digest: string
   readonly body: unknown
   readonly exact: ExactJson
   readonly refusal?: Refusal
-  readonly seq?: number
   readonly at?: number
   readonly keep?: "device" | "memory" | "none"
 }
@@ -33,9 +33,8 @@ export interface LiveAccess {
   readonly model: number | null
 }
 
-/** Required fields: `seq`, `at`. */
+/** Required fields: `at`. */
 export interface LivePoint {
-  readonly seq: number
   readonly at: number
 }
 
@@ -135,6 +134,7 @@ export class LiveClient {
   #point: LivePoint | undefined
   #access: LiveAccess | undefined
   #reading: Promise<void> | null = null
+  readonly #waiting = new Map<string, (caughtUp: boolean) => void>()
 
   constructor(options: LiveOptions) {
     this.#options = options
@@ -162,6 +162,23 @@ export class LiveClient {
 
   renew(token: string): void {
     if (this.#speaksChanges()) this.#send({ type: "renew", id: "renew", token })
+  }
+
+  caughtUp(): Promise<boolean> {
+    if (this.#entries.size === 0) return Promise.resolve(true)
+    const open = this.#state === "open"
+    if (this.#state === "unavailable" || open && !this.#speaksChanges()) return Promise.resolve(false)
+    const id = `c${++this.#next}`
+    return new Promise((resolve) => {
+      this.#waiting.set(id, resolve)
+      if (open) this.#send({ type: "catchUp", id })
+    })
+  }
+
+  #stopWaiting() {
+    const waiting = [...this.#waiting.values()]
+    this.#waiting.clear()
+    for (const resolve of waiting) resolve(false)
   }
 
   retry(): void {
@@ -228,6 +245,7 @@ export class LiveClient {
     socket?.close(1000, "done")
     this.#forgetSnapshots()
     for (const entry of this.#entries.values()) entry.held = undefined
+    this.#stopWaiting()
     this.#setState("idle")
   }
 
@@ -275,6 +293,7 @@ export class LiveClient {
     this.#state = state
     this.#options.onState?.(state)
     if (state !== "unavailable") return
+    this.#stopWaiting()
     for (const entry of this.#entries.values()) {
       if (entry.refused !== undefined) continue
       for (const subscriber of entry.subscribers) subscriber.onRefused?.(LIVE_UNAVAILABLE)
@@ -349,6 +368,8 @@ export class LiveClient {
       if (this.#speaksChanges()) this.#watchSilence(socket)
       this.#setState("open")
       for (const entry of this.#entries.values()) this.#sendSubscribe(entry)
+      if (!this.#speaksChanges()) return this.#stopWaiting()
+      for (const id of this.#waiting.keys()) this.#send({ type: "catchUp", id })
     })
     socket.addEventListener("message", () => {
       if (this.#socket === socket) {
@@ -383,9 +404,8 @@ export class LiveClient {
     const frame = parseExactJson(text)
     if (!isFrame(frame)) return
     const message = JSON.parse(text) as Readonly<Record<string, unknown>>
-    const seq = typeof message.seq === "number" ? message.seq : undefined
     const at = typeof message.at === "number" ? message.at : undefined
-    const point = seq === undefined || at === undefined ? undefined : { seq, at }
+    const point = at === undefined ? undefined : { at }
     const keep: NonNullable<LiveSnapshot["keep"]> = message.keep === "device" || message.keep === "none" ? message.keep : "memory"
     const version = point === undefined ? undefined : { ...point, keep }
     if (message.type === "confirm") return this.#send({ type: "confirmed" })
@@ -399,6 +419,11 @@ export class LiveClient {
       }
       this.#options.onAccess?.(access)
       return
+    }
+    const waiting = typeof message.id === "string" ? this.#waiting.get(message.id) : undefined
+    if (waiting !== undefined && typeof message.id === "string") {
+      this.#waiting.delete(message.id)
+      return waiting(message.type === "caughtUp")
     }
     if (message.type === "current") {
       this.#point = point

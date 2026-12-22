@@ -122,7 +122,7 @@ struct Screen {
     session: LiveSession,
     held: Option<(String, u16, Value)>,
     scope: Option<String>,
-    seq: u64,
+    at: u64,
 }
 
 fn place(items: &[Value], step: &Value) -> usize {
@@ -198,7 +198,7 @@ impl Screen {
             ),
             held: None,
             scope: None,
-            seq: 0,
+            at: 0,
         }
     }
 
@@ -239,7 +239,7 @@ impl Screen {
                 }
                 continue;
             }
-            self.seq = message["seq"].as_u64().unwrap();
+            self.at = message["at"].as_u64().unwrap();
             let digest = || message["digest"].as_str().unwrap().to_owned();
             match message["type"].as_str().unwrap() {
                 "snapshot" => {
@@ -254,7 +254,7 @@ impl Screen {
                     }
                     *held = digest();
                 }
-                "current" => {}
+                "current" | "caughtUp" => {}
                 other => panic!("unknown message {other}"),
             }
         }
@@ -272,7 +272,7 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
     let steps = tc.draw(crate::ints(1_usize, 24));
     let mut created = 0_u8;
     for _ in 0..steps {
-        let action = tc.draw(crate::ints(0_u8, 10));
+        let action = tc.draw(crate::ints(0_u8, 11));
         let slot = tc.draw(crate::ints(0_usize, 3));
         let who = tc.draw(crate::ints(0_usize, PEOPLE.len() - 1));
         let pick = tc.draw(crate::ints(0_usize, 15));
@@ -353,6 +353,17 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
                     screen.settle(&cell, out);
                 }
             }
+            11 => {
+                if let Some(screen) = screens.get_mut(&slot) {
+                    let ask = r#"{"type":"catchUp","id":"mine"}"#;
+                    let out = screen.session.receive(&reads, &cell, ask);
+                    let Some(Outgoing::Message(last)) = out.last() else {
+                        panic!("no answer to {ask}")
+                    };
+                    assert!(last.contains(r#""type":"caughtUp","id":"mine""#), "{last}");
+                    screen.settle(&cell, out);
+                }
+            }
             _ => {}
         }
         for (slot, screen) in &mut screens {
@@ -368,6 +379,6 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
     for screen in screens.values_mut() {
         let out = screen.session.pulse(&reads, &cell);
         screen.settle(&cell, out);
-        assert_eq!(screen.seq, cell.0.borrow().seq);
+        assert_eq!(screen.at, cell.0.borrow().seq);
     }
 }

@@ -579,7 +579,6 @@ pub struct HostedCell {
 pub struct Committed {
     pub output: BTreeMap<String, RuntimeObject>,
     pub receipt_hash: String,
-    pub commit_seq: u64,
 }
 
 pub type Cell<S> = SqliteCell<FactEvent, RuntimeObject, RuntimeObject, S>;
@@ -812,7 +811,6 @@ impl HostedCell {
             Committed {
                 output: preview.output,
                 receipt_hash: self.receipt_handle(&stored.hash),
-                commit_seq: stored.body.commit_seq,
             },
             stored,
             super::ActionCallOutcome::Committed,
@@ -852,7 +850,6 @@ impl HostedCell {
             Committed {
                 output,
                 receipt_hash: self.receipt_handle(&receipt.hash),
-                commit_seq: receipt.body.commit_seq,
             },
             receipt,
             super::ActionCallOutcome::Replayed,
@@ -1162,7 +1159,7 @@ impl HostedCell {
                 Some(error) => denied_action(&self.project_error(error, reveal_detail())),
             },
             "" => match self.commit(cell, caller, &msg) {
-                Ok(done) => response::committed(&done.output, &done.receipt_hash, done.commit_seq),
+                Ok(done) => response::committed(&done.output, &done.receipt_hash),
                 Err(error) => denied_action(&self.project_error(*error, reveal_detail())),
             },
             _ => refused(&refusal(

@@ -53,7 +53,7 @@ function opsBetween(before: readonly Row[], after: readonly Row[]): string {
 }
 
 const step = Arbitrary.all({
-  action: literals(["change", "change", "change", "snapshot", "drop", "forgotten"]),
+  action: literals(["change", "change", "change", "snapshot", "drop", "forgotten", "ask", "askLost"]),
   packed: literals([true, false]),
   rows: Arbitrary.map(Arbitrary.array(Arbitrary.all({ id: literals(["a", "b", "c", "d", "e"]), amount: between(0, 9) }), { maxLength: 8 }),
     rows => rows.filter((row, index) => rows.findIndex(first => first.id === row.id) === index)),
@@ -88,14 +88,34 @@ test("a screen that follows changes holds exactly what the server holds, once an
       texts.push(pageText(rows))
       socket.emit("message", { data: packed ? Bun.deflateSync(Buffer.from(text)) : text })
     }
-    const asked = () => sockets.at(-1)!.sent.at(-1) as { readonly id: string; readonly since?: string }
-    const snapshot = () => `{"type":"snapshot","id":"${asked().id}","status":200,"digest":"d${version}","seq":${version},"at":${version},"body":${pageText(rows)}}`
-    const change = (from: number, ops: string) => `{"type":"change","id":"${asked().id}","from":"d${from}","digest":"d${version}","seq":${version},"at":${version},"ops":${ops}}`
+    const asked = () => sockets.at(-1)!.sent.findLast(message => (message as { readonly type: string }).type === "subscribe") as { readonly id: string; readonly since?: string }
+    const caughtUp: { readonly asked: number; readonly held: string | undefined; readonly known: boolean }[] = []
+    let waiting = 0
+    const ask = () => {
+      const at = version
+      waiting += 1
+      void client.caughtUp().then(known => caughtUp.push({ asked: at, held: received.at(-1)?.digest, known }))
+    }
+    const catchUp = () => {
+      const { id } = sockets.at(-1)!.sent.at(-1) as { readonly id: string }
+      sockets.at(-1)!.emit("message", { data: `{"type":"caughtUp","id":"${id}","at":${version}}` })
+    }
+    const catchUpAll = () => {
+      for (const message of sockets.at(-1)!.sent as { readonly type: string; readonly id: string }[])
+        if (message.type === "catchUp") sockets.at(-1)!.emit("message", { data: `{"type":"caughtUp","id":"${message.id}","at":${version}}` })
+    }
+    const snapshot = () => `{"type":"snapshot","id":"${asked().id}","status":200,"digest":"d${version}","at":${version},"body":${pageText(rows)}}`
+    const change = (from: number, ops: string) => `{"type":"change","id":"${asked().id}","from":"d${from}","digest":"d${version}","at":${version},"ops":${ops}}`
     sockets[0]!.emit("open")
     deliver(snapshot(), false)
     for (const { action, packed, rows: next } of steps) {
       const before = rows
       const from = version
+      if (action === "ask" || action === "askLost") {
+        ask()
+        if (action === "ask") catchUp()
+        continue
+      }
       if (action === "drop" || action === "forgotten") {
         yield* settle()
         sockets.at(-1)!.emit("close", { code: 1006 })
@@ -106,13 +126,17 @@ test("a screen that follows changes holds exactly what the server holds, once an
         sockets.at(-1)!.emit("open")
         assert.equal(asked().since, `d${from}`)
         deliver(action === "drop" ? change(from, opsBetween(before, rows)) : snapshot(), packed)
+        catchUpAll()
       } else {
         rows = next
         version += 1
         deliver(action === "change" ? change(from, opsBetween(before, rows)) : snapshot(), packed)
       }
     }
+    catchUpAll()
     yield* settle()
+    assert.equal(caughtUp.length, waiting)
+    for (const { asked: at, held, known } of caughtUp) assert(known && held !== undefined && Number(held.slice(1)) >= at)
     assert.deepEqual(received.map(held => held.digest), sent)
     assert.deepEqual(received.map(held => held.exact), texts.map(parseExactJson))
     assert.deepEqual(received.map(held => held.body), texts.map(text => JSON.parse(text)))

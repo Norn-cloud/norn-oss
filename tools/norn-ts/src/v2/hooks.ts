@@ -102,7 +102,7 @@ export interface PendingDecision {
 }
 
 export type SubmitResult<Out> =
-  | { readonly ok: true; readonly status: "accepted" | "committed" | "replayed"; readonly output: Out; readonly receiptHash: string; readonly commitSeq?: number }
+  | { readonly ok: true; readonly status: "accepted" | "committed" | "replayed"; readonly output: Out; readonly receiptHash: string }
   | { readonly ok: false; readonly status: "pending"; readonly decision: PendingDecision; readonly refusal: Refusal }
   | { readonly ok: false; readonly status: "refused"; readonly refusal: Refusal }
 
