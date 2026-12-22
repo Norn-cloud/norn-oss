@@ -532,7 +532,7 @@ component Schedule
             if schedule.todayCol < 0
               button class=PillAction press=range(schedule.today, schedule.span) testId=`${tid}-today`
                 text t("Today")
-          column role="list" aria-label=`${label}, ${dayName(schedule.days, phoneAt)}` flex="1 1 0px" min-height=0 min-width=0 overflow-y="auto" border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" testId=`${tid}-list`
+          column role="list" aria-label=`${label}, ${dayName(schedule.days, phoneAt)}` flex="1 1 auto" min-height=0 min-width=0 overflow-y="auto" border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" testId=`${tid}-list`
             for r in schedule.rows key=r.id
               ScheduleDayRow(person=r, blocks=r.cells.slice(phoneAt, phoneAt + 1).map(c => c.blocks).flat(), closed=r.cells.slice(phoneAt, phoneAt + 1).map(c => c.closed).join(""), selected=selected, ghost=ghost, stopped=(match first(stops) { case some(s) => s.block.id, case none => "" }), title=stopTitle, reason=stopWhy, dismiss=dismiss, moves=schedule.moves, adds=schedule.adds, locks=schedule.locks, lock=lock, col=phoneAt, open=open, ask=ask, add=add, tid=tid)
         else
