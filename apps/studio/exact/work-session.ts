@@ -218,7 +218,7 @@ export async function readRows(get: (path: string) => Promise<string>, scope: st
   const rows: CellRow[] = []
   const newest = typeof timeline === "string" ? { property: "record_ref", value: timeline, sort: "revision", after: undefined } : timeline
   const where = newest === undefined ? "" : "&sort=" + newest.sort + ":desc&filter=" +
-    encodeURIComponent(JSON.stringify({all:[{property:newest.property,op:"eq",value:newest.value},...newest.after === undefined ? [] : [{property:newest.sort,op:"gt",value:newest.after}]]}))
+    encodeURIComponent(JSON.stringify({all:[{property:newest.property,op:"eq",value:newest.value},...newest.after === undefined ? [] : [{property:newest.sort,op:"gt",value:String(newest.after)}]]}))
   let after = "", count = 0, approximate = false, incomplete = false
   for (let page = 0; page < maxPages; page++) {
     const path = "/v1/objects/" + type + "?limit=" + pageSize + where + (after ? "&after=" + encodeURIComponent(after) : "")

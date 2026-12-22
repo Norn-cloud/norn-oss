@@ -234,7 +234,7 @@ component ChatPage
   derive problem = failed(posted) or failed(altered) ? t("Couldn’t reach the workspace. Check your connection, then try again.") : match posted { case some(r) => (r.status == "done" ? "" : chatProblem(r)), case none => match altered { case some(r) => (r.status == "done" ? "" : chatProblem(r)), case none => "" } }
   action update
     refresh info
-  task keepFresh when awake and ready and !pending(info)
+  task keepFresh when awake and (ready or failed(info)) and !pending(info)
     every(5000, update)
   task comeBack when awake key=presence.visibilityState
     after(1, update)

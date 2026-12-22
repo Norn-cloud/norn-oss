@@ -8,6 +8,7 @@ import { currentWork, hostRequest, memberNames, openWork, readRows, type Newest,
 const shownChats = 8
 const together = 5 * 60_000
 const cardsLast = 30_000
+const keptFor = 30_000
 
 type Target = { kind: string; type: string; id: string }
 const noCard = { kind: "", state: "", title: "", status: "", tone: "neutral", note: "", label: "", reference: "", page: "", record: "", icon: "document" }
@@ -29,7 +30,7 @@ async function room(send: Send, adapters: readonly WorkAdapter[], pin: string, s
   const request = hostRequest(send, active)
   const read = (type: string, newest?: Newest) => readRows(async path => {
     const response = await request(path, {})
-    if (!response.ok) throw Error("Read unavailable")
+    if (!response.ok) throw response.status >= 500 ? new TypeError("Read unavailable") : Error("Read unavailable")
     return response.text()
   }, active.org + "/" + active.env, type, newest)
   return { active, chats, request, read }
@@ -126,6 +127,22 @@ async function messagesOf({ chats, read }: Room, key: string, id: string, chat: 
   return { rows: [...kept.rows, ...[...rows].reverse()], older: kept.older || incomplete, fresh: true }
 }
 
+type Page = Awaited<ReturnType<typeof chatPage>>
+let shown: { key: string; at: number; page: Page } | undefined
+
+async function openChat(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, id: string, locale: string): Promise<Page> {
+  const key = JSON.stringify([pin, source, id, locale])
+  try {
+    const page = await chatPage(send, adapters, pin, source, id, locale)
+    shown = { key, at: Date.now(), page }
+    return page
+  } catch (error) {
+    if (error instanceof TypeError && shown?.key === key && shown.at > Date.now() - keptFor) return shown.page
+    shown = undefined
+    throw error
+  }
+}
+
 async function chatPage(send: Send, adapters: readonly WorkAdapter[], pin: string, source: string, id: string, locale: string) {
   const place = await room(send, adapters, pin, source, locale), { active, chats, read } = place, key = JSON.stringify([pin, source, id])
   const chat = (await read(chats.chat, { property: "chat_ref", value: id, sort: "opened_at" })).rows.find(row => row.id === id)
@@ -208,7 +225,7 @@ export async function chatRead(send: Send, adapters: readonly WorkAdapter[], sou
   switch (ask) {
     case "latest":
     case "all": return { ...blank, ...await chatList(send, adapters, pin, source, ask, language) }
-    case "page": return { ...blank, ...await chatPage(send, adapters, pin, source, id, language) }
+    case "page": return { ...blank, ...await openChat(send, adapters, pin, source, id, language) }
     case "about": return { ...blank, ...await chatAbout(send, adapters, pin, source, page, record) }
     case "card": return { ...blank, cards: [await chatCard(send, adapters, pin, source, page, record, language)] }
     default: throw Error("Unknown chat question")
