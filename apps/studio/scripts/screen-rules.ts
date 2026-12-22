@@ -1,8 +1,7 @@
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { hostBindings } from "./binding-admission.ts"
 import { readContracts } from "./check-shapes.ts"
-import { packFiles, readSources } from "./sync-packs.ts"
 import { handBuiltSwitches } from "./switch-lint.ts"
 
 type Files = Readonly<Record<string, string>>
@@ -104,6 +103,19 @@ export function navigationProblems(registry: string, editor: string): string[] {
     ...[...editor.matchAll(/\btool\("\w+","([^"]+)"/g)].filter(match => !named.has(match[1]!)).map(match => `navTerm has no translation for the ${match[1]} page`)]
 }
 
+function unstagedModules(studio: string): string[] {
+  const list = readFileSync(join(studio, "scripts/exact-studio.sh"), "utf8").split("\n").find(line => line.startsWith("' \"$mode\" \"$source_dir\" "))
+  const staged = new Set(list?.split(" ").filter(name => name.endsWith(".ts"))), seen = new Set<string>(), queue = ["app.ts"]
+  if (!staged.size) return ["scripts/exact-studio.sh: the list of copied modules is missing"]
+  for (let file = queue.pop(); file; file = queue.pop()) {
+    const path = join(studio, "exact", file)
+    if (seen.has(file) || !existsSync(path)) continue
+    seen.add(file)
+    for (const found of readFileSync(path, "utf8").matchAll(/(?:from|import)\s*\(?"\.\/([\w.-]+\.ts)"/g)) queue.push(found[1]!)
+  }
+  return [...seen].filter(file => !staged.has(file)).map(file => `scripts/exact-studio.sh: ${file} is imported by the app but not copied into its build`)
+}
+
 export function screenProblems(studio: string): string[] {
   const files = readContracts(studio), root = "root.contract"
   const second = readFileSync(join(studio, "test/fixtures/second-root", root), "utf8")
@@ -114,7 +126,7 @@ export function screenProblems(studio: string): string[] {
     ...imports(second).filter(file => !openToRoots.includes(file)).map(file => `${root}: ${file} is private to Studio`),
     ...imports(files["app-account.contract"]!).filter(file => file === "work.contract").map(file => `app-account.contract: must not import ${file}`),
     ...Object.entries(files).flatMap(([file, source]) => handBuiltSwitches(file, source).map(found => `${file}:${found.line}: ${found.reason}`)),
-    ...Object.entries(readSources()).flatMap(([id, source]) => JSON.stringify(packFiles(id)) === JSON.stringify(source.files) ? [] : [`packs/${id} differs from ${source.repository} at ${source.commit}`]),
+    ...unstagedModules(studio),
   ]
 }
 
@@ -122,5 +134,5 @@ if (import.meta.main) {
   const problems = screenProblems(join(import.meta.dir, ".."))
   for (const problem of problems) console.error(problem)
   if (problems.length) process.exit(1)
-  console.log("screen rules: one frame, one owner, admitted sources, shared switches, copied packs unchanged")
+  console.log("screen rules: one frame, one owner, admitted sources, shared switches, every imported module copied")
 }

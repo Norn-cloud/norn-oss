@@ -17,7 +17,7 @@ export async function leaveSample(page:Page) {
 type Person = "sam" | "kim" | "alex"
 type Place = "practice" | "team"
 
-async function choosePerson(page: Page, actor: Person, workspace: Place) {
+async function enterAs(page: Page, actor: string) {
   const entry = page.getByTestId("sample-" + actor)
   await page.locator('[data-testid^="sample-"]:focus').press(actor.slice(0,1))
   const [response] = await Promise.all([
@@ -25,6 +25,10 @@ async function choosePerson(page: Page, actor: Person, workspace: Place) {
     entry.and(page.locator(":focus")).press("Enter"),
   ])
   if (!response.ok()) throw Error("Sample sign-in failed: "+response.status())
+}
+
+async function choosePerson(page: Page, actor: Person, workspace: Place) {
+  await enterAs(page,actor)
   await page.getByTestId("choose-" + workspace).filter({visible:true}).click({timeout:15000})
 }
 
@@ -33,7 +37,22 @@ async function signIn(page: Page, actor: Person, workspace: Place) {
   await choosePerson(page,actor,workspace)
 }
 
+async function checkEveryPerson(page:Page) {
+  const offered = page.locator('[data-testid^="sample-"]').filter({visible:true})
+  await leaveSample(page)
+  await page.goto(sample+"/")
+  await offered.first().waitFor()
+  const people = await offered.evaluateAll(entries => entries.map(entry => entry.getAttribute("data-testid")!.slice("sample-".length)))
+  for (const actor of people) {
+    await page.goto(sample+"/")
+    await enterAs(page,actor)
+    await page.locator('[data-testid^="choose-"]').filter({visible:true}).first().waitFor()
+    await leaveSample(page)
+  }
+}
+
 export async function checkPersonSwitch(page:Page) {
+  await checkEveryPerson(page)
   const inbox = page.getByTestId("inbox-refresh").filter({visible:true})
   const editor = page.getByTestId("studio-editor")
   const landed = async (path:string,place:Locator,foreign:Locator) => {
@@ -161,7 +180,7 @@ async function reviewAccess(page:Page) {
   const lines = await heading.locator("../..").locator("[data-exact-text]").allInnerTexts()
   assert.equal(lines.shift(),"Access widens")
   assertSampleAccess(lines)
-  await page.getByText("Expenses · Unassigned duties · Editor, Reviewer",{exact:true}).waitFor()
+  await page.getByText("Expenses · Unassigned roles · Editor, Reviewer",{exact:true}).waitFor()
   const confirmed = "I confirm these people gain access"
   if (await picker.isVisible()) {
     assert.equal(await picker.getAttribute("aria-label"),"Wider access: Not confirmed")

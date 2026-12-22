@@ -40,6 +40,8 @@ export function runPythonChecks(): Effect.Effect<number, AppError> {
           { cwd, env: pyEnv },
         )
         if (exampleCode !== 0) return exampleCode
+        const contentCode = yield* runInherit(["bun", "scripts/ci/business-content.ts"], { cwd, env: pyEnv })
+        if (contentCode !== 0) return contentCode
         const [nameGateCode, bunTestsCode, sdkTestCode] = yield* Effect.all(
           [
             runInherit(["bun", "scripts/ci/name-gate.ts", "tree"], { cwd, env: pyEnv }),

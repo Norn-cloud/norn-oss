@@ -9,6 +9,9 @@ import { purchaseSnapshot } from "../exact/installed.ts"
 import { receivables } from "../exact/receivables.ts"
 import { parseReport } from "../exact/review-input.ts"
 import { brokenLimit, limitsOf } from "../exact/rule-limits.ts"
+import { mixedCurrencies } from "../exact/view-sources.ts"
+import { viewSurfaces } from "../exact/view-surfaces.ts"
+import { formatMoney } from "../exact/record-model.ts"
 import { formInput, majorUnits } from "../exact/work-form.ts"
 import { currencyDigits, minorUnits, money, type CellRow, type WorkContext } from "../exact/work-items.ts"
 import { Arbitrary, between, checkProperty, constantFrom, Effect, literals } from "../../../tools/norn-ts/test/property.ts"
@@ -187,4 +190,22 @@ law("purchasing totals are shown only when the list and both summaries agree", A
   if (wrong) { throws(show); return }
   const shown = show()
   deepStrictEqual([shown.total, shown.received, shown.unpaid], [total, received, unpaid])
+})
+
+const plain = (minor: bigint) => (minor < 0n ? "-" : "") + majorUnits(Number(minor < 0n ? -minor : minor), "USD")
+const viewRows = Arbitrary.array(Arbitrary.all({ minor: between(-9_999_999, 9_999_999), code: literals(["USD", "EGP"]), missing: literals([false, false, false, true]) }), { minLength: 2, maxLength: 10 })
+law("a report never adds or compares money in different currencies", Arbitrary.all({ rows: viewRows, unsplit: between(0, 30) }), ({ rows, unsplit }) => {
+  const made = rows.map((row, i) => ({ ...row, code: i === unsplit ? "" : row.code, value: plain(BigInt(row.minor)) }))
+  const field = (id: string, type: string, value: string, kind: string) => ({ id, label: id, type, value, display: value, missing: false, technical: false, source: { kind, field: id } })
+  const table = made.map((row, i) => ({ key: "r" + i, fields: [field("shop", "text", "Shop " + i, "field"), { ...field("total", "decimal", row.value, "sum"), missing: row.missing, currency: row.code }] }))
+  const page = (widget: object) => ({ page: "Sales", widget: { view: "shop.sales", ...widget } }) as Parameters<typeof viewSurfaces>[1][number]
+  const [metrics, chart] = viewSurfaces(table, [page({ kind: "metrics", columns: ["total"] }), page({ kind: "chart", label: "shop", value: "total", chartKind: "bar" })], false)
+  const present = made.flatMap((row, i) => row.missing ? [] : [{ ...row, key: "r" + i }]), codes = [...new Set(present.map(row => row.code))].sort()
+  const of = (code: string) => present.filter(row => row.code === code)
+  deepStrictEqual(metrics!.metrics.map(metric => [metric.id, metric.value]), codes.includes("") ? [["total", mixedCurrencies]] : !codes.length ? [["total", "—"]]
+    : codes.map(code => [codes.length > 1 ? "total-" + code : "total", formatMoney(plain(sum(of(code).map(row => BigInt(row.minor)))), code)]))
+  deepStrictEqual(chart!.points.map(point => [point.id, point.share]), present.filter(row => row.code).map(row => {
+    const peak = Math.max(...of(row.code).map(item => Math.abs(item.minor)))
+    return [row.key, peak ? Math.round(Math.abs(row.minor) / peak * 100) : 0]
+  }))
 })

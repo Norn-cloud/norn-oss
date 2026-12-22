@@ -19,7 +19,7 @@ export const BindingCatalog = Norn.object(studio, {
       min_arity: T.int({ lo: 0, hi: 6 }),
       arguments: T.list(T.enum(["text", "number", "boolean", "unknown"]), { maxLen: 6 }),
       surfaces: T.list(T.enum(["preview", "web", "native"]), { maxLen: 3 }),
-    }), { maxLen: 80 }),
+    }), { maxLen: 64 }),
   },
   invariants: {
     argument_arity: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>

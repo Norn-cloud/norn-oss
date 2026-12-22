@@ -4,7 +4,8 @@ import type { AppField, AppRule, Comparison } from "../exact/blueprint.ts"
 import { formatExpression, parseExpression, type Expression } from "../exact/expression.ts"
 import { conditionMatches } from "../exact/record-model.ts"
 import { ruleTree, ruleValue, ruleView, type RuleScope } from "../exact/rule-sentence.ts"
-import { decideRow, reviewRows, rowRefuses, rowRule, ruleRow, type RulePeople, type RuleRecord } from "../exact/rule-table.ts"
+import { fieldMeasures } from "../exact/formula.ts"
+import { decideRow, reviewRows, rowRefuses, rowRule, ruleBench, ruleRow, type RulePeople, type RuleRecord } from "../exact/rule-table.ts"
 import { Arbitrary, between, checkProperty, constantFrom, Effect, literals } from "../../../tools/norn-ts/test/property.ts"
 
 const law = <A>(name: string, inputs: Arbitrary.Arbitrary<A>, holds: (value: A) => void | Promise<void>, runs = 200) =>
@@ -15,6 +16,7 @@ const fields = [
   { key: "name", label: "Name", kind: "text", required: false }, { key: "amount", label: "Amount", kind: "int", required: true },
   { key: "urgent", label: "Urgent", kind: "bool", required: false },
 ] as AppField[]
+const measures = fieldMeasures(fields), bench = ruleBench(measures)
 const amountTest = Arbitrary.all({ field: constantFrom(["amount"]), operator: literals(["eq", "ne", "gt", "ge", "lt", "le"]), value: Arbitrary.map(between(0, 6), String) })
 const nameTest = Arbitrary.all({ field: constantFrom(["name"]), operator: literals(["eq", "ne"]), value: constantFrom(["Site", "Shop"]) })
 const filled = Arbitrary.all({ field: constantFrom(["name"]), operator: literals(["present"]), value: constantFrom([""]) })
@@ -39,29 +41,29 @@ function refuses(item: AppRule, values: RuleRecord, who: RulePeople) {
 
 law("a table row stops exactly the records its rule stops, before and after it is saved", Arbitrary.all({ rule, record, people }), ({ rule, record, people }) => {
   const row = ruleRow(rule), stopped = refuses(rule, record, people)
-  strictEqual(rowRefuses(row, fields, record, people), stopped)
+  strictEqual(rowRefuses(row, bench, record, people), stopped)
   let saved: AppRule
   try { saved = rowRule(row) } catch { return }
   strictEqual(refuses(saved, record, people), stopped)
-  strictEqual(rowRefuses(ruleRow(saved), fields, record, people), stopped)
+  strictEqual(rowRefuses(ruleRow(saved), bench, record, people), stopped)
 }, 1000)
 
 const tables = Arbitrary.all({ rules: Arbitrary.map(Arbitrary.array(rule, { minLength: 1, maxLength: 4 }), found => found.map((item, at) => ({ ...item, key: "r" + at }))),
   records: Arbitrary.array(record, { minLength: 12, maxLength: 12 }), people })
 
 law("a rule named as never deciding, and a step named as blocked, are so for every record", tables, ({ rules, records, people }) => {
-  const rows = rules.map(ruleRow), report = reviewRows(rows, fields, [{ key: "approve" }])
+  const rows = rules.map(ruleRow), report = reviewRows(rows, measures, ["create", "edit", "approve"])
   ok(report.complete)
   for (const action of ["create", "edit", "approve"]) for (const record of records) {
     const who = action === "create" ? { creator: false, updater: false } : people
-    const chosen = decideRow(rows, fields, action, record, who)
+    const chosen = decideRow(rows, bench, action, record, who)
     const first = rules.find(item => (item.on === "all" || item.on === action) && refuses(item, record, who))
     strictEqual(chosen, first?.key ?? "")
     ok(!report.findings.some(found => found.key === chosen && found.kind !== "partial"))
     if (report.blocked.includes(action)) ok(chosen)
   }
-  for (const [key, found] of Object.entries(report.refused)) strictEqual(decideRow(rows, fields, found.action, found.record, found.people), key)
-  for (const found of Object.values(report.passed)) strictEqual(decideRow(rows, fields, found.action, found.record, found.people), "")
+  for (const [key, found] of Object.entries(report.refused)) strictEqual(decideRow(rows, bench, found.action, found.record, found.people), key)
+  for (const found of Object.values(report.passed)) strictEqual(decideRow(rows, bench, found.action, found.record, found.people), "")
 })
 
 const text = { kind: "text", maxBytes: 64 }

@@ -1,7 +1,6 @@
 export const EXAMPLE_TESTS: number = 0
 
 export const RELEASE_DRIVERS: readonly string[] = [
-  "apps/studio/demo/run.ts",
   "apps/studio/scripts/check-exact-ui.ts",
   "apps/studio/scripts/check-studio-actions.ts",
   "apps/studio/scripts/check-studio-rebuild.ts",

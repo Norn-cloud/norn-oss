@@ -39,7 +39,7 @@ function authorizedDesigns(app: AppDesign, roles: string[]) {
   for (const page of app.surfaces ?? []) {
     const duty=page.role ? (app.kind === "records" ? modelRole(app,page.role) : app.bindings[page.role]) : ""
     if (page.role && (!duty || !roles.includes(duty)))
-      throw Error("Page duty is no longer assigned")
+      throw Error("Page role is no longer assigned")
     if (page.view && !app.views?.some(v => v.key === page.view)) throw Error("Missing page view")
     const blocks = page.blocks.map(key => {
       const block = app.blocks?.find(b => b.key === key)
@@ -336,7 +336,8 @@ async function workGate(send: Send, expected: string) {
   if (!response?.ok) return ""
   try {
     const me: unknown = await response.json(), pin = JSON.parse(expected) as unknown[]
-    return record(me) && me.principal === pin[0] && me.revision === pin[4] && me.sessionPin === pin[5] ? "" : "changed"
+    if (!record(me) || me.principal !== pin[0] || me.sessionPin !== pin[5]) return "changed"
+    return me.revision === pin[4] ? "" : "updated"
   } catch { return "changed" }
 }
 
@@ -376,6 +377,7 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
 }
 
 export type ReadShare = Map<string, ReturnType<typeof readRows>>
+
 type NameMemory = { pin: string; known: Map<string, { name: string; until: number }>; asked: Map<string, Promise<void>> }
 let remembered: NameMemory = { pin: "", known: new Map(), asked: new Map() }
 const nameMemory = (pin: string) => remembered.pin === pin ? remembered : remembered = { pin, known: new Map(), asked: new Map() }

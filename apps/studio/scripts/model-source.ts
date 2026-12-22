@@ -125,7 +125,10 @@ function modelDeclarations(object: CompanyObject) {
   if (!/^[a-z][a-z0-9_]{0,63}$/.test(object.source)) throw Error("Use a stable lowercase company object key.")
   checkModel(object)
   const namespace = modelNamespace(object)
-  const model = { ...object.model, rules: enforcedRules(object.model) }
+  const { independentOf } = object, model = { ...object.model, rules: enforcedRules(object.model) }
+  const separation = independentOf
+    ? `\n  distinctFrom: [{ target: ${quote(independentOf.source+".Record")}, reason: ${quote(independentOf.reason)} }],`
+    : ""
   const prefix = namespace + "__"
   const titleField = object.nativeLabel
     ? model.fields.find(field => field.key === object.nativeLabel && field.kind === "text")
@@ -203,7 +206,7 @@ export const ${prefix}MissingField = Norn.refusal(${prefix}domain, { code: "miss
 export const ${prefix}RouteCondition = Norn.refusal(${prefix}domain, { code: "route_condition", status: "precondition" })
 
 export const ${prefix}Record = Norn.object(${prefix}domain, {
-  name: "Record",
+  name: "Record",${separation}
   implements: [${quote(model.steps.length ? "core.Process" : "canon.Catalog")}],
   properties: {
     ${properties(model.fields)},

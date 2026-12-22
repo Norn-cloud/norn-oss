@@ -27,7 +27,6 @@ import { type OntologyType, installedOntology, collection, evidence, fieldLineag
 import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
-import { provenanceWeave } from "./provenance-weave.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
@@ -40,6 +39,7 @@ import type { Result, Storage } from "./app.contract.d.ts"
 export const grants = "net.fetch https://studio.example.invalid"
 
 const operationsOrigin: string = ""
+const sampleRoot: string = ""
 const preview = grants.includes("http://127.0.0.1:8765")
 function localScreens() {
   if (!preview) throw Error("Local preview only")
@@ -97,7 +97,7 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
   const statusOf = (o: { received: number; amount: number }) => o.received === 0 ? { value: "Awaiting receipt", tone: "amber" }
     : o.received === o.amount ? { value: "Paid", tone: "emerald" } : { value: "Part paid", tone: "indigo" }
   const table: GridSource = {
-    columns: [{ id: "order", label: "Order", kind: "reference", width: 120 }, { id: "customer", label: "Customer", kind: "text", width: 180 },
+    columns: [{ id: "order", label: "Order", kind: "reference", width: 120 }, { id: "customer", label: "Customer", kind: "text", width: 200 },
       { id: "status", label: "Status", kind: "status", width: 156 }, { id: "day", label: "Date", kind: "date" },
       { id: "amount", label: "Order value", kind: "number", width: 124 }, { id: "due", label: "Balance", kind: "number", width: 124 }],
     rows: orders.map(o => ({ key: o.id, values: { order: o.id, customer: o.customer, status: statusOf(o), day: o.placed,
@@ -279,7 +279,7 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 }
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
-const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
+const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + sampleRoot + path, init), studioOrigin,
   path => studioPath(operationsOrigin, path))
 
 export async function session(persisted = "", locale = "en") {
@@ -390,8 +390,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
   if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
   if (name === "previewPlan") return previewPlan(...args as [string,unknown])
-  if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
   if (name === "previewBudget") return previewBudget(...args as [string,unknown])
+  if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
   if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "applyPlan") return applyPlan(workSend,adapters,...args as [string,string,string,unknown,string])
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
@@ -532,10 +532,6 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "checkSheet" && args.length === 3) {
     const draft = checkSheet(args[0], args[1], args[2])
     return { ...draft, sources:collectionOptions(draft.columns.map(col => choice(col.id, "layers", "indigo")), limits) }
-  }
-  if (name === "provenanceWeave" && args.length === 3 && typeof args[0] === "string" &&
-      typeof args[1] === "string" && typeof args[2] === "string") {
-    return provenanceWeave(args[0], args[1], args[2])
   }
   if (name === "setOrderFlag" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "number" && typeof args[2] === "boolean") {

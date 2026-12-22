@@ -175,8 +175,8 @@ shape ReportResult
 
 
 style ViewLink
-  display="flex" flex-direction="row" align-items="center" justify-content="center" gap=6
-  min-width=0 min-height=32 border-radius="radius.row" border-width=0 background-color="transparent"
+  display="flex" flex-direction="row" align-items="center" justify-content="center" gap="space.sm"
+  min-width=0 min-height="segment.desktop" border-radius="radius.row" border-width=0 background-color="transparent"
   padding="0 8px" font="type.strong" color="ink.muted" cursor="pointer"
   :hover
     background-color="fill.hover" color="ink.primary"
@@ -185,12 +185,12 @@ style ViewLink
   :disabled
     color="ink.faint"
   @media (max-width: 819px)
-    min-height=44 min-width=44
+    min-height="segment.compact" min-width="segment.compact"
 
 
 style ViewField
   display="flex" flex-direction="row" align-items="center" text-align="start" min-width=0 gap=14
-  min-height=40 padding="8px 0" border-width=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+  min-height="size.row" padding="8px 0" border-width=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
   color="ink.primary" background-color="transparent" cursor="pointer"
   :hover
     background-color="fill.hover"
@@ -208,8 +208,8 @@ component ViewEmpty
     icon: string
     tid: string
   view
-    column gap=8 padding="40px 18px" align-items="center" role="status" testId=tid
-      column width=40 height=40 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.island"
+    column gap="space.md" padding="40px 18px" align-items="center" role="status" testId=tid
+      column width="size.row" height="size.row" align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.island"
         image glyph(icon) class=IconLarge color="ink.muted" aria-hidden=true
       text title role="heading" aria-level=2 font="type.section" text-align="center"
       if message != ""
@@ -321,17 +321,17 @@ component InstalledViews
       picked = result.focus
       saved(result, pin)
   view
-    column gap=16 min-width=0 testId="installed-views"
+    column gap="space.xl" min-width=0 testId="installed-views"
       if unavailable
         ReviewAlert(title=t("This view is unavailable. Check your workspace or reopen it from All views."), message="", code="", actionLabel=t("Refresh"), act=reloadPage, tid="views-error", actionTid="views-refresh")
-        button class=PillAction press=enter("", "") align-self="flex-start" gap=6 testId="views-back"
+        button class=PillAction press=enter("", "") align-self="flex-start" gap="space.sm" testId="views-back"
           image glyph("layers") class=IconControl aria-hidden=true
           text t("All views")
       else if loading
         match first(pages.filter(p => selected != "" and p.id == selected and p.surfaces.length > 0))
           case some(prior)
-            column gap=16 min-width=0 testId="views-loading"
-              row gap=10 align-items="center" min-height=32
+            column gap="space.xl" min-width=0 testId="views-loading"
+              row gap=10 align-items="center" min-height="segment.desktop"
                 text prior.heading role="heading" aria-level=1 font="type.stat" flex=1 min-width=0 overflow-wrap="anywhere"
               view class=Rule
               ViewSurfaces(surfaces=prior.surfaces, loading=true, picked="", select=selectRow)
@@ -343,11 +343,11 @@ component InstalledViews
             ViewEmpty(title=t("No views available"), message="", icon="layers", tid="views-empty")
           case some(p)
             if selected == ""
-              row align-items="center" gap=12 flex-wrap="wrap"
-                column flex=1 min-width=160 gap=4
+              row align-items="center" gap="space.lg" flex-wrap="wrap"
+                column flex=1 min-width=160 gap="space.xs"
                   text t("Installed views") role="heading" aria-level=1 font="type.hero" letter-spacing=(arabic ? "0" : "-0.025em")
                   text t("Open a view to read the records your workspace permits.") color="ink.muted" font="type.row"
-                button class=PillAction press=reloadPage gap=6 testId="views-refresh"
+                button class=PillAction press=reloadPage gap="space.sm" testId="views-refresh"
                   image glyph("refresh") class=IconControl aria-hidden=true
                   text t("Refresh")
               if p.choices.length == 0
@@ -373,7 +373,7 @@ component InstalledViews
                   text "/" font="type.row" color="ink.faint"
                   text p.heading role="heading" aria-level=1 font="type.stat" flex=1 min-width=100 overflow-wrap="anywhere"
                 if p.canSubmit and operation == "" and (!narrow or !detailOpen)
-                  button class=PillAction press=startReview("open", "") gap=6 testId="report-open"
+                  button class=PillAction press=startReview("open", "") gap="space.sm" testId="report-open"
                     image glyph("document") class=IconControl aria-hidden=true
                     text t("Add report")
                 button class=ViewLink press=reloadPage aria-label=t("Refresh") title=t("Refresh") testId="views-refresh"
@@ -400,7 +400,7 @@ component InstalledViews
                     if picked == "" and p.surfaces.filter(s => s.kind == "metrics" or s.kind == "chart").length == p.surfaces.length
                       match first(p.rows)
                         case some(only)
-                          button class=ViewLink press=selectRow(only.key) align-self="flex-start" gap=6 testId="view-details"
+                          button class=ViewLink press=selectRow(only.key) align-self="flex-start" gap="space.sm" testId="view-details"
                             image glyph("list") class=IconControl aria-hidden=true
                             text t("Details")
                         case none
@@ -440,12 +440,12 @@ component ViewDirectory
       ViewEmpty(title=t("Search unavailable"), message=t("Try a different name or clear the search."), icon="search", tid="views-search-error")
     else if search.trim() == ""
       column max-height=570 min-height=0 flex=1 gap=10
-        row padding="0 6px" gap=6 align-items="center"
+        row padding="0 6px" gap="space.sm" align-items="center"
           text t("All views") flex=1 font="type.strong"
           text items.length.toString() font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" testId="view-count"
         ReviewSearch(query=search, update=searchFor, label=t("Find a view or object type"), placeholder=t("Find a view or object type"), busy=false, tid="view-search")
         scroll flex=1 min-width=0 min-height=0
-          column gap=16
+          column gap="space.xl"
             for domain in domains key=domain.id
               column gap=3 min-width=0 testId=`view-domain-${domain.id}`
                 text domain.title role="heading" aria-level=2 font="type.meta" color="ink.muted" padding="0 6px 2px" overflow-wrap="anywhere"
@@ -498,11 +498,11 @@ component ViewRows
   view
     row gap=(narrow ? 0 : 24) min-width=0 align-items="stretch"
       if showList
-        column width=(narrow ? "100%" : "27%") min-width=0 gap=12
+        column width=(narrow ? "100%" : "27%") min-width=0 gap="space.lg"
           ReviewSearch(query=filter, placeholder=t("Search these rows"), label=t("Search these rows"), update=rowsMatching, busy=(mode != ""), tid="row-search")
           if page.review
             PillSwitch(items=[pillAs("rows-all", "all", t("All")), pillAs("rows-pending", "pending", t("Pending")), pillAs("rows-issues", "issues", t("Discrepancies"))], selected=segment, label=t("Filter rows"), tabs=false, panel="", fill=false, rail=false, busy=(mode != ""), hintId="", pick=showGroup, tid="rows-filter")
-          row gap=8 align-items="center"
+          row gap="space.md" align-items="center"
             text (page.review ? t("Reports") : page.type) font="type.strong" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
             if page.atLimit
               text t("On this page") font="type.meta" color="ink.muted"
@@ -514,7 +514,7 @@ component ViewRows
             ViewEmpty(title=t("No matches"), message=t("Try a different name or clear the search."), icon="search", tid="rows-empty")
           else
             scroll max-height=(narrow ? 680 : 510)
-              column gap=4
+              column gap="space.xs"
                 for item in rows key=item.key
                   ReviewRow(itemId=item.key, title=item.heading, subtitle=item.detail, icon=(page.review ? glyph("document") : glyph("layers")), tone=item.tone, accent="neutral", complete=(item.status == "confirmed"), active=(!adding and (item.key == activeId or (page.review and item.heading == currentRef))), busy=(mode != ""), select=selectRow, tid=`row-${item.key}`)
           if page.atLimit
@@ -525,7 +525,7 @@ component ViewRows
         column flex=1 min-width=0 gap=14
           ReviewEditor(pin=page.pin, identity=identity, rowKey="", value=draftText, editDraft=editDraft, mode=mode, heading=t("Add report"), cancel=stopReview, saved=complete)
       if showItem
-        column flex=1 min-width=0 gap=16
+        column flex=1 min-width=0 gap="space.xl"
           if !narrow and picked != "" and (focused.length == 0 or !listed)
             button class=ViewLink press=back align-self="flex-start" testId="rows-back"
               image (listed ? glyphDir("back", writing.dir) : glyph("close")) class=IconControl aria-hidden=true
@@ -539,10 +539,10 @@ component ViewRows
             case some(item)
               if !narrow and (filter != "" or segment != "all") and !rows.map(r => r.key).includes(item.key) and (!page.review or !rows.map(r => r.heading).includes(currentRef))
                 text t("The selected record is outside this filter.") role="status" font="type.meta" color="ink.muted" testId="outside-filter"
-              row align-items="center" gap=12 flex-wrap="wrap"
-                column flex=1 min-width=124 gap=4
+              row align-items="center" gap="space.lg" flex-wrap="wrap"
+                column flex=1 min-width=124 gap="space.xs"
                   text item.heading font="type.hero" letter-spacing=(arabic ? "0" : "-0.025em") role="heading" aria-level=2 overflow-wrap="anywhere" testId="view-heading"
-                  row gap=8 align-items="center"
+                  row gap="space.md" align-items="center"
                     text item.subtitle color="ink.muted" font="type.row" overflow-wrap="anywhere"
                     if revisions.length > 1
                       button class=ViewLink press=toggleHistory(item.key) aria-expanded=(history == item.key) testId="revision-history"
@@ -552,17 +552,17 @@ component ViewRows
               if page.review and !item.latest and mode == ""
                 match first(revisions.filter(r => r.latest))
                   case some(newest)
-                    button class=ViewLink press=selectRow(newest.key) align-self="flex-start" gap=6 testId="open-current-revision"
+                    button class=ViewLink press=selectRow(newest.key) align-self="flex-start" gap="space.sm" testId="open-current-revision"
                       text t("Open current revision")
                       text newest.subtitle color="ink.muted" font="type.meta"
                   case none
                     text t("Reopen the view to see the current revision.") font="type.meta" role="status"
               if history == item.key and page.review
-                column gap=6
+                column gap="space.sm"
                   text t("Report history") role="heading" aria-level=3 font="type.section"
                   for version in revisions key=version.key
                     button class=ViewField disabled=(mode != "") press=selectRow(version.key) testId=`revision-${version.key}` aria-current=(version.key == activeId ? "true" : "false")
-                      column flex=1 gap=4 min-width=0
+                      column flex=1 gap="space.xs" min-width=0
                         text version.subtitle font="type.strong"
                         text version.detail color="ink.muted" font="type.row"
                         for entry in version.reports key=entry.id
@@ -580,9 +580,9 @@ component ViewRows
                 ViewMetricStrip(metrics=item.metrics, loading=false, tid="row-metrics")
               if mode != "" and page.writable
                 ReviewEditor(pin=page.pin, identity=identity, rowKey=item.key, value=draftText, editDraft=editDraft, mode=mode, heading=item.heading, cancel=stopReview, saved=complete)
-              column gap=16 min-width=0
+              column gap="space.xl" min-width=0
                 PillSwitch(items=[pillAs("show-overview", "overview", t("Overview")), pillAs("show-source", "source", (page.review ? t("Evidence") : t("Sources"))), pillAs("show-details", "details", t("Details"))], selected=panel, label=item.heading, tabs=true, panel=`report-panel-${item.key}`, fill=false, rail=false, busy=false, hintId="", pick=seePanel, tid="row-sections")
-                column role="tabpanel" id=`report-panel-${item.key}` aria-label=(panel == "overview" ? t("Overview") : panel == "source" ? (page.review ? t("Evidence") : t("Sources")) : t("Details")) gap=16 min-width=0
+                column role="tabpanel" id=`report-panel-${item.key}` aria-label=(panel == "overview" ? t("Overview") : panel == "source" ? (page.review ? t("Evidence") : t("Sources")) : t("Details")) gap="space.xl" min-width=0
                   if panel == "overview" and page.review
                     match first(item.reports)
                       case none
@@ -591,14 +591,14 @@ component ViewRows
                         ReportReview(report=report, rowKey=item.key, canSubmit=page.canSubmit, canDecide=page.canDecide, correctedHere=(revisions.filter(r => r.reports.filter(entry => entry.own and entry.revision == report.revision + 1).length > 0).length > 0), latest=item.latest, editing=(mode != ""), start=startReview, seePanel=seePanel)
                   if panel == "source" and page.review
                     for source in item.evidence key=source.title
-                      column gap=6
+                      column gap="space.sm"
                         text source.title font="type.section"
                         ReviewReadings(readings=source.readings)
                         text source.notice color="ink.muted" font="type.meta" overflow-wrap="anywhere"
                     ReportEvidence(pin=page.pin, identity=identity, rowKey=item.key)
                   if !page.review or panel == "details"
                     if panel == "details"
-                      row gap=12 align-items="center" flex-wrap="wrap"
+                      row gap="space.lg" align-items="center" flex-wrap="wrap"
                         text page.type font="type.section" flex=1 min-width=100 overflow-wrap="anywhere"
                         text `Snapshot ${page.snapshot}` font="type.meta" color="ink.muted"
                     if panel == "source" or panel == "details"
@@ -628,7 +628,7 @@ component ReportEvidence
           text t("All repeated lines") font="type.section"
           for pair in stored.pairs key=pair.id
             text `Page ${pair.page}, line ${pair.line} · Page ${pair.otherPage}, line ${pair.otherLine}` font="type.row"
-        row align-items="center" gap=12
+        row align-items="center" gap="space.lg"
           text (stored.hasPageTotals ? t("Page totals and fingerprints") : t("Page fingerprints")) flex=1 font="type.section"
           text `${stored.pages.length}` color="ink.muted" font="type.meta"
         column gap=0
@@ -643,7 +643,7 @@ component ReportEvidence
                 text t("SHA-256") color="ink.muted" font="type.mono" direction="ltr"
               image (expanded == item.id ? glyph("down") : glyphDir("forward", writing.dir)) class=IconSmall color="ink.muted" aria-hidden=true
             if expanded == item.id
-              column class=Well padding=12
+              column class=Well padding="space.lg"
                 text item.digest font="type.mono" overflow-wrap="anywhere" testId=`page-hash-${item.id}` direction="ltr"
 
 component FieldValues
@@ -675,24 +675,24 @@ component FieldValues
         button class=ViewLink press=toggleDetails align-self="flex-start" aria-expanded=more testId="technical-fields"
           text (more ? t("Hide technical fields") : t("Show technical fields"))
         if more
-          column gap=6 padding="10px 0"
+          column gap="space.sm" padding="10px 0"
             text viewId font="type.mono" overflow-wrap="anywhere" direction="ltr"
             text owner font="type.mono" color="ink.muted" overflow-wrap="anywhere" direction="ltr"
             text `Definitions ${version}` font="type.meta" color="ink.muted"
       for field in matching key=field.id
         button class=ViewField press=inspect(field.id) aria-expanded=(field.id == inspected) testId=`field-${field.id}`
-          column width="35%" gap=4 min-width=0
+          column width="35%" gap="space.xs" min-width=0
             text field.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
             if technical and more
               text field.type font="type.mono" color="ink.faint" direction="ltr"
-          column flex=1 min-width=0 gap=4
+          column flex=1 min-width=0 gap="space.xs"
             if field.missing or field.value == ""
               text (field.missing ? t("No value") : t("Empty text")) font="type.row" color="ink.muted"
             else
               if field.technical or field.type == "decimal" or field.type == "currency" or field.type == "int" or field.type == "quantity"
-                text (field.technical ? field.value : field.display) font=(field.technical ? "type.mono" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+                text (field.technical ? field.value : viewText(field.display)) font=(field.technical ? "type.mono" : "type.strong") font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
               else
-                text field.display font="type.strong" overflow-wrap="anywhere"
+                text viewText(field.display) font="type.strong" overflow-wrap="anywhere"
               if technical and more and !field.technical and field.display != field.value
                 text field.value font="type.mono" color="ink.faint" overflow-wrap="anywhere" direction="ltr"
             if sources and field.source.field != ""
@@ -701,7 +701,7 @@ component FieldValues
             image glyph("lock") class=IconControl color="ink.muted" aria-label=t("Access labels")
           image (field.id == inspected ? glyph("down") : glyphDir("forward", writing.dir)) class=IconSmall color="ink.muted" aria-hidden=true
         if field.id == inspected
-          column class=Well gap=8 padding=14 min-width=0 testId=`field-definition-${field.id}`
+          column class=Well gap="space.md" padding=14 min-width=0 testId=`field-definition-${field.id}`
             text t("View definition") font="type.strong"
             if field.source.kind == "unknown"
               text t("This definition has no direct field reference.") font="type.row"
@@ -728,7 +728,7 @@ component ReportReview
     start: action
     seePanel: action
   view
-    column gap=16 min-width=0
+    column gap="space.xl" min-width=0
       column gap=9
         if report.blocked
           text t("What needs attention") role="heading" aria-level=3 font="type.section"
@@ -739,14 +739,14 @@ component ReportReview
           if report.duplicate
             row gap=9 align-items="flex-start"
               image glyph("layers") color="ink.amber" class=IconControl aria-hidden=true
-              column gap=4 flex=1 min-width=0
+              column gap="space.xs" flex=1 min-width=0
                 text `Page ${report.page}, line ${report.line} · Page ${report.otherPage}, line ${report.otherLine}` font="type.strong" testId="report-duplicate"
                 text `Repeated lines · ${report.copies}` font="type.meta" color="ink.muted"
                 text t("A line appears more than once. All occurrences are included in the sum.") font="type.row" color="ink.muted"
           if report.disagreement
             row gap=9 align-items="flex-start"
               image glyph("document") color="ink.rose" class=IconControl aria-hidden=true
-              column gap=4 flex=1 min-width=0
+              column gap="space.xs" flex=1 min-width=0
                 text t("The printed totals differ between pages.") font="type.row"
                 text report.conflictingTotal font="type.strong" testId="conflicting-total"
           if report.incomplete
@@ -757,11 +757,11 @@ component ReportReview
           text t("The lines match the printed total.") font="type.section"
           text t("No repeated lines or open checks were reported.") font="type.row" color="ink.muted"
           text t("This review covers the submitted summary. It doesn’t certify the original documents.") font="type.meta" color="ink.muted"
-      row gap=12 align-items="center" flex-wrap="wrap"
-        column gap=4 flex=1 min-width=132
+      row gap="space.lg" align-items="center" flex-wrap="wrap"
+        column gap="space.xs" flex=1 min-width=132
           text t("Source reference") font="type.meta" color="ink.muted"
           text `${report.source} · ${report.observations} lines` font="type.row" overflow-wrap="anywhere"
-        button class=PillAction press=seePanel("source") gap=6 testId="review-evidence"
+        button class=PillAction press=seePanel("source") gap="space.sm" testId="review-evidence"
           image glyph("document") class=IconControl aria-hidden=true
           text t("Inspect evidence")
       if !editing
@@ -778,7 +778,7 @@ component ReportReview
         else if !canDecide
           text t("Review is read only in this session.") font="type.row" color="ink.muted" testId="review-readonly"
         else
-          row gap=12 align-items="center" flex-wrap="wrap"
+          row gap="space.lg" align-items="center" flex-wrap="wrap"
             column flex=1 min-width=144 gap=5
               text t("Independent review") font="type.section"
               text (report.blocked ? t("Request corrected evidence before confirming.") : t("Check the source before confirming this revision.")) font="type.row" color="ink.muted"
@@ -878,13 +878,13 @@ component ReviewEditor
           prepared = none
   view
     column gap=14 min-width=0 testId="review-editor"
-      row gap=8 align-items="center" flex-wrap="wrap"
+      row gap="space.md" align-items="center" flex-wrap="wrap"
         text (recovering ? t("Check receipt") : adding ? (mode == "open" ? heading : t("Add corrected report")) : ask ? t("Request correction") : t("Confirm totals")) role="heading" aria-level=3 flex=1 font="type.section"
         button class=ViewLink press=cancel disabled=busy testId="review-cancel"
           text t("Cancel")
       if adding
-        column class=Well gap=12 padding=18 min-width=0
-          row align-items="center" gap=8 min-width=0 flex-wrap="wrap"
+        column class=Well gap="space.lg" padding=18 min-width=0
+          row align-items="center" gap="space.md" min-width=0 flex-wrap="wrap"
             image glyph("document") class=IconControl color="ink.muted" aria-hidden=true
             text (value == "" ? t("Upload a JSON summary") : fileRef == value and fileName != "" ? fileName : t("Summary selected")) font="type.strong" flex=1 min-width=110 overflow-wrap="anywhere" testId="summary-file-name"
             if value != ""
@@ -900,7 +900,7 @@ component ReviewEditor
               text t("Keep the case reference and currency. Use a new case ID, revision link ID, report and receipt.") font="type.meta" color="ink.muted"
             input type="file" id="report-file" change=picked disabled=busy aria-label=t("Choose report summary") testId="report-file" min-width=0 max-width="100%"
               @media (max-width: 819px)
-                min-height=44 font-size=16
+                min-height="segment.compact" font-size=16
             text t("JSON up to 64 KB. You’ll see a preview before anything is saved.") font="type.meta" color="ink.muted"
         if !recovering
           text t("Only the summary is saved. No transactions are posted.") font="type.row"
@@ -926,13 +926,13 @@ component ReviewEditor
       else
         match prepared
           case some(plan)
-            column class=Well padding=14 gap=6 testId="review-check-result"
+            column class=Well padding=14 gap="space.sm" testId="review-check-result"
               if plan.title != ""
                 text plan.title font="type.strong" overflow-wrap="anywhere"
               if plan.checks.length > 0
                 column gap=10 padding="8px 0" min-width=0
                   for check in plan.checks key=check.id
-                    row gap=8 align-items="baseline" flex-wrap="wrap" min-width=0
+                    row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
                       text check.label font="type.row" color="ink.muted" flex=1 min-width=125 overflow-wrap="anywhere"
                       text check.value font="type.strong" font-variant-numeric="tabular-nums" color=(check.tone == "neutral" ? "ink.primary" : tagInk(check.tone)) overflow-wrap="anywhere" testId=`summary-${check.id}` direction="ltr"
                 view class=Rule
@@ -960,14 +960,7 @@ component ReviewEditor
           button class=PrimaryAction press=check disabled=(busy or (ask and value.trim() == "")) testId="review-check"
             text (busy ? t("Checking…") : recovering ? t("Check receipt") : t("Check change"))
 
-style ViewTile
-  display="flex" flex-direction="column" align-items="stretch" gap=0 min-width=0 padding=0 text-align="start"
-  border-width=0 border-radius="radius.well" background-color="transparent" color="ink.primary" cursor="pointer"
-  :hover
-    background-color="fill.hover"
-  :focus-visible
-    outline="2px solid rail.focus" outline-offset=2
-
+fn viewText(raw: string): string = raw == "Not split by currency" ? t("Not split by currency") : raw
 
 component ViewMetricStrip
   props
@@ -979,13 +972,13 @@ component ViewMetricStrip
       if metrics.length == 0 and !loading
         text t("No visible rows") role="status" font="type.row" color="ink.muted" align-self="center"
       for metric in metrics key=metric.id
-        column flex="1 1 128px" min-width=0 min-height=56 gap=6 testId=`metric-${metric.id}`
+        column flex="1 1 128px" min-width=0 min-height=56 gap="space.sm" testId=`metric-${metric.id}`
           if loading
             view class=Track width="48%"
             view class=Track height=26 width="72%"
           else
             text metric.label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-            text metric.value font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
+            text viewText(metric.value) font="type.stat" color=(metric.tone == "neutral" ? "ink.primary" : tagInk(metric.tone)) font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
 
 component ViewChartLoading
   props
@@ -993,9 +986,9 @@ component ViewChartLoading
     points: ChartPoint[]
   view
     if kind == "bar"
-      column gap=8 min-width=0 min-height=120 testId="view-chart-loading"
+      column gap="space.md" min-width=0 min-height=120 testId="view-chart-loading"
         for point in points key=point.id
-          row gap=10 align-items="center" min-width=0 min-height=20
+          row gap=10 align-items="center" min-width=0 min-height="size.line"
             view class=Track flex="0 1 32%" min-width=0
             view class=Track flex=1 min-width=0
             view class=Track width=48
@@ -1024,7 +1017,7 @@ component ViewTable
                 if loading
                   view class=Track flex="1 1 0" min-width=0
                 else
-                  text (c.missing ? "—" : c.display) flex="1 1 0" min-width=0 font=(c.numeric ? "type.strong" : "type.row") color=(c.missing ? "ink.faint" : "ink.primary") font-variant-numeric="tabular-nums" text-align=(c.numeric ? "end" : "start") overflow-wrap="anywhere"
+                  text (c.missing ? "—" : viewText(c.display)) flex="1 1 0" min-width=0 font=(c.numeric ? "type.strong" : "type.row") color=(c.missing ? "ink.faint" : "ink.primary") font-variant-numeric="tabular-nums" text-align=(c.numeric ? "end" : "start") overflow-wrap="anywhere"
 
 component ViewSchedule
   props
@@ -1040,7 +1033,7 @@ component ViewSchedule
       column gap=18 min-width=0 testId=`view-${surface.kind}`
         for group in surface.groups key=group.id
           column gap=0 min-width=0
-            row gap=8 align-items="center" min-width=0 padding="0 10px 6px"
+            row gap="space.md" align-items="center" min-width=0 padding="0 10px 6px"
               text group.label role="heading" aria-level=3 font="type.strong" flex=1 min-width=0 overflow-wrap="anywhere"
               text group.entries.length.toString() font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
             for entry in group.entries key=entry.key
@@ -1073,11 +1066,15 @@ component ViewGallery
     else
       row flex-wrap="wrap" gap=14 min-width=0 testId="view-gallery"
         for tile in tiles key=tile.key
-          button class=ViewTile press=select(tile.key) disabled=loading aria-label=(loading ? t("Loading…") : tile.subtitle == "" ? tile.title : tile.title + " · " + tile.subtitle) flex="1 1 168px" aria-current=(tile.key == picked ? "true" : "false") testId=`tile-${tile.key}`
+          button press=select(tile.key) disabled=loading aria-label=(loading ? t("Loading…") : tile.subtitle == "" ? tile.title : tile.title + " · " + tile.subtitle) flex="1 1 168px" display="flex" flex-direction="column" align-items="stretch" min-width=0 padding=0 text-align="start" border-width=0 border-radius="radius.well" background-color="transparent" color="ink.primary" cursor="pointer" aria-current=(tile.key == picked ? "true" : "false") testId=`tile-${tile.key}`
+            :hover
+              background-color="fill.hover"
+            :focus-visible
+              outline="2px solid rail.focus" outline-offset="focus.ring"
             column height=128 align-items="center" justify-content="center" border-radius="radius.well" background-color=(loading ? "viz.track" : "surface.well") overflow="hidden"
               if !loading
                 image glyph("image") class=IconLarge color="ink.faint" aria-hidden=true
-            column gap=2 padding="8px 4px 4px" min-width=0 min-height=44
+            column gap=2 padding="space.md space.xs space.xs" min-width=0 min-height="segment.compact"
               if loading
                 view class=Track width="66%"
               else
@@ -1094,7 +1091,7 @@ component ViewSurfaces
   view
     column gap=28 min-width=0 testId="view-surfaces"
       for surface in surfaces key=surface.id
-        column gap=12 min-width=0 testId=`surface-${surface.id}`
+        column gap="space.lg" min-width=0 testId=`surface-${surface.id}`
           if surface.title != "" or surface.partial
             row gap=10 align-items="center" min-width=0 flex-wrap="wrap"
               text (surface.axis == "" ? surface.title : surface.title + " " + t("by") + " " + surface.axis) role="heading" aria-level=2 font="type.section" flex=1 min-width=0 overflow-wrap="anywhere"

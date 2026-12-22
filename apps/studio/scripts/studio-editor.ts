@@ -22,6 +22,7 @@ import { templateWorkflow } from "./studio-template-flow.ts"
 import { declarations } from "./studio-behavior.ts"
 import type { ReadPast } from "./studio-past-records.ts"
 import { ruleTable } from "./studio-rule-table.ts"
+import { sourceObject, sourceRuleTable, type SourceTable } from "./studio-source-rules.ts"
 import { layoutPreview } from "../exact/layout-preview.ts"
 import { dataGraph } from "../exact/data-graph.ts"
 import { scenarios } from "./studio-tests.ts"
@@ -34,6 +35,7 @@ import { reuse } from "./studio-reuse.ts"
 import { feeds } from "./studio-feeds.ts"
 import { surfaces } from "./studio-surfaces.ts"
 import { apps, definitions, page } from "./studio-pages.ts"
+import { installer } from "./source-modules.ts"
 
 export type TestSession = {
   impact: ImpactSession
@@ -45,6 +47,7 @@ export type TestSession = {
   switch: (user:Person) => void
   stop: () => Promise<void>
   past: ReadPast
+  pastOf: SourceTable["readPast"]
 }
 
 export type StudioHost = {
@@ -55,6 +58,7 @@ export type StudioHost = {
   native: NativeRequest
   financePolicy: FinancePolicyReader
   current: () => Promise<boolean>
+  install: () => Promise<void>
   test: TestSession
 }
 
@@ -66,7 +70,7 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
   const id = f.list("Test as","Try the draft in a separate workspace with fresh data. Switch people to test a handoff without changing live records.","Workspace members",
     people.map(p => {
       const grants = effective.filter(g => g.user === p.id)
-      return entry(p.id,p.name,quantity(grants.length,"company duty","company duties"),p.id === test.person ? "In test" : "")
+      return entry(p.id,p.name,quantity(grants.length,"company role","company roles"),p.id === test.person ? "In test" : "")
     }),test.person || people.find(p => able.has(p.id))?.id)
   const person = people.find(p => p.id === id)!
   const grants = effective.filter(g => g.user === id)
@@ -95,7 +99,7 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
   },"quiet")
 }
 
-function releases(f: Form, {project,people,editor}: Context, {store,native,current,test}: StudioHost) {
+function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install}: StudioHost) {
   const live = store.active()
   const history = store.history(f.panel.item)
   const review = store.reviewed(editor.id,test.impact.binding)
@@ -105,7 +109,7 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     ...(review ? [entry("details","Check details","Access, object lineage and checker findings")] : []),
     ...(live.revision ? [entry("find","Find a release","Look up any published revision")] : []),
     ...history.map(h => entry(String(h.revision),"Release " + h.revision,h.at.slice(0,10) + " · " +
-      (people.find(p => p.id === h.author)?.name ?? "Former member"),h.revision === live.revision ? "Live" : "")),
+      (h.author === installer ? "Installed from source" : people.find(p => p.id === h.author)?.name ?? "Former member"),h.revision === live.revision ? "Live" : "")),
   ])
   if (id === "find") {
     f.heading("Find a release","Open any release from 1 to " + live.revision + ". The list shows the latest 32 by default.")
@@ -158,13 +162,26 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     f.panel.review = review.digest
     f.panel.releaseGroups = [...review.groups,releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")]
   } else f.heading("Draft changes","Review the current definition set and access changes before publishing.")
+  const refused = store.refusedInstall()
+  if (refused) {
+    f.note("An updated source is waiting. This workspace keeps running release " + live.revision + ". " + refused)
+    if (editor.publish) f.action("install","Try the update again",async () => {
+      await install()
+      const reason = store.refusedInstall()
+      if (reason) throw Error(reason)
+      return {readOnly:true,restart:true,message:"The updated source is installed."}
+    },"quiet")
+  }
   if (saved && !review && !stale) f.panel.releaseGroups = store.draftGroups(editor.id,project)
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")
   if (test.person) f.note("End your test before publishing.")
   if (review && editor.publish && !test.person) f.action("publish","Publish release",async () => {
     const result = await store.publish(editor,stamp,review.digest,native,current,test.impact)
-    return {readOnly:true,message:"Release " + result.revision + " is live.",item:String(result.revision)}
+    const waited = !!store.refusedInstall()
+    if (waited) await install()
+    const installed = waited && !store.refusedInstall()
+    return {readOnly:true,restart:installed,message:"Release " + result.revision + " is live." + (installed ? " The updated source is installed." : ""),item:String(result.revision)}
   })
   if (saved) {
     f.action("review",review ? "Check again" : "Review release",async () => {
@@ -187,7 +204,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const active = store.active()
   const designs=resolveApps(project)
   const selectedObject=project.objects.find(object=>"object/"+object.source===selection.app)
-  const app = selectedObject ? designFor(selectedObject,selectedObject.name,"Company",selection.app) :
+  const imported=store.sources(project), sourceId=sourceObject(selection.app)
+  const app = imported.some(module=>module.path===sourceId.split(".")[0]+".norn.ts") ? undefined : selectedObject ? designFor(selectedObject,selectedObject.name,"Company",selection.app) :
     designs.find(a => a.id === selection.app) ?? designs[0]
   const records = app?.kind === "records"
   const stale = draft.base !== active.revision
@@ -196,6 +214,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   tool("apps","Apps",project.apps.length)
   if (!selectedObject) tool("transfer","Reuse app")
   tool("model","Model",(project.domains ?? []).reduce((count,domain)=>count+domain.objects.length,project.objects.length))
+  const fromSource = !!sourceId && !app
+  if (fromSource) tool("rules","Rules")
   if (app) {
     if (!selectedObject) {
       tool("page","Page")
@@ -221,9 +241,9 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   }
   if (project.domains?.length) tool("declarations","Actions",project.domains.reduce((count,d)=>count+d.declarations.length,0))
   if (project.domains?.length || project.objects.length || active.revision || saved) tool("releases","Releases",active.revision)
-  const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : "apps"
+  const section = selection.section==="ontology" || tools.some(t => t.id === selection.section) ? selection.section : selectedObject ? (records ? "model" : "rules") : app ? "page" : fromSource ? "rules" : "apps"
   const panel: StudioPanel = {
-    stamp,saved,stale,tools,section,app:app?.id ?? "",item:selection.item,
+    stamp,saved,stale,tools,section,app:app?.id ?? (fromSource ? selection.app : ""),item:selection.item,
     release:active.revision ? "Release " + active.revision : "Unpublished",
     state:stale ? "Outdated draft" : saved ? "Private draft" : active.revision ? "Published" : "New workspace",
     apps:project.apps.map(a => entry(a.id,a.title,a.space,a.accent)),title:"",caption:"",group:"",rows:[],
@@ -236,7 +256,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host,app)
-  else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
+  else if (section === "transfer") reuse(f,ctx,app,store)
+  else if (fromSource && section === "rules") sourceRuleTable(f,ctx,{object:sourceId,modules:imported,waiting:store.waiting(),live:active.blueprint.sourceRules ?? [],readPast:test.pastOf})
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
@@ -263,7 +284,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       ...(section === "workflow" ? [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => ({id:stage,kind:"stage",flag:false})) : []),
       {id:panel.item,kind:"current",flag:false},
     ]
-  } else apps(f,ctx)
+  } else apps(f,ctx,store.recordMatches(editor.id,stamp))
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     try { return await apply(expected,input) }

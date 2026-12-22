@@ -113,7 +113,7 @@ export function nativeInput(app: AppDesign, action: string, values: Record<strin
 
 export function explainDecision(app:AppDesign, code:string) {
   const builtins = new Map([
-    ["action.permission_denied","The selected person does not have the duty for this action."],
+    ["action.permission_denied","The selected person does not have the role for this action."],
     ["independent_step","The reviewer must be different from the creator and last editor."],
     ["route_condition","These values do not match the conditions for this route."],
     ["missing_field","A required field has no value."],

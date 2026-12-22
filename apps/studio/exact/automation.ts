@@ -45,7 +45,7 @@ async function readRefusal(response: Response): Promise<{ message?: string; code
 
 function startFailure(status: number, refusal?: { message?: string; code?: string }): AutomationStartError {
   if (status === 401) return new AutomationStartError("signed_out", status, "Your session ended before the run started. Sign in and try again.")
-  if (status === 403) return new AutomationStartError("denied", status, "Your current duties don’t allow starting this flow.")
+  if (status === 403) return new AutomationStartError("denied", status, "Your current roles don’t allow starting this flow.")
   if (status === 409) return new AutomationStartError("conflict", status, "This run ID is already used by a different run. Choose a new run ID.")
   if (status === 404) return new AutomationStartError("refused", status, refusal?.message ?? "This flow is no longer available", refusal?.code)
   if (status === 400 || status === 422) {

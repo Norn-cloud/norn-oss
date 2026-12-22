@@ -1,0 +1,423 @@
+use Dot, IconControl, IconSmall, PillAction, Writing, counted, glyph, glyphDir from "./controls.contract"
+use softColor, tagInk from "./registry.contract"
+
+shape TimelineRow
+  id: string
+  kind: string
+  level: number
+  y: number
+  h: number
+  stop: number
+  near: string
+  day: string
+  time: string
+  title: string
+  detail: string
+  initials: string
+  icon: string
+  tone: string
+  refused: bool
+  count: number
+  unit: string
+  open: bool
+  plain: bool
+  up: bool
+  down: bool
+
+shape TimelineData
+  grouped: bool
+  height: number
+  from: number
+  to: number
+  count: number
+  rows: TimelineRow[]
+
+shape TimelineEvent
+  kind: string
+  id: string
+  at: number
+
+shape StripBar
+  id: string
+  at: number
+  from: number
+  to: number
+  label: string
+  count: number
+  refused: number
+  y: number
+  h: number
+
+shape StripData
+  ready: bool
+  from: number
+  to: number
+  first: string
+  last: string
+  bars: StripBar[]
+
+shape StripEvent
+  kind: string
+  from: number
+  to: number
+
+fn dayName(row: TimelineRow): string = row.near == "today" ? t("Today") : row.near == "yesterday" ? t("Yesterday") : row.day
+fn quietWord(row: TimelineRow, lang: string): string = `${t("Quiet for")} ${row.unit == "days" ? counted(row.count, lang, t("1 day"), t("2 days"), t("days (few)"), t("days (many)"), t("days")) : counted(row.count, lang, t("1 hour"), t("2 hours"), t("hours (few)"), t("hours (many)"), t("hours"))}`
+fn whenWord(row: TimelineRow): string = row.time == "" ? dayName(row) : `${dayName(row)}, ${row.time}`
+fn spoken(row: TimelineRow, lang: string): string = [row.title, row.refused ? t("Refused") : "", row.detail, row.count > 1 ? countWord(row.count, lang) : "", whenWord(row)].filter(part => part != "").join(", ")
+fn countWord(count: number, lang: string): string = counted(count, lang, t("1 event"), t("2 events"), t("events (few)"), t("events (many)"), t("events"))
+fn refusedWord(count: number, lang: string): string = count == 0 ? "" : counted(count, lang, t("1 refused"), t("2 refused"), t("refused (few)"), t("refused (many)"), t("refused"))
+fn stripWord(bars: StripBar[], lang: string): string = [countWord(sum(bars.map(b => b.count)), lang), refusedWord(sum(bars.map(b => b.refused)), lang)].filter(part => part != "").join(" · ")
+fn barAt(x: number, left: number, width: number, count: number, rtl: bool): number = max(0, min(count - 1, floor((rtl ? left + width - x : x - left) / max(1, width) * count)))
+
+component TimelineNode
+  props
+    row: TimelineRow
+    chosen: bool
+    compared: bool
+  view
+    column align-self="stretch" align-items="center" width="segment.desktop" flex-shrink=0 aria-hidden=true
+      view width="space.hair" height="space.lg" flex-shrink=0 background-color=(row.up and row.level == 1 ? "line.border" : "transparent")
+      row width="segment.desktop" height="segment.desktop" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" border-style="solid" border-width="focus.ring" border-color=(chosen ? "rail.focus" : compared ? "ink.muted" : "transparent") background-color=(compared and !chosen ? "transparent" : softColor(row.tone))
+        if row.initials != ""
+          text row.initials font="type.label" color=tagInk(row.tone)
+        else
+          image glyph(row.icon) class=IconControl color=tagInk(row.tone)
+      view width="space.hair" flex=1 background-color=(row.down and row.level == 1 ? "line.border" : "transparent")
+
+component TimelineItem
+  props
+    row: TimelineRow
+    grouped: bool
+    fit: bool
+    chosen: bool
+    compared: bool
+    marked: bool
+    press: action
+    dir: string
+    lang: string
+    tid: string
+  view
+    row id=`${tid}-at-${row.stop}` role="treeitem" aria-level=row.level aria-selected=chosen aria-expanded=(row.kind == "fold" ? some(row.open) : none) aria-label=spoken(row, lang) press=press(row) tabindex=-1 gap="space.md" align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" border-radius="radius.card" cursor="pointer" background-color=(chosen ? "surface.selection" : "transparent") position="relative" testId=`${tid}-row-${row.id}`
+      :hover
+        background-color="fill.hover"
+      if marked
+        view position="absolute" inset=0 box-sizing="border-box" border-style="solid" border-width="focus.ring" border-color="rail.focus" border-radius="radius.card" pointer-events="none" aria-hidden=true testId=`${tid}-ring`
+      TimelineBody(row=row, grouped=grouped, fit=fit, chosen=chosen, compared=compared, dir=dir)
+
+component TimelineBody
+  props
+    row: TimelineRow
+    grouped: bool
+    fit: bool
+    chosen: bool
+    compared: bool
+    dir: string
+  view
+    row flex=1 align-self="stretch" gap="space.md" align-items="center" min-width=0
+      if grouped
+        text row.time width="segment.desktop" flex-shrink=0 font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" text-align=(dir == "rtl" ? "left" : "right")
+      if row.level > 1
+        row width="space.xl" align-self="stretch" flex-shrink=0 justify-content="flex-end" aria-hidden=true
+          view width="space.hair" background-color=(row.down ? "line.border" : "transparent")
+      TimelineNode(row=row, chosen=chosen, compared=compared)
+      column flex=1 min-width=0 padding=(fit ? "space.md 0px" : "0px")
+        text row.title font="type.strong" color="ink.primary" min-width=0 white-space=(fit ? "normal" : "nowrap") overflow=(fit ? "visible" : "hidden") text-overflow="ellipsis" overflow-wrap="anywhere" title=(fit ? "" : row.title)
+        if row.refused or row.detail != ""
+          row gap="space.sm" align-items="center" min-width=0
+            if row.refused
+              view class=Dot background-color="viz.rose" aria-hidden=true
+              text t("Refused") font="type.meta" color="ink.primary" flex-shrink=0
+            if row.detail != ""
+              text row.detail font="type.meta" color="ink.muted" flex=1 min-width=0 white-space=(fit ? "normal" : "nowrap") overflow=(fit ? "visible" : "hidden") text-overflow="ellipsis" overflow-wrap="anywhere" title=(fit ? "" : row.detail)
+        if !grouped
+          text whenWord(row) font="type.meta" color="ink.muted"
+      if row.kind == "fold"
+        row gap="space.xs" align-items="center" flex-shrink=0 color="ink.muted"
+          text formatNumber(row.count, "decimal") font="type.label" font-variant-numeric="tabular-nums"
+          image (row.open ? glyph("dropdown") : glyphDir("forward", dir)) class=IconSmall aria-hidden=true
+
+component TimelinePlain
+  props
+    row: TimelineRow
+    grouped: bool
+    fit: bool
+    dir: string
+    lang: string
+    tid: string
+  view
+    row role="treeitem" aria-disabled=true aria-level=row.level aria-label=spoken(row, lang) align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" testId=`${tid}-row-${row.id}`
+      TimelineBody(row=row, grouped=grouped, fit=fit, chosen=false, compared=false, dir=dir)
+
+component TimelineHead
+  props
+    row: TimelineRow
+    pinned: bool
+    lang: string
+    tid: string
+  view
+    row height=row.h flex-shrink=0 gap="space.md" align-items="center" min-width=0 box-sizing="border-box" padding-inline="space.md" background-color=(pinned ? "surface.island" : "transparent") role="presentation" testId=(pinned ? `${tid}-pinned` : `${tid}-row-${row.id}`)
+      if row.kind == "day" or pinned
+        text dayName(row) font="type.strong" color="ink.primary" flex-shrink=0
+        view flex=1 height="space.hair" background-color="line.hairline" aria-hidden=true
+      else if row.kind == "hour"
+        text row.time width="segment.desktop" flex-shrink=0 font="type.label" color="ink.primary" font-variant-numeric="tabular-nums" direction="ltr"
+        row width="segment.desktop" align-self="stretch" flex-shrink=0 justify-content="center" aria-hidden=true
+          view width="space.hair" background-color=(row.up ? "line.border" : "transparent")
+        text countWord(row.count, lang) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
+      else
+        view width="segment.desktop" flex-shrink=0
+        row width="segment.desktop" align-self="stretch" flex-shrink=0 justify-content="center" aria-hidden=true
+          view width=0 margin="space.xs 0px" border-left-width="space.hair" border-left-style="dashed" border-left-color="line.input"
+        text quietWord(row, lang) font="type.meta" color="ink.muted" flex=1 min-width=0
+
+component Timeline
+  props
+    data: TimelineData
+    label: string
+    selected: string
+    against: string
+    follow: bool
+    fit: bool
+    act: action
+    tid: string
+  slot
+  resource page = exactPage() as shape Writing
+  state at = -1
+  state picked = ""
+  state inside = false
+  state keyed = true
+  state offset = 0
+  state port = 600
+  state asked = -1
+  derive band = floor(offset / 200) * 200
+  derive shown = fit ? data.rows : data.rows.filter(r => r.y + r.h > band - 300 and r.y < band + port + 500)
+  derive lead = match first(shown) { case some(r) => r.y, case none => 0 }
+  derive pinned = fit or !data.grouped or offset <= 0 ? [] : data.rows.filter(r => r.y + r.h > offset).slice(0, 1)
+  derive chosenAt = match first(data.rows.filter(r => r.id == selected and r.stop >= 0)) { case some(r) => r.stop, case none => -1 }
+  derive here = follow and !data.grouped and chosenAt >= 0 ? chosenAt : at >= 0 and at < data.count ? at : chosenAt >= 0 ? chosenAt : 0
+  derive current = data.rows.filter(r => r.stop == here)
+  derive placed = shown.filter(r => r.stop == here).length > 0
+  action moved(x: number, y: number, e: ScrollEvent)
+    offset = y
+    port = e.clientHeight
+    if data.to - data.from < data.height and ((y < data.from + 400 and data.from > 0) or (y + e.clientHeight > data.to - 400 and data.to < data.height))
+      let next = floor(y / 1000) * 1000
+      if next != asked
+        asked = next
+        act(TimelineEvent(kind="rows", id="", at=next))
+  action entered
+    inside = true
+  action exited(e: FocusEvent)
+    if !e.within
+      inside = false
+      keyed = true
+  action settle
+    scrollIntoView(`${tid}-slot`, block="nearest")
+    scrollIntoView(`${tid}-at-${here}`, block="nearest")
+  task follows when fit and picked != "" and picked == selected and chosenAt >= 0 key=selected
+    change(settle)
+  action bring
+    if fit
+      let box = frame(`${tid}-port`)
+      let row = frame(`${tid}-at-${chosenAt}`)
+      let panel = frame(`${tid}-slot`)
+      let above = row.y - box.y
+      let below = panel.y + panel.height - box.y - box.height
+      scrollBy(`${tid}-port`, 0, (above < 0 ? above : min(max(0, below), above)))
+    else
+      match first(data.rows.filter(r => r.stop == chosenAt))
+        case some(row)
+          reveal(row)
+        case none
+          scrollBy(`${tid}-port`, 0, 0)
+  task brought when chosenAt >= 0 and picked != selected key=selected
+    change(bring)
+  action choose(row: TimelineRow)
+    if row.kind == "fold"
+      act(TimelineEvent(kind="fold", id=row.id, at=row.stop))
+    else
+      picked = row.id
+      act(TimelineEvent(kind="open", id=row.id, at=row.stop))
+  action touch(row: TimelineRow)
+    keyed = false
+    at = row.stop
+    choose(row)
+  action reveal(row: TimelineRow)
+    let top = data.grouped ? 40 : 0
+    if fit
+      scrollIntoView(`${tid}-at-${row.stop}`, block="nearest")
+    else if row.stop == 0
+      scrollBy(`${tid}-port`, 0, (0 - offset))
+    else if row.y - top < offset
+      scrollBy(`${tid}-port`, 0, (row.y - top - offset))
+    else if row.y + row.h > offset + port
+      scrollBy(`${tid}-port`, 0, (row.y + row.h - offset - port))
+  action go(to: number)
+    at = to
+    match first(data.rows.filter(r => r.stop == to))
+      case some(row)
+        reveal(row)
+        if follow and row.kind == "event"
+          picked = row.id
+          act(TimelineEvent(kind="open", id=row.id, at=row.stop))
+      case none
+        scrollBy(`${tid}-port`, 0, (to == 0 ? 0 - offset : data.height))
+  action pressed(k: string, e: KeyboardEvent)
+    keyed = true
+    let last = data.count - 1
+    let leaf = max(1, floor(port / 56) - 1)
+    let to = k == "ArrowDown" ? min(last, here + 1) : k == "ArrowUp" ? max(0, here - 1) : k == "Home" ? 0 : k == "End" ? last : k == "PageDown" ? min(last, here + leaf) : k == "PageUp" ? max(0, here - leaf) : -1
+    if to >= 0
+      preventDefault()
+      go(to)
+    else if k == "Enter" or k == " "
+      preventDefault()
+      match first(current)
+        case some(row)
+          choose(row)
+        case none
+          go(here)
+    else if k == "ArrowLeft" or k == "ArrowRight"
+      preventDefault()
+      let opening = k == (page.dir == "rtl" ? "ArrowLeft" : "ArrowRight")
+      match first(current.filter(r => r.kind == "fold" and r.open != opening))
+        case some(row)
+          choose(row)
+        case none
+          match data.rows.filter(r => r.kind == "fold" and r.stop < here and !opening and current.map(c => c.level).includes(2)).at(-1)
+            case some(parent)
+              go(parent.stop)
+            case none
+              at = here
+  view
+    if data.rows.length > 0
+      view id=`${tid}-port` role="tree" tabindex=0 aria-label=label aria-activedescendant=(placed ? `${tid}-at-${here}` : "") key=pressed scroll=moved focusin=entered focusout=exited position="relative" min-width=0 min-height=0 flex=(fit ? "0 1 auto" : "1 1 0px") overflow-y="auto" overflow-x="hidden" testId=tid
+        :focus-visible
+          outline="focus.ring solid transparent" outline-offset=0
+        for row in pinned key="pinned"
+          view position="sticky" top=0 height=0 z-index=2 aria-hidden=true
+            TimelineHead(row=TimelineRow(row, h=40), pinned=true, lang=page.lang, tid=tid)
+        column min-width=0 box-sizing="border-box" min-height=(fit ? "0px" : `${data.height}px`) padding-top=(fit ? "0px" : `${lead}px`) testId=`${tid}-rows`
+          for row in shown key=row.id
+            if row.plain
+              TimelinePlain(row=row, grouped=data.grouped, fit=fit, dir=page.dir, lang=page.lang, tid=tid)
+            else if row.stop < 0
+              TimelineHead(row=row, pinned=false, lang=page.lang, tid=tid)
+            else
+              TimelineItem(row=row, grouped=data.grouped, fit=fit, chosen=(selected == row.id), compared=(against == row.id), marked=(inside and keyed and here == row.stop), press=touch, dir=page.dir, lang=page.lang, tid=tid)
+              if fit and selected == row.id
+                view id=`${tid}-slot` role="presentation" min-width=0
+                  children
+
+component ActivityStrip
+  props
+    data: StripData
+    label: string
+    from: number
+    to: number
+    act: action
+    tid: string
+  resource page = exactPage() as shape Writing
+  state active = -1
+  state start = -1
+  state held = false
+  derive last = data.bars.length - 1
+  derive dragging = start >= 0
+  derive low = dragging ? min(start, active) : match first(data.bars.filter(b => b.to > from)) { case some(b) => b.at, case none => 0 }
+  derive high = dragging ? max(start, active) : match data.bars.filter(b => b.from < to).at(-1) { case some(b) => b.at, case none => 0 }
+  derive ranged = dragging or to > from
+  derive told = ranged ? data.bars.slice(low, high + 1) : active >= 0 ? data.bars.slice(active, active + 1) : data.bars
+  derive heard = active >= 0 and !dragging ? data.bars.slice(active, active + 1) : told
+  derive span = 100 / max(1, data.bars.length)
+  action send(a: number, b: number)
+    match first(data.bars.slice(min(a, b), min(a, b) + 1))
+      case some(first)
+        match first(data.bars.slice(max(a, b), max(a, b) + 1))
+          case some(end)
+            act(StripEvent(kind="range", from=first.from, to=end.to))
+          case none
+            start = -1
+      case none
+        start = -1
+  action clear
+    start = -1
+    act(StripEvent(kind="clear", from=0, to=0))
+  action down(e: PointerEvent)
+    if e.button == 0
+      let box = frame(`${tid}-plot`)
+      let at = barAt(e.clientX, box.x, box.width, data.bars.length, page.dir == "rtl")
+      active = at
+      start = at
+  action move(e: PointerEvent)
+    let box = frame(`${tid}-plot`)
+    active = barAt(e.clientX, box.x, box.width, data.bars.length, page.dir == "rtl")
+  action up(e: PointerEvent)
+    if start >= 0
+      if start == active and to > from and low == high and data.bars.slice(active, active + 1).map(b => b.from == from and b.to == to).includes(true)
+        clear()
+      else
+        send(start, active)
+    start = -1
+  action cancel
+    start = -1
+  action hovered(on: bool)
+    if !on and !held and start < 0
+      active = -1
+  action enter
+    held = true
+  action leave
+    held = false
+    active = -1
+  action pressed(k: string, e: KeyboardEvent)
+    let way = k == "ArrowRight" ? 1 : k == "ArrowLeft" ? 0 - 1 : 0
+    let step = page.dir == "rtl" ? 0 - way : way
+    let now = active < 0 ? (ranged ? high : last) : active
+    if way != 0
+      preventDefault()
+      let next = active < 0 and !e.shiftKey ? now : max(0, min(last, now + step))
+      if e.shiftKey
+        send((ranged ? (now == low and low != high ? high : low) : now), next)
+      active = next
+    else if k == "Home" or k == "End"
+      preventDefault()
+      active = k == "Home" ? 0 : last
+    else if k == "Enter" or k == " "
+      preventDefault()
+      send(now, now)
+    else if k == "Escape"
+      clear()
+  view
+    if data.ready
+      column gap="space.xs" min-width=0 testId=tid
+        row gap="space.lg" justify-content="space-between" align-items="center" min-height="segment.desktop" min-width=0
+          row column-gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0 flex=1 aria-live="polite" testId=`${tid}-readout`
+            text stripWord(told, page.lang) font="type.strong" color="ink.primary"
+            match first(told)
+              case some(a)
+                match told.at(-1)
+                  case some(b)
+                    text (a.id == b.id ? a.label : `${a.label} – ${b.label}`) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                  case none
+                    text label font="type.meta"
+              case none
+                text label font="type.meta"
+          if to > from
+            button class=PillAction press=clear testId=`${tid}-clear`
+              text t("Clear")
+        view id=`${tid}-plot` position="relative" height="segment.compact" role="slider" aria-valuemin=0 aria-valuemax=last aria-valuenow=(active < 0 ? last : active) aria-valuetext=`${match first(heard) { case some(b) => b.label, case none => "" }}${match heard.at(-1) { case some(b) => (heard.length > 1 ? " – " + b.label : ""), case none => "" }}, ${stripWord(heard, page.lang)}` aria-label=label tabindex=0 cursor="crosshair" touch-action="pan-y" user-select="none" border-radius="radius.row" pointerdown=down pointermove=move pointerup=up pointercancel=cancel hover=hovered focus=enter blur=leave key=pressed testId=`${tid}-plot`
+          :focus-visible
+            outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+          if ranged
+            view position="absolute" top=0 bottom=0 inset-inline-start=`${low * span}%` width=`${(high - low + 1) * span}%` border-radius="radius.chip" background-color="surface.selection" aria-hidden=true testId=`${tid}-range`
+          row position="absolute" inset=0 aria-hidden=true
+            for b, i in data.bars key=b.id
+              column flex=1 min-width=0 box-sizing="border-box" padding-inline="space.hair" border-radius="radius.chip" box-shadow=(i == active ? "shadow.focus" : "none") opacity=(dragging and (i < min(start, active) or i > max(start, active)) ? 0.4 : !dragging and to > from and (b.to <= from or b.from >= to) ? 0.4 : 1)
+                view position="relative" flex=1 min-height=0
+                  if b.count > 0
+                    view position="absolute" inset-inline-start=0 width="100%" bottom=0 height=`${b.h}%` min-height="focus.ring" border-top-left-radius="radius.mark" border-top-right-radius="radius.mark" background-color="viz.indigo"
+                view height="space.hair" flex-shrink=0 background-color="line.border"
+                view height="space.xs" flex-shrink=0 margin-top="focus.ring" border-radius="radius.mark" background-color=(b.refused > 0 ? "viz.rose" : "transparent")
+        row gap="space.lg" justify-content="space-between" min-width=0 aria-hidden=true
+          text data.first font="type.meta" color="ink.muted" white-space="nowrap"
+          text data.last font="type.meta" color="ink.muted" white-space="nowrap"

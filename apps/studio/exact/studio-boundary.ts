@@ -49,8 +49,9 @@ export function boundCommandSchema(binding:WorkBinding) {
   })
 }
 const {outbound:_outbound,scenario:_scenario,sampleCsv:_sample,vocabulary:_words,examples:_examples,...publicFields} = AppProjectionSchema.fields
+const {independentOf:_independentOf,...publicObjectFields} = CompanyObjectSchema.fields
 export const WorkCatalogSchema = Schema.Struct({
-  objects:Schema.Array(CompanyObjectSchema).check(Schema.isMaxLength(12)),
+  objects:Schema.Array(Schema.Struct(publicObjectFields)).check(Schema.isMaxLength(12)),
   apps:Schema.Array(Schema.Struct(publicFields)).check(Schema.isMaxLength(12)),
 })
 export type WorkCatalog = Mutable<typeof WorkCatalogSchema.Type>

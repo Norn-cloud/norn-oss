@@ -1,3 +1,4 @@
+import { boardView } from "./board.ts"
 import { builtCollectionViews, collectionSwitch, fixedOptions, uiLimits, type Presentation } from "./cardinality.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
@@ -64,7 +65,7 @@ function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: R
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
 const unchecked = () => response("unchecked", "Couldn’t check this change, so nothing was submitted. Try again.")
-const stale = () => response("stale", "The record or your access changed. Refresh and review the current details.")
+const stale = () => response("stale", "The record, its rules or your access changed. Refresh and review the current details.")
 const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
 const signedOut = () => response("expired", "Your session ended. Sign in again.")
 const changed = /^(?:Workspace changed|Unavailable (?:selection|input|action)|Wrong action|Application unavailable|Page duty is no longer assigned)$/
@@ -148,7 +149,7 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
   const reason = !work.active.versionedReveal && row.reveals?.length
     ? "Protected values are unavailable until this workspace supports version checks." : row.reason
   const initials = recordInitials(title)
-  const reference = row.coded || id === title ? "" : id
+  const reference = row.coded || title.split(" · ").includes(id) ? "" : id
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
   return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
     owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference, ...assignedStep(row,work) }
@@ -291,9 +292,12 @@ export function queueInput(page: string, pin: string, id: string, raw: unknown):
 const viewLabels: Partial<Record<Presentation, string>> = { "list-detail": "List", table: "Table", board: "Board", calendar: "Calendar",
   timeline: "Timeline", gallery: "Gallery", map: "Places" }
 
+const paneViews = 3
+
 function viewChoices(list?: WorkList) {
-  return collectionSwitch(list?.shape ?? { kind: "collection" }, uiLimits(), view => ({ id: view, label: viewLabels[view] ?? view, owner: "", short: "", tone: "", icon: "" }),
-    builtCollectionViews.filter(view => view !== "table" || !!list?.table?.columns.length))
+  const limits = uiLimits()
+  return collectionSwitch(list?.shape ?? { kind: "collection" }, { ...limits, pills: Math.min(limits.pills, paneViews) }, view => ({ id: view, label: viewLabels[view] ?? view, owner: "", short: "", tone: "", icon: "" }),
+    builtCollectionViews.filter(view => view === "table" ? !!list?.table?.columns.length : view !== "board" || !!list?.lanes?.length))
 }
 
 const queueFilters = () => fixedOptions(uiLimits(), ...(["attention", "all"] as const).map(id => ({ id, label: id, owner: "", short: "", tone: "", icon: "" })) as [FilterChoice, FilterChoice])
@@ -303,7 +307,7 @@ const permitted = (moves: readonly RecordTransition[], opened: ReadonlySet<strin
 
 export function unavailableQueue() {
   return { available: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), lanes: [], moves: [], counts: [], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), board: boardView({ lanes: [], rows: [], moves: new Map(), counts: new Map() }), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -344,6 +348,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     await recordHistory(work,list,selected) : selected?.history ?? []
   const activity = !selected?.activity ? { activity: [], activityState: "", activityMore: false } : incomplete ? { activity: [], activityState: "unavailable", activityMore: false } :
     await objectActivity(work,selected.activity,selected.id,selected.fieldNames,locale,!!selected.guarded)
+  const layers = selected?.layers ? [await selected.layers()] : []
   const versioned = selected && versions ? await recordVersions(work,list,selected,locale).catch(() => []) : []
   const opened = new Set(offers.map(offer => offer.id))
   const lifecycle = selected?.lifecycle
@@ -356,10 +361,10 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
     sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
-    views: viewChoices(list), filters: queueFilters(), lanes,
-    moves: !lanes.length ? [] : rows.map(({ id }) => { const row = onPage.get(id)!
-      return { row: id, items: permitted(row.moves ?? [], new Set(incomplete ? [] : row.offers.filter(offer => permit(work, offer.action, "record")).map(offer => offer.id)), incomplete) } }),
-    counts: incomplete ? [] : lanes.map(lane => ({ lane: lane.id, count: matching.filter(row => row.lane === lane.id).length })),
+    views: viewChoices(list), filters: queueFilters(),
+    board: boardView({ lanes, rows: lanes.length ? rows : [], moves: new Map(!lanes.length ? [] : rows.map(({ id }) => { const row = onPage.get(id)!
+      return [id, permitted(row.moves ?? [], new Set(incomplete ? [] : row.offers.filter(offer => permit(work, offer.action, "record")).map(offer => offer.id)), incomplete)] })),
+      counts: new Map(incomplete ? [] : lanes.map(lane => [lane.id, matching.filter(row => row.lane === lane.id).length])) }),
     columns: list.table?.columns ?? [], table: rows.flatMap(row => list.table?.rows.filter(line => line.id === row.id) ?? []),
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
     metrics: incomplete ? [] : list.metrics,
@@ -370,7 +375,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
       facts: facts(selected.facts), progress:selected.progress ?? [],
       highlights:(selected.highlights ?? []).map(({id,label,value,tone,money},i) => ({id:String(i),fact:id,label,value,tone:tone ?? "",money:!!money})),
       evidence: comparison(selected.facts), history: events(history), groups: selected.groups ?? [], states: lifecycle?.states ?? [],
-      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], related: selected.related ?? [], reveals, versions: versioned, ...activity }] : [],
+      transitions, timers: lifecycle?.timers ?? [], claims: lifecycle?.claims ?? [], layers, related: selected.related ?? [], reveals, versions: versioned, ...activity }] : [],
     offers, stamp: await stamp(work,list,selected), basis: await digest([work.active.pin, page, id, selected?.version ?? 0]), next, nextStart,
     linkedSource,importHint: list.importHint ?? "",
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
@@ -443,7 +448,9 @@ function landed(work: Workspace, list: WorkList | null, offer: Offer, command: C
   const elsewhere = !row && !made && offer.lands ? { page: offer.lands.page, record: command.ids[offer.lands.binding] ?? "" } : undefined
   const near = row ?? made ?? (elsewhere?.record ? undefined : list?.rows.find(item => named.includes(item.id)))
   const shown = row ?? made ?? near
-  const about = offer.told?.(answers, command.input) ?? (shown ? [shown.amountDetailOnly ? "" : shown.amount, shown.coded || shown.id === shown.title ? "" : shown.id, shown.title] : [])
+  const current = shown && (list?.rows.find(item => item.id === shown.id) ?? shown), amount = current && !current.amountDetailOnly ? current.amount : ""
+  const told = offer.told?.(answers, command.input)
+  const about = told ? [told[0] || amount, ...told.slice(1)] : (shown ? [amount, shown.coded || shown.id === shown.title ? "" : shown.id, shown.title] : [])
   return { ...elsewhere?.record ? elsewhere : near ? { page: work.page.id, record: near.id } : { page: "", record: "" }, about: about.filter(Boolean).join(" · ") }
 }
 

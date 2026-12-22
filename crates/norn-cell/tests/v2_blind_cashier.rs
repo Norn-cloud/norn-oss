@@ -1060,6 +1060,213 @@ fn verify_same_root_reintroduction(
     Ok(())
 }
 
+fn require_value_refused(
+    cell: &mut Cell,
+    targets: &[Value],
+    ty: &str,
+    version: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let before = cell.owner().image()?;
+    let (model, input) = entity_bundle(targets, "required", version.saturating_add(1))?;
+    let reason =
+        format!("cannot require property `{ty}.note` while stored rows lack a valid value");
+    for result in [
+        cell.check_definitions(&model, &input, Some(version)),
+        cell.install_definitions(model, input, Some(version)),
+    ] {
+        assert!(
+            matches!(&result, Err(CellError::DefinitionMigrationRefused(why)) if why == &reason),
+            "{result:?}"
+        );
+    }
+    assert_eq!(cell.owner().image()?, before);
+    assert_eq!(
+        cell.owner().read().active_definitions_version()?,
+        Some(version)
+    );
+    Ok(())
+}
+
+fn append_test_field(
+    defs: &mut [Value],
+    ty: &str,
+    field: Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let object = defs
+        .iter_mut()
+        .find(|def| def.get("name").and_then(Value::as_str) == Some(ty))
+        .and_then(Value::as_object_mut)
+        .ok_or("object")?;
+    object
+        .entry("properties")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or("properties")?
+        .push(field);
+    Ok(())
+}
+
+#[test]
+fn required_additions_follow_live_subtypes_and_materialized_defaults()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("required.sqlite");
+    let fixtures = HierarchyFixtures::new();
+    let (old, input) = entity_bundle(&fixtures.base(), "old", 1)?;
+    let store = HostStore::open(&path, old.clone(), StoreOptions::default())?;
+    let mut cell = Cell::new(store, SCOPE, |_| ())?;
+    cell.install_definitions(old, input, Some(0))?;
+    cell.commit(CellCommit {
+        writes: vec![put_field(DESK, "s1", 0, "status", "open")],
+        ..CellCommit::empty()
+    })?;
+    let required = json!({"id":"note","type":{"kind":"text"}});
+    for ty in [SHIFT, BRANCH, DESK] {
+        let mut bad = fixtures.base();
+        append_test_field(&mut bad, ty, required.clone())?;
+        require_value_refused(&mut cell, &bad, ty, 1)?;
+    }
+    let mut safe = fixtures.base();
+    append_test_field(&mut safe, OTHER, required)?;
+    append_test_field(
+        &mut safe,
+        SHIFT,
+        json!({"id":"note","type":{"kind":"text"},"default":"historic"}),
+    )?;
+    let (next, change) = entity_bundle(&safe, "compatible", 2)?;
+    assert_eq!(cell.check_definitions(&next, &change, Some(1))?.version, 2);
+    assert_eq!(
+        cell.install_definitions(next.clone(), change, Some(1))?
+            .version,
+        2
+    );
+    drop(cell);
+    let mut reopened = Cell::open(&path, next, StoreOptions::default(), SCOPE, |_| ())?;
+    for ty in [SHIFT, BRANCH, DESK] {
+        let row = reopened
+            .owner()
+            .read()
+            .object(norn_cell::MAIN_WORLD, ty, "s1")?
+            .ok_or("missing row")?;
+        assert_eq!(row.object_type, DESK);
+        assert_eq!(
+            row.values.get("note").and_then(RuntimeValue::as_str),
+            Some("historic")
+        );
+    }
+    reopened.commit(CellCommit {
+        writes: vec![FactWrite {
+            key: FactKey::new(OTHER, "r1"),
+            expected: FactVersion(0),
+            mutation: FactMutation::Put {
+                values: from_value(json!({"code":"B","note":"active"}))?,
+            },
+        }],
+        ..CellCommit::empty()
+    })?;
+    Ok(())
+}
+
+#[test]
+fn tightening_a_nullable_field_requires_values_on_all_rows()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_backfill(false)?;
+    check_backfill(true)
+}
+
+fn check_backfill(overflow: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("tighten.sqlite");
+    let fixtures = HierarchyFixtures::new();
+    let mut base = fixtures.base();
+    let owner = if overflow { BRANCH } else { SHIFT };
+    if overflow {
+        for index in 0..norn_ir::MAX_SQLITE_COLUMNS_PER_TABLE {
+            append_test_field(
+                &mut base,
+                owner,
+                json!({
+                    "id":format!("extra_{index}"),"type":{"kind":"text"},"constraints":{"nullable":true}
+                }),
+            )?;
+        }
+    }
+    let (old, initial) = entity_bundle(&base, "original", 1)?;
+    let store = HostStore::open(&path, old.clone(), StoreOptions::default())?;
+    let mut cell = Cell::new(store, SCOPE, |_| ())?;
+    cell.install_definitions(old, initial, Some(0))?;
+    cell.commit(CellCommit {
+        writes: vec![
+            put_field(DESK, "s1", 0, "status", "open"),
+            put_field(DESK, "s2", 0, "status", "open"),
+        ],
+        ..CellCommit::empty()
+    })?;
+    let with_field = |field: Value| -> Result<_, Box<dyn std::error::Error>> {
+        let mut definitions = base.clone();
+        append_test_field(&mut definitions, owner, field)?;
+        Ok(definitions)
+    };
+    let with_note = with_field(fixtures.note)?;
+    let (nullable, optional) = entity_bundle(&with_note, "optional", 2)?;
+    let note = nullable
+        .schema()
+        .object_table(owner)
+        .ok_or("declaring table")?
+        .columns
+        .iter()
+        .find(|c| c.property.as_str() == "note")
+        .ok_or("note")?;
+    assert_eq!(note.column.is_none(), overflow);
+    assert_eq!(
+        cell.check_definitions(&nullable, &optional, Some(1))?
+            .version,
+        2
+    );
+    cell.install_definitions(nullable.clone(), optional, Some(1))?;
+    drop(cell);
+    let mut cell = Cell::open(&path, nullable, StoreOptions::default(), SCOPE, |_| ())?;
+    let complete = with_field(json!({"id":"note","type":{"kind":"text"}}))?;
+    let defaulted = with_field(json!({"id":"note","type":{"kind":"text"},"default":"new"}))?;
+    require_value_refused(&mut cell, &defaulted, owner, 2)?;
+    for id in ["s1", "s2"] {
+        require_value_refused(&mut cell, &complete, owner, 2)?;
+        cell.commit(CellCommit {
+            writes: vec![FactWrite {
+                key: FactKey::new(DESK, id),
+                expected: FactVersion(1),
+                mutation: FactMutation::Put {
+                    values: from_value(json!({"status":"open", "note":id}))?,
+                },
+            }],
+            ..CellCommit::empty()
+        })?;
+    }
+    let invalid =
+        with_field(json!({"id":"note","type":{"kind":"text"},"constraints":{"maxLength":1}}))?;
+    require_value_refused(&mut cell, &invalid, owner, 2)?;
+    let (target, change) = entity_bundle(&complete, "backfilled", 3)?;
+    assert_eq!(
+        cell.check_definitions(&target, &change, Some(2))?.version,
+        3
+    );
+    cell.install_definitions(target.clone(), change, Some(2))?;
+    drop(cell);
+    let reopened = Cell::open(&path, target, StoreOptions::default(), SCOPE, |_| ())?;
+    for id in ["s1", "s2"] {
+        let row = reopened
+            .owner()
+            .read()
+            .object(norn_cell::MAIN_WORLD, DESK, id)?
+            .ok_or("missing row")?;
+        assert_eq!(
+            row.values.get("note").and_then(RuntimeValue::as_str),
+            Some(id)
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn parent_changes_are_refused_across_reopen_and_additive_upgrade_succeeds()
 -> Result<(), Box<dyn std::error::Error>> {

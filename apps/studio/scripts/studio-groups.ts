@@ -58,12 +58,12 @@ function saveLabel(groups: Group[], key: string, value: string) {
 export function groups(f: Form, ctx: Active) {
   const {project,people,editor}=ctx
   const existing=groupList(ctx)
-  const key=f.list("Groups","Give a reusable people set company-wide duties.","Groups",[
-    ...existing.map(group=>entry(group.key,group.label,`${group.members.length} ${group.members.length===1?"person":"people"} · ${group.duties.length} ${group.duties.length===1?"duty":"duties"}`)),
+  const key=f.list("Groups","Give a reusable people set company-wide roles.","Groups",[
+    ...existing.map(group=>entry(group.key,group.label,`${group.members.length} ${group.members.length===1?"person":"people"} · ${group.duties.length} ${group.duties.length===1?"role":"roles"}`)),
     ...(editor.assign && existing.length<128?[entry("+","+ Create group")]:[]),
   ],editor.assign && existing.length<128?"+":existing.at(-1)?.key??"")
   const group=existing.find(item=>item.key===key)
-  f.heading(group?.label??"New group",group?"This group grants company duties to every member. Changes stay in this draft until publication.":"Create a workspace group, then choose its people and company duties.")
+  f.heading(group?.label??"New group",group?"This group grants company roles to every member. Changes stay in this draft until publication.":"Create a workspace group, then choose its people and company roles.")
   if (!editor.assign) return f.note("Access management permission required.")
   if (!group) {
     f.field("label","Group name")
@@ -75,7 +75,7 @@ export function groups(f: Form, ctx: Active) {
       const next=[...cloneGroups(ctx),created]
       checkBlueprint(candidate(ctx,next),people)
       project.groups=next
-      return {item:created.key,message:"Group created. Add people and company duties below."}
+      return {item:created.key,message:"Group created. Add people and company roles below."}
     })
     return
   }
@@ -89,7 +89,7 @@ export function groups(f: Form, ctx: Active) {
 
   const addMembers=people.filter(person=>!group.members.includes(person.id))
   if (addMembers.length && group.members.length<512) {
-    f.select("member","Add a person",[choice("","Choose a person"),...addMembers.map(person=>choice(person.id,`${person.name} · ${person.id}`))],"","Every listed member receives each group duty.")
+    f.select("member","Add a person",[choice("","Choose a person"),...addMembers.map(person=>choice(person.id,`${person.name} · ${person.id}`))],"","Every listed member receives each group role.")
     f.action("add-member","Add person",values=>{
       assertCanAssign(ctx)
       const selected=people.find(person=>person.id===fieldValue(values,"member"))
@@ -103,24 +103,24 @@ export function groups(f: Form, ctx: Active) {
   const all=project.duties.map(duty=>choice(duty.id,dutyLabel(ctx,duty.id)))
   const add=all.filter(item=>!group.duties.includes(item.id)), remove=all.filter(item=>group.duties.includes(item.id))
   if (add.length && group.duties.length<128) {
-    f.select("duty","Add a company duty",[choice("","Choose a duty"),...add],"","The duty applies to every group member across all objects that bind to it.")
-    f.action("add-duty","Add duty to group",values=>{
+    f.select("duty","Add a company role",[choice("","Choose a role"),...add],"","The role applies to every group member across all objects that bind to it.")
+    f.action("add-duty","Add role to group",values=>{
       assertCanAssign(ctx)
-      if (!project.duties.some(duty=>duty.id===fieldValue(values,"duty"))) throw Error("Choose a company duty.")
+      if (!project.duties.some(duty=>duty.id===fieldValue(values,"duty"))) throw Error("Choose a company role.")
       const next=cloneGroups(ctx); saveLabel(next,group.key,fieldValue(values,"label")); next.find(item=>item.key===group.key)!.duties.push(fieldValue(values,"duty"))
       const nextProject=candidate(ctx,next); checkBlueprint(nextProject,people); const lines=effect(project,nextProject,ctx); project.groups=next
       return {item:group.key,message:`Added ${dutyLabel(ctx,fieldValue(values,"duty"))} to ${group.label}.`,lines}
     },"primary")
-  } else if (!add.length) f.note("This group already has every company duty.")
-  else f.note("This group has reached its 128 duty limit.")
+  } else if (!add.length) f.note("This group already has every company role.")
+  else f.note("This group has reached its 128 role limit.")
 
   f.note("People · "+(group.members.map(id=>`${identity(ctx,id)} · ${id}`).join(" · ")||"None"))
-  f.note("Duties · "+(group.duties.map(id=>dutyLabel(ctx,id)).join(" · ")||"None"))
-  f.note("Each duty applies to every member and every app bound to that company duty. Removing one source preserves direct or group access from elsewhere.")
+  f.note("Roles · "+(group.duties.map(id=>dutyLabel(ctx,id)).join(" · ")||"None"))
+  f.note("Each role applies to every member and every app bound to that company role. Removing one source preserves direct or group access from elsewhere.")
   const removals=[...group.members.map(id=>choice(JSON.stringify(["member",id]),`Person · ${identity(ctx,id)}`)),
-    ...remove.map(item=>choice(JSON.stringify(["duty",item.id]),`Duty · ${item.label}`)),
+    ...remove.map(item=>choice(JSON.stringify(["duty",item.id]),`Role · ${item.label}`)),
     choice(JSON.stringify(["group"]),`Group · Delete ${group.label} and its grants`)]
-  f.select("removeTarget","Remove one group source",[choice("","Choose a source to remove"),...removals],"","A duty removal affects every object that uses the company duty.")
+  f.select("removeTarget","Remove one group source",[choice("","Choose a source to remove"),...removals],"","A role removal affects every object that uses the company role.")
   f.action("remove","Remove selected source",values=>{
     assertCanAssign(ctx)
     let selected:unknown
@@ -133,12 +133,12 @@ export function groups(f: Form, ctx: Active) {
       saveLabel(next,group.key,fieldValue(values,"label")); next.find(item=>item.key===group.key)!.members=group.members.filter(id=>id!==person.id)
       message=`Removed ${person.name} from ${group.label}.`
     } else if(selected[0]==="duty"&&selected.length===2) {
-      if(!group.duties.includes(selected[1]!)) throw Error("Choose a duty in this group.")
+      if(!group.duties.includes(selected[1]!)) throw Error("Choose a role in this group.")
       saveLabel(next,group.key,fieldValue(values,"label")); next.find(item=>item.key===group.key)!.duties=group.duties.filter(id=>id!==selected[1])
       message=`Removed ${dutyLabel(ctx,selected[1]!)} from ${group.label} for all ${group.members.length} ${group.members.length===1?"member":"members"}.`
     } else if(selected[0]==="group"&&selected.length===1) {
       next.splice(next.findIndex(item=>item.key===group.key),1); message=`Deleted ${group.label} and its group grants.`
-    } else throw Error("Choose a person, duty or group to remove.")
+    } else throw Error("Choose a person, role or group to remove.")
     const nextProject=candidate(ctx,next); checkBlueprint(nextProject,people); const lines=effect(project,nextProject,ctx); project.groups=next
     return {item:selected[0]==="group"?"":group.key,message,lines}
   },"danger")

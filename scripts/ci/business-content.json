@@ -1,0 +1,190 @@
+{
+  "packs": [
+    "apps/studio/packs/app-cash-count",
+    "apps/studio/packs/app-leave",
+    "apps/studio/packs/app-receivables",
+    "apps/studio/packs/report-reconciliation",
+    "registry/packs/business-accounting",
+    "registry/packs/business-commerce",
+    "registry/packs/business-party-org",
+    "registry/packs/business-treasury",
+    "registry/packs/business-work-hr",
+    "registry/packs/business-xpa"
+  ],
+  "types": {
+    "apps/studio/exact": [
+      "purchasing",
+      "treasury"
+    ],
+    "apps/studio/packs/app-cash-count/src": [
+      "treasury"
+    ],
+    "apps/studio/packs/app-leave/src": [
+      "company_leave"
+    ],
+    "apps/studio/packs/app-receivables/src": [
+      "Receivable",
+      "receivables"
+    ],
+    "crates/norn-api/tests/fixtures": [
+      "till"
+    ],
+    "crates/norn-authoring/src/compiler/v2": [
+      "Shift",
+      "roster"
+    ],
+    "crates/norn-authoring/src/compiler/v2/base": [
+      "sales"
+    ],
+    "crates/norn-authoring/src/compiler/v2/dx_view": [
+      "Invoice",
+      "billing"
+    ],
+    "crates/norn-authoring/tests/fixtures/v2/dx": [
+      "Invoice",
+      "Shift",
+      "Till",
+      "sales"
+    ],
+    "crates/norn-checker-wasm/tests/fixtures": [
+      "purchase-order"
+    ],
+    "crates/norn-checker/tests/fixtures/mapping/model": [
+      "commerce.sales-order",
+      "party.customer"
+    ],
+    "crates/norn-checker/tests/fixtures/v2": [
+      "CashDrawer",
+      "CashShift",
+      "treasury"
+    ],
+    "crates/norn-cli/examples/shift-roster": [
+      "roster.Demand",
+      "roster.Week"
+    ],
+    "crates/norn-cli/src/authoring": [
+      "Shift",
+      "roster"
+    ],
+    "crates/norn-cli/tests/fixtures/projection": [
+      "stock.Event"
+    ],
+    "crates/norn-cli/tests/fixtures/v2": [
+      "Invoice",
+      "InvoiceLine",
+      "till"
+    ],
+    "crates/norn-tests-runtime/tests": [
+      "billing"
+    ],
+    "fixtures/authoring_v2/billing": [
+      "Invoice",
+      "InvoiceLine",
+      "billing"
+    ],
+    "fixtures/authoring_v2/business_treasury": [
+      "PayoutCommitment",
+      "PayoutDebitEvidence",
+      "ShiftExpectation",
+      "TreasuryRule",
+      "treasury"
+    ],
+    "fixtures/authoring_v2/sales": [
+      "SalesOrder",
+      "sales"
+    ],
+    "fixtures/authoring_v2/stock": [
+      "stock"
+    ],
+    "fixtures/authoring_v2/treasury": [
+      "CashDrawer",
+      "CashShift",
+      "treasury"
+    ],
+    "fixtures/examples/purchase-requests/src": [
+      "PurchaseRequest",
+      "Supplier",
+      "purchasing"
+    ],
+    "fixtures/ir": [
+      "retail-purchase-request",
+      "retail-sku",
+      "retail-sku-v2"
+    ],
+    "fixtures/ir/entity-v2/artifact-set": [
+      "acme-sku.extension",
+      "commerce-purchase-order",
+      "commerce-sales-order",
+      "purchasing-supplier",
+      "retail-sku"
+    ],
+    "fixtures/ir/entity-v2/object-types": [
+      "acme-wholesale-customer",
+      "billing-profile",
+      "customer",
+      "employee",
+      "purchase-order",
+      "rush-purchase-order",
+      "sales-order",
+      "sales-order-line",
+      "sku"
+    ],
+    "fixtures/stress": [
+      "stress.Purchase"
+    ],
+    "registry/packs/business-accounting/src": [
+      "accounting.Invoice",
+      "accounting.JournalEntry",
+      "accounting.TaxRule",
+      "accounting.invoice_kind",
+      "accounting.tax_category"
+    ],
+    "registry/packs/business-commerce/src": [
+      "commerce.Shipment",
+      "commerce.shipment_kind"
+    ],
+    "registry/packs/business-treasury/src": [
+      "treasury.BankStatementLine",
+      "treasury.CashCountInspection",
+      "treasury.FinancialAccount",
+      "treasury.FinancialAccountResource",
+      "treasury.PayoutCommitment",
+      "treasury.TreasuryRule"
+    ],
+    "registry/packs/business-work-hr/src": [
+      "work.PayrollRun",
+      "work.PayrollRunBudget",
+      "work.Payslip"
+    ],
+    "registry/packs/canon": [
+      "canon.StockValuation"
+    ],
+    "registry/packs/canon/artifacts": [
+      "canon.StockValuation"
+    ],
+    "registry/packs/stripe": [
+      "stripe.PayoutEvent",
+      "stripe.RefundRequest"
+    ],
+    "registry/packs/stripe/artifacts": [
+      "stripe.PayoutEvent",
+      "stripe.RefundRequest"
+    ],
+    "sdks/python/models/demo": [
+      "sales.ChurnPrediction",
+      "sales.Customer"
+    ],
+    "tools/lint/corpus": [
+      "sales.Invoice",
+      "sales.Product"
+    ],
+    "tools/norn-ts/test": [
+      "Invoice",
+      "Payout",
+      "WirePayout"
+    ],
+    "verification/quantity-ledger": [
+      "inventory.Transfer"
+    ]
+  }
+}

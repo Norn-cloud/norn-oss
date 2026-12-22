@@ -22,7 +22,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
   const tests = app.examples ?? []
   const last = (test:DecisionCase) => test.steps.at(-1)!
   const expected = (test:DecisionCase) => last(test).expect === "ok" ? "Allowed" :
-    last(test).expect === "action.permission_denied" ? "Missing duty" : "Refused · "+explainDecision(app,last(test).expect)
+    last(test).expect === "action.permission_denied" ? "Missing role" : "Refused · "+explainDecision(app,last(test).expect)
   async function replay(test:DecisionCase) {
     const result = await run(f.panel.stamp,app.id,test.steps).catch(error=>{
       observed(test.key,"unavailable")
