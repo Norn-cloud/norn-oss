@@ -130,22 +130,6 @@ fn gapText(changes: OriginChange[]): string = changes.filter(c => c.who.state ==
 fn useText(entry: OriginUse): string = entry.how == "checks" ? t("Checked when somebody does this step") : entry.how == "reads" ? t("Used when somebody does this step") : entry.how == "changes" ? t("Can change it") : entry.how == "currency" ? t("Shown in this currency") : entry.how == "adds" ? t("Adds it up") : entry.how == "calculates" ? t("Worked out from it") : t("Shows it")
 fn useIcon(kind: string): string = kind == "view" ? "chart" : kind == "action" ? "activity" : "list"
 
-style OriginLink
-  display="flex" align-items="center" gap="space.sm" padding=0 border-width=0 border-radius="radius.row" background-color="transparent" color="ink.primary" font="type.row" text-align="start" cursor="pointer" min-width=0 max-width="100%" text-decoration-line="underline" text-decoration-style="dotted" text-decoration-color="transparent"
-  :hover
-    text-decoration-color="ink.primary"
-  :focus-visible
-    text-decoration-color="ink.primary" outline="2px solid rail.focus"
-  @media (max-width: 819px)
-    padding="space.lg 0" margin="-12px 0"
-
-style OriginRow
-  display="flex" align-items="center" gap="space.lg" width="100%" min-width=0 padding="space.lg 0" border-width=0 background-color="transparent" color="ink.primary" text-align="start" cursor="pointer"
-  :hover
-    background-color="fill.hover"
-  :focus-visible
-    outline="2px solid rail.focus"
-
 component OriginValue
   props
     label: string
@@ -153,7 +137,13 @@ component OriginValue
     tid: string
   slot
   view
-    button class=OriginLink press=press title=t("Where did this come from?") aria-label=(label + ". " + t("Where did this come from?")) aria-haspopup="dialog" testId=tid
+    button display="flex" align-items="center" gap="space.sm" padding=0 border-width=0 border-radius="radius.row" background-color="transparent" color="ink.primary" font="type.row" text-align="start" cursor="pointer" min-width=0 max-width="100%" text-decoration-line="underline" text-decoration-style="dotted" text-decoration-color="transparent" press=press title=t("Where did this come from?") aria-label=(label + ". " + t("Where did this come from?")) aria-haspopup="dialog" testId=tid
+      :hover
+        text-decoration-color="ink.primary"
+      :focus-visible
+        text-decoration-color="ink.primary" outline="size.stroke solid rail.focus"
+      @media (max-width: 819px)
+        padding="space.lg 0" margin="calc(-1 * space.lg) 0"
       children
 
 component OriginLinkAction
@@ -162,9 +152,7 @@ component OriginLinkAction
     press: action
     tid: string
   view
-    button class=WorkLink margin-inline=-7 align-self="flex-start" max-width="100%" color="ink.muted" press=press aria-label=(label + ". " + t("Where did this come from?")) aria-haspopup="dialog" testId=tid
-      @media (max-width: 819px)
-        margin="-9px -7px"
+    button class=WorkLink padding-inline=0 align-self="flex-start" max-width="100%" color="ink.muted" press=press aria-label=(label + ". " + t("Where did this come from?")) aria-haspopup="dialog" testId=tid
       image glyph("help") class=IconSmall aria-hidden=true
       text t("Where did this come from?") font="type.meta" min-width=0 overflow-wrap="anywhere"
 
@@ -284,7 +272,7 @@ component ValueOriginPanel
               if origin.inputs.items.length > 0
                 column min-width=0 testId="origin-inputs"
                   for input in origin.inputs.items.slice(0, take) key=input.id
-                    button class=OriginRow press=follow(input.ref) disabled=(input.ref.kind == "") testId=`origin-input-${input.id}`
+                    button class=WorkLink gap="space.lg" width="100%" min-width=0 padding="space.lg 0" color="ink.primary" press=follow(input.ref) disabled=(input.ref.kind == "") testId=`origin-input-${input.id}`
                       column flex=1 min-width=0 gap="space.hair"
                         text input.label font="type.row" overflow-wrap="anywhere"
                         if input.detail != ""
