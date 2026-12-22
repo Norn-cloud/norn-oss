@@ -17,10 +17,11 @@ export type DetailBar = { id: string; label: string; shown: string; share: numbe
 export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailLayers = {
   icon: string; lead: string; leadLabel: string; visual: "" | "limit" | "part" | "pair" | "locked"; label: string; other: string
-  limit: LimitData; parts: PartsData; marks: MarksData; bars: DetailBar[]; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines
+  limit: LimitData; parts: PartsData; marks: MarksData; bars: DetailBar[]; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines; listed: DetailLines
 }
 
-export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; compare: string[]; quiet: string[]; made: string[]; stamped: string[] }
+export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; compare: string[]; quiet: string[]; list: DetailList | null; made: string[]; stamped: string[] }
+export type DetailList = { object: string; by: string; from: string; field: string; value: string; note: string }
 export type Figure = { value: Reading; show: Show }
 
 const inner = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? inner(type.inner) : type
@@ -129,7 +130,7 @@ export function detailEvents(events: readonly TraceEvent[], now: number, locale:
   const told = (event: TraceEvent) => events.some(other => other.title === event.title && other.by === event.by && (other.at.includes("T") || other.at === event.at && source(other) < source(event)))
   const shown = events.filter(event => event.at && (event.at.includes("T") || !told(event))).slice(0, detailLimits.events)
   return timelineData(shown.map((event): TimelineInput => ({ id: event.id, at: event.at.includes("T") ? Date.parse(event.at) : event.at, title: event.title, detail: event.by, initials: event.by ? recordInitials(event.by) : "",
-    icon: "activity", tone: "neutral", refused: false, fold: "" })), { now, open: [], locale, foldTitle: () => "", grouped: false })
+    icon: "activity", tone: "neutral", refused: false, fold: "" })), { now, open: [], locale, foldTitle: () => "", grouped: false, seconds: false })
 }
 
 export function detailTrend(object: GeneratedObject, row: CellRow, rows: readonly CellRow[], currencyOf: (row: CellRow, field: GeneratedField) => string, locale: string): { field: string; data: TrendData } | null {
