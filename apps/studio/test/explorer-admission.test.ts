@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { admitExplorer } from "../scripts/explorer-admission.ts"
-import { explorerColors, explorerDefaults, exploreOntology, objectTone } from "../exact/ontology.ts"
+import { explorerDefaults, exploreOntology, ontologyLooks } from "../exact/ontology.ts"
 import { uiLimits } from "../exact/cardinality.ts"
 import type { OntologyType } from "../exact/objects.ts"
 
@@ -14,8 +14,6 @@ test("the native explorer object admits every rendered control and preserves its
   expect(result.projection).toEqual(explorerDefaults)
   expect(result.laws.total).toBe(30)
   expect(result.laws.byEnforcement.enforced).toBe(30)
-  expect(explorerDefaults.families.find(x => x.id === "timeentry")?.tone).toBe("emerald")
-  expect(explorerDefaults.families.find(x => x.id === "expense")?.tone).toBe("amber")
 })
 
 test("Exact consumes admitted explorer tabs, grouping, palette, and selection policy", () => {
@@ -28,7 +26,7 @@ test("Exact consumes admitted explorer tabs, grouping, palette, and selection po
     {id:"asset.C",label:"C",namespace:"asset",owner:"",manager:"",description:"",sourceDomain:"",
       fields:[],fieldCount:0,interfaces:[],incoming:[],outgoing:[],mappings:[]},
   ] satisfies OntologyType[]
-  const view = exploreOntology(types,uiLimits(),{},config)
+  const view = exploreOntology(types,uiLimits(),config)
   expect(view.modes.items.map(x => x.id)).toEqual(["Types","Map"])
   expect(view.initial).toBe("asset.B")
   expect(view.tabs.items.find(x => x.id === "Lineage")?.label).toBe("Mappings")
@@ -37,12 +35,12 @@ test("Exact consumes admitted explorer tabs, grouping, palette, and selection po
   const island = (layouts: typeof view.layouts, index: number) => layouts[index]?.windows[0]?.islands[0]
   expect(island(view.layouts,0)).toMatchObject({id:"Unlinked",tone:"neutral"})
   expect(island(view.layouts,1)?.tone).toBe(config.palette[0]!)
-  expect(view.items.find(x => x.id === "asset.A")?.tone).toBe("gold")
-  expect(exploreOntology(types,uiLimits(),{},{...config,selection:"first"}).initial).toBe("asset.A")
+  const looks = ontologyLooks(types)
+  for (const item of view.items) expect({icon:item.icon,tone:item.tone}).toEqual({icon:looks.get(item.id)!.icon,tone:looks.get(item.id)!.tone})
+  expect(exploreOntology(types,uiLimits(),{...config,selection:"first"}).initial).toBe("asset.A")
   const custom = {...config,palette:[...config.palette].reverse()}
-  expect(exploreOntology(types,uiLimits(),{},custom).items.find(x => x.id === "asset.A")?.tone).toBe(custom.palette[6]!)
-  expect(objectTone("asset.A",explorerColors(custom))).toBe(custom.palette[6]!)
-  expect(island(exploreOntology(types,uiLimits(),{},custom).layouts,1)?.tone).toBe(custom.palette[0]!)
+  expect(exploreOntology(types,uiLimits(),custom).items.map(x => x.tone)).toEqual(view.items.map(x => x.tone))
+  expect(island(exploreOntology(types,uiLimits(),custom).layouts,1)?.tone).toBe(custom.palette[0]!)
 })
 
 test("mapping definitions cannot be labeled as record lineage", () => {

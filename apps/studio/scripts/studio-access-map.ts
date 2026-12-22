@@ -1,3 +1,4 @@
+import { hiddenPerson, personMark } from "../exact/identity.ts"
 import type { AppRole, Blueprint, Comparison, CompanyObject } from "../exact/blueprint.ts"
 import type { AccessChange, AccessCondition, AccessGain, AccessGridCell, AccessGridColumn, AccessGridGroup, AccessPerson, AccessRisk, AccessSource, PersonAccess, PersonRole } from "../exact/access-matrix.ts"
 import { recordAccess } from "../exact/records.ts"
@@ -198,7 +199,7 @@ export function accessPeople(project: Blueprint,people: Person[]): AccessPerson[
   const labels = roleLabels(project)
   const held = new Map<string,string[]>()
   for (const {user,duty} of companyGrants(project)) held.set(user,[...held.get(user) ?? [],labels.get(duty) ?? duty])
-  return people.map(({id,name})=>({id,name,roles:held.get(id) ?? [],groups:(project.groups ?? []).filter(group=>group.members.includes(id)).map(group=>group.label)}))
+  return people.map(({id,name})=>({id,name,mark:personMark({id,name}),roles:held.get(id) ?? [],groups:(project.groups ?? []).filter(group=>group.members.includes(id)).map(group=>group.label)}))
 }
 
 export function personAccess(project: Blueprint,live: Blueprint,person: Person,readPolicy: FinancePolicyReader): PersonAccess {
@@ -216,7 +217,7 @@ export function personAccess(project: Blueprint,live: Blueprint,person: Person,r
     ...groupsFor(duty).map(group=>({role:duty,label:labels.get(duty) ?? duty,group:group.label})),
   ]
   return {
-    id:person.id,name:person.name,
+    id:person.id,name:person.name,mark:personMark(person),
     apps:assignedApps({blueprint:project,pages:[]},person.id).catalog.apps.map(app=>app.title),
     roles:[...roles.filter(holds),...roles.filter(role=>!holds(role))],
     objects:accessObjects(project,readPolicy).map(object=>({id:object.source,label:object.label,actions:object.actions.map(action=>{
@@ -308,6 +309,6 @@ export function accessChanges(live: Blueprint,project: Blueprint,people: Person[
     const prior = old.get(id) ?? new Map<string,AccessGain>(), current = next.get(id) ?? new Map<string,AccessGain>()
     const gains = [...current].filter(([key])=>!prior.has(key)).map(([,gain])=>gain)
     const loses = [...prior].filter(([key])=>!current.has(key)).map(([,gain])=>gain)
-    return gains.length || loses.length ? [{id,person:names.get(id) ?? "Former member",gains,loses}] : []
+    return gains.length || loses.length ? [{id,person:names.get(id) ?? "Former member",mark:names.has(id) ? personMark({id,name:names.get(id)!}) : hiddenPerson,gains,loses}] : []
   })
 }

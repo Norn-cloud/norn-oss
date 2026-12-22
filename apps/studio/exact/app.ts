@@ -19,7 +19,8 @@ import { viewPage } from "./view-present.ts"
 import { reviewChange, reportEvidence } from "./view-review.ts"
 import { openDrawer, type purchasingRead } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
-import { exploreOntology, objectTone, explorerColors } from "./ontology.ts"
+import { exploreOntology } from "./ontology.ts"
+import { typeIdentity } from "./identity.ts"
 import { type OntologyType, installedOntology, collection, evidence, fieldLineage, requireRecordRead, installedMaps, objectLinks, objectTimeline, proposeDashboard, recordReply, reply } from "./objects.ts"
 import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
@@ -147,13 +148,13 @@ const orderFields = facts.map(f => ({
 }))
 const orderRecords = orders.map(o => ({ id: o.id, cells: [o.id, o.customer.toUpperCase(), o.amount.toFixed(2), "usd",
   String(o.day).padStart(2, "0") + "/12/2026", o.received.toFixed(2)].map((value, i) => ({ id: facts[i]!.column, value })) }))
-const objectColors = explorerColors(explorer)
+const objectTone = (type: string) => typeIdentity({ type }).tone
 function colorDataset<T extends {target:string}>(dataset:T) {
-  return {...dataset, tone:objectTone(dataset.target,objectColors)}
+  return {...dataset, tone:objectTone(dataset.target)}
 }
 function colorPage({assistant, ...page}: ReturnType<typeof collection> & {assistant?: "cards" | "drafts" | undefined}, denied = false) {
   const label = (state: string) => state.replace(/[_-]+/g, " ").replace(/^[a-z]/, c => c.toUpperCase())
-  return {...page, denied, tone:objectTone(page.id,objectColors), reads:{
+  return {...page, denied, tone:objectTone(page.id), reads:{
     ...recordSupport, assistant:preview || !!assistant, dashboardDrafts:preview || assistant === "drafts",
   },
     rows:page.rows.map(item => ({...item, stateLabel:label(item.state)})),
@@ -350,14 +351,14 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
         description:"Sample purchase orders from Work.", sourceDomain:"Orders CSV",
         fields, fieldCount:fields.length, interfaces:[], outgoing:[], incoming:[],
         mappings:orderFields.map(f => ({ id:f.id, source:"orders.csv", from:f.from, to:f.to, rule:f.rule }))}
-      return exploreOntology([...(sampleOntology.types as OntologyType[]), example], limits, objectColors, explorer)
+      return exploreOntology([...(sampleOntology.types as OntologyType[]), example], limits, explorer)
     }
     if (exactHost() !== "web") throw Error("A Studio web session is required")
-    return installedOntology(send, args[0]).then(catalog => exploreOntology(catalog.types, limits, objectColors, explorer))
+    return installedOntology(send, args[0]).then(catalog => exploreOntology(catalog.types, limits, explorer))
   }
   if (name === "studioAccess" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return installedStudio(send,args[0],args[1],shell.spaces,shellSupport).then(({types,datasets,...menu}) =>
-      ({...menu,index:exploreOntology(types,limits,objectColors,explorer),datasets:datasets.map(colorDataset)}))
+      ({...menu,index:exploreOntology(types,limits,explorer),datasets:datasets.map(colorDataset)}))
   if (name === "workspaceMaps" && !preview && typeof args[0] === "string" && exactHost() === "web")
     return installedMaps(send,args[0]).then(maps => maps.map(colorDataset))
   if ((preview || exactHost() === "web") && name === "connectorCatalog" && args.length === 1 && typeof args[0] === "string")
@@ -433,7 +434,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "objectLinks" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
       typeof args[2] === "string" && exactHost() === "web")
     return objectLinks(send, args[0], args[1], args[2]).then(result => [{
-      ...result, items:result.items.map(link => ({...link,tone:objectTone(link.type,objectColors)})),
+      ...result, items:result.items.map(link => ({...link,tone:objectTone(link.type)})),
     }])
   if (!preview && exactHost() === "web" && typeof args[0] === "string" && typeof args[1] === "string" &&
       typeof args[2] === "string") {

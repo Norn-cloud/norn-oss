@@ -150,7 +150,14 @@ export function identityChoice(choice: IdentityChoice | undefined) {
   if (choice?.tone !== undefined && !known(choice.tone)) throw Error("Choose a colour from the list.")
 }
 
+const domainOf = (type: string) => type.includes(".") ? type.slice(0, type.lastIndexOf(".")) : ""
+
 export function typeIdentities(types: readonly IdentityType[]): ReadonlyMap<string, TypeIdentity> {
+  const domains = Map.groupBy(types, item => domainOf(item.type))
+  return new Map([...domains.values()].flatMap(domain => [...domainIdentities(domain)]))
+}
+
+function domainIdentities(types: readonly IdentityType[]): ReadonlyMap<string, TypeIdentity> {
   const result = new Map<string, TypeIdentity>()
   const used = new Set<string>()
   const local = (type: string) => type.slice(type.lastIndexOf(".") + 1).replace(/^company_/, "")
@@ -220,6 +227,8 @@ export function appIdentities(apps: readonly IdentityApp[], types: ReadonlyMap<s
 export const seededTone = (id: string): IdentityTone => identityTones[hash(id) % identityTones.length]!
 
 export const hiddenMark: IdentityMark = Object.freeze({ shape: "square", picture: "", initials: "", icon: "hidden", tone: "neutral" })
+
+export const hiddenPerson: IdentityMark = Object.freeze({ ...hiddenMark, shape: "circle" })
 
 const ownPicture = (value: string) => /^\/(?!\/)[^\\\s]*$/.test(value) || /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : ""
 

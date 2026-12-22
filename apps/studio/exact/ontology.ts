@@ -2,6 +2,7 @@ import { systemName, type OntologyType } from "./objects.ts"
 import { declaredShapes, fixedOptions, requirePresentation, type Limits } from "./cardinality.ts"
 import { choice } from "./navigation.ts"
 import { fieldMarking, projectObjectGovernance } from "./object-governance.ts"
+import { typeIdentities, type IdentityTone, type TypeIdentity } from "./identity.ts"
 
 const palette = ["violet", "emerald", "indigo", "amber", "rose", "sky", "gold"] as const
 type Tone = typeof palette[number]
@@ -41,39 +42,6 @@ export const explorerDefaults: ExplorerConfig = {
   selection:"owned_or_managed",
   graph_limit:200,
 }
-export type ObjectColors = {
-  types?: Readonly<Record<string, Tone>>
-  namespaces?: Readonly<Record<string, Tone>>
-  families?: Readonly<Record<string, Tone>>
-  palette?: readonly Tone[]
-}
-
-const defaults = Object.fromEntries(explorerDefaults.families.map(item => [item.id,item.tone])) as Record<string,Tone>
-
-export function explorerColors(config: ExplorerConfig = explorerDefaults, colors: ObjectColors = {}): ObjectColors {
-  return {
-    ...colors,
-    palette:config.palette,
-    families:{...Object.fromEntries(config.families.map(item => [item.id,item.tone])),...colors.families},
-  }
-}
-export function objectTone(id: string, colors: ObjectColors = {}): Tone {
-  const name = id.slice(id.lastIndexOf(".") + 1).toLowerCase()
-  const namespace = id.slice(0, Math.max(0, id.lastIndexOf(".")))
-  const read = (rules: ObjectColors["types"], key: string) => {
-    if (!rules || !Object.hasOwn(rules, key)) return
-    const tone = rules[key]!
-    if (!palette.includes(tone)) throw Error("Unknown object color")
-    return tone
-  }
-  const colorsPalette = colors.palette ?? palette
-  const override = read(colors.types,id) ?? read(colors.namespaces,namespace) ?? read(colors.families,name) ?? read(defaults,name)
-  if (override) return override
-  let hash = 0
-  for (const c of name) hash = (Math.imul(hash, 31) + c.charCodeAt(0)) >>> 0
-  return colorsPalette[hash % colorsPalette.length]!
-}
-
 function displayName(value:string) {
   return value.replace(/_/g," ").replace(/([a-z])([A-Z])/g,"$1 $2").replace(/^./, c => c.toUpperCase())
 }
@@ -88,17 +56,9 @@ function predicate(label: string) {
   }
 }
 
-const symbols = new Map([
-  ["core.Agent","person"],["core.AgentRole","people"],["core.EconomicEvent","activity"],
-  ["core.Commitment","document"],["core.LedgerEffect","book"],["core.Resource","package"],
-])
+export const ontologyLooks = (types: readonly Pick<OntologyType, "id" | "label">[]) => typeIdentities(types.map(({ id, label }) => ({ type: id, label })))
 
-function typeIcon(type:OntologyType) {
-  for (const facet of type.interfaces) if (symbols.has(facet)) return "symbol:" + symbols.get(facet)
-  return type.incoming.length && !type.outgoing.length ? "symbol:bookmark" : "symbol:layers"
-}
-
-type DirectedLink = {icon:string; id:string; targetType:string; name:string; fieldCount:number; tone:Tone; label:string; statement:string}
+type DirectedLink = {icon:string; id:string; targetType:string; name:string; fieldCount:number; tone:IdentityTone; label:string; statement:string}
 
 function neighborhood(incoming:DirectedLink[], outgoing:DirectedLink[], limit:number) {
   const group = (links:DirectedLink[]) => {
@@ -349,21 +309,21 @@ function route(a: Card, b: Card, rank: number, size: number, kind: Route["kind"]
   return best!
 }
 
-function card(t: OntologyType, x: number, y: number, isolated: boolean, index: ReadonlyMap<string, OntologyType>, colors: ObjectColors): MapCard {
+function card(t: OntologyType, x: number, y: number, isolated: boolean, index: ReadonlyMap<string, OntologyType>, looks: ReadonlyMap<string, TypeIdentity>): MapCard {
   const name = (id: string) => index.get(id)?.label ?? shortName(id)
   const fields = plural(t.fields.length, "field", "fields")
   const links = t.incoming.length + t.outgoing.length
   const allLabels = [...t.outgoing.map(e => `→ ${predicate(e.label)} → ${name(e.targetType)}`),
     ...t.incoming.map(e => `← ${predicate(e.label)} ← ${name(e.targetType)}`)]
   const outLabels = allLabels.length > 6 ? [...allLabels.slice(0, 5), `+${allLabels.length - 5} more`] : allLabels
-  return {id:t.id, label:t.label, icon:typeIcon(t), tone:objectTone(t.id, colors), x, y,
+  return {id:t.id, label:t.label, icon:looks.get(t.id)!.icon, tone:looks.get(t.id)!.tone, x, y,
     fieldCount:t.fields.length, linkCount:links, isolated,
     summary:links ? `${fields} · ${plural(links, "link", "links")}` : `${fields} · Unlinked`,
     outLabels}
 }
 
 function layout(types: PageLinks[], index: ReadonlyMap<string, OntologyType>, bySource: boolean,
-  start: number, colors: ObjectColors, palette: readonly Tone[]) {
+  start: number, looks: ReadonlyMap<string, TypeIdentity>, palette: readonly Tone[]) {
   const members = types.map(({id}) => index.get(id)!).sort((a, b) => byId(a.id, b.id))
   const present = new Set(members.map(t => t.id))
   const edgeRecords = types.flatMap(t => t.outgoing.filter(e => present.has(e.targetType))
@@ -399,7 +359,7 @@ function layout(types: PageLinks[], index: ReadonlyMap<string, OntologyType>, by
       const slot = inner / across
       for (const [j, t] of items.entries()) {
         const row = Math.floor(j / across), inRow = Math.min(across, items.length - row * across)
-        nodes.set(t.id, card(t, Math.round(38 + (across - inRow) * slot / 2 + slot * (j % across + 0.5)), y + 44 + row * rowStep + 31, false, index, colors))
+        nodes.set(t.id, card(t, Math.round(38 + (across - inRow) * slot / 2 + slot * (j % across + 0.5)), y + 44 + row * rowStep + 31, false, index, looks))
       }
       islands.push({id:label, label, tone:tone(i, palette), x:12, y, w, h, ids:items.map(t => t.id)})
       y += h + 12
@@ -434,7 +394,7 @@ function layout(types: PageLinks[], index: ReadonlyMap<string, OntologyType>, by
     const maxDeg = Math.max(0, ...degree.values())
     const rowStep = maxDeg >= 3 || edgeRecords.length >= 6 ? 106 : ROW
     let y = 52
-    const place = (id: string, x: number, cy: number) => nodes.set(id, card(index.get(id)!, x, cy, false, index, colors))
+    const place = (id: string, x: number, cy: number) => nodes.set(id, card(index.get(id)!, x, cy, false, index, looks))
     for (const comp of chains) {
       const rows = Math.max(...comp.map(layer => layer.length))
       for (const [c, layer] of comp.entries()) for (const [p, id] of layer.entries())
@@ -457,7 +417,7 @@ function layout(types: PageLinks[], index: ReadonlyMap<string, OntologyType>, by
       const across = Math.max(1, Math.floor((w - 28 + 12) / (STRIP.w + 12)))
       const rows = Math.ceil(unlinked.length / across), slot = (w - 28) / across
       for (const [j, t] of unlinked.entries())
-        nodes.set(t.id, card(t, Math.round(26 + slot * (j % across + 0.5)), top + 44 + Math.floor(j / across) * 60 + 24, true, index, colors))
+        nodes.set(t.id, card(t, Math.round(26 + slot * (j % across + 0.5)), top + 44 + Math.floor(j / across) * 60 + 24, true, index, looks))
       islands.push({id:"Unlinked", label:"Unlinked types", tone:"neutral", x:12, y:top, w, h:44 + rows * 60 + 12, ids:unlinked.map(t => t.id)})
       bottom = top + 44 + rows * 60 + 12
     }
@@ -571,21 +531,21 @@ function visibleTypes(types: OntologyType[]) {
   return types.map(t => ({...t,incoming:visible(t.incoming),outgoing:visible(t.outgoing)}))
 }
 
-export function exploreOntology(source: OntologyType[], limits: Limits, colors: ObjectColors = {}, config: ExplorerConfig = explorerDefaults) {
+export function exploreOntology(source: OntologyType[], limits: Limits, config: ExplorerConfig = explorerDefaults) {
   requirePresentation(declaredShapes.relations, "graph", limits)
   if (!Number.isSafeInteger(limits.graph) || limits.graph < 1 || limits.graph > 200 ||
       !Number.isSafeInteger(config.graph_limit) || config.graph_limit < 1 || config.graph_limit > 200) throw Error("Invalid graph window")
   const graphLimit = Math.min(limits.graph,config.graph_limit)
-  const activeColors = explorerColors(config,colors)
   const types = visibleTypes(source)
-  const index = new Map(types.map(t => [t.id,{...t,icon:typeIcon(t)}]))
+  const looks = ontologyLooks(types)
+  const index = new Map(types.map(t => [t.id,{...t,icon:looks.get(t.id)!.icon}]))
   const items = types.map(t => {
     const related = (target: string) => index.get(target)?.label ?? shortName(target)
     const links = (edges: OntologyType["incoming"], incoming:boolean) => {
       return edges.map(edge => {
         const name = related(edge.targetType)
         const label = predicate(edge.label)
-        return {...edge, label, name, icon:index.get(edge.targetType)!.icon, fieldCount:index.get(edge.targetType)!.fields.length, property:edge.label, tone:objectTone(edge.targetType,activeColors),
+        return {...edge, label, name, icon:index.get(edge.targetType)!.icon, fieldCount:index.get(edge.targetType)!.fields.length, property:edge.label, tone:looks.get(edge.targetType)!.tone,
           statement:incoming ? `${name} → ${label} → ${t.label}` : `${t.label} → ${label} → ${name}`}
       })
     }
@@ -617,7 +577,7 @@ export function exploreOntology(source: OntologyType[], limits: Limits, colors: 
     return {...t, fields, summary, mappings, mappingLimit:Math.min(6,limits.preview),
       icon:index.get(t.id)!.icon, sourceCount:origins.size,
       datasets:[...origins.values()].slice(0,Math.min(2,limits.preview)), owner:t.owner && index.has(t.owner) ? related(t.owner) : "", manager:t.manager && index.has(t.manager) ? related(t.manager) : "",
-      tone:objectTone(t.id,activeColors), incoming, outgoing,
+      tone:looks.get(t.id)!.tone, incoming, outgoing,
       neighborhood:neighborhood(incoming,outgoing,graphLimit),
       governance:projectObjectGovernance({id:t.id,label:t.label,description:t.description,fields,
         incomingCount:incoming.length,outgoingCount:outgoing.length,mappingCount:mappings.length,interfaces:t.interfaces}),
@@ -629,7 +589,7 @@ export function exploreOntology(source: OntologyType[], limits: Limits, colors: 
     (config.selection === "first" ? undefined : items.find(t => t.incoming.length && t.outgoing.length)) ?? items[0]
   const { pages, connections } = mapPages(types, graphLimit)
   const grouped = (id: "Links" | "Source") => {
-    const project = (page: PageLinks[], i: number) => layout(page, index, id === "Source", i * graphLimit, activeColors, config.palette)
+    const project = (page: PageLinks[], i: number) => layout(page, index, id === "Source", i * graphLimit, looks, config.palette)
     return { id, windows: pages.map(project), connections: connections.map((page, i) => project(page, pages.length + i)) }
   }
   const mode = (label: ExplorerConfig["modes"][number]) => choice(label,"layers","violet",label,label === "Map" ? "Map" : "Types")

@@ -5,6 +5,7 @@ use Viewport, Line, Island, Tool, PageStep, RecordButton, RecordLabel, GraphNode
 use PageNotice, Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
 use LocalComposer, DashboardDraft from "./app-dashboards.contract"
 use ObjectType, SystemMark, SourceTile, LinkProperty from "./app-ontology-model.contract"
+use identityInk, identitySoft from "./identity.contract"
 
 shape Attribute
   id: string
@@ -471,10 +472,10 @@ component RecordExplorer
                     outline="2px solid rail.focus" outline-offset=-2
                   @media (max-width: 819px)
                     min-height="segment.compact"
-                  text heading text-align="start" overflow-wrap="anywhere" font="type.strong" color=tagInk(page.tone)
-                  image glyph("dropdown") class=IconAction color=tagInk(page.tone) aria-hidden=true
+                  text heading text-align="start" overflow-wrap="anywhere" font="type.strong" color=identityInk(page.tone)
+                  image glyph("dropdown") class=IconAction color=identityInk(page.tone) aria-hidden=true
               else
-                text (page.sample and page.id == "Order" ? "Orders" : heading) font="type.strong" color=tagInk(page.tone)
+                text (page.sample and page.id == "Order" ? "Orders" : heading) font="type.strong" color=identityInk(page.tone)
               text (page.sample ? (page.total > 0 ? `Sample · ${formatNumber(page.total, "decimal")}` : "Sample objects") : (page.total > 0 ? `Workspace objects · ${formatNumber(page.total, "decimal")}` : "Workspace objects")) font="type.meta" color="ink.muted"
             if !small and activeId != "" and (!page.sample or page.id == "Order")
               button class=PillAction press=toggleGraph aria-pressed=graph testId="toggle-object-graph"
@@ -594,7 +595,7 @@ component RecordExplorer
                         image glyph("close") class=IconAction aria-hidden=true
                   DetailTabs(small=small)
                     for tab in detail.tabs key=tab.id
-                      button min-height="segment.compact" press=openSection(tab.id) aria-pressed=(section == tab.id) padding="8px 0 12px" border-width=0 border-style="solid" border-bottom-width=2 border-color=(section == tab.id ? tagInk(page.tone) : "transparent") background-color="surface.island" color=(section == tab.id ? tagInk(page.tone) : "ink.muted") cursor="pointer"
+                      button min-height="segment.compact" press=openSection(tab.id) aria-pressed=(section == tab.id) padding="8px 0 12px" border-width=0 border-style="solid" border-bottom-width=2 border-color=(section == tab.id ? identityInk(page.tone) : "transparent") background-color="surface.island" color=(section == tab.id ? identityInk(page.tone) : "ink.muted") cursor="pointer"
                         :focus-visible
                           outline="2px solid rail.focus" outline-offset=-2
                         text (!page.sample and tab.id == "History" and !page.reads.history ? t("Version") : tab.id) font="type.strong"
@@ -610,7 +611,7 @@ component RecordExplorer
                         column gap=8
                           row align-items="center" gap=12
                             text t("Current version") font="type.strong"
-                            text `${item.version}` font="type.mono" color=tagInk(page.tone) direction="ltr"
+                            text `${item.version}` font="type.mono" color=identityInk(page.tone) direction="ltr"
                           text t("Earlier versions aren’t available on this host.") font="type.row" color="ink.muted"
                     else if section == "Lineage"
                       if focusField != ""
@@ -630,7 +631,7 @@ component RecordExplorer
                               text t("Record value unavailable") font="type.row" color="ink.muted"
                             for v in overview.values key=v.id
                               button class=RailView press=openFieldLineage(v.id) testId=`pick-trace-${v.id}` min-height=46 padding="8px 10px" gap=12
-                                image glyph("link") font-size="size.iconAction" color=tagInk(page.tone) aria-hidden=true
+                                image glyph("link") font-size="size.iconAction" color=identityInk(page.tone) aria-hidden=true
                                 text (match first(members.filter(f => f.id == v.id)) { case some(f) => f.label, case none => v.id }) class=RecordLabel flex=1 font="type.row"
                                 text v.value class=RecordLabel max-width="48%" font="type.strong"
                                 image glyphDir("forward", writing.dir) font-size="size.iconControl" color="ink.muted" aria-hidden=true
@@ -695,10 +696,10 @@ component SampleObjectGraph
           view width=2 height=16 background-color="ink.violet"
           text "Placed" font="type.meta" color="ink.violet" padding="3px 8px"
           image glyph("down") class=IconAction color="ink.violet" aria-hidden=true
-          button class=GraphNode press=follow("History") border-color=tagInk(page.tone) background-color="surface.island" box-shadow="shadow.control" display="flex" flex-direction="row" gap=12 align-items="center" cursor="pointer" color="ink.primary"
-            image glyph("purchasing") class=IconLarge color=tagInk(page.tone) aria-hidden=true
+          button class=GraphNode press=follow("History") border-color=identityInk(page.tone) background-color="surface.island" box-shadow="shadow.control" display="flex" flex-direction="row" gap=12 align-items="center" cursor="pointer" color="ink.primary"
+            image glyph("purchasing") class=IconLarge color=identityInk(page.tone) aria-hidden=true
             column gap=3 align-items="flex-start"
-              text page.id font="type.meta" color=tagInk(page.tone)
+              text page.id font="type.meta" color=identityInk(page.tone)
               text item.id font="type.strong" direction="ltr"
           for tab in detail.tabs.filter(t => t.id == "Lineage" and t.values.length > 0) key=tab.id
             view width=2 height=16 background-color="line.border"
@@ -783,16 +784,16 @@ component LiveObjectGraph
                   GraphLane()
                     button class=GraphNode press=openLinked(link.type, page.pin, link.id) testId=`graph-node-${link.id}` aria-label=`Open ${link.type} ${link.id}`
                       column gap=4 align-items="flex-start"
-                        text link.type font="type.meta" color=tagInk(link.tone)
+                        text link.type font="type.meta" color=identityInk(link.tone)
                         text link.id font="type.strong" overflow-wrap="anywhere" direction="ltr"
                     column flex=1 min-width=40 align-items="center" gap=6
-                      text `${link.direction} · ${link.relation}` font="type.meta" color=tagInk(link.tone) text-align="center" overflow-wrap="anywhere"
+                      text `${link.direction} · ${link.relation}` font="type.meta" color=identityInk(link.tone) text-align="center" overflow-wrap="anywhere"
                       row width="100%" align-items="center" gap=0 direction="ltr"
                         if link.direction != "Incoming"
-                          image glyphDir("back", "ltr") class=IconAction color=tagInk(link.tone) aria-hidden=true
-                        view flex=1 height=2 background-color=tagInk(link.tone)
+                          image glyphDir("back", "ltr") class=IconAction color=identityInk(link.tone) aria-hidden=true
+                        view flex=1 height=2 background-color=identityInk(link.tone)
                         if link.direction != "Outgoing"
-                          image glyphDir("forward", "ltr") class=IconAction color=tagInk(link.tone) aria-hidden=true
+                          image glyphDir("forward", "ltr") class=IconAction color=identityInk(link.tone) aria-hidden=true
                     GraphCard()
                       text item.name font="type.strong"
                       text `${item.objectType} · ${item.id}` font="type.mono" color="ink.muted" direction="ltr"
@@ -870,7 +871,7 @@ component RecordLinks
                     for link in result.items.filter(link => link.direction == group) key=`${group}-${link.relation}-${link.type}-${link.id}`
                       LinkLine()
                         RowText()
-                          text link.relation font="type.strong" color=tagInk(link.tone)
+                          text link.relation font="type.strong" color=identityInk(link.tone)
                           text `${link.type} · ${link.id}` font="type.row" overflow-wrap="anywhere" direction="ltr"
                           text `Version ${link.version}` font="type.mono" color="ink.muted" direction="ltr"
                         button class=PillAction press=openLinked(link.type, page.pin, link.id) testId=`open-linked-${link.id}`
@@ -973,10 +974,10 @@ component FieldTrace
         button class=PillAction press=history("Lineage") testId="trace-fields" gap=6
           image glyph("list") font-size="size.iconControl" aria-hidden=true
           text t("Other fields") font="type.meta"
-      column gap=10 padding=18 border-radius="radius.island" background-color=softColor(page.tone)
+      column gap=10 padding=18 border-radius="radius.island" background-color=identitySoft(page.tone)
         row align-items="center" flex-wrap="wrap" gap=12
           column flex=1 gap=6 min-width=120
-            text label font="type.strong" color=tagInk(page.tone)
+            text label font="type.strong" color=identityInk(page.tone)
             match first(detail.tabs.filter(t => t.id == "Overview"))
               case none
                 text t("Record value unavailable") font="type.row" color="ink.muted"
