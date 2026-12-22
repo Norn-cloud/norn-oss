@@ -1,7 +1,7 @@
 use glyph, Writing, glyphDir from "./controls.contract"
 use RailView, Options from "./registry.contract"
 use ObjectGovernanceData from "./object-governance.contract"
-use identityInk from "./identity.contract"
+use identityInk from "./identity-mark.contract"
 
 shape LinkRole
   id: string

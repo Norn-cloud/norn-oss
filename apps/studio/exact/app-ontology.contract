@@ -5,7 +5,7 @@ use Viewport, Line, Island, Tool, SampleChip, PageStep, RecordLabel, GraphNode f
 use Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
 use RelatedType, TypeField, ObjectType, GraphLayout, OntologyIndex, SystemMark, SourceTile, mappingSummary, LinkProperty, GraphQuery, graphSlice from "./app-ontology-model.contract"
 use ObjectBrowser, BrowserFrame, RecordsSkeleton from "./app-records.contract"
-use Identity, typeMark, identityInk, identitySoft, identityFill from "./identity.contract"
+use Identity, typeMark, identityInk, identitySoft, identityFill from "./identity-mark.contract"
 
 component ObjectSpace
   props

@@ -9,8 +9,6 @@ function messageId(source: string) {
 }
 
 export const messages = {
-  "Find an icon": "ابحث عن أيقونة",
-  "No icon matches": "لا توجد أيقونة مطابقة",
   "How it looks": "كيف يظهر",
   "In a list": "في قائمة",
   "On its page": "في صفحته",

@@ -1,6 +1,6 @@
 use IconControl, IconSmall, PillAction, glyph, glyphDir from "./controls.contract"
 use chartInk from "./chart.contract"
-use Identity, IdentityMark from "./identity.contract"
+use Identity, IdentityMark from "./identity-mark.contract"
 
 shape GridOption
   value: string

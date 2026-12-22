@@ -5,7 +5,7 @@ use Viewport, Line, Island, Tool, PageStep, RecordButton, RecordLabel, GraphNode
 use PageNotice, Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
 use LocalComposer, DashboardDraft from "./app-dashboards.contract"
 use ObjectType, SystemMark, SourceTile, LinkProperty from "./app-ontology-model.contract"
-use Identity, IdentityMark, identityInk, identitySoft from "./identity.contract"
+use Identity, IdentityMark, identityInk, identitySoft from "./identity-mark.contract"
 
 shape Attribute
   id: string

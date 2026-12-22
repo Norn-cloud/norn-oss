@@ -3,7 +3,7 @@ use RailView, tagInk, OptionControl, StatusPill, amountLabel, pageTitle from "./
 use Title, Island, RecordButton, RecordLabel from "./app-frame.contract"
 use PageNotice from "./shell.contract"
 use ActionReceipt, ActionRefusal from "./action.contract"
-use Identity from "./identity.contract"
+use Identity from "./identity-mark.contract"
 use Order, Book from "./app-dashboards.contract"
 
 shape ActionResult

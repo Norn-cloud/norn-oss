@@ -1,4 +1,5 @@
-use IdentityIcons, IdentityTones, IdentityPreview, typeMark, usualLook from "./identity.contract"
+use typeMark from "./identity-mark.contract"
+use IdentityIcons, IdentityTones, IdentityPreview, usualLook from "./identity.contract"
 use glyph, IconSmall, IconControl, IconAction, IconLarge, Writing, glyphDir from "./controls.contract"
 use navTerm, Workspace, WorkspaceFrame, WorkspaceViews, Choice, OrgTrigger, vizColor, softColor, tagInk, Well, PanelControl, Options from "./registry.contract"
 
@@ -1451,7 +1452,7 @@ component ModelField
       else if field.key == "identityIcon"
         IdentityIcons(field=control, terms=terms, tone=look(inputText(fields, "identityTone"), terms, 1), busy=busy, changeValue=changeValue)
       else if field.key == "identityTone"
-        IdentityTones(field=control, usual=usualLook(terms, 1), busy=busy, changeValue=changeValue)
+        IdentityTones(field=control, icon=look(inputText(fields, "identityIcon"), terms, 0), usual=usualLook(terms, 1), busy=busy, changeValue=changeValue)
         IdentityPreview(mark=typeMark(look(inputText(fields, "identityIcon"), terms, 0), look(field.value, terms, 1)), name=name)
       else if modelToggle(field.key) and field.options.length > 0
         row min-width=0 align-items="center" gap="0.4rem"

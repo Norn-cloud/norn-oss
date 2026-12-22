@@ -5,7 +5,7 @@ use ProvenanceWeave from "./provenance-weave.contract"
 use Line, Viewport, SectionTab, SampleChip from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
 use ActionRefusal from "./action.contract"
-use identityInk from "./identity.contract"
+use identityInk from "./identity-mark.contract"
 
 shape SourceValues
   label: string

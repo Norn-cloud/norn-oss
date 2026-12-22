@@ -6,7 +6,7 @@ use PageNotice, PageHeader, Skeleton, SkeletonLine from "./shell.contract"
 use ActionReceipt, ActionRefusal, ActionStatus from "./action.contract"
 use Chart, ChartData from "./chart.contract"
 use Grid, GridCell, GridColumn, GridEvent, GridRow, gridRow, gridTable from "./grid.contract"
-use IdentityMark from "./identity.contract"
+use IdentityMark from "./identity-mark.contract"
 
 shape Order
   cells: GridCell[]
