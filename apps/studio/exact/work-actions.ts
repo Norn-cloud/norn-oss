@@ -65,7 +65,7 @@ function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: R
 
 const uncertain = () => response("unknown", "No receipt was confirmed. Refresh the record and check its history before retrying the same step.")
 const unchecked = () => response("unchecked", "Couldn’t check this change, so nothing was submitted. Try again.")
-const stale = () => response("stale", "The record or your access changed. Refresh and review the current details.")
+const stale = () => response("stale", "The record, its rules or your access changed. Refresh and review the current details.")
 const offline = () => response("offline", "Couldn’t reach the workspace. Check your connection, then try again.")
 const signedOut = () => response("expired", "Your session ended. Sign in again.")
 const changed = /^(?:Workspace changed|Unavailable (?:selection|input|action)|Wrong action|Application unavailable|Page duty is no longer assigned)$/
