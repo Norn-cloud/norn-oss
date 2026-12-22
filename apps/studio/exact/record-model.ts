@@ -267,17 +267,17 @@ export function comparisonHolds(values: Readonly<Record<string, unknown>>, field
 
 function ruleComparison(comparison: Comparison, path: string, fields: Map<string, AppField>) {
   if (plainComparison(comparison, [...fields.values()])) return appComparison(comparison, path, fields)
-  if (comparison.operator === "present") return fail(`${path}.operator`, "only a text field can be checked for having a value")
+  if (comparison.operator === "present") throw Error(`${path}.operator: only a text field can be checked for having a value`)
   const measures = new Map(fieldMeasures([...fields.values()]).map(field => [field.key, field]))
   const measure = (text: string, at: string) => {
-    try { return measureOf(parseFormula(text), measures) } catch (error) { return fail(at, error instanceof Error ? error.message : "choose fields from this model") }
+    try { return measureOf(parseFormula(text), measures) } catch (error) { return fail(at, (error as Error).message) }
   }
   const left = measure(comparison.field, `${path}.field`)
-  if ((left.kind === "text" || left.kind === "bool") && comparison.operator !== "eq" && comparison.operator !== "ne") fail(`${path}.operator`, "text and switches can only be the same or different")
+  if ((left.kind === "text" || left.kind === "bool") && comparison.operator !== "eq" && comparison.operator !== "ne") throw Error(`${path}.operator: text and switches can only be the same or different`)
   if (comparison.other) {
     const right = measure(comparison.value, `${path}.value`)
-    try { comparableMeasures(left, right) } catch (error) { fail(`${path}.value`, error instanceof Error ? error.message : "these two cannot be compared") }
-  } else if (left.kind === "date" ? !isRecordDate(comparison.value) : !/^-?\d{1,18}$/.test(comparison.value)) fail(`${path}.value`, left.kind === "date" ? "use a real date" : "use a whole number of up to 18 digits")
+    try { comparableMeasures(left, right) } catch (error) { fail(`${path}.value`, (error as Error).message) }
+  } else if (left.kind === "date" ? !isRecordDate(comparison.value) : !/^-?\d{1,18}$/.test(comparison.value)) throw Error(`${path}.value: ` + (left.kind === "date" ? "use a real date" : "use a whole number of up to 18 digits"))
 }
 
 function ruleValue(rule: AppRule, field: AppField, path: string) {

@@ -36,7 +36,7 @@ export function writeGaps(report: unknown, artifacts: unknown[]) {
   }
   return { own, packs: [...packs].map(([pack, gaps]) => spelled(pack) + " · " + gaps.map(gap => gap.action + " (" + gap.object + ")").join(", ")), count: rows.length }
 }
-export const isWriteGapLine = (line: DiagnosticLine, count: number) => line.code === "verification.analysis.advisory" && new RegExp("^redTeam reported " + count + " missingWritePolicies findings?$", "i").test(line.message)
+export const isWriteGapLine = (line: DiagnosticLine, count: number) => line.code === "verification.analysis.advisory" && /^redTeam reported (\d+) missingWritePolicies findings?$/i.exec(line.message)?.[1] === String(count)
 
 function checksOf(report: unknown): JsonObject[] {
   const root = object(report)

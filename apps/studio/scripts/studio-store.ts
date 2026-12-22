@@ -38,6 +38,7 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
     throw Error("Keep the published company object "+object.name+" even when no app uses it.")
 }
 
+const modelGroups = {removed:"Removed declarations",changed:"Model changes"}
 export const sentAs = (actor:string,stamp:string,digest:string) => hash([actor,stamp,digest])
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[]) {
@@ -228,8 +229,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   })
   const stage = db.transaction((value:LiveVersion, sent:string) => {
     db.query("INSERT INTO release VALUES (?,?,?,0)").run(value.revision,JSON.stringify(value),hash(value))
-    db.query("DELETE FROM sent WHERE revision=?").run(value.revision)
-    if (sent) db.query("INSERT INTO sent VALUES (?,?)").run(value.revision,sent)
+    db.query("INSERT OR REPLACE INTO sent VALUES (?,?)").run(value.revision,sent)
   })
   function settled(editor:Editor,stamp:string,digest:string,binding:string) {
     const row = db.query<{revision:number},[string]>("SELECT revision FROM sent JOIN release USING (revision) WHERE request=? AND active=1").get(sentAs(editor.id,stamp,digest))
@@ -305,8 +305,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     return [
       releaseGroup("People who gain access",listed("gains"),"grant"),
       releaseGroup("People who lose access",listed("loses"),"remove"),
-      releaseGroup("Removed declarations",model.removals,"remove"),
-      releaseGroup("Model changes",model.changes),
+      releaseGroup(modelGroups.removed,model.removals,"remove"),
+      releaseGroup(modelGroups.changed,model.changes),
       releaseGroup("Changes",impact(live.blueprint,project,sources(project))),caseSummary(actor,project),
     ].filter(group=>group.rows.length)
   }
@@ -383,7 +383,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const review=activeReview(actor,binding), groups=draftGroups(actor,project)
     const lines=(label:string,tone?:string)=>groups.filter(group=>group.label===label && (!tone || group.tone===tone)).flatMap(group=>group.rows.map(row=>row.label))
     return releaseStory(live.blueprint,project,sources(project),{
-      gains:lines("People who gain access"),losses:lines("People who lose access"),model:[...lines("Removed declarations"),...lines("Model changes")],
+      gains:lines("People who gain access"),losses:lines("People who lose access"),model:[...lines(modelGroups.removed),...lines(modelGroups.changed)],
       concerns:[...review?.coverage ?? [],...review ? lines("Saved tests","caution") : []],...review ? {effects:review.effects,gaps:review.gaps} : {},
     })
   }
