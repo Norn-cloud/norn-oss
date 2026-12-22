@@ -1,5 +1,5 @@
 import { collectionOptions, fixedOptions, uiLimits } from "./cardinality.ts"
-import { dayMs, dayNumber, dayOf, dayText, dayWords } from "./days.ts"
+import { dayMs, dayOf, dayText, dayWords } from "./days.ts"
 import { identityTones, type IdentityMark } from "./identity.ts"
 
 export type ScheduleMove = { step: string; available: boolean; reason: string }

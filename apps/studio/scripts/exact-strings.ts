@@ -192,6 +192,8 @@ export const messages = {
   "Filled places": "الأماكن المشغولة",
   "Locked, so it can’t be moved.": "مقفل، لذلك لا يمكن نقله.",
   "Move {person}’s {block} on {day} to {place}": "نقل {block} ({person}، {day}) إلى {place}",
+  "Previous day": "اليوم السابق",
+  "Next day": "اليوم التالي",
   "Swap {person}’s {block} on {day} with {other}": "تبديل {block} ({person}، {day}) مع {other}",
   "This can’t be moved.": "لا يمكن نقل هذا.",
   "Move {block} on {day} from {from} to {place}": "نقل {block} ({day}) من {from} إلى {place}",
