@@ -60,8 +60,8 @@ export type ChartData = {
 }
 export type Scale = { low: number; high: number; step: number; values: number[] }
 
-export const chartTones = ["indigo", "amber", "emerald", "violet", "rose", "sky", "gold", "neutral", "remainder"] as const
 export const seriesTones = ["indigo", "violet", "sky", "gold", "neutral", "remainder"] as const
+export const chartTones = ["indigo", "amber", "emerald", "violet", "rose", "sky", "gold", "neutral", "remainder"] as const
 const kinds: readonly ChartKind[] = ["bar", "grouped", "stacked", "line", "area"]
 const styles: readonly ValueStyle[] = ["number", "currency", "quantity", "percent"]
 

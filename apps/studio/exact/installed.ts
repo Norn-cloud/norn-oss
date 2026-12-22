@@ -186,6 +186,7 @@ export async function installedAction(send: Send, action: string, ids: Record<st
     if (unknownCode(submitted.refusal.code)) return { kind: "unknown" as const, code: submitted.refusal.code }
     return refusedBy(submitted.refusal)
   }
+  if (submitted.output === null && /^[a-f0-9]{64}$/.test(submitted.receiptHash)) return { kind: "sent" as const }
   if (!object(submitted.output) || !/^sha256:[a-f0-9]{64}$/.test(submitted.receiptHash))
     return { kind: "unknown" as const, code: "norn.submit.unknown" }
   const { path, init } = actionSnapshotRequest(action, body)
@@ -233,6 +234,7 @@ export async function openDrawer(send: Send, drawer: string, currency: string) {
     if (result.code === "norn.submit.unknown" || result.code === "transport.unreachable") throw Error("Missing receipt")
     return { status: "unconfirmedDetails" }
   }
+  if (result.kind === "sent") return { status: "unconfirmedDetails" }
   if (result.kind === "refused") {
     if (result.code === "action.idempotency_conflict" || result.code === "commit.v2.replay_mismatch") return { status: "conflict" }
     if (result.code === "action.permission_denied" || result.code.startsWith("authz.")) return { status: "denied" }

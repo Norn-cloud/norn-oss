@@ -414,6 +414,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const model=memberModel(installed.artifacts,userRoles,currentRevision,installed.applets)
         return managed ? ownedModel(model,managed.modules) : model
       }
+      const areas=()=>managed ? [...new Set([...managed.modules,...managed.pages.map(page=>page.source.split(".")[0]!)])] : undefined
       const viewPages=async ()=>{
         if (!reports || !activeUser || !workspace || !session || !userRoles.length) return []
         if (runtime) return managed?.viewPages ?? []
@@ -449,10 +450,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
             clock:businessClock(managed?.timezone ?? "UTC"),
-            ...(managed && !managed.modules.length ? {} : {memberModel:true}),
+            memberModel:true,
           } : {}),
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),
-          ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, testing:managed.testing ? managed.person : null } : {}),
+          ...(managed ? { studio:!!managed.editor, workCatalog:managed.catalog, sourceModules:managed.modules, testing:managed.testing ? managed.person : null } : {}),
           operationPages: currentPages(),
           ...(pages===null ? {viewPagesUnavailable:true} : pages.length ? {viewPages:pages} : {}),
         })
@@ -471,16 +472,16 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (path === "/api/work/labels") {
           const area=url.searchParams.get("area") ?? "", locale=url.searchParams.get("locale") ?? ""
           if (!/^(?:[a-z][a-z0-9_]{0,63})?$/.test(area) || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
-          return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets))
+          return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets,areas()))
         }
         if (path === "/api/work/people") {
-          if (managed && !managed.modules.length) return denied(404)
           const ids=url.searchParams.getAll("id")
           if (ids.length) {
             if (ids.length>40 || ids.some(id => id.length>256)) return denied(400)
             const members=new Map((managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))).map(user => [userSubject(user.id).principal as string,user.name]))
             return json({format:"norn-member-names/1",revision:currentRevision,names:Object.fromEntries(ids.flatMap(id => members.has(id) ? [[id,members.get(id)!]] : []))})
           }
+          if (managed && !managed.modules.length) return denied(404)
           const action=url.searchParams.get("action") ?? ""
           const members=managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
             .map(user => ({id:user.id,name:user.name,roles:user.workspaceRoles[workspace.id]!}))
@@ -495,7 +496,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
           return json({format:"norn-member-people/1",revision:currentRevision,action,people})
         }
-        return json(member(installed))
+        return json(ownedModel(memberModel(installed.artifacts,userRoles,currentRevision,installed.applets),areas()))
       }
 
       if (gateway) {

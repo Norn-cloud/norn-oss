@@ -1,5 +1,5 @@
 import { programOf } from "./generated-people.ts"
-import type { ActionEvidence } from "./generated-inputs.ts"
+import type { ActionEvidence, Late } from "./generated-inputs.ts"
 import { leaves } from "./rule-limits.ts"
 
 const dict = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
@@ -67,6 +67,9 @@ export type Trend = { field: string; by: string }
 
 export const stampedIn = (type: string, actions: readonly MeasuredAction[]) => [...new Set(actions.flatMap(action => action.evidence.writes.flatMap(item =>
   item.type === type && item.slot?.kind === "input" && clock.includes(item.slot.key) ? [item.property] : [])))]
+
+export const lateOf = (type: string, actions: readonly MeasuredAction[], dated: (property: string) => boolean): Late | null =>
+  actions.flatMap(action => action.evidence.lates).find(item => item.type === type && [item.done, item.due].every(dated)) ?? null
 
 export const madeOf = (type: string, measures: readonly Measure[], actions: readonly MeasuredAction[]) => [...new Set(actions.flatMap(({ evidence }) => evidence.limits.flatMap(limit =>
   limit.field?.type !== type || !measures.some(item => item.kind === "limit" && item.field === limit.field!.property) ? [] : leaves(limit.value).flatMap(leaf =>
@@ -163,6 +166,17 @@ export function walked(path: Path | null, state: string): string[] {
   }).sort((a, b) => b.length - a.length)
   const route = routes[0]
   if (!route || route.length < 2) return []
-  const start = route[0]!, closes = path.moves.some(move => move.back && move.from === route.at(-1) && move.to === start && path.moves.every(other => other === move || !other.back || other.to !== start))
-  return closes && state !== start ? [...route.slice(1), start] : route
+  const start = route[0]!
+  return closes(path, route) && state !== start ? [...route.slice(1), start] : route
+}
+
+function closes(path: Path, route: readonly string[]) {
+  const start = route[0]
+  return path.moves.some(move => move.back && move.from === route.at(-1) && move.to === start && path.moves.every(other => other === move || !other.back || other.to !== start))
+}
+
+export function roundOf(path: Path | null, state: string): "" | "resting" | "closing" {
+  if (!path || !state) return ""
+  const start = path.starts.find(from => closes(path, walked(path, from)))
+  return !start ? "" : state === start ? "resting" : walked(path, state).at(-2) === state ? "closing" : ""
 }

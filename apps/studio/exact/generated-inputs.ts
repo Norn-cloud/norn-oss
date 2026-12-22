@@ -1,4 +1,4 @@
-import { programOf, type Slot } from "./generated-people.ts"
+import { programOf, type Program, type Slot } from "./generated-people.ts"
 import { limitsOf, sameSum, savedValue, type RuleLimit, type SavedValue, type Sum } from "./rule-limits.ts"
 
 const dict = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
@@ -8,7 +8,8 @@ const list = (value: unknown) => (Array.isArray(value) ? value : []).filter(dict
 export type Place = { binding: string; property: string }
 export type Written = Place & { type: string; slot: Slot }
 export type Need = Place & { other: Place | null; value: string | number | boolean | null; not: boolean }
-export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: Place[]; mine: Place[]; differences: { left: Place; right: Place }[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
+export type Late = { type: string; flag: string; done: string; due: string }
+export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: Place[]; mine: Place[]; differences: { left: Place; right: Place }[]; lates: Late[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
 export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
 
 const literal = (op: Record<string, unknown> | undefined) => {
@@ -17,6 +18,17 @@ const literal = (op: Record<string, unknown> | undefined) => {
 }
 
 const flipped: Record<string, string> = { le: "ge", lt: "gt", ge: "le", gt: "lt" }
+
+function lateIn(program: Program | null, held: (slot: Slot) => string | undefined): { done: string; due: string } | null {
+  const op = program?.ops.get(program.result)
+  if (!program || op?.kind !== "bin" || (op.fun !== "gt" && op.fun !== "lt")) return null
+  const known = (id: unknown): Slot => {
+    const step = typeof id === "number" ? program.ops.get(id) : undefined
+    return program.slot(id) ?? (step?.kind === "unwrap" ? program.slot(step.value) : step?.kind === "if" && dict(step.then) ? known(step.then.result) : null)
+  }
+  const [done, due] = (op.fun === "gt" ? [op.lhs, op.rhs] : [op.rhs, op.lhs]).map(id => held(known(id)))
+  return done && due && done !== due ? { done, due } : null
+}
 
 export function inputEvidence(artifacts: readonly Record<string, unknown>[]): InputEvidence {
   const actions = new Map<string, ActionEvidence>()
@@ -35,7 +47,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
     const id = text(contract?.actionId) || text(payload.actionId)
     if (!action || !contract || !id) continue
     const types = new Map(list(contract.bindings).map(binding => [text(binding.name), text(binding.objectType)]))
-    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], differences: [], exact: new Map(), floor: new Map() }
+    const found: ActionEvidence = { needs: [], writes: [], limits: [], saved: [], apart: [], mine: [], differences: [], lates: [], exact: new Map(), floor: new Map() }
     for (const condition of list(action.preconditions)) {
       found.limits.push(...limitsOf(text(condition.refusal), condition.rule, types))
       const program = programOf(condition.rule, types)
@@ -75,6 +87,11 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
       if (sum && "op" in sum && sum.op === "sub" && "binding" in sum.left && "binding" in sum.right) found.differences.push({ left: sum.left, right: sum.right })
       sums.push({ type: written.type, property: written.property, sum })
       if (written.slot?.kind === "field") join(written.type + "." + written.property, written.slot.key)
+    }
+    for (const write of list(action.writes)) {
+      const late = lateIn(programOf(write.rule, types), slot => slot?.kind === "field" ? slot.type === text(write.objectType) ? slot.property : undefined
+        : slot?.kind === "input" ? found.writes.find(item => item.binding === text(write.binding) && item.slot?.kind === "input" && item.slot.key === slot.key)?.property : undefined)
+      if (late) found.lates.push({ type: text(write.objectType), flag: text(write.property), ...late })
     }
     for (const limit of found.limits) {
       const { value, bound } = limit
