@@ -58,7 +58,7 @@ esac
 case "$mode" in
   operations|sweep-work)
     mode=operations
-    output="$PWD/dist/work"
+    output="$(cd ../.. && pwd)/dist/work"
     export EXACT_STUDIO_ORIGIN="${EXACT_STUDIO_ORIGIN:-http://127.0.0.1:8791}"
     if [[ $EXACT_STUDIO_ORIGIN != "http://127.0.0.1:8791" && ! $EXACT_STUDIO_ORIGIN =~ ^https://[a-z0-9.-]+$ ]]; then
       echo "Expected the Studio HTTPS origin or the fixed loopback sample" >&2
