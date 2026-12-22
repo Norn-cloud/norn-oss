@@ -2,6 +2,7 @@ import { BudgetSpecSchema, projectBudget, readableBudgets, type GeneratedBudget 
 import * as Schema from "effect/Schema"
 import { decodeStrict } from "./studio-schema.ts"
 import type { WorkEffect } from "./work-items.ts"
+import { appMarks, type AppMark } from "./navigation.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
 import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
@@ -53,6 +54,7 @@ export type GeneratedObject = {
   sign: string
   desk: string
   group: string
+  mark: AppMark | null
   consumption: string
   entry: { field: string; value: string } | null
   lifecycle: GeneratedLifecycle | null
@@ -120,13 +122,14 @@ const Label = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)
 const Locale = Schema.String.check(Schema.isPattern(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/))
 const iconWords: readonly string[] = ["activity", "book", "calendar", "chart", "collections", "document", "gauge", "globe", "history", "layers", "list", "lock", "mail", "mapper", "money", "package", "people", "purchasing", "receipt", "requests", "review", "spaces", "tag", "timer"]
 const fieldIconWords: readonly string[] = ["activity", "book", "calendar", "checkmark", "compose", "document", "globe", "link", "mail", "money", "package", "people", "person", "quantity", "spaces", "tag", "timer"]
+const Mark = Schema.Literals(appMarks)
 const Text = Schema.Union([Label, Schema.Record(Locale, Label)])
 const Field = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/))
 
 export const AppletSpecSchema = Schema.Struct({
   format: Schema.Literal("norn-applet/1"),
-  domain: Schema.optionalKey(Schema.Struct({ id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/)), label: Text })),
-  groups: Schema.optionalKey(Schema.Array(Schema.Struct({ label: Text, objects: Schema.Array(Name).check(Schema.isMinLength(1)) }))
+  domain: Schema.optionalKey(Schema.Struct({ id: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/)), label: Text, icon: Schema.optionalKey(Mark) })),
+  groups: Schema.optionalKey(Schema.Array(Schema.Struct({ label: Text, icon: Schema.optionalKey(Mark), objects: Schema.Array(Name).check(Schema.isMinLength(1)) }))
     .check(Schema.isMaxLength(24))),
   objects: Schema.optionalKey(Schema.Record(Name, Schema.Struct({
     label: Schema.optionalKey(Text),
@@ -322,6 +325,9 @@ function appletWords(spec: readonly AppletSpec[]): [string, string | Readonly<Re
   ])
 }
 
+const markOf = (spec: readonly AppletSpec[], type: string) => spec.flatMap(item => item.groups ?? []).find(group => group.objects.includes(type))?.icon ??
+  spec.find(item => item.domain?.id === type.split(".")[0])?.domain?.icon ?? null
+
 export function stateField(object: Pick<GeneratedObject, "fields">) {
   return ["status", "stage"].find(key => object.fields.some(field => field.key === key && plain(field.type).kind === "enum")) ?? ""
 }
@@ -421,7 +427,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       type, domain: type.split(".")[0]!, label, plural: word("plural:" + type) ?? pluralLabel(label), fields, key, keys, title,
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
-      primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
+      primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", mark: markOf(spec ?? [], type), consumption: text(object.consumption),
       entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [],
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
     })

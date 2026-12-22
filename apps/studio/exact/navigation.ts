@@ -1,5 +1,12 @@
+export const appMarks = ["access", "app", "approvals", "chat", "collections", "connections", "dashboards", "flows", "history", "inventory", "lake", "mapper", "ontology", "people", "plan", "purchasing", "releases", "requests", "rules", "shifts", "stores", "supply", "treasury", "work"] as const
+export type AppMark = typeof appMarks[number]
+export const markIcon = (mark: AppMark | undefined) => "app:" + (mark ?? "app")
+const shellMarks: Partial<Record<string, AppMark>> = { operations: "work", studio: "ontology" }
+export const shellIcon = (id: string) => markIcon(shellMarks[id] ?? appMarks.find(name => name === id))
+const iconRef = (icon: string) => icon.startsWith("app:") ? icon : "symbol:" + icon
+
 export const choice = (label: string, icon: string, tone: string, short = label, id = label) =>
-  ({ id, label, icon: "symbol:" + icon, tone, short, owner: "" })
+  ({ id, label, icon: iconRef(icon), tone, short, owner: "" })
 export type View = ReturnType<typeof choice>
 export type Applet = {
   id: string
@@ -28,7 +35,7 @@ export function navigation(...applets: Applet[]) {
     const maximum = Math.max(1, ...values)
     return { caption: app.preview?.caption ?? "", marks: values.map((value, i) => ({
       id: String(i), height: Math.round(34 * value / maximum),
-    })), id: app.id, label: app.label, icon: "symbol:" + app.icon, tone: app.tone,
+    })), id: app.id, label: app.label, icon: iconRef(app.icon), tone: app.tone,
       home: app.pages[0].id, pages:destinations, pageIds:destinations.map(page => page.id), badge: app.badge ?? "" }
   })
   return { pins, pages }
@@ -85,7 +92,7 @@ export function workspaceNavigation(spaces:readonly ShellSpace[], id:string, pre
   const pins = space.apps.flatMap((app):Applet[] => {
     const [first,...rest] = app.pages.filter(p => p.audience === "both" || p.audience === (preview ? "preview" : "session"))
       .map(p => choice(p.label,p.icon,p.tone,p.short,p.id))
-    return first ? [{id:app.id,label:app.label,icon:app.icon,tone:app.tone,pages:[first,...rest],...summaries[app.summary]}] : []
+    return first ? [{id:app.id,label:app.label,icon:shellIcon(app.id),tone:app.tone,pages:[first,...rest],...summaries[app.summary]}] : []
   })
-  return {id:space.id,title:space.title,spaces:spaces.map(s => choice(s.label,s.icon,s.tone,s.short,s.id)),...navigation(...pins)}
+  return {id:space.id,title:space.title,spaces:spaces.map(s => choice(s.label,shellIcon(s.id),s.tone,s.short,s.id)),...navigation(...pins)}
 }

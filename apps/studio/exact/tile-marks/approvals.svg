@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="seal" x2=".5" y2="1"><stop stop-color="#b6f58a"/><stop offset="1" stop-color="#1ba34c"/></linearGradient>
+    <linearGradient id="face" x2=".5" y2="1"><stop stop-color="#7fe07a"/><stop offset="1" stop-color="#0f8a43"/></linearGradient>
+  </defs>
+  <path d="M13.8 2.9Q16.0 1.2 18.2 2.9Q20.5 4.6 23.3 5.0Q26.0 5.4 26.4 8.1Q26.8 10.9 28.5 13.2Q30.2 15.4 28.5 17.6Q26.8 19.9 26.4 22.7Q26.0 25.4 23.3 25.8Q20.5 26.2 18.2 27.9Q16.0 29.6 13.8 27.9Q11.5 26.2 8.7 25.8Q6.0 25.4 5.6 22.7Q5.2 19.9 3.5 17.6Q1.8 15.4 3.5 13.2Q5.2 10.9 5.6 8.1Q6.0 5.4 8.7 5.0Q11.5 4.6 13.8 2.9Z" transform="translate(0 1.4)" fill="#0b6b39"/>
+  <path d="M13.8 2.9Q16.0 1.2 18.2 2.9Q20.5 4.6 23.3 5.0Q26.0 5.4 26.4 8.1Q26.8 10.9 28.5 13.2Q30.2 15.4 28.5 17.6Q26.8 19.9 26.4 22.7Q26.0 25.4 23.3 25.8Q20.5 26.2 18.2 27.9Q16.0 29.6 13.8 27.9Q11.5 26.2 8.7 25.8Q6.0 25.4 5.6 22.7Q5.2 19.9 3.5 17.6Q1.8 15.4 3.5 13.2Q5.2 10.9 5.6 8.1Q6.0 5.4 8.7 5.0Q11.5 4.6 13.8 2.9Z" fill="url(#seal)"/>
+  <circle cx="16" cy="15.4" r="9.4" fill="url(#face)"/>
+  <path d="M7.6 11.6A9.4 9.4 0 0 1 16.4 6" fill="none" stroke="#e4ffd0" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M11.4 15.8 14.8 19.2 21 12.2" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

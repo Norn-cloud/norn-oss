@@ -225,7 +225,9 @@ component PillFace
   props
     item: PillItem
   view
-    if item.icon != ""
+    if item.icon.startsWith("app:")
+      AppMark(icon=item.icon, size="size.iconLarge")
+    else if item.icon != ""
       image iconSource(item.icon) class=IconControl color=(item.tone == "" ? "currentColor" : tagInk(item.tone)) aria-hidden=true
     text item.label
 
@@ -858,11 +860,11 @@ component MobileApplets
               text t("No matching apps or pages") role="status" font="type.row" color="space.caption"
             for item in apps key=item.id
               button class=RailView press=visit(item.id) aria-label=t("Open {name}", name=item.label)
-                PageMark(page=item, single=false)
+                PageMark(page=item)
                 text item.label font="type.strong" flex=1 min-width=0 text-align="start"
             for result in results key=result.id
               button class=RailView press=pick(result.id) aria-label=t("Go to {name}", name=navTerm(result.label, result.owner))
-                PageMark(page=result, single=false)
+                PageMark(page=result)
                 text navTerm(result.label, result.owner) font="type.row" flex=1 min-width=0 text-align="start"
       row background-color="surface.island" border-radius="radius.pill" align-items="center" padding="0 14px" gap=8 height=50
         image glyph("search") class=IconControl color="ink.muted" aria-hidden=true
@@ -873,20 +875,27 @@ component MobileApplets
 
 fn navTerm(raw: string, owner: string): string = owner.startsWith("work-") ? raw : raw == "Access" ? t("Access") : raw == "Roles" ? t("Roles") : raw == "Apps" ? t("Apps") : raw == "Page" ? t("Page") : raw == "Page blocks" ? t("Page blocks") : raw == "Saved views" ? t("Saved views") : raw == "Shared pages" ? t("Shared pages") : raw == "Reuse app" ? t("Reuse app") : raw == "Model and rules" ? t("Model and rules") : raw == "Model" ? t("Model") : raw == "Rules" ? t("Rules") : raw == "Decision table" ? t("Decision table") : raw == "Vocabulary" ? t("Vocabulary") : raw == "Definitions" ? t("Definitions") : raw == "Data" ? t("Data") : raw == "Record source" ? t("Record source") : raw == "Workflow" ? t("Workflow") : raw == "Actions" ? t("Actions") : raw == "Scenarios" ? t("Scenarios") : raw == "Groups" ? t("Groups") : raw == "Test and publish" ? t("Test and publish") : raw == "Test as" ? t("Test as") : raw == "Releases" ? t("Releases") : raw == "Purchasing" ? t("Purchasing") : raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Collections" ? t("Collections") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Dashboards" ? t("Dashboards") : raw == "Views" ? t("Views") : raw == "Data lake" ? t("Data lake") : raw == "Datasets" ? t("Datasets") : raw == "Ontology" ? t("Ontology") : raw == "Mapper" ? t("Mapper") : raw == "Mappings" ? t("Mappings") : raw == "Lineage" ? t("Lineage") : raw == "Automations" ? t("Automations") : raw == "Connectors" ? t("Connectors") : raw == "My work" ? t("My work") : raw == "Home" ? t("Home") : raw == "Review" ? t("Review") : raw == "Due" ? t("Due") : raw == "Lake" ? t("Lake") : raw == "Map" ? t("Map") : raw
 
-fn appMark(id: string, icon: string): string = ["requests", "history", "lake", "ontology", "mapper", "connections", "flows", "purchasing", "collections", "dashboards"].includes(id) ? glyph(id) : icon
+component AppMark
+  props
+    icon: string
+    size: string
+  view
+    image (icon == "app:access" ? "assets/app-access.svg" : icon == "app:approvals" ? "assets/app-approvals.svg" : icon == "app:chat" ? "assets/app-chat.svg" : icon == "app:collections" ? "assets/app-collections.svg" : icon == "app:connections" ? "assets/app-connections.svg" : icon == "app:dashboards" ? "assets/app-dashboards.svg" : icon == "app:flows" ? "assets/app-flows.svg" : icon == "app:history" ? "assets/app-history.svg" : icon == "app:inventory" ? "assets/app-inventory.svg" : icon == "app:lake" ? "assets/app-lake.svg" : icon == "app:mapper" ? "assets/app-mapper.svg" : icon == "app:ontology" ? "assets/app-ontology.svg" : icon == "app:people" ? "assets/app-people.svg" : icon == "app:plan" ? "assets/app-plan.svg" : icon == "app:purchasing" ? "assets/app-purchasing.svg" : icon == "app:releases" ? "assets/app-releases.svg" : icon == "app:requests" ? "assets/app-requests.svg" : icon == "app:rules" ? "assets/app-rules.svg" : icon == "app:shifts" ? "assets/app-shifts.svg" : icon == "app:stores" ? "assets/app-stores.svg" : icon == "app:supply" ? "assets/app-supply.svg" : icon == "app:treasury" ? "assets/app-treasury.svg" : icon == "app:work" ? "assets/app-work.svg" : "assets/app-app.svg") width=size height=size flex-shrink=0 object-fit="contain" aria-hidden=true
 
 component TileMark
   props
     page: Choice
   view
-    image iconSource(appMark(page.owner, page.icon)) class=IconTile color=vizColor(page.tone) aria-hidden=true
+    AppMark(icon=page.icon, size="rail.tileIcon")
 
 component PageMark
   props
     page: Choice
-    single: bool
   view
-    image iconSource(single ? appMark(page.owner, page.icon) : page.icon) class=IconRail color=tagInk(page.tone) aria-hidden=true
+    if page.icon.startsWith("app:")
+      AppMark(icon=page.icon, size="size.iconLarge")
+    else
+      image iconSource(page.icon) class=IconRail color=tagInk(page.tone) aria-hidden=true
 
 style RailView
   display="flex" flex-direction="row" align-items="center" height="rail.row" padding="0 11px" gap=11
@@ -914,7 +923,7 @@ component PageRow
       height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm" padding-inline-start=(nested and !narrow ? "rail.nest" : "rail.inset")
       background-color=(selected == page.id ? "rail.current" : "transparent") box-shadow=(selected == page.id ? "shadow.control" : "none")
       if narrow
-        PageMark(page=page, single=false)
+        PageMark(page=page)
       else
         text navTerm(page.label, page.owner) font=(selected == page.id ? "type.strong" : "type.row") flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
         if count != ""
@@ -940,7 +949,7 @@ component SpacePages
         if pins.length > 1 and pin.pageIds.length > 1
           button class=RailView press=pick(pin.pageIds.includes(destination) ? selected : pin.home) testId=`pin-${space}-${pin.id}` aria-label=t("Open {name}", name=navTerm(pin.label, pin.id)) title=(narrow ? navTerm(pin.label, pin.id) : "") aria-expanded=pin.pageIds.includes(destination) height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
             if narrow
-              PageMark(page=Choice(id=pin.id, label=pin.label, short=pin.label, icon=pin.icon, tone=pin.tone, owner=pin.id), single=true)
+              PageMark(page=Choice(id=pin.id, label=pin.label, short=pin.label, icon=pin.icon, tone=pin.tone, owner=pin.id))
             else
               text navTerm(pin.label, pin.id) font=(pin.pageIds.includes(destination) ? "type.strong" : "type.row") flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
               if pin.badge != ""
@@ -1086,7 +1095,7 @@ component SpaceRail
               button class=RailView press=visit(destination.id) testId=`space-${space}-${destination.id}` aria-label=destination.label aria-current=(space == destination.id ? "true" : "false")
                 height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
                 background-color=(space == destination.id ? "rail.current" : "transparent") box-shadow=(space == destination.id ? "shadow.control" : "none")
-                image iconSource(destination.icon) class=IconRail color=tagInk(destination.tone) aria-hidden=true
+                PageMark(page=destination)
                 text destination.label font="type.row" flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
                 if space == destination.id
                   image glyph("checkmark") class=IconSmall color="space.caption" aria-hidden=true
@@ -1096,7 +1105,7 @@ component SpaceRail
             button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=navTerm(item.label, item.owner) aria-current=(selected == item.id ? "page" : "false")
               height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
               background-color=(selected == item.id ? "rail.current" : "transparent") box-shadow=(selected == item.id ? "shadow.control" : "none")
-              PageMark(page=item, single=false)
+              PageMark(page=item)
               text navTerm(item.label, item.owner) font=(selected == item.id ? "type.strong" : "type.row") flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
       column gap=5
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" padding=(narrow ? "0" : "4px 5px") border-radius="rail.radius" background-color=(narrow ? "transparent" : "rail.current") box-shadow=(narrow ? "none" : "shadow.control")

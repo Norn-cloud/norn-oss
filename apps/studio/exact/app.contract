@@ -23,7 +23,6 @@ font "Geist" = "assets/geist.woff2"
 
 font "Geist Mono" = "assets/geist-mono.woff2"
 
-fn spaceFace(space: Choice, groups: PublishedSpace[]): Choice = match first(groups.filter(g => g.id == space.id and g.id != "inbox")) { case some(g) => match first(g.pins) { case some(p) => Choice(space, icon=p.icon, tone=p.tone, owner=p.id), case none => space }, case none => space }
 fn workSpaceLabel(id: string, label: string): string = id == "inbox" and label == "My work" ? t("My work") : id == "studio" and label == "Studio" ? t("Studio") : label
 
 fn spaceLabel(id: string, label: string): string = id == "studio" ? "@space.studio.label" : id == "operations" ? "@space.operations.label" : label
@@ -378,7 +377,7 @@ component App
   derive canLaunch = canInspect or identity.designer
   derive workspaceHome = accessKnown ? access.home : "@route.datasets"
   derive shellSpaces = c.spaces.filter(s => s.id != "studio" or canLaunch).map(s => Choice(s, label=spaceLabel(s.id, s.label)))
-  derive workSpaces = identity.spaces.map(s => spaceFace(Choice(s, label=workSpaceLabel(s.id, s.label)), identity.workspaces))
+  derive workSpaces = identity.spaces.map(s => Choice(s, label=workSpaceLabel(s.id, s.label)))
   derive publishedSpaces = accessKnown and canInspect and !identity.designer ? workSpaces.concat(access.spaces) : workSpaces
   action retryAccess
     refresh identity
