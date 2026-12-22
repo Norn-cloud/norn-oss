@@ -84,7 +84,7 @@ fn artifactAsk(op: string, item: Artifact): ArtifactAsk = ArtifactAsk(op=op, id=
 fn artifactProblem(outcome: string): string = outcome == "changed" ? t("This changed in the meantime. Check it and try again.") : outcome == "missing" ? t("This is no longer available.") : outcome == "full" ? t("This workspace can’t hold more saved items. Delete some first.") : outcome == "page" ? t("You can’t save something you can’t open.") : outcome == "offline" ? t("Couldn’t save this. Check your connection, then try again.") : ""
 fn artifactSaid(news: ArtifactNews): string = news.op == "delete" ? t("“{name}” deleted", name=news.title) : news.op == "restore" ? t("“{name}” restored", name=news.title) : news.op == "move" ? t("“{name}” moved to {place}", name=news.title, place=news.place) : news.op == "pin" ? t("“{name}” pinned", name=news.title) : news.op == "unpin" ? t("“{name}” unpinned", name=news.title) : news.op == "rename" ? t("Renamed to “{name}”", name=news.title) : news.place == "" ? t("“{name}” saved", name=news.title) : t("“{name}” saved to {place}", name=news.title, place=news.place)
 fn blankArtifact(): Artifact = Artifact(id="", version=0, space="", title="", partial=false, solo=false, pinned=false, maker="", mine=false, kind="", icon="", source="", day="", page="", filter="", term="", layout="", sort="", down=false, from="", tiles=[])
-fn artifactLinks(items: Artifact[]): SpaceArtifacts = SpaceArtifacts(items=items.slice(0, 5).map(i => ArtifactLink(id=i.id, kind=i.kind, icon=i.source, title=i.title, note=i.maker, pinned=i.pinned)), total=items.length)
+fn artifactLinks(items: Artifact[]): SpaceArtifacts = SpaceArtifacts(items=items.slice(0, 5).map(i => ArtifactLink(id=i.id, kind=i.kind, icon=i.source, title=i.title, note=(i.solo ? t("Only you") : i.maker), pinned=i.pinned)), total=items.length)
 fn noSources(): ArtifactSource[] = []
 fn noNews(): ArtifactNews = ArtifactNews(op="", title="", place="", id="", version=0)
 fn spaceName(spaces: Choice[], id: string): string = match first(spaces.filter(s => s.id == id)) { case some(s) => s.label, case none => "" }
@@ -391,7 +391,7 @@ component ArtifactFigureCard
   view
     if tile.figure == "count"
       column class=Panel gap="space.xs" flex="1 1 9rem" max-width="18rem" testId=`figure-${tile.id}`
-        button class=WorkLink press=show width="100%" padding=0 gap="space.md" color="ink.primary" title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`
+        button class=WorkLink press=show width="100%" padding=0 flex="1 0 auto" align-items="flex-start" gap="space.md" color="ink.primary" title=t("Open {name}", name=tile.from) testId=`figure-open-${tile.id}`
           column flex=1 min-width=0
             text tile.title font="type.label" color="ink.primary" overflow-wrap="anywhere"
             if tile.from != tile.title
