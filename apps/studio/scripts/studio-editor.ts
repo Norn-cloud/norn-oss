@@ -2,6 +2,7 @@ import type { FinancePolicyReader } from "./studio-finance.ts"
 import { companyGrants, resolveApps, objectOf, projectionOf } from "./studio-ontology.ts"
 import type { Outcome, Selection, StudioPanel } from "../exact/studio-view.ts"
 import type { Compilation, NativeRequest } from "./studio-compile.ts"
+import type { AppDesign } from "../exact/blueprint.ts"
 import { designFor, type Editor, type Person } from "./studio-project.ts"
 import type { StudioStore } from "./studio-store.ts"
 import { releaseGroup } from "./studio-impact-view.ts"
@@ -14,6 +15,7 @@ import { modelWorkflow } from "./studio-flow.ts"
 import { groups } from "./studio-groups.ts"
 import { decisions } from "./studio-decisions.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
+import { objectGrants } from "./studio-permissions.ts"
 import { modelRoles } from "./studio-access.ts"
 import { access } from "./studio-access-page.ts"
 import { templateRules } from "./studio-template-rules.ts"
@@ -55,15 +57,16 @@ export type StudioHost = {
   test: TestSession
 }
 
-function preview(f: Form, ctx: Context, {store,test}: StudioHost) {
+function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign | undefined) {
   const {editor,people,project} = ctx
   const {stamp} = f.panel
   const effective = companyGrants(project)
+  const able = new Set(objectGrants(project).filter(grant => !app || grant.source === app.source).map(grant => grant.user))
   const id = f.list("Test as","Try the draft in a separate workspace with fresh data. Switch people to test a handoff without changing live records.","Workspace members",
     people.map(p => {
       const grants = effective.filter(g => g.user === p.id)
       return entry(p.id,p.name,quantity(grants.length,"company duty","company duties"),p.id === test.person ? "In test" : "")
-    }),test.person)
+    }),test.person || people.find(p => able.has(p.id))?.id)
   const person = people.find(p => p.id === id)!
   const grants = effective.filter(g => g.user === id)
   f.heading(person.name,"Uses this person’s draft assignments. Your signed-in account stays the same.")
@@ -72,11 +75,14 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost) {
     const objects=project.objects.filter(object=>Object.values(object.bindings).includes(duty))
     return [label,duty,objects.map(object=>object.name).join(", ") || "No linked objects"].join(" · ")
   }))
-  if (test.person && test.stamp === stamp) f.action("switch","Continue as " + person.name,() => {
+  if (app && !able.has(id)) {
+    f.note(person.name + " has no role in " + app.title + " yet, so they can’t open it. " + (editor.assign ? "Assign a role, then come back to test." : "Ask someone who manages access to assign one."))
+    if (editor.assign) f.action("assign","Assign a role",() => ({readOnly:true,section:"access",item:"person:" + id}))
+  } else if (test.person && test.stamp === stamp) f.action("switch","Continue as " + person.name,() => {
     test.switch(person)
     return {readOnly:true,restart:true}
   })
-  f.action("test",test.person ? "Start fresh test" : "Test as " + person.name,async () => {
+  if (!app || able.has(id)) f.action("test",test.person ? "Start fresh test" : "Test as " + person.name,async () => {
     const compiled = store.compilation(project)
     store.assertCurrent(editor,stamp)
     await test.start(stamp,person,compiled)
@@ -229,7 +235,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   if (section === "ontology" || (section === "model" && !app)) ontologyEditor(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
-  else if (section === "test") preview(f,ctx,host)
+  else if (section === "test") preview(f,ctx,host,app)
   else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,roles:modelRoles,groups,source:definitions}
@@ -282,7 +288,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       if (before) store.saveAccess(editor,stamp,before,project,(input as {command:string}).command==="undo")
       else store.save(editor,stamp,project)
     }
-    return {ok:true,outcome:result.outcome ?? "",stopped:result.stopped ?? "",observed:result.observed ?? "",checks:result.checks ?? [],message:result.message ?? "Saved to your draft.",app:result.app ?? panel.app,
+    return {ok:true,outcome:result.outcome ?? "",stopped:result.stopped ?? "",observed:result.observed ?? "",checks:result.checks ?? [],message:result.message ?? (result.readOnly ? "" : "Saved to your draft."),app:result.app ?? panel.app,
       section:result.section ?? panel.section,item:result.item ?? panel.item,lines:result.lines ?? [],samples:result.samples ?? [],trace:result.trace ?? [],restart:result.restart ?? false}
   }
   return {panel,submit}

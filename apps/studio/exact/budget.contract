@@ -376,26 +376,26 @@ component BudgetPage
                     thead
                       tr
                         for head, i in [t("Line"), t("Actual so far"), t("Forecast to come"), t("Year"), t("Budget"), t("Difference")] key=head
-                          th font="type.meta" padding="space.md space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align=(i == 0 ? "start" : "end") scope="col"
+                          th font="type.meta" padding="space.md" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" text-align=(i == 0 ? "start" : "end") scope="col"
                             text head color="ink.muted"
                     tbody
                       for r in plan.rows key=r.line
                         tr background-color=(r.picked ? "surface.well" : "transparent") testId=`budget-row-${r.kind == "result" ? "result" : r.line}`
-                          th padding="space.md space.lg" text-align="start" white-space="nowrap" scope="row"
+                          th padding="space.md" text-align="start" white-space="nowrap" scope="row"
                             button press=look(r.line) aria-pressed=r.picked background-color="transparent" border-width=0 padding=0 cursor="pointer" color="ink.primary" font=(r.kind == "result" ? "type.strong" : "type.row") text-align="start" title=t("Show on the chart") testId=`budget-look-${r.kind == "result" ? "result" : r.line}`
                               :focus-visible
                                 outline="focus.ring solid rail.focus" outline-offset="focus.ring"
                               text (r.kind == "result" ? t("Result") : r.label)
-                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                          td padding="space.md" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             text r.soFar direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.primary"
-                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                          td padding="space.md" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             text r.ahead direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
-                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                          td padding="space.md" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             row justify-content="flex-end"
                               Figure(value=r.year, label=t("Explain {figure}", figure=(r.kind == "result" ? t("Result") : r.label)), strong="type.strong", hint=r.exact, tone="", tid=`budget-figure-${r.kind == "result" ? "result" : r.line}`, about=r.line, words=false, open=ask_about)
-                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                          td padding="space.md" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             text r.budget direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
-                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                          td padding="space.md" text-align="end" font-variant-numeric="tabular-nums"
                             text (r.share == "" ? budgetGap(r) : `${budgetGap(r)} (${r.share})`) font=(r.kind == "result" ? "type.strong" : "type.row") color=toneInk(r.tone)
                 row gap="space.lg" min-width=0 align-items="stretch"
                   @media (max-width: 819px)

@@ -364,6 +364,7 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
   } catch { return { gate: "", ...noDraft } }
 }
 
+export type ReadShare = Map<string, ReturnType<typeof readRows>>
 type NameMemory = { pin: string; known: Map<string, { name: string; until: number }>; asked: Map<string, Promise<void>> }
 let remembered: NameMemory = { pin: "", known: new Map(), asked: new Map() }
 const nameMemory = (pin: string) => remembered.pin === pin ? remembered : remembered = { pin, known: new Map(), asked: new Map() }
@@ -374,7 +375,7 @@ export async function workNames(pin: string, _shown: string) {
 }
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
-  {snapshot,detail = "",locale = "en",settled = false}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean} = {}) {
+  {snapshot,detail = "",locale = "en",settled = false,shared}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean; shared?: ReadShare} = {}) {
   const confirm = () => currentWork(send,adapters,expected,{locale,page:id})
   let reading = 0, confirmed: ReturnType<typeof confirm> | undefined
   const check = () => {
@@ -463,7 +464,8 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     },
     read: async type => {
       if (!type.startsWith(adapter.namespace + ".")) throw Error("Wrong application")
-      const pages = readRows(read, active.org + "/" + active.env, type)
+      const pages = shared?.get(type) ?? readRows(read, active.org + "/" + active.env, type)
+      shared?.set(type,pages)
       reading++
       const data = await pages.finally(() => { reading-- })
       incomplete ||= data.incomplete

@@ -108,7 +108,6 @@ theme
   segment.compact: length = 44px
   rail.slim: length = 60px
   rail.wide: length = 256px
-  rail.tile: length = 72px
   rail.tileHeight: length = 52px
   rail.tileIcon: length = 24px
   rail.row: length = 36px
