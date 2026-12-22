@@ -5,8 +5,10 @@ use norn_testkit::hegel::generators as gs;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
+use norn_api::{local_cell::LocalActor, principal::AttrValue};
 use serde_json::{Value, json};
 
+use super::pack::PackInput;
 use super::scenario::{TestArgs, execute_test, execute_test_confined};
 
 fn args_for(scenarios: Vec<PathBuf>) -> TestArgs {
@@ -445,6 +447,60 @@ fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), B
     args.pack.foundation.foundation = true;
     let run = execute_test(&args);
     assert_eq!(run.exit_code, 0, "{run:?}");
+    Ok(())
+}
+
+#[test]
+fn a_snapshot_returns_only_what_the_caller_can_read() -> Result<(), Box<dyn Error>> {
+    let ws = TempWorkspace::new("snapshot-reads")?;
+    let source = include_str!("../../tests/fixtures/v2/scoped.ts");
+    let base = ["foundation".into(), ws.write("scoped.ts", source)?];
+    let slices = PackInput::Artifacts(ws.write("slices.artifacts.json", &slice_policy())?);
+    let cell = super::boot_local_cell("org_demo", "dev", None, None, &base, Some(&slices))
+        .map_err(|failure| format!("{:?}", failure.into_output()))?;
+    let call = |roles: &[&str], path: &str, body: &Value| -> Result<Value, Box<dyn Error>> {
+        let roles = roles.iter().map(|role| (*role).to_owned()).collect();
+        let actor = LocalActor::new("probe", roles).attested().with_attributes(
+            [("company", "north"), ("branch", "east")]
+                .map(|(name, value)| (name.to_owned(), AttrValue::String(value.to_owned())))
+                .into(),
+        );
+        let request = norn_api::HttpRequest {
+            method: "POST".to_owned(),
+            path: format!("/v2/actions/floor.{path}"),
+            query: "orgId=org_demo&environmentId=dev".to_owned(),
+            headers: std::collections::BTreeMap::new(),
+            body: body.to_string(),
+        };
+        let response = cell.dispatch(&request, Some(&actor));
+        assert_eq!(response.status, 200, "{path}: {}", response.body);
+        Ok(serde_json::from_str(&response.body)?)
+    };
+    let filed = json!({"ids":{"expense":"e1"},"input":{"company":"north","branch":"east"},"idempotencyKey":"file"});
+    call(&["manager"], "file", &filed)?;
+    let approve = json!({"ids":{"expense":"e1"},"input":{},"idempotencyKey":"approve"});
+    for roles in [&["manager"][..], &["approver", "cashier"]] {
+        let full = call(roles, "approve/snapshot", &approve)?;
+        assert_eq!(full.pointer("/rows/0/values/branch"), Some(&json!("east")));
+        assert_eq!(full.get("unpredictable"), None);
+    }
+    for (roles, values) in [
+        (
+            &["approver", "teller"][..],
+            Some(json!({"company":"north"})),
+        ),
+        (&["approver", "clerk"], Some(json!({"company":"north"}))),
+        (&["courier"], None),
+    ] {
+        let partial = call(roles, "approve/snapshot", &approve)?;
+        assert_eq!(
+            partial.pointer("/rows/0/values"),
+            values.as_ref(),
+            "{roles:?}"
+        );
+        assert_eq!(partial.pointer("/rows/0/markings/branch"), None);
+        assert_eq!(partial.get("unpredictable"), Some(&json!(true)));
+    }
     Ok(())
 }
 

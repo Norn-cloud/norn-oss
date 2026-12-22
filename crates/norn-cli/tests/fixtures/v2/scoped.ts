@@ -28,10 +28,16 @@ export const file = Norn.action(floor, {
   decide: ctx => ({ write: { expense: { company: ctx.input.company, branch: ctx.input.branch, approved: false } } }),
 })
 
+export const Outside = Norn.refusal(floor, { code: "outside" })
+
 export const approve = Norn.action(floor, {
   id: "approve",
   pins: { expense: Expense },
-  decide: _ctx => ({ write: { expense: { approved: true } } }),
+  refusal: [Outside],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(ctx.expense.company === "", Outside)],
+    write: { expense: { approved: true } },
+  }),
 })
 
 export const quote = Norn.action(floor, {
@@ -47,8 +53,6 @@ export const issue = Norn.action(floor, {
   input: { holder: Mandate.properties.holder, company: Mandate.properties.company, branch: Mandate.properties.branch },
   decide: ctx => ({ write: { mandate: { holder: ctx.input.holder, company: ctx.input.company, branch: ctx.input.branch } } }),
 })
-
-export const Outside = Norn.refusal(floor, { code: "outside" })
 
 export const spend = Norn.action(floor, {
   id: "spend",

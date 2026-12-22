@@ -1,17 +1,17 @@
 pub(super) mod capacity;
 pub(super) mod review;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use http::StatusCode;
 use norn_cell::reactive::{DecodeBudget, ReactiveLimits};
 use norn_cell::{HistoricalEvidence, KnowledgeCutoff, MAIN_WORLD, Receipt, engine::SqlEngine};
 use norn_cell_wasm::ActionMsg;
-use norn_ir::{ResourceLimitProfile, RuntimeObject, RuntimeValue};
+use norn_ir::{ActionRoot, ResourceLimitProfile, RuntimeObject, RuntimeValue};
 use norn_kernel::{
-    ActionAuthorizer as _, ActionAuthzRequest, ActionCall, ActionOutcome, CellHost as _,
-    DecisionTurn, FactKey, LogicalTime, Refusable as _, World, commit_action,
+    ActionAuthorizer as _, ActionAuthzRequest, ActionCall, ActionOutcome, ActionReadAuthzRequest,
+    CellHost as _, DecisionTurn, FactKey, LogicalTime, Refusable as _, World, commit_action,
 };
 
 use super::{Mount, message, original_receipt, output, response as wire};
@@ -181,6 +181,7 @@ pub(crate) fn call_pinned<E: SqlEngine>(
         principal,
         now_ms,
         permitted: false,
+        sliced: BTreeSet::new(),
         readable: &readable,
     };
     let _epoch = host.definition_read()?;
@@ -463,12 +464,18 @@ fn call_input(ids: BTreeMap<String, String>, input: RuntimeObject) -> RuntimeObj
     ])
 }
 
-pub(super) fn authorizes<E: SqlEngine>(
+struct Judged<'a> {
+    action: &'a ActionRoot,
+    scope: BTreeMap<String, String>,
+    input: RuntimeObject,
+    authority: KernelAuthorizer<'a>,
+}
+
+fn judge<E: SqlEngine, T>(
     host: &DevHost<E>,
-    subject: &str,
     msg: &ActionMsg,
-    target: &FactKey,
-) -> Option<bool> {
+    verdict: impl FnOnce(&ActionCell<E>, &Judged<'_>) -> Option<T>,
+) -> Option<T> {
     let _epoch = host.definition_read().ok()?;
     let mut mount = host.hosted_v2.lock().ok()?;
     let cell = host.cell().ok()?;
@@ -476,23 +483,66 @@ pub(super) fn authorizes<E: SqlEngine>(
     drop(mount);
     retained.check_authority(host).ok()?;
     let (_, action) = retained.actions.get(&msg.action_id)?;
-    let values = cell.load(target).ok()?.values;
-    let scope = call_scope(host);
-    let input = call_input(msg.ids.clone(), msg.input.clone());
-    let authority = KernelAuthorizer(
-        host.authorizer.as_ref(),
-        host.scope(),
-        Some(&retained.policy),
-    );
-    let verdict = authority.authorize(&ActionAuthzRequest {
-        action,
-        scope: &scope,
-        actor: subject,
-        input: &input,
-        target,
-        target_values: values.as_ref(),
-    });
-    Some(verdict.is_ok())
+    verdict(
+        &cell,
+        &Judged {
+            action,
+            scope: call_scope(host),
+            input: call_input(msg.ids.clone(), msg.input.clone()),
+            authority: KernelAuthorizer(
+                host.authorizer.as_ref(),
+                host.scope(),
+                Some(&retained.policy),
+            ),
+        },
+    )
+}
+
+pub(super) fn authorizes<E: SqlEngine>(
+    host: &DevHost<E>,
+    subject: &str,
+    msg: &ActionMsg,
+    target: &FactKey,
+) -> Option<bool> {
+    judge(host, msg, |cell, judged| {
+        let values = cell.load(target).ok()?.values;
+        let verdict = judged.authority.authorize(&ActionAuthzRequest {
+            action: judged.action,
+            scope: &judged.scope,
+            actor: subject,
+            input: &judged.input,
+            target,
+            target_values: values.as_ref(),
+        });
+        Some(verdict.is_ok())
+    })
+}
+
+pub(super) fn sliced<E: SqlEngine>(
+    host: &DevHost<E>,
+    subject: &str,
+    msg: &ActionMsg,
+    keys: Vec<FactKey>,
+) -> Option<BTreeSet<FactKey>> {
+    judge(host, msg, |cell, judged| {
+        let mut admitted = BTreeSet::new();
+        for key in keys {
+            let values = cell.load(&key).ok()?.values;
+            let verdict = judged.authority.authorize_read(&ActionReadAuthzRequest {
+                action: judged.action,
+                scope: &judged.scope,
+                actor: subject,
+                input: &judged.input,
+                declared_type: &key.object_type,
+                target: &key,
+                target_values: values.as_ref(),
+            });
+            if values.is_some() && verdict.is_ok() {
+                admitted.insert(key);
+            }
+        }
+        Some(admitted)
+    })
 }
 
 fn receipt<E: SqlEngine>(
