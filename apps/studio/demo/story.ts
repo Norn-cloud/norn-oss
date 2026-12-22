@@ -46,8 +46,8 @@ export const steps: { story: number, title: string, clicks: Click[] }[] = [
   { story: 6, title: "Try a change without saving it", clicks: [
     { as: "sam", click: "work-PO-107", expect: "The next olive oil order, still a draft" },
     { as: "sam", click: "work-whatif", expect: "This would be allowed." },
-    { as: "sam", click: "step-units-trigger", type: String(answers.mostUnitsAllowed + 1), expect: "This would be refused. Over limit." },
-    { as: "sam", click: "step-units-trigger", type: String(answers.mostUnitsAllowed), expect: "This would be allowed." },
+    { as: "sam", click: "step-units-trigger", type: String(answers.mostUnitsAllowed + 1), expect: "This would be refused. Order cost would be $40,005.42. The limit is $40,000.00. To pass, Units can be at most 7,326." },
+    { as: "sam", click: "step-units-trigger", type: String(answers.mostUnitsAllowed), expect: "This would be allowed. Units would become 7,326. Order cost and Margin per unit are named as calculated when saved." },
     { as: "sam", click: "work-overview", expect: "Units still 1,200" } ] },
   { story: 6, title: "Send it for approval", clicks: [
     { as: "sam", click: "offer-supply-submit", expect: "Send for approval" },
@@ -56,7 +56,9 @@ export const steps: { story: number, title: string, clicks: Click[] }[] = [
     { as: "sam", click: "offer-supply-approve", expect: "Approve" },
     { as: "sam", click: "work-check", expect: "Not accepted. A different person must take this step." } ] },
   { story: 6, title: "Approve as someone else", clicks: [
-    { as: "kim", click: "work-PO-107", expect: "Stage: pending" },
+    { as: "sam", click: "org-inbox", expect: "Change sample person" },
+    { as: "sam", click: "sample-kim", expect: "Choose Juniper Foods" },
+    { as: "kim", click: "choose-practice", expect: "My work: PO-107 waits for Kim, Approve · Decline" },
     { as: "kim", click: "offer-supply-approve", expect: "Approve" },
     { as: "kim", click: "work-check", expect: "Ready to confirm" },
     { as: "kim", click: "work-confirm", expect: "Stage: approved" } ] },
@@ -67,7 +69,7 @@ export const steps: { story: number, title: string, clicks: Click[] }[] = [
 ]
 
 export const missing = [
-  { story: 1, needs: "An inbox item for unusual margin. The inbox also leaves out generated pages, so an order waiting for approval isn't listed there." },
+  { story: 1, needs: "An inbox item for unusual margin. Orders waiting for approval are listed; unusual numbers aren't." },
   { story: 2, needs: "An explanation that names the price rise and the late deliveries as separate findings." },
   { story: 3, needs: "A process view that measures the wait between two steps. The orders carry both dates; nothing subtracts them yet." },
   { story: 4, needs: "A forecast with a range and its past error." },

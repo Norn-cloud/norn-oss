@@ -1,5 +1,6 @@
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
+import type { ChangeText, LimitText } from "./rule-limits.ts"
 import type { RecordGroup, RecordLifecycle, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
@@ -114,6 +115,7 @@ export type WorkFormField = {
   value: string
   unit?: string
   unitFrom?: string
+  now?: string
   hint?: string
   code?: string
   detail?: string
@@ -148,6 +150,8 @@ export type Offer = {
   commandFields?: (values: Record<string, string>) => Command | Promise<Command>
   supply?: (values: Record<string, string>) => Promise<Record<string, string>>
   review?: (values: Record<string, string>) => { checked: WorkFormAnswer[]; filled: FilledValue[] }
+  limit?: (code: string, values: Record<string, string>, input: Command["input"]) => LimitText | undefined
+  changes?: (input: Command["input"]) => { changes: ChangeText[]; calculated: string[] }
 }
 
 export type Tone = "amber" | "emerald" | "indigo" | "rose" | "neutral"

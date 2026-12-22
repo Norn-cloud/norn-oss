@@ -46,14 +46,14 @@ shape Viewport
   prefersReducedMotion: bool
 
 fn versionName(version: number): string = t("Version") + ` ${version}`
-fn stopTitle(stop: VersionStop): string = stop.step != "" ? stop.step : stop.version == 1 ? t("Created") : stop.source != "" ? t("Imported from source") : t("Updated")
+fn stopTitle(stop: VersionStop): string = stop.step != "" and stop.step != "Created" ? stop.step : stop.version == 1 ? t("Created") : stop.source != "" ? t("Imported from source") : t("Updated")
 fn stopWho(stop: VersionStop): string = [(stop.by != "" ? stop.by : t("Who made this change isn’t shown here")), stop.at].filter(part => part != "").join(" · ")
 fn fieldName(field: VersionField): string = field.kind == "stage" ? t("Stage") : field.label
 fn fieldText(field: VersionField): string = field.state == "hidden" ? t("Protected") : field.state == "unknown" ? t("Not shown") : field.state == "empty" ? "—" : field.kind == "bool" ? (field.value == "Yes" ? t("Yes") : field.value == "No" ? t("No") : field.value) : field.value
 fn known(field: VersionField): bool = field.state == "value" or field.state == "empty"
 fn fieldAt(stop: VersionStop[], id: string): VersionField[] = match first(stop) { case some(s) => s.fields.filter(f => f.id == id), case none => [] }
 fn differs(before: VersionField[], after: VersionField, at: number, low: number, high: number): bool = match first(before) { case some(b) => known(b) and known(after) ? b.value != after.value : high == at ? after.touched > low : b.touched > low, case none => after.touched == at and after.state != "empty" }
-fn beforeText(before: VersionField[], existed: bool): string = match first(before) { case some(b) => fieldText(b), case none => existed ? t("Not shown") : "—" }
+fn beforeText(before: VersionField[]): string = match first(before) { case some(b) => fieldText(b), case none => t("Not shown") }
 fn figure(kind: string): string = ["money", "number", "date", "instant"].includes(kind) ? "ltr" : "auto"
 
 style VersionRow
@@ -155,10 +155,11 @@ component VersionSlider
               text t("Field") font="type.meta" color="ink.muted"
                 @media (max-width: 819px)
                   display="none"
-              text (base > 0 ? versionName(base) : t("Before it was created")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if base > 0
+                text versionName(base) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
               text versionName(at) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             for field in stop.fields key=field.id
-              VersionLine(field=field, before=fieldAt(before, field.id), existed=(base > 0), changed=differs(fieldAt(before, field.id), field, at, from, to), was=(base > 0 ? versionName(base) : t("Before it was created")), now=versionName(at), side=(dir == "rtl" ? "right" : "left"))
+              VersionLine(field=field, before=fieldAt(before, field.id), existed=(base > 0), changed=(base > 0 and differs(fieldAt(before, field.id), field, at, from, to)), was=versionName(base), now=versionName(at), side=(dir == "rtl" ? "right" : "left"))
           if !set.complete
             text t("“Not shown” means the field changed later and its earlier value isn’t available to this page.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="version-gap"
           if set.truncated
@@ -180,5 +181,6 @@ component VersionLine
           grid-column="1 / -1"
         view class=Dot background-color=(changed ? "viz.amber" : "transparent") role="img" aria-label=(changed ? t("Changed") : "") aria-hidden=!changed
         text fieldName(field) font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
-      text beforeText(before, existed) aria-label=(was + ": " + beforeText(before, existed)) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere" direction=figure(field.kind) text-align=side
+      if existed
+        text beforeText(before) aria-label=(was + ": " + beforeText(before)) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere" direction=figure(field.kind) text-align=side
       text fieldText(field) aria-label=(now + ": " + fieldText(field)) font=(changed ? "type.strong" : "type.row") color=(known(field) ? "ink.primary" : "ink.muted") min-width=0 overflow-wrap="anywhere" direction=figure(field.kind) text-align=side

@@ -1,11 +1,12 @@
 import { entryPoints, fieldLabel, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
-import { formatNumber, humanize, localDate, localInstant } from "./record-model.ts"
+import { formatNumber, humanize, localDate, localInstant, stageLabel } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField,
   type SurfaceLink } from "./record-surface.ts"
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
   type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
+import { brokenLimit, type ChangeText, type LimitText } from "./rule-limits.ts"
 
 const accents = ["indigo", "emerald", "amber", "violet"] as const
 const definition = "0".repeat(64)
@@ -77,6 +78,10 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
   if (typeof value === "object") return Object.keys(value as object).length + " values"
   return String(value)
 }
+
+const placeText = (object: GeneratedObject, actions: readonly GeneratedAction[], field: GeneratedField, value: unknown, values: Record<string, unknown>, locale?: string) =>
+  typeof value === "string" && value && actions.some(action => action.moves.some(move => move.property === field.key && action.bindings.some(binding => binding.name === move.binding && binding.objectType === object.type)))
+    ? stageLabel(value) : cellText(field, value, values, locale)
 
 function titleOf(object: GeneratedObject, row: CellRow) {
   const keys = object.key.length > 1 && object.key.includes(object.title) ? [object.title, ...object.key.filter(key => key !== object.title)] : [object.title]
@@ -282,6 +287,15 @@ function choiceOptions(model: MemberModel, action: GeneratedAction, input: Gener
   })
 }
 
+function usedBefore(object: GeneratedObject, input: GeneratedInput, scope: OfferScope): WorkFieldOption[] | undefined {
+  const field = object.fields.find(item => item.key === input.key)
+  if (inputKind(input) !== "text" || input.person || input.supply || !field || field.marking || field.person || object.keys.flat().includes(field.key)) return undefined
+  const values = (scope.rows.get(object.type) ?? []).map(row => scalarText(row.values[field.key])).filter(Boolean)
+  const distinct = [...new Set(values)]
+  return distinct.length > 1 && distinct.length * 2 <= values.length && distinct.length <= optionLimit
+    ? distinct.sort((a, b) => a.localeCompare(b)).map(id => ({ id, label: id })) : undefined
+}
+
 function inputRank(action: GeneratedAction, input: GeneratedInput) {
   if (input.choice?.unique) return 0
   if (action.input.some(other => other.money?.input === input.key)) return 2
@@ -293,6 +307,8 @@ function inputRank(action: GeneratedAction, input: GeneratedInput) {
 function orderedInputs(action: GeneratedAction) {
   return action.input.map((input, at) => ({ input, at, rank: inputRank(action, input) })).sort((a, b) => a.rank - b.rank || a.at - b.at).map(item => item.input)
 }
+
+const routine = new Set(["id", "code", "label", "reference", "revision", "created_by", "updated_by", "updated_at"])
 
 const slug = (binding: string) => binding.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60)
 
@@ -332,9 +348,9 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
       JSON.stringify(inner(f.type)) === JSON.stringify(inner(input.type))) ? row.values[input.key] : undefined
     const required = input.type.kind !== "option", kept = scalarText(prior)
     const members = memberOptions(people, input)
-    const picked = members ?? choiceOptions(model, action, input, scope)
+    const picked = members ?? choiceOptions(model, action, input, scope) ?? usedBefore(object, input, scope)
     if (picked) {
-      const known = !!input.choice && inputKind(input) === "text"
+      const known = !members && inputKind(input) === "text"
       fields.push({ ...referenceField(input.key, input.label, picked, known || picked.some(option => option.id === kept) ? kept : ""), required,
         ...members ? { code: members.length ? "person" : "no-person" } : known ? { code: "known" } : inputKind(input) === "currency" ? { code: "currency" } : {} })
       continue
@@ -349,6 +365,11 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
       ...type.kind === "enum" ? { choices: type.values.map(id => ({ id, label: input.values[id] ?? humanize(id), ...isCurrency(id) ? { unit: id } : {} })) } : {},
       ...kept ? { value: minor ? majorUnits(kept, String(fixed)) : kept } : {} })
     fields.push(!input.money ? field : { ...field, kind: "money", ...isCurrency(fixed) ? { unit: fixed } : { unitFrom: input.money.input || refKey(input.money.binding) } })
+  }
+  if (row) for (const field of fields) {
+    const kept = action.saved.find(item => item.binding === own?.name && item.input === field.key)
+    const from = kept && object.fields.find(item => item.key === kept.property)
+    if (from && inner(from.type).kind !== "bool") field.now = cellText(from, row.values[from.key], row.values, scope.context.locale)
   }
   for (const field of fields) if (field.required && !field.value && field.options?.length === 1 && field.code !== "known") field.value = field.options[0]!.id
   const transition = transitionFor(object, action)
@@ -421,9 +442,51 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
     if (input.money) return shownMoney(input, answers)
     return kind === "date" ? localDate(String(value), scope.context.locale) : kind === "instant" ? localInstant(String(value), scope.context.locale) : kind === "int" || kind === "decimal" ? formatNumber(String(value)) : input.supply === "entry" ? input.values[String(value)] ?? humanize(String(value)) : ""
   }
+  const amountText = (input: GeneratedInput, value: bigint, answers: Readonly<Record<string, string>>) => {
+    const currency = currencyFor(input, answers)
+    return !input.money ? formatNumber(String(value)) : currency ? money(value, currency) : ""
+  }
+  const apart = (text: string) => text && scope.context.locale?.startsWith("ar") && !/^[\u2066\u2067]/.test(text) ? "\u2068" + text + "\u2069" : text
+  const limit = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]): LimitText | undefined => {
+    const changed = action.input.filter(item => row && Object.hasOwn(row.values, item.key) && row.values[item.key] !== input[item.key]).map(item => item.key)
+    const range = (key: string) => {
+      const type = action.input.find(item => item.key === key)?.type
+      return type?.kind === "int" ? { lo: BigInt(type.lo ?? Number.MIN_SAFE_INTEGER), hi: BigInt(type.hi ?? Number.MAX_SAFE_INTEGER) } : undefined
+    }
+    for (const rule of action.limits) {
+      const broken = rule.code === code ? brokenLimit(rule, input, binding => held(binding, answers), changed, range) : null
+      if (!broken) continue
+      const target = rule.field && model.objects.find(item => item.type === rule.field!.type)
+      const field = target?.fields.find(item => item.key === rule.field!.property)
+      const own = "input" in rule.value ? action.input.find(item => item.key === (rule.value as { input: string }).input) : undefined
+      const values = { ...row?.values, ...input }
+      const show = (value: bigint | string) => typeof value === "string" ? localDate(value, scope.context.locale) : own ? amountText(own, value, answers)
+        : field && (!field.money || currencyIn(field, values)) ? cellText(field, String(value), values, scope.context.locale) : ""
+      const name = own?.label ?? field?.label ?? "", value = show(broken.value), bound = show(broken.bound)
+      if (!name || !value || !bound) continue
+      const other = broken.pass && action.input.find(item => item.key === broken.pass!.input)
+      const pass = other ? amountText(other, broken.pass!.value, answers) : ""
+      return { kind: broken.kind + (pass ? broken.pass!.most ? "-most" : "-least" : ""), name, value: apart(value), bound: apart(bound), field: pass ? other!.label : "", pass: apart(pass) }
+    }
+    return undefined
+  }
+  const changes = (input: Command["input"]) => {
+    const found: ChangeText[] = [], calculated: string[] = [], seen = new Set<string>()
+    if (row) for (const item of action.saved) {
+      const field = item.binding === own?.name ? object.fields.find(entry => entry.key === item.property) : undefined
+      if (!field || field.technical || routine.has(field.key) || (item.input && seen.has(item.input))) continue
+      if (item.input) seen.add(item.input)
+      if (item.calculated) { calculated.push(field.label); continue }
+      const values = { ...row.values, ...input }, next = item.input ? input[item.input] : item.value
+      const word = (value: unknown, all: Record<string, unknown>) => field.key === object.lifecycle?.property ? stateWord(object, String(value ?? "")) : placeText(object, model.actions, field, value, all, scope.context.locale)
+      const before = word(row.values[field.key], row.values), after = word(next, values)
+      if (before !== after) found.push({ key: item.input, label: field.label, before: apart(before), after: apart(after) })
+    }
+    return { changes: found, calculated }
+  }
   return {
-    action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields,
-    ...(row ? !transition && action.id !== object.primary : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
+    action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields, limit, ...row ? { changes } : {},
+    ...(row ? !transition && !action.moves.some(move => move.binding === own?.name && !move.back) && action.id !== object.primary : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
     ...object.primary === action.id ? { primary: true } : {},
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },
@@ -460,8 +523,10 @@ function fits(action: GeneratedAction, held: Readonly<Record<string, Readonly<Re
   })
 }
 
+const samePerson = (value: unknown, actor: string) => value === actor || value === actor.replace(/^user:/, "")
+
 function separated(action: GeneratedAction, row: CellRow, context: WorkContext) {
-  return action.separation.some(property => row.values[property] === context.actor || row.values[property] === context.actor.replace(/^user:/, ""))
+  return action.separation.some(property => samePerson(row.values[property], context.actor))
 }
 
 function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
@@ -479,7 +544,12 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
       waiting.push(action.label)
       continue
     }
-    offers.push(actionOffer(model, object, action, row, { ...shared, lookup, people: people[action.id] ?? {}, context }))
+    const offer = actionOffer(model, object, action, row, { ...shared, lookup, people: people[action.id] ?? {}, context })
+    if (!offer.optional && action.apart.some(place => place.binding === own?.name && samePerson(row.values[place.property], context.actor))) {
+      waiting.push(action.label)
+      offer.optional = true
+    }
+    offers.push(offer)
   }
   const tasks = offers.filter(offer => !offer.optional)
   const attention = tasks.length > 0
@@ -488,7 +558,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({
     id: field.key, label: field.label, ...field.technical ? { technical: true } : {},
     value: row.revealable?.includes(field.key) ? "Protected" : field.marking && !(field.key in row.values) ? "Not shared with you"
-      : cellText(field, row.values[field.key], row.values, context.locale) || "—",
+      : placeText(object, model.actions, field, row.values[field.key], row.values, context.locale) || "—",
   }))
   const reveals = (row.revealable ?? []).flatMap(property => {
     const field = object.fields.find(item => item.key === property)
@@ -652,8 +722,31 @@ function bindingsFor(model: MemberModel, adapter: ReturnType<typeof generatedAda
     points.find(point => point.action === action && point.object === type)!.scope === "record" ? "record" : "setup"))
 }
 
+const icons = ["purchasing", "package", "document", "people", "chart", "calendar", "collections", "review", "timer", "book", "requests", "mapper", "mail", "list", "activity", "history"]
+const meant: readonly [RegExp, string][] = [[/event|history|log$/i, "history"], [/person|people|employee|member|customer|supplier|vendor/i, "people"], [/order|purchase/i, "purchasing"],
+  [/product|item|stock|parcel|shipment/i, "package"], [/invoice|bill|payment|receipt|contract/i, "document"], [/shift|leave|booking|schedule/i, "calendar"], [/request|ticket/i, "requests"]]
+
+function distinctIcons(model: MemberModel, types: readonly string[]) {
+  const chosen = new Map<string, string>(), taken = new Set<string>()
+  const put = (type: string, icon: string) => { chosen.set(type, icon); taken.add(icon) }
+  const icon = (type: string) => model.objects.find(object => object.type === type)!.icon
+  const sorted = [...types].sort()
+  for (const type of sorted) if (icon(type)) put(type, icon(type))
+  for (const type of sorted) {
+    const natural = meant.find(([pattern]) => pattern.test(type.slice(type.indexOf(".") + 1)))?.[1]
+    if (!chosen.has(type) && natural && !taken.has(natural)) put(type, natural)
+  }
+  for (const type of sorted) if (!chosen.has(type)) {
+    const start = [...type].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)!) % 65521, 7) % icons.length
+    const order = [...icons.slice(start), ...icons.slice(0, start)]
+    put(type, order.find(name => !taken.has(name)) ?? order[0]!)
+  }
+  return chosen
+}
+
 export function generatedPages(model: MemberModel) {
   const shown = model.domains.flatMap((domain, index) => domain.objects.map(type => ({ domain, type, accent: accents[index % accents.length]! })))
+  const marks = distinctIcons(model, shown.map(item => item.type).filter(type => !model.objects.find(object => object.type === type)!.desk))
   return shown.flatMap(({ domain, type, accent }) => {
     const object = model.objects.find(item => item.type === type)!
     if (object.desk) return []
@@ -661,7 +754,9 @@ export function generatedPages(model: MemberModel) {
     const bindings = bindingsFor(model, adapter, type)
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
       bindings }
-    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: object.icon || (object.lifecycle ? "activity" : "list"),
+    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: marks.get(type)!,
+      tasks: model.actions.some(action => action.bindings.some(binding => binding.mode !== "produce" && binding.objectType === type) &&
+        (action.moves.some(move => !move.back) || !!transitionFor(object, action) || object.primary === action.id)),
       initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all" }
     return [{ adapter, page, app }]
   })
