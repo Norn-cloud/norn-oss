@@ -695,7 +695,7 @@ component ScheduleChip
             image glyph("lock") class=IconSmall color=identityInk(block.tone) aria-hidden=true
           if block.problem != ""
             image glyph("alert") class=IconSmall color="viz.rose" aria-hidden=true
-        row gap="space.xs" align-items="center" justify-content="space-between" min-width=0
+        row gap="0 space.xs" align-items="center" justify-content="space-between" flex-wrap=(single ? "nowrap" : "wrap") max-height="17px" overflow="hidden" min-width=0
           text block.hours font="type.meta" color="ink.primary" font-variant-numeric="tabular-nums" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           if block.change != "" and !single
             image glyph(changeIcon(block.change)) class=IconMicro color=identityInk(block.tone) aria-hidden=true testId=`${tid}-change-${block.id}`

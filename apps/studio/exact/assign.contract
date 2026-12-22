@@ -39,21 +39,22 @@ component ScheduleFact
 
 fn planHead(id: string, label: string, width: number, numeric: bool): GridColumn = GridColumn(id=id, label=label, note="", kind=(numeric ? "number" : "text"), width=width, numeric=numeric, sortable=false, sort="", press=false)
 fn planCell(id: string, text: string, note: string, width: number, numeric: bool): GridCell = GridCell(id=id, label="", kind=(numeric ? "number" : "text"), text=text, full=text, note=note, tone="", icon="", ref="", width=width, numeric=numeric, value="", editor="", options=[], mark="", disabled=false, reason="")
-fn planPick(o: ScheduleOption, paid: bool): GridCell = GridCell(id="plan", label=t("Schedule"), kind=(o.edited ? "text" : "reference"), text=wayName(o.id, paid), full=wayName(o.id, paid), note=[standingText(o), wayNote(o.id, paid)].filter(x => x != "").join(" · "), tone="", icon="", ref=(o.edited ? "" : o.id), width=250, numeric=false, value="", editor="", options=[], mark="", disabled=false, reason="")
-fn planLine(o: ScheduleOption, paid: bool): GridRow = GridRow(key=o.id, kind="data", label=wayName(o.id, paid), note="", tag="", level=0, fold="", lit=o.chosen, movable=false, cells=[planPick(o, paid)].concat(paid ? [planCell("cost", o.cost, (o.costMore != "" ? t("{money} more than now", money=o.costMore) : o.costLess != "" ? t("{money} less than now", money=o.costLess) : t("same as now")), 185, false)] : []).concat([planCell("changes", `${o.changes}`, "", 125, true), planCell("overtime", o.overtime, "", 125, true), planCell("wishes", `${o.wishes - o.refused} / ${o.wishes}`, "", 105, true), planCell("burden", `${o.burden}`, "", 150, true)]))
+fn planPick(o: ScheduleOption, paid: bool, narrow: bool): GridCell = GridCell(id="plan", label=t("Schedule"), kind=(o.edited ? "text" : "reference"), text=wayName(o.id, paid), full=wayName(o.id, paid), note=[standingText(o), narrow ? "" : wayNote(o.id, paid)].filter(x => x != "").join(" · "), tone="", icon="", ref=(o.edited ? "" : o.id), width=(narrow ? 128 : 250), numeric=false, value="", editor="", options=[], mark="", disabled=false, reason="")
+fn planLine(o: ScheduleOption, paid: bool, narrow: bool): GridRow = GridRow(key=o.id, kind="data", label=wayName(o.id, paid), note="", tag="", level=0, fold="", lit=o.chosen, movable=false, cells=[planPick(o, paid, narrow)].concat(paid ? [planCell("cost", o.cost, (o.costMore != "" ? (narrow ? t("{money} more", money=o.costMore) : t("{money} more than now", money=o.costMore)) : o.costLess != "" ? (narrow ? t("{money} less", money=o.costLess) : t("{money} less than now", money=o.costLess)) : t("same as now")), (narrow ? 116 : 185), false)] : []).concat([planCell("changes", `${o.changes}`, "", (narrow ? 112 : 125), true), planCell("overtime", o.overtime, "", 125, true), planCell("wishes", `${o.wishes - o.refused} / ${o.wishes}`, "", 105, true), planCell("burden", `${o.burden}`, "", 150, true)]))
 fn planGrid(columns: GridColumn[], rows: GridRow[], width: number): GridData = GridData(state="ready", text="", retry=false, columns=columns, rows=rows, foot=[], total=rows.length, shown=rows.length, start=0, extent=rows.length, hasMore=false, sortBy="", sortDir="asc", width=width, fit="content", pin=true, tree=false, movable=false, row="", column="")
 
 component ScheduleOptions
   props
     plan: SchedulePlan
+    narrow: bool
     choose: action
   derive shown = plan.options.concat(plan.shown.edited or plan.options.filter(x => x.chosen).length == 0 and plan.shown.id != "now" ? [plan.shown] : [])
-  derive heads = [planHead("plan", t("Schedule"), 250, false)].concat(plan.paid ? [planHead("cost", t("Cost"), 185, false)] : []).concat([planHead("changes", t("Changed shifts"), 125, true), planHead("overtime", t("Overtime hours"), 125, true), planHead("wishes", t("Wishes met"), 105, true), planHead("burden", t("Nights and weekends"), 150, true)])
+  derive heads = [planHead("plan", t("Schedule"), (narrow ? 128 : 250), false)].concat(plan.paid ? [planHead("cost", t("Cost"), (narrow ? 116 : 185), false)] : []).concat([planHead("changes", t("Changed shifts"), (narrow ? 112 : 125), true), planHead("overtime", t("Overtime hours"), 125, true), planHead("wishes", t("Wishes met"), 105, true), planHead("burden", t("Nights and weekends"), 150, true)])
   action act(e: GridEvent)
     if e.kind == "open"
       choose(e.value)
   view
-    Grid(grid=planGrid(heads, shown.map(o => planLine(o, plan.paid)), (plan.paid ? 940 : 755)), label=t("Schedules to choose from"), height=(64 + 68 * shown.length), selectable=false, emptyLabel="", act=act, tid="schedule-options")
+    Grid(grid=planGrid(heads, shown.map(o => planLine(o, plan.paid, narrow)), (plan.paid ? (narrow ? 736 : 940) : (narrow ? 620 : 755))), label=t("Schedules to choose from"), height=(64 + 68 * shown.length), selectable=false, emptyLabel="", act=act, tid="schedule-options")
 
 component ScheduleClash
   props
@@ -159,6 +160,7 @@ component SchedulePage
   state out: string[] = []
   state most = -1
   state answer = ""
+  state made = ""
   state trouble = ""
   state reason = ""
   state checking = ""
@@ -175,6 +177,7 @@ component SchedulePage
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
   resource answered = previewPlanning(base.facts, PlanningAsk(budget=[], schedule=[ask])) as shape PlanningView else empty()
   derive plan = answered.schedule
+  derive settings = `${most} ${out.join(" ")}`
   mutation solved as shape PlanningResult then settleSolve
   mutation moved as shape PlanningResult then settleMove
   mutation acted as shape PlanningResult then settleAct
@@ -237,6 +240,7 @@ component SchedulePage
   action make
     if steady and plan.canMake
       send solved = actPlanning(page, pin, base.facts, PlanningAsk(budget=[], schedule=[ask]), "solve", "")
+      made = settings
       forget()
   action retry
     if trouble == "stale"
@@ -371,6 +375,8 @@ component SchedulePage
               row class=Panel gap="space.xl" align-items="flex-start" flex-wrap="wrap" role="group" aria-label=t("What the schedule may do")
                 column gap="space.sm" flex="1 1 18rem" min-width=0
                   PlanCount(label=t("Shifts that may change, at most"), unit=(most < 0 ? t("no limit") : t("of {count}", count=plan.reach)), value=(most < 0 ? plan.reach : most), low=0, high=plan.reach, counts=plan.counts, tid="schedule-most", slide=slideMost, settle=settled)
+                  if plan.outcome != "" and !making and made != settings
+                    text t("Changed since this was made. Make it again to use it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" role="status" testId="schedule-old-settings"
                 column gap="space.sm" flex="1 1 18rem" min-width=0
                   text t("What if someone can’t work this week?") font="type.meta" color="ink.muted"
                   OptionControl(options=Options(items=plan.crew.map(c => Choice(owner="", short="", tone="", id=c.id, label=c.name, icon="")), pills=false), selected="", label=t("Choose a person to leave out"), pick=leaveOut, tabs=false, tid="schedule-out")
@@ -389,7 +395,7 @@ component SchedulePage
             if plan.outcome == "impossible" and cells == ""
               ScheduleClash(plan=plan, take=take)
             else if plan.outcome == "solved" and plan.stage != "sent"
-              ScheduleOptions(plan=plan, choose=choose)
+              ScheduleOptions(plan=plan, narrow=compact, choose=choose)
             if plan.outcome != ""
               ScheduleProof(plan=plan, choose=choose)
             if plan.stage == "published" and plan.when != ""
