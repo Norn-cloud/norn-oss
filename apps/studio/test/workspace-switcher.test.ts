@@ -88,7 +88,7 @@ test("discovery preserves distinct scopes, validates deployment and logos, and k
   expect(directory.items).toHaveLength(9 + unsafe.length)
   expect(new Set(directory.items.map(item => item.key)).size).toBe(directory.items.length)
   expect(JSON.stringify(directory)).not.toContain("v1.private.")
-  expect(directory.items[0]).toMatchObject({ initials: "با", logo: first.logo, contextNote: "dev · Owner" })
+  expect(directory.items[0]).toMatchObject({ initials: "بن", logo: first.logo, contextNote: "dev · Owner" })
   expect(directory.items[1]!.logo).toBe(second.logo)
   expect(directory.items[2]).toMatchObject({ role: "", accessMode: "guest", status: "unavailable", contextNote: "Guest · Unavailable" })
   await expect(tab.select(pin("one"), directory.items[2]!.key)).rejects.toThrow("Unavailable workspace")

@@ -1,4 +1,5 @@
-use glyph, IconMicro, IconSmall, Dot, QuietAction from "./controls.contract"
+use glyph, IconMicro, IconSmall, Dot from "./controls.contract"
+use WorkLink from "./registry.contract"
 use vizColor, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
 
@@ -145,12 +146,12 @@ component RecordFieldValue
         image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
         text t("Protected") font="type.row" color="ink.muted"
         if revealable
-          button class=QuietAction margin="-6px 0" color="ink.primary" press=reveal(item.id) aria-label=(t("Reveal") + " " + item.label) testId=`reveal-${item.id}`
+          button class=WorkLink margin="-6px 0" color="ink.primary" press=reveal(item.id) aria-label=(t("Reveal") + " " + item.label) testId=`reveal-${item.id}`
             text t("Reveal")
     else if item.state == "empty"
       text "—" font="type.row" color="ink.faint" aria-label=t("Not set")
     else if item.kind == "reference" and item.linkType != ""
-      button class=QuietAction margin="-6px 0" color="ink.primary" text-decoration-line="underline" press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
+      button class=WorkLink margin="-6px 0" color="ink.primary" text-decoration-line="underline" press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
         text item.value overflow-wrap="anywhere" min-width=0
     else if item.kind == "bool"
       text cellWord(item.value) font="type.row" color="ink.primary"
@@ -265,7 +266,7 @@ component RelatedRecords
             else
               column gap=0 min-width=0 margin-inline=-10
                 for item in group.items key=`${item.type}:${item.id}`
-                  button class=QuietAction width="100%" padding="8px 10px" color="ink.primary" press=openLink(item.type, item.id) title=(item.detail == "" ? item.title : `${item.title} · ${item.detail}`) testId=`related-${group.id}-${item.id}`
+                  button class=WorkLink width="100%" padding="8px 10px" color="ink.primary" press=openLink(item.type, item.id) title=(item.detail == "" ? item.title : `${item.title} · ${item.detail}`) testId=`related-${group.id}-${item.id}`
                     column flex=1 min-width=0 gap=2
                       text item.title font="type.strong" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                       if item.detail != ""
@@ -311,7 +312,7 @@ component RecordTable
             tr
               for column in columns key=column.id
                 th scope="col" aria-sort=sortState(sortColumn == column.id, sortDescending) min-width=columnWidth(column.width) padding=0 position="sticky" top=0 z-index=1 background-color="surface.subtle" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" font="type.meta"
-                  button class=QuietAction width="100%" padding="9px 12px" border-radius=0 font="type.meta" press=sort(column.id) justify-content=(column.align == "end" ? "flex-end" : "flex-start") color=(sortColumn == column.id ? "ink.primary" : "ink.muted") title=column.label testId=`sort-${column.id}`
+                  button class=WorkLink width="100%" padding="9px 12px" border-radius=0 font="type.meta" press=sort(column.id) justify-content=(column.align == "end" ? "flex-end" : "flex-start") color=(sortColumn == column.id ? "ink.primary" : "ink.muted") title=column.label testId=`sort-${column.id}`
                     text column.label white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
                     if sortColumn == column.id
                       image glyph("down") class=IconMicro rotate=(sortDescending ? "0deg" : "180deg") aria-hidden=true

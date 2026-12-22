@@ -4,6 +4,12 @@ set -euo pipefail
 mode=${1:-check}
 export EXACT_STUDIO_MODE="$mode"
 source_dir=$(cd "$(dirname "$0")/../exact" && pwd)
+extra_root=""
+if [[ -n ${EXACT_STUDIO_EXTRA_ROOT:-} ]]; then
+  [[ $mode == stage ]] || { echo "EXACT_STUDIO_EXTRA_ROOT applies to stage only" >&2; exit 2; }
+  extra_root=$(cd "$EXACT_STUDIO_EXTRA_ROOT" && pwd)
+  export EXACT_STUDIO_EXTRA_ROOT="$extra_root"
+fi
 home=${EXACT_PREVIEW_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/norn/exact-studio-preview}
 case "$mode" in
   live|ui|pack)
@@ -120,12 +126,11 @@ if [[ $prebuilt == 1 && $mode == dev ]]; then
   echo "The live design server requires Cargo. Use stage or pack:preview with prebuilt web tools." >&2
   exit 2
 fi
+bundle_id=${EXACT_STUDIO_ID:-org.example.norn.studio}
 if [[ "$mode" == dev || "$mode" == pack || "$mode" == stage ]]; then
   shift
   export EXACT_PORT=${EXACT_PORT:-8766}
-
-  bundle_id=${EXACT_STUDIO_ID:-org.example.norn.studio}
-  key=$(bun -e 'console.log(Bun.hash(JSON.stringify(process.argv.slice(1))).toString(16))' "$source_dir" "$checkout" "$revision" "$bundle_id" "$mode" "${EXACT_LOCAL_PREVIEW:-0}" "${EXACT_STUDIO_ORIGIN:-}")
+  key=$(bun -e 'console.log(Bun.hash(JSON.stringify(process.argv.slice(1))).toString(16))' "$source_dir" "$checkout" "$revision" "$bundle_id" "$mode" "${EXACT_LOCAL_PREVIEW:-0}" "${EXACT_STUDIO_ORIGIN:-}" ${extra_root:+"$extra_root"})
   work="${XDG_CACHE_HOME:-$HOME/.cache}/norn/exact/$key"
   mkdir -p "$work"
 else
@@ -158,8 +163,6 @@ if [[ $prebuilt == 1 || $mode == pack ]]; then
   fi
 fi
 if [[ -n $reader ]]; then
-  id=""
-  if [[ $mode == pack ]]; then id=$bundle_id; fi
   export CARGO_TARGET_DIR="$work/norn-studio/target"
   bun --no-env-file --no-install -e '
     import { existsSync } from "node:fs"
@@ -168,14 +171,12 @@ if [[ -n $reader ]]; then
     import { resolveApp } from "./scripts/app.mjs"
     import { webCompilesRust } from "./scripts/app-shells.mjs"
     const [path,id] = process.argv.slice(1)
-    if (!existsSync(join(path,"app.json"))) createApp(path,{title:"Norn Studio",id:id || undefined})
+    if (!existsSync(join(path,"app.json"))) createApp(path,{title:"Norn Studio",id})
     if (webCompilesRust(resolveApp(path, {useOutput:false})))
       throw Error("Prebuilt Studio requires a Contract and TypeScript web project")
-  ' "$work/norn-studio" "$id"
+  ' "$work/norn-studio" "$bundle_id"
 elif [[ ! -f "$work/norn-studio/app.json" ]]; then
-  identity=()
-  if [[ "$mode" == dev || "$mode" == pack ]]; then identity=(--bundle-id "$bundle_id"); fi
-  bun scripts/exact.mjs new "$work/norn-studio" --name "Norn Studio" "${identity[@]}"
+  bun scripts/exact.mjs new "$work/norn-studio" --name "Norn Studio" --bundle-id "$bundle_id"
 fi
 cd "$work/norn-studio"
 if [[ $mode == operations ]]; then
@@ -212,14 +213,35 @@ bun -e '
   }
   await Bun.write("node_modules/@norn/authoring/package.json", JSON.stringify(sdk))
 ' "$source_dir/../node_modules/@norn/authoring/package.json"
-bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio
+extra_strings=()
+if [[ -n $extra_root ]]; then
+  listed=$(bun -e '
+    const root = process.argv[1]
+    const manifest = await Bun.file(root + "/root.json").json()
+    const known = ["root","name","id","grants","strings"]
+    if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest) ||
+        Object.keys(manifest).some(key => !known.includes(key))) throw Error("Unexpected extra root manifest")
+    const { root: entry, name, id, grants = [], strings = [] } = manifest
+    if (typeof entry !== "string" || !/^[a-z][a-z0-9-]*\.contract$/.test(entry) || entry === "app.contract" ||
+        !await Bun.file(root + "/" + entry).exists()) throw Error("Missing extra root contract")
+    if (typeof name !== "string" || !/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,39}$/u.test(name)) throw Error("Invalid extra root name")
+    if (id !== undefined && (typeof id !== "string" || !/^[a-z][a-z0-9]*(\.[a-z0-9][a-z0-9-]*)+$/.test(id))) throw Error("Invalid extra root id")
+    if (!Array.isArray(grants) || grants.some(grant => typeof grant !== "string" || !/^[a-z]+\.[a-z]+ [^\s"\x27`\\]+$/.test(grant)))
+      throw Error("Invalid extra root grants")
+    if (!Array.isArray(strings) || strings.some(file => typeof file !== "string" || !/^[\w.-]+\.json$/.test(file)))
+      throw Error("Invalid extra root strings")
+    for (const file of strings) console.log(root + "/" + file)
+  ' "$extra_root")
+  [[ -z $listed ]] || mapfile -t extra_strings <<< "$listed"
+fi
+bash "$source_dir/../scripts/stage-review.sh" "$PWD" --studio "${extra_strings[@]}"
 maps=()
 if [[ $mode == stage || $mode == pack || $mode == proof || $mode == check || ( $mode == dev && ${EXACT_LOCAL_PREVIEW:-0} == 1 ) ]]; then
   maps=(--include-samples)
 fi
 bun "$source_dir/../scripts/open-screen.ts" --emit-overview "$PWD" "${maps[@]}"
 bun -e '
-    import { watch, copyFileSync, renameSync, unlinkSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+    import { watch, copyFileSync, renameSync, unlinkSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
     import { join } from "node:path"
     const [mode, dir, ...args] = process.argv.slice(1)
     const files = ["controls.contract", "review.contract", ...args.slice(0, args.indexOf("--"))]
@@ -263,6 +285,9 @@ bun -e '
       } else {
         copyFileSync(source, tmp)
       }
+      place(file, tmp)
+    }
+    function place(file, tmp) {
       if (existsSync(file) && readFileSync(tmp).equals(readFileSync(file))) {
         unlinkSync(tmp)
       } else {
@@ -271,6 +296,31 @@ bun -e '
     }
     sync("exact.ts")
     for (const file of files) sync(file)
+    const extra = process.env.EXACT_STUDIO_EXTRA_ROOT
+    if (extra) {
+      const { root, name, id, grants = [] } = JSON.parse(readFileSync(join(extra, "root.json"), "utf8"))
+      const app = JSON.parse(readFileSync("app.json", "utf8"))
+      app.app.name = app.name = app.short_name = name
+      if (id) app.app.id = app.id = id
+      app.forma = "app.forma"
+      delete app.intents
+      writeFileSync("app.json", JSON.stringify(app, null, 2) + "\n")
+      const module = root.replace(/\.contract$/, ".ts")
+      for (const file of readdirSync(extra).filter(file => /^[\w.-]+\.(contract|ts)$/.test(file))) {
+        if (existsSync(join(dir, file)) || template(file) || ["exact.ts", "overview.ts"].includes(file))
+          throw Error("Extra root file collides with Studio: " + file)
+        const source = readFileSync(join(extra, file), "utf8")
+        const grant = "net.fetch " + live
+        const tmp = "." + file + ".tmp"
+        if (file === module && source.includes(grant)) {
+          if (source.split(grant).length !== 2) throw Error("Unexpected extra root grant")
+          writeFileSync(tmp, source.replace(grant, ["net.fetch " + origin, ...grants].join("\\n")))
+        } else if (file === module && grants.length) {
+          throw Error("Extra root grants need the Studio grant in " + module)
+        } else writeFileSync(tmp, source)
+        place(file, tmp)
+      }
+    }
     if (mode !== "dev") process.exit(0)
     const timers = new Map()
     function changed(file) {
@@ -285,7 +335,7 @@ bun -e '
     })
     const pack = watch(join(dir,"../../../packs/studio-ui/exact"), () => changed("app.contract"))
     const definitions = watch(join(dir, "../scripts"), (_, file) => {
-      if (file && (file.endsWith("-admission.ts") || file === "open-screen.ts" || file === "webmcp-support.ts")) changed("app.contract")
+      if (file && (file.endsWith("-admission.ts") || file === "open-screen.ts" || file === "emit-overview.ts" || file === "webmcp-support.ts")) changed("app.contract")
     })
     const watcher = watch(dir, (_, file) => {
       if (["ontology.ts","navigation.ts","cardinality.ts","bindings.ts"].includes(file)) changed("app.contract")
@@ -299,7 +349,7 @@ bun -e '
     watcher.close()
     numbers.close()
     process.exitCode = status
-' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts chart.ts grid.ts view-surfaces.ts view-coverage.ts work-form.ts generated-model.ts generated-labels.ts generated-people.ts work-generated.ts record-surface.ts chart.contract grid.contract view-chart.contract record-surface.contract review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
+' "$mode" "$source_dir" registry.contract shell.contract action.contract work.contract designer.contract flow.contract intent.contract expression.contract permissions.contract decision.contract layout.contract object-governance.contract provenance-weave.contract pipeline-showcase.contract review.ts directory.contract lookup.ts app.ts layout-preview.ts blueprint.ts studio-schema.ts studio-boundary.ts intent.ts expression.ts flow-graph.ts access-matrix.ts record-model.ts studio-client.ts studio-view.ts studio-access.ts workspace-navigation.ts studio-navigation.ts records.ts record-blocks.ts record-views.ts pipeline.ts operations.ts finance-adapter.ts receivables.ts cash-count.ts receivables-import.ts work-import.ts work-actions.ts work-items.ts work-pages.ts work-session.ts bindings.ts app.forma navigation.ts dashboard.ts workspace-context.ts installed.ts installed-views.ts view-sources.ts view-present.ts chart.ts grid.ts view-surfaces.ts view-coverage.ts work-form.ts generated-model.ts generated-labels.ts generated-people.ts work-generated.ts record-surface.ts chart.contract grid.contract view-chart.contract record-surface.contract review-binding.ts review-input.ts view-review.ts views.contract objects.ts record-history.ts ontology.ts object-governance.ts provenance-weave.ts pipeline-showcase.ts cardinality.ts connectors.ts automation.ts screens.ts view-widgets.ts samples.ts -- "$@"
 if [[ "$mode" == stage ]]; then printf '%s\n' "$PWD"; exit 0; fi
 if [[ "$mode" == dev ]]; then exit 0; fi
 if [[ $EXACT_STUDIO_MODE == sweep-work || ( $mode == pack && ${EXACT_SWEEP_BINDINGS:-0} == 1 ) ]]; then

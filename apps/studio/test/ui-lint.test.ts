@@ -222,13 +222,13 @@ describe("rendered text origins", () => {
   const component = (name: string, props: string[], ...body: string[]) =>
     [`component ${name}`, ...(props.length ? ["  props", ...props.map(p => `    ${p}: string`)] : []), "  view", "    column", ...body.map(l => "      " + l)].join("\n") + "\n"
   const source = component("Row", ["label", "name"], "text label", "text name", "text (\"Open \" + name)", "text t(\"Refresh\")", "text \"Save\"", "text `${name} records`") +
-    component("Page", ["user"], "Row(label=\"Queue\", name=user)", "button press=language(\"en\")", "  text \"EN\"", "text (user == \"\" ? t(\"None\") : t(\"By\") + user)")
+    component("Page", ["user"], "Row(label=\"Queue\", name=user)", "text `${t(\"Rows\")} · ${t(\"Fields\")}`", "button press=language(\"en\")", "  text \"EN\"", "text (user == \"\" ? t(\"None\") : t(\"By\") + user)")
 
   test("the source lint and the rendered marker read one classification", () => {
     const root = fixture(source)
     const bindings = textBindings(join(root, "exact")).filter(b => b.file === "app.contract")
     expect(bindings.map(b => [b.kind, ...b.literals])).toEqual([
-      ["mixed", "Queue"], ["data"], ["mixed", "Open"], ["key"], ["literal"], ["mixed", "records"], ["identifier"], ["data"],
+      ["mixed", "Queue"], ["data"], ["mixed", "Open"], ["key"], ["literal"], ["mixed", "records"], ["key"], ["identifier"], ["data"],
     ])
     const marked = markText(source, bindings).split("\n")
     for (const b of bindings) expect(marked[b.line - 1]).toContain(`data-sweep-text="${b.kind}:app.contract:${b.component}:${b.line}"`)

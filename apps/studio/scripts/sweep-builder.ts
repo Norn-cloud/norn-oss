@@ -1,5 +1,5 @@
 import type { Page } from "playwright-core"
-import { studioNavigation } from "../exact/workspace-navigation.ts"
+import { studioNavigation } from "../exact/studio-navigation.ts"
 
 const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true}).first()
 
@@ -26,7 +26,7 @@ export async function sectionTarget(page:Page,id:string,menu:ReturnType<typeof s
     if (!await visible(page,"mobile-overview").isVisible()) await visible(page,"switch-spaces").click()
     return visible(page,"shortcut-"+id)
   }
-  const section = visible(page,"studio-section-"+id)
+  const section = page.getByTestId("studio-section-"+id).or(page.getByTestId("page-studio-"+id)).filter({visible:true}).first()
   if (await section.isVisible()) return section
   const home = visible(page,"pin-studio-"+pin.id)
   if (pin.home === id) return home

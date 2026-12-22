@@ -448,7 +448,7 @@ export function lintLocale(policy: UiPolicy & { locale: LocalePolicy }, root: st
     const line = u.start + i + 1, found = textLeaves(expr), literals = [...reach(u, expr, new Set(), new Set())].sort()
     const bound = found.some(l => l.kind !== "literal" && l.kind !== "key")
     const kind = identifiers.get(u.file)!.has(line) ? "identifier" : bound ? literals.length ? "mixed" : "data"
-      : found.length && found.every(l => l.kind === "key") ? "key" : "literal"
+      : found.some(l => l.kind === "key") && !literals.length ? "key" : "literal"
     return [{ file: u.file, component: u.name, line, kind, literals: kind === "mixed" ? literals : [] }]
   }))
   return { findings: [...findings.values()], unused: Object.keys(messages).filter(k => !keys.has(k)), bindings }

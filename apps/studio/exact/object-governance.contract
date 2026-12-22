@@ -85,9 +85,6 @@ style GovernanceReveal
   @media (max-width: 819px)
     min-height=44
 
-style GovernanceLine
-  align-items="center" gap=12 min-width=0 padding-top=10 padding-bottom=10
-
 style GovernanceRule
   border-top-width=1 border-top-style="solid" border-top-color="line.well"
 
@@ -172,7 +169,7 @@ component ObjectGovernance
                   column margin-top=-1 min-width=0
                     for f in governance.markedFields key=f.id
                       column class=GovernanceRule min-width=0 testId=`governance-field-${f.id}`
-                        row class=GovernanceLine flex-wrap="wrap"
+                        row align-items="center" gap=12 min-width=0 padding="10px 0" flex-wrap="wrap"
                           column flex="1 1 140px" min-width=0 gap=1
                             text f.label font="type.strong" color="ink.primary" overflow-wrap="anywhere"
                             text f.kind font="type.meta" color="ink.faint"

@@ -63,7 +63,7 @@ export async function queueTarget(page:Page,id:string):Promise<Locator> {
   }
   if (!await visible("mobile-overview").isVisible()) await visible("switch-spaces").click()
   if (id === "@inbox") return page.getByRole("button",{name:"My work",exact:true}).filter({visible:true}).first()
-  return visible("shortcut-"+id)
+  return visible("shortcut-"+id).or(visible("applet-work-"+id)).first()
 }
 
 export async function enterBuilder(page: Page) {
