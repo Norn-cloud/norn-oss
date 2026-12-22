@@ -11,12 +11,6 @@ shape AccessCondition
   operator: string
   value: string
 
-shape AccessEvery
-  role: string
-  type: string
-  fields: string[]
-  limited: string[]
-
 shape AccessGridCell
   id: string
   row: string
@@ -25,7 +19,6 @@ shape AccessGridCell
   read: bool
   change: string
   conditions: AccessCondition[]
-  every: AccessEvery[]
   locked: string
 
 shape AccessGridRow
@@ -56,7 +49,6 @@ shape AccessRisk
   action: string
   people: string[]
   conditions: AccessCondition[]
-  every: AccessEvery[]
 
 shape AccessSource
   role: string
@@ -70,7 +62,6 @@ shape PersonAction
   allowed: bool
   sources: AccessSource[]
   conditions: AccessCondition[]
-  every: AccessEvery[]
   givers: string[]
 
 shape PersonObject
@@ -143,19 +134,11 @@ fn sourceText(source: AccessSource): string = source.group == "" ? t("Has the ro
 
 fn peopleText(names: string[]): string = names.length <= 3 ? names.join(", ") : t("{names} and {count} more", names=names.slice(0, 3).join(", "), count=formatNumber(names.length - 3, "decimal"))
 
-fn everyField(e: AccessEvery): string = e.fields.length == 0 ? t("record") : e.fields.join(" " + t("and") + " ")
-
-fn everyText(e: AccessEvery): string = t("Can see every {fields} of {type}", fields=everyField(e), type=e.type)
-
-fn wideText(e: AccessEvery): string = t("{role} can see every {fields} of {type}", role=e.role, fields=everyField(e), type=e.type)
-
-fn riskNote(risk: AccessRisk): string = [risk.object].concat(risk.every.filter(e => e.limited.length > 0).map(e => t("Limited for {list}", list=e.limited.join(", ")))).join(" · ")
-
-fn riskText(risk: AccessRisk): string = risk.kind == "wide" ? risk.every.map(e => wideText(e)).join(" ") : risk.kind == "self" ? t("Can create a record and also do “{action}” on it: {people}", action=accessAction(risk.action), people=peopleText(risk.people)) : risk.kind == "partial" ? t("Can create a record and do “{action}” on it, unless {test}: {people}", action=accessAction(risk.action), test=risk.conditions.map(c => conditionTest(c)).join(", "), people=peopleText(risk.people)) : risk.kind == "stuck" ? t("Nobody else can do “{action}” on records created by {people}", action=accessAction(risk.action), people=peopleText(risk.people)) : t("Nobody can do “{action}”", action=accessAction(risk.action))
+fn riskText(risk: AccessRisk): string = risk.kind == "self" ? t("Can create a record and also do “{action}” on it: {people}", action=accessAction(risk.action), people=peopleText(risk.people)) : risk.kind == "partial" ? t("Can create a record and do “{action}” on it, unless {test}: {people}", action=accessAction(risk.action), test=risk.conditions.map(c => conditionTest(c)).join(", "), people=peopleText(risk.people)) : risk.kind == "stuck" ? t("Nobody else can do “{action}” on records created by {people}", action=accessAction(risk.action), people=peopleText(risk.people)) : t("Nobody can do “{action}”", action=accessAction(risk.action))
 
 fn grantWord(cell: AccessGridCell): string = cell.state == "none" ? t("No access") : cell.read ? t("Can view") : t("Can do")
 
-fn grantNote(cell: AccessGridCell): string = cell.change == "removed" ? (cell.read ? t("Removed: Can view") : t("Removed: Can do")) : cell.conditions.map(c => conditionText(c)).concat(cell.every.map(e => everyText(e))).join(" · ")
+fn grantNote(cell: AccessGridCell): string = cell.change == "removed" ? (cell.read ? t("Removed: Can view") : t("Removed: Can do")) : cell.conditions.map(c => conditionText(c)).join(" · ")
 
 fn grantCell(cell: AccessGridCell, saving: string, label: string, width: number): GridCell = GridCell(id=cell.column, label=label, kind=(cell.state == "none" or cell.locked == "fixed" ? "text" : "action"), text=grantWord(cell), full=(cell.state == "none" ? "" : grantWord(cell)), note=grantNote(cell), tone=(cell.state == "none" ? "" : "emerald"), icon=(cell.state == "checked" ? "lock" : cell.state == "allowed" ? "checkmark" : ""), ref="", width=width, numeric=false, value=cell.id, editor=(cell.locked == "fixed" ? "" : cell.state == "none" ? "custom" : ""), options=[], mark=(saving == cell.id ? "saving" : cell.change == "added" or cell.change == "removed" ? cell.change : ""), disabled=(cell.locked == "manage"), reason=(cell.locked == "manage" ? t("Only people who manage access can change this") : ""), who=[])
 
@@ -274,7 +257,7 @@ component AccessRisks
           image (risk.kind == "nobody" ? glyph("person") : glyph("alert")) class=IconControl color=(risk.kind == "nobody" ? "ink.muted" : "ink.amber") margin-top="space.xs" aria-hidden=true
           column min-width=0 flex=1 align-items="flex-start"
             text riskText(risk) font="type.row" color="ink.primary" text-align="start" overflow-wrap="anywhere"
-            text riskNote(risk) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+            text risk.object font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 component AccessChanges
   props
@@ -367,8 +350,6 @@ component PersonAccessView
                   text sourceText(source) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
                 for condition in item.conditions key=(condition.kind + condition.field + condition.operator + condition.value)
                   text conditionText(condition) font="type.meta" color="ink.primary" overflow-wrap="anywhere"
-                for every in item.every key=(every.role + every.type)
-                  text everyText(every) font="type.meta" color="ink.primary" overflow-wrap="anywhere"
                 if !item.allowed
                   text (item.givers.length == 0 ? t("No role gives this yet") : t("Given by the role {list}", list=item.givers.join(", "))) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 

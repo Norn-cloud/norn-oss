@@ -1,6 +1,5 @@
 import type { IdentityMark } from "./identity.ts"
 export type AccessCondition = { kind: "creator" | "updater" | "both" | "requester" | "when" | "rule"; field: string; operator: string; value: string }
-export type AccessEvery = { role: string; type: string; fields: string[]; limited: string[] }
 export type AccessGridCell = {
   id: string
   row: string
@@ -9,7 +8,6 @@ export type AccessGridCell = {
   read: boolean
   change: "none" | "added" | "removed" | "changed"
   conditions: AccessCondition[]
-  every: AccessEvery[]
   locked: string
 }
 export type AccessGridRow = { id: string; label: string; detail: string; cells: AccessGridCell[] }
@@ -17,7 +15,7 @@ export type AccessGridGroup = { id: string; label: string; fixed: boolean; rows:
 export type AccessGridColumn = { id: string; label: string; people: number; here: boolean }
 export type AccessRisk = {
   id: string
-  kind: "self" | "partial" | "nobody" | "stuck" | "wide"
+  kind: "self" | "partial" | "nobody" | "stuck"
   group: string
   row: string
   roles: string[]
@@ -25,7 +23,6 @@ export type AccessRisk = {
   action: string
   people: string[]
   conditions: AccessCondition[]
-  every: AccessEvery[]
 }
 export type AccessSource = { role: string; label: string; group: string }
 export type PersonAction = {
@@ -35,7 +32,6 @@ export type PersonAction = {
   allowed: boolean
   sources: AccessSource[]
   conditions: AccessCondition[]
-  every: AccessEvery[]
   givers: string[]
 }
 export type PersonObject = { id: string; label: string; actions: PersonAction[] }
