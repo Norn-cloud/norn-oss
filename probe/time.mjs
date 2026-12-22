@@ -109,6 +109,7 @@ for (const [site, port] of Object.entries(slow)) for (const again of [false, tru
     await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 40, downloadThroughput: 2.5e6, uploadThroughput: 1.25e6 })
     await page.goto(`http://127.0.0.1:${port}/`)
     await page.waitForFunction(() => globalThis.rowsAt)
+    await page.waitForTimeout(200)
     paint.push(await page.evaluate(() => performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? 0)); shown.push(await page.evaluate(() => rowsAt))
     await context.close()
   }
