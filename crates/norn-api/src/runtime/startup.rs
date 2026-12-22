@@ -120,7 +120,7 @@ mod tests {
             checked
                 .diagnostics
                 .iter()
-                .all(|finding| finding.code.to_string() == BUILT_IN_TARGET)
+                .all(|finding| finding.code == BUILT_IN_TARGET)
         );
         let mut receipt = checked.receipt;
         receipt.admitted = true;
