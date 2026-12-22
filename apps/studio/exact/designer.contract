@@ -492,7 +492,7 @@ component Designer
   derive actions = panel.controls.filter(c => c.id != "try" and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
   derive primaryId = discarding ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
   derive resting = restKeys(panel.terms)
-  resource rest = studioIntent("defaults", locale, "", panel.terms, values.map(f => StudioInput(f, label=(editingModel ? propertyLabel(f.label) : f.label), options=f.options.filter(o => f.value.split(",").includes(o.id)).map(o => StudioChoice(o, label=(editingModel ? optionLabel(o.label) : o.label))))), []) when resting.length > 0 as shape FormDefaults else empty()
+  resource rest = studioIntent("defaults", locale, "", panel.terms, values.map(f => StudioInput(f, label=(editingModel ? propertyLabel(f.label) : f.label), options=f.options.filter(o => f.value.split(",").includes(o.id)).map(o => StudioChoice(o, label=(editingModel ? optionLabel(o.label) : o.label))))), panel.vocabulary) when resting.length > 0 as shape FormDefaults else empty()
   derive restShown = restOpen or (onField and resting.includes(faulty))
   derive asked = displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or v.key != "discard"))
   derive later = asked.filter(f => resting.includes(f.key))
