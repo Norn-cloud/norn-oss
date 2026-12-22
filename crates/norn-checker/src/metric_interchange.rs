@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 mod validate;
 
-pub(crate) use validate::currency_source;
+pub(crate) use validate::{amount_currency, currency_source};
 use validate::{check_metrics, dimension_path, projection_path};
 pub use validate::{codes, field_name};
 

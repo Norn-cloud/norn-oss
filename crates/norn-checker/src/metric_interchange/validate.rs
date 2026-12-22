@@ -249,13 +249,31 @@ pub(crate) fn currency_source<'a>(
     root: &str,
     source: &DimensionPath,
 ) -> Option<&'a EffectiveProperty> {
+    bound_currency(catalog, root, source, false)
+}
+
+pub(crate) fn amount_currency<'a>(
+    catalog: &'a EffectiveCatalog,
+    root: &str,
+    source: &DimensionPath,
+    amount: &EffectiveProperty,
+) -> Option<&'a EffectiveProperty> {
+    bound_currency(catalog, root, source, amount.nullable)
+}
+
+fn bound_currency<'a>(
+    catalog: &'a EffectiveCatalog,
+    root: &str,
+    source: &DimensionPath,
+    absent_together: bool,
+) -> Option<&'a EffectiveProperty> {
     let path = Checker::new(catalog).path(root, source, "/currencySource")?;
     if path.partial
         || path.is_fan_out()
         || path
             .properties
             .iter()
-            .any(|p| p.nullable || !currency_property(p))
+            .any(|p| (p.nullable && !absent_together) || !currency_property(p))
     {
         return None;
     }

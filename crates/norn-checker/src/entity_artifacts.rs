@@ -348,8 +348,13 @@ fn currency_findings(artifacts: &[ArtifactEnvelope], views: &ScopedViews<'_>) ->
             };
             if unit.is_none()
                 && unit_source.is_empty()
-                && crate::metric_interchange::currency_source(catalog, object.name.as_str(), source)
-                    .is_some()
+                && crate::metric_interchange::amount_currency(
+                    catalog,
+                    object.name.as_str(),
+                    source,
+                    field,
+                )
+                .is_some()
             {
                 continue;
             }
@@ -373,7 +378,7 @@ fn currency_findings(artifacts: &[ArtifactEnvelope], views: &ScopedViews<'_>) ->
             findings.push(finding(
                 crate::metric_interchange::codes::INVALID_CURRENCY,
                 format!(
-                    "'{}.{id}' requires one non-null currency source without a quantity unit",
+                    "'{}.{id}' requires one currency source, present whenever the amount is, without a quantity unit",
                     object.name.as_str()
                 ),
                 artifact,
