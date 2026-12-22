@@ -1,3 +1,11 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic,
+    reason = "the model check stops at the first difference"
+)]
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -400,7 +408,7 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
             if (pick >> slot) & 1 == 0 {
                 let out = screen.session.refresh_likely(&reads, &cell);
                 screen.take(&cell, out);
-            } else if pick % 5 == 0 {
+            } else if pick.is_multiple_of(5) {
                 let mut out = Vec::new();
                 while screen.session.overdue(&reads) {
                     out.extend(screen.session.refresh_oldest(&reads, &cell));
