@@ -1,5 +1,5 @@
 use norn_ir::v2::core::{ReadPath, RulePayloadV3};
-use norn_ir::{ObjectTypeDef, RuntimeValue};
+use norn_ir::{InterfaceName, RuntimeValue};
 use norn_kernel::FactKey;
 use norn_kernel::action_commit::v2_row_laws::{
     RowRead, RowSettings, evaluate_row_law, reads_settings,
@@ -88,15 +88,73 @@ fn push_law_findings(
     }
 }
 
-fn only_adds_optional_properties(previous: &ObjectTypeDef, candidate: &ObjectTypeDef) -> bool {
-    let mut kept = candidate.clone();
-    kept.properties.retain(|property| {
-        previous.properties.iter().any(|old| old.id == property.id)
-            || !property.constraints.nullable
-            || property.default.is_some()
-            || property.computed.is_some()
-    });
-    kept == *previous
+fn held_properties_keep_their_values(
+    previous: &Model,
+    candidate: &Model,
+    name: &str,
+) -> Result<bool, CellError> {
+    let before = previous.query_contract(name)?;
+    Ok(candidate
+        .query_contract(name)?
+        .properties
+        .iter()
+        .filter_map(|property| Some((before.property(property.id.as_str())?, property)))
+        .all(|(held, property)| {
+            held.is_computed() == property.is_computed()
+                && property.narrowing_reasons_from(held).is_empty()
+        }))
+}
+
+fn only_adds_optional_properties(
+    previous: &Model,
+    candidate: &Model,
+    name: &str,
+) -> Result<bool, CellError> {
+    let (before, after) = (
+        previous.query_contract(name)?,
+        candidate.query_contract(name)?,
+    );
+    let new_are_optional = after
+        .properties
+        .iter()
+        .filter(|property| before.property(property.id.as_str()).is_none())
+        .all(|property| {
+            property.nullable && property.default().is_none() && !property.is_computed()
+        });
+    let declared = |model: &Model, name: &InterfaceName| {
+        model
+            .interfaces()
+            .find(|known| known.name == *name)
+            .cloned()
+    };
+    let mut pending = after.interfaces.clone();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut same_interfaces = true;
+    while let Some(interface) = pending.pop() {
+        if seen.insert(interface.clone()) {
+            let now = declared(candidate, &interface);
+            same_interfaces &= now == declared(previous, &interface);
+            pending.extend(now.into_iter().flat_map(|def| def.extends));
+        }
+    }
+    if !new_are_optional
+        || !same_interfaces
+        || !held_properties_keep_their_values(previous, candidate, name)?
+    {
+        return Ok(false);
+    }
+    for owner in candidate.chain(name)? {
+        if !previous.has_type(owner) {
+            return Ok(false);
+        }
+        let mut kept = candidate.def(owner)?.clone();
+        kept.properties
+            .retain(|property| before.property(property.id.as_str()).is_some());
+        if kept != *previous.def(owner)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
@@ -134,11 +192,12 @@ pub(crate) fn validate_candidate_v2_laws<E: SqlEngine>(
         if (!post_backfill && !previous.has_type(&name))
             || (before.get(object_type) == Some(laws)
                 && declared(previous, &name) == declared(candidate, &name)
-                && !((settings_changed || tz_changed) && reads_settings(laws)))
+                && !((settings_changed || tz_changed) && reads_settings(laws))
+                && (!laws.is_empty()
+                    || held_properties_keep_their_values(previous, candidate, &name)?))
             || (laws.is_empty()
-                && declared(previous, &name)
-                    .zip(declared(candidate, &name))
-                    .is_some_and(|(old, new)| only_adds_optional_properties(&old, &new)))
+                && previous.has_type(&name)
+                && only_adds_optional_properties(previous, candidate, &name)?)
         {
             continue;
         }
