@@ -221,7 +221,7 @@ component ChatPage
     manageTest: action
   resource writing = exactPage() as shape Writing
   resource presence = exactPage() as shape Presence
-  resource info = chats(source, pin, chatId, ChatAsk(ask="page", page="", record="", locale=writing.lang)) as shape ChatAnswer else empty()
+  resource info = chats(source, pin, chatId, ChatAsk(ask="page", page="", record="", locale=writing.lang)) when !["", "new", "all"].includes(chatId) as shape ChatAnswer else empty()
   state words = ""
   state page = ""
   state record = ""

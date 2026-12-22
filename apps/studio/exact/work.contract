@@ -661,7 +661,7 @@ component WorkSpace
                   else if chat == "all"
                     ChatsPage(pin=pin, source=chatSource, spaceTitle=group.title, person=person, seen=seenChats, open=openChat, create=createChat, testing=testing, manageTest=manageTest)
                   else
-                    ChatPage(pin=pin, source=chatSource, spaceTitle=group.title, chatId=chat, compact=compact, last=ChatPlace(page=lastPage, record=lastRecord), pages=group.pages, visit=visit, seen=seeChat, changed=updateChats, testing=testing, manageTest=manageTest)
+                    ChatPage(pin=pin, source=chatSource, spaceTitle=group.title, chatId=chat, compact=compact, last=ChatPlace(page=lastPage, record=lastRecord), pages=group.pages.filter(p => p.id != "@inbox"), visit=visit, seen=seeChat, changed=updateChats, testing=testing, manageTest=manageTest)
               else if page == "@inbox" and apps.length > 0
                 WorkInbox(talks=talks, discuss=discuss, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest)
               else

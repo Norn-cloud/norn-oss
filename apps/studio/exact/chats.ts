@@ -130,7 +130,7 @@ async function chatPage(send: Send, adapters: readonly WorkAdapter[], pin: strin
   }, [])
   return { state: "ready", id, title: text(chat, "title"), canWrite: chats.canStart, opener: text(chat, "opened_by") === active.actor, archived: text(chat, "status") === "archived",
     older: sent.incomplete, last: messages.at(-1)?.line.number ?? 0, lastMine: messages.at(-1)?.line.mine ?? false,
-    about: text(chat, "about_id") ? [await card({ kind: "record", type: text(chat, "about_type"), id: text(chat, "about_id") })] : [], days }
+    about: text(chat, "about_id") && !rows.some(row => text(row, "attached_id") === text(chat, "about_id") && text(row, "attached_type") === text(chat, "about_type")) ? [await card({ kind: "record", type: text(chat, "about_type"), id: text(chat, "about_id") })] : [], days }
 }
 
 const attempts = new Map<string, string>()
