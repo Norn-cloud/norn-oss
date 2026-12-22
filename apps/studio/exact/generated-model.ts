@@ -120,7 +120,7 @@ export type MemberLabels = { format: "norn-member-labels/1"; revision: string; a
 const Name = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}\.[A-Za-z][A-Za-z0-9_]{0,63}$/))
 const Label = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))
 const Locale = Schema.String.check(Schema.isPattern(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/))
-const iconWords: readonly string[] = ["activity", "book", "calendar", "chart", "collections", "document", "gauge", "history", "layers", "list", "mail", "mapper", "money", "package", "people", "purchasing", "receipt", "requests", "review", "timer"]
+const iconWords: readonly string[] = ["activity", "book", "calendar", "chart", "collections", "document", "gauge", "globe", "history", "layers", "list", "lock", "mail", "mapper", "money", "package", "people", "purchasing", "receipt", "requests", "review", "spaces", "tag", "timer"]
 const fieldIconWords: readonly string[] = ["activity", "book", "calendar", "checkmark", "compose", "document", "globe", "link", "mail", "money", "package", "people", "person", "quantity", "spaces", "tag", "timer"]
 const Text = Schema.Union([Label, Schema.Record(Locale, Label)])
 const Field = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,63}$/))
@@ -667,7 +667,6 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
     fields: object.fields.map(field => ({ ...field, revealable: !!field.marking &&
       [...full.access.reveals.get(field.marking) ?? []].some(role => held.has(role)) })),
   }))
-  const kept = new Set(objects.map(object => object.type))
   const reads = new Set(full.objects.filter(object => [...full.access.reads.get(object.type) ?? []].some(role => held.has(role))).map(object => object.type))
   for (const object of objects) for (const field of object.fields) if (field.money?.via && !reads.has(field.money.via.type)) field.money = null
   for (const object of objects) object.measures = object.measures.filter(measure => spotsIn(object.type, measure).every(spot => {
@@ -676,7 +675,7 @@ export function memberModel(artifacts: readonly unknown[], roles: readonly strin
   }))
   for (const object of objects) object.traces = object.traces.filter(trace => trace.type === object.type || reads.has(trace.type))
   const actions = granted.map(action => ({ ...action, input: action.input.map(input => input.choice && !reads.has(input.choice.type) ? { ...input, choice: null } : input) }))
-  const domains = full.domains.map(domain => ({ ...domain, objects: domain.objects.filter(type => kept.has(type)) }))
+  const domains = full.domains.map(domain => ({ ...domain, objects: domain.objects.filter(type => readable.has(type) && (reads.has(type) || !full.access.reads.has(type))) }))
     .filter(domain => domain.objects.length)
   const decisions = full.decisions.filter(decision => [decision.population, decision.plan.object, decision.rates.object].every(type => reads.has(type)))
     .map(decision => ({ ...decision, canApply: actions.some(action => action.id === decision.action) }))

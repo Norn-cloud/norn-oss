@@ -32,6 +32,7 @@ shape ScheduleWords
   plan: string
   broken: string
   counts: string
+  purpose: string
 
 shape ScheduleAsk
   week: string
