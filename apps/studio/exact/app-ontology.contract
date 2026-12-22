@@ -1,10 +1,11 @@
-use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, iconSource, Writing, glyphDir from "./controls.contract"
+use glyph, IconAction, IconSmall, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
 use RailView, softColor, tagInk, OptionControl, vizColor, Well from "./registry.contract"
 use ObjectGovernance from "./object-governance.contract"
 use Viewport, Line, Island, Tool, SampleChip, PageStep, RecordLabel, GraphNode from "./app-frame.contract"
 use Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
 use RelatedType, TypeField, ObjectType, GraphLayout, OntologyIndex, SystemMark, SourceTile, mappingSummary, LinkProperty, GraphQuery, graphSlice from "./app-ontology-model.contract"
 use ObjectBrowser, BrowserFrame, RecordsSkeleton from "./app-records.contract"
+use Identity, typeMark, identityInk, identitySoft, identityFill from "./identity-mark.contract"
 
 component ObjectSpace
   props
@@ -184,7 +185,7 @@ component ObjectSpace
               SubjectBar(tid=`object-subject-${item.id}`)
                 button class=RailView press=toggleDirectory aria-label=t("Browse object types") testId="open-directory" min-height=34 min-width=0 max-width="100%"
                   image glyphDir("back", writing.dir) font-size="size.iconAction" aria-hidden=true
-                  view height=9 width=9 border-radius="radius.chip" background-color=tagInk(item.tone)
+                  view height=9 width=9 border-radius="radius.chip" background-color=identityInk(item.tone)
                   text item.label font="type.strong" min-width=0 overflow="hidden" white-space="nowrap" text-overflow="ellipsis"
                 view flex=1
                 if expected == ""
@@ -211,9 +212,8 @@ component ObjectSpace
                         if results.length == 0
                           text "No matching types" padding=12 font="type.row" color="ink.muted"
                         for t in results key=t.id
-                          button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? softColor(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
-                            TypeTile(tint=(active == t.id ? tagInk(t.tone) : softColor(t.tone)))
-                              image iconSource(t.icon) font-size="size.iconAction" color=(active == t.id ? "surface.island" : tagInk(t.tone)) aria-hidden=true
+                          button class=RailView press=focusType(t.id) testId=`object-type-${t.id}` aria-current=(active == t.id ? "true" : "false") background-color=(active == t.id ? identitySoft(t.tone) : "transparent") box-sizing="border-box" min-height=40 height="auto" padding="6px 9px" gap=10
+                            Identity(mark=typeMark(t.icon, t.tone), size="small")
                             text t.label flex=1 min-width=0 font=(active == t.id ? "type.strong" : "type.row") text-align="start" overflow-wrap="anywhere"
                     if expected != ""
                       text "Workspace definitions" padding="14px 22px" font="type.meta" color="ink.muted"
@@ -226,8 +226,7 @@ component ObjectSpace
                         if single
                           button class=Tool press=toggleDirectory testId="open-directory" aria-label="Browse object types" width="segment.compact" height="segment.compact"
                             image glyphDir("back", writing.dir) font-size="size.iconAction" aria-hidden=true
-                        row height=46 width=46 border-radius="radius.island" background-color=tagInk(item.tone) background-image="linear-gradient(145deg, cover.glow, transparent 70%)" box-shadow="shadow.action" align-items="center" justify-content="center"
-                          image iconSource(item.icon) font-size="size.iconHero" color="surface.island" aria-hidden=true
+                        Identity(mark=typeMark(item.icon, item.tone), size="header")
                         TypeSubjectText()
                           text item.label role="heading" aria-level=1 font="type.hero" testId="object-title" overflow-wrap="anywhere"
                           row gap=12 align-items="center" flex-wrap="wrap"
@@ -241,7 +240,7 @@ component ObjectSpace
                           SampleChip()
                         if item.sourceCount > 0 and tab != "Lineage"
                           button class=PillAction press=changeTab("Lineage") testId="all-source-mappings" gap=7
-                            image glyph("link") font-size="size.iconControl" color=tagInk(item.tone) aria-hidden=true
+                            image glyph("link") font-size="size.iconControl" color=identityInk(item.tone) aria-hidden=true
                             text mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) font="type.strong"
                             image glyphDir("forward", writing.dir) font-size="size.iconSmall" aria-hidden=true
                       if item.description != "" and (tab == "Relationships" or tab == "Fields")
@@ -251,14 +250,14 @@ component ObjectSpace
                         if (tab == "Relationships" or (tab == "Lineage" and traceTarget == "")) and item.datasets.length > 0
                           row gap=10 flex-wrap="wrap"
                             for src in item.datasets key=src.id
-                              button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? tagInk(item.tone) : "line.hairline") background-color=(sourceId == src.id ? softColor(item.tone) : "surface.island") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
+                              button class=SourceTile press=sourceMappings(sourceId == src.id ? "" : src.id) aria-pressed=(sourceId == src.id) border-color=(sourceId == src.id ? identityInk(item.tone) : "line.hairline") background-color=(sourceId == src.id ? identitySoft(item.tone) : "surface.island") testId=`source-dataset-${src.system}-${src.source}` aria-label=`Open mappings for ${src.system} ${src.source}`
                                 row width=38 height=38 flex-shrink=0 border-radius="radius.card" background-color=(sourceId == src.id ? "surface.island" : "surface.well") border-width=1 border-style="solid" border-color="line.well" align-items="center" justify-content="center"
                                   SystemMark(system=src.system, size=22)
                                 column flex=1 min-width=0 gap=2
                                   text (src.system == "" ? src.source : src.system) font="type.strong" class=RecordLabel
                                   text (src.system == "" ? "Source dataset" : src.source) font="type.meta" color="ink.muted" class=RecordLabel
                                 text `${src.count} ${src.count == 1 ? "rule" : "rules"}` font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums" white-space="nowrap"
-                                image (sourceId == src.id ? glyph("checkmark") : glyphDir("forward", writing.dir)) font-size="size.iconControl" color=(sourceId == src.id ? tagInk(item.tone) : "ink.faint") aria-hidden=true
+                                image (sourceId == src.id ? glyph("checkmark") : glyphDir("forward", writing.dir)) font-size="size.iconControl" color=(sourceId == src.id ? identityInk(item.tone) : "ink.faint") aria-hidden=true
                         if tab == "Relationships"
                           TypeRelationships(item=item, inspect=inspect, openTab=changeTab, wide=(width >= 1200))
                           if item.previewFields.length > 0
@@ -434,11 +433,11 @@ component TypeRelationships
             view position="relative" left=(scene.incoming.length == 0 ? -126 : scene.outgoing.length == 0 ? 126 : 0) width=680 height=scene.height testId="type-diagram" direction="ltr"
               TypeNeighbors(nodes=scene.incoming, inspect=inspect, incoming=true, height=scene.height)
               TypeNeighbors(nodes=scene.outgoing, inspect=inspect, incoming=false, height=scene.height)
-              view position="absolute" left=246 top=(scene.height / 2 - 74) width=188 height=148 border-radius="radius.panel" background-color=softColor(item.tone) pointer-events="none"
-              button class=GraphNode press=openTab(item.mappings.length > 0 ? "Lineage" : "Fields") aria-label=(item.mappings.length > 0 ? t("Open source mappings") : t("Open type fields")) cursor="pointer" display="flex" flex-direction="column" justify-content="center" gap=9 position="absolute" left=252 top=(scene.height / 2 - 68) box-sizing="border-box" width=176 height=136 padding="10px 12px" border-radius="radius.island" border-color=tagInk(item.tone) background-color="surface.island" box-shadow="shadow.overlay" testId="type-center"
+              view position="absolute" left=246 top=(scene.height / 2 - 74) width=188 height=148 border-radius="radius.panel" background-color=identitySoft(item.tone) pointer-events="none"
+              button class=GraphNode press=openTab(item.mappings.length > 0 ? "Lineage" : "Fields") aria-label=(item.mappings.length > 0 ? t("Open source mappings") : t("Open type fields")) cursor="pointer" display="flex" flex-direction="column" justify-content="center" gap=9 position="absolute" left=252 top=(scene.height / 2 - 68) box-sizing="border-box" width=176 height=136 padding="10px 12px" border-radius="radius.island" border-color=identityInk(item.tone) background-color="surface.island" box-shadow="shadow.overlay" testId="type-center"
                 row gap=8 align-items="center"
-                  row width=26 height=26 flex-shrink=0 border-radius="radius.search" align-items="center" justify-content="center" background-color=softColor(item.tone)
-                    image iconSource(item.icon) font-size="size.iconAction" color=tagInk(item.tone) aria-hidden=true
+                  row width=26 height=26 flex-shrink=0 border-radius="radius.search" align-items="center" justify-content="center" background-color=identitySoft(item.tone)
+                    image glyph(item.icon) font-size="size.iconAction" color=identityInk(item.tone) aria-hidden=true
                   text item.label class=RecordLabel font="type.strong" color="ink.primary"
                 if item.datasets.length > 0
                   column gap=4
@@ -448,9 +447,9 @@ component TypeRelationships
                         text (dataset.system == "" ? dataset.source : dataset.system) class=RecordLabel font="type.row" color="ink.primary" title=dataset.source
                     if item.datasets.length > 2
                       text `+${item.datasets.length - 2} more` font="type.meta" color="ink.muted" text-align="start" testId="type-center-more"
-                row gap=6 align-items="center" padding="4px 8px" border-radius="radius.search" background-color=softColor(item.tone)
-                  text (item.mappings.length > 0 ? mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) : `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}`) font="type.meta" color=tagInk(item.tone) flex=1 text-align="start"
-                  image glyphDir("forward", writing.dir) font-size="size.iconSmall" color=tagInk(item.tone) aria-hidden=true
+                row gap=6 align-items="center" padding="4px 8px" border-radius="radius.search" background-color=identitySoft(item.tone)
+                  text (item.mappings.length > 0 ? mappingSummary(item.mappings.length, item.mappings.filter(m => m.gap).length) : `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"}`) font="type.meta" color=identityInk(item.tone) flex=1 text-align="start"
+                  image glyphDir("forward", writing.dir) font-size="size.iconSmall" color=identityInk(item.tone) aria-hidden=true
         else
           scroll max-height=360
             column
@@ -470,18 +469,18 @@ component TypeNeighbors
   view
     svg position="absolute" inset=0 width=680 height=height aria-hidden=true pointer-events="none" testId=(incoming ? "incoming-links" : "outgoing-links")
       for node in nodes key=node.id
-        path d=node.d fill="none" stroke=tagInk(node.tone) stroke-width=1.25 opacity=0.55
-        path d=node.arrow fill=tagInk(node.tone)
+        path d=node.d fill="none" stroke=identityInk(node.tone) stroke-width=1.25 opacity=0.55
+        path d=node.arrow fill=identityInk(node.tone)
     for node in nodes key=node.id
       button class=GraphNode press=inspect(node.id) title=node.title aria-label=node.title testId=`neighbor-${incoming ? "in" : "out"}-${node.id}` display="flex" flex-direction="column" cursor="pointer" gap=4 justify-content="center" position="absolute" left=(incoming ? 0 : 532) top=(node.y - 38) height=76 width=148 box-sizing="border-box" padding="8px 10px" border-radius="radius.well" border-color="line.hairline" box-shadow="shadow.panel" background-color="surface.island" overflow="visible"
         row gap=7 align-items="center" min-width=0
-          row width=24 height=24 flex-shrink=0 border-radius="radius.search" background-color=softColor(node.tone) align-items="center" justify-content="center"
-            image iconSource(node.icon) color=tagInk(node.tone) font-size="size.iconAction" aria-hidden=true
+          row width=24 height=24 flex-shrink=0 border-radius="radius.search" background-color=identitySoft(node.tone) align-items="center" justify-content="center"
+            image glyph(node.icon) color=identityInk(node.tone) font-size="size.iconAction" aria-hidden=true
           text node.label font="type.strong" color="ink.primary" text-align="start" min-width=0 flex=1 line-clamp=2 overflow-wrap="anywhere"
         text `${node.fieldCount} ${node.fieldCount == 1 ? "field" : "fields"}` padding-left=31 font="type.meta" color="ink.faint" text-align="start"
         column position="absolute" left=(incoming ? 153 : -99) top=(node.labelY - node.y + 35) width=92 height=56 margin-top=-28 justify-content="center" align-items="center" gap=2
           for role in node.roles key=role.id
-            text role.label class=RecordLabel flex-shrink=0 padding="1px 7px" border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" font="type.meta" color=tagInk(node.tone) max-width=78 testId=`relation-${role.id}`
+            text role.label class=RecordLabel flex-shrink=0 padding="1px 7px" border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" font="type.meta" color=identityInk(node.tone) max-width=78 testId=`relation-${role.id}`
           if node.extra > 0
             text `+${node.extra}` font="type.meta" color="ink.faint" padding="0 6px" border-radius="radius.pill" background-color="surface.island"
 
@@ -573,7 +572,7 @@ component TypeMappings
                   image glyph("down") class=IconAction color="ink.muted" aria-hidden=true
                   text m.rule font="type.row" color="ink.muted" overflow-wrap="anywhere" flex=1 min-width=0
                 button class=MappingRow press=selectTarget(m.to) aria-pressed=(m.to == activeTarget) background-color=(m.to == activeTarget ? softColor(m.tone) : "transparent") height="auto" min-height=44 testId=`mapping-target-${m.position}`
-                  image iconSource(item.icon) font-size="size.iconLarge" color=tagInk(item.tone) aria-hidden=true
+                  image glyph(item.icon) font-size="size.iconLarge" color=identityInk(item.tone) aria-hidden=true
                   text (item.label + " · " + m.target) font="type.strong" color=tagInk(m.tone) overflow-wrap="anywhere" min-width=0
         else
           row class=Well padding=12 min-width=0 align-items="center" testId="mapping-weave" direction="ltr"
@@ -596,7 +595,7 @@ component TypeMappings
                   path d=wire(visible.filter(v => v.position < m.position).length, shift + targets.filter(v => v.rank < m.rank and v.to != m.to).length) fill="none" stroke=vizColor(m.tone) stroke-width=(m.id == chosen ? 2 : 1.5) opacity=(m.id == chosen ? 1 : 0.55)
             column min-width=0 flex=1 padding="0 0 6px"
               row height=40 padding="0 14px" gap=8 align-items="center"
-                image iconSource(item.icon) font-size="size.iconLarge" color=tagInk(item.tone) aria-hidden=true
+                image glyph(item.icon) font-size="size.iconLarge" color=identityInk(item.tone) aria-hidden=true
                 text item.label class=RecordLabel font="type.strong"
               for m in targets key=m.id
                 button class=MappingRow press=selectTarget(m.to) aria-label=`Inspect sources for ${m.to}` aria-pressed=(m.to == activeTarget) background-color=(m.to == activeTarget ? softColor(m.tone) : "transparent") testId=`mapping-target-${m.position}`
@@ -690,7 +689,7 @@ component OntologyMap
           list appearance="none" virtualized=true estimated-item-height=34 initial-item-count=12 height=140 min-height=0
             for t in matches key=t.id
               button class=RailView margin="1px 16px" press=toggle(t.id) testId=`show-${t.id}` aria-pressed=(!hidden.includes(t.id)) height="segment.desktop" gap=10
-                view height=8 width=8 border-radius="radius.chip" background-color=tagInk(t.tone)
+                view height=8 width=8 border-radius="radius.chip" background-color=identityInk(t.tone)
                 text t.label flex=1 text-align="start" font="type.row" color=(hidden.includes(t.id) ? "ink.muted" : "ink.primary")
                 text (hidden.includes(t.id) ? "Hidden" : "Visible") font="type.meta" color="ink.muted"
       if visible.length == 0
@@ -713,18 +712,18 @@ component OntologyMap
                       text `${zone.ids.filter(id => visible.includes(id)).length}` color="ink.muted" font="type.meta" font-variant-numeric="tabular-nums" direction="ltr"
                     column gap=6 padding=6 border-radius="radius.well" border-width=1 border-style="solid" border-color="line.hairline" background-color=(zone.id == "Unlinked" ? "surface.well" : "surface.ground")
                       for node in window.nodes.filter(n => zone.ids.includes(n.id) and visible.includes(n.id)) key=node.id
-                        button press=focus(node.id) aria-pressed=(node.id == item.id) testId=`node-${node.id}` display="flex" flex-direction="column" align-items="stretch" gap=6 min-height=44 box-sizing="border-box" padding="8px 10px" border-radius="radius.card" border-style="solid" border-width=(node.id == item.id ? 1.5 : 1) border-color=(node.id == item.id ? tagInk(node.tone) : "line.hairline") background-color=(node.id == item.id ? softColor(node.tone) : "surface.island") box-shadow="shadow.control" color="ink.primary" text-align="start" cursor="pointer"
+                        button press=focus(node.id) aria-pressed=(node.id == item.id) testId=`node-${node.id}` display="flex" flex-direction="column" align-items="stretch" gap=6 min-height=44 box-sizing="border-box" padding="8px 10px" border-radius="radius.card" border-style="solid" border-width=(node.id == item.id ? 1.5 : 1) border-color=(node.id == item.id ? identityInk(node.tone) : "line.hairline") background-color=(node.id == item.id ? identitySoft(node.tone) : "surface.island") box-shadow="shadow.control" color="ink.primary" text-align="start" cursor="pointer"
                           :focus-visible
                             outline="2px solid rail.focus" outline-offset=2
                           row gap=10 align-items="center" min-width=0
-                            row width=26 height=26 border-radius="radius.search" flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone))
-                              image iconSource(node.icon) font-size="size.iconControl" aria-hidden=true color=tagInk(node.tone)
+                            row width=26 height=26 border-radius="radius.search" flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : identitySoft(node.tone))
+                              image glyph(node.icon) font-size="size.iconControl" aria-hidden=true color=identityInk(node.tone)
                             text node.label flex=1 min-width=0 font="type.strong" color="ink.primary" text-align="start" overflow-wrap="anywhere"
                             text node.summary font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" flex-shrink=0
                           if node.outLabels.length > 0
                             row gap=4 flex-wrap="wrap" padding-inline-start=36 min-width=0
                               for line in node.outLabels key=line
-                                text line font="type.meta" color=tagInk(node.tone) padding="1px 7px" border-radius="radius.pill" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone)) overflow-wrap="anywhere"
+                                text line font="type.meta" color=identityInk(node.tone) padding="1px 7px" border-radius="radius.pill" background-color=(node.id == item.id ? "surface.island" : identitySoft(node.tone)) overflow-wrap="anywhere"
       else
         scroll flex=1 min-height=0 min-width=0 testId=`graph-subject-${item.id}`
           match first(slice.page)
@@ -744,23 +743,23 @@ component OntologyMap
                       path d=edge.d fill="none" stroke="ink.faint" stroke-width=1.4 opacity=0.62
                       path d=edge.arrow fill="ink.faint" opacity=0.8
                     for edge in lines.filter(e => e.start == item.id or e.end == item.id) key=edge.id
-                      path d=edge.d fill="none" stroke=tagInk(item.tone) stroke-width=2.2
-                      path d=edge.arrow fill=tagInk(item.tone)
-                      circle cx=edge.sx cy=edge.sy r=3 fill="surface.island" stroke=tagInk(item.tone) stroke-width=1.5
-                      circle cx=edge.ex cy=edge.ey r=3 fill="surface.island" stroke=tagInk(item.tone) stroke-width=1.5
+                      path d=edge.d fill="none" stroke=identityInk(item.tone) stroke-width=2.2
+                      path d=edge.arrow fill=identityInk(item.tone)
+                      circle cx=edge.sx cy=edge.sy r=3 fill="surface.island" stroke=identityInk(item.tone) stroke-width=1.5
+                      circle cx=edge.ex cy=edge.ey r=3 fill="surface.island" stroke=identityInk(item.tone) stroke-width=1.5
                   for edge in lines.filter(e => e.x >= 0 and e.start != item.id and e.end != item.id) key=edge.id
                     row position="absolute" left=(edge.x - 68) top=(edge.y - 11) width=136 height=22 align-items="center" justify-content="center" pointer-events="none"
                       text edge.label max-width=136 box-sizing="border-box" padding="1px 7px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.hairline" background-color="surface.island" color="ink.muted" font="type.meta" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                   for edge in lines.filter(e => e.x >= 0 and (e.start == item.id or e.end == item.id)) key=edge.id
                     row position="absolute" left=(edge.x - 68) top=(edge.y - 11) width=136 height=22 align-items="center" justify-content="center" pointer-events="none"
-                      text edge.label max-width=136 box-sizing="border-box" padding="1px 7px" border-radius="radius.pill" background-color=softColor(item.tone) color=tagInk(item.tone) font="type.label" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                      text edge.label max-width=136 box-sizing="border-box" padding="1px 7px" border-radius="radius.pill" background-color=identitySoft(item.tone) color=identityInk(item.tone) font="type.label" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                   for node in window.nodes key=node.id
                     button press=focus(node.id) aria-pressed=(node.id == item.id) testId=`node-${node.id}` position="absolute" left=(node.x - (node.isolated ? 80 : 82)) top=(node.y - (node.isolated ? 24 : 31)) width=(node.isolated ? 160 : 164) height=(node.isolated ? 48 : 62) padding=0 border-width=0 border-radius="radius.card" background-color="transparent" color="ink.primary" cursor="pointer" opacity=(item.neighbors.length > 1 and !item.neighbors.includes(node.id) ? 0.65 : 1)
                       :focus-visible
                         outline="2px solid rail.focus" outline-offset=2
-                      row width="100%" height="100%" box-sizing="border-box" gap=9 padding="0 10px" align-items="center" border-radius="radius.card" border-style="solid" border-width=(node.id == item.id ? 1.5 : 1) border-color=(node.id == item.id ? tagInk(node.tone) : "line.hairline") background-color=(node.id == item.id ? softColor(node.tone) : "surface.island") box-shadow=(node.id == item.id ? "shadow.overlay" : "shadow.control")
-                        row width=26 height=26 border-radius="radius.search" flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : softColor(node.tone))
-                          image iconSource(node.icon) font-size="size.iconControl" aria-hidden=true color=tagInk(node.tone)
+                      row width="100%" height="100%" box-sizing="border-box" gap=9 padding="0 10px" align-items="center" border-radius="radius.card" border-style="solid" border-width=(node.id == item.id ? 1.5 : 1) border-color=(node.id == item.id ? identityInk(node.tone) : "line.hairline") background-color=(node.id == item.id ? identitySoft(node.tone) : "surface.island") box-shadow=(node.id == item.id ? "shadow.overlay" : "shadow.control")
+                        row width=26 height=26 border-radius="radius.search" flex-shrink=0 align-items="center" justify-content="center" background-color=(node.id == item.id ? "surface.island" : identitySoft(node.tone))
+                          image glyph(node.icon) font-size="size.iconControl" aria-hidden=true color=identityInk(node.tone)
                         column flex=1 min-width=0 gap=1 align-items="stretch"
                           text node.label font="type.strong" color="ink.primary" text-align="start" line-clamp=(node.isolated ? 1 : 2) overflow-wrap="anywhere"
                           text node.summary font="type.meta" color="ink.muted" text-align="start" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
@@ -768,7 +767,7 @@ component OntologyMap
         if visible.includes(item.id)
           column gap=6 flex=1 min-width=0
             row gap=9 align-items="center" flex-wrap="wrap"
-              view height=9 width=9 border-radius="radius.chip" background-color=vizColor(item.tone)
+              view height=9 width=9 border-radius="radius.chip" background-color=identityFill(item.tone)
               text item.label font="type.strong" testId="map-selection"
               text `${item.fields.length} ${item.fields.length == 1 ? "field" : "fields"} · ${item.incoming.length} incoming · ${item.outgoing.length} outgoing` font="type.meta" color="ink.muted"
             if item.summary != ""
@@ -779,12 +778,12 @@ component OntologyMap
               row gap=6 align-items="center" flex-wrap="wrap" testId="map-neighbors"
                 for edge in item.incoming key=edge.id
                   button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
-                    view width=7 height=7 border-radius="radius.chip" flex-shrink=0 background-color=vizColor(edge.tone)
+                    view width=7 height=7 border-radius="radius.chip" flex-shrink=0 background-color=identityFill(edge.tone)
                     image glyphDir("previous", writing.dir) class=IconSmall aria-hidden=true
                     text `${edge.label} · ${edge.name}` font="type.meta" overflow-wrap="anywhere"
                 for edge in item.outgoing key=edge.id
                   button class=PillAction press=focus(edge.targetType) title=edge.statement gap=6 min-height=28 padding="0 10px" align-self="auto"
-                    view width=7 height=7 border-radius="radius.chip" flex-shrink=0 background-color=vizColor(edge.tone)
+                    view width=7 height=7 border-radius="radius.chip" flex-shrink=0 background-color=identityFill(edge.tone)
                     image glyphDir("next", writing.dir) class=IconSmall aria-hidden=true
                     text `${edge.label} · ${edge.name}` font="type.meta" overflow-wrap="anywhere"
             if lines.filter(e => e.x < 0).length > 0

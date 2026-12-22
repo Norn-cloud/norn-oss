@@ -272,7 +272,7 @@ component RuleCard
       if column == "" or column == "+"
         column gap="space.xs" min-width=0
           text t("And the person is") font="type.row" color="ink.muted"
-          OptionPicker(items=[PickItem(id="", label=t("Anyone"), note=""), PickItem(id="creator", label=t("Who created it"), note=""), PickItem(id="updater", label=t("Who last changed it"), note=""), PickItem(id="both", label=t("Who created or changed it"), note="")], selected=rule.person, label=t("And the person is"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=be, tid="rule-person")
+          OptionPicker(items=[PickItem(id="", label=t("Anyone"), note="", look=[]), PickItem(id="creator", label=t("Who created it"), note="", look=[]), PickItem(id="updater", label=t("Who last changed it"), note="", look=[]), PickItem(id="both", label=t("Who created or changed it"), note="", look=[])], selected=rule.person, label=t("And the person is"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=be, tid="rule-person")
       if rule.person == "" and rule.parts.length > 1 and (rule.either or needs.length == rule.parts.length or rule.parts.filter(p => wordless(p.operator)).length == 0)
         row gap="space.md" align-items="center" min-height=44
           input type="checkbox" checked=rule.either change=flip disabled=busy aria-label=t("One of these is enough") width=18 height=18 testId="rule-either"
@@ -299,7 +299,7 @@ component RuleValueField
   view
     column flex=1 min-width=0
       if kind == "bool"
-        OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=value, label=t("Value"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=typing, tid=tid)
+        OptionPicker(items=[PickItem(id="true", label=t("Yes"), note="", look=[]), PickItem(id="false", label=t("No"), note="", look=[])], selected=value, label=t("Value"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=typing, tid=tid)
       else if kind == "date"
         input class=StudioText appearance="none" type="date" value=value id=tid input=typing aria-label=t("Value") disabled=busy testId=tid
       else
@@ -334,13 +334,13 @@ component RuleLine
   view
     column gap="space.sm" min-width=0 key=entered testId=("rule-line-" + (part.id == "" ? "new" : part.id))
       if part.id == "" and part.field == ""
-        OptionPicker(items=sheet.fields.map(f => PickItem(id=f.key, label=f.label, note="")), selected=field, label=t("Field"), empty=t("Choose a field"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseField, tid="rule-line-field")
+        OptionPicker(items=sheet.fields.map(f => PickItem(id=f.key, label=f.label, note="", look=[])), selected=field, label=t("Field"), empty=t("Choose a field"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseField, tid="rule-line-field")
       else
         text (match first(sheet.fields.filter(f => f.key == field)) { case some(f) => f.label, case none => field }) font="type.row" color="ink.muted"
       if field != ""
         row gap="space.sm" align-items="center" min-width=0
           column flex=1 min-width=0
-            OptionPicker(items=signsFor(kind).map(id => PickItem(id=id, label=signText(id), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("rule-line-sign-" + part.id))
+            OptionPicker(items=signsFor(kind).map(id => PickItem(id=id, label=signText(id), note="", look=[])), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("rule-line-sign-" + part.id))
           if !wordless(sign)
             RuleValueField(kind=kind, value=value, typing=typing, busy=busy, tid=("rule-line-value-" + part.id))
         row gap="space.md" align-items="center"
@@ -397,16 +397,16 @@ component RuleStart
     column gap="space.md" min-width=0 testId="rule-start"
       column gap="space.xs" min-width=0
         text t("When someone tries to") font="type.row" color="ink.muted"
-        OptionPicker(items=sheet.actions.map(a => PickItem(id=a.id, label=ruleAction(a.id, a.label), note="")), selected=on, label=t("When someone tries to"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseOn, tid="rule-start-on")
+        OptionPicker(items=sheet.actions.map(a => PickItem(id=a.id, label=ruleAction(a.id, a.label), note="", look=[])), selected=on, label=t("When someone tries to"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseOn, tid="rule-start-on")
       column gap="space.xs" min-width=0
         text t("And the record’s") font="type.row" color="ink.muted"
-        OptionPicker(items=sheet.fields.map(f => PickItem(id=f.key, label=f.label, note="")), selected=field, label=t("Field"), empty=t("Choose a field"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseField, tid="rule-start-field")
+        OptionPicker(items=sheet.fields.map(f => PickItem(id=f.key, label=f.label, note="", look=[])), selected=field, label=t("Field"), empty=t("Choose a field"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseField, tid="rule-start-field")
         if tried and field == ""
           RuleMissing(text=t("Choose a field."), tid="rule-start-field")
         if field != ""
           row gap="space.sm" align-items="center" min-width=0
             column flex=1 min-width=0
-              OptionPicker(items=signsFor(kind).filter(id => id != "present").map(id => PickItem(id=id, label=signText(id), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid="rule-start-sign")
+              OptionPicker(items=signsFor(kind).filter(id => id != "present").map(id => PickItem(id=id, label=signText(id), note="", look=[])), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid="rule-start-sign")
             if !wordless(sign)
               RuleValueField(kind=kind, value=value, typing=typing, busy=busy, tid="rule-start-value")
         if tried and unvalued

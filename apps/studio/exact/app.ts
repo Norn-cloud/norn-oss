@@ -21,7 +21,8 @@ import { viewPage } from "./view-present.ts"
 import { reviewChange, reportEvidence } from "./view-review.ts"
 import { openDrawer, type purchasingRead } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
-import { exploreOntology, objectTone, explorerColors } from "./ontology.ts"
+import { exploreOntology } from "./ontology.ts"
+import { recordMark, typeIdentity } from "./identity.ts"
 import { type OntologyType, installedOntology, collection, evidence, fieldLineage, requireRecordRead, installedMaps, objectLinks, objectTimeline, proposeDashboard, recordReply, reply } from "./objects.ts"
 import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
@@ -96,7 +97,7 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
   const statusOf = (o: { received: number; amount: number }) => o.received === 0 ? { value: "Awaiting receipt", tone: "amber" }
     : o.received === o.amount ? { value: "Paid", tone: "emerald" } : { value: "Part paid", tone: "indigo" }
   const table: GridSource = {
-    columns: [{ id: "order", label: "Order", kind: "reference", width: 120 }, { id: "customer", label: "Customer", kind: "text", width: 180 },
+    columns: [{ id: "order", label: "Order", kind: "reference", width: 120 }, { id: "customer", label: "Customer", kind: "text", width: 200 },
       { id: "status", label: "Status", kind: "status", width: 156 }, { id: "day", label: "Date", kind: "date" },
       { id: "amount", label: "Order value", kind: "number", width: 124 }, { id: "due", label: "Balance", kind: "number", width: 124 }],
     rows: orders.map(o => ({ key: o.id, values: { order: o.id, customer: o.customer, status: statusOf(o), day: o.placed,
@@ -125,7 +126,7 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
       cells: grid.rows[i]!.cells, ranks: ranks[i]!,
       id: o.id, version: o.version, flagged: o.flagged, customer: o.customer, day: dateLabel(o.placed),
       reported: o.reported > o.received ? money(o.reported) : "", reference: o.reference, canReview: preview, amount: money(o.amount),
-      initials: o.customer.split(" ").map(part => part[0]).join(""),
+      mark: recordMark(customers, { id: o.customer, name: o.customer }),
       receivedShare: Math.round(o.received / o.amount * 100),
       received: money(o.received), due: money(o.amount - o.received), open: o.amount > o.received,
       status: statusOf(o).value, tone: statusOf(o).tone,
@@ -149,13 +150,14 @@ const orderFields = facts.map(f => ({
 }))
 const orderRecords = orders.map(o => ({ id: o.id, cells: [o.id, o.customer.toUpperCase(), o.amount.toFixed(2), "usd",
   String(o.day).padStart(2, "0") + "/12/2026", o.received.toFixed(2)].map((value, i) => ({ id: facts[i]!.column, value })) }))
-const objectColors = explorerColors(explorer)
+const customers = typeIdentity({ type: "sales.Customer" })
+const objectTone = (type: string) => typeIdentity({ type }).tone
 function colorDataset<T extends {target:string}>(dataset:T) {
-  return {...dataset, tone:objectTone(dataset.target,objectColors)}
+  return {...dataset, tone:objectTone(dataset.target)}
 }
 function colorPage({assistant, ...page}: ReturnType<typeof collection> & {assistant?: "cards" | "drafts" | undefined}, denied = false) {
   const label = (state: string) => state.replace(/[_-]+/g, " ").replace(/^[a-z]/, c => c.toUpperCase())
-  return {...page, denied, tone:objectTone(page.id,objectColors), reads:{
+  return {...page, denied, tone:objectTone(page.id), reads:{
     ...recordSupport, assistant:preview || !!assistant, dashboardDrafts:preview || assistant === "drafts",
   },
     rows:page.rows.map(item => ({...item, stateLabel:label(item.state)})),
@@ -352,14 +354,14 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
         description:"Sample purchase orders from Work.", sourceDomain:"Orders CSV",
         fields, fieldCount:fields.length, interfaces:[], outgoing:[], incoming:[],
         mappings:orderFields.map(f => ({ id:f.id, source:"orders.csv", from:f.from, to:f.to, rule:f.rule }))}
-      return exploreOntology([...(sampleOntology.types as OntologyType[]), example], limits, objectColors, explorer)
+      return exploreOntology([...(sampleOntology.types as OntologyType[]), example], limits, explorer)
     }
     if (exactHost() !== "web") throw Error("A Studio web session is required")
-    return installedOntology(send, args[0]).then(catalog => exploreOntology(catalog.types, limits, objectColors, explorer))
+    return installedOntology(send, args[0]).then(catalog => exploreOntology(catalog.types, limits, explorer))
   }
   if (name === "studioAccess" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return installedStudio(send,args[0],args[1],shell.spaces,shellSupport).then(({types,datasets,...menu}) =>
-      ({...menu,index:exploreOntology(types,limits,objectColors,explorer),datasets:datasets.map(colorDataset)}))
+      ({...menu,index:exploreOntology(types,limits,explorer),datasets:datasets.map(colorDataset)}))
   if (name === "workspaceMaps" && !preview && typeof args[0] === "string" && exactHost() === "web")
     return installedMaps(send,args[0]).then(maps => maps.map(colorDataset))
   if ((preview || exactHost() === "web") && name === "connectorCatalog" && args.length === 1 && typeof args[0] === "string")
@@ -438,7 +440,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "objectLinks" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
       typeof args[2] === "string" && exactHost() === "web")
     return objectLinks(send, args[0], args[1], args[2]).then(result => [{
-      ...result, items:result.items.map(link => ({...link,tone:objectTone(link.type,objectColors)})),
+      ...result, items:result.items.map(link => ({...link,tone:objectTone(link.type)})),
     }])
   if (!preview && exactHost() === "web" && typeof args[0] === "string" && typeof args[1] === "string" &&
       typeof args[2] === "string") {

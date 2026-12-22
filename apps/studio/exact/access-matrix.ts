@@ -1,3 +1,4 @@
+import type { IdentityMark } from "./identity.ts"
 export type AccessCondition = { kind: "creator" | "updater" | "both" | "requester" | "when" | "rule"; field: string; operator: string; value: string }
 export type AccessGridCell = {
   id: string
@@ -36,9 +37,9 @@ export type PersonAction = {
 export type PersonObject = { id: string; label: string; actions: PersonAction[] }
 export type RoleGroup = { id: string; label: string }
 export type PersonRole = { id: string; label: string; direct: boolean; groups: RoleGroup[]; change: string }
-export type PersonAccess = { id: string; name: string; apps: string[]; roles: PersonRole[]; objects: PersonObject[] }
-export type AccessPerson = { id: string; name: string; roles: string[]; groups: string[] }
-export type AccessChange = { id: string; person: string; gains: AccessGain[]; loses: AccessGain[] }
+export type PersonAccess = { id: string; name: string; mark: IdentityMark; apps: string[]; roles: PersonRole[]; objects: PersonObject[] }
+export type AccessPerson = { id: string; name: string; mark: IdentityMark; roles: string[]; groups: string[] }
+export type AccessChange = { id: string; person: string; mark: IdentityMark; gains: AccessGain[]; loses: AccessGain[] }
 export type AccessGain = { action: string; object: string }
 export type AccessChoice = { id: string; label: string; short: string; icon: string; tone: string; owner: string }
 export type AccessChoices = { items: AccessChoice[]; pills: boolean }

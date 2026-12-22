@@ -17,16 +17,16 @@ test("each type gets one icon, whatever the order", () => {
 test("a new type leaves the others alone unless it takes the same icon", () => {
   const before = typeIdentities(types), after = typeIdentities([...types, { type: "fleet.Vehicle" }])
   for (const [type, mark] of before) expect(after.get(type)).toEqual(mark)
-  const clash = typeIdentities([{ type: "a.Order" }, { type: "b.Order" }])
+  const clash = typeIdentities([{ type: "a.Order" }, { type: "a.OrderList" }])
   expect(clash.get("a.Order")).toMatchObject({ icon: "purchasing", clash: "" })
-  expect(clash.get("b.Order")!.icon).not.toBe("purchasing")
-  expect(clash.get("b.Order")!.clash).toBe("a.Order")
+  expect(clash.get("a.OrderList")!.icon).not.toBe("purchasing")
+  expect(clash.get("a.OrderList")!.clash).toBe("a.Order")
 })
 
 test("a choice wins over the default", () => {
-  const marks = typeIdentities([{ type: "a.Order" }, { type: "z.Thing", identity: { icon: "purchasing", tone: "plum" } }])
-  expect(marks.get("z.Thing")).toMatchObject({ icon: "purchasing", tone: "plum" })
-  expect(marks.get("a.Order")!.clash).toBe("z.Thing")
+  const marks = typeIdentities([{ type: "a.Order" }, { type: "a.Thing", identity: { icon: "purchasing", tone: "plum" } }])
+  expect(marks.get("a.Thing")).toMatchObject({ icon: "purchasing", tone: "plum" })
+  expect(marks.get("a.Order")!.clash).toBe("a.Thing")
 })
 
 test("sixty unknown types still look different", () => {

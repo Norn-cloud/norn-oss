@@ -1,5 +1,5 @@
 use IdentityMark, Identity, identityInk, identitySoft, identityFill, typeMark from "./identity-mark.contract"
-use glyph, IconControl, TextField from "./controls.contract"
+use OptionPicker, PickItem, PickLook from "./registry.contract"
 use StudioChoice, StudioInput, StudioLink, StudioTerm from "./intent.contract"
 
 shape IdentityFact
@@ -71,7 +71,20 @@ component IdentityLink
 
 fn usualLook(terms: StudioTerm[], part: number): string = match first(terms.filter(term => term.kind == "identity")) { case some(term) => term.id.split("/").slice(part, part + 1).join(""), case none => "" }
 fn iconWords(terms: StudioTerm[], id: string): string = terms.filter(term => term.kind == `icon/${id}`).map(term => term.id).join(" ")
-fn chosenLabel(field: StudioInput): string = match first(field.options.filter(option => option.id == field.value)) { case some(option) => option.label, case none => "" }
+component IdentityChoice
+  props
+    field: StudioInput
+    items: PickItem[]
+    busy: bool
+    changeValue: action
+  action choose(id: string)
+    changeValue(field.index, id)
+  view
+    column gap="space.sm" min-width=0
+      text field.label font="type.strong" overflow-wrap="anywhere"
+      OptionPicker(items=items, selected=field.value, label=field.label, empty=t("Automatic"), entry=false, optional=false, typed=false, busy=busy, hintId="", pick=choose, tid=`studio-${field.key}`)
+      if field.hint != ""
+        text field.hint font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 component IdentityIcons
   props
@@ -80,67 +93,18 @@ component IdentityIcons
     tone: string
     busy: bool
     changeValue: action
-  state opened = false
-  state query = ""
-  derive needle = query.trim().toLowerCase()
-  derive shown = field.options.filter(option => option.id != "" and (needle == "" or option.label.toLowerCase().includes(needle) or iconWords(terms, option.id).includes(needle)))
-  derive current = field.value == "" ? usualLook(terms, 0) : field.value
-  action toggle
-    opened = !opened
-    query = ""
-  action search(value: string)
-    query = value
-  action choose(id: string)
-    changeValue(field.index, id)
-    opened = false
-    focus("studio-identity-icon")
   view
-    column gap="space.sm" min-width=0
-      text field.label font="type.strong" overflow-wrap="anywhere"
-      button id="studio-identity-icon" class=StudioLink press=toggle aria-expanded=opened aria-label=`${field.label}: ${chosenLabel(field)}` disabled=busy background-color="surface.well" testId="studio-identity-icon"
-        Identity(mark=typeMark(current, tone), size="row")
-        text chosenLabel(field) font="type.row" flex=1 min-width=0 text-align="start" overflow-wrap="anywhere"
-        image glyph("dropdown") class=IconControl rotate=(opened ? "180deg" : "0deg") aria-hidden=true
-      if opened
-        input class=TextField value=query input=search autocomplete="off" aria-label=t("Find an icon") placeholder=t("Find an icon") testId="studio-identity-search"
-        if shown.length == 0
-          text t("No icon matches") role="status" font="type.meta" color="ink.muted"
-        column max-height="16rem" min-width=0 overflow="auto"
-          row role="radiogroup" aria-label=field.label flex-wrap="wrap" gap="space.xs" min-width=0
-            if needle == "" and field.value != ""
-              button class=StudioLink role="radio" aria-checked=false press=choose("") disabled=busy testId="studio-identity-icon-auto"
-                text t("Automatic") font="type.row"
-            for option in shown key=option.id
-              button role="radio" aria-checked=(option.id == current) aria-label=option.label title=option.label press=choose(option.id) disabled=busy width="segment.compact" height="segment.compact" flex-shrink=0 display="flex" align-items="center" justify-content="center" padding=0 border-width=0 border-radius="radius.card" cursor="pointer" background-color=(option.id == current ? identitySoft(tone) : "transparent") color=(option.id == current ? identityInk(tone) : "ink.primary") testId=`studio-identity-icon-${option.id}`
-                :hover
-                  background-color="fill.hover"
-                :focus-visible
-                  outline="focus.ring solid rail.focus" outline-offset=0
-                image glyph(option.id) width="identity.icon.card" height="identity.icon.card" aria-hidden=true
-      if field.hint != ""
-        text field.hint font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+    IdentityChoice(field=field, items=field.options.map(option => PickItem(id=option.id, label=option.label, note="", look=[PickLook(mark=typeMark((option.id == "" ? usualLook(terms, 0) : option.id), tone), words=iconWords(terms, option.id))])), busy=busy, changeValue=changeValue)
 
 component IdentityTones
   props
     field: StudioInput
+    icon: string
     usual: string
     busy: bool
     changeValue: action
   view
-    column gap="space.sm" min-width=0
-      text field.label font="type.strong" overflow-wrap="anywhere"
-      row role="radiogroup" aria-label=field.label flex-wrap="wrap" gap="space.xs" min-width=0
-        for option in field.options key=option.id
-          button role="radio" aria-checked=(option.id == field.value) aria-label=option.label title=option.label press=changeValue(field.index, option.id) disabled=busy min-width="segment.compact" height="segment.compact" display="flex" align-items="center" justify-content="center" gap="space.sm" padding=(option.id == "" ? "0 space.lg" : 0) border-width="space.hair" border-style="solid" border-color=(option.id == field.value ? "ink.primary" : "transparent") border-radius="radius.card" background-color="transparent" color="ink.primary" cursor="pointer" testId=`studio-identity-tone-${option.id == "" ? "auto" : option.id}`
-            :hover
-              background-color="fill.hover"
-            :focus-visible
-              outline="focus.ring solid rail.focus" outline-offset="focus.ring"
-            view width="size.line" height="size.line" flex-shrink=0 border-radius="radius.pill" background-color=identityFill(option.id == "" ? usual : option.id) aria-hidden=true
-            if option.id == ""
-              text option.label font="type.row"
-      if field.hint != ""
-        text field.hint font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+    IdentityChoice(field=field, items=field.options.map(option => PickItem(id=option.id, label=option.label, note="", look=[PickLook(mark=typeMark(icon, (option.id == "" ? usual : option.id)), words="")])), busy=busy, changeValue=changeValue)
 
 component IdentityPreview
   props

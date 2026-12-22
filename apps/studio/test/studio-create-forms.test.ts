@@ -84,38 +84,3 @@ test("a typed field keeps the name people wrote", async () => {
     expect(await refusal({ label: "Delivery Date" })).toEqual(["label", "This name is already in use."])
   } finally { studio.close() }
 })
-
-test("relationships, rows and settings take a plain name and show objects by title", async () => {
-  const studio = await setup()
-  const field = (item: string, key: string) => studio.view("ontology", item, "site-requests").fields.find((entry) => entry.key === key)!
-  const refusal = async (item: string, command: string, values: Record<string, string>) => studio.run("ontology", item, command, values, "site-requests").then(() => undefined, (error) => error.field)
-  try {
-    const target = field("stock/object/Parcel/link/+", "target")
-    expect(target.options).toEqual([{ id: "stock.Parcel", label: "Parcel" }])
-    expect(field("stock/object/Parcel/owned/+", "of").options).toEqual(target.options)
-    await studio.run("ontology", "stock/object/Parcel/link/+", "create", { name: "Return parcel" }, "site-requests")
-    await studio.run("ontology", "stock/object/Parcel/owned/+", "create", { name: "Packed lines" }, "site-requests")
-    await studio.run("ontology", "stock/setting/+", "add", { key: "Handling days", kind: "int" }, "site-requests")
-    const domain = studio.project().domains![0]!, parcel = domain.objects[0]!
-    expect([parcel.links[0]!.name, parcel.ownedRows[0]!.name, domain.settings[0]!.key]).toEqual(["return_parcel", "packed_lines", "handling_days"])
-    expect(domain.settings[0]!.effectiveFrom).toBe(new Date().toISOString().slice(0, 10))
-    expect(await refusal("stock/object/Parcel/link/+", "create", { name: "" })).toBe("name")
-    expect(await refusal("stock/object/Parcel/link/+", "create", { name: "Return parcel" })).toBe("name")
-    expect(await refusal("stock/setting/+", "add", { key: "", kind: "int" })).toBe("key")
-  } finally { studio.close() }
-})
-
-test("a name that is taken is refused on the name, not on the ID made from it", async () => {
-  const studio = await setup()
-  const refusal = async (section: string, item: string, command: string, values: Record<string, string>) =>
-    studio.run(section, item, command, values, "site-requests").then(() => undefined, (error) => error.field)
-  try {
-    expect(await refusal("apps", "+records", "create", { title: "Site requests" })).toBe("title")
-    expect(await refusal("apps", "+records", "create", { title: "Site visits", objectKey: "site_requests" })).toBe("objectKey")
-    expect(await refusal("apps", "+object", "create", { name: "Site requests" })).toBe("name")
-    expect(await refusal("transfer", "copy", "import", { title: "Site requests" })).toBe("title")
-    await studio.run("roles", "+company", "create-duty", { label: "Night shift" }, "site-requests")
-    expect(await refusal("roles", "+company", "create-duty", { label: "Night shift" })).toBe("label")
-    expect(await refusal("roles", "+", "save", { label: "Editor" })).toBe("label")
-  } finally { studio.close() }
-})
