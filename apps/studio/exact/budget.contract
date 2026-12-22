@@ -198,7 +198,7 @@ component BudgetPage
   derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
   derive ask = BudgetAsk(version=(version == "" ? record : version), against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
-  resource plan = previewPlan(base.facts, ask) as shape BudgetView else empty()
+  resource plan = previewBudget(base.facts, ask) as shape BudgetView else empty()
   mutation acted as shape BudgetResult then settle
   derive busy = pending(acted)
   derive open = base.state == "ready" and plan.state == "ready"
