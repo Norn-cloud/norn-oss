@@ -87,10 +87,10 @@ const placeText = (object: GeneratedObject, actions: readonly GeneratedAction[],
   typeof value === "string" && value && isPlace(object, actions, field)
     ? field.values[value] ?? stageLabel(value) : cellText(field, value, values, locale)
 
-function titleOf(object: GeneratedObject, row: CellRow) {
+function titleOf(object: GeneratedObject, row: CellRow, locale?: string) {
   const keys = object.key.length > 1 && object.key.includes(object.title) ? [object.title, ...object.key.filter(key => key !== object.title)] : [object.title]
   const parts = keys.map(key => {
-    const field = object.fields.find(item => item.key === key), text = cellText(field, row.values[key], row.values)
+    const field = object.fields.find(item => item.key === key), text = cellText(field, row.values[key], row.values, locale)
     return text && key !== object.title && field && inner(field.type).kind === "int" ? field.label + " " + text : text
   }).filter(Boolean)
   return parts.join(" · ") || row.id
@@ -101,7 +101,7 @@ const coded = (text: string) => /(^|[-:_])[0-9a-f]{24,}$/i.test(text)
 const unnamed = (object: GeneratedObject, id: string) => opaque(object) || coded(id)
 
 function pickLabel(object: GeneratedObject, row: CellRow, locale: string) {
-  const title = titleOf(object, row)
+  const title = titleOf(object, row, locale)
   if (title === row.id) return title
   if (!unnamed(object, row.id)) return title + " · " + row.id
   let priced = false
@@ -476,12 +476,13 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const apart = (text: string) => text && scope.context.locale?.startsWith("ar") && !/^[\u2066\u2067]/.test(text) ? "\u2068" + text + "\u2069" : text
   const limit = (code: string, answers: Readonly<Record<string, string>>, input: Command["input"]): LimitText | undefined => {
     const changed = action.input.filter(item => row && Object.hasOwn(row.values, item.key) && row.values[item.key] !== input[item.key]).map(item => item.key)
+    const preferred = [...changed, ...action.input.filter(item => !item.money).map(item => item.key)]
     const range = (key: string) => {
       const type = action.input.find(item => item.key === key)?.type
       return type?.kind === "int" ? { lo: BigInt(type.lo ?? Number.MIN_SAFE_INTEGER), hi: BigInt(type.hi ?? Number.MAX_SAFE_INTEGER) } : undefined
     }
     for (const rule of action.limits) {
-      const broken = rule.code === code ? brokenLimit(rule, input, binding => held(binding, answers), changed, range) : null
+      const broken = rule.code === code ? brokenLimit(rule, input, binding => held(binding, answers), preferred, range) : null
       if (!broken) continue
       const target = rule.field && model.objects.find(item => item.type === rule.field!.type)
       const field = target?.fields.find(item => item.key === rule.field!.property)
@@ -612,7 +613,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
   const headed = new Set([...steps.steps ? ["revision"] : [], ...state ? [object.lifecycle?.property ?? "status"] : [], ...amount ? [amountField!.key] : [],
     ...object.fields.filter(field => row.values[field.key] === row.id && !field.technical).map(field => field.key)])
   return {
-    id: row.id, version: row.version, title: titleOf(object, row), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
+    id: row.id, version: row.version, title: titleOf(object, row, context.locale), amount, amountLabel: amount ? amountField!.label : "", coded: unnamed(object, row.id),
     status: state ? stateWord(object, state) : "", tone: toneOf(object, state, attention), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,

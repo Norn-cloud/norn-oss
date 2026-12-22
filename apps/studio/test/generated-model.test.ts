@@ -408,6 +408,8 @@ describe("the resettable demo company", () => {
     expect(started.fields!.find(field => field.key === "unit_cost_minor")).toMatchObject({ kind: "money", unitFrom: "x_ref_supplier" })
     expect(await started.supply!(entered)).toMatchObject({ currency })
     await expect(Promise.resolve().then(() => started.supply!({ ...entered, x_ref_supplier: "" }))).rejects.toThrow("Choose Supplier")
+    const heavy = { ...entered, units: "8000", unit_cost_minor: "5.46", currency }
+    expect(started.limit!("supply.over_limit", heavy, (await started.commandFields!(heavy)).input)).toMatchObject({ value: "$43,680.00", field: "Units", pass: "7,326" })
     const own = pages.find(entry => entry.page.source === "supply.Supplier")!
     const from = (await own.adapter.load({ actor: "user:sam", roles: ["supply_buyer"], practice: true, clock, read: async type => type === "supply.Supplier" ? suppliers : rows })).rows[0]!
     const offer = from.offers.find(item => item.action === "supply.create")!
