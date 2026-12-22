@@ -35,6 +35,7 @@ export function checkSources(project:Blueprint,sources:readonly SourceModule[]) 
 }
 
 export function describeSources(target:Target,sources:readonly SourceModule[]):InstalledModule[] {
+  const types=new Set<string>()
   if (!sources.length) return []
   const staging=mkdtempSync(join(tmpdir(),"norn-source-"))
   try {
@@ -53,27 +54,52 @@ export function describeSources(target:Target,sources:readonly SourceModule[]):I
       const namespace=rootOf(artifact.artifactId), held=roles.get(namespace)
       if (!held) throw Error("The installed source declares "+artifact.artifactId+", but no installed module owns the name "+namespace+".")
       found.add(namespace)
+      if (artifact.artifactId.endsWith(".entity")) types.add(artifact.artifactId.slice(0,-7))
       const access=record(extensions) && record(extensions.access) ? extensions.access : {}
       for (const role of [...names(access.roles),...record(access.grants) ? Object.keys(access.grants) : [],...record(access.reveal) ? Object.keys(access.reveal) : []]) held.add(role)
     }
     return sources.map(module=>{
       const namespace=namespaceOf(module)
       if (!found.has(namespace)) throw Error("The installed module "+namespace+" does not declare its own name.")
-      return {namespace,digest:hash(module.source),roles:[...roles.get(namespace)!].sort()}
+      return {namespace,digest:hash(module.source),roles:[...roles.get(namespace)!].sort(),types:[...types].filter(type=>rootOf(type)===namespace).sort()}
     })
   } finally { rmSync(staging,{recursive:true,force:true}) }
 }
+
+function mentions(value:unknown,visit:(id:string)=>void) {
+  if (typeof value==="string") for (const [id] of value.matchAll(/\b[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9]*\b/g)) visit(id)
+  else if (Array.isArray(value)) for (const item of value) mentions(item,visit)
+  else if (record(value)) for (const item of Object.values(value)) mentions(item,visit)
+}
+
+export function moduleUses(project:Blueprint) {
+  const uses:{part:string;id:string}[]=[]
+  for (const domain of project.domains ?? []) {
+    for (const object of domain.objects) mentions(object,id=>uses.push({part:object.title || plainName(object.name),id}))
+    for (const declaration of domain.declarations) mentions(declaration.spec,id=>uses.push({part:plainName(declaration.id),id}))
+  }
+  for (const object of project.objects) for (const id of Object.values(object.bindings)) uses.push({part:object.name,id})
+  return uses
+}
+
+const listed = (parts:string[]) => [...new Set(parts)].join(", ")
 
 export function installModules(live:Blueprint,modules:InstalledModule[],firstRoles:FirstRoles,people:readonly {id:string}[]):Blueprint | undefined {
   const before=live.modules ?? []
   if (isDeepStrictEqual(before,modules)) return
   const known=new Map(before.map(module=>[module.namespace,module]))
   for (const {namespace} of before) if (!modules.some(module=>module.namespace===namespace))
-    throw Error("Keep the installed module "+namespace+". Its records and roles are in use in this workspace.")
+{
+    const roles=new Set(known.get(namespace)!.roles)
+    const parts=listed(moduleUses(live).filter(use=>rootOf(use.id)===namespace || roles.has(use.id)).map(use=>use.part))
+    throw Error("Keep the installed module "+namespace+". "+(parts ? "These Studio parts use it: "+parts+"." : "Its records stay in this workspace."))
+  }
   const project=structuredClone(live)
   const was=new Set(before.flatMap(module=>module.roles)), now=new Set(modules.flatMap(module=>module.roles))
-  const bound=new Set(project.objects.flatMap(object=>Object.values(object.bindings)))
-  const gone=new Set([...was].filter(role=>!now.has(role) && !bound.has(role)))
+  const gone=new Set([...was].filter(role=>!now.has(role)))
+  const namespaces=new Set(modules.map(module=>module.namespace)), types=new Set(modules.flatMap(module=>module.types))
+  const broken=moduleUses(live).filter(use=>gone.has(use.id) || (namespaces.has(rootOf(use.id)) && use.id.includes(".") && !types.has(use.id)))
+  if (broken.length) throw Error("The updated source no longer has "+listed(broken.map(use=>use.id))+". These Studio parts use it: "+listed(broken.map(use=>use.part))+".")
   project.modules=modules
   project.duties=project.duties.filter(duty=>!gone.has(duty.id))
   project.assignments=project.assignments.filter(grant=>!gone.has(grant.duty))

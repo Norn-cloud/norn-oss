@@ -56,6 +56,7 @@ export type StudioHost = {
   native: NativeRequest
   financePolicy: FinancePolicyReader
   current: () => Promise<boolean>
+  install: () => Promise<void>
   test: TestSession
 }
 
@@ -96,7 +97,7 @@ function preview(f: Form, ctx: Context, {store,test}: StudioHost, app: AppDesign
   },"quiet")
 }
 
-function releases(f: Form, {project,people,editor}: Context, {store,native,current,test}: StudioHost) {
+function releases(f: Form, {project,people,editor}: Context, {store,native,current,test,install}: StudioHost) {
   const live = store.active()
   const history = store.history(f.panel.item)
   const review = store.reviewed(editor.id,test.impact.binding)
@@ -159,6 +160,16 @@ function releases(f: Form, {project,people,editor}: Context, {store,native,curre
     f.panel.review = review.digest
     f.panel.releaseGroups = [...review.groups,releaseGroup("Definition receipt",[review.plan.receiptSha256],"receipt")]
   } else f.heading("Draft changes","Review the current definition set and access changes before publishing.")
+  const refused = store.refusedInstall()
+  if (refused) {
+    f.note("An updated source is waiting. This workspace keeps running release " + live.revision + ". " + refused)
+    if (editor.publish) f.action("install","Try the update again",async () => {
+      await install()
+      const reason = store.refusedInstall()
+      if (reason) throw Error(reason)
+      return {readOnly:true,restart:true,message:"The updated source is installed."}
+    },"quiet")
+  }
   if (saved && !review && !stale) f.panel.releaseGroups = store.draftGroups(editor.id,project)
   if (saved && !stale) for (const app of project.apps) if (app.examples?.length)
     f.action("cases/"+app.id,"Inspect tests · "+app.title,()=>({app:app.id,section:"scenarios",item:"saved",readOnly:true,message:""}),"quiet")

@@ -20,7 +20,7 @@ import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
 import { openStudioStore } from "./studio-store.ts"
-import { namespaceOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
+import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
 import type { ReportCatalog } from "./installed-reports.ts"
@@ -282,7 +282,6 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       },
     }
   }
-  const installed=sources.map(namespaceOf)
   function context(session: StudioSession) {
     const member = people.find(p => p.id === session.user.id)
     if (!member) return null
@@ -304,7 +303,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const visible=assigned.pages.map(page=>projectWidgets(page,view=>allowed("/v1/views/"+view)))
     const viewPages=test ? [] : store.reportPages(roles)
     const members=people.map(member=>({...member,roles:assignedRoles(blueprint,member.id)}))
-    return { person,roles,editor,assignees,members,modules:installed,catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
+    return { person,roles,editor,assignees,members,modules:[...(blueprint.modules ?? []).map(module=>module.namespace),...(blueprint.domains ?? []).map(domain=>rootOf(domain.namespace))],catalog:assigned.catalog,pages:visible,viewPages,allowed,timezone,
       revision:release,testing:!!test,origin:test?.origin ?? origin }
   }
   async function handle(session: StudioSession, url: URL, body: Uint8Array | undefined, current: () => Promise<boolean>) {
@@ -313,7 +312,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
-    const view = studioEditor({dir,editor,people,store,current,test,native:admitted,financePolicy:store.financePolicy},
+    const view = studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy},
       {app:param("app"),section:param("section"),item:param("item")})
     if (!body) return view.panel
     let command

@@ -71,6 +71,7 @@ export function allowedEndpoints(project:Blueprint,roles:string[],readPolicy:Fin
   const modules=new Set((project.modules ?? []).filter(module=>module.roles.some(role=>assigned.has(role))).map(module=>module.namespace))
   for (const domain of project.domains ?? []) {
     if (!domain.readerRoles?.some(role=>assigned.has(role))) continue
+    modules.add(domain.namespace.split(".")[0]!)
     for (const declaration of domain.declarations) if (declaration.kind==="action")
       actions.add(domain.namespace+"."+declaration.id)
   }
