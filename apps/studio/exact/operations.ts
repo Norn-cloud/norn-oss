@@ -5,7 +5,7 @@ import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboar
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
-import { deskIcon, record, withGenerated, workSession, type Send } from "./work-session.ts"
+import { deskIcon, deskMark, record, withGenerated, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
 export function sessionOwner(pin: string) {
@@ -87,8 +87,6 @@ function scope(data: unknown) {
 
 type Profile = Awaited<ReturnType<typeof readProfile>>["profile"]
 
-const templateMarks:Partial<Record<string,AppMark>> = {receivables:"collections","cash-count":"treasury"}
-
 async function workEntry(send: Send, profile: Profile, data: Record<string,unknown>, sample: boolean, accountUrl: string, locale: string) {
   const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, appPin:profile.pin }
   const designer = !!profile.org && data.studio === true
@@ -103,7 +101,8 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
     const generated = active.generatedApps.find(app => app.id === id)
     if (generated) return {id,title,accent,view:"",initialFilter:generated.initialFilter,app:generated.app,icon:generated.icon}
     const design = active.designs.find(d => d.id === id), place = design?.space ?? "Finance", app = "desk-" + place.toLowerCase().replaceAll(/[^\p{L}\p{N}]+/gu,"-")
-    desks.set(app,{label:active.say(place),icon:desks.get(app)?.icon || templateMarks[design?.kind ?? id] || ""})
+    const held = desks.get(app)?.icon ?? "app"
+    desks.set(app,{label:active.say(place),icon:held === "app" ? deskMark(active.designs,id) : held})
     return {id,title,accent,view:"",initialFilter:design?.initialFilter ?? "attention",app,icon:deskIcon(active.designs,id)}
   })]
   const first = active.spaces[0]?.id ?? "work"

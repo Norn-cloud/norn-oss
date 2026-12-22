@@ -225,7 +225,7 @@ test("an ended session asks for sign-in, and only a lost read says the records a
   expect(await gate(answer(503))).toBe("")
   expect(await gate(async () => { throw new TypeError("offline") })).toBe("")
   expect(await gate(async () => Response.json(me))).toBe("")
-  expect(await gate(async () => Response.json({ ...me,sessionPin:"changed" }))).toBe("changed")
+  expect(await gate(async () => Response.json({ ...me,sessionPin:"changed" }))).toBe("updated")
   expect(await gate(async () => Response.json({ ...me,organization:null,principal:undefined }))).toBe("changed")
 })
 

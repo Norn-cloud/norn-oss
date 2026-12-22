@@ -399,7 +399,8 @@ component Designer
   derive withDirectory = directory and !compact
   derive listTitle = ontology ? modelTerm(panel.title) : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title
   derive listGroup = ontology ? modelTerm(panel.group) : panel.group
-  derive named = listTitle != pageName or panel.group == panel.title or panel.section == "apps"
+  derive named = listTitle != pageName
+  derive silent = !named and panel.group == panel.title
   derive heading = panel.section == "access" ? t("Access") : panel.section == "roles" ? t("Roles") : panel.section == "rules" ? ruleTerm(panel.title) : panel.title
   derive fullHeight = withDirectory or splitCanvas or (sheeted and !compact)
   derive modified = edited.filter(f => !f.key.startsWith("try.") and f.value != priorValue(panel.fields.at(f.index))).length > 0
@@ -738,7 +739,7 @@ component Designer
           column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
             @media (max-width: 819px)
               padding-top="env(safe-area-inset-top)"
-            PageHead(title=pageName, note="", level=(mobileCanvas or (heading == pageName and !fullHeight and !ontology and !sheeted) ? 1 : 2), testing="", manageTest=retry)
+            PageHead(title=pageName, note="", level=(mobileCanvas or (withDirectory and silent) or (heading == pageName and !fullHeight and !ontology and !sheeted) ? 1 : 2), testing="", manageTest=retry)
               if panel.apps.length > 0
                 button class=StudioLink press=toggleApps disabled=busy aria-expanded=showApps aria-label=(t("Choose app") + " · " + title) testId="studio-app-switch" padding="5px 9px" gap="space.sm" min-width=0 flex="0 1 auto"
                   text title font="type.row" color="ink.muted" min-width=0 text-align="start" overflow-wrap="anywhere"
@@ -888,10 +889,12 @@ component Designer
                                   FlowCanvas(graph=graph, pick=pickItem, compact=compact, screenWidth=screenWidth, screenHeight=screenHeight, canvasWidth=(compact ? screenWidth - 34 : max(200, editorWidth - inspectorWidth - 10)), canvasHeight=(compact ? max(300,min(650,screenHeight - 392)) : max(200, graphHeight)))
                       else if !sheeted and (!ontology or !compact or modelPane == "outline")
                         column width=(compact ? "100%" : ontology ? 244 : editorWidth > 1140 ? 322 : 273) flex-shrink=0 gap=0 min-width=0 min-height=0 box-sizing="border-box" overflow=(compact ? "visible" : "auto") padding=(compact ? 0 : "0 0 18px")
-                          if withDirectory
+                          if withDirectory and (!silent or modelling or panel.caption != "")
                             row align-items="center" gap=8 padding="17px 19px" min-height=24
                               if named
                                 text listTitle font="type.strong" flex=1 overflow-wrap="break-word" role="heading" aria-level=1
+                              else if silent
+                                view flex=1
                               else
                                 text listGroup font="type.meta" color="ink.muted" flex=1 overflow-wrap="break-word" role="heading" aria-level=1 aria-label=`${listTitle} · ${listGroup}`
                               if modelling

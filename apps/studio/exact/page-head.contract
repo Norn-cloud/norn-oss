@@ -109,7 +109,7 @@ component PageHead
         row role="heading" aria-level=level testId=`page-title-${selected}` min-width=0 max-width="100%"
           if titled
             HeadMenu(icon="", title=title, note=note, label=(note == "" ? t("{name}, choose a page", name=title) : `${t("{name}, choose a page", name=title)}. ${note}`), on=false, tid="page-menu")
-              SpacePages(space="menu", pins=pins, open=open, headed=false, counts=counts, selected=selected, pick=openPage)
+              SpacePages(space="menu", pins=pins, open=open, headed=false, counts=counts, selected=selected, raised=true, pick=openPage)
           else
             text title font="type.strong" overflow-wrap="break-word"
         if note != "" and !titled
