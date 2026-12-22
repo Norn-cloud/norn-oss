@@ -46,6 +46,7 @@ export const offered = {
   TwoMarks: "Record figure; the generated record detail takes it next",
   DateLine: "Record figure; the generated record detail takes it next",
   FigureValue: "Record figure; the generated record detail takes it next",
+  FigureSays: "Record figure; the generated record detail takes it next",
   FigureMark: "Record figure; the generated record detail takes it next",
   Timeline: "Shared time line; Activity and record history take it next",
   TimelineHead: "Shared time line; Activity and record history take it next",
