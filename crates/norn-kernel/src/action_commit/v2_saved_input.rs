@@ -164,9 +164,9 @@ impl SavedInputPolicy {
     }
 }
 
-fn mentioned<'a>(
+fn mentioned(
     value: &JsonValue,
-    names: &BTreeMap<&str, BTreeSet<&'a ObjectTypeName>>,
+    names: &BTreeMap<&str, BTreeSet<&ObjectTypeName>>,
     out: &mut BTreeSet<ObjectTypeName>,
 ) {
     match value {

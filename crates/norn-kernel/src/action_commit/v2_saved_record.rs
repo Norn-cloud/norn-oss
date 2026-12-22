@@ -55,12 +55,10 @@ impl SavedRecord {
         policy: Option<&SavedInputPolicy>,
     ) -> Protections {
         match self {
-            Self::ActionCall => ActionCallRecord::from_values(values)
-                .map(|call| {
-                    let flow = policy.and_then(|policy| policy.flow(&call.action_id));
-                    saved_call_protections(&call, flow)
-                })
-                .unwrap_or_default(),
+            Self::ActionCall => ActionCallRecord::from_values(values).map_or_default(|call| {
+                let flow = policy.and_then(|policy| policy.flow(&call.action_id));
+                saved_call_protections(&call, flow)
+            }),
             Self::OwnedRows => owned_rows(values, policy.is_some()),
             Self::FunctionCommand => BTreeMap::from([("state", command_state(values))]),
             Self::RuleRun => BTreeMap::new(),

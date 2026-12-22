@@ -33,10 +33,33 @@ pub(crate) fn fixture(key: &SigningKey) -> (String, Policies) {
     m.insert("scope".into(), json!(sc));
     (b.to_string(), pol)
 }
+fn installed_action() -> Result<Value, Box<dyn std::error::Error>> {
+    let authoring: Value = from_str(COMPILED)?;
+    let action = authoring
+        .pointer("/definitions/6/payload")
+        .ok_or("reconcile_count")?;
+    let id = "treasury.reconcile_count";
+    Ok(json!({
+        "irVersion": "0.1", "artifactId": format!("{id}.action"), "kind": "action",
+        "namespace": "treasury", "name": format!("{id}.action"), "version": "1.0.0",
+        "lifecycle": "draft", "scope": {}, "dependencies": [],
+        "provenance": {"source": "system"},
+        "payload": {
+            "actionId": id, "idempotent": false, "ledgered": true,
+            "inputSchema": {"type": "object"}, "outputSchema": {"type": "object"},
+            "scopeRequired": [],
+            "writes": [{"change": "created", "entityKind": "treasury.CashCount"}],
+            "extensions": {"norn.v2/1.0.0": {"refusals": [], "action": action}}
+        }
+    }))
+}
+
 pub(crate) fn seeded() -> Result<Cell, Box<dyn std::error::Error>> {
     let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
     defs.extend(from_str::<Vec<ObjectTypeDef>>(TYPES)?);
-    let cs = String::from_utf8(RuntimeValue::from_json_text(SET)?.canonical_json()?)?;
+    let mut set: Vec<Value> = from_str(SET)?;
+    set.push(installed_action()?);
+    let cs = String::from_utf8(RuntimeValue::from_json(json!(set))?.canonical_json()?)?;
     let model = Model::from_definitions(&defs, &[])?;
     let mut store = HostStore::open_in_memory(model.clone())?;
     let i = json!({"canonicalSet": cs, "receiptSha256": "treasury", "diff": {}, "installedAt": 1});

@@ -11,10 +11,7 @@ use super::lineage::{
     DAY_MS, FieldChanges, History, Pin, Trail, WINDOW, calendar_day, recorded_calls,
     revealed_markings, withheld_fields, written_calls,
 };
-use super::{
-    Cursor, ObjectAccess, Population, ReadCapability, continued, locked, mapped, not_found,
-    permitted, row_readable,
-};
+use super::{Cursor, ObjectAccess, Population, continued, locked, mapped, not_found};
 use crate::authz::{ReadRequest, read_denied};
 use crate::host::DevHost;
 use crate::object_query::cursor_invalid;
