@@ -48,6 +48,7 @@ async function boundedBytes(request: Request, limit: number) {
 export type OperationsHostUser = {
   id: string
   name: string
+  note?: string
   workspaceRoles: Record<string, string[]>
 }
 

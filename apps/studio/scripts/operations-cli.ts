@@ -41,13 +41,13 @@ type WorkspaceSpec = { id: string; name: string; environmentId: string; practice
 type Config = { users: OperationsHostUser[]; workspaces: WorkspaceSpec[] }
 
 function sample(adapters:ReturnType<typeof installedAdapters>): Config {
-  const members: [string,string,string[]][] = [
-    ["sam","Sam",["collector","cashier"]],
-    ["kim","Kim",["reviewer","supervisor"]],
+  const members: [string,string,string,string[]][] = [
+    ["sam","Sam","record",["collector","cashier"]],
+    ["kim","Kim","review",["reviewer","supervisor"]],
   ]
   return {
-    users: [...members.map(([id,name,roles]) => ({ id, name,
-      workspaceRoles: { practice: roles, connected: roles } })),{id:"alex",name:"Alex",workspaceRoles:{}}],
+    users: [...members.map(([id,name,note,roles]) => ({ id, name, note,
+      workspaceRoles: { practice: roles, connected: roles } })),{id:"alex",name:"Alex",note:"build",workspaceRoles:{}}],
     workspaces: [
       { id: "practice", name: "Juniper Foods", environmentId: "local", practice: true, apps: adapters.map(a => a.id) },
       { id: "connected", name: "Empty sample", environmentId: "local", practice: false, apps: adapters.map(a => a.id) },
