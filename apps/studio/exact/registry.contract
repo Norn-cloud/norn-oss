@@ -928,8 +928,9 @@ fn recentKey(area: string, page: string): string = `${area.length}:${area}${page
 
 fn namesItself(pin: Applet, items: Choice[]): bool = items.filter(item => pin.pageIds.includes(item.id) and navTerm(item.label, item.owner).trim().toLowerCase() == navTerm(pin.label, pin.id).trim().toLowerCase()).length > 0
 
-fn wideWord(word: string): bool = word.length + word.toLowerCase().split("m").length + word.toLowerCase().split("w").length > 13
-fn tileWidth(names: string[]): string = names.filter(name => name.length > 24 or name.split(" ").filter(word => wideWord(word)).length > 0).length > 0 ? "48%" : "31%"
+fn drawnLength(text: string): number = text.length + text.toLowerCase().split("m").length + text.toLowerCase().split("w").length - 2
+fn inTwoLines(name: string, limit: number): bool = name.split(" ").filter((word, i) => drawnLength(name.split(" ").slice(0, i + 1).join(" ")) <= limit and drawnLength(name.split(" ").slice(i + 1).join(" ")) <= limit).length > 0
+fn tileWidth(names: string[]): string = names.filter(name => !inTwoLines(name, 11)).length > 0 ? "48%" : "31%"
 
 component SpaceRail
   props
@@ -1048,10 +1049,10 @@ component SpaceRail
             row flex-direction=(narrow ? "column" : "row") flex-wrap="wrap" gap="space.xs" padding="0 0 8px"
               for pin in pins key=pin.id
                 button class=Favorite position="relative" press=openPage(pin.home) aria-current=(!pin.pageIds.includes(destination) ? "false" : pin.pageIds.length == 1 ? "page" : "true") testId=`pin-${space}-${pin.id}` aria-label=t("Open {name}", name=navTerm(pin.label, pin.id)) aria-describedby=(pin.badge != "" ? `badge-${space}-${pin.id}` : "") title=navTerm(pin.label, pin.id)
-                  width=(narrow ? "100%" : tile) min-height=(narrow ? "segment.compact" : "rail.tileHeight") justify-content=(narrow ? "center" : "flex-start") padding=(narrow ? "0px" : "space.sm") padding-inline="space.hair" background-color=(pin.pageIds.includes(destination) ? "rail.current" : "rail.wash") box-shadow=(pin.pageIds.includes(destination) ? "shadow.control" : "none")
+                  width=(narrow ? "100%" : inTwoLines(navTerm(pin.label, pin.id), 17) ? tile : "100%") min-height=(narrow ? "segment.compact" : "rail.tileHeight") justify-content=(narrow ? "center" : "flex-start") padding=(narrow ? "0px" : "space.sm") padding-inline="space.hair" background-color=(pin.pageIds.includes(destination) ? "rail.current" : "rail.wash") box-shadow=(pin.pageIds.includes(destination) ? "shadow.control" : "none")
                   PinMark(pin=pin)
                   if !narrow
-                    text navTerm(pin.label, pin.id) font="type.meta" color=(pin.pageIds.includes(destination) ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0 line-clamp=2 overflow-wrap="anywhere" hyphens="auto"
+                    text navTerm(pin.label, pin.id) font="type.meta" color=(pin.pageIds.includes(destination) ? "ink.primary" : "space.caption") text-align="center" width="100%" min-width=0 overflow-wrap="anywhere"
                   if pin.badge != ""
                     row position="absolute" top=(narrow ? 0 : 5) inset-inline-end=(narrow ? 0 : 5) padding="0 5px" background-color="action.fill" border-radius="radius.pill"
                       text pin.badge id=`badge-${space}-${pin.id}` aria-label=t("{count} open", count=pin.badge) font="type.meta" color="action.text"

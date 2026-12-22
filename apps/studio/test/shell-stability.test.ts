@@ -215,8 +215,9 @@ test("on a phone, tabs that do not fit scroll on one track and hold the chosen o
   expect(pills).not.toContain("flex-wrap")
 })
 
-test("a sidebar tile shows its name, in two lines at most, three across unless a word is too long", () => {
+test("a sidebar tile is as wide as its whole name needs, and never cuts it", () => {
   const registry = read("registry.contract")
-  expect(registry).toContain("derive tile = tileWidth(pins.map(pin => navTerm(pin.label, pin.id)))")
-  expect(registry).toMatch(/PinMark\(pin=pin\)\n\s+if !narrow\n\s+text navTerm\(pin\.label, pin\.id\).* line-clamp=2 /)
+  expect(registry).toContain("width=(narrow ? \"100%\" : inTwoLines(navTerm(pin.label, pin.id), 17) ? tile : \"100%\")")
+  const [name] = /PinMark\(pin=pin\)\n\s+if !narrow\n\s+text navTerm\(pin\.label, pin\.id\).*/.exec(registry)!
+  expect(name).not.toMatch(/line-clamp|overflow="|ellipsis|nowrap/)
 })
