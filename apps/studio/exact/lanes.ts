@@ -7,14 +7,17 @@ export type LaneInput = { id: string; label: string; mark: IdentityMark }
 export type LaneMarkInput = { id: string; lane: string; at: number; title: string; detail: string; mark: IdentityMark; refused: boolean }
 export type LaneBarInput = { id: string; lane: string; label: string; tone: string; start: number | null; end: number | null }
 export type LaneStop = {
-  key: string; lane: number; at: number; id: string; kind: "mark" | "group" | "bar"; x: number; width: number; from: number; to: number; ids: string[]; title: string; detail: string; when: string
+  key: string; lane: number; at: number; id: string; kind: "mark" | "group" | "bar" | "stages"; x: number; width: number; from: number; to: number; ids: string[]; title: string; detail: string; when: string
   count: number; hours: number; minutes: number; mark: IdentityMark; tone: string; refused: number; unknown: boolean; running: boolean; before: boolean; after: boolean
 }
 export type Lane = LaneInput & { stops: LaneStop[] }
 export type LanesData = { ready: boolean; more: number; now: number; first: string; last: string; lanes: Lane[] }
 
 const laneLimit = 12
-const joinWithin = 3
+const markWidth = 32
+const barWidth = 8
+const usualWidth = 860
+const trackShare = 0.7
 const hourMs = 3600000
 const two = (value: number) => String(value).padStart(2, "0")
 const round = (value: number) => Number(value.toFixed(3))
@@ -23,10 +26,30 @@ function unique(items: readonly { id: string }[], what: string) {
   if (items.some(item => !item.id) || new Set(items.map(item => item.id)).size !== items.length) throw TypeError("Lane ids must be unique among " + what)
 }
 
-export function laneData(input: { lanes: readonly LaneInput[]; marks: readonly LaneMarkInput[]; bars: readonly LaneBarInput[]; more: number; from: number; to: number; now: number; locale: string }): LanesData {
+function joinBars(bars: LaneStop[], narrow: number, joinWithin: number, between: (a: number, b: number) => string): LaneStop[] {
+  const alone = (bar: LaneStop) => bar.width >= narrow || bar.unknown || bar.running
+  const groups: { bars: LaneStop[]; end: number }[] = []
+  for (const bar of bars.filter(bar => !alone(bar)).sort((a, b) => a.x - b.x || a.from - b.from)) {
+    const open = groups.at(-1), end = bar.x + bar.width
+    if (open && Math.max(open.end, end) - open.bars[0]!.x < joinWithin) { open.bars.push(bar); open.end = Math.max(open.end, end) }
+    else groups.push({ bars: [bar], end })
+  }
+  return [...bars.filter(alone), ...groups.map(({ bars, end }): LaneStop => {
+    const one = bars[0]!
+    if (bars.length === 1) return one
+    const from = Math.min(...bars.map(bar => bar.from)), to = Math.max(...bars.map(bar => bar.to))
+    return { ...one, key: "stages:" + one.id, id: "", kind: "stages", width: round(end - one.x), from, to, ids: bars.map(bar => bar.id), title: "", when: between(from, to), count: bars.length, hours: 0, minutes: 0,
+      tone: bars.every(bar => bar.tone === one.tone) ? one.tone : "neutral", before: bars.some(bar => bar.before), after: bars.some(bar => bar.after) }
+  })]
+}
+
+export function laneData(input: { lanes: readonly LaneInput[]; marks: readonly LaneMarkInput[]; bars: readonly LaneBarInput[]; more: number; from: number; to: number; now: number; locale: string; width?: number }): LanesData {
   const { from, to, now, locale } = input
   if (![from, to, now].every(Number.isFinite) || from >= to) throw RangeError("Lanes need an ordered period")
   if (input.lanes.length > laneLimit) throw RangeError("Lanes show at most " + laneLimit + " rows")
+  const width = input.width ?? usualWidth
+  if (!Number.isFinite(width) || width <= 0) throw RangeError("Lanes need the width they are drawn in")
+  const share = (size: number) => Math.min(25, size / (width * trackShare) * 100), joinWithin = share(markWidth), narrow = share(barWidth)
   if (!Number.isSafeInteger(input.more) || input.more < 0) throw RangeError("The lanes left out need a count")
   unique(input.lanes, "lanes")
   unique(input.marks, "marks")
@@ -55,7 +78,8 @@ export function laneData(input: { lanes: readonly LaneInput[]; marks: readonly L
     if (mark.at >= from && mark.at <= to) own.marks.push(mark)
   }
   let any = false
-  const lanes = [...rows.values()].map(({ lane, marks, bars }, index): Lane => {
+  const lanes = [...rows.values()].map(({ lane, marks, bars: every }, index): Lane => {
+    const bars = joinBars(every, narrow, joinWithin, between), drawn = (stop: LaneStop) => stop.kind === "bar" || stop.kind === "stages" ? 0 : 1
     marks.sort((a, b) => a.at - b.at)
     const groups: LaneMarkInput[][] = []
     for (const mark of marks) {
@@ -70,7 +94,7 @@ export function laneData(input: { lanes: readonly LaneInput[]; marks: readonly L
         mark: !single ? noMark : sameMark(one.mark, lane.mark) ? { ...one.mark, initials: "", picture: "" } : one.mark, tone: "neutral", refused: group.filter(mark => mark.refused).length, unknown: false, running: false, before: false, after: false }
     })
     any ||= stops.length + bars.length > 0
-    return { ...lane, stops: [...bars, ...stops].sort((a, b) => a.x - b.x || (a.kind === "bar" ? 0 : 1) - (b.kind === "bar" ? 0 : 1)).map((stop, at) => ({ ...stop, lane: index, at })) }
+    return { ...lane, stops: [...bars, ...stops].sort((a, b) => a.x - b.x || drawn(a) - drawn(b)).map((stop, at) => ({ ...stop, lane: index, at })) }
   })
   if (!any) return { ready: false, more: 0, now: -1, first: "", last: "", lanes: [] }
   const hours = to - from <= 48 * hourMs

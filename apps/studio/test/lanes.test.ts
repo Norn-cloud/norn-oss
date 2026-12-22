@@ -42,3 +42,19 @@ test("a mark that repeats its own lane keeps the colour and leaves the name to t
   const own = laneData({ ...base, lanes: [{ id: "a", label: "Mona Adel", mark: mona }], marks: [mark("m", time(3))] }).lanes[0]!
   expect([own.mark.initials, own.stops[0]!.mark.initials, own.stops[0]!.mark.tone]).toEqual(["MA", "", mona.tone])
 })
+
+test("stages too narrow to see join into one that opens its own time, and a wide or running one stays", () => {
+  const drawn = stops({ bars: [bar("a", time(2), time(2, 1)), bar("b", time(2, 1), time(2, 3), { tone: "indigo" }), bar("c", time(2, 3), time(2, 4)), bar("wide", time(3), time(5)), bar("far", time(6), time(6, 1)), bar("now", time(8, 23), null)] })
+  expect(drawn.map(stop => [stop.kind, stop.id, stop.count])).toEqual([["stages", "", 3], ["bar", "wide", 1], ["bar", "far", 1], ["bar", "now", 1]])
+  expect(drawn[0]).toMatchObject({ ids: ["a", "b", "c"], from: time(2), to: time(2, 4), tone: "neutral", when: "2 Dec 2026, 00:00 – 04:00" })
+})
+
+test("the number drawn depends on the width and not on the number of stages", () => {
+  const many = (n: number) => stops({ bars: Array.from({ length: n }, (_, i) => bar("s" + i, time(1) + i * (864000000 / n), time(1) + (i + 0.9) * (864000000 / n))) })
+  expect(many(5000).reduce((sum, stop) => sum + stop.count, 0)).toBe(5000)
+  expect([many(500).length < 60, many(5000).length < 60]).toEqual([true, true])
+  const phone = laneData({ ...base, width: 300, marks: [mark("a", time(3)), mark("b", time(4))] }).lanes[0]!.stops
+  expect(phone.map(stop => stop.count)).toEqual([2])
+  expect(stops({ marks: [mark("a", time(3)), mark("b", time(4))] }).map(stop => stop.count)).toEqual([1, 1])
+  expect(() => laneData({ ...base, width: 0 })).toThrow("the width they are drawn in")
+})

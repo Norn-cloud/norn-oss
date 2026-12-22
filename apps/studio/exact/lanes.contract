@@ -53,7 +53,9 @@ fn hoursWord(n: number, lang: string): string = counted(n, lang, t("1 hour"), t(
 fn daysWord(n: number, lang: string): string = counted(n, lang, t("1 day"), t("2 days"), t("days (few)"), t("days (many)"), t("days"))
 fn minutesWord(n: number, lang: string): string = counted(n, lang, t("1 minute"), t("2 minutes"), t("minutes (few)"), t("minutes (many)"), t("minutes"))
 fn lasted(s: LaneStop, lang: string): string = s.kind != "bar" or s.unknown ? "" : t("For") + " " + [s.hours >= 24 ? daysWord(floor(s.hours / 24), lang) : "", s.hours % 24 > 0 ? hoursWord(s.hours % 24, lang) : "", s.hours < 24 and (s.minutes > 0 or s.hours == 0) ? minutesWord(s.minutes, lang) : ""].filter(part => part != "").join(" " + t("and") + " ")
-fn stopTitle(s: LaneStop, lang: string): string = s.kind == "group" ? countWord(s.count, lang) : s.title
+fn stagesWord(n: number, lang: string): string = counted(n, lang, t("1 stage"), t("2 stages"), t("stages (few)"), t("stages (many)"), t("stages"))
+fn barred(s: LaneStop): bool = s.kind == "bar" or s.kind == "stages"
+fn stopTitle(s: LaneStop, lang: string): string = s.kind == "stages" ? stagesWord(s.count, lang) : s.kind == "group" ? countWord(s.count, lang) : s.title
 fn stopFacts(s: LaneStop, lang: string): string = [s.unknown ? t("Start not known") : "", s.unknown and s.when != "" ? t("Until") + " " + s.when : s.when, lasted(s, lang), s.running ? t("Still running") : "", s.detail].filter(part => part != "").join(" · ")
 fn stopRefused(s: LaneStop, lang: string): string = s.refused == 0 ? "" : s.kind == "group" ? refusedWord(s.refused, lang) : t("Refused")
 fn stopSpoken(s: LaneStop, lang: string): string = [stopTitle(s, lang), stopRefused(s, lang), stopFacts(s, lang)].filter(part => part != "").join(", ")
@@ -94,7 +96,7 @@ component Lanes
     active = ""
   action open(s: LaneStop)
     active = s.key
-    act(LaneEvent(kind=(s.kind == "group" ? "range" : "open"), id=s.id, from=s.from, to=s.to))
+    act(LaneEvent(kind=(s.kind == "group" or s.kind == "stages" ? "range" : "open"), id=s.id, from=s.from, to=s.to))
   action go(stops: LaneStop[], at: number)
     match first(stops.slice(max(0, min(stops.length - 1, at)), max(0, min(stops.length - 1, at)) + 1))
       case some(s)
@@ -144,7 +146,7 @@ component Lanes
           :focus-visible
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           for l, i in data.lanes key=l.id
-            row role="group" aria-label=l.label height="segment.compact" padding-top=(l.stops.filter(s => s.kind == "bar").length > 0 ? "space.lg" : "0px") align-items="center" gap="space.lg" padding-inline-end="space.xl" min-width=0 border-top-width=(i == 0 ? "0px" : "space.hair") border-top-style="solid" border-top-color="line.hairline" testId=`${tid}-lane-${l.id}`
+            row role="group" aria-label=l.label height="segment.compact" padding-top=(l.stops.filter(s => barred(s)).length > 0 ? "space.lg" : "0px") align-items="center" gap="space.lg" padding-inline-end="space.xl" min-width=0 border-top-width=(i == 0 ? "0px" : "space.hair") border-top-style="solid" border-top-color="line.hairline" testId=`${tid}-lane-${l.id}`
               row flex="0 0 30%" max-width="rail.wide" min-width=0 max-height="100%" gap="space.sm" align-items="center" aria-hidden=true
                 if hasMark(l.mark)
                   Identity(mark=l.mark, size="small")
@@ -154,7 +156,7 @@ component Lanes
                 if data.now >= 0
                   view position="absolute" top=0 bottom=0 inset-inline-start=`${data.now}%` width="space.hair" background-color="ink.faint" aria-hidden=true
                 for s in l.stops key=s.key
-                  if s.kind == "bar"
+                  if barred(s)
                     LaneBar(stop=s, chosen=(selected != "" and s.ids.includes(selected)), active=(active == s.key), rtl=rtl, lang=page.lang, pick=pick, press=open, tid=tid)
                   else
                     LaneMark(stop=s, chosen=(selected != "" and s.ids.includes(selected)), active=(active == s.key), lang=page.lang, pick=pick, press=open, tid=tid)
@@ -178,10 +180,10 @@ component LaneBar
     tid: string
   view
     row id=`${tid}-at-${stop.key}` role="option" aria-selected=chosen aria-label=stopSpoken(stop, lang) press=press(stop) tabindex=-1 pointermove=pick(stop.key) position="absolute" top=0 bottom=0 inset-inline-start=`${stop.x}%` width=`${stop.width}%` min-width="space.md" align-items="center" cursor="pointer" testId=`${tid}-${stop.key}`
-      view position="relative" flex=1 height=(chosen or active ? "size.iconMicro" : "space.md") border-radius="radius.pill" background-color=chartInk(stop.tone) mask-image=fade(rtl ? stop.after : stop.before, rtl ? stop.before : stop.after)
+      view position="relative" flex=1 height=(chosen or active ? "size.iconMicro" : "space.md") box-sizing="border-box" border-radius="radius.pill" border-width=(stop.kind == "stages" ? "space.hair" : "0px") border-style="solid" border-color=chartInk(stop.tone) background-color=(stop.kind == "stages" ? softColor(stop.tone) : chartInk(stop.tone)) mask-image=fade(rtl ? stop.after : stop.before, rtl ? stop.before : stop.after)
       row position="absolute" top="-12px" inset-inline-start=0 width="100%" height="size.line" flex-wrap="wrap" overflow="hidden" aria-hidden=true testId=`${tid}-word-${stop.key}`
         view width=0 height="100%"
-        text stop.title flex="1 0 48px" min-width=0 max-width="100%" font="type.meta" color=(chosen or active ? "ink.primary" : "ink.muted") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+        text stopTitle(stop, lang) flex="1 0 48px" min-width=0 font="type.meta" color=(chosen or active ? "ink.primary" : "ink.muted") white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
 
 component LaneMark
   props
