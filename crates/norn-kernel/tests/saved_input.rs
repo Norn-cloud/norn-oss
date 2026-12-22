@@ -176,12 +176,32 @@ fn built_in_records_that_hold_saved_values_are_protected() -> Res {
         let found = protections("norn.FunctionCommand", &json!({"state": state}), true)?;
         assert_eq!(found.get("state"), Some(&expected));
     }
+    let counter = json!({"objectType": ITEM, "scope": {"site": "a"}, "current": 7});
+    let found = protections("norn.NamingSeriesCounter", &counter, true)?;
+    assert_eq!(found.get("objectType"), Some(&SavedProtection::Public));
+    for property in ["scope", "current"] {
+        assert_eq!(found.get(property), Some(&SavedProtection::Unknown));
+    }
+    let tombstone = json!({
+        "objectType": ITEM, "key": "i1", "source": "erp", "provenance": {"record": "i1"}
+    });
+    for proven in [true, false] {
+        let found = protections("norn.ObservedTombstone", &tombstone, proven)?;
+        for property in ["source", "mappingVersion", "provenance"] {
+            assert_eq!(found.get(property), Some(&SavedProtection::Unknown));
+        }
+        assert_eq!(
+            matches!(found.get("key"), Some(SavedProtection::Inherited(_))),
+            proven
+        );
+        assert_ne!(found.get("key"), Some(&SavedProtection::Public));
+    }
     let run = json!({"detail": {"inputs": {"event": "a"}}});
     assert!(protections("norn.RuleRun", &run, true)?.is_empty());
     let saved = KernelRecordKind::ALL
         .iter()
         .filter(|kind| SavedRecord::from_name(kind.as_str()).is_some());
-    assert_eq!(saved.count(), 3);
+    assert_eq!(saved.count(), 5);
     assert_eq!(SavedRecord::from_name(ITEM), None);
     Ok(())
 }

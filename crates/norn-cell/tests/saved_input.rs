@@ -156,6 +156,8 @@ fn types(case: &Case, marks: &[&str], label_marks: &[&str]) -> [Value; 2] {
 fn model(types: &[Value]) -> Model {
     let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
     defs.push(norn_cell::function_command_record_type());
+    defs.push(norn_cell::naming_series_counter_record_type());
+    defs.push(norn_cell::observed_tombstone_record_type());
     defs.extend(types.iter().cloned().map(from_v::<ObjectTypeDef>));
     Model::from_definitions(&defs, &[]).expect("model")
 }
@@ -455,9 +457,17 @@ fn other_built_in_records_are_protected_without_marking_the_rows_that_read_them(
     let rows = json!({
         "parentType": ITEM, "parentKey": "i1", "collectionId": "lines", "rowIds": ["r1"]
     });
+    let counter = json!({
+        "objectType": NOTE, "keyName": "primary", "scope": {"body": "a"}, "current": 7
+    });
+    let tombstone = json!({
+        "objectType": ITEM, "key": "i1", "source": "erp", "provenance": {"record": "i1"}
+    });
     let writes = vec![
         put_row("norn.FunctionCommand", "c1", row(state)),
         put_row("norn.OwnedRows", "m1", row(rows)),
+        put_row("norn.NamingSeriesCounter", "s1", row(counter)),
+        put_row("norn.ObservedTombstone", "d1", row(tombstone)),
     ];
     store
         .commit(&writes_batch(SCOPE, 11, writes))
@@ -467,10 +477,15 @@ fn other_built_in_records_are_protected_without_marking_the_rows_that_read_them(
         12,
         vec![put_row(NOTE, "n1", row(json!({"body": "done"})))],
     );
-    batch.marking_reads = vec![FactExpectation {
-        key: FactKey::new("norn.FunctionCommand", "c1"),
+    batch.marking_reads = [
+        ("norn.FunctionCommand", "c1"),
+        ("norn.NamingSeriesCounter", "s1"),
+    ]
+    .map(|(object_type, id)| FactExpectation {
+        key: FactKey::new(object_type, id),
         expected: FactVersion(1),
-    }];
+    })
+    .to_vec();
     store.commit(&batch).expect("note");
     let found = |object_type: &str, id: &str, property: &str| {
         store
@@ -483,9 +498,17 @@ fn other_built_in_records_are_protected_without_marking_the_rows_that_read_them(
     };
     assert_eq!(found("norn.FunctionCommand", "c1", "state"), [UNKNOWN]);
     assert_eq!(found("norn.OwnedRows", "m1", "rowIds"), [UNKNOWN]);
+    for property in ["scope", "current"] {
+        assert_eq!(found("norn.NamingSeriesCounter", "s1", property), [UNKNOWN]);
+    }
+    for property in ["source", "provenance"] {
+        assert_eq!(found("norn.ObservedTombstone", "d1", property), [UNKNOWN]);
+    }
     for (object_type, id, property) in [
         ("norn.OwnedRows", "m1", "parentType"),
         ("norn.OwnedRows", "m1", "parentKey"),
+        ("norn.NamingSeriesCounter", "s1", "objectType"),
+        ("norn.ObservedTombstone", "d1", "key"),
         (NOTE, "n1", "body"),
     ] {
         assert_eq!(
