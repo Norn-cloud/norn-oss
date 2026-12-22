@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import type { BrowserContext, Locator, Page } from "playwright-core"
 import type { Journey } from "./sweep-record.ts"
-import { currentSpace, pageTarget, spaceTarget } from "./sweep-shell.ts"
+import { currentSpace, pageTarget, appTarget } from "./sweep-shell.ts"
 
 const sample = "http://127.0.0.1:8791"
 
@@ -122,11 +122,11 @@ export async function queueTarget(page:Page,id:string):Promise<Locator> {
     const queue = visible("inbox-open-"+id)
     if (await queue.isVisible()) return queue
   }
-  if (id === "@inbox") return spaceTarget(page,"inbox")
+  if (id === "@inbox") return appTarget(page,"inbox")
   const phone = page.viewportSize()!.width < 820, space = phone ? "" : await currentSpace(page)
   const target = await pageTarget(page,space,id,{id:"work-"+id,home:id})
-  if (await target.isVisible() || space === "inbox") return target
-  await (await spaceTarget(page,"inbox")).click()
+  if (await target.isVisible() || await inbox.isVisible()) return target
+  await (await appTarget(page,"inbox")).click()
   await inbox.waitFor()
   return queueTarget(page,id)
 }

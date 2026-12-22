@@ -48,7 +48,7 @@ assert.deepEqual(impact(before,placement),[
   "Rename Expenses to Travel expenses.",
   "Travel expenses · Space · Finance → Travel",
   "Travel expenses · Rows per page · 12 → 5",
-  "Travel expenses · Icon · list → chart",
+  "Travel expenses · Page icon · list → chart",
   "Travel expenses · Record title · Automatic → Requester",
   "Travel expenses · Summary · Automatic → Amount",
 ])

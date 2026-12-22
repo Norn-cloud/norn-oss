@@ -1,10 +1,11 @@
-import { workNavigation, type AuthorizedApp } from "./workspace-navigation.ts"
+import { workNavigation, type AuthorizedPage } from "./workspace-navigation.ts"
+import type { AppMark } from "./navigation.ts"
 import { organizationProfile } from "./workspace-context.ts"
 import { signInProfile, workspacePin as pinOf, workspaceScope } from "./dashboard.ts"
 import { receivables } from "./receivables.ts"
 import { planReceivables } from "./receivables-import.ts"
 import { cashCount } from "./cash-count.ts"
-import { deskIcon, record, withGenerated, workSession, type Send } from "./work-session.ts"
+import { deskIcon, deskMark, record, withGenerated, workSession, type Send } from "./work-session.ts"
 
 export const adapters = [{ ...receivables, planImport: planReceivables }, cashCount]
 export function sessionOwner(pin: string) {
@@ -15,7 +16,7 @@ export function sessionOwner(pin: string) {
 type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
 export const ordinary = { owner: "", access: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
-  designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
+  designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedPage,"icon"|"app"> & {space:string;initialFilter:string;view:string})[], ...workNavigation([],{apps:[],spaces:[]},false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
 function workPath(path: string) {
@@ -42,7 +43,7 @@ export async function trySample(send: Send, id: unknown) {
   if (!response.ok) throw Error("Sample unavailable")
   const me = await send("/api/me", { cache: "no-store", credentials: "same-origin", redirect: "error" })
   const data: unknown = me.ok ? await me.json() : null
-  if (!record(data) || data.operations !== true || !record(data.user) || data.user.id !== id || data.organization !== null)
+  if (!record(data) || data.operations !== true || !record(data.user) || data.user.id !== id || data.organization !== null && (!record(data.organization) || typeof data.organization.id !== "string" || !data.organization.id))
     throw Error("Sample changed")
   return { confirmed: true }
 }
@@ -92,19 +93,23 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const entry = { ...profile, ...ordinary, owner:sessionOwner(profile.pin), sample, accountUrl, appPin:profile.pin }
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
-  if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],designer) }
+  if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],{apps:[],spaces:[]},designer) }
   const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
-  const plans = [...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) => ({id,title:label,accent:"indigo",initialFilter:"",view,
-    space:active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))?.space ?? label,icon:view === "budget" ? "chart" : "flows"}))
+  const accentOf = (domain: string) => active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))?.accent ?? "indigo"
+  const plans = [...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) =>
+    ({id,title:label,accent:accentOf(domain),initialFilter:"",view,app:active.apps.find(app => app.id === domain)?.id ?? active.apps.find(app => app.domain === domain)?.id ?? domain,icon:view === "budget" ? "chart" : "flows"}))
+  const desks = new Map<string,{label:string;icon:AppMark | ""}>()
   const listed = [...plans,...active.pages.map(({id,title,accent}) => {
     const generated = active.generatedApps.find(app => app.id === id)
-    if (generated) return {id,title,accent,view:"",initialFilter:generated.initialFilter,space:generated.space,icon:generated.icon}
-    const design = active.designs.find(d => d.id === id)
-    return {id,title,accent,view:"",initialFilter:design?.initialFilter ?? "attention",space:active.say(design?.space ?? "Finance"),icon:deskIcon(active.designs,id)}
+    if (generated) return {id,title,accent,view:"",initialFilter:generated.initialFilter,app:generated.app,icon:generated.icon}
+    const design = active.designs.find(d => d.id === id), place = design?.space ?? "Finance", app = "desk-" + place.toLowerCase().replaceAll(/[^\p{L}\p{N}]+/gu,"-")
+    const held = desks.get(app)?.icon ?? "app"
+    desks.set(app,{label:active.say(place),icon:held === "app" ? deskMark(active.designs,id) : held})
+    return {id,title,accent,view:"",initialFilter:design?.initialFilter ?? "attention",app,icon:deskIcon(active.designs,id)}
   })]
-  const navigation = workNavigation(listed,designer)
-  const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
-    g.pages.some(p => p.id === app.id))!.id}))
+  const first = active.spaces[0]?.id ?? "work"
+  const navigation = workNavigation(listed,{spaces:active.spaces,apps:[...active.apps,...[...desks].map(([id,desk]) => ({id,...desk,space:first}))]},designer)
+  const workApps = listed.map(({icon: _,app: _app,...page}) => ({...page,space:navigation.workspaces.find(space => space.pages.some(p => p.id === page.id))!.id}))
   return { ...entry, ...navigation, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
     environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }
 }

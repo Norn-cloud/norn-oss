@@ -1,6 +1,6 @@
 import { WorkCatalogSchema } from "./studio-boundary.ts"
 import { decodeStrict, WorkClockSchema } from "./studio-schema.ts"
-import { appIcon, modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
+import { appIcon, appMark, modelRole, templateRefusal, type AppDesign } from "./blueprint.ts"
 import { boundFinanceAdapter } from "./finance-adapter.ts"
 import { viewMetrics } from "./record-views.ts"
 import { recordsAdapter } from "./records.ts"
@@ -12,12 +12,18 @@ import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { completeDesk, generatedPages } from "./work-generated.ts"
 import type { GeneratedBudget } from "./budget-model.ts"
-import { hasLocale, localizeModel, withDesks, type GeneratedDecision, type MemberModel } from "./generated-model.ts"
+import { hasLocale, localizeModel, withDesks, type GeneratedApp, type GeneratedDecision, type GeneratedSpace, type MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { speaker, spoken } from "./work-words.ts"
 
+const deskKind = (id: string) => id === "receivables" || id === "cash-count" ? id : "records"
+
+export function deskMark(designs: readonly Pick<AppDesign, "id" | "mark" | "kind">[], id: string) {
+  return appMark(designs.find(design => design.id === id) ?? { kind: deskKind(id) })
+}
+
 export function deskIcon(designs: readonly Pick<AppDesign, "id" | "icon" | "kind">[], id: string) {
-  return appIcon(designs.find(design => design.id === id) ?? { kind: id === "receivables" || id === "cash-count" ? id : "records" })
+  return appIcon(designs.find(design => design.id === id) ?? { kind: deskKind(id) })
 }
 
 export type Send = (path: string, init: RequestInit) => Promise<Response>
@@ -131,7 +137,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], say:(text: string) => text }
+    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], apps:[] as GeneratedApp[], spaces:[] as GeneratedSpace[], say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -140,7 +146,7 @@ const labelTables = new Map<string, Promise<Record<string, string>>>()
 
 function memberModel(value: unknown, revision: string): MemberModel {
   if (!record(value) || value.format !== "norn-member-model/1" || value.revision !== revision || !Array.isArray(value.domains) ||
-      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || value.objects.length > 400 || value.actions.length > 2000)
+      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || !Array.isArray(value.apps) || !Array.isArray(value.spaces) || value.objects.length > 400 || value.actions.length > 2000)
     throw Error("Invalid member model")
   return value as MemberModel
 }
@@ -201,7 +207,7 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
     approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, shown.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? ""])),
-    generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, say }
+    generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, apps: shown.apps, spaces: shown.spaces, say }
 }
 
 export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
@@ -336,8 +342,12 @@ async function workGate(send: Send, expected: string) {
   if (!response?.ok) return ""
   try {
     const me: unknown = await response.json(), pin = JSON.parse(expected) as unknown[]
-    if (!record(me) || me.principal !== pin[0] || me.sessionPin !== pin[5]) return "changed"
-    return me.revision === pin[4] ? "" : "updated"
+    if (!record(me)) return "changed"
+    const person = typeof me.principal === "string" ? me.principal : record(me.user) ? "user:" + String(me.user.id) : ""
+    if (person !== pin[0]) return "changed"
+    if (!record(me.organization)) return "expired"
+    if (me.organization.id !== pin[1]) return "changed"
+    return me.revision === pin[4] && me.sessionPin === pin[5] ? "" : "updated"
   } catch { return "changed" }
 }
 
@@ -349,6 +359,8 @@ function draftOwner(pin: string) {
   const [actor, org, env] = JSON.parse(pin) as unknown[]
   return JSON.stringify([text(actor), text(org), text(env)])
 }
+
+const draftRules = (pin: string) => text((JSON.parse(pin) as unknown[])[4])
 
 function draftFields(raw: unknown) {
   if (!record(raw) || typeof raw.value !== "string" || !Array.isArray(raw.answers) || raw.answers.length > 32) throw Error("Invalid draft")
@@ -363,14 +375,16 @@ function heldDraft(pin: string, saved: string, now: number): typeof noDraft {
     const draft: unknown = JSON.parse(saved)
     if (!record(draft) || draft.owner !== draftOwner(pin) || typeof draft.at !== "number" || now - draft.at > draftLife ||
         typeof draft.record !== "string") return noDraft
-    return { saved, page: text(draft.page), record: draft.record, step: text(draft.step), ...draftFields(draft) }
+    const { value, answers } = draftFields(draft)
+    return { saved, page: text(draft.page), record: draft.record, step: text(draft.step), value,
+      answers: draft.rules === draftRules(pin) ? answers : [...answers.filter(item => item.key !== "@rules"), { key: "@rules", value: "changed" }] }
   } catch { return noDraft }
 }
 
 export async function workReturn(send: Send, pin: string, saved: string, page: string, id: string, step: string, form: unknown, now = Date.now()) {
   if (page === "") return { gate: await workGate(send, pin), ...heldDraft(pin, saved, now) }
   try {
-    const next = JSON.stringify({ owner: draftOwner(pin), at: now, page: text(page), record: id, step: text(step), ...draftFields(form) })
+    const next = JSON.stringify({ owner: draftOwner(pin), rules: draftRules(pin), at: now, page: text(page), record: id, step: text(step), ...draftFields(form) })
     if (new TextEncoder().encode(JSON.stringify(next)).length > draftLimit) return { gate: "", ...noDraft }
     return { gate: "", ...heldDraft(pin, next, now) }
   } catch { return { gate: "", ...noDraft } }

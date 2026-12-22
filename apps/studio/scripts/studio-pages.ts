@@ -4,6 +4,7 @@ import { appIcon, type AppDesign } from "../exact/blueprint.ts"
 import type { WorkDestination } from "../exact/work-pages.ts"
 import { choice, directions, entry, fieldValue, names, option, options, quantity, type Active, type Context, type Form } from "./studio-form.ts"
 import { appIcons, designFor, makeDesign, makeObject, rolesOf, safeName } from "./studio-project.ts"
+import { markField, saveMark } from "./studio-marks.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { sourceApp } from "./studio-source-rules.ts"
 import { installedObjects, objectTitle } from "./studio-declarations.ts"
@@ -70,9 +71,11 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
     if (!editor.assign) return
     f.field("title","App name",apps.length?"":object.name)
     f.field("space","Space",apps[0]?.space ?? "Work")
+    markField(f,object)
     f.field("id","App address","",[],"Optional. The address identifies this app only.")
     f.action("create","Create app",v=>{
       const app=designFor(object,fieldValue(v,"title"),fieldValue(v,"space"),fieldValue(v,"id"))
+      saveMark(app,v)
       project.apps.push(projectionOf(app))
       return {app:app.id,section:"page",item:"@",message:app.title+" now uses "+object.name+"."}
     })
@@ -103,6 +106,7 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
   f.heading("Create an app","The new object owns the records and rules. To use an existing object, select its name in the list.")
   f.field("title","App name","",[],"For example, Expenses")
   f.field("space","Space","Finance",[],"Apps in the same space appear together in Work.")
+  markField(f,{kind:"records"})
   f.field("objectName","Company object","",[],"Optional. Defaults to the app name and keeps its identity when the app changes.")
   f.field("objectKey","Object key","",[],"Optional. A stable key for the business object, independent of the app address.")
   f.field("firstField","First field","Name",[],"The required text shown as each record’s title.")
@@ -119,6 +123,7 @@ export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
   f.action("create","Create app",v => {
     const start={name:fieldValue(v,"objectName"),objectKey:fieldValue(v,"objectKey"),label:safeName(fieldValue(v,"firstField"),"first field label"),review:fieldValue(v,"workflow")==="approval"}
     const app = makeDesign("records",fieldValue(v,"title"),fieldValue(v,"space"),fieldValue(v,"id"),start)
+    saveMark(app,v)
     addDesign(project,app)
     return {app:app.id,section:"page",item:"@",message:app.title + " created in your draft."}
   })
@@ -135,7 +140,8 @@ export function page(f: Form, {app,dir}: Active) {
     f.heading("Record queue","/apps/" + app.id)
     f.field("title","App name",app.title)
     f.field("space","Space",app.space)
-    f.select("icon","App icon",options(...appIcons),appIcon(app))
+    markField(f,app)
+    f.select("icon","Page icon",options(...appIcons),appIcon(app))
     f.select("accent","Accent",options("indigo","emerald","amber","violet"),app.accent)
     f.field("size","Rows per page",String(app.size),[],"Choose between 1 and 24.")
     if (app.kind === "records") {
@@ -147,6 +153,7 @@ export function page(f: Form, {app,dir}: Active) {
       app.title = safeName(fieldValue(v,"title"),"title")
       app.space = safeName(fieldValue(v,"space"),"space name",32)
       app.icon = fieldValue(v,"icon")
+      saveMark(app,v)
       app.accent = fieldValue(v,"accent") as AppDesign["accent"]
       if (!/^[1-9][0-9]?$/.test(fieldValue(v,"size"))) throw Error("Choose a whole number between 1 and 24.")
       app.size = Number(fieldValue(v,"size"))
