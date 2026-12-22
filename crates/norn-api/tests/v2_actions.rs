@@ -1569,13 +1569,13 @@ mod confidential_outcome {
     fn activity(
         host: &DevHost<NativeEngine>,
         actor: &str,
-        params: ActivityParams,
+        params: &ActivityParams,
     ) -> Result<Value, Refusal> {
         get_activity(
             host,
             &super::super::cell_fixture::demo_query(),
             Some(actor),
-            &params,
+            params,
             &super::super::hosted_read::Mapping,
         )
         .map(|page| serde_json::to_value(page).unwrap())
@@ -1726,7 +1726,7 @@ mod confidential_outcome {
     #[test]
     fn activity_names_the_person_action_and_values_only_to_a_full_reader() {
         let host = revised(true, TILL);
-        let full = activity(&host, "auditor", till()).unwrap();
+        let full = activity(&host, "auditor", &till()).unwrap();
         let entries = full["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 4);
         assert_eq!(entries[0]["day"], "1970-01-06");
@@ -1771,7 +1771,7 @@ mod confidential_outcome {
         };
         let days = ["1970-01-06", "1970-01-03", "1970-01-01"].map(reduced);
         let shown = json!({"entries": days});
-        assert_eq!(activity(&host, "operator", till()).unwrap(), shown);
+        assert_eq!(activity(&host, "operator", &till()).unwrap(), shown);
         let hidden_changes: [&[Revision]; 3] = [
             &[
                 (0, "till", 1, 90),
@@ -1795,7 +1795,7 @@ mod confidential_outcome {
         ];
         for revisions in hidden_changes {
             let host = revised(true, revisions);
-            assert_eq!(activity(&host, "operator", till()).unwrap(), shown);
+            assert_eq!(activity(&host, "operator", &till()).unwrap(), shown);
         }
     }
 
@@ -1803,7 +1803,7 @@ mod confidential_outcome {
     fn activity_filters_never_place_a_reduced_record_inside_a_day() {
         let host = revised(true, TILL);
         let days = |params| {
-            let page = activity(&host, "operator", params).unwrap();
+            let page = activity(&host, "operator", &params).unwrap();
             let entries = page["entries"].as_array().unwrap();
             entries
                 .iter()
@@ -1816,7 +1816,7 @@ mod confidential_outcome {
             ..ActivityParams::default()
         };
         assert_eq!(days(from(5 * DAY_MS)), ["1970-01-06"]);
-        assert!(days(from(5 * DAY_MS + 1)).is_empty());
+        assert_eq!(days(from(5 * DAY_MS + 1)), [""; 0]);
         for (actor, action_id) in [
             (Some("operator"), None),
             (None, Some("treasury.disburse")),
@@ -1827,19 +1827,19 @@ mod confidential_outcome {
                 action_id: action_id.map(Into::into),
                 ..ActivityParams::default()
             };
-            assert!(days(params).is_empty());
+            assert_eq!(days(params), [""; 0]);
         }
         let until = ActivityParams {
             to: Some((5 * DAY_MS + 5).to_string()),
             ..till()
         };
-        let page = activity(&host, "auditor", until).unwrap();
+        let page = activity(&host, "auditor", &until).unwrap();
         assert_eq!(page["entries"][0]["change"]["fields"][1]["after"], 3);
         assert_eq!(
             activity(
                 &host,
                 "operator",
-                ActivityParams {
+                &ActivityParams {
                     id: Some("absent".into()),
                     ..till()
                 }
@@ -1865,7 +1865,7 @@ mod confidential_outcome {
             ],
         );
         for reader in ["auditor", "operator"] {
-            let whole = activity(&host, reader, ActivityParams::default()).unwrap();
+            let whole = activity(&host, reader, &ActivityParams::default()).unwrap();
             assert!(whole.get("nextCursor").is_none());
             let whole = whole["entries"].as_array().unwrap().clone();
             for limit in 1..=3 {
@@ -1875,7 +1875,7 @@ mod confidential_outcome {
                     let page = activity(
                         &host,
                         reader,
-                        ActivityParams {
+                        &ActivityParams {
                             limit: Some(limit.to_string()),
                             cursor: cursor.take(),
                             ..ActivityParams::default()
@@ -1893,7 +1893,7 @@ mod confidential_outcome {
             let first = activity(
                 &host,
                 reader,
-                ActivityParams {
+                &ActivityParams {
                     limit: Some("1".into()),
                     ..ActivityParams::default()
                 },
@@ -1903,7 +1903,7 @@ mod confidential_outcome {
                 cursor: first["nextCursor"].as_str().map(str::to_owned),
                 ..till()
             };
-            assert_eq!(activity(&host, reader, reused).unwrap_err().status, 400);
+            assert_eq!(activity(&host, reader, &reused).unwrap_err().status, 400);
         }
     }
 
@@ -1920,7 +1920,7 @@ mod confidential_outcome {
                 cursor,
                 ..till()
             };
-            activity(&host, reader, asked)
+            activity(&host, reader, &asked)
         };
         let page = one("auditor", None).unwrap();
         let (listed, cursor) = (&page["entries"][0]["change"]["commit"], &page["nextCursor"]);
@@ -1946,7 +1946,7 @@ mod confidential_outcome {
                 let page = activity(
                     &host,
                     "auditor",
-                    ActivityParams {
+                    &ActivityParams {
                         limit: Some("100".into()),
                         cursor,
                         ..asked()
@@ -1989,7 +1989,7 @@ mod confidential_outcome {
                 to: Some(((day + 1) * DAY_MS).to_string()),
                 ..ActivityParams::default()
             };
-            activity(&host, "operator", asked).unwrap()
+            activity(&host, "operator", &asked).unwrap()
         };
         assert_eq!(listed(6), json!({"entries": []}));
         assert_eq!(listed(6), listed(7));
@@ -1999,7 +1999,7 @@ mod confidential_outcome {
     #[test]
     fn the_audit_permission_adds_who_and_when_but_no_protected_value() {
         let host = dev_host(revised_store(true, TILL), demo_scope(), AuditedTreasury).unwrap();
-        let page = activity(&host, "supervisor", till()).unwrap();
+        let page = activity(&host, "supervisor", &till()).unwrap();
         let entries = page["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 4);
         for entry in entries {
@@ -2009,18 +2009,18 @@ mod confidential_outcome {
         assert_eq!(entries[1]["change"]["actions"][0]["actor"], "operator");
         assert_eq!(entries[1]["change"]["at"], 5 * DAY_MS + 4);
         assert!(!page.to_string().contains("balance"));
-        let other = activity(&host, "operator", till()).unwrap();
+        let other = activity(&host, "operator", &till()).unwrap();
         assert!(other["entries"][0].get("change").is_none());
 
         let unseen: &[Revision] = &[(0, "till", 1, 70), (3, "till", 1, 71)];
         let host = dev_host(revised_store(true, unseen), demo_scope(), AuditedTreasury).unwrap();
-        let page = activity(&host, "supervisor", till()).unwrap();
+        let page = activity(&host, "supervisor", &till()).unwrap();
         let newest = &page["entries"][0];
         assert_eq!(newest["change"]["at"], 3 * DAY_MS + 3);
         assert_eq!(newest["change"]["actions"][0]["actor"], "operator");
         assert_eq!(newest["change"]["fields"], json!([]));
         assert!(!page.to_string().contains("balance"));
-        let other = activity(&host, "operator", till()).unwrap();
+        let other = activity(&host, "operator", &till()).unwrap();
         assert_eq!(other["entries"].as_array().unwrap().len(), 1);
     }
 
@@ -2033,7 +2033,7 @@ mod confidential_outcome {
                 (5, "till", 3, 70),
             ];
             let host = dev_host(revised_store(true, changed), demo_scope(), AuditedTreasury);
-            activity(&host.unwrap(), actor, till()).unwrap()
+            activity(&host.unwrap(), actor, &till()).unwrap()
         };
         for actor in ["supervisor", "operator"] {
             assert_eq!(read(70, actor), read(71, actor), "{actor}");
@@ -2100,7 +2100,7 @@ mod confidential_outcome {
                 actor: by.map(str::to_owned),
                 ..till()
             };
-            activity(host, "auditor", asked).unwrap()["entries"][0]["change"].clone()
+            activity(host, "auditor", &asked).unwrap()["entries"][0]["change"].clone()
         };
         let open = dev_host(shared_change(), demo_scope(), TreasuryAuthz).unwrap();
         let change = named(&open, None);
@@ -2114,7 +2114,7 @@ mod confidential_outcome {
                 id: Some("l1".into()),
                 ..ActivityParams::default()
             };
-            activity(&open, actor, asked).unwrap()["entries"][0]["change"].clone()
+            activity(&open, actor, &asked).unwrap()["entries"][0]["change"].clone()
         };
         assert_eq!(
             ledger("auditor")["actions"],

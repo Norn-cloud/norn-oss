@@ -218,7 +218,7 @@ mod tests {
                             action: &action,
                             scope: &within,
                             actor: &owner.user_id,
-                            input: &action.input_schema,
+                            input: &norn_ir::RuntimeObject::new(),
                             object_type: &object_type,
                         })
                 }))

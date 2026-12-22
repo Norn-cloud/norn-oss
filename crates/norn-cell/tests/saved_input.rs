@@ -376,7 +376,7 @@ fn reading_protection_changes_no_stored_row_or_receipt(tc: TestCase) {
     let replayed = ActionCallRecord::from_values(&record.values).expect("decodes");
     assert_eq!(replayed.to_values(), {
         let mut expected = call(&case);
-        expected.attribution = replayed.attribution.clone();
+        expected.attribution = replayed.attribution;
         expected.to_values()
     });
 }
