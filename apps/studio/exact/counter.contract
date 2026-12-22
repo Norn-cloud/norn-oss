@@ -113,7 +113,7 @@ component CounterPay
       CounterSums(sale=view.sale, exact=view.exact)
       if doubt
         text t("The payment was not recorded. You can confirm it again.") font="type.row" role="status" overflow-wrap="anywhere" testId="counter-not-recorded"
-      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="card", label=t("Card"), icon=""), Choice(owner="", short="", tone="", id="cash", label=t("Cash"), icon="")], pills=true), selected=ask.method, label=t("How they pay"), pick=method, tid="counter-method")
+      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="card", label=t("Card"), icon=""), Choice(owner="", short="", tone="", id="cash", label=t("Cash"), icon="")], pills=true), selected=ask.method, label=t("How they pay"), pick=method, tabs=false, tid="counter-method")
       if ask.method == "cash"
         column gap="space.sm" min-width=0
           text t("Cash received") font="type.meta" color="ink.muted"
@@ -275,7 +275,7 @@ component CounterReturn
           text t("All sales")
       column gap="space.sm" min-width=0
         text t("Why it comes back") font="type.meta" color="ink.muted"
-        OptionControl(options=Options(items=["changed_mind", "wrong_size", "faulty", "other"].map(w => Choice(owner="", short="", tone="", id=w, label=whyName(w), icon="")), pills=true), selected=why, label=t("Why it comes back"), pick=explain, tid="counter-why")
+        OptionControl(options=Options(items=["changed_mind", "wrong_size", "faulty", "other"].map(w => Choice(owner="", short="", tone="", id=w, label=whyName(w), icon="")), pills=true), selected=why, label=t("Why it comes back"), pick=explain, tabs=false, tid="counter-why")
         if why == "faulty"
           text t("Faulty items do not go back on the shelf.") font="type.meta" color="ink.muted"
       for line in view.lines key=line.id
