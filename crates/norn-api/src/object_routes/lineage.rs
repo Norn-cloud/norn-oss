@@ -76,35 +76,46 @@ fn identifier(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.:@-".contains(&c))
 }
 
-pub(super) fn recorded_call<E: SqlEngine>(
+pub(super) fn written_calls(receipt: &norn_cell::Receipt) -> usize {
+    receipt
+        .body
+        .written
+        .iter()
+        .filter(|write| write.object_type == norn_kernel::ACTION_CALL_TYPE)
+        .count()
+}
+
+pub(super) fn recorded_calls<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     receipt: &norn_cell::Receipt,
-) -> Result<Option<ObjectRecord>, Refusal> {
+) -> Result<Vec<ObjectRecord>, Refusal> {
     let ty = norn_kernel::ACTION_CALL_TYPE;
-    let mut writes = receipt.body.written.iter().filter(|w| w.object_type == ty);
-    let Some(write) = writes.next() else {
-        return Ok(None);
-    };
-    if writes.next().is_some() || write.version != 1 {
-        return Ok(None);
-    }
-    let Some(call) = reader
-        .object_at_version(MAIN_WORLD, ty, &write.key, write.version)
-        .map_err(|_error| not_found())?
-    else {
-        return Ok(None);
-    };
-    let proven = call.scope == row.scope
-        && call.object_type == ty
-        && call.id == write.key
-        && call.version == write.version
-        && reader
-            .receipt_for_fact_version(MAIN_WORLD, ty, &write.key, write.version)
+    let mut calls = Vec::new();
+    for write in &receipt.body.written {
+        if write.object_type != ty || write.version != 1 {
+            continue;
+        }
+        let Some(call) = reader
+            .object_at_version(MAIN_WORLD, ty, &write.key, write.version)
             .map_err(|_error| not_found())?
-            .hash
-            == receipt.hash;
-    Ok(proven.then_some(call))
+        else {
+            continue;
+        };
+        let proven = call.scope == row.scope
+            && call.object_type == ty
+            && call.id == write.key
+            && call.version == write.version
+            && reader
+                .receipt_for_fact_version(MAIN_WORLD, ty, &write.key, write.version)
+                .map_err(|_error| not_found())?
+                .hash
+                == receipt.hash;
+        if proven {
+            calls.push(call);
+        }
+    }
+    Ok(calls)
 }
 
 fn reported_source<E: SqlEngine>(
@@ -113,7 +124,10 @@ fn reported_source<E: SqlEngine>(
     receipt: &norn_cell::Receipt,
     revealed: &BTreeSet<String>,
 ) -> Result<Option<ReportedSource>, Refusal> {
-    let Some(call) = recorded_call(reader, row, receipt)? else {
+    if written_calls(receipt) != 1 {
+        return Ok(None);
+    }
+    let Some(call) = recorded_calls(reader, row, receipt)?.pop() else {
         return Ok(None);
     };
     if !is_clear(reader, &call, Some(call.version), revealed)?
