@@ -306,8 +306,11 @@ fn a_saved_input_keeps_the_protection_of_the_field_it_fills(tc: TestCase) {
 }
 
 #[hegel::test(cases(12))]
-fn an_input_copied_only_into_an_open_field_stays_open(tc: TestCase) {
-    let case = case(draw(&tc, 0u16..3), Body::Copied, draw(&tc, 1u32..1_000_000));
+fn an_input_used_only_for_an_open_field_stays_open(tc: TestCase) {
+    let mut case = draw_case(&tc);
+    if matches!(case.body, Body::Absent) {
+        case.body = Body::Copied;
+    }
     let store = store(&case, &[], &[SECRET], true);
     assert_eq!(marks(&store)["input"], Vec::<String>::new());
     assert!(shown(&cell(store), "viewer", false).is_some());
@@ -316,9 +319,7 @@ fn an_input_copied_only_into_an_open_field_stays_open(tc: TestCase) {
 #[hegel::test(cases(12))]
 fn an_input_without_a_known_field_takes_every_touched_mark(tc: TestCase) {
     let mut case = draw_case(&tc);
-    if matches!(case.body, Body::Copied) {
-        case.body = Body::Absent;
-    }
+    case.body = Body::Absent;
     let store = store(&case, &[], &[SECRET], true);
     assert_eq!(marks(&store)["input"], [SECRET]);
 }

@@ -1,18 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use norn_ir::v2::core::{CoreProgram, Op, UnOp};
+use norn_ir::v2::core::{Block, CoreProgram, Op, RulePayloadV3, UnOp};
 use norn_ir::v2::idx::ValueId;
-use norn_ir::{ArtifactEnvelope, ArtifactKind, JsonValue, ObjectTypeName, RuntimeValue};
+use norn_ir::{ArtifactEnvelope, ArtifactKind, JsonValue, ObjectTypeName, RuntimeValue, SliceKey};
 use serde::Deserialize;
 
 use super::V2_EXTENSION;
-use super::rules::{ActionExt, V2Policy};
+use super::rules::{ActionDecl, ActionExt, V2Policy};
 use super::values::decode;
 use crate::action_commit::types::{ActionCallAttribution, ActionCallRecord, ActionDerivedValue};
 use crate::cell_host::{FactKey, JsonObject};
 
 const STATUS: &str = "status";
 const OWNED_ROWS: &str = "ownedRows";
+const COMMANDS: &str = "commands";
+const COMMAND_MEMBERS: &[&str] = &["connector", "operation", "doctype", "name", "fields"];
+const QUANTITY_EFFECTS: &str = "quantityEffects";
+const QUANTITY_MEMBERS: &[&str] = &["binding", "ledger", "property"];
 const SOURCE_MAPPING: &str = "norn_source_mapping";
 const PLAIN_CLAUSES: &[&str] = &["action", "refusals", "unique", "noOverlap", "makerChecker"];
 const PLAIN_ACTION: &[&str] = &[
@@ -52,7 +56,20 @@ pub struct SavedInputFlow {
     touched: BTreeSet<ObjectTypeName>,
     traced: bool,
     traced_beside_mapping: bool,
+    combined: Option<Combined>,
     confidential: Option<BTreeSet<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Combined {
+    fields: BTreeSet<(ObjectTypeName, String)>,
+    bindings: BTreeSet<String>,
+}
+
+#[derive(Default)]
+struct Mentions<'p> {
+    inputs: BTreeSet<&'p str>,
+    reads: BTreeSet<(&'p str, &'p str)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,6 +253,7 @@ fn traced_flow(raw: &JsonValue) -> Option<SavedInputFlow> {
             && inputs
                 .iter()
                 .all(|name| name == SOURCE_MAPPING || placed.contains(name)));
+    let combined = combined_fields(clauses, action, decl, &bindings, &placed);
     let confidential = decl
         .confidential_outcome
         .iter()
@@ -249,8 +267,141 @@ fn traced_flow(raw: &JsonValue) -> Option<SavedInputFlow> {
         touched: BTreeSet::new(),
         traced,
         traced_beside_mapping,
+        combined,
         confidential: Some(confidential),
     })
+}
+
+fn only_members(value: &JsonValue, allowed: &[&str]) -> bool {
+    value
+        .as_object()
+        .is_some_and(|members| members.keys().all(|key| allowed.contains(&key.as_str())))
+}
+
+fn combined_fields(
+    clauses: &BTreeMap<String, JsonValue>,
+    action: &BTreeMap<String, JsonValue>,
+    decl: &ActionDecl,
+    bindings: &BTreeMap<String, ObjectTypeName>,
+    placed: &BTreeSet<String>,
+) -> Option<Combined> {
+    let known = clauses
+        .keys()
+        .all(|key| key == QUANTITY_EFFECTS || PLAIN_CLAUSES.contains(&key.as_str()))
+        && action
+            .keys()
+            .all(|key| key == COMMANDS || PLAIN_ACTION.contains(&key.as_str()));
+    let commands = action
+        .get(COMMANDS)
+        .map_or(Some(&[][..]), JsonValue::as_array)?;
+    let quantities = clauses
+        .get(QUANTITY_EFFECTS)
+        .map_or(Some(&[][..]), JsonValue::as_array)?;
+    let written = |quantity: &JsonValue| {
+        let text = |name: &str| quantity.as_object()?.get(name)?.as_str();
+        decl.writes.iter().any(|write| {
+            text("binding") == Some(write.binding.as_str())
+                && text("property") == Some(write.property.as_str())
+        })
+    };
+    if !known
+        || !commands
+            .iter()
+            .all(|command| only_members(command, COMMAND_MEMBERS))
+        || !quantities
+            .iter()
+            .all(|quantity| only_members(quantity, QUANTITY_MEMBERS) && written(quantity))
+    {
+        return None;
+    }
+    let mut found = Combined::default();
+    let mut covered = placed.clone();
+    let writes = decl
+        .writes
+        .iter()
+        .map(|write| (&write.rule, Some((&write.binding, write.property.as_str()))));
+    let guards = decl
+        .preconditions
+        .iter()
+        .flat_map(|guard| std::iter::once(&guard.rule).chain(guard.payload.values()))
+        .map(|rule| (rule, None));
+    for (rule, target) in writes.chain(guards) {
+        let mut mentions = Mentions::default();
+        let simple = mentions.block(&rule.program, &rule.program.body);
+        let used: BTreeSet<&str> = mentions
+            .inputs
+            .iter()
+            .copied()
+            .filter(|name| decl.input_schema.contains_key(*name))
+            .collect();
+        if !simple {
+            return None;
+        }
+        if used.is_empty() {
+            continue;
+        }
+        for &(alias, property) in &mentions.reads {
+            let object_type = bindings.get(alias)?;
+            if !reads_binding(rule, alias, object_type) {
+                return None;
+            }
+            found.bindings.insert(alias.to_owned());
+            found
+                .fields
+                .insert((object_type.clone(), property.to_owned()));
+        }
+        if let Some((binding, property)) = target {
+            let object_type = bindings.get(binding)?.clone();
+            found.fields.insert((object_type, property.to_owned()));
+        }
+        if target.is_some() || !mentions.reads.is_empty() {
+            covered.extend(used.into_iter().map(str::to_owned));
+        }
+    }
+    decl.input_schema
+        .keys()
+        .all(|name| covered.contains(name))
+        .then_some(found)
+}
+
+fn reads_binding(rule: &RulePayloadV3, alias: &str, object_type: &ObjectTypeName) -> bool {
+    let mut declared = rule.slice.iter().filter(|slice| slice.name == alias);
+    declared.next().is_some_and(|slice| {
+        matches!(slice.key, SliceKey::TriggerObject) && slice.object_type == *object_type
+    }) && declared.next().is_none()
+}
+
+impl<'p> Mentions<'p> {
+    fn block(&mut self, program: &'p CoreProgram, block: &'p Block) -> bool {
+        block
+            .lets
+            .iter()
+            .all(|binding| self.op(program, &binding.op))
+    }
+
+    fn op(&mut self, program: &'p CoreProgram, op: &'p Op) -> bool {
+        if let Op::Param { param } = op {
+            return program.params.get(*param).is_some_and(|input| {
+                self.inputs.insert(input.name.as_str());
+                true
+            });
+        }
+        if let Op::Read { path } = op {
+            self.reads
+                .insert((path.alias.as_str(), path.property.as_str()));
+            return path.hops.is_empty();
+        }
+        if let Op::If {
+            then, otherwise, ..
+        } = op
+        {
+            return self.block(program, then) && self.block(program, otherwise);
+        }
+        matches!(
+            op,
+            Op::Const { .. } | Op::Un { .. } | Op::Bin { .. } | Op::Unwrap { .. }
+        )
+    }
 }
 
 fn copied_inputs(program: &CoreProgram) -> BTreeSet<String> {
@@ -313,7 +464,8 @@ impl SavedInputFlow {
 
     fn input(&self, object: &FactKey, input: &JsonObject) -> SavedProtection {
         let mut fields = input.clone();
-        let Some(mut sources) = self.identities(object, fields.remove("ids").as_ref()) else {
+        let ids = fields.remove("ids");
+        let Some(mut sources) = self.identities(object, ids.as_ref()) else {
             return SavedProtection::Unknown;
         };
         if fields.len() == 1
@@ -325,13 +477,34 @@ impl SavedInputFlow {
             return SavedProtection::Inherited(sources);
         }
         sources.fields.clone_from(&self.filled);
-        if !self.traced || !fields.keys().all(|name| self.inputs.contains(name)) {
-            if self.touched.is_empty() {
-                return SavedProtection::Unknown;
-            }
-            sources.types.clone_from(&self.touched);
+        let declared = fields.keys().all(|name| self.inputs.contains(name));
+        if self.traced && declared {
+            return SavedProtection::Inherited(sources);
         }
+        if declared && let Some(combined) = self.combined_in(object, ids.as_ref()) {
+            sources.fields.extend(combined.fields.iter().cloned());
+            return SavedProtection::Inherited(sources);
+        }
+        if self.touched.is_empty() {
+            return SavedProtection::Unknown;
+        }
+        sources.types.clone_from(&self.touched);
         SavedProtection::Inherited(sources)
+    }
+
+    fn combined_in(&self, object: &FactKey, ids: Option<&RuntimeValue>) -> Option<&Combined> {
+        let ids = ids.and_then(RuntimeValue::as_object);
+        let only = self.bindings.len() == 1
+            && self
+                .bindings
+                .values()
+                .all(|object_type| *object_type == object.object_type);
+        self.combined.as_ref().filter(|combined| {
+            only || combined
+                .bindings
+                .iter()
+                .all(|name| ids.is_some_and(|ids| ids.contains_key(name)))
+        })
     }
 
     fn identities(&self, object: &FactKey, ids: Option<&RuntimeValue>) -> Option<SavedSources> {

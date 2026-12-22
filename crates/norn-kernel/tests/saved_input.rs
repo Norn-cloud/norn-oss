@@ -91,19 +91,23 @@ fn record(input: &Value) -> Result<ActionCallRecord, serde_json::Error> {
 }
 
 #[test]
-fn an_input_is_traced_only_through_value_preserving_steps() -> Res {
+fn an_input_is_traced_only_through_steps_the_engine_follows() -> Res {
     let enveloped = json!({"ids": {"item": "i1"}, "input": {"value": "a"}});
     let flat = json!({"value": "a"});
     let foreign = json!({"ids": {"item": "i1"}, "input": {"other": "a"}});
     let trim = json!({"kind": "un", "fun": "trim", "arg": 0});
     let join = json!({"kind": "bin", "fun": "add", "lhs": 0, "rhs": 0});
+    let take = json!({"kind": "take", "text": 0, "count": 2});
     for (op, clause, input, traced) in [
         (&trim, None, &enveloped, true),
         (&trim, None, &flat, true),
         (&trim, None, &foreign, false),
-        (&trim, Some("quantityEffects"), &enveloped, false),
+        (&trim, Some("quantityEffects"), &enveloped, true),
+        (&trim, Some("commands"), &enveloped, false),
         (&trim, Some("unheardOf"), &enveloped, false),
-        (&join, None, &enveloped, false),
+        (&join, None, &enveloped, true),
+        (&join, None, &foreign, false),
+        (&take, None, &enveloped, false),
     ] {
         let policy = policy(op, clause)?;
         let found = saved_call_protections(&record(input)?, policy.flow("shop.add"));
@@ -118,6 +122,125 @@ fn an_input_is_traced_only_through_value_preserving_steps() -> Res {
             assert_eq!(sources.fields, BTreeSet::from([(item, "price".to_owned())]));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_quantity_effect_is_followed_only_when_the_action_writes_its_property() -> Res {
+    let join = json!({"kind": "bin", "fun": "add", "lhs": 0, "rhs": 0});
+    let call = record(&json!({"ids": {"item": "i1"}, "input": {"value": "a"}}))?;
+    let price = json!({"ledger": "shop.price", "binding": "item", "property": "price"});
+    let other = json!({"ledger": "shop.other", "binding": "item", "property": "other"});
+    let template = json!({"ledger": "shop.price", "template": "move", "parameters": {}});
+    for (effect, traced) in [(price, true), (other, false), (template, false)] {
+        let clause = Some(("quantityEffects", json!([effect])));
+        let policy = policy_with(&join, &["value"], clause)?;
+        let found = saved_call_protections(&call, policy.flow("shop.add"));
+        let Some(SavedProtection::Inherited(sources)) = found.get("input") else {
+            return Err("input".into());
+        };
+        assert_eq!(sources.types.is_empty(), traced, "{effect}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_input_takes_the_marks_of_every_field_it_is_compared_or_combined_with() -> Res {
+    let drive = include_str!("../../norn-api/tests/fixtures/drive.generated.json");
+    let treasury = include_str!("../../norn-api/tests/fixtures/v2_confidential_treasury.json");
+    let vault = include_str!("../../norn-checker/tests/fixtures/v2/confidential_vault.json");
+    let stock = include_str!("../../norn-checker/tests/fixtures/v2/stock.json");
+    let request = json!({"approval": "a", "item": "i", "requested": "n", "revision": "r"});
+    let reviewed: &[&str] = &["approval", "item", "requested", "revision"];
+    let balance: &[&str] = &["balance"];
+    let counts: &[&str] = &["on_hand", "reserved"];
+    let amount = json!({"amount": 1});
+    let quantity = json!({"qty": 1});
+    let on_ledger = json!({"ledger": "l1", "vault": "r1"});
+    for (fixture, action, object_type, ids, input, fields) in [
+        (
+            drive,
+            "drive.approve",
+            "drive.Rename",
+            json!({"change": "r1"}),
+            &request,
+            reviewed,
+        ),
+        (
+            drive,
+            "drive.release",
+            "drive.Rename",
+            json!({"change": "r1"}),
+            &request,
+            reviewed,
+        ),
+        (
+            treasury,
+            "treasury.disburse",
+            "treasury.Vault",
+            on_ledger,
+            &amount,
+            balance,
+        ),
+        (
+            vault,
+            "treasury.disburse",
+            "treasury.Vault",
+            json!({"vault": "r1"}),
+            &amount,
+            balance,
+        ),
+        (
+            stock,
+            "stock.pick",
+            "stock.Bin",
+            json!({"bin": "r1"}),
+            &quantity,
+            counts,
+        ),
+    ] {
+        let document: Value = serde_json::from_str(fixture)?;
+        let set = document.get("base").unwrap_or(&document).clone();
+        let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(set)?;
+        let policy = SavedInputPolicy::from_artifacts(&artifacts)?;
+        let call: ActionCallRecord = serde_json::from_value(json!({
+            "actionId": action, "object": {"objectType": object_type, "key": "r1"},
+            "input": {"ids": ids, "input": input},
+            "actor": "clerk", "turn": "t1", "transition": action, "from": "", "to": ""
+        }))?;
+        let found = saved_call_protections(&call, policy.flow(action));
+        let Some(SavedProtection::Inherited(sources)) = found.get("input") else {
+            return Err(action.into());
+        };
+        let expected: BTreeSet<_> = fields
+            .iter()
+            .map(|field| (ObjectTypeName(object_type.to_owned()), (*field).to_owned()))
+            .collect();
+        assert_eq!(sources.fields, expected, "{action}");
+        assert!(sources.types.is_empty(), "{action}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_compared_row_that_the_call_does_not_name_leaves_the_input_untraced() -> Res {
+    let treasury = include_str!("../../norn-api/tests/fixtures/v2_confidential_treasury.json");
+    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_str(treasury)?;
+    let policy = SavedInputPolicy::from_artifacts(&artifacts)?;
+    let call: ActionCallRecord = serde_json::from_value(json!({
+        "actionId": "treasury.disburse", "object": {"objectType": "treasury.Ledger", "key": "l1"},
+        "input": {"ids": {"ledger": "l1"}, "input": {"amount": 1}},
+        "actor": "clerk", "turn": "t1", "transition": "treasury.disburse", "from": "", "to": ""
+    }))?;
+    let found = saved_call_protections(&call, policy.flow("treasury.disburse"));
+    let Some(SavedProtection::Inherited(sources)) = found.get("input") else {
+        return Err("input".into());
+    };
+    assert!(
+        sources
+            .types
+            .contains(&ObjectTypeName("treasury.Vault".to_owned()))
+    );
     Ok(())
 }
 
