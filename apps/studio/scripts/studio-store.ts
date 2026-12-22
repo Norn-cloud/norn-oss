@@ -20,7 +20,7 @@ import { accessChanges } from "./studio-access-map.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
-import { type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
+import { Unanswered, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
@@ -359,8 +359,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     try {
       const result=await native("plan",artifacts,plan.baseVersion,{impactContext,expectedSnapshot:preview.plan.impactSnapshot})
       if (!isDeepStrictEqual(result,plan)) throw Error("The comparison changed.")
-    } catch {
-      if (previews.get(actor)===preview) previews.delete(actor)
+    } catch (error) {
+      if (!(error instanceof Unanswered) && previews.get(actor)===preview) previews.delete(actor)
     }
   }
   async function review(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession) {

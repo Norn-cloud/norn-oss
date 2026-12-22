@@ -275,7 +275,13 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     const specs:AppletSpec[]=[]
     for (const file of found) {
       const raw=await readFile(file,"utf8").catch(() => null)
-      if (raw!==null) specs.push(appletSpec(JSON.parse(raw),artifacts))
+      if (raw===null) continue
+      try { specs.push(appletSpec(JSON.parse(raw),artifacts)) }
+      catch (cause) {
+        const refused=Error(file+": "+(cause instanceof Error ? cause.message : "is not a valid applet"),{cause})
+        console.error(refused.message)
+        throw refused
+      }
     }
     return specs
   }

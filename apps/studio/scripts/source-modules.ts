@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { isAbsolute, join } from "node:path"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { isDeepStrictEqual } from "node:util"
+import ts from "typescript"
 import { Option, Schema } from "effect"
 import { DraftTypeSchema, type Blueprint, type DraftLink, type DraftType, type InstalledModule, type InstalledObject } from "../exact/studio-schema.ts"
 import { plainName } from "../exact/model-graph.ts"
@@ -24,11 +25,25 @@ export const rootOf = (id:string) => id.split(".")[0]!
 const record = (value:unknown):value is Record<string,unknown> => !!value && typeof value==="object" && !Array.isArray(value)
 const names = (value:unknown) => Array.isArray(value) ? value.filter(item=>typeof item==="string") : []
 
+function linkImports(namespace:string,file:string,source:string,installed:ReadonlyMap<string,string>) {
+  let linked=source
+  const statements=ts.createSourceFile(file,source,ts.ScriptTarget.Latest).statements
+  for (const statement of [...statements].reverse()) {
+    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue
+    const target=statement.moduleSpecifier
+    if (!target || !ts.isStringLiteral(target) || !target.text.startsWith(".")) continue
+    const owner=installed.get(resolve(dirname(file),target.text))
+    if (!owner) throw Error("The module "+namespace+" imports "+target.text+", which is not an installed module. Install that file too.")
+    linked=linked.slice(0,target.end-target.text.length-2)+JSON.stringify("./"+stagedSource(owner))+linked.slice(target.end)
+  }
+  return linked
+}
+
 export async function readSources(paths:Record<string,string>):Promise<SourceModule[]> {
-  return Promise.all(Object.entries(paths).sort(([a],[b])=>a<b ? -1 : 1).map(async ([namespace,file]) => {
-    if (!owned.test(namespace) || !isAbsolute(file) || !file.endsWith(".ts")) throw Error("Invalid typed source registry")
-    return {path:namespace+suffix,source:await readFile(file,"utf8")}
-  }))
+  const entries=Object.entries(paths).sort(([a],[b])=>a<b ? -1 : 1)
+  for (const [namespace,file] of entries) if (!owned.test(namespace) || !isAbsolute(file) || !file.endsWith(".ts")) throw Error("Invalid typed source registry")
+  const installed=new Map(entries.map(([namespace,file])=>[resolve(file),namespace]))
+  return Promise.all(entries.map(async ([namespace,file]) => ({path:namespace+suffix,source:linkImports(namespace,file,await readFile(file,"utf8"),installed)})))
 }
 
 export function checkSources(project:Blueprint,sources:readonly SourceModule[]) {
@@ -68,9 +83,9 @@ export function describeSources(target:Target,sources:readonly SourceModule[]):I
   if (!sources.length) return []
   const staging=mkdtempSync(join(tmpdir(),"norn-source-"))
   try {
-    for (const {path,source} of sources) writeFileSync(join(staging,path),source,{flag:"wx",mode:0o600})
+    for (const module of sources) writeFileSync(join(staging,stagedSource(namespaceOf(module))),module.source,{flag:"wx",mode:0o600})
     const result=Bun.spawnSync([nativeCli(),"compile",staging,"--org",target.id,"--env",target.environmentId],{timeout:20_000,cwd:staging})
-    if (result.exitCode!==0) throw Error("The source does not compile. "+compileFailure((result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"source")))
+    if (result.exitCode!==0) throw Error("The source does not compile. "+compileFailure((result.stderr.toString() || result.stdout.toString()).replaceAll(staging,"source").replace(/\bsource_(?=[a-z0-9_]+\.norn\.ts)/g,"")))
     const artifacts:unknown=JSON.parse(result.stdout.toString())
     if (!Array.isArray(artifacts)) throw Error("The installed source has no compiled definitions.")
     const roles=new Map(sources.map(module=>[namespaceOf(module),new Set<string>()]))

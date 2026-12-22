@@ -675,12 +675,14 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   }
   const made = row ? undefined : action.bindings.filter(binding => binding.mode === "produce").find(binding => homeOf(model, binding.objectType))
   const landing = made && { page: homeOf(model, made.objectType), binding: made.name }
+  const writes = (made ?? own)?.name
   const told = (answers: Readonly<Record<string, string>>, input: Command["input"]) => {
     const target = made ? model.objects.find(entry => entry.type === made.objectType)! : object
     const written = made ? action.input.flatMap(item => item.from?.type === target.type && input[item.key] !== undefined ? [[item.from.property, input[item.key]]] : []) : []
     const values: Record<string, unknown> = { ...row?.values, ...Object.fromEntries(written) }
     const paid = action.input.find(item => item.money && !action.saved.some(entry => entry.input === item.key && markedIn(model, action, entry))), own = money_(target)
-    const amount = paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
+    const worked = !!own && action.saved.some(entry => entry.binding === writes && entry.property === own.key && entry.calculated)
+    const amount = worked ? "" : paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
     const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row)
     const chosen = action.input.find(item => item.choice?.unique && item.from?.type === target.type)?.from?.property
     const named = target.fields.find(field => field.key === chosen && field.key !== target.title && scalarText(values[field.key])) ?? target.fields.find(field => /(_ref|_code|reference|number)$/.test(field.key) && field.key !== target.title && !field.technical && !field.marking && scalarText(values[field.key]) && !coded(scalarText(values[field.key])))
@@ -809,7 +811,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
   const listActions = model.actions.filter(action => points.some(p => p.action === action.id && p.scope === "list"))
   const used = [...recordActions, ...listActions]
   const referenced = [...new Set(used.flatMap(action => action.bindings.filter(b => b.mode !== "produce" && b.objectType !== object.type)
-    .map(b => b.objectType)))].filter(type => type.startsWith(object.domain + "."))
+    .map(b => b.objectType)))].filter(type => model.objects.some(entry => entry.type === type))
   const types = [...new Set([...referenced, ...used.flatMap(action => action.input.flatMap(input => input.choice ? [input.choice.type] : [])),
     ...object.fields.flatMap(field => field.money?.via ? [field.money.via.type] : []), ...object.measures.flatMap(measure => measure.kind === "pair" ? [measure.other] : [])])].filter(type => type !== object.type)
   const bindingOf = (action: string, scope: WorkScope): WorkBinding => {
@@ -837,7 +839,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const members = Promise.all(asking)
       members.catch(() => {})
       const [plain, ...rest] = await Promise.all([context.read(object.type), ...types.map(type =>
-        referenced.includes(type) ? context.read(type) : context.read(type).catch((): CellRow[] => []))])
+        referenced.includes(type) && type.startsWith(object.domain + ".") ? context.read(type) : context.read(type).catch((): CellRow[] => []))])
       const typed = (type: string) => model.objects.find(entry => entry.type === type)
       const read = named(object, plain, context.names), others = rest.map((rows, index) => named(typed(types[index]!), rows, context.names))
       const known = new Map<string, readonly CellRow[]>(types.map((type, index) => [type, others[index]!]))

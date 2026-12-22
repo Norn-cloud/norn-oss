@@ -108,6 +108,8 @@ shape StudioIntent
   words: IntentWord[]
   add: IntentAdd[]
   fields: StudioInput[]
+  fixed: StudioInput[]
+  open: StudioInput[]
 
 component FieldProblem
   props

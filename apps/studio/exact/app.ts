@@ -380,7 +380,9 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "ruleView") return ruleView(...args as Parameters<typeof ruleView>)
     if (name === "ruleSheet") return ruleSheet(...args as Parameters<typeof ruleSheet>)
     if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
-    if (name === "studioIntent") return args[0] === "defaults" ? formDefaults(...args.slice(3, 5) as Parameters<typeof formDefaults>) : phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
+    if (name === "studioIntent") return args[0] === "defaults"
+      ? { label: "", warning: "", words: [], add: [], fields: [], ...formDefaults(...args.slice(3, 5) as Parameters<typeof formDefaults>) }
+      : { ...phraseView(studioIntent(...args as Parameters<typeof studioIntent>)), fixed: [], open: [] }
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
         apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),

@@ -1129,8 +1129,8 @@ component SpaceRail
               PersonMark(avatar=avatar, size="row")
               column flex=1 gap=2 min-width=0
                 text accountName font="type.strong" text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-                if (workspaceLabel != "" and workspaceLabel != orgName) or (workspaceLabel == "" and (sample or readOnly))
-                  text (workspaceLabel != "" ? workspaceLabel : sample ? t("Sample data") : t("Read only")) font="type.meta" text-align="start" color="space.caption" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                if (workspaceLabel != "" and workspaceLabel != orgName) or (workspaceLabel == "" and readOnly and !sample)
+                  text (workspaceLabel != "" ? workspaceLabel : t("Read only")) font="type.meta" text-align="start" color="space.caption" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
           button class=RailAction press=toggleTheme aria-label=t("Toggle theme") title=t("Toggle theme") width=32 flex-shrink=0 padding=0 justify-content="center"
             image glyph(dark ? "sun" : "moon") class=IconAction color="space.caption" aria-hidden=true
           button class=RailAction press=settings aria-label=t("Settings") title=t("Settings") width=32 flex-shrink=0 padding=0 justify-content="center" testId=`preferences-${space}`
