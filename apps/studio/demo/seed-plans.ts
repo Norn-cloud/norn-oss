@@ -48,7 +48,7 @@ export async function seedPlanning(send: Send, now: Date) {
     await act("planning.open_version", { plan: "plan-" + position }, { name, position }, "version-" + position)
     for (const [at, { line, month }] of book.entries()) {
       const base = season.slice(7).reduce((sum, share) => sum + month(share), 0)
-      await act("planning.open_assumption", { assumption: `a-${position}-${line}` }, { version: name, line, currency: company.currency, base: amount(base), low: -3000, high: 3000, change: changes[at]!,
+      await act("planning.open_assumption", { plan: "plan-" + position, assumption: `a-${position}-${line}` }, { line, currency: company.currency, base: amount(base), low: -3000, high: 3000, change: changes[at]!,
         forecast: amount(Number((BigInt(base) * BigInt(10_000 + changes[at]!) + 50n) / 100n) / 100) }, `a-${position}-${line}`)
     }
   }
