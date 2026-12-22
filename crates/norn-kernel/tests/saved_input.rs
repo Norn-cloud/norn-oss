@@ -33,6 +33,15 @@ fn policy_with(
     inputs: &[&str],
     clause: Option<(&str, Value)>,
 ) -> Result<SavedInputPolicy, Box<dyn std::error::Error>> {
+    policy_reading(op, inputs, clause, &json!("triggerObject"))
+}
+
+fn policy_reading(
+    op: &Value,
+    inputs: &[&str],
+    clause: Option<(&str, Value)>,
+    key: &Value,
+) -> Result<SavedInputPolicy, Box<dyn std::error::Error>> {
     let ty = json!({"kind": "text", "maxBytes": 40});
     let mut extension = json!({"refusals": [], "action": {
         "contract": {"actionId": "shop.add", "actionVersion": "2", "bindings": [
@@ -43,6 +52,7 @@ fn policy_with(
         "writes": [{"binding": "item", "objectType": ITEM, "property": "price", "rule": {
             "ruleId": "shop.add.write.item.price", "ruleVersion": "3",
             "params": {"value": ty}, "output": ty,
+            "slice": [{"name": "item", "objectType": ITEM, "key": key}],
             "program": {
                 "params": [{"name": "value", "ty": ty}],
                 "body": {"result": 1, "lets": [
@@ -121,6 +131,30 @@ fn an_input_is_traced_only_through_steps_the_engine_follows() -> Res {
         if traced {
             assert_eq!(sources.fields, BTreeSet::from([(item, "price".to_owned())]));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_read_is_followed_only_when_it_is_a_direct_read_of_the_bound_row() -> Res {
+    let direct = json!({"kind": "read", "path": {"alias": "item", "property": "price"}});
+    let linked = json!({"kind": "read", "path": {
+        "alias": "item", "hops": ["supplier"], "property": "price"
+    }});
+    let bound = json!("triggerObject");
+    let looked_up = json!({"property": {"from": "input", "property": "value"}});
+    let call = record(&json!({"ids": {"item": "i1"}, "input": {"value": "a"}}))?;
+    for (op, key, traced) in [
+        (&direct, &bound, true),
+        (&linked, &bound, false),
+        (&direct, &looked_up, false),
+    ] {
+        let policy = policy_reading(op, &["value"], None, key)?;
+        let found = saved_call_protections(&call, policy.flow("shop.add"));
+        let Some(SavedProtection::Inherited(sources)) = found.get("input") else {
+            return Err("input".into());
+        };
+        assert_eq!(sources.types.is_empty(), traced, "{op} {key}");
     }
     Ok(())
 }
