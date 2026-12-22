@@ -12,9 +12,7 @@ function assertCanAssign({editor}: Active) {
 
 function identify(f: Form, label: string, existing?: {key:string;label:string}) {
   f.field("label",label,existing?.label)
-  if (existing) return
-  f.field("key","Permanent ID","",[],"Optional. Starts with a letter. Use lowercase letters and digits.")
-  f.permanent("key","key","label")
+  if (!existing) f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters and digits.")
 }
 
 function roleKey(values: Values, existing?: AppRole) {
@@ -88,7 +86,7 @@ export function modelRoles(f: Form, ctx: Active) {
     ])
     if (key==="+company") {
       f.heading("New company role","This role can bind to finance actions and be assigned across the company.")
-      f.field("label","Role name");f.field("key","Permanent ID","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.");f.permanent("key","key","label")
+      f.field("label","Role name");f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
       f.action("create-duty","Create company role",values=>{
         assertCanAssign(ctx);const id="duty_"+(fieldValue(values,"key")||stableKey(fieldValue(values,"label")))
         if(project.duties.some(item=>item.id===id))throw Error("Choose a unique company role key.")
@@ -126,7 +124,7 @@ export function modelRoles(f: Form, ctx: Active) {
   ])
   if (key === "+company") {
     f.heading("New company role","This role can be bound to object actions and assigned across the company.")
-    f.field("label","Role name");f.field("key","Permanent ID","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.");f.permanent("key","key","label")
+    f.field("label","Role name");f.field("key","Stable key","",[],"Optional. Starts with a letter. Use lowercase letters, digits and underscores.")
     f.action("create-duty","Create company role",values=>{
       assertCanAssign(ctx)
       const id="duty_"+(fieldValue(values,"key")||stableKey(fieldValue(values,"label")))

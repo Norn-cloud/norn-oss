@@ -631,7 +631,7 @@ component Designer
   task showFault when onField and !busy key=faults
     after(30, landFault)
   action landFault
-    focus("studio-input-" + faulty)
+    focus(panel.fields.filter(f => f.key == faulty and f.options.length > 3).length > 0 ? "studio-choice-" + faulty + "-trigger" : "studio-input-" + faulty)
   action openGroup(id: string)
     if !busy
       visitTool(panel.app, "groups", id)
