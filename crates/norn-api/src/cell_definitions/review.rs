@@ -62,6 +62,11 @@ fn context<E: SqlEngine>(
     let identity = host
         .authorizer
         .authority_identity()
+        .or_else(|| {
+            host.authorizer
+                .authority_failure()
+                .map(|_reason| (active.version, active.receipt_sha256.clone()))
+        })
         .ok_or_else(read_denied)?;
     if identity.0 != active.version || identity.1 != active.receipt_sha256 {
         return Err(stale_snapshot());

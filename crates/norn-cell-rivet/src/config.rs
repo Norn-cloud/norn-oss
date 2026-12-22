@@ -157,6 +157,12 @@ impl RivetAuthConfig {
             );
         }
 
+        if static_token.is_some() || self.dev_token.is_some() {
+            tracing::warn!(
+                "callers who use a shared token are not verified; access rules on the caller's own id permit none of them"
+            );
+        }
+
         Ok(PrincipalResolver {
             dev_token: self.dev_token.clone(),
             static_token,

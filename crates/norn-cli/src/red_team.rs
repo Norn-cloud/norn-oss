@@ -120,18 +120,23 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
     };
     let mut value: Value = serde_json::from_str(&report).map_err(|error| error.to_string())?;
     let admitted = value.get("admitted").and_then(Value::as_bool) == Some(true);
-    if !admitted {
-        return Ok((report, false));
-    }
-    let artifacts: Vec<norn_ir::ArtifactEnvelope> =
-        serde_json::from_str(artifacts_json).map_err(|error| error.to_string())?;
-    let context: AdvisoryContext =
-        serde_json::from_str(context_json).map_err(|error| error.to_string())?;
-    let conflict = access_conflict(&artifacts, &context.base);
-    let admitted = conflict.is_none();
-    if let Some(reason) = conflict {
-        refuse_report(&mut value, vec![reason]);
-    } else {
+    let parsed = serde_json::from_str::<Vec<norn_ir::ArtifactEnvelope>>(artifacts_json).and_then(
+        |artifacts| {
+            Ok((
+                artifacts,
+                serde_json::from_str::<AdvisoryContext>(context_json)?,
+            ))
+        },
+    );
+    let (artifacts, context) = match parsed {
+        Ok(parsed) => parsed,
+        Err(_) if !admitted => return Ok((report, false)),
+        Err(error) => return Err(error.to_string()),
+    };
+    let conflicts = access_conflicts(&artifacts, &context.base);
+    if !conflicts.is_empty() {
+        refuse_report(&mut value, conflicts);
+    } else if admitted {
         let _advisory = crate::cache::stage("checker_advisory");
         let (verification, obligations, red_team, cardinality) =
             run_advisory_analyses((artifacts_json, &artifacts), (context_json, &context))?;
@@ -142,36 +147,45 @@ fn check_with_red_team(artifacts_json: &str, context_json: &str) -> Result<(Stri
             object.insert("verification".into(), Value::Array(verification));
         }
         report_diagnostics(&mut value, access_warnings(&artifacts, &context.base));
+    } else {
+        return Ok((report, false));
     }
     let checked = serde_json::to_string(&value).map_err(|error| error.to_string())?;
-    Ok((checked, admitted))
+    Ok((
+        checked,
+        value.get("admitted").and_then(Value::as_bool) == Some(true),
+    ))
 }
 
-fn access_conflict(
+fn access_conflicts(
     artifacts: &[norn_ir::ArtifactEnvelope],
     base: &[norn_ir::ArtifactEnvelope],
-) -> Option<Value> {
-    use norn_api::kernel_set::{project_scope_conflict, project_unapplied_read};
-    let (code, message, fix) = if let Some(message) = project_scope_conflict(artifacts, base) {
-        (
-            "access.scope_conflict",
-            message,
-            "Change one of the two rules so that they do not overlap, then check again.",
-        )
-    } else {
-        (
-            "access.unapplied_read",
-            project_unapplied_read(artifacts, base)?,
-            "Move the read rule to the type the action takes, then check again.",
-        )
+) -> Vec<Value> {
+    use norn_api::kernel_set::{project_scope_conflicts, project_unapplied_reads};
+    let named = |code: &'static str, fix: &'static str| {
+        move |message: String| {
+            serde_json::json!({
+                "severity": "error",
+                "code": code,
+                "artifactId": Value::Null,
+                "message": message,
+                "fix": fix,
+            })
+        }
     };
-    Some(serde_json::json!({
-        "severity": "error",
-        "code": code,
-        "artifactId": Value::Null,
-        "message": message,
-        "fix": fix,
-    }))
+    let overlaps = project_scope_conflicts(artifacts, base)
+        .into_iter()
+        .map(named(
+            "access.scope_conflict",
+            "Change one of the two rules so that they do not overlap, then check again.",
+        ));
+    let skipped = project_unapplied_reads(artifacts, base)
+        .into_iter()
+        .map(named(
+            "access.unapplied_read",
+            "Move the read rule to the type the action takes, then check again.",
+        ));
+    overlaps.chain(skipped).collect()
 }
 
 fn access_warnings(
@@ -187,17 +201,31 @@ fn access_warnings(
             "fix": fix,
         })
     };
+    let subject = norn_api::kernel_set::project_subject_rules(artifacts, base);
+    let unverified = (!subject.is_empty()).then(|| {
+        warning(
+            "access.needs_verified_callers",
+            format!(
+                "{} compare a record with the caller's own id, which only a verified sign-in gives. They permit nobody who uses norn dev or a shared token",
+                subject.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+            "Serve people through --oidc-issuer or --jwks-url. In scenarios, set verified on the actor.",
+        )
+    });
     let found = match norn_api::kernel_set::project_access_report(artifacts, base) {
         Ok(found) => found,
         Err(error) => {
-            return vec![warning(
-                "access.not_checked",
-                format!("grants, wide reads and linked reads were not checked: {error}"),
-                "Correct the access rules, then check again.",
-            )];
+            return unverified
+                .into_iter()
+                .chain([warning(
+                    "access.not_checked",
+                    format!("grants, wide reads and linked reads were not checked: {error}"),
+                    "Correct the access rules, then check again.",
+                )])
+                .collect();
         }
     };
-    found
+    let found = found
         .into_iter()
         .map(|(finding, message)| match finding {
             AccessFinding::UnusableGrant => warning(
@@ -215,8 +243,8 @@ fn access_warnings(
                 message,
                 "Copy the value onto the record itself, or keep the rule if its result may be known.",
             ),
-        })
-        .collect()
+        });
+    unverified.into_iter().chain(found).collect()
 }
 
 fn run_advisory_analyses(
@@ -618,6 +646,11 @@ export const settle = Norn.action(floor, { id: "settle", pins: { slip: Slip }, d
         assert!(
             matches!(unusable[..], [only] if only.contains("role \"approver\"") && only.contains("floor.approve")),
             "{unusable:?}"
+        );
+        let verified = messages("access.needs_verified_callers");
+        assert!(
+            matches!(verified[..], [only] if only.contains("of floor.desk")),
+            "{verified:?}"
         );
         let linked = messages("access.unchecked_link");
         assert!(

@@ -182,6 +182,9 @@ impl CellThread {
                         );
                     }
                 }
+                for refusal in runtime.access_refusals(false) {
+                    tracing::warn!("{refusal}");
+                }
                 local_slots()
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

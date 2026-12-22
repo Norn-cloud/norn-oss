@@ -26,6 +26,29 @@ A durable cell retains its original foundation on restart. Passing a different `
 
 A refused artifact set can block strict anchoring analysis. Resolve the original admission findings and check the whole project again. The absence of a completed anchoring report cannot establish that the graph is anchored.
 
+## Before a new engine version
+
+Check the installed definitions with the new CLI while the old version still serves them. Save the answer of `GET /v1/definitions` as an admin and pass the file to the new CLI:
+
+```sh
+norn check --artifacts installed.json
+```
+
+The file holds the app definitions and their foundation, so no `--foundation` is needed. The check lists every problem at once. Do not upgrade while it reports an error. `access.scope_conflict` and `access.unapplied_read` matter most: a cell that already holds such rules refuses every read and action after the upgrade. `norn serve` names the reason at start. An admin or owner can still plan and apply corrected definitions in that state, and access returns when they are installed.
+
+Compile the sources with the new CLI as well. It refuses these declarations, which older versions accepted:
+
+- An `abac` rule without a `resource` condition. State a condition or use `grants`.
+- An `abac` rule beside a grant or role that gives the same role the same action or read on every record. Keep one of the two.
+- A grant or `abac` rule in a policy that the action or object does not use. Move it to the policy that admits the action.
+- An `abac` rule on an action that creates its primary record. Use `grants`.
+- A `confidentialOutcome` that names a marking no object or property carries.
+- A read rule on a built-in record type.
+
+A person can no longer call `/v2/analytics/range` in a hosted cell. Use an authorized question or view.
+
+A rule that compares a field with the caller's own id (`{ principal: "subject_id" }`) needs a verified sign-in. `norn serve --oidc-issuer` and `--jwks-url` give one. `norn dev` and `--token-file` take the id from a header, so such a rule permits none of their callers. The start log and `norn check` name these rules.
+
 ## Reading an installed view
 
 A view uses its explicit `access` policy or the domain default. The cell checks the source object and the selected policy on each request. The policy must grant the signed principal a read of that source. Reading a different object or holding a duty from another policy is insufficient. A grant on an action counts only where it produces a read rule for the source.
