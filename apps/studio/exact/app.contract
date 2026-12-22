@@ -115,6 +115,7 @@ component App
   state rechecking = false
   state watching = false
   state judged = ""
+  state judgedAccess = ""
   state slept = false
   state leaving = false
   state restarting = false
@@ -176,6 +177,11 @@ component App
     judged = ""
   task followAgreement when presenceKnown and agreed and judged != ""
     after(1, forgetLoss)
+  action renewAccount
+    judgedAccess = presence.access
+    refresh identity
+  task followAccess when presenceKnown and agreed and presence.access != "" and presence.access != identity.access and presence.access != judgedAccess
+    after(1, renewAccount)
   derive awake = window.visibilityState != "hidden"
   task watchAccount when awake and guarded
     every(15000, askAccount)
