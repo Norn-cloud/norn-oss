@@ -1,7 +1,7 @@
 type Row = Record<string, unknown>
 
-export type Capability = "run" | "read" | "reveal" | "declassify"
-export type Condition = { field: string; op: string; value: string; principal: boolean } | { raw: string }
+export type Capability = "run" | "read" | "reveal" | "declassify" | "view" | "unmask"
+export type Condition = { field: string; op: string; value: string; principal: boolean; binding?: string } | { raw: string }
 export type Grant = {
   role: string; capability: Capability; target: string; namespace: string; policy: string
   conditions: Condition[]; member: boolean
@@ -18,10 +18,11 @@ export type RelationAction = {
 }
 export type RelationPolicy = { id: string; namespace: string; members: string[]; admits: string[] }
 export type RelationMarking = { id: string; label: string; severity: string; mask: string }
+export type RelationView = { id: string; namespace: string; source: string; access: string; markings: string[] }
 export type RelationObject = { id: string; namespace: string; markings: string[]; fields: { id: string; markings: string[] }[] }
 export type AccessRelation = {
   grants: Grant[]; constraints: Constraint[]; claims: Claim[]; actions: RelationAction[]
-  policies: RelationPolicy[]; markings: RelationMarking[]; objects: RelationObject[]
+  policies: RelationPolicy[]; markings: RelationMarking[]; objects: RelationObject[]; views: RelationView[]
 }
 export type Principal = { id: string; roles: readonly string[] }
 export type Tuple = { principal: string; capability: Capability; target: string; conditions: Condition[] }
@@ -34,6 +35,8 @@ const texts = (value: unknown) => Array.isArray(value) ? value.filter(text) : []
 const rows = (value: unknown) => Array.isArray(value) ? value.filter(dict) : []
 const v2 = (payload: Row) => dict(payload.extensions) && dict(payload.extensions["norn.v2/1.0.0"]) ? payload.extensions["norn.v2/1.0.0"] as Row : {}
 const namespaceOf = (id: string) => id.slice(0, Math.max(0, id.lastIndexOf(".")))
+const viewMark = (view: string, marking: string) => view + "#" + marking
+export const viewMarking = (target: string) => { const at = target.indexOf("#"); return { view: target.slice(0, at), marking: target.slice(at + 1) } }
 const canonical = (value: unknown): string => Array.isArray(value) ? "[" + value.map(canonical).join(",") + "]"
   : dict(value) ? "{" + Object.keys(value).sort().map(key => JSON.stringify(key) + ":" + canonical(value[key])).join(",") + "}" : JSON.stringify(value)
 
@@ -44,6 +47,40 @@ function envelopes(artifacts: readonly unknown[]) {
     return dict(artifact.payload) && text(artifact.kind) && text(artifact.artifactId)
       ? [{ kind: artifact.kind, id: artifact.artifactId, payload: artifact.payload }] : []
   })
+}
+
+type Marked = { markings: string[]; fields: Map<string, string[]>; links: Map<string, string> }
+
+function markedObject(payload: Row): Marked {
+  const effective = dict(v2(payload).object) ? v2(payload).object as Row : {}
+  const own = dict(payload.objectType) ? payload.objectType : {}
+  const fields = new Map(rows(own.properties).filter(item => text(item.id)).map(item => [item.id as string, texts(item.markings)]))
+  for (const [id, field] of Object.entries(dict(effective.properties) ? effective.properties : {})) if (dict(field))
+    fields.set(id, [...new Set([...fields.get(id) ?? [], ...texts(field.markings)])])
+  const links = Object.entries(dict(effective.links) ? effective.links : {}).flatMap(([name, link]) => dict(link) && text(link.target) ? [[name, link.target] as const] : [])
+  return { markings: [...new Set([...texts(own.markings), ...texts(effective.markings)])], fields, links: new Map(links) }
+}
+
+function viewMarkings(view: Row, source: string, objects: ReadonlyMap<string, Marked>) {
+  const found = new Set(objects.get(source)?.markings ?? [])
+  const reach = (path: Row) => {
+    let type: string | undefined = source
+    for (const hop of texts(path.hops)) {
+      type = type && objects.get(type)?.links.get(hop)
+      for (const marking of type ? objects.get(type)?.markings ?? [] : []) found.add(marking)
+    }
+    if (type && text(path.property)) for (const marking of objects.get(type)?.fields.get(path.property) ?? []) found.add(marking)
+  }
+  const visit = (node: unknown) => {
+    if (Array.isArray(node)) return node.forEach(visit)
+    if (!dict(node)) return
+    if (dict(node.path)) reach(node.path)
+    Object.values(node).forEach(visit)
+  }
+  for (const property of texts(view.groupBy)) reach({ property })
+  visit(view.select)
+  visit(view.filter)
+  return [...found].sort()
 }
 
 function condition(entry: Row): Condition {
@@ -75,15 +112,23 @@ export function accessRelation(artifacts: readonly unknown[]): AccessRelation {
   const claims = new Map<string, Claim>()
   const markings: RelationMarking[] = []
   const objects: RelationObject[] = []
+  const marked = new Map(all.flatMap(({ kind, payload }) => kind === "entity" && dict(payload.objectType) && text(payload.objectType.name)
+    ? [[payload.objectType.name, markedObject(payload)] as const] : []))
+  const views: RelationView[] = all.flatMap(({ kind, payload }) => kind === "entity" ? rows(v2(payload).views) : []).flatMap(view => text(view.viewId) && text(view.from)
+    ? [{ id: view.viewId, namespace: namespaceOf(view.viewId), source: view.from, access: text(view.access) ? view.access : "", markings: viewMarkings(view, view.from, marked) }] : [])
+  const makers = new Map<string, Condition[]>()
   for (const { kind, payload } of all) {
     if (kind === "action" && text(payload.actionId)) {
       const declared = dict(v2(payload).action) ? v2(payload).action as Row : {}
       const contract = dict(declared.contract) ? declared.contract : {}
       const access = dict(payload.access) && text(payload.access.artifactId) ? payload.access.artifactId : ""
       const confidential = texts(declared.confidentialOutcome)
-      actions.push({ id: payload.actionId, namespace: namespaceOf(payload.actionId), access, confidential,
-        bindings: rows(contract.bindings).filter(item => text(item.name) && text(item.mode) && text(item.objectType))
-          .map(item => ({ name: item.name as string, mode: item.mode as string, object: item.objectType as string })) })
+      const bindings = rows(contract.bindings).filter(item => text(item.name) && text(item.mode) && text(item.objectType))
+        .map(item => ({ name: item.name as string, mode: item.mode as string, object: item.objectType as string }))
+      actions.push({ id: payload.actionId, namespace: namespaceOf(payload.actionId), access, confidential, bindings })
+      const primary = primaryBinding(bindings)?.name
+      makers.set(payload.actionId, rows(v2(payload).makerChecker).filter(item => text(item.binding) && text(item.requesterField)).map(item =>
+        ({ field: item.requesterField as string, op: "ne", value: "subject_id", principal: true, ...(item.binding === primary ? {} : { binding: item.binding as string }) })))
       for (const guard of rows(declared.preconditions)) constraints.push({ kind: "guard", target: payload.actionId, detail: canonical(guard), label: text(guard.refusal) ? guard.refusal : "" })
       for (const marking of confidential) constraints.push({ kind: "confidential", target: payload.actionId, detail: marking, label: marking })
     }
@@ -93,9 +138,10 @@ export function accessRelation(artifacts: readonly unknown[]): AccessRelation {
           mask: dict(marking.mask) && text(marking.mask.kind) ? marking.mask.kind : "" })
       const type = dict(payload.objectType) ? payload.objectType : undefined
       if (type && text(type.name)) {
-        const fields = rows(type.properties).filter(item => text(item.id)).map(item => ({ id: item.id as string, markings: texts(item.markings) }))
-        objects.push({ id: type.name, namespace: namespaceOf(type.name), markings: texts(type.markings), fields })
-        for (const marking of texts(type.markings)) constraints.push({ kind: "marking", target: type.name, detail: marking, label: marking })
+        const known = marked.get(type.name)!
+        const fields = [...known.fields].map(([id, markings]) => ({ id, markings }))
+        objects.push({ id: type.name, namespace: namespaceOf(type.name), markings: known.markings, fields })
+        for (const marking of known.markings) constraints.push({ kind: "marking", target: type.name, detail: marking, label: marking })
         for (const field of fields) for (const marking of field.markings) constraints.push({ kind: "marking", target: type.name + "." + field.id, detail: marking, label: marking })
       }
     }
@@ -126,18 +172,27 @@ export function accessRelation(artifacts: readonly unknown[]): AccessRelation {
       const resource = text(rule.resourceType) ? rule.resourceType : ""
       for (const action of texts(rule.actions)) {
         const add = (capability: Capability, target: string) => {
-          for (const role of roles) grants.push({ role, capability, target, namespace: namespaceOf(target), policy: policyId, conditions,
+          const extra = capability === "run" ? (makers.get(target) ?? []).filter(item => !conditions.some(held => canonical(held) === canonical(item))) : []
+          for (const role of roles) grants.push({ role, capability, target, namespace: namespaceOf(target), policy: policyId, conditions: [...conditions, ...extra],
             member: capability === "run" && members.includes(role) })
         }
-        if (action === "norn.read") { if (resource) add("read", resource) }
-        else if (action === "norn.reveal") for (const marking of covered) add("reveal", marking)
+        if (action === "norn.read" && resource) {
+          add("read", resource)
+          for (const view of views) if (view.source === resource && (view.access === policyId || !view.access)) add("view", view.id)
+        } else if (action === "norn.reveal") for (const marking of covered) {
+          add("reveal", marking)
+          for (const view of views) if (view.markings.includes(marking) && (view.access === policyId || !view.access)) add("unmask", viewMark(view.id, marking))
+        }
         else if (action === "norn.declassify") for (const marking of covered) add("declassify", marking)
         else if (!action.startsWith("norn.") && admitted.get(action) === id) add("run", action)
       }
     }
   }
-  return { grants, constraints, claims: [...claims.values()], actions, policies, markings, objects }
+  return { grants, constraints, claims: [...claims.values()], actions, policies, markings, objects, views }
 }
+
+export const primaryBinding = (bindings: RelationAction["bindings"]) =>
+  ["consume", "pin", "produce"].map(mode => bindings.find(binding => binding.mode === mode)).find(Boolean)
 
 export function holds(relation: AccessRelation, role: string, capability: Capability, target: string) {
   return relation.grants.filter(grant => grant.role === role && grant.capability === capability && grant.target === target)
@@ -201,7 +256,9 @@ export function constraintChanges(before: AccessRelation, after: AccessRelation)
   const key = (item: Constraint) => [item.kind, item.target, item.detail].join("|")
   const old = new Map(before.constraints.map(item => [key(item), item]))
   const next = new Map(after.constraints.map(item => [key(item), item]))
-  return [...[...old].filter(([id]) => !next.has(id)).map(([, constraint]) => ({ kind: "drop" as const, constraint })),
+  const defined = new Set([...after.actions, ...after.objects].map(item => item.id))
+  const retained = (item: Constraint) => !defined.has(item.target) && !(item.kind === "marking" && defined.has(namespaceOf(item.target)))
+  return [...[...old].filter(([id, item]) => !next.has(id) && !retained(item)).map(([, constraint]) => ({ kind: "drop" as const, constraint })),
     ...[...next].filter(([id]) => !old.has(id)).map(([, constraint]) => ({ kind: "add" as const, constraint }))]
 }
 
@@ -209,24 +266,29 @@ export function widens(changes: readonly RelationChange[], constraints: readonly
   return changes.some(change => change.kind === "gain" || change.kind === "loosen") || constraints.some(change => change.kind === "drop")
 }
 
-export function conditionHolds(condition: Condition, row: Readonly<Record<string, unknown>>, caller: string) {
+type Values = Readonly<Record<string, unknown>>
+
+export function conditionHolds(condition: Condition, row: Values, caller: string, bound: Readonly<Record<string, Values>> = {}) {
   if ("raw" in condition) return undefined
-  const actual = row[condition.field]
+  const subject = condition.binding === undefined ? row : bound[condition.binding]
   const expected = condition.principal ? condition.value === "subject_id" ? caller : undefined : condition.value
-  if (expected === undefined || actual === undefined || actual === null) return condition.op === "ne" && expected !== undefined ? actual !== expected : false
+  if (!subject || expected === undefined) return undefined
+  const actual = subject[condition.field]
+  if (actual === undefined || actual === null) return false
   if (condition.op === "eq") return String(actual) === expected
   if (condition.op === "ne") return String(actual) !== expected
   return undefined
 }
 
-export function admits(relation: AccessRelation, roles: readonly string[], capability: Capability, target: string, row: Readonly<Record<string, unknown>>, caller: string) {
+export function admits(relation: AccessRelation, roles: readonly string[], capability: Capability, target: string, row: Values, caller: string,
+  bound: Readonly<Record<string, Values>> = {}) {
   const held = new Set(roles)
   let unknown = false
   for (const grant of relation.grants) {
     if (!held.has(grant.role) || grant.capability !== capability || grant.target !== target) continue
-    const results = grant.conditions.map(condition => conditionHolds(condition, row, caller))
+    const results = grant.conditions.map(condition => conditionHolds(condition, row, caller, bound))
     if (results.every(result => result === true)) return true
-    if (results.some(result => result === undefined) && !results.some(result => result === false)) unknown = true
+    if (!results.includes(false)) unknown = true
   }
   return unknown ? undefined : false
 }

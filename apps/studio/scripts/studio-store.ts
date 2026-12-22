@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { accessRelation } from "../exact/access-relation.ts"
+import { accessRelation, type AccessRelation } from "../exact/access-relation.ts"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
@@ -18,7 +18,7 @@ import { rebaseDraft } from "./studio-rebase.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
-import { type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, impact, installedPages, scoped } from "./studio-compile.ts"
+import { type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, draftRelation, impact, installedPages, scoped } from "./studio-compile.ts"
 import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
@@ -39,7 +39,15 @@ function keepPublishedPolicies(before:Blueprint,next:Blueprint) {
     .map(item=>({id:domain.namespace+"."+item.id,label:(item.spec as {label?:string}).label ?? item.id})))
   const kept=new Set(policies(next).map(policy=>policy.id))
   for (const policy of policies(before)) if (!kept.has(policy.id))
-    throw Error("Policy "+policy.label+" is live, and the cell keeps every installed policy. Remove its grants and reveals instead of deleting it.")
+    throw Error("Policy "+policy.label+" is live, and the cell keeps every installed policy. "+revoking)
+}
+
+const revoking="The engine refuses an empty policy, so nothing can replace it with no access. To revoke it for everyone, leave one reader role that nobody holds."
+function keepInstalledPolicies(installed:AccessRelation,next:AccessRelation) {
+  const kept=new Set(next.policies.map(policy=>policy.id))
+  const active=installed.policies.filter(policy=>!kept.has(policy.id) && installed.grants.some(grant=>grant.policy===policy.id)).map(policy=>policy.id)
+  if (active.length) throw Error(active.join(", ")+(active.length>1 ? " stay" : " stays")+
+    " active in the cell when a release leaves "+(active.length>1 ? "them" : "it")+" out, while Studio would show the access as gone. "+revoking)
 }
 
 function directChanges(before:Blueprint,next:Blueprint,people:Person[]) {
@@ -296,7 +304,9 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
     checkAccessChange(live.blueprint,project,editor)
     keepPublishedObjects(live.blueprint,project)
+    keepPublishedPolicies(live.blueprint,project)
     const compiled = compilation(project)
+    keepInstalledPolicies(publishedRelation,accessRelation(JSON.parse(compiled.artifacts)))
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
       live.receipt,live.nativeVersion,live.at,hash(project),hash(compiled.artifacts),compiled.pages,
@@ -389,7 +399,9 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
           throw Error("The installed definitions differ from the review.")
         commit(value,plan.unchanged)
         publishedFinance=policies
-        publishedRelation=accessRelation(JSON.parse(compiled.artifacts))
+        const installed=await catalog()
+        if (installed.version!==live.nativeVersion || installed.receiptSha256!==live.receipt) throw Error("The cell changed during publication.")
+        publishedRelation=accessRelation(scoped(target,installed.artifacts))
         publishedReports=nextReports
       } catch {
         previews.delete(editor.id)
@@ -407,7 +419,12 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
   return { active, financePolicy, publishedFinance:()=>publishedFinance, publishedRelation:()=>publishedRelation, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
-    restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
+    restore:(editor:Editor,stamp:string,revision:number) => {
+      const project=previous(revision)
+      keepPublishedPolicies(live.blueprint,project)
+      keepInstalledPolicies(publishedRelation,draftRelation(dir,project))
+      return save.immediate(editor,stamp,revision)
+    },
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,
     reviewed:activeReview,revalidate,
     blocked:() => busy || !!pending.get(), save:(actor: Editor,stamp:string,project:Blueprint|null) => save.immediate(actor,stamp,project),

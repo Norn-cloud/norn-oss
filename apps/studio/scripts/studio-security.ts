@@ -115,13 +115,15 @@ export function securityPolicies(f: Form, ctx: Scope) {
   const policies = security.policies.filter(item => item.namespace === catalog.namespace)
   const roles = project.duties
   const relation = relationOf(f, ctx)
+  const policyId = (id: string) => catalog.namespace + (catalog.generated ? ".policy_" : ".") + id
   const inNamespace = (grant: Grant) => grant.target.slice(0, Math.max(0, grant.target.lastIndexOf("."))) === catalog.namespace
   const item = f.list("Roles and policies", "Roles are company duties. Policies grant them reads, actions and reveals on " + catalog.label + ".", "Policies and roles", [
     entry("@", "Who can do what", "Matrix of every role on " + catalog.label),
     ...policies.map(policy => {
-      const compiled = relation?.policies.find(entry => entry.id === catalog.namespace + "." + policy.id)
+      const compiled = relation?.policies.find(entry => entry.id === policyId(policy.id))
+      const readers = new Set(relation?.grants.filter(grant => grant.capability === "read" && grant.policy === policyId(policy.id)).map(grant => grant.role))
       return entry("policy:" + policy.id, policy.spec.label, quantity(policy.spec.grants.length, "action grant") + " · " + (compiled?.admits.length
-        ? quantity(compiled.members.length, "member") : quantity(policy.spec.readers.length, "reader")), "Policy")
+        ? quantity(compiled.members.length, "member") : quantity(relation ? readers.size : policy.spec.readers.length, "reader")), "Policy")
     }),
     ...roles.map(duty => entry("role:" + duty.id, duty.label, duty.id, "Role")),
     ...(editor.assign ? [entry("+policy", "+ Add policy"), entry("+role", "+ Add role")] : []),
@@ -218,8 +220,10 @@ export function securityPolicies(f: Form, ctx: Scope) {
   const membership = !catalog.generated && admits
   const domain = (project.domains ?? []).find(entry => entry.namespace === catalog.namespace)
   const inherited = membership ? domain?.readerRoles ?? [] : []
-  f.heading(current.label, "Policy · " + (catalog.generated ? catalog.namespace + ".policy_" + policy.id : catalog.namespace + "." + policy.id))
-  f.note(...(relation ? grantLines(project, relation, grant => grant.policy === catalog.namespace + "." + policy.id) : []),
+  const carried = (grant: Grant) => grant.policy === policyId(policy.id) || catalog.generated && grant.capability === "run" && grant.policy === catalog.access &&
+    current.grants.some(entry => entry.role === grant.role && entry.action === grant.target)
+  f.heading(current.label, "Policy · " + policyId(policy.id))
+  f.note(...(relation ? grantLines(project, relation, carried) : []),
     ...(membership ? ["Members of " + catalog.access + " read every record and run every action of " + catalog.label + ". Grant one action to a role that should not run the rest."]
       : catalog.generated ? [] : ["Actions of " + catalog.label + " are admitted through " + catalog.access + ". Readers here only read; grant actions in that policy."]))
   if (!editor.assign) return f.note("Access management permission required.")
@@ -397,11 +401,12 @@ export function securityMarkings(f: Form, ctx: Scope) {
   const fields = catalog.objects.flatMap(object => object.fields.filter(field => !field.actor && !["reference", "stage"].includes(field.name)).map(field => ({ object: object.name, ...field })))
   f.heading(marking ? marking.spec.label : "New marking", marking ? marking.marking : "Choose the fields this marking protects.")
   if (marking) {
-    const revealers = security.policies.filter(policy => policy.namespace === catalog.namespace).flatMap(policy => policy.spec.reveal.filter(grant => grant.marking === marking.id).map(grant => dutyLabel(project, grant.role)))
-    const sharers = security.policies.filter(policy => policy.namespace === catalog.namespace).flatMap(policy => policy.spec.declassify.filter(grant => grant.marking === marking.id).map(grant => dutyLabel(project, grant.role)))
+    const relation = relationOf(f, ctx)
+    const holders = (capability: "reveal" | "declassify") => !relation ? "unknown until the draft compiles" : [...new Set(relation.grants
+      .filter(grant => grant.capability === capability && grant.target === marking.marking).map(grant => dutyLabel(project, grant.role)))].join(", ") || "no one"
     f.note(maskSummary(marking.spec.mask) + " for every role without a reveal grant.",
-      "Can see it unmasked on request · " + ([...new Set(revealers)].join(", ") || "no one"),
-      "Can share it · " + ([...new Set(sharers)].join(", ") || "no one"),
+      "Can see it unmasked on request · " + holders("reveal"),
+      "Can share it · " + holders("declassify"),
       ...(marking.spec.confidentialOutcomes.length ? ["Outcomes of " + marking.spec.confidentialOutcomes.map(id => catalog.actions.find(action => action.id === id)?.label ?? id).join(", ") + " stay confidential."] : []))
   }
   f.note(markingGap)

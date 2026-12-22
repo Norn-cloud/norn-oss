@@ -4,7 +4,7 @@ import { decodeStrict } from "./studio-schema.ts"
 import { modelNamespace } from "./blueprint.ts"
 import { recordAccess } from "./records.ts"
 import { recordTextBytes } from "./record-model.ts"
-import { claimText, type AccessRelation, type Condition as RelationCondition, type Grant } from "./access-relation.ts"
+import { claimText, primaryBinding as relationPrimary, viewMarking, type AccessRelation, type Condition as RelationCondition, type Grant } from "./access-relation.ts"
 
 export const securityKinds = ["policy", "separation", "marking"] as const
 export type SecurityKind = typeof securityKinds[number]
@@ -317,29 +317,32 @@ export function relationText(project: Blueprint, relation: AccessRelation) {
   const role = (id: string) => project.duties.find(duty => duty.id === id)?.label ?? humanize(id)
   const action = (id: string) => catalogOf(id)?.actions.find(item => item.id === id)?.label ?? humanize(lastOf(id))
   const objectOf = (type: string) => catalogOf(type)?.objects.find(item => item.name === lastOf(type))
-  const object = (type: string) => objectOf(type)?.label ?? humanize(lastOf(type))
+  const object = (type: string) => objectOf(type)?.label ?? humanize(lastOf(type).replace(/([a-z])([A-Z])/g, "$1 $2"))
   const marking = (id: string) => marks.find(item => item.marking === id)?.spec.label ?? humanize(lastOf(id))
   const area = (id: string) => catalogs.find(item => item.namespace === id)?.label ?? humanize(id)
   const subject = (grant: Pick<Grant, "capability" | "target">) => {
     if (grant.capability === "read") return grant.target
-    const bindings = grant.capability === "run" ? relation.actions.find(item => item.id === grant.target)?.bindings ?? [] : []
-    return ["consume", "pin", "produce"].map(mode => bindings.find(binding => binding.mode === mode)).find(Boolean)?.object ?? ""
+    if (grant.capability === "view") return relation.views.find(item => item.id === grant.target)?.source ?? ""
+    return grant.capability === "run" ? relationPrimary(relation.actions.find(item => item.id === grant.target)?.bindings ?? [])?.object ?? "" : ""
   }
   const field = (type: string, name: string) => objectOf(type)?.fields.find(item => item.name === name)?.label ?? humanize(name)
-  const condition = (item: RelationCondition, type: string) => {
+  const condition = (item: RelationCondition, grant: Pick<Grant, "capability" | "target">) => {
     if ("raw" in item) return "a native check holds"
-    const name = field(type, item.field)
+    const other = item.binding === undefined ? undefined : relation.actions.find(action => action.id === grant.target)?.bindings.find(binding => binding.name === item.binding)
+    const name = item.binding === undefined ? field(subject(grant), item.field) : field(other?.object ?? "", item.field) + " on the " + humanize(item.binding).toLowerCase()
     if (item.principal && item.value === "subject_id") return item.op === "ne" ? "the caller is not the person in " + name : "the caller is the person in " + name
     if (item.principal) return name + (item.op === "ne" ? " differs from the caller's " : " matches the caller's ") + humanize(item.value).toLowerCase()
     return name + (item.op === "eq" ? " is " : item.op === "ne" ? " is not " : " " + item.op + " ") + item.value
   }
-  const conditions = (list: readonly RelationCondition[], type: string) => list.map(item => condition(item, type)).join(" and ")
+  const conditions = (list: readonly RelationCondition[], grant: Pick<Grant, "capability" | "target">) => list.map(item => condition(item, grant)).join(" and ")
   const capability = (grant: Pick<Grant, "capability" | "target">) => grant.capability === "run" ? "can " + action(grant.target).toLowerCase() + " in " + area(namespaceOf(grant.target))
     : grant.capability === "read" ? "can read " + object(grant.target) + " records"
+    : grant.capability === "view" ? "can open view " + humanize(lastOf(grant.target)) + " in " + area(namespaceOf(grant.target))
+    : grant.capability === "unmask" ? "can see " + marking(viewMarking(grant.target).marking) + " unmasked in view " + humanize(lastOf(viewMarking(grant.target).view))
     : grant.capability === "reveal" ? "can see " + marking(grant.target) + " unmasked" : "can share " + marking(grant.target) + " outside its marking"
   const phrase = (grant: Pick<Grant, "capability" | "target" | "conditions"> & { member?: boolean; policy?: string }) => capability(grant) +
     (grant.member && grant.policy ? " as a member of " + grant.policy + ", which runs every action it admits" : "") +
-    (grant.conditions.length ? " only when " + conditions(grant.conditions, subject(grant)) : "")
+    (grant.conditions.length ? " only when " + conditions(grant.conditions, grant) : "")
   return { role, action, object, marking, area, field, condition, conditions, capability, phrase, subject }
 }
 
@@ -348,10 +351,20 @@ export function securityDamage(project: Blueprint) {
   catch (error) { return error instanceof Error ? error.message : String(error) }
 }
 
+const policyLists = ["readers", "grants", "reveal", "declassify"] as const
+const listed = (list: typeof policyLists[number], item: unknown) => {
+  if (list === "readers") return "reader " + String(item)
+  const { role, action, marking, when } = item as { role?: unknown; action?: unknown; marking?: unknown; when?: unknown }
+  const names = [role, action, marking].filter(value => typeof value === "string").join(" ")
+  const conditions = Array.isArray(when) ? when.map((entry: { field?: unknown; equals?: unknown }) => String(entry?.field) + " is " + String(entry?.equals)).join(" and ") : ""
+  return (list === "grants" ? "grant " : list === "reveal" ? "reveal " : "share ") + names + (conditions ? " when " + conditions : "")
+}
+
 export function repairSecurity(project: Blueprint) {
   const removed: string[] = []
-  const duties = new Set(project.duties.map(duty => duty.id).filter(id => memberId.test(id)))
-  for (const domain of project.domains ?? []) {
+  const next = structuredClone(project)
+  const duties = new Set(next.duties.map(duty => duty.id).filter(id => memberId.test(id)))
+  for (const domain of next.domains ?? []) {
     const members = (domain.readerRoles ?? []).filter(role => duties.has(role))
     if (members.length !== (domain.readerRoles ?? []).length) {
       removed.push("Members of " + domain.namespace + " that are not declared roles: " + (domain.readerRoles ?? []).filter(role => !duties.has(role)).join(", "))
@@ -362,12 +375,41 @@ export function repairSecurity(project: Blueprint) {
       domain.access = ""
     }
   }
-  for (const domain of project.domains ?? []) {
-    const alone = { ...project, domains: (project.domains ?? []).map(other => other === domain ? other : { ...other, declarations: other.declarations.filter(item => !isSecurity(item)) }) }
-    if (!securityDamage(alone)) continue
-    const dropped = domain.declarations.filter(isSecurity)
-    domain.declarations = domain.declarations.filter(item => !isSecurity(item))
-    if (dropped.length) removed.push("Access rules of " + domain.namespace + ": " + dropped.map(item => item.kind + " " + item.id).join(", "))
+  const original = (next.domains ?? []).map(domain => domain.declarations)
+  const protections = (declarations: DraftDeclaration[]) => declarations.filter(item => item.kind !== "policy" && item.kind !== "separation")
+  for (const domain of next.domains ?? []) domain.declarations = protections(domain.declarations)
+  const refuse = (damage: string) => {
+    throw Error("Separation rules and markings protect records, so Studio does not remove one to repair a draft. " + damage)
   }
+  const broken = securityDamage(next)
+  if (broken) refuse(broken)
+  for (const [index, domain] of (next.domains ?? []).entries()) {
+    const kept = new Map<DraftDeclaration, DraftDeclaration>()
+    for (const item of original[index]!.filter(item => item.kind === "policy")) {
+      const before = domain.declarations
+      const admits = (spec: DraftDeclaration["spec"]) => {
+        domain.declarations = [...before, { ...item, spec }]
+        if (!securityDamage(next)) return true
+        domain.declarations = before
+        return false
+      }
+      if (admits(item.spec)) { kept.set(item, item); continue }
+      const source = item.spec as Record<string, unknown>
+      let spec = { label: source.label, readers: [], grants: [], reveal: [], declassify: [] } as unknown as DraftDeclaration["spec"]
+      const name = "Policy " + item.id
+      if (!admits(spec)) { removed.push(name); continue }
+      for (const list of policyLists) for (const entry of Array.isArray(source[list]) ? source[list] as unknown[] : []) {
+        const wider = { ...spec, [list]: [...spec[list] as unknown[], entry] } as DraftDeclaration["spec"]
+        if (admits(wider)) spec = wider
+        else removed.push(name + " · " + listed(list, entry))
+      }
+      admits(spec)
+      kept.set(item, { ...item, spec })
+    }
+    domain.declarations = original[index]!.flatMap(item => item.kind === "policy" ? kept.get(item) ?? [] : [item])
+  }
+  const damage = securityDamage(next)
+  if (damage) refuse(damage)
+  if (next.domains) project.domains = next.domains
   return removed
 }

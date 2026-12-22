@@ -149,13 +149,3 @@ export function bindFinanceAccess(source:string,object:CompanyObject) {
   for (const patch of patches.sort((a,b)=>b.start-a.start)) source=source.slice(0,patch.start)+patch.text+source.slice(patch.end)
   return source
 }
-
-export function financeRoleActions(object:CompanyObject,key:string,readPolicy:FinancePolicyReader) {
-  const policy=readPolicy(object)
-  const duty=dutyOf(object,key)
-  return [
-    ...(policy.grants[duty]??[]),
-    ...(policy.reveal[duty]??[]).map(field=>"Reveal "+field),
-    ...(policy.declassify[duty]??[]).map(field=>"Share "+field),
-  ]
-}

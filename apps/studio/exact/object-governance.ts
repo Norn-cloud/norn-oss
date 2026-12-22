@@ -48,12 +48,13 @@ function invariants(artifacts: readonly unknown[], type: string) {
   })
 }
 
-const requester = (condition: Condition) => !("raw" in condition) && condition.principal && condition.op === "ne" && condition.value === "subject_id" ? condition.field : ""
+const requester = (condition: Condition) => !("raw" in condition) && condition.binding === undefined && condition.principal && condition.op === "ne" && condition.value === "subject_id" ? condition.field : ""
 const clause = (condition: Condition, hoisted: ReadonlySet<string>) => {
   if ("raw" in condition) return ["a native condition holds"]
-  const field = humanize(condition.field).toLowerCase()
+  const field = humanize(condition.field).toLowerCase() + (condition.binding === undefined ? "" : ` on the ${humanize(condition.binding).toLowerCase()}`)
   const subject = requester(condition)
-  if (subject) return hoisted.has(subject) ? [] : [`the person recorded in ${field} is someone else`]
+  if (subject && hoisted.has(subject)) return []
+  if (condition.principal && condition.op === "ne" && condition.value === "subject_id") return [`the person recorded in ${field} is someone else`]
   const value = condition.principal ? `the caller's ${humanize(condition.value).toLowerCase()}` : condition.value
   if (condition.op === "eq") return [`${field} is ${value}`]
   if (condition.op === "ne") return [`${field} is not ${value}`]
@@ -63,7 +64,13 @@ const conditionOf = (conditions: readonly Condition[], hoisted: ReadonlySet<stri
 
 export function projectObjectGovernance(artifacts: readonly unknown[], type: GovernanceType, relation: AccessRelation = accessRelation(artifacts)): ObjectGovernanceData {
   const definitions = new Map(relation.markings.map(marking => [marking.id, marking]))
-  const markedFields = type.fields.flatMap(field => (field.markings ?? []).map((marking): GovernanceField => {
+  const compiled = relation.objects.find(object => object.id === type.id)
+  const inherited = new Map(compiled?.fields.map(field => [field.id, field.markings]))
+  const known = new Set(type.fields.map(field => field.id))
+  const fields: Field[] = [...(compiled?.markings.length ? [{ id: "every_record", label: "Every record", markings: compiled.markings }] : []),
+    ...type.fields.map(field => ({ ...field, markings: [...new Set([...field.markings ?? [], ...inherited.get(field.id) ?? []])] })),
+    ...(compiled?.fields ?? []).filter(field => !known.has(field.id)).map(field => ({ ...field, label: humanize(field.id) }))]
+  const markedFields = fields.flatMap(field => (field.markings ?? []).map((marking): GovernanceField => {
     const known = definitions.get(marking)
     const label = known?.label ?? marking, severity = known?.severity ?? "", mask = known?.mask ?? ""
     return { id: field.id + ":" + marking, field: field.id, fieldLabel: field.label, marking, label, severity, mask,

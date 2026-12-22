@@ -20,7 +20,7 @@ export function securityImpact(live: ImpactSide, draft: ImpactSide, known: Perso
     return "Role " + text(draft.project.duties.some(duty => duty.id === id) ? after.role(id) : before.role(id))
   }
   const when = (words: typeof after, tuple: Tuple, conditions: readonly Condition[]) =>
-    conditions.length ? "only when " + words.conditions(conditions, words.subject(tuple)) : "always"
+    conditions.length ? "only when " + words.conditions(conditions, tuple) : "always"
   const widening: string[] = [], narrowing: string[] = []
   const changes = relationChanges(tuples(live.relation, principalsOf(live.project)), tuples(draft.relation, principalsOf(draft.project)))
   for (const change of changes) {

@@ -51,7 +51,7 @@ function compiledRelation(dir: string, project: Blueprint) {
   }
 }
 
-const canonicalCondition = (c: Condition) => JSON.stringify("raw" in c ? [c.raw] : [c.field, c.op, c.value, c.principal])
+const canonicalCondition = (c: Condition) => JSON.stringify("raw" in c ? [c.raw] : [c.field, c.op, c.value, c.principal, c.binding])
 
 export function actionSummary(project: Blueprint, dir: string, d: DraftDomain, action: Action, id: string, arabic: boolean) {
   const text = (en: string, ar: string) => (arabic ? ar : en)
@@ -71,7 +71,7 @@ export function actionSummary(project: Blueprint, dir: string, d: DraftDomain, a
   const hoisted = (c: Condition) => requester(c) && grants.every((g) => g.conditions.some((x) => canonicalCondition(x) === canonicalCondition(c)))
   const condition = (c: Condition) => {
     if ("raw" in c) return text("a native condition", "شرط أصلي")
-    if (requester(c)) return c.field + text(" is not you", " ليس أنت")
+    if (requester(c)) return (c.binding === undefined ? "" : c.binding + ".") + c.field + text(" is not you", " ليس أنت")
     const value = c.principal ? text("your ", "") + c.value : c.value
     return c.field + (c.op === "eq" ? " = " : " " + (operators[c.op]?.[arabic ? 1 : 0] ?? c.op) + " ") + value
   }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Blueprint, DraftDeclaration, DraftDomain } from "../exact/studio-schema.ts"
-import { checkSecurity, readSecurity, securityDomain } from "../exact/security-model.ts"
+import { checkSecurity, readSecurity, repairSecurity, securityDomain } from "../exact/security-model.ts"
 import { domainProgram, modelProgram } from "../scripts/model-source.ts"
 import { securityLowering, typedSecurity } from "../scripts/security-source.ts"
 import { separationId } from "../scripts/studio-security.ts"
@@ -183,3 +183,40 @@ test("a stored draft from before these rules is refused on load with a named rea
     expect(h.view("security", "@", "domain/inventory").heading).not.toBe("This draft needs repair")
   } finally { h.close() }
 }, 60_000)
+
+const guarded = (): DraftDeclaration[] => [
+  { kind: "separation", id: "maker_checker_approve", owner: "inventory.approve", spec: { rule: "makerChecker", requesterField: "opened_by" } },
+  { kind: "marking", id: "secret", spec: { label: "Secret", severity: "high", mask: { kind: "redacted" }, fields: [{ object: "Parcel", field: "code" }], confidentialOutcomes: ["inventory.approve"] } },
+]
+const policyOf = (id: string, spec: object): DraftDeclaration => ({ kind: "policy", id, spec: { label: "Policy " + id, readers: [], grants: [], reveal: [], declassify: [], ...spec } })
+
+test("repair removes only the broken grants and keeps every valid separation, marking and confidential outcome", () => {
+  const project = typed("inventory", [when("inventory.approve", "status", "open"), { role: "clerk", action: "inventory.approve", when: [{ field: "status", equals: "open" }] }],
+    [...guarded(), policyOf("audit", { readers: ["auditor", "ghost"], reveal: [{ role: "auditor", marking: "secret" }, { role: "auditor", marking: "gone" }] }), policyOf("fine", { readers: ["auditor"] })])
+  const before = structuredClone(project.domains![0]!.declarations)
+  expect(() => checkSecurity(project)).toThrow()
+  const removed = repairSecurity(project)
+  expect(() => checkSecurity(project)).not.toThrow()
+  const after = project.domains![0]!.declarations
+  for (const item of before.filter(item => item.kind !== "policy" || item.id === "fine")) expect(after).toContainEqual(item)
+  const spec = (id: string) => after.find(item => item.kind === "policy" && item.id === id)!.spec as { readers: unknown[]; reveal: unknown[]; grants: unknown[] }
+  expect([spec("audit").readers, spec("audit").reveal]).toEqual([["auditor"], [{ role: "auditor", marking: "secret" }]])
+  expect(spec("desk").grants).toEqual([{ role: "auditor", action: "inventory.approve" }, when("inventory.approve", "status", "open")])
+  expect(removed).toEqual(["Policy desk · grant clerk inventory.approve when status is open", "Policy audit · reader ghost", "Policy audit · reveal auditor gone"])
+})
+
+test("repair refuses when a separation rule or marking is itself broken", () => {
+  for (const [broken, name] of [
+    [{ ...guarded()[0]!, spec: { rule: "makerChecker", requesterField: "missing" } }, "Separation rules and markings protect records"],
+    [{ ...guarded()[1]!, spec: { ...guarded()[1]!.spec, fields: [{ object: "Parcel", field: "missing" }] } }, "Separation rules and markings protect records"],
+  ] as const) {
+    const project = typed("inventory", [], [broken as DraftDeclaration, policyOf("audit", { readers: ["ghost"] })])
+    const before = structuredClone(project)
+    expect(() => repairSecurity(project)).toThrow(name)
+    expect(project).toEqual(before)
+  }
+  const orphaned = typed("inventory", [], guarded(), { access: "other.desk" })
+  const before = structuredClone(orphaned)
+  expect(() => repairSecurity(orphaned)).toThrow("Separation rules and markings protect records")
+  expect(orphaned).toEqual(before)
+})

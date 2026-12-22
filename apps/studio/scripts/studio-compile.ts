@@ -164,7 +164,7 @@ function staged<T>(dir: string, target: Target, project: Blueprint, use: (run: (
 const relationTarget: Target = { id:"company", environmentId:"dev" }
 const relations = new Map<string,AccessRelation>()
 export function draftRelation(dir: string, project: Blueprint): AccessRelation {
-  const key = hash([dir,project])
+  const key = hash([dir,project,project.objects.filter(app=>app.kind!=="records").map(app=>typedSource(dir,app))])
   const known = relations.get(key)
   if (known) return known
   const relation = staged(dir,relationTarget,project,(_run,_staging,definitions)=>accessRelation(definitions))

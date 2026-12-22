@@ -14,7 +14,7 @@ import { installedFinance, type FinancePolicyReader } from "./studio-finance.ts"
 import { dutyOf, resolveApps, rolesOf } from "./studio-ontology.ts"
 import { objectPolicy, readableViews } from "./studio-permissions.ts"
 import { principalsOf } from "./access-principals.ts"
-import { accessRelation, constraintChanges, relationChanges, tuples, type AccessRelation, type Capability, type Condition } from "../exact/access-relation.ts"
+import { accessRelation, constraintChanges, relationChanges, tuples, type AccessRelation, type Capability, type Condition, type Tuple } from "../exact/access-relation.ts"
 import { appsForGrants, assignedRoles, type Installation, type LiveVersion } from "./studio-project.ts"
 
 type Side = "current" | "candidate"
@@ -51,16 +51,18 @@ function roleViews(project:Blueprint,relation:AccessRelation,policy:FinancePolic
 export type PriorAccess = { relation:AccessRelation; finance:FinancePolicyReader }
 type DutyChange = { role:string; capability:string; change:"gained"|"lost" }
 
-const verbs:Record<Capability,string>={run:"run",read:"read",reveal:"reveal",declassify:"share"}
+const verbs:Record<Capability,string>={run:"run",read:"read",reveal:"reveal",declassify:"share",view:"view",unmask:"unmask"}
 const principal=(id:string)=>id.startsWith("role:") ? id.slice(5) : "person "+id.slice(id.indexOf(":")+1)
+const place=(item:{field:string;binding?:string})=>item.binding===undefined ? item.field : item.binding+"."+item.field
 const when=(conditions:readonly Condition[])=>conditions.map(item=>"raw" in item ? "a native condition"
-  : item.principal && item.value==="subject_id" && item.op==="ne" ? "the actor is not "+item.field
-  : item.principal && item.value==="subject_id" && item.op==="eq" ? "the actor is "+item.field
-  : item.field+" "+item.op+" "+(item.principal ? "actor "+item.value : item.value)).join(" and ")
+  : item.principal && item.value==="subject_id" && item.op==="ne" ? "the actor is not "+place(item)
+  : item.principal && item.value==="subject_id" && item.op==="eq" ? "the actor is "+place(item)
+  : place(item)+" "+item.op+" "+(item.principal ? "actor "+item.value : item.value)).join(" and ")
 const scoped=(conditions:readonly Condition[])=>conditions.length ? " only when "+when(conditions) : ""
 
 function accessChanges(before:AccessRelation,live:Blueprint,after:AccessRelation,project:Blueprint):DutyChange[] {
-  const relation=relationChanges(tuples(before,principalsOf(live)),tuples(after,principalsOf(project))).map(({kind,tuple,before}):DutyChange=>{
+  const shown=(list:Tuple[])=>list.filter(({capability})=>capability!=="view" && capability!=="unmask")
+  const relation=relationChanges(shown(tuples(before,principalsOf(live))),shown(tuples(after,principalsOf(project)))).map(({kind,tuple,before}):DutyChange=>{
     const base=verbs[tuple.capability]+" "+tuple.target
     const was=before.map(item=>item.length ? when(item) : "always").join(" or ")
     const capability=kind==="gain" || kind==="lose" ? base+scoped(tuple.conditions)

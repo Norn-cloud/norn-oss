@@ -2,8 +2,8 @@ import type { AppRole, Blueprint } from "../exact/blueprint.ts"
 import { modelRole } from "../exact/blueprint.ts"
 import type { AccessAction, AccessCell, AccessMatrix, AccessRow } from "../exact/access-matrix.ts"
 import { declaredClaims, type AccessRelation, type Capability, type Condition } from "../exact/access-relation.ts"
-import { createFinancePolicyReader, financeRoleActions } from "./studio-finance.ts"
 import { draftRelation } from "./studio-compile.ts"
+import { dutyAccess } from "./duty-access.ts"
 import { principalsOf } from "./access-principals.ts"
 import { checkBlueprint, pack, rolesOf } from "./studio-project.ts"
 import { companyGrants, defaultDuty, dutyOf } from "./studio-ontology.ts"
@@ -23,7 +23,8 @@ const operators: Record<string,string> = {eq:"=",ne:"≠",gt:">",ge:"≥",lt:"<"
 
 function conditionText(condition: Condition, app: Active["app"]) {
   if ("raw" in condition) return "a native condition"
-  const field = app.model.fields.find(item => item.key === condition.field)?.label ?? sentence(condition.field)
+  const field = condition.binding === undefined ? app.model.fields.find(item => item.key === condition.field)?.label ?? sentence(condition.field)
+    : sentence(condition.field)+" on the "+sentence(condition.binding).toLowerCase()
   if (condition.principal && condition.value === "subject_id")
     return condition.op === "ne" ? "a different person from "+field : condition.op === "eq" ? "the same person as "+field : field+" "+(operators[condition.op] ?? condition.op)+" the actor"
   if (condition.principal) return field+" "+(operators[condition.op] ?? condition.op)+" the actor’s "+sentence(condition.value)
@@ -34,7 +35,7 @@ function columns(relation: AccessRelation, namespace: string): Column[] {
   const checks = (target: string) => [...new Set(relation.constraints.filter(item => item.target === target && item.kind !== "marking")
     .map(item => sentence(local(item.label))))]
   const detail = (id: string, extra: string[]) => [id,...(extra.length ? ["checks "+extra.join(", ")] : [])].join(" · ")
-  const markings = relation.markings.filter(marking => marking.id.startsWith(namespace+"."))
+  const markings = relation.markings.filter(marking => marking.id.slice(0,marking.id.lastIndexOf(".")) === namespace)
   return [
     ...relation.objects.filter(object => object.namespace === namespace).map(object => ({id:"read:"+object.id,label:"Read "+titled(object.id),
       detail:object.id,capability:"read" as const,target:object.id})),
@@ -67,11 +68,12 @@ export function accessMatrix(ctx: Active, section: Section = "people", selected 
       scope:`${app.title} · ${app.space} · ${namespace}`,count:"Unavailable",selected,empty:true,actions:[],rows:[],claims:[] }
   }
   const list = columns(relation,namespace)
+  const {label:companyDutyLabel} = dutyAccess(ctx.dir,project)
   const actions = list.map(({capability: _,target: _target,...action}): AccessAction => action)
   const bound = rolesOf(app).map(role => ({key:role.key,label:role.label,duty:dutyOf(app,role.key)}))
   const granting = [...new Set(relation.grants.filter(grant => grant.namespace === namespace).map(grant => grant.role))]
   const relevant = [...new Set([...bound.map(role => role.duty),...granting])]
-  const dutyTitle = (duty: string) => project.duties.find(item => item.id === duty) ? companyDutyLabel(ctx,duty) : bound.find(role => role.duty === duty)?.label ?? duty
+  const dutyTitle = (duty: string) => project.duties.find(item => item.id === duty) ? companyDutyLabel(duty) : bound.find(role => role.duty === duty)?.label ?? duty
   const direct = new Set(project.assignments.map(grant => JSON.stringify([grant.user,grant.duty])))
   const groupSources = new Map<string,string[]>()
   for (const group of project.groups ?? []) for (const user of group.members) for (const duty of group.duties) {
@@ -85,7 +87,7 @@ export function accessMatrix(ctx: Active, section: Section = "people", selected 
         const assigned = project.assignments.filter(grant => grant.duty === duty).length
         const inherited = (project.groups ?? []).filter(group => group.duties.includes(duty)).length
         return { id:role ? `role:${role.key}` : `role:company:${duty}`,label:role?.label ?? project.duties.find(item => item.id === duty)?.label ?? duty,
-          detail:`Company duty · ${companyDutyLabel(ctx,duty)} · ${assigned} direct ${assigned === 1 ? "person" : "people"} · ${inherited} groups`,tag:"Duty",
+          detail:`Company duty · ${companyDutyLabel(duty)} · ${assigned} direct ${assigned === 1 ? "person" : "people"} · ${inherited} groups`,tag:"Duty",
           cells:cellsFor(relation,app,list,new Set([duty])) }
       })
     : people.map(person => {
@@ -120,12 +122,6 @@ function roleKey(values: Values, existing?: AppRole) {
   return existing?.key ?? (fieldValue(values,"key") || keyFor(fieldValue(values,"label")))
 }
 
-function companyDutyLabel(ctx:Active,duty:string) {
-  const label=ctx.project.duties.find(item=>item.id===duty)?.label??duty
-  const objects=ctx.project.objects.filter(object=>Object.values(object.bindings).includes(duty)).map(object=>object.name)
-  return `${label} · ${duty}${objects.length?` · ${objects.join(", ")}`:" · not bound to an object"}`
-}
-
 function assignmentLabels(ctx: Active, role: string) {
   const duty=dutyOf(ctx.app,role)
   return companyGrants(ctx.project).filter(grant => grant.duty === duty)
@@ -138,6 +134,7 @@ function assignmentLabels(ctx: Active, role: string) {
 
 export function modelRoles(f: Form, ctx: Active) {
   const {app,editor,project,people} = ctx
+  const access = dutyAccess(ctx.dir,project), companyDutyLabel = access.label
   if (f.panel.item.startsWith("company:")) {
     const id=f.panel.item.slice("company:".length),duty=project.duties.find(item=>item.id===id)
     if (!duty) return
@@ -146,7 +143,8 @@ export function modelRoles(f: Form, ctx: Active) {
     const grants=companyGrants(project).filter(grant=>grant.duty===duty.id)
     f.heading(duty.label,"Company-wide duty · "+duty.id)
     f.field("label","Duty name",duty.label)
-    f.note("Used by · "+(bound.join(" · ")||"No object actions"))
+    const uses=access.areas(duty.id),abilities=access.abilities(duty.id)
+    f.note("Used by · "+access.reach(duty.id),...(uses.length?["Can · "+abilities.join(" · ")]:[]),"Bound to · "+(bound.join(" · ")||"No object capability"))
     f.note("Assigned to · "+(grants.map(grant=>people.find(person=>person.id===grant.user)?.name??"Former member").join(" · ")||"No one"))
     if (!editor.assign) return f.note("Access management permission required.")
     f.action("save","Save company duty",values=>{
@@ -157,19 +155,18 @@ export function modelRoles(f: Form, ctx: Active) {
       checkBlueprint({...project,duties},people);project.duties=duties
       return {item:"company:"+duty.id,message:"Company duty updated across every object that uses it."}
     })
-    if (!bound.length&&!grants.length&&!(project.groups??[]).some(group=>group.duties.includes(duty.id))) f.action("remove","Remove unused company duty",()=>{
+    if (access.known&&!uses.length&&!bound.length&&!grants.length&&!(project.groups??[]).some(group=>group.duties.includes(duty.id))) f.action("remove","Remove unused company duty",()=>{
       assertCanAssign(ctx);project.duties=project.duties.filter(item=>item.id!==duty.id);checkBlueprint(project,people)
       return {item:"",message:"Unused company duty removed."}
     },"danger")
-    else f.note("This duty is in use. Remove its assignments and object bindings before deleting it.")
+    else f.note(access.known?"This duty is in use. Remove its assignments, object bindings and policy grants before deleting it.":"Studio can remove this duty only after the draft compiles and shows it is unused.")
     return
   }
   if (app.kind !== "records") {
     const roles=rolesOf(app),object=project.objects.find(item=>item.source===app.source)!
-    const readPolicy=ctx.financePolicy ?? createFinancePolicyReader(ctx.dir)
     const key=f.list("Duties","Bind each native permission to a company duty. The native action checks remain in force.","Company authority",[
-      ...roles.map(role=>entry("role:"+role.key,role.label,financeRoleActions(app,role.key,readPolicy).map(humanize).join(" · "),companyDutyLabel(ctx,dutyOf(app,role.key)))),
-      ...project.duties.map(duty=>entry("company:"+duty.id,companyDutyLabel(ctx,duty.id),"Company duty · "+duty.id)),
+      ...roles.map(role=>entry("role:"+role.key,role.label,access.abilities(dutyOf(app,role.key),app.source).join(" · ")||"No access",companyDutyLabel(dutyOf(app,role.key)))),
+      ...project.duties.map(duty=>entry("company:"+duty.id,companyDutyLabel(duty.id),"Company duty · "+duty.id)),
       ...(editor.assign?[entry("+company","+ Add company duty")]:[]),
     ])
     if (key==="+company") {
@@ -187,13 +184,13 @@ export function modelRoles(f: Form, ctx: Active) {
     const selected=roles.find(role=>"role:"+role.key===key)
     if (!selected) return
     const bound=dutyOf(app,selected.key)
-    f.heading(selected.label,"Company capability · "+financeRoleActions(app,selected.key,readPolicy).map(humanize).join(" · "))
+    f.heading(selected.label,"Company capability · "+(access.abilities(bound,app.source).join(" · ")||"No access"))
     f.note("Assigned to · "+(assignmentLabels(ctx,selected.key).join(", ")||"No one"))
     if(!editor.assign)return f.note("Access management permission required.")
     const available=project.duties.filter(duty=>duty.id===bound||!Object.entries(object.bindings).some(([role,id])=>role!==selected.key&&id===duty.id))
-    f.select("binding","Company duty",available.map(duty=>choice(duty.id,companyDutyLabel(ctx,duty.id))),bound,"A company duty can bind to one finance capability on this object.")
+    f.select("binding","Company duty",available.map(duty=>choice(duty.id,companyDutyLabel(duty.id))),bound,"A company duty can bind to one finance capability on this object.")
     f.note("Duty assignments · "+(companyGrants(project).filter(grant=>grant.duty===bound).map(grant=>people.find(person=>person.id===grant.user)?.name??"Former member").join(" · ")||"No one assigned")+
-      " · bound objects "+project.objects.filter(item=>Object.values(item.bindings).includes(bound)).map(item=>item.name).join(", "))
+      " · applies to "+access.reach(bound))
     f.action("save","Bind company duty",values=>{
       assertCanAssign(ctx);const duty=project.duties.find(item=>item.id===fieldValue(values,"binding"))
       if(!duty||!available.some(item=>item.id===duty.id))throw Error("Choose an unbound company duty.")
@@ -203,11 +200,10 @@ export function modelRoles(f: Form, ctx: Active) {
     return
   }
   const {roles,steps} = app.model
-  const actions = (role: AppRole) => ["Read records",...(role.create ? ["Create records"] : []),...(role.edit ? ["Edit initial records"] : []),
-    ...steps.filter(step => step.role === role.key).map(step => `${step.label}${step.independent ? " · requires a different actor" : ""}`)]
+  const actions = (role: AppRole) => access.abilities(modelRole(app,role.key),app.source)
   const key = f.list("Duties","Company duties are assigned once. Bind a duty to this object’s actions to grant the same authority here.","Company authority",[
-    ...roles.map(role => entry("role:"+role.key,role.label,actions(role).join(" · "),project.duties.find(item=>item.id===modelRole(app,role.key))?companyDutyLabel(ctx,modelRole(app,role.key)):"Unbound")),
-    ...project.duties.map(duty=>entry("company:"+duty.id,companyDutyLabel(ctx,duty.id),"Company duty · "+duty.id)),
+    ...roles.map(role => entry("role:"+role.key,role.label,actions(role).join(" · "),project.duties.find(item=>item.id===modelRole(app,role.key))?companyDutyLabel(modelRole(app,role.key)):"Unbound")),
+    ...project.duties.map(duty=>entry("company:"+duty.id,companyDutyLabel(duty.id),"Company duty · "+duty.id)),
     ...(editor.assign ? [entry("+","+ Add object capability"),entry("+company","+ Add company duty")] : []),
   ])
   if (key === "+company") {
@@ -248,9 +244,9 @@ export function modelRoles(f: Form, ctx: Active) {
   f.select("create","Create records and import",yesNo,bool(role?.create))
   f.select("edit","Edit initial records",yesNo,bool(role?.edit))
   const available=project.duties.filter(duty=>duty.id===bound||!Object.entries(app.bindings).some(([key,id])=>key!==role.key&&id===duty.id))
-  f.select("binding","Company duty",available.map(duty=>choice(duty.id,companyDutyLabel(ctx,duty.id))),bound,"A company duty can bind to one capability on this object. Assigning it grants this capability.")
+  f.select("binding","Company duty",available.map(duty=>choice(duty.id,companyDutyLabel(duty.id))),bound,"A company duty can bind to one capability on this object. Assigning it grants this capability.")
   f.note("Company duty impact · "+(companyGrants(project).filter(grant=>grant.duty===bound).map(grant=>people.find(person=>person.id===grant.user)?.name??"Former member").join(" · ")||"No one assigned")+
-    " · bound objects "+project.objects.filter(object=>Object.values(object.bindings).includes(bound)).map(object=>object.name).join(", "))
+    " · applies to "+access.reach(bound))
   f.action("save","Save capability",v => {
     assertCanAssign(ctx)
     const updated:AppRole={key:role.key,label:fieldValue(v,"label"),create:v.create==="yes",edit:v.edit==="yes"}
@@ -317,7 +313,8 @@ export function people(f: Form, ctx: Active) {
   if(current&&sources(current.user,current.duty).length)f.note("Also provided by · "+sources(current.user,current.duty).map(group=>group.label).join(" · ")+
     ". Remove the group grant before moving this assignment.")
   const peopleOptions=members.map(person=>choice(person.id,person.name+" · "+person.id))
-  const dutyOptions=project.duties.map(duty=>choice(duty.id,companyDutyLabel(ctx,duty.id)))
+  const access=dutyAccess(ctx.dir,project),companyDutyLabel=access.label
+  const dutyOptions=project.duties.map(duty=>choice(duty.id,companyDutyLabel(duty.id)))
   if(!peopleOptions.length||!dutyOptions.length)return f.note("Add workspace members and define company duties before assigning access.")
   f.select("user","Person",[choice("","Choose a person"),...peopleOptions],current?.user??requestedUser)
   f.select("duty","Company duty",[choice("","Choose a duty"),...dutyOptions],current?.duty??"")
@@ -346,7 +343,7 @@ export function people(f: Form, ctx: Active) {
     return {item:"",message:"Company duty assignment removed from this person."}
   },"danger")
   f.note("Direct and group assignments combine. A company duty applies to every object bound to it.")
-  const usage=project.duties.map(duty=>duty.label+" · "+(project.objects.filter(object=>Object.values(object.bindings).includes(duty.id)).map(object=>object.name).join(", ")||"not bound to an object"))
+  const usage=project.duties.map(duty=>duty.label+" · "+access.reach(duty.id))
   if(usage.length)f.note("Company authority · "+usage.join(" · "))
 }
 

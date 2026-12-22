@@ -80,7 +80,7 @@ export function recordAccess(object: Pick<CompanyObject,"source"|"model"|"bindin
   }
 }
 
-const requester = (condition: Condition) => !("raw" in condition) && condition.principal && condition.op === "ne" && condition.value === "subject_id" ? condition.field : ""
+const requester = (condition: Condition) => !("raw" in condition) && condition.binding === undefined && condition.principal && condition.op === "ne" && condition.value === "subject_id" ? condition.field : ""
 
 export function relationAccess(source: string, relation: AccessRelation): WorkAccess | undefined {
   const runs = new Map<string, AccessRelation["grants"]>()

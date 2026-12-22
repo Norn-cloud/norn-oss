@@ -1,5 +1,6 @@
 import type { Group } from "../exact/blueprint.ts"
 import { safeName, checkBlueprint } from "./studio-project.ts"
+import { dutyAccess } from "./duty-access.ts"
 import { choice, entry, fieldValue, keyFor, type Active, type Form } from "./studio-form.ts"
 
 const assertCanAssign = ({editor}: Active) => {
@@ -13,9 +14,7 @@ function identity(ctx: Active, id: string) {
 }
 
 function dutyLabel(ctx: Active, id: string) {
-  const label=ctx.project.duties.find(duty=>duty.id===id)?.label??id
-  const objects=ctx.project.objects.filter(object=>Object.values(object.bindings).includes(id)).map(object=>object.name)
-  return `${label} · ${id}${objects.length?` · ${objects.join(", ")}`:" · not bound to an object"}`
+  return dutyAccess(ctx.dir,ctx.project).label(id)
 }
 
 function effective(project: Active["project"]) {

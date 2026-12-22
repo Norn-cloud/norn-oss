@@ -263,8 +263,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   const ctx = {editor,dir,people:members,project,financePolicy:host.financePolicy}
   if (damaged) {
     f.heading("This draft needs repair","Studio refuses to open a draft whose access rules it cannot enforce exactly.")
-    f.note(damaged,"Repair removes the members, access policy or access rules that cause this, and lists what it removed. Discard returns to the published release.")
-    f.action("repair-access","Remove the access rules Studio cannot enforce",() => {
+    f.note(damaged,"Repair removes only the members, access policy or grants that cause this, and lists what it removed. It never removes a separation rule or a marking. Discard returns to the published release.")
+    if (editor.assign) f.action("repair-access","Remove the grants Studio cannot enforce",() => {
       const removed = repairSecurity(project)
       const left = securityDamage(project)
       if (left) throw Error("Repair could not fix this draft. Discard it instead. " + left)
