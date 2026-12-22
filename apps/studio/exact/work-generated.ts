@@ -808,7 +808,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
   const listActions = model.actions.filter(action => points.some(p => p.action === action.id && p.scope === "list"))
   const used = [...recordActions, ...listActions]
   const referenced = [...new Set(used.flatMap(action => action.bindings.filter(b => b.mode !== "produce" && b.objectType !== object.type)
-    .map(b => b.objectType)))].filter(type => type.startsWith(object.domain + "."))
+    .map(b => b.objectType)))].filter(type => model.objects.some(entry => entry.type === type))
   const types = [...new Set([...referenced, ...used.flatMap(action => action.input.flatMap(input => input.choice ? [input.choice.type] : [])),
     ...object.fields.flatMap(field => field.money?.via ? [field.money.via.type] : []), ...object.measures.flatMap(measure => measure.kind === "pair" ? [measure.other] : [])])].filter(type => type !== object.type)
   const bindingOf = (action: string, scope: WorkScope): WorkBinding => {
@@ -836,7 +836,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const members = Promise.all(asking)
       members.catch(() => {})
       const [plain, ...rest] = await Promise.all([context.read(object.type), ...types.map(type =>
-        referenced.includes(type) ? context.read(type) : context.read(type).catch((): CellRow[] => []))])
+        referenced.includes(type) && type.startsWith(object.domain + ".") ? context.read(type) : context.read(type).catch((): CellRow[] => []))])
       const typed = (type: string) => model.objects.find(entry => entry.type === type)
       const read = named(object, plain, context.names), others = rest.map((rows, index) => named(typed(types[index]!), rows, context.names))
       const known = new Map<string, readonly CellRow[]>(types.map((type, index) => [type, others[index]!]))

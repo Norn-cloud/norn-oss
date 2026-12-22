@@ -66,7 +66,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
         throw Error("A checked publication is required.")
       const options=JSON.stringify({expectedVersion:version,...review})
       const response = await fetch(cell + "/v1/cell/definitions:" + op + "?" + query,{
-        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(20000),
+        method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(120_000),
         headers:{authorization:"Bearer " + sign(session),"content-type":"application/json"},
         body:'{"artifacts":' + artifacts + (options==="{}" ? "}" : ","+options.slice(1)),
       })
