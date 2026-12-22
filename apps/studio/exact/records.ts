@@ -304,7 +304,8 @@ const kept: Readonly<Record<string, string>> = { created_by: "Created by", updat
 
 export function recordModel(model: MemberModel, designs: readonly AppDesign[], say: (text: string) => string = text => text): MemberModel {
   const apps = new Map(designs.filter(app => app.kind === "records").map(app => [modelNamespace(app) + ".Record", app]))
-  return { ...model, objects: model.objects.map(object => {
+  const own = new Map([...apps.values()].flatMap(app => [[modelNamespace(app) + ".create", say("Create")], [modelNamespace(app) + ".edit", say("Edit")]] as const))
+  return { ...model, actions: model.actions.map(action => own.has(action.id) ? { ...action, label: own.get(action.id)! } : action), objects: model.objects.map(object => {
     const app = apps.get(object.type)
     if (!app) return object
     const fields = modelFields(app), { titleField, summaryField } = recordDisplayFields(app, fields)
@@ -318,7 +319,7 @@ export function recordModel(model: MemberModel, designs: readonly AppDesign[], s
     }
     const order = new Map(fields.flatMap((field, at) => [field.key, ...fieldParts(field).map(part => part.name)].map(key => [key, at] as const)))
     const placed = <T>(items: readonly T[], key: (item: T) => string) => [...items].sort((a, b) => (order.get(key(a)) ?? fields.length) - (order.get(key(b)) ?? fields.length))
-    return { ...object, plural: app.title, icon: appIcon(app), title: object.fields.some(field => field.key === titleField.key) ? titleField.key : object.title,
+    return { ...object, traces: object.traces.map(trace => own.has(trace.action) ? { ...trace, label: own.get(trace.action)! } : trace), plural: app.title, icon: appIcon(app), title: object.fields.some(field => field.key === titleField.key) ? titleField.key : object.title,
       fields: placed(object.fields, field => field.key).filter(field => !spare.has(field.key) || object.key.includes(field.key)).map(field => ({ ...field, ...words.get(field.key) })),
       links: placed(object.links, link => link.name).map(link => ({ ...link, label: fields.find(field => field.key === link.name)?.label ?? link.label })),
       detail: { ...object.detail, lead: summaryField?.kind === "money" ? summaryField.key : object.detail.lead } }

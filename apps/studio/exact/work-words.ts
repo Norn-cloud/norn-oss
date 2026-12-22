@@ -53,6 +53,8 @@ export const pageWords: Readonly<Record<string, Readonly<Record<string, string>>
     "A supervisor can close the reviewed shift.": "يمكن للمشرف إغلاق الوردية التي تمت مراجعتها.",
     "No cash till needs attention.": "لا يوجد درج نقدي يحتاج إلى انتباه.",
     "Created": "أُنشئ",
+    "Create": "إنشاء",
+    "Edit": "تعديل",
     "Created by": "أنشأه",
     "Last updated": "آخر تحديث",
     "Last updated by": "آخر من حدّثه",
