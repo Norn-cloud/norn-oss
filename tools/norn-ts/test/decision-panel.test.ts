@@ -2,6 +2,7 @@ import { test } from "bun:test"
 import assert from "node:assert/strict"
 import type { NornClient } from "../src/client/index.ts"
 import { mountCapacityDecisionPanel } from "../src/client/decision-panel.ts"
+import { Arbitrary, Effect, between, checkProperty } from "./property.ts"
 
 class Element {
   readonly children: Element[] = []
@@ -29,154 +30,182 @@ class Element {
   text(): string { return [this.textContent ?? "", ...this.children.map(child => child.text())].join(" ") }
 }
 
-function fixture() {
-  const document: { activeElement: Element | null; createElement(tag: string): Element } = {
-    activeElement: null,
-    createElement: (_tag: string) => new Element(document),
-  }
-  const root = new Element(document)
-  const callback: { current?: (result: never) => void } = {}
-  let checks = 0
-  let submissions = 0
-  let acknowledgments = 0
-  let recoveries = 0
-  let unknownSubmission = false
-  let runCheck: () => Promise<unknown> = async () => ready
-  const forecast = {
-    evidenceDigest: "a".repeat(64), through: 5, paths: [[1], [1], [1], [1], [1]],
-    p10: [1], p50: [1], p90: [1], validation: { predictions: 2, absoluteError: 0, seasonalNaiveError: 0, insideP10P90: 2 },
-    byStep: [{ predictions: 2, absoluteError: 0, seasonalNaiveError: 0, insideP10P90: 2 }],
-    frontier: [{ index: 0, cost: 1, changes: 1, uncovered: 0, worstShortfall: 0, coveredPaths: 5 }],
-    feasible: 1, blocker: null,
-  }
-  const certificate = {
-    format: "norn.capacity/1", certificateId: "b".repeat(64), seriesId: "e".repeat(64), actor: "user", scope: "org/env", model: "seasonal-block-v1",
-    snapshotVersion: "10", viewId: "demo.attendance", population: "demo.Person",
-    fieldMarkings: {}, revealPurposes: {}, blocker: null, forecast,
-  }
-  const ready = {
-    canRun: true, refusal: null, proof: {},
-    recoverReceipt: async () => { recoveries++; return { ok: true, status: "accepted", output: {}, receiptHash: "receipt-recovered" } },
-    submit: async () => {
-      submissions++
-      return unknownSubmission
-        ? { ok: false, status: "refused", refusal: { code: "norn.submit.unknown", message: "unknown", category: "internal" } }
-        : { ok: true, status: "accepted", output: {}, receiptHash: "receipt-1" }
-    },
-  }
-  const client = {
-    watchCapacity: (_view: unknown, _goal: unknown, receive: (result: never) => void) => {
-      callback.current = receive
-      receive({ ok: true, certificate } as never)
-      return () => {}
-    },
-    checkCapacity: () => { checks++; return runCheck() },
-  } as unknown as NornClient
-  const goal = {
-    count: "visitors", population: "demo.Person", period: "period", through: 5,
-    horizon: 1, historyBlocks: 5, maxMae: 1, minCoverageBps: 8000,
-    capacityPerUnit: 10, unitCost: 1, changeCost: 1, maxCost: 10,
-    current: [0], committed: [null], alternatives: [[1]],
-    target: { actionId: "demo.staff", ids: { shift: "shift-1" }, input: "units" },
-  }
-  const action = { actionId: "demo.staff", input: { units: { kind: "int", lo: 0, hi: 10 } } }
-  const stop = mountCapacityDecisionPanel({
-    root, client, onSubmit: () => { acknowledgments++ },
-    view: { viewId: "demo.attendance", rowCounts: { visitors: "demo.Person" } } as never,
-    goal: goal as never, action: action as never, input: "units" as never,
-    makeCall: (schedule: ReadonlyArray<number>) => ({ ids: { shift: "shift-1" }, input: { units: schedule[0] } }) as never,
-  })
-  return { root, callback, certificate, acknowledgments: () => acknowledgments, checks: () => checks, submissions: () => submissions,
-    recoveries: () => recoveries,
-    setCheck: (check: () => Promise<unknown>) => { runCheck = check },
-    setUnknownSubmission: (value: boolean) => { unknownSubmission = value }, stop }
+const validation = { predictions: 2, absoluteError: 0, seasonalNaiveError: 0, insideP10P90: 2 }
+const plan = (index: number) => ({ index, cost: 1, changes: 1, uncovered: 0, worstShortfall: 0, coveredPaths: 5 })
+const issue = (version: number) => ({
+  format: "norn.capacity/1", certificateId: String(version).padStart(64, "0"), seriesId: "e".repeat(64), actor: "user", scope: "org/env", model: "seasonal-block-v1",
+  snapshotVersion: String(version), viewId: "demo.attendance", population: "demo.Person", fieldMarkings: {}, revealPurposes: {}, blocker: null,
+  forecast: { evidenceDigest: "a".repeat(64), through: 5, paths: [[1], [1], [1], [1], [1]], p10: [1], p50: [1], p90: [1], validation, byStep: [validation], frontier: [plan(0), plan(1)], feasible: 2, blocker: null },
+})
+const alternatives = [[1], [2]]
+const callOf = (schedule: ReadonlyArray<number> | undefined) => ({ ids: { shift: "shift-1" }, input: { units: schedule?.[0] } })
+const goal = {
+  count: "visitors", population: "demo.Person", period: "period", through: 5, horizon: 1, historyBlocks: 5, maxMae: 1, minCoverageBps: 8000,
+  capacityPerUnit: 10, unitCost: 1, changeCost: 1, maxCost: 10, current: [0], committed: [null], alternatives, target: { actionId: "demo.staff", ids: { shift: "shift-1" }, input: "units" },
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => { resolve = done })
-  return { promise, resolve }
-}
+interface Sent { readonly name: string; readonly settle: PromiseWithResolvers<unknown> }
 
-test("capacity panel requires selecting, preflight, then explicit submission", async () => {
-  const panel = fixture()
-  const buttons = () => panel.root.all().filter(node => node.type === "button")
-  assert.match(panel.root.text(), /Forecast for demo.Person/)
-  assert.equal(panel.checks(), 0)
-  assert.equal(panel.submissions(), 0)
-  assert.equal(panel.root.all().find(node => node.attributes.get("aria-live") === "polite")?.attributes.get("role"), "status")
-  buttons().find(button => button.textContent?.startsWith("Select schedule"))?.click()
-  assert.equal(panel.checks(), 0)
-  buttons().find(button => button.textContent === "Check selected schedule")?.click()
-  await Promise.resolve()
-  await Promise.resolve()
-  assert.equal(panel.checks(), 1)
-  assert.equal(panel.submissions(), 0)
-  buttons().find(button => button.textContent === "Confirm and submit first assignment")?.click()
-  panel.callback.current?.({ ok: false, refusal: { code: "decision.refreshing" } } as never)
-  assert.match(panel.root.text(), /Submitting first assignment/)
-  await Promise.resolve()
-  await Promise.resolve()
-  assert.equal(panel.acknowledgments(), 1)
-  assert.equal(panel.submissions(), 1)
-  assert.match(panel.root.text(), /Submitted. Receipt receipt-1/)
-  panel.callback.current?.({ ok: false, refusal: { code: "decision.stale" } } as never)
-  assert.match(panel.root.text(), /Recommendation unavailable \(decision.stale\)/)
-  panel.stop()
-  assert.equal(panel.root.children.length, 0)
-})
+const ANSWERS = {
+  check: ["check passes", "check passes", "old check passes", "check", "check refuses", "check breaks", "old check breaks"],
+  submit: ["submit works", "submit is unknown", "submit breaks", "submit refuses"],
+  recovery: ["recovery works", "recovery is open", "recovery breaks", "recover"],
+} as const
+const ACTS = ["select 0", "select 1", "check", "confirm", "recover", ...ANSWERS.check, ...ANSWERS.submit, ...ANSWERS.recovery, "refresh", "stale"] as const
+const turn = Arbitrary.all({ wander: between(0, 5), pick: between(0, 119) })
 
-test("capacity panel ignores preflight results from a refreshed certificate", async () => {
-  const panel = fixture()
-  const buttons = () => panel.root.all().filter(node => node.type === "button")
-  const first = deferred<unknown>()
-  const second = deferred<unknown>()
-  panel.setCheck(() => first.promise)
-  buttons().find(button => button.textContent?.startsWith("Select schedule"))?.click()
-  buttons().find(button => button.textContent === "Check selected schedule")?.click()
-
-  const latest = { ok: true, certificate: { ...panel.certificate, certificateId: "c".repeat(64), snapshotVersion: "11" } }
-  panel.callback.current?.(latest as never)
-  panel.setCheck(() => second.promise)
-  buttons().find(button => button.textContent?.startsWith("Select schedule"))?.click()
-  buttons().find(button => button.textContent === "Check selected schedule")?.click()
-  assert.equal(panel.checks(), 2)
-
-  second.resolve({ canRun: true, refusal: null, proof: {}, submit: async () => ({}) })
-  await Promise.resolve()
-  await Promise.resolve()
-  assert.match(panel.root.text(), /Action preflight passed/)
-
-  first.resolve({ canRun: false, refusal: { code: "old.refusal" }, proof: {}, submit: async () => ({}) })
-  await Promise.resolve()
-  await Promise.resolve()
-  assert.match(panel.root.text(), /Action preflight passed/)
-  assert.doesNotMatch(panel.root.text(), /old.refusal/)
-  panel.stop()
-})
-
-test("capacity panel keeps the original intent available for receipt recovery", async () => {
-  const panel = fixture()
-  const buttons = () => panel.root.all().filter(node => node.type === "button")
-  panel.setUnknownSubmission(true)
-  const select = buttons().find(button => button.textContent?.startsWith("Select schedule"))!
-  select.click()
-  assert.equal(panel.root.ownerDocument.activeElement?.textContent, "Check selected schedule")
-  buttons().find(button => button.textContent === "Check selected schedule")?.click()
-  await Promise.resolve()
-  await Promise.resolve()
-  buttons().find(button => button.textContent === "Confirm and submit first assignment")?.click()
-  await Promise.resolve()
-  await Promise.resolve()
-  assert.match(panel.root.text(), /outcome is unknown/u)
-  assert.equal(buttons().find(button => button.textContent?.startsWith("Select schedule"))?.disabled, true)
-  panel.callback.current?.({ ok: false, refusal: { code: "decision.refreshing" } } as never)
-  const recover = buttons().find(button => button.textContent === "Recover original submission receipt")
-  assert.ok(recover)
-  recover.click()
-  await Promise.resolve()
-  await Promise.resolve()
-  assert.equal(panel.recoveries(), 1)
-  assert.match(panel.root.text(), /Recovered submission receipt receipt-recovered/u)
-  panel.stop()
-})
+test("a person confirms exactly what was checked, once, and an unknown outcome is never lost", () => Effect.runPromise(checkProperty(
+  "any order of clicks, answers and refreshes",
+  Arbitrary.all({ turns: Arbitrary.array(turn, { minLength: 4, maxLength: 40 }), stay: between(3, 60) }),
+  ({ turns, stay }) => Effect.promise(async () => {
+    const document: { activeElement: Element | null; createElement(tag: string): Element } = { activeElement: null, createElement: () => new Element(document) }
+    const root = new Element(document)
+    let version = 10
+    let fresh = true
+    let mounted = true
+    let clicked = ""
+    let selected: number | null = null
+    let unknown: string | null = null
+    let results = 0
+    let heard = 0
+    let receipts = 0
+    const checks: Array<{ readonly name: string; readonly index: number; readonly version: number; answer: "open" | "passed" | "refused" | "broken"; readonly settle: PromiseWithResolvers<unknown> }> = []
+    let submission: Sent | null = null
+    let recovery: PromiseWithResolvers<unknown> | null = null
+    let receive: (result: unknown) => void = () => {}
+    const client = {
+      watchCapacity: (_view: unknown, _goal: unknown, next: (result: unknown) => void) => {
+        receive = next
+        next({ ok: true, certificate: issue(version) })
+        return () => { mounted = false }
+      },
+      checkCapacity: (_view: unknown, _goal: unknown, certificate: { snapshotVersion: string }, index: number, _action: unknown, call: unknown) => {
+        assert.equal(clicked, "check")
+        assert.equal(index, selected)
+        assert.equal(certificate.snapshotVersion, String(version))
+        assert.deepEqual(call, callOf(alternatives[index]))
+        const settle = Promise.withResolvers<unknown>()
+        checks.push({ name: `check-${checks.length}`, index, version, answer: "open", settle })
+        return settle.promise
+      },
+    } as unknown as NornClient
+    const stop = mountCapacityDecisionPanel({
+      root, client, onSubmit: () => { heard++ }, view: { viewId: "demo.attendance", rowCounts: { visitors: "demo.Person" } } as never, goal: goal as never,
+      action: { actionId: "demo.staff", input: { units: { kind: "int", lo: 0, hi: 10 } } } as never, input: "units" as never, makeCall: (schedule: ReadonlyArray<number>) => callOf(schedule) as never,
+    })
+    const control = (key: string) => root.querySelector(`[data-capacity-control="${key}"]`)
+    const latest = () => checks.at(-1)
+    const live = () => fresh && selected !== null && latest()?.index === selected && latest()?.version === version ? latest() : undefined
+    const passes = (check: (typeof checks)[number]) => {
+      check.answer = "passed"
+      check.settle.resolve({
+        canRun: true, refusal: null, proof: check.name,
+        submit: (call: unknown, proof: unknown) => {
+          assert.equal(clicked, "confirm")
+          assert.equal(live()?.name, check.name)
+          assert.equal(proof, check.name)
+          assert.deepEqual(call, callOf(alternatives[check.index]))
+          assert.equal(submission, null)
+          assert.equal(unknown, null)
+          submission = { name: check.name, settle: Promise.withResolvers<unknown>() }
+          return submission.settle.promise
+        },
+        recoverReceipt: () => {
+          assert.equal(clicked, "recover")
+          assert.equal(unknown, check.name)
+          assert.equal(recovery, null)
+          recovery = Promise.withResolvers<unknown>()
+          return recovery.promise
+        },
+      })
+    }
+    const likely = () => {
+      if (recovery) return ANSWERS.recovery
+      if (submission) return ANSWERS.submit
+      if (unknown !== null) return ["recover"] as const
+      if (live()?.answer === "passed") return ["confirm"] as const
+      if (live()?.answer === "open") return ANSWERS.check
+      return selected === null ? ["select 0", "select 1"] as const : ["check"] as const
+    }
+    for (const [at, { wander, pick }] of turns.entries()) {
+      const choices: ReadonlyArray<(typeof ACTS)[number]> = wander === 0 ? ACTS : likely()
+      const step = at === stay ? "leave" : choices[pick % choices.length] ?? "leave"
+      const focused = document.activeElement !== null && root.contains(document.activeElement)
+      const wasMounted = mounted
+      const open = checks.filter(check => check.answer === "open")
+      const sent = submission as Sent | null
+      let expected = ""
+      let unchanged: string | null = null
+      clicked = step
+      if (step.startsWith("select")) {
+        const button = control(`schedule-${step.at(-1)}`)
+        if (button && !button.disabled) selected = Number(step.at(-1))
+        button?.click()
+        if (button && !button.disabled) checks.push({ name: "reselected", index: -1, version, answer: "broken", settle: Promise.withResolvers<unknown>() })
+      } else if (step === "check") control(`check-${selected}`)?.click()
+      else if (step === "confirm") control(`submit-${selected}`)?.click()
+      else if (step === "recover") control("recover")?.click()
+      else if (step === "check passes" || step === "old check passes") {
+        const check = step === "check passes" ? open.at(-1) : open[0]
+        if (check) passes(check)
+      } else if (step === "check refuses") {
+        const check = open.at(-1)
+        if (check) { check.answer = "refused"; check.settle.resolve({ canRun: false, refusal: { code: `refused.${check.name}` }, proof: {} }) }
+      } else if (step === "check breaks") {
+        const check = open.at(-1)
+        if (check) { check.answer = "broken"; check.settle.reject(new Error("lost")) }
+      } else if (step === "old check breaks" && open[0] && open[0] !== live()) {
+        unchanged = root.text()
+        open[0].answer = "broken"
+        open[0].settle.reject(new Error("lost"))
+      } else if (step.startsWith("submit") && sent) {
+        submission = null
+        if (live()?.name === sent.name) selected = null
+        if (step === "submit works") { expected = `receipt-${++receipts}`; sent.settle.resolve({ ok: true, status: "accepted", output: {}, receiptHash: expected }) }
+        else if (step === "submit breaks") sent.settle.reject(new Error("lost"))
+        else { expected = step === "submit refuses" ? "demo.closed" : ""; sent.settle.resolve({ ok: false, status: "refused", refusal: { code: expected || "norn.submit.unknown", message: "no", category: "internal" } }) }
+        if (step === "submit is unknown" || step === "submit breaks") unknown = sent.name
+        if (mounted && step !== "submit breaks") results++
+      } else if (step.startsWith("recovery") && recovery) {
+        const settle: PromiseWithResolvers<unknown> = recovery
+        recovery = null
+        if (step === "recovery works") { unknown = null; expected = `receipt-${++receipts}`; settle.resolve({ ok: true, status: "accepted", output: {}, receiptHash: expected }) }
+        else if (step === "recovery breaks") settle.reject(new Error("lost"))
+        else settle.resolve({ ok: false, status: "refused", refusal: { code: "norn.receipt.pending", message: "no", category: "internal" } })
+        if (mounted && step !== "recovery breaks") results++
+      } else if (step === "refresh" || step === "stale") {
+        fresh = step === "refresh"
+        selected = null
+        if (mounted) receive(fresh ? { ok: true, certificate: issue(++version) } : { ok: false, refusal: { code: "decision.stale" } })
+      } else if (step === "leave") stop()
+      clicked = ""
+      for (let turn = 0; turn < 6; turn++) await Promise.resolve()
+      assert.equal(heard, results)
+      if (!mounted) {
+        assert.equal(root.children.length, 0)
+        continue
+      }
+      const shown = root.text()
+      if (unchanged !== null) assert.equal(shown, unchanged)
+      const status = root.all().filter(node => node.getAttribute("role") === "status" && node.getAttribute("aria-live") === "polite")
+      assert.equal(status.length, 1)
+      assert.equal(status[0]?.textContent?.includes(fresh ? `snapshot ${version}` : "decision.stale"), true)
+      assert(shown.includes(expected))
+      if (focused && wasMounted) assert(document.activeElement && root.contains(document.activeElement))
+      const recover = control("recover")
+      assert.equal(recover !== null, unknown !== null)
+      if (recover) assert.equal(recover.disabled, recovery !== null)
+      const ready = live()?.answer === "passed"
+      const confirm = control(`submit-${selected}`)
+      assert.equal(confirm !== null, ready)
+      assert.equal(confirm?.disabled ?? false, ready && submission !== null)
+      assert.equal(root.all().some(node => node.getAttribute("data-capacity-control")?.startsWith("submit-")), ready)
+      assert.deepEqual([...shown.matchAll(/refused\.(check-\d+)/g)].map(match => match[1]), live()?.answer === "refused" ? [live()?.name] : [])
+      for (const index of alternatives.keys()) {
+        const button = control(`schedule-${index}`)
+        assert.equal(button !== null, fresh)
+        if (button) assert.deepEqual([button.disabled, button.getAttribute("aria-pressed")], [submission !== null || unknown !== null, String(selected === index)])
+      }
+    }
+  }), { runs: 2000 },
+)), 60_000)

@@ -232,13 +232,15 @@ export function mountCapacityDecisionPanel<Row, Id extends string, In, Out>(
         submitting = true
         submitMessage = null
         draw()
+        const settle = () => {
+          submitting = false
+          if (state !== checked) return
+          checked = null
+          selected = null
+        }
         void state.submit(options.makeCall(schedule), state.proof).then(result => {
           if (!active) return
-          submitting = false
-          if (state === checked) {
-            checked = null
-            selected = null
-          }
+          settle()
           if (result.ok) {
             recovery = null
             submitMessage = `Submitted. Receipt ${result.receiptHash}.`
@@ -252,7 +254,7 @@ export function mountCapacityDecisionPanel<Row, Id extends string, In, Out>(
           draw()
         }, () => {
           if (!active) return
-          submitting = false
+          settle()
           recovery = { index, state }
           submitMessage = "Submission outcome is unknown. Check the action receipt before retrying."
           draw()
