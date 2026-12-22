@@ -24,6 +24,7 @@ shape FlowEdge
   label: string
   labelX: number
   labelY: number
+  labelSpan: number
   startX: number
   startY: number
   endX: number
@@ -277,11 +278,10 @@ component FlowDiagram
               path d=edge.d fill="none" stroke=edgeColor(edge.tone, edge.active) stroke-width=(edge.active ? 2 : 1.25) stroke-dasharray=(edge.id.startsWith("connect/") ? "5 4" : "none")
               path d=edge.arrow fill=edgeColor(edge.tone, edge.active)
               circle cx=edge.startX cy=edge.startY r=(edge.active ? 3.2 : 2.5) fill="surface.island" stroke=edgeColor(edge.tone, edge.active) stroke-width=(edge.active ? 1.5 : 1.1)
-              circle cx=edge.endX cy=edge.endY r=(edge.active ? 3.2 : 2.5) fill="surface.island" stroke=edgeColor(edge.tone, edge.active) stroke-width=(edge.active ? 1.5 : 1.1)
           for edge in graph.edges key=`label-${edge.id}`
             if edge.label != ""
-              view position="absolute" left=edge.labelX top=edge.labelY max-width=148 box-sizing="border-box" padding="3px 7px" border-radius=6 background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" pointer-events="none" testId=`flow-label-${edge.id}`
-                row gap=5 align-items="center"
+              row position="absolute" left=edge.labelX top=edge.labelY width=(edge.labelSpan > 0 ? edge.labelSpan : 148) justify-content=(edge.labelSpan > 0 ? "center" : "flex-start") pointer-events="none"
+                row gap=5 align-items="center" min-width=0 box-sizing="border-box" padding="3px 7px" border-radius=6 background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" testId=`flow-label-${edge.id}`
                   view width=5 height=5 flex-shrink=0 border-radius=4 background-color=edgeColor(edge.tone, edge.active)
                   text edge.label font="type.meta" color=(edge.tone == "emerald" or edge.tone == "amber" ? tagInk(edge.tone) : edge.active ? "ink.primary" : "ink.muted") overflow-wrap="anywhere" line-clamp=1
           for node in graph.nodes key=node.id
