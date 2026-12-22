@@ -18,6 +18,7 @@ export type StoreOptions = {
   harmless?: (path: string) => boolean
   channel?: Channel | undefined
   dropped?: () => void
+  refusedAs?: (path: string) => string
   now?: () => number
 }
 
@@ -25,6 +26,7 @@ const lifetime = 300_000
 const accountLifetime = 60_000
 const claimable = 2_000
 const limit = 48
+const attempts = 5
 export const accountTag = "x-norn-account"
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 const reading = (init: RequestInit) => (init.method ?? "GET").toUpperCase() === "GET"
@@ -64,6 +66,8 @@ export function createClientStore(options: StoreOptions = {}) {
   const isAccount = options.account ?? (path => path === "/api/me" || path === "/work/api/me")
   const leaves = options.leaves ?? (path => /^\/api\/(?:auth\/|demo\/actors\/|workspaces\/[^/]+\/activate$)/.test(path))
   const harmless = options.harmless ?? (path => /\/preflight(?:\?|$)|\/questions:evaluate(?:\?|$)/.test(path))
+  const refusedAs = options.refusedAs ?? (path => path.replace(/\?.*$/, "").replace(/(\/v1\/objects\/[^/]+)\/[^/]+(?=\/lineage$)/, "$1"))
+  const refused = new Set<string>()
   const accounts = new Map<string, Account>()
   const asking = new Map<string, Promise<Answer>>()
   const flying = new Map<string, { answer: Promise<Answer>; started: number }>()
@@ -82,6 +86,7 @@ export function createClientStore(options: StoreOptions = {}) {
   }
   function drop(everywhere = false) {
     generation++
+    refused.clear()
     clear()
     options.dropped?.()
     if (everywhere) options.channel?.postMessage("drop")
@@ -101,9 +106,14 @@ export function createClientStore(options: StoreOptions = {}) {
       try {
         const response = await transport(path, init)
         if (response.status === 401) drop(true)
-        else if (response.status === 403) drop()
+        else if (response.status === 403 && !refused.has(refusedAs(path))) {
+          const before = refused.size < 500 ? [...refused] : []
+          drop()
+          for (const known of [...before, refusedAs(path)]) refused.add(known)
+        }
         else if (response.status === 409 && reading(init)) drop()
         else if (response.status === 409) accounts.clear()
+        if (response.ok) refused.delete(refusedAs(path))
         return response
       } finally { settle() }
     }
@@ -187,12 +197,12 @@ export function createClientStore(options: StoreOptions = {}) {
     return Object.keys(after).some(id => Object.hasOwn(before, id) && after[id]! < before[id]!)
   }
 
-  function begin<T>(key: string, ask: Ask<T>): Run {
+  function begin<T>(key: string, ask: Ask<T>, left = attempts): Run {
     const active = running.get(key)
     if (active?.mark === mark()) return active
     const run: Run = { mark: mark(), shown: false, settled: 0, promise: Promise.resolve() }
     run.promise = ask.load().then(value => {
-      if (run.mark !== mark()) return begin(key, ask).promise as Promise<T>
+      if (run.mark !== mark()) return left > 1 ? begin(key, ask, left - 1).promise as Promise<T> : value
       const prior = entries.get(key)
       if (prior && older(ask, value, prior.value as T)) return prior.value
       if (!ask.keeps || ask.keeps(value)) {

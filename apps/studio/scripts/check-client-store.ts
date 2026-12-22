@@ -33,9 +33,9 @@ function random(seed: number) {
 
 async function run(seed: number, steps: number) {
   const pick = random(seed), waiting: (() => void)[] = []
-  const tagged = pick(4) !== 0
+  const tagged = pick(4) !== 0, guarded = pick(3) === 0
   let clock = 1_000_000, tick = 0, person = 0, release = 0, session = 0, mode: 200 | 401 | 403 | 409 = 200, usable = true
-  let cleared = 0, required = 0, wrote = 0, asked = 0, confirmed = 0, account = 0, known = { pin: "", age: -1 }, past = "", held = 0, landed = 0, drops = 0
+  let cleared = 0, required = 0, wrote = 0, asked = 0, requests = 0, confirmed = 0, account = 0, known = { pin: "", age: -1 }, past = "", held = 0, landed = 0, drops = 0
   const versions = [1, 1, 1], seen = new Map<string, { version: number; since: number; landed: number }>()
   const pin = () => `${person}:${release}:${session}`
   const say = (text: string) => fault(`run ${seed}, step ${tick}: ${text}`)
@@ -43,6 +43,8 @@ async function run(seed: number, steps: number) {
   const channel = { postMessage() {}, onmessage: null as ((event: never) => unknown) | null }
   const store = createClientStore({ now: () => clock, channel, dropped: () => { drops++; cleared = tick } })
   const transport: Send = async (path, init) => {
+    if (++requests > steps * 40) throw Error("Too many requests")
+    if (path.endsWith("/lineage")) return Response.json({}, { status: 403 })
     const early = pick(2) === 0
     if (!early) await pause()
     const status = mode, headers: Record<string, string> = tagged ? { [accountTag]: pin() } : {}, sent = tick
@@ -68,7 +70,7 @@ async function run(seed: number, steps: number) {
     if (!reading) wrote = tick
     const response = await watched(path, init)
     if (!reading) wrote = tick
-    if ([401, 403].includes(response.status) || (response.status === 409 && reading)) required = tick
+    if (!path.endsWith("/lineage") && ([401, 403].includes(response.status) || (response.status === 409 && reading))) required = tick
     learn(response.headers.get(accountTag))
     if (me && response.ok) confirmed = clock
     return response
@@ -85,6 +87,7 @@ async function run(seed: number, steps: number) {
     const response = await read("/data/" + record, {})
     if (!response.ok) throw Error("Read unavailable")
     const fact = await response.json() as Fact
+    if (guarded) await read(`/api/host/v1/objects/sample.Order/${record}/lineage`, {})
     await confirm(false)
     if (fact.pin !== owner) say(`an answer for ${fact.pin} was confirmed for ${owner}`)
     if (!fact.usable) seen.delete(owner + "/" + record)
@@ -138,6 +141,7 @@ async function run(seed: number, steps: number) {
     await settle()
   }
   await Promise.all(all)
+  if (requests > steps * 40) say("the same answers were read again without end")
   if (store.size > 60) say(`${store.size} answers are kept`)
   return { held, landed, drops }
 }
