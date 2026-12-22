@@ -1,6 +1,6 @@
 {
   "format": "norn-studio-pack/1",
-  "summary": "Submit leave requests and review them in Leave decisions",
+  "summary": "Request leave and decide requests in Leave decisions",
   "object": {
     "source": "company_leave",
     "name": "Leave request",
@@ -14,6 +14,18 @@
           "required": true
         },
         {
+          "key": "start_date",
+          "label": "First day",
+          "kind": "date",
+          "required": true
+        },
+        {
+          "key": "end_date",
+          "label": "Last day",
+          "kind": "date",
+          "required": true
+        },
+        {
           "key": "days",
           "label": "Days",
           "kind": "int",
@@ -23,13 +35,13 @@
       "roles": [
         {
           "key": "editor",
-          "label": "Editor",
+          "label": "Employee",
           "create": true,
           "edit": true
         },
         {
           "key": "reviewer",
-          "label": "Reviewer",
+          "label": "Manager",
           "create": false,
           "edit": false
         }
@@ -42,6 +54,14 @@
           "field": "days",
           "operator": "gt",
           "value": "0"
+        },
+        {
+          "key": "within_year",
+          "label": "Request 365 days or fewer",
+          "on": "all",
+          "field": "days",
+          "operator": "le",
+          "value": "365"
         }
       ],
       "initial": "draft",
@@ -61,6 +81,23 @@
           "to": "approved",
           "role": "reviewer",
           "independent": true
+        },
+        {
+          "key": "decline",
+          "label": "Decline",
+          "from": "pending",
+          "to": "declined",
+          "role": "reviewer",
+          "independent": true
+        },
+        {
+          "key": "withdraw",
+          "label": "Withdraw",
+          "from": "pending",
+          "to": "draft",
+          "role": "editor",
+          "independent": false,
+          "task": false
         }
       ]
     },
@@ -74,20 +111,31 @@
     {
       "source": "company_leave",
       "id": "time-off",
-      "title": "Time off",
+      "title": "Leave requests",
       "space": "People",
       "size": 8,
       "accent": "indigo",
       "destinations": {
-        "company_leave.approve": "queue"
+        "company_leave.approve": "queue",
+        "company_leave.decline": "queue"
       },
       "pipeline": {
-        "name": "Time off CSV",
+        "name": "Leave requests CSV",
         "keyColumn": "reference",
         "fields": [
           {
             "column": "name",
             "field": "name",
+            "transform": "trim"
+          },
+          {
+            "column": "start_date",
+            "field": "start_date",
+            "transform": "trim"
+          },
+          {
+            "column": "end_date",
+            "field": "end_date",
             "transform": "trim"
           },
           {
@@ -103,28 +151,14 @@
       "source": "company_leave",
       "id": "leave-decisions",
       "title": "Leave decisions",
-      "space": "Supervisors",
+      "space": "Managers",
       "size": 10,
       "accent": "emerald",
       "destinations": {
-        "company_leave.approve": "record"
+        "company_leave.approve": "record",
+        "company_leave.decline": "record"
       },
-      "pipeline": {
-        "name": "Time off CSV",
-        "keyColumn": "reference",
-        "fields": [
-          {
-            "column": "name",
-            "field": "name",
-            "transform": "trim"
-          },
-          {
-            "column": "days",
-            "field": "days",
-            "transform": "trim"
-          }
-        ]
-      },
+      "pipeline": null,
       "summaryField": "days"
     }
   ]

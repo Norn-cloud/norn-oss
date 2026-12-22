@@ -1,0 +1,376 @@
+use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
+use SegmentTrack, tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well from "./registry.contract"
+use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
+use ProvenanceWeave from "./provenance-weave.contract"
+use Line, Language, Viewport, SectionTab, SampleChip from "./app-frame.contract"
+use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock from "./shell.contract"
+use ActionRefusal from "./action.contract"
+
+shape SourceValues
+  label: string
+  type: string
+  id: string
+  from: string
+  to: string
+  sources: ReviewReading[]
+  rule: string
+
+shape PreviewMark
+  id: string
+  name: string
+  value: string
+  size: number
+
+shape Dataset
+  tone: string
+  title: string
+  caption: string
+  kind: string
+  summary: string
+  marks: PreviewMark[]
+  id: string
+  file: string
+  target: string
+  count: number
+  columns: number
+  explanation: string
+  records: RecordRow[]
+  mappings: FieldMap[]
+  fields: SourceValues[]
+
+shape TableValue
+  id: string
+  value: string
+
+shape RecordRow
+  id: string
+  cells: TableValue[]
+
+shape FieldResult
+  id: string
+  input: string
+  output: string
+  valid: bool
+
+shape DraftField
+  id: string
+  index: number
+  from: string
+  to: string
+  op: string
+  held: number
+  cells: FieldResult[]
+
+shape DraftCell
+  id: string
+  index: number
+  value: string
+
+shape DraftRow
+  id: string
+  cells: DraftCell[]
+
+shape DraftColumn
+  id: string
+  index: number
+
+shape Draft
+  sources: Options
+  file: string
+  target: string
+  explanation: string
+  id: string
+  values: string[]
+  fields: DraftField[]
+  rows: DraftRow[]
+  columns: DraftColumn[]
+  failed: number
+
+component Studio
+  props
+    inventory: Dataset[]
+    page: string
+    pick: action
+    expected: string
+    dataset: string
+    selected: string
+    remember: action
+  resource writing = exactPage() as shape Writing
+  resource locale = exactPage() as shape Language
+  derive arabic = locale.lang.startsWith("ar")
+  state query = ""
+  state mappingQuery = ""
+  state draft = false
+  state lakeView = ""
+  state traceView = "fields"
+  derive lake = page == "@route.datasets"
+  derive trace = page == "@route.lineage"
+  derive weave = lake ? (lakeView == "weave" or (lakeView == "" and (expected == "" or inventory.length == 0))) : (trace and traceView == "weave")
+  derive datasets = inventory.filter(d => query == "" or d.id.toLowerCase().includes(query.toLowerCase()) or d.caption.toLowerCase().includes(query.toLowerCase()) or d.title.toLowerCase().includes(query.toLowerCase()))
+  derive visible = lake ? datasets : inventory
+  derive chosen = match first(visible.filter(d => d.id == dataset)) { case some(d) => d.id, case none => match first(visible) { case some(d) => d.id, case none => "" } }
+  action chooseDataset(id: string)
+    remember(id, "")
+    mappingQuery = ""
+    draft = false
+  action search(value: string)
+    query = value
+    draft = false
+  action searchMappings(value: string)
+    mappingQuery = value
+  action openField(id: string)
+    remember(chosen, id)
+    mappingQuery = ""
+    draft = false
+    pick("@route.mappings")
+  action selectField(id: string)
+    remember(chosen, id)
+  action toggleDraft
+    draft = !draft
+  action datasetsPage
+    query = ""
+    lakeView = "datasets"
+    pick("@route.datasets")
+  action showView(id: string)
+    if lake
+      lakeView = id
+    else
+      traceView = id
+  view
+    column gap=20 testId="studio"
+      PageHeader(title=page, subtitle=(lake ? "Source files and their destinations" : trace ? "Follow a value from the source to its destination" : "Source fields and transformation rules"), ltr=false, level=1, tid="data-title")
+        if expected == ""
+          SampleChip()
+        if !lake
+          button class=PillAction press=datasetsPage testId="lake"
+            text "Browse datasets"
+      if lake or trace
+        row align-items="center" gap=12 flex-wrap="wrap" min-height=38
+          row class=SegmentTrack role="tablist" aria-label="Data view" testId="data-view"
+            if lake
+              SectionTab(label="Provenance weave", active=weave, choose=showView("weave"), tid="data-view-weave")
+              SectionTab(label="Workspace datasets", active=!weave, choose=showView("datasets"), tid="data-view-datasets")
+            else
+              SectionTab(label="Field lineage", active=!weave, choose=showView("fields"), tid="data-view-fields")
+              SectionTab(label="Provenance weave", active=weave, choose=showView("weave"), tid="data-view-weave")
+          view flex=1 min-width=0
+          if lake and !weave and inventory.length > 0
+            column width=230 max-width="100%"
+              ReviewSearch(query=query, update=search, label="Find datasets", placeholder="Find datasets", tid="dataset-search", busy=false)
+      if weave
+        ProvenanceWeave()
+      else if inventory.length == 0
+        PageNotice(title=t("No source mappings are visible in this workspace."), detail="", urgent=false, tid="mappings-empty")
+      else if visible.length == 0
+        PageNotice(title=t("No matching datasets"), detail=t("Try a different name or clear the search."), urgent=false, tid="datasets-no-match")
+          button class=PillAction press=search("")
+            text t("Clear search")
+      else
+        row gap=26 align-items="flex-start" flex-wrap="wrap" testId="dataset-explorer"
+          column gap=6 width=220 min-width=190
+            text "Datasets" font="type.meta" color="ink.faint" padding="0 12px 4px"
+            scroll max-height=455
+              column gap=2
+                for item in visible key=item.id
+                  ReviewRow(itemId=item.id, title=item.title, subtitle=item.caption, icon=(item.kind == "hours" ? glyph("timer") : item.kind == "bars" ? glyph("layers") : glyph("document")), tone=item.tone, accent=item.tone, complete=false, active=(chosen == item.id), select=chooseDataset, busy=false, tid=`dataset-${item.id}`)
+            text (expected == "" ? "Sample workspace" : "Installed definitions") font="type.meta" color="ink.faint" padding="10px 12px 0"
+          for ds in visible.filter(d => d.id == chosen) key=ds.id
+            column flex="1 1 415px" min-width=0 gap=18
+              if lake
+                row class=Shell align-items="center" flex-wrap="wrap" gap=18 padding="16px 18px" box-shadow="shadow.island"
+                  column flex=1 gap=6 min-width=0
+                    text (ds.kind == "definition" ? ds.caption : ds.title) role="heading" aria-level=2 font="type.row" color="ink.muted"
+                    text ds.summary testId=`summary-${ds.id}` font="type.stat" letter-spacing=(arabic ? "0" : "-0.03em")
+                    text (ds.kind == "definition" ? `${ds.columns} mapping rules` : `${ds.count} ${ds.count == 1 ? "row" : "rows"} · ${ds.columns} ${ds.columns == 1 ? "column" : "columns"}`) font="type.meta" color="ink.muted"
+                  row width=180 align-items="flex-end" height=66 gap=5
+                    for mark in ds.marks key=mark.id
+                      view flex=1 height=mark.size border-radius=4 background-color=tagInk(ds.tone) opacity=0.86 title=`${mark.id} · ${mark.value}`
+                row align-items="center" gap=8 flex-wrap="wrap"
+                  text "Mapped fields" font="type.section" flex=1
+                  if ds.explanation != ""
+                    button class=PillAction press=toggleDraft
+                      text (draft ? "Close draft" : "Try changes")
+                  button class=PillAction press=openField("") testId="browse-mappings" gap=6
+                    text "Mappings"
+                    image glyphDir("next", writing.dir) class=IconAction aria-hidden=true
+                if draft
+                  text "Testing changes below in an isolated draft" font="type.meta" color="ink.muted"
+                else
+                  HairlineTable()
+                    for m in ds.mappings key=m.id
+                      button press=openField(m.id) testId=`dataset-map-${m.id}` display="flex" flex-direction="row" align-items="center" gap=14 padding="12px 10px" border-width=0 text-align="start" color="ink.primary" background-color="transparent" cursor="pointer"
+                        :hover
+                          background-color="fill.hover"
+                        :focus-visible
+                          outline="2px solid rail.focus" outline-offset=-2
+                        text m.from flex=1 font="type.mono" color="ink.muted" direction="ltr"
+                        image glyphDir("next", writing.dir) class=IconAction color="ink.faint" aria-hidden=true
+                        text m.to flex=1 font="type.row"
+                        text m.zen font="type.meta" color="ink.faint"
+                      view height=1 flex-shrink=0 background-color="line.hairline" aria-hidden=true
+                  text (ds.kind == "definition" ? (expected == "" ? "Sample definition only. No records are included." : "Select an object to inspect its authorized records and history.") : "Source records") font="type.section"
+                  if ds.kind == "definition" and expected != ""
+                    button class=PillAction press=pick("@route.ontology") align-self="flex-start"
+                      text "Open ontology"
+                  scroll max-height=360
+                    column gap=8
+                      for record in ds.records key=record.id
+                        row class=Well gap=8 flex-wrap="wrap" padding="10px 12px" border-radius="radius.card"
+                          for cell in record.cells key=cell.id
+                            column gap=3 flex=1 min-width=82
+                              text cell.id font="type.meta" color="ink.faint"
+                              text cell.value font="type.row" overflow-wrap="anywhere"
+              else
+                FieldExplorer(ds=ds, live=(expected != ""), trace=trace, selected=selected, selectField=selectField, query=mappingQuery, search=searchMappings, pick=pick)
+      if draft and lake and !weave and chosen != ""
+        SheetEditor(label=chosen)
+
+component FieldExplorer
+  props
+    live: bool
+    ds: Dataset
+    trace: bool
+    selected: string
+    selectField: action
+    query: string
+    search: action
+    pick: action
+  resource writing = exactPage() as shape Writing
+  derive needle = query.trim().toLowerCase()
+  derive results = ds.fields.filter(f => f.label.toLowerCase().includes(needle) or f.from.toLowerCase().includes(needle) or f.to.toLowerCase().includes(needle))
+  derive active = match first(results.filter(f => f.id == selected)) { case some(f) => f.id, case none => match first(results) { case some(f) => f.id, case none => "" } }
+  action inspectField(id: string)
+    selectField(id)
+    pick(trace ? "@route.mappings" : "@route.lineage")
+  view
+    column gap=16 testId="mapping-explorer"
+      row align-items="center" gap=10 flex-wrap="wrap"
+        text `${ds.file} → ${ds.target}` flex=1 font="type.section" min-width=0 overflow-wrap="anywhere"
+        if ds.fields.length > 0
+          column width=190 max-width="100%"
+            ReviewSearch(query=query, update=search, label="Find field mappings", placeholder="Find a field", tid="mapping-search", busy=false)
+      if results.length == 0
+        text "No matching fields" font="type.row" color="ink.muted"
+      else
+        row align-items="flex-start" gap=20 flex-wrap="wrap"
+          column gap=4 flex="1 1 150px" min-width=145
+            for m in results key=m.id
+              ReviewRow(itemId=m.id, title=m.label, subtitle=m.from, icon=glyph("layers"), tone=ds.tone, accent=ds.tone, complete=false, active=(active == m.id), select=selectField, busy=false, tid=`map-${m.id}`)
+          for f in results.filter(x => x.id == active) key=f.id
+            column flex="2 1 260px" min-width=0 gap=14
+              row gap=10 align-items="center" flex-wrap="wrap"
+                text f.label font="type.strong" flex=1 testId="selected-field" overflow-wrap="anywhere"
+                button class=PillAction press=inspectField(f.id) testId="record-lineage" gap=6
+                  text (trace ? "View mapping" : "Lineage")
+                  if !trace
+                    image glyphDir("next", writing.dir) class=IconAction aria-hidden=true
+              column class=Well gap=0 padding=16 border-radius="radius.panel"
+                ReviewReadings(readings=f.sources)
+                row gap=10 align-items="center" padding="6px 0"
+                  view width=1 height=24 margin-inline-start=14 background-color="line.input"
+                  text (trace ? "Transformation" : "Field rule") font="type.meta" color="ink.faint"
+                column gap=8 padding="12px 14px" border-radius="radius.card" background-color="surface.island" border-width=1 border-style="solid" border-color="line.hairline" box-shadow="shadow.island"
+                  text `${f.from} → ${f.to}` font="type.mono" color="ink.indigo" overflow-wrap="anywhere" direction="ltr"
+                  text f.rule font="type.row"
+              if trace
+                text (ds.kind == "definition" ? (live ? "Open a record in Ontology to trace its values and recorded time." : "This sample describes the rule only. No record history is included.") : "Source times and commit history are unavailable for this sample.") font="type.meta" color="ink.muted"
+
+component SheetGrid
+  slot
+  view
+    column min-width=640 gap=10
+      children
+
+component SheetEditor
+  props
+    label: string
+  state slots: number[] = [0, 1, 2, 4]
+  state values: string[] = []
+  state selected = 3
+  state mode = "Rows"
+  state history: string[] = []
+  resource viewport = exactViewport() as shape Viewport
+  resource draft = checkSheet(label, slots, values) as shape Draft else empty()
+  action editCell(index: number, value: string)
+    values = draft.values.map((v, i) => i == index ? value : v)
+    mode = "Rows"
+  action selectOutput(index: number)
+    selected = index
+    mode = "Mapping"
+  action assign(id: string)
+    slots = slots.map((slot, i) => i == selected ? match first(draft.columns.filter(c => c.id == id)) { case some(c) => c.index, case none => slot } : slot)
+  action runChecks
+    history = history.concat([`Run ${history.length + 1} · ${draft.failed} ${draft.failed == 1 ? "field" : "fields"} held`])
+    mode = "Checks"
+  action showRows
+    mode = "Rows"
+  view
+    column gap=16
+      row align-items="center" gap=8 flex-wrap="wrap"
+        text `${draft.file} → ${draft.target} · Local sample` font="type.meta" color="ink.muted" flex=1
+        button class=PillAction press=showRows
+          text "Rows"
+        button class=PillAction press=selectOutput(selected)
+          text "Mapping"
+        if current(draft) and !failed(draft)
+          button class=PrimaryAction press=runChecks testId=`check-${label}`
+            text "Run checks"
+      if failed(draft)
+        ActionRefusal(status="invalid", reason="Some mapped values are held. Edit them in Rows to recover.", code="", busy=false, again=showRows, tid=`sheet-held-${label}`)
+      if !current(draft)
+        Skeleton(still=viewport.prefersReducedMotion, tid=`sheet-loading-${label}`)
+          SheetGrid()
+            for line in [1, 2, 3, 4, 5] key=line
+              row gap=8
+                for cell in [1, 2, 3, 4] key=cell
+                  if line == 1
+                    SkeletonLine(size="row", width="23%")
+                  else
+                    SkeletonBlock(kind="field", width="23%")
+          SkeletonLine(size="meta", width="58%")
+      else if mode == "Rows"
+        scroll max-height=360
+          SheetGrid()
+            row gap=8
+              for col in draft.columns key=col.id
+                text col.id flex=1 font="type.mono" color="ink.muted" direction="ltr"
+            for record in draft.rows key=record.id
+              row gap=8
+                for cell in record.cells key=cell.id
+                  input class=TextField value=cell.value input=editCell(cell.index) aria-label=`${record.id} ${cell.id}` flex=1 min-width=0
+        text "Edit sample values here. Open Mapping to choose the source for each field." font="type.meta" color="ink.muted"
+      else
+        if mode == "Checks"
+          text `${draft.failed} of ${draft.fields.length} fields held` font="type.strong" testId=`checks-${label}`
+        column gap=6 padding=6 border-radius="radius.panel" background-color="surface.ground" border-width=1 border-style="solid" border-color="line.hairline"
+          row padding=10
+            text draft.file flex=1 font="type.strong"
+            text draft.target font="type.strong"
+          for mapping in draft.fields key=mapping.id
+            button aria-pressed=(selected == mapping.index) border-width=(selected == mapping.index ? 2 : 1) box-sizing="border-box" press=selectOutput(mapping.index) testId=`bind-${mapping.id}` display="flex" flex-direction="row" align-items="center" gap=8 border-radius="radius.card" border-style="solid" border-color=(selected == mapping.index ? "viz.indigo" : "line.hairline") padding="12px 14px" cursor="pointer" background-color="surface.island"
+              :focus-visible
+                outline="2px solid rail.focus" outline-offset=-2
+              text mapping.from flex=1 font="type.mono" text-align="start" color="ink.primary" direction="ltr"
+              view height=1 flex=1 background-color=(mapping.held > 0 ? "viz.amber" : "viz.remainder")
+              text mapping.op font="type.meta" color="ink.muted"
+              view height=1 flex=1 background-color=(mapping.held > 0 ? "viz.amber" : "viz.remainder")
+              text mapping.to flex=1 font="type.mono" text-align="end" color="ink.primary" direction="ltr"
+        match draft.fields.at(selected)
+          case none
+            text "Choose a field"
+          case some(focusField)
+            text `${focusField.from} → ${draft.target}.${focusField.to} · ${focusField.held} ${focusField.held == 1 ? "row" : "rows"} held` font="type.strong"
+            if selected == 3
+              text draft.explanation color="ink.muted" font="type.row"
+            OptionControl(options=draft.sources, selected=focusField.from, label="Source column", pick=assign, tid="use")
+            HairlineTable()
+              for result in focusField.cells key=result.id
+                row class=Line
+                  text result.id font="type.mono" flex=1 direction="ltr"
+                  text result.input font="type.row" flex=1
+                  text result.output font="type.row" flex=1
+                  StatusPill(label=(result.valid ? "Pass" : "Held"), tone=(result.valid ? "emerald" : "amber"), tid=`result-${result.id}`)
+        if history.length > 0
+          text "Check history · Local sample" font="type.strong"
+          for entry in history key=entry
+            text entry font="type.meta" color="ink.muted"

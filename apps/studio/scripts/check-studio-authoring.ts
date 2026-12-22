@@ -679,13 +679,13 @@ async function setup(host: Host) {
   return receipt
 }
 
-export async function studioFixture(shared:boolean,definitions=join(import.meta.dir,"../exact"),gateway?:StudioGateway) {
+export async function studioFixture(shared:boolean,definitions=join(import.meta.dir,"../exact"),gateway?:StudioGateway,web?:string) {
   const home = await mkdtemp(join(tmpdir(),"studio-authoring-"))
-  const assets = join(home,"web")
-  await mkdir(assets)
+  const assets = web ?? join(home,"web")
+  if (!web) await mkdir(assets)
   const account = shared ? accountService(home,gateway) : undefined
   const identity = account ? {kind:"studio" as const,origin:account.origin,dispatch:account.dispatch} : {kind:"sample" as const}
-  const options = {home,...(gateway ? {serviceOnly:true} : {assets}),users,workspaces,identity,port:0,definitions,revision:() => "fixed"}
+  const options = {home,...(gateway ? {serviceOnly:true} : {assets}),users,workspaces,identity,port:web ? 8791 : 0,definitions,revision:() => "fixed"}
   const start = async () => ({...await runOperationsHost(options),...(account ? {account} : {})})
   return {start,home,account}
 }

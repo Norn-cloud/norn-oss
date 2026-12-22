@@ -1,0 +1,323 @@
+{
+  "journey/work": {
+    "receipt": 373
+  },
+  "journey/builder": {
+    "receipt": 16921
+  },
+  "preview · operations/Overview · default": {
+    "content": 15,
+    "stable": 15,
+    "cls": 0
+  },
+  "preview · operations/Orders · default": {
+    "content": 24,
+    "stable": 24,
+    "cls": 0
+  },
+  "preview · operations/Flagged · default": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "preview · operations/Outstanding · default": {
+    "content": 21,
+    "stable": 21,
+    "cls": 0
+  },
+  "preview · operations/Paid · default": {
+    "content": 23,
+    "stable": 23,
+    "cls": 0
+  },
+  "preview · operations/Dashboards · default": {
+    "content": 14,
+    "stable": 14,
+    "cls": 0
+  },
+  "preview · studio/Data lake · default": {
+    "content": 16,
+    "stable": 16,
+    "cls": 0
+  },
+  "preview · studio/Data lake · default · data-view-datasets": {
+    "content": 25,
+    "stable": 25,
+    "cls": 0
+  },
+  "preview · studio/Ontology · default": {
+    "content": 87,
+    "stable": 87,
+    "cls": 0
+  },
+  "preview · studio/Ontology · default · object-view-Fields": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "preview · studio/Ontology · default · object-view-Records": {
+    "content": 26,
+    "stable": 26,
+    "cls": 0
+  },
+  "preview · studio/Ontology · default · object-view-Lineage": {
+    "content": 22,
+    "stable": 22,
+    "cls": 0
+  },
+  "preview · studio/Mappings · default": {
+    "content": 30,
+    "stable": 30,
+    "cls": 0
+  },
+  "preview · studio/Lineage · default": {
+    "content": 27,
+    "stable": 27,
+    "cls": 0
+  },
+  "preview · studio/Lineage · default · data-view-weave": {
+    "content": 26,
+    "stable": 26,
+    "cls": 0
+  },
+  "preview · studio/Automations · default": {
+    "content": 64,
+    "stable": 64,
+    "cls": 0
+  },
+  "preview · studio/Automations · default · automation-mappings": {
+    "content": 14,
+    "stable": 14,
+    "cls": 0
+  },
+  "preview · studio/Automations · default · automation-worlds": {
+    "content": 18,
+    "stable": 18,
+    "cls": 0
+  },
+  "preview · studio/Connectors · default": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "preview · operations/Dashboards · loading": {
+    "content": 18,
+    "stable": 18,
+    "cls": 0
+  },
+  "preview · workspace · settings": {
+    "content": 45,
+    "stable": 45,
+    "cls": 0
+  },
+  "preview · workspace · overlay": {
+    "content": 29,
+    "stable": 29,
+    "cls": 0
+  },
+  "preview · operations/Overview · empty-long-ar": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "preview · orders/ORD-1045 · pending": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "preview · orders/ORD-1045 · refusal": {
+    "content": 13,
+    "stable": 30,
+    "cls": 0
+  },
+  "preview · orders/ORD-1045 · failure": {
+    "content": 13,
+    "stable": 29,
+    "cls": 0
+  },
+  "preview · orders/ORD-1045 · replay": {
+    "content": 14,
+    "stable": 132,
+    "cls": 0
+  },
+  "collector · work/@inbox · default": {
+    "content": 14,
+    "stable": 696,
+    "cls": 0
+  },
+  "collector · work/receivables · default": {
+    "content": 15,
+    "stable": 547,
+    "cls": 0.0743539565598257
+  },
+  "collector · work/receivables · default · work-evidence": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "collector · work/receivables · default · work-history": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "collector · work/cash-count · default": {
+    "content": 13,
+    "stable": 531,
+    "cls": 0.19285281103299567
+  },
+  "reviewer · work/@inbox · default": {
+    "content": 14,
+    "stable": 687,
+    "cls": 0
+  },
+  "reviewer · work/@inbox · default · work-evidence": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "reviewer · work/@inbox · default · work-history": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "reviewer · work/receivables · default": {
+    "content": 14,
+    "stable": 547,
+    "cls": 0.0743539565598257
+  },
+  "reviewer · work/receivables · default · work-evidence": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "reviewer · work/receivables · default · work-history": {
+    "content": 13,
+    "stable": 13,
+    "cls": 0
+  },
+  "reviewer · work/cash-count · default": {
+    "content": 14,
+    "stable": 564,
+    "cls": 0.19285281103299567
+  },
+  "builder · designer/apps · default": {
+    "content": 13,
+    "stable": 506,
+    "cls": 0
+  },
+  "builder · designer/page · default": {
+    "content": 13,
+    "stable": 509,
+    "cls": 0
+  },
+  "builder · designer/blocks · default": {
+    "content": 13,
+    "stable": 508,
+    "cls": 0
+  },
+  "builder · designer/views · default": {
+    "content": 13,
+    "stable": 517,
+    "cls": 0
+  },
+  "builder · designer/surfaces · default": {
+    "content": 13,
+    "stable": 509,
+    "cls": 0
+  },
+  "builder · designer/transfer · default": {
+    "content": 13,
+    "stable": 497,
+    "cls": 0
+  },
+  "builder · designer/model · default": {
+    "content": 13,
+    "stable": 601,
+    "cls": 0
+  },
+  "builder · designer/rules · default": {
+    "content": 13,
+    "stable": 538,
+    "cls": 0
+  },
+  "builder · designer/decisions · default": {
+    "content": 13,
+    "stable": 494,
+    "cls": 0
+  },
+  "builder · designer/vocabulary · default": {
+    "content": 13,
+    "stable": 502,
+    "cls": 0
+  },
+  "builder · designer/source · default": {
+    "content": 13,
+    "stable": 498,
+    "cls": 0
+  },
+  "builder · designer/data · default": {
+    "content": 13,
+    "stable": 500,
+    "cls": 0
+  },
+  "builder · designer/feeds · default": {
+    "content": 13,
+    "stable": 483,
+    "cls": 0
+  },
+  "builder · designer/workflow · default": {
+    "content": 13,
+    "stable": 536,
+    "cls": 0
+  },
+  "builder · designer/scenarios · default": {
+    "content": 13,
+    "stable": 497,
+    "cls": 0
+  },
+  "builder · designer/people · default": {
+    "content": 13,
+    "stable": 518,
+    "cls": 0
+  },
+  "builder · designer/grants · default": {
+    "content": 13,
+    "stable": 498,
+    "cls": 0
+  },
+  "builder · designer/groups · default": {
+    "content": 13,
+    "stable": 498,
+    "cls": 0
+  },
+  "builder · designer/roles · default": {
+    "content": 13,
+    "stable": 511,
+    "cls": 0
+  },
+  "builder · designer/test · default": {
+    "content": 13,
+    "stable": 497,
+    "cls": 0
+  },
+  "builder · designer/releases · default": {
+    "content": 13,
+    "stable": 498,
+    "cls": 0
+  },
+  "builder · designer/model · new domain": {
+    "content": 13,
+    "stable": 599,
+    "cls": 0
+  },
+  "builder · designer/model · field": {
+    "content": 13,
+    "stable": 498,
+    "cls": 0
+  },
+  "builder · designer/declarations · guard": {
+    "content": 13,
+    "stable": 499,
+    "cls": 0
+  }
+}
