@@ -487,16 +487,17 @@ impl SharedV2Pack {
                 .filter(|model| model.has_type(object_type))
                 .map(|model| model.is_a(object_type, ancestor))
         });
-        let policies_json =
-            serde_json::to_string(&defs.authz.policies).map_err(|e| e.to_string())?;
-        let scoped_json = if defs.authz.scoped.is_empty() {
-            String::new()
-        } else {
-            let ids = serde_json::to_string(&defs.authz.scoped).map_err(|e| e.to_string())?;
-            format!("\"scoped\":{ids},")
-        };
+        let mut authz = serde_json::Map::new();
+        authz.insert("policies".to_owned(), json!(defs.authz.policies));
+        if !defs.authz.scoped.is_empty() {
+            authz.insert("scoped".to_owned(), json!(defs.authz.scoped));
+        }
+        let authz_json = serde_json::to_string(&authz).map_err(|e| e.to_string())?;
+        let authz_open = authz_json
+            .strip_suffix('}')
+            .ok_or("the access policies did not encode as an object")?;
         let prefix = format!(
-            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"checkerReceipt\":{receipt_json},\"authz\":{{\"policies\":{policies_json},{scoped_json}\"key\":"
+            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"checkerReceipt\":{receipt_json},\"authz\":{authz_open},\"key\":"
         );
         let template = DefinitionsTemplate {
             prefix: Arc::from(prefix),
