@@ -9,21 +9,30 @@ export function group(id: string,label: string,icon: string,tone: string,pages: 
   return {id,label,icon,tone,pages:[first,...rest],...(caption ? {preview:{caption,values:[]}} : {})}
 }
 
+const markers = ["layers","package","globe","bookmark","calendar","document","chart","book","flows","people"]
+
+function distinct(taken: Set<string>,wanted: string[]) {
+  const icon = [...wanted,...markers].find(name => !taken.has(name)) ?? wanted[0]!
+  taken.add(icon)
+  return icon
+}
+
 export function workNavigation(apps: AuthorizedApp[],designer: boolean,labels: WorkLabels = {work:"My work",studio:"Studio"}) {
-  const inbox = choice(labels.work,"list","indigo",labels.work,"@inbox")
+  const inbox = choice(labels.work,"inbox","indigo",labels.work,"@inbox")
+  const taken = new Set(["inbox",...(designer ? ["layers"] : [])])
   const spaceNames = [...new Set(apps.map(app => app.space))]
   const groups = spaceNames.map(name => {
     const pages = apps.filter(a => a.space === name)
     const home = pages[0]!
     const short = Array.from(name.trim())[0]?.toUpperCase() ?? ""
-    return {name,pages,home,space:choice(name,home.icon,home.accent,short,"group-" + home.id)}
+    return {name,pages,home,space:choice(name,distinct(taken,pages.map(page => page.icon)),home.accent,short,"group-" + home.id)}
   })
-  const spaces = [choice(labels.work,"list","indigo",labels.work,"inbox"),...groups.map(g => g.space),
+  const spaces = [choice(labels.work,"inbox","indigo",labels.work,"inbox"),...groups.map(g => g.space),
     ...(designer ? [choice(labels.studio,"layers","violet",labels.studio,"studio")] : [])]
   const applet = (app: AuthorizedApp) => group("work-" + app.id,app.title,app.icon,app.accent,
     [choice(app.title,app.icon,app.accent,app.title,app.id)])
   const workspaces = [
-    {id:"inbox",title:labels.work,home:"@inbox",...navigation(group("inbox",labels.work,"list","indigo",[inbox]),...apps.map(applet))},
+    {id:"inbox",title:labels.work,home:"@inbox",...navigation(group("inbox",labels.work,"inbox","indigo",[inbox]),...apps.map(applet))},
     ...groups.map(g => ({id:g.space.id,title:g.name,home:g.home.id,...navigation(...g.pages.map(applet))})),
   ]
   return {spaces,workspaces}

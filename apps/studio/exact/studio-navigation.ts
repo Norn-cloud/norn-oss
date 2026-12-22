@@ -4,15 +4,15 @@ import { group } from "./workspace-navigation.ts"
 
 const groups = [
   ["applications","Apps","layers","indigo",["apps","page","blocks","views","surfaces","transfer"]],
-  ["ontology","Model and rules","list","emerald",["model","rules","decisions","vocabulary","source"]],
-  ["mapper","Data","adjust","violet",["data","feeds"]],
-  ["flows","Workflow","activity","amber",["workflow","declarations","scenarios"]],
-  ["access","People and duties","bookmark","sky",["people","grants","groups","roles"]],
-  ["releases","Test and publish","checkmark","emerald",["test","releases"]],
+  ["ontology","Model and rules","ontology","emerald",["model","rules","decisions","vocabulary","source"]],
+  ["mapper","Data","lake","violet",["data","feeds"]],
+  ["flows","Workflow","flows","amber",["workflow","declarations","scenarios"]],
+  ["access","People and duties","people","sky",["people","grants","groups","roles"]],
+  ["releases","Test and publish","review","emerald",["test","releases"]],
 ] as const
 const icons: Record<string,string> = {
-  apps:"layers",transfer:"layers",page:"list",surfaces:"link",blocks:"chart",views:"list",model:"layers",rules:"adjust",decisions:"list",vocabulary:"list",source:"list",data:"adjust",feeds:"link",
-  workflow:"activity",declarations:"list",scenarios:"list",people:"person",grants:"checkmark",groups:"layers",roles:"bookmark",test:"person",releases:"checkmark",
+  apps:"layers",transfer:"mapper",page:"document",surfaces:"dashboards",blocks:"chart",views:"list",model:"ontology",rules:"adjust",decisions:"review",vocabulary:"book",source:"document",data:"lake",feeds:"connections",
+  workflow:"activity",declarations:"list",scenarios:"history",people:"person",grants:"lock",groups:"people",roles:"bookmark",test:"timer",releases:"send",
 }
 
 export function studioNavigation(tools: Section[]) {

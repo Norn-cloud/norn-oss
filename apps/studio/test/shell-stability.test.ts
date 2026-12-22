@@ -65,8 +65,8 @@ test("the Work list loads inside its scroller and keeps the previous rows throug
   expect(work).toContain('scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))\n            if !ready\n              WorkLoadingRows(')
   expect(work).toContain("derive ready = current(board) or (seen == app.id and !failed(board))")
   expect(work).toContain('scroll flex=1 min-height=0 aria-busy=(!current(inboxes))\n              if !current(inboxes)\n                WorkLoadingRows(')
-  expect(work.match(/text "My work"/g)?.length).toBe(1)
-  expect(work).toContain('text (group.id == "inbox" ? orgName : group.title)')
+  expect(work).toContain('text (compact ? t("My work") : t("Waiting for you"))')
+  expect(work).toContain("text group.title")
   for (const file of ["shell.contract", "app-frame.contract", "app-data.contract"])
     expect([file, read(file).includes("letter-spacing")]).toEqual([file, false])
 })
@@ -75,7 +75,47 @@ test("the boot frame and the rail share their width tokens", () => {
   const widths = 'width=(narrow ? "rail.slim" : "rail.wide")'
   expect(read("registry.contract")).toContain(widths)
   expect(read("shell.contract")).toContain(widths)
-  expect(read("app.forma")).toMatch(/rail\.slim: length = 48px\n\s+rail\.wide: length = 224px/)
+  expect(read("app.forma")).toMatch(/rail\.slim: length = 60px\n\s+rail\.wide: length = 256px/)
+})
+
+test("the sidebar opens wide everywhere and one saved choice collapses it", () => {
+  const app = read("app.contract")
+  expect(app).toContain("state railCollapsed = false persist")
+  expect(app).toContain("derive slim = floating ? !peeking : railCollapsed")
+  expect(app).not.toMatch(/state (?:narrow|sidebarOpen) /)
+  expect(app.match(/narrow=slim/g)?.length).toBe(5)
+})
+
+test("the top switcher shows only while the sidebar hides the same pages", () => {
+  expect(read("work.contract")).toContain('if !compact and (narrow or floating) and group.id != "inbox"')
+  expect(read("designer.contract")).toContain("if panel.apps.length > 0 and !tabsBelow and !compact and (narrow or floating)")
+  expect(read("designer.contract")).toContain("derive tabsBelow = panel.apps.length > 0 and (narrow or floating)")
+})
+
+test("the sidebar names its own pages in the reader's language and leaves authored apps alone", () => {
+  const registry = read("registry.contract")
+  const term = registry.match(/^fn navTerm\(raw: string, owner: string\): string = (.*)$/m)![1]!
+  expect(term.startsWith('owner.startsWith("work-") ? raw : ')).toBe(true)
+  const labels = [...term.matchAll(/raw == "([^"]+)" \? t\("([^"]+)"\)/g)]
+  expect(labels.every(([, raw, shown]) => raw === shown)).toBe(true)
+  const named = new Set(labels.map(([, raw]) => raw))
+  const editor = readFileSync(join(import.meta.dir, "../scripts/studio-editor.ts"), "utf8")
+  const tools = [...editor.matchAll(/\btool\("\w+","([^"]+)"/g)].map(([, label]) => label!)
+  expect(tools.length).toBeGreaterThan(15)
+  expect(tools.filter(label => !named.has(label))).toEqual([])
+})
+
+test("every build keeps one app id, so saved choices survive a release", () => {
+  const script = readFileSync(join(import.meta.dir, "../scripts/exact-studio.sh"), "utf8")
+  expect(script).toMatch(/^bundle_id=\$\{EXACT_STUDIO_ID:-org\.example\.norn\.studio\}$/m)
+  expect(script).toContain('createApp(path,{title:"Norn Studio",id})')
+  expect(script).toContain('--name "Norn Studio" --bundle-id "$bundle_id"')
+})
+
+test("adjacent spaces never share an icon", () => {
+  const page = (id: string, space: string) => ({ id, title: id, accent: "indigo", space, icon: "list" })
+  const { spaces } = workNavigation([page("a", "One"), page("b", "Two"), page("c", "Three")], true)
+  expect(new Set(spaces.map(space => space.icon)).size).toBe(spaces.length)
 })
 
 test("an app passes its pages to workNavigation and lands on the attention queue", () => {

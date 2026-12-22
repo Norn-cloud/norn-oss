@@ -17,6 +17,12 @@ style IconControl
 style IconAction
   width=16 height=16 font-size=16 flex-shrink=0
 
+style IconRail
+  width="rail.icon" height="rail.icon" font-size="rail.icon" flex-shrink=0
+
+style IconTile
+  width="rail.tileIcon" height="rail.tileIcon" font-size="rail.tileIcon" flex-shrink=0
+
 style IconLarge
   width=20 height=20 font-size=20 flex-shrink=0
 

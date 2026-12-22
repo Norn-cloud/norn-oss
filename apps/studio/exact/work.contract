@@ -473,60 +473,56 @@ component WorkSpace
                 text t("Switch organization")
       case some(group)
         WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", sectionTabs=true, ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
-          row align-items="center" gap=12 padding=0 padding-inline="11 17" min-height=54 flex-shrink=0
-            @media (max-width: 819px)
-              min-height=41 padding="max(4px, env(safe-area-inset-top)) 0 0" padding-inline=12 gap=6
-            row align-items="center" flex=1 min-width=0 gap=7
-              if compact
-                OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact")
+          column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
+            row align-items="center" gap=12 padding=0 padding-inline="18 18" min-height=48 flex-shrink=0 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
+              @media (max-width: 819px)
+                min-height=48 padding="max(6px, env(safe-area-inset-top)) 0 6px" padding-inline=12 gap=6
+              row align-items="center" flex=1 min-width=0 gap=7
+                if compact
+                  OrgTrigger(name=orgName, initials=orgInitials, logo=orgLogo, tone=orgTone, context=orgContext, canSwitch=orgCanSwitch, open=orgOpen, dense=false, raised=true, choose=openOrganizations, tid="org-compact")
+                else
+                  text group.title color="ink.primary" font="type.strong" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+              if !compact and (narrow or floating) and group.id != "inbox" and group.pages.length > 1 and group.pages.length <= 4
+                row role="group" aria-label="Apps in this space" gap=2 padding=3 border-radius="radius.pill" background-color="surface.well" min-width=0 max-width="45%"
+                  for tab in group.pages key=tab.id
+                    button class=WorkLink press=pick(tab.id) testId=("app-link-" + tab.id) min-width=0 padding="7px 14px" border-radius=18 aria-current=(tab.id == page ? "page" : "false") background-color=(tab.id == page ? "surface.island" : "transparent") box-shadow=(tab.id == page ? "shadow.control" : "none") color=(tab.id == page ? "ink.primary" : "ink.muted")
+                      text tab.label font="type.meta" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
+              row align-items="center" justify-content="flex-end" gap=8 flex=(compact ? "none" : "1") min-width=0
+                if testing != ""
+                  button class=WorkLink press=switchSpace("studio") testId="manage-test" title="Manage test" min-width=0
+                    view width=6 height=6 border-radius=3 flex-shrink=0 background-color="viz.gold" aria-hidden=true
+                    text ("Testing as " + testing + " · Separate data") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                else if sample or practice
+                  view width=6 height=6 border-radius=3 background-color="viz.gold" aria-hidden=true
+                  text (sample ? t("Local sample") : t("Practice workspace")) color="ink.muted" font="type.meta"
+            column flex=1 min-height=0 min-width=0 overflow="hidden"
+              if page == "@inbox" and apps.length > 0
+                WorkInbox(pin=pin, compact=compact, visit=visit)
               else
-                text (group.id == "inbox" ? orgName : group.title) color="ink.primary" font="type.strong" padding="0 6px" min-width=0 overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
-            if !compact and group.id != "inbox" and group.pages.length > 1 and group.pages.length <= 4
-              row role="group" aria-label="Apps in this space" gap=2 padding=3 border-radius=12 min-width=0 max-width="45%"
-                for tab in group.pages key=tab.id
-                  button class=WorkLink press=pick(tab.id) testId=("app-link-" + tab.id) min-width=0 padding="7px 14px" border-radius=18 aria-current=(tab.id == page ? "page" : "false") background-color=(tab.id == page ? "surface.island" : "transparent") box-shadow=(tab.id == page ? "shadow.control" : "none") color=(tab.id == page ? "ink.primary" : "ink.muted")
-                    text tab.label font="type.meta" overflow="hidden" text-overflow="ellipsis" white-space="nowrap"
-            row align-items="center" justify-content="flex-end" gap=8 flex=(compact ? "none" : "1") min-width=0
-              if testing != ""
-                button class=WorkLink press=switchSpace("studio") testId="manage-test" title="Manage test" min-width=0
-                  view width=6 height=6 border-radius=3 flex-shrink=0 background-color="viz.gold" aria-hidden=true
-                  text ("Testing as " + testing + " · Separate data") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-              else if sample or practice
-                view width=6 height=6 border-radius=3 background-color="viz.gold" aria-hidden=true
-                text (sample ? "Local sample" : "Practice workspace") color="ink.muted" font="type.meta"
-              if !compact
-                view width=1 height=15 background-color="line.hairline" margin="0 5px"
-                button class=WorkLink press=settings aria-label=("Account · " + account) min-width=0
-                  image glyph("person") font-size=14 aria-hidden=true
-                  text account font="type.meta" white-space="nowrap" text-overflow="ellipsis" overflow="hidden"
-          column class=Workspace margin-top=0 flex=1 min-height=0 min-width=0 overflow="hidden"
-            if page == "@inbox" and apps.length > 0
-              WorkInbox(pin=pin, compact=compact, visit=visit)
-            else
-              match first(apps.filter(a => a.id == page))
-                case none
-                  column class=WorkCanvas align-items="center" justify-content="center"
-                    if apps.length == 0
-                      image glyph("layers") font-size=30 color="ink.muted" aria-hidden=true
-                      text "No apps assigned" font="type.stat" role="heading" aria-level=1
-                      text "An app will appear here when someone assigns you a duty in it." font="type.row" color="ink.muted" text-align="center"
-                      if spaces.map(s => s.id).includes("studio")
-                        button class=WorkPrimary press=switchSpace("studio")
-                          text "Open Studio"
-                      if orgCanSwitch
-                        button class=WorkButton press=openOrganizations
-                          text t("Switch organization")
-                    else
-                      text "Page unavailable" font="type.stat" role="heading" aria-level=1
-                      text "Choose an available app or check your workspace permissions." font="type.row" color="ink.muted" text-align="center"
-                      row gap=9 flex-wrap="wrap" justify-content="center"
-                        button class=WorkPrimary press=pick("@inbox")
-                          text "Open My work"
+                match first(apps.filter(a => a.id == page))
+                  case none
+                    column class=WorkCanvas align-items="center" justify-content="center"
+                      if apps.length == 0
+                        image glyph("layers") font-size=30 color="ink.muted" aria-hidden=true
+                        text "No apps assigned" font="type.stat" role="heading" aria-level=1
+                        text "An app will appear here when someone assigns you a duty in it." font="type.row" color="ink.muted" text-align="center"
+                        if spaces.map(s => s.id).includes("studio")
+                          button class=WorkPrimary press=switchSpace("studio")
+                            text "Open Studio"
                         if orgCanSwitch
                           button class=WorkButton press=openOrganizations
                             text t("Switch organization")
-                case some(app)
-                  WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList)
+                      else
+                        text "Page unavailable" font="type.stat" role="heading" aria-level=1
+                        text "Choose an available app or check your workspace permissions." font="type.row" color="ink.muted" text-align="center"
+                        row gap=9 flex-wrap="wrap" justify-content="center"
+                          button class=WorkPrimary press=pick("@inbox")
+                            text "Open My work"
+                          if orgCanSwitch
+                            button class=WorkButton press=openOrganizations
+                              text t("Switch organization")
+                  case some(app)
+                    WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList)
 
 shape InboxGroup
   id: string
@@ -609,7 +605,7 @@ component WorkInbox
         if !compact or reviewing == ""
           column class=WorkDirectory
             row gap=8 padding="11px 0" padding-inline="20 15" align-items="center"
-              text "My work" font="type.strong" role="heading" aria-level=(!compact and reviewing == "" and active != "" ? 2 : 1) flex=1
+              text (compact ? t("My work") : t("Waiting for you")) font="type.strong" role="heading" aria-level=(!compact and reviewing == "" and active != "" ? 2 : 1) flex=1
               button class=WorkIcon press=retry disabled=pending(inboxes) testId="inbox-refresh" title="Refresh" aria-label="Refresh"
                 image glyph("refresh") font-size=15 aria-hidden=true
             view class=WorkRule

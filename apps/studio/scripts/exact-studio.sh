@@ -126,11 +126,10 @@ if [[ $prebuilt == 1 && $mode == dev ]]; then
   echo "The live design server requires Cargo. Use stage or pack:preview with prebuilt web tools." >&2
   exit 2
 fi
+bundle_id=${EXACT_STUDIO_ID:-org.example.norn.studio}
 if [[ "$mode" == dev || "$mode" == pack || "$mode" == stage ]]; then
   shift
   export EXACT_PORT=${EXACT_PORT:-8766}
-
-  bundle_id=${EXACT_STUDIO_ID:-org.example.norn.studio}
   key=$(bun -e 'console.log(Bun.hash(JSON.stringify(process.argv.slice(1))).toString(16))' "$source_dir" "$checkout" "$revision" "$bundle_id" "$mode" "${EXACT_LOCAL_PREVIEW:-0}" "${EXACT_STUDIO_ORIGIN:-}" ${extra_root:+"$extra_root"})
   work="${XDG_CACHE_HOME:-$HOME/.cache}/norn/exact/$key"
   mkdir -p "$work"
@@ -164,8 +163,6 @@ if [[ $prebuilt == 1 || $mode == pack ]]; then
   fi
 fi
 if [[ -n $reader ]]; then
-  id=""
-  if [[ $mode == pack ]]; then id=$bundle_id; fi
   export CARGO_TARGET_DIR="$work/norn-studio/target"
   bun --no-env-file --no-install -e '
     import { existsSync } from "node:fs"
@@ -174,14 +171,12 @@ if [[ -n $reader ]]; then
     import { resolveApp } from "./scripts/app.mjs"
     import { webCompilesRust } from "./scripts/app-shells.mjs"
     const [path,id] = process.argv.slice(1)
-    if (!existsSync(join(path,"app.json"))) createApp(path,{title:"Norn Studio",id:id || undefined})
+    if (!existsSync(join(path,"app.json"))) createApp(path,{title:"Norn Studio",id})
     if (webCompilesRust(resolveApp(path, {useOutput:false})))
       throw Error("Prebuilt Studio requires a Contract and TypeScript web project")
-  ' "$work/norn-studio" "$id"
+  ' "$work/norn-studio" "$bundle_id"
 elif [[ ! -f "$work/norn-studio/app.json" ]]; then
-  identity=()
-  if [[ "$mode" == dev || "$mode" == pack ]]; then identity=(--bundle-id "$bundle_id"); fi
-  bun scripts/exact.mjs new "$work/norn-studio" --name "Norn Studio" "${identity[@]}"
+  bun scripts/exact.mjs new "$work/norn-studio" --name "Norn Studio" --bundle-id "$bundle_id"
 fi
 cd "$work/norn-studio"
 if [[ $mode == operations ]]; then
