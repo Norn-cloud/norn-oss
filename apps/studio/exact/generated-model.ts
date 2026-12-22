@@ -365,7 +365,15 @@ function suppliedBy(object: GeneratedObject | undefined, property: string, overr
   return object?.fields.find(field => field.key === property)?.technical ? "source" : ""
 }
 
-export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[]): MemberModel & { access: Policy; words: Words; duties: Map<string, string[]> } {
+export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[]): MemberModel & { access: Policy; words: Words; duties: Map<string, string[]>; broken: Error[] } {
+  const broken: Error[] = []
+  const attempt = <T>(build: () => T): T[] => {
+    try { return [build()] }
+    catch (error) {
+      broken.push(error instanceof Error ? error : Error(String(error)))
+      return []
+    }
+  }
   const rows = artifacts.flatMap(raw => {
     if (!dict(raw)) return []
     return [dict(raw.artifact) ? raw.artifact : raw]
@@ -517,8 +525,8 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   }))
   const measured = actions.flatMap(action => evidence.actions.has(action.id) ? [{ id: action.id, label: action.label, moves: action.moves, bindings: action.bindings, evidence: evidence.actions.get(action.id)! }] : [])
   const held = ({ type, property }: { type: string; property: string }) => !!objects.get(type)?.fields.some(field => field.key === property)
-  for (const object of objects.values()) object.measures = measuresOf(object.type, canonicals.get(object.type), measured).filter(measure => spotsIn(object.type, measure).every(held))
-  for (const object of objects.values()) {
+  for (const object of objects.values()) attempt(() => { object.measures = measuresOf(object.type, canonicals.get(object.type), measured).filter(measure => spotsIn(object.type, measure).every(held)) })
+  for (const object of objects.values()) attempt(() => {
     const property = object.lifecycle?.property ?? stateField(object)
     object.path = pathOf(object.type, property, measured, object.lifecycle?.transitions.flatMap(({ from, to }) => from.map(state => ({ from: state, to }))) ?? [], object.lifecycle?.initial ?? [])
     object.traces = tracesOf(object.type, property, measured, type => objects.get(type)).filter(trace =>
@@ -529,7 +537,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     object.detail.stamped = stampedIn(object.type, measured)
     object.detail.trend ??= trendOf(object.type, object.measures, measured, open(field => !!field.money),
       open(field => plain(field.type).kind === "text" && !field.person && !field.technical && field.key !== object.title && !object.keys.flat().includes(field.key) && !/^(id|code)$/.test(field.key)))
-  }
+  })
   for (const object of objects.values()) for (const field of object.fields) if (field.marking)
     field.revealable = access.reveals.has(field.marking)
   const hidden = new Set([...overrides].flatMap(([type, item]) => item.hidden ? [type] : []))
@@ -542,9 +550,9 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     own.sort((a, b) => (order.indexOf(a.type) + 1 || 1e6) - (order.indexOf(b.type) + 1 || 1e6) || a.label.localeCompare(b.label))
     return { id, label: word("domain:" + id) ?? domainLabel(id), objects: own.map(object => object.type) }
   })
-  const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).map(decision => projectDecision(decision, rows, objects, actions, word)))
-  const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).map(budget => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id))))
-  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets }
+  const decisions = (spec ?? []).flatMap(item => (item.decisions ?? []).flatMap(decision => attempt(() => projectDecision(decision, rows, objects, actions, word))))
+  const budgets = (spec ?? []).flatMap(item => (item.budgets ?? []).flatMap(budget => attempt(() => projectBudget(budget, objects, actions, word("budget:" + budget.id) ?? humanLabel(budget.id)))))
+  return { format: "norn-member-model/1", revision: "", domains, objects: listed, actions, currencies, access, words, duties: people.duties, locales: wordLocales(words), decisions, budgets, broken }
 }
 
 type InputScope = {
@@ -852,51 +860,88 @@ function knownIcons(spec: AppletSpec): AppletSpec {
     ...detail ? { detail: { ...detail, ...detail.icons ? { icons: Object.fromEntries(Object.entries(detail.icons).filter(([, word]) => fieldIconWords.includes(word))) } : {} } } : {} }])) }
 }
 
-export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
-  const spec = knownIcons(decodeStrict(AppletSpecSchema, raw))
-  const planned = [...spec.decisions ?? [], ...spec.budgets ?? []].map(item => item.id)
-  if (new Set(planned).size !== planned.length) throw Error("The applet names a plan twice")
-  if (artifacts) {
-    projectModel(artifacts, [spec])
-    const full = projectModel(artifacts)
-    const types = new Set(full.objects.map(object => object.type))
-    const ids = new Set(full.actions.map(action => action.id))
-    for (const [type, item] of Object.entries(spec.objects ?? {})) {
-      const object = full.objects.find(entry => entry.type === type)
-      if (!object || !types.has(type)) throw Error("The applet names an object that is not installed: " + type)
-      const fields = new Set(object.fields.map(field => field.key))
-      if (item.technical?.some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
-      for (const [name, how] of Object.entries(item.supplied ?? {})) {
-        const kind = object.fields.find(field => field.key === name)
-        const value = kind && plain(kind.type)
-        const fits = !value ? false : how === "now" ? value.kind === "instant" : how === "version" ? value.kind === "int"
-          : value.kind === "text" && (how === "digest" ? (value.maxBytes ?? 64) >= 64 : object.keys.some(parts => parts.includes(name)))
-        if (!fits) throw Error("The applet cannot supply " + type + "." + name + " as " + how)
-      }
-      if (item.entry) {
-        const { field, value, labels } = item.entry
-        if (!enumValues(object.fields.find(entry => entry.key === field)?.type ?? { kind: "text" }).includes(value)) throw Error("The applet cannot mark how " + type + " was entered with " + field)
-        if (Object.keys(labels ?? {}).some(key => !fields.has(key))) throw Error("The applet names a field that " + type + " does not have")
-      }
-      const { lead, facts = [], icons = {}, trend } = item.detail ?? {}
-      if ([...lead ? [lead] : [], ...facts, ...Object.keys(icons), ...trend ? [trend.field, trend.by] : []].some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
-      if ([lead, trend?.field, trend?.by].some(key => object.fields.find(field => field.key === key)?.marking)) throw Error("A protected value cannot lead " + type)
-      if ([...item.columns ?? [], ...item.sort ? [item.sort.field] : []].some(field => !fields.has(field)))
-        throw Error("The applet names a field that " + type + " does not have")
-      if (item.primary && !full.actions.some(action => action.id === item.primary && action.bindings.some(b => b.objectType === type)))
-        throw Error("The primary action of " + type + " does not apply to it")
-    }
-    for (const group of spec.groups ?? []) for (const type of group.objects) if (!types.has(type))
-      throw Error("The applet groups an object that is not installed: " + type)
-    for (const [id, item] of Object.entries(spec.actions ?? {})) {
-      const action = ids.has(id) && full.actions.find(entry => entry.id === id)
-      if (!action) throw Error("The applet names an action that is not installed: " + id)
-      if (Object.keys(item.inputs ?? {}).some(key => !action.input.some(input => input.key === key) && !action.bindings.some(binding => binding.name === key && binding.mode !== "produce"))) throw Error("The applet names a value that " + id + " does not take")
-    }
-    const hidden = new Set(Object.entries(spec.objects ?? {}).flatMap(([type, item]) => item.hidden ? [type] : []))
-    for (const action of full.actions) if (action.bindings.length && action.bindings.every(binding => hidden.has(binding.objectType)))
-      throw Error("Hiding these objects would leave " + action.id + " unreachable")
+type Draft<T> = { -readonly [K in keyof T]: T[K] }
+type ObjectSpec = NonNullable<AppletSpec["objects"]>[string]
+
+const without = <T extends object, K extends keyof T>(value: T, ...keys: K[]): Omit<T, K> =>
+  Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key as K))) as Omit<T, K>
+
+function fittedObject(type: string, item: ObjectSpec, object: GeneratedObject, actions: readonly GeneratedAction[], refuse: (problem: Error) => void): ObjectSpec {
+  const fields = new Map(object.fields.map(field => [field.key, field]))
+  const held = (key: string) => fields.has(key) || void refuse(Error("The applet names a field that " + type + " does not have: " + key))
+  const open = (key: string) => held(key) && (!fields.get(key)!.marking || void refuse(Error("A protected value cannot lead " + type)))
+  const next: Draft<ObjectSpec> = { ...item }
+  if (item.technical) next.technical = item.technical.filter(held)
+  if (item.supplied) next.supplied = Object.fromEntries(Object.entries(item.supplied).filter(([name, how]) => {
+    const kind = fields.get(name), value = kind && plain(kind.type)
+    const fits = !value ? false : how === "now" ? value.kind === "instant" : how === "version" ? value.kind === "int"
+      : value.kind === "text" && (how === "digest" ? (value.maxBytes ?? 64) >= 64 : object.keys.some(parts => parts.includes(name)))
+    return fits || void refuse(Error("The applet cannot supply " + type + "." + name + " as " + how))
+  }))
+  if (item.entry) {
+    const { field, value, labels } = item.entry
+    if (!enumValues(fields.get(field)?.type ?? { kind: "text" }).includes(value)) {
+      refuse(Error("The applet cannot mark how " + type + " was entered with " + field))
+      delete next.entry
+    } else if (labels) next.entry = { ...item.entry, labels: Object.fromEntries(Object.entries(labels).filter(([key]) => held(key))) }
   }
+  if (item.detail) {
+    const { lead, facts, icons, trend } = item.detail, detail: Draft<NonNullable<ObjectSpec["detail"]>> = { ...item.detail }
+    if (lead && !open(lead)) delete detail.lead
+    if (facts) detail.facts = facts.filter(held)
+    if (icons) detail.icons = Object.fromEntries(Object.entries(icons).filter(([key]) => held(key)))
+    if (trend && ![trend.field, trend.by].every(open)) delete detail.trend
+    next.detail = detail
+  }
+  if (item.columns) {
+    const columns = item.columns.filter(held)
+    if (columns.length || !item.columns.length) next.columns = columns
+    else delete next.columns
+  }
+  if (item.sort && !held(item.sort.field)) delete next.sort
+  if (item.primary && !actions.some(action => action.id === item.primary && action.bindings.some(binding => binding.objectType === type))) {
+    refuse(Error("The primary action of " + type + " does not apply to it"))
+    delete next.primary
+  }
+  return next
+}
+
+export function fittedApplet(raw: unknown, artifacts?: readonly unknown[]): { spec: AppletSpec; problems: Error[] } {
+  const given = knownIcons(decodeStrict(AppletSpecSchema, raw)), problems: Error[] = [], plans = new Set<string>()
+  const refuse = (problem: Error) => { problems.push(problem) }
+  const once = ({ id }: { id: string }) => !plans.has(id) && !!plans.add(id) || void refuse(Error("The applet names a plan twice"))
+  const spec: Draft<AppletSpec> = { ...given, ...given.decisions ? { decisions: given.decisions.filter(once) } : {}, ...given.budgets ? { budgets: given.budgets.filter(once) } : {} }
+  if (!artifacts) return { spec, problems }
+  const full = projectModel(artifacts), objects = new Map(full.objects.map(object => [object.type, object])), actions = new Map(full.actions.map(action => [action.id, action]))
+  if (spec.objects) spec.objects = Object.fromEntries(Object.entries(spec.objects).flatMap(([type, item]) => {
+    const object = objects.get(type)
+    if (object) return [[type, fittedObject(type, item, object, full.actions, refuse)]]
+    refuse(Error("The applet names an object that is not installed: " + type))
+    return []
+  }))
+  if (spec.groups) spec.groups = spec.groups.map(group => ({ ...group, objects: group.objects.filter(type => objects.has(type) || void refuse(Error("The applet groups an object that is not installed: " + type))) }))
+  if (spec.actions) spec.actions = Object.fromEntries(Object.entries(spec.actions).flatMap(([id, item]) => {
+    const action = actions.get(id)
+    if (!action) {
+      refuse(Error("The applet names an action that is not installed: " + id))
+      return []
+    }
+    return [[id, !item.inputs ? item : { ...item, inputs: Object.fromEntries(Object.entries(item.inputs).filter(([key]) =>
+      action.input.some(input => input.key === key) || action.bindings.some(binding => binding.name === key && binding.mode !== "produce") || void refuse(Error("The applet names a value that " + id + " does not take: " + key)))) }]]
+  }))
+  for (const action of full.actions) {
+    const types = action.bindings.map(binding => binding.objectType)
+    if (!types.length || !types.every(type => spec.objects?.[type]?.hidden)) continue
+    refuse(Error("Hiding these objects would leave " + action.id + " unreachable"))
+    spec.objects = { ...spec.objects, ...Object.fromEntries(types.map(type => [type, without(spec.objects![type]!, "hidden")])) }
+  }
+  problems.push(...projectModel(artifacts, [spec]).broken)
+  return { spec, problems }
+}
+
+export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
+  const { spec, problems: [problem] } = fittedApplet(raw, artifacts)
+  if (problem) throw problem
   return spec
 }
 
