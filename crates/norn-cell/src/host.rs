@@ -222,6 +222,14 @@ impl<E, C, I, S: SqlEngine> SqliteCell<E, C, I, S> {
         )
     }
 
+    pub fn record_repeated_reveal(
+        &mut self,
+        reveal: &MarkingReveal,
+    ) -> Result<CommitOutcome, CellError> {
+        let (_, head) = self.store.read().ledger_tail()?;
+        self.record_reveal(&format!("reveal::{head}"), reveal)
+    }
+
     pub fn record_privacy_event(
         &mut self,
         idempotency_key: &str,

@@ -4604,7 +4604,7 @@
           },
           "idempotencyKey": {
             "type": "string",
-            "description": "The caller's key for this reveal: a retry with the same key replays\nthe first receipt."
+            "description": "The caller's key for this reveal: a retry with the same key returns the\nvalue and receipt of the first reveal, and is recorded as well."
           },
           "property": {
             "type": "string",

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use crate::cell_fixture::{demo_scope, put_row, writes};
 use crate::query_support::governed::commit_owned;
+use hegel::generators as gs;
 use norn_api::policy::LocalActor;
 use norn_api::refusal::codes;
 use norn_api::runtime::{
@@ -10,7 +11,8 @@ use norn_api::runtime::{
 };
 use norn_api::scope::CellScope;
 use norn_cell::engine::NativeEngine;
-use norn_cell::{HostStore, StoreOptions};
+use norn_cell::{HostStore, MAIN_WORLD, MarkingDeclassification, MarkingReveal, StoreOptions};
+use norn_ir::RuntimeValue;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -45,17 +47,110 @@ struct VaultCell {
 
 impl VaultCell {
     fn seeded() -> Test<Self> {
+        let cell = Self::provisioned(include_str!("fixtures/v2_confidential_treasury.json"))?;
+        cell.put_vault(INITIAL_BALANCE, 10)?;
+        Ok(cell)
+    }
+
+    fn with_private_note() -> Test<Self> {
+        let mut docs =
+            serde_json::from_str::<Value>(include_str!("fixtures/v2_confidential_treasury.json"))?;
+        let note = json!({"id": "note", "type": {"kind": "text"}, "markings": ["treasury.note"]});
+        let marking = json!({
+            "id": "treasury.note", "label": "Note", "severity": "high",
+            "category": "treasury", "mask": {"kind": "null"}
+        });
+        for doc in docs.as_array_mut().ok_or("documents")? {
+            match doc.get("artifactId").and_then(Value::as_str) {
+                Some("treasury.markings.entity") => doc
+                    .pointer_mut("/payload/markings")
+                    .and_then(Value::as_array_mut)
+                    .ok_or("markings")?
+                    .push(marking.clone()),
+                Some("treasury.Vault.entity") => {
+                    let properties = doc
+                        .pointer_mut("/payload/objectType/properties")
+                        .and_then(Value::as_array_mut)
+                        .ok_or("properties")?;
+                    for property in properties.iter_mut().filter_map(Value::as_object_mut) {
+                        if property.get("id") == Some(&json!("balance")) {
+                            let _absent = property
+                                .insert("constraints".to_owned(), json!({"nullable": true}));
+                        }
+                    }
+                    properties.push(note.clone());
+                    let _absent = doc
+                        .pointer_mut("/payload/extensions/norn.v2~11.0.0/object/properties")
+                        .and_then(Value::as_object_mut)
+                        .ok_or("declared properties")?
+                        .insert(
+                            "note".to_owned(),
+                            json!({
+                                "type": {"kind": "text", "maxBytes": 32},
+                                "markings": ["treasury.note"]
+                            }),
+                        );
+                }
+                _ => {}
+            }
+        }
+        let cell = Self::provisioned(&docs.to_string())?;
+        cell.put_noted_vault("main", INITIAL_BALANCE.into(), "first", 10)?;
+        Ok(cell)
+    }
+
+    fn put_noted_vault(&self, label: &str, balance: RuntimeValue, note: &str, tick: u64) -> Test {
+        self.put_values(
+            [
+                ("label", label.into()),
+                ("balance", balance),
+                ("note", note.into()),
+            ],
+            tick,
+        )
+    }
+
+    fn release_balance(&self, tick: u64) -> Test {
+        let version = self
+            .reopen_store()?
+            .read()
+            .version(MAIN_WORLD, "treasury.Vault", "v1")?;
+        let change = MarkingDeclassification {
+            object_type: "treasury.Vault".to_owned(),
+            key: "v1".to_owned(),
+            property: "balance".to_owned(),
+            expected_version: version,
+            markings: vec!["treasury.balance".to_owned()],
+            actor: "officer".to_owned(),
+            reason: "approved".to_owned(),
+        };
+        let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
+        let mut batch = writes(self.scope.key(), time, vec![]);
+        batch.events = vec![change.ledger_event()?];
+        batch.marking_declassifications = vec![change];
+        drop(commit_owned(self.reopen_store()?, &batch)?);
+        Ok(())
+    }
+
+    fn reveal_entries(&self) -> Test<usize> {
+        Ok(self
+            .reopen_store()?
+            .read()
+            .ledger(1)?
+            .iter()
+            .filter(|entry| MarkingReveal::from_ledger_event(&entry.event).is_some())
+            .count())
+    }
+
+    fn provisioned(documents: &str) -> Test<Self> {
         let dir = tempfile::tempdir()?;
         let cell = Self {
             db_path: dir.path().join("vault.sqlite"),
             scope: demo_scope(),
             _dir: dir,
         };
-        let docs = serde_json::from_str::<Vec<Box<RawValue>>>(include_str!(
-            "fixtures/v2_confidential_treasury.json"
-        ))?;
+        let docs = serde_json::from_str::<Vec<Box<RawValue>>>(documents)?;
         drop(cell.runtime(&docs)?);
-        cell.put_vault(INITIAL_BALANCE, 10)?;
         Ok(cell)
     }
 
@@ -73,11 +168,18 @@ impl VaultCell {
     }
 
     fn put_vault(&self, balance: i64, tick: u64) -> Test {
-        let rows = vec![put_row(
-            "treasury.Vault",
-            "v1",
+        self.put_values(
             [("label", "main".into()), ("balance", balance.into())],
-        )];
+            tick,
+        )
+    }
+
+    fn put_values<const N: usize>(
+        &self,
+        values: [(&'static str, RuntimeValue); N],
+        tick: u64,
+    ) -> Test {
+        let rows = vec![put_row("treasury.Vault", "v1", values)];
         let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
         drop(commit_owned(
             self.reopen_store()?,
@@ -107,7 +209,7 @@ impl VaultCell {
             .receipts_after(0, 256)?
             .into_iter()
             .filter_map(|receipt| receipt.body.idempotency_key)
-            .filter(|key| key.starts_with("reveal:"))
+            .filter(|key| key.starts_with("reveal:") && !key.starts_with("reveal::"))
             .collect();
         let wanted = keys
             .iter()
@@ -189,12 +291,7 @@ fn assert_revealed(
     ] {
         assert_eq!(receipt.get(name), Some(&expected), "{name}");
     }
-    let head = if replayed {
-        before
-    } else {
-        before.saturating_add(1)
-    };
-    assert_eq!(runtime.head_commit_seq(), Some(head));
+    assert_eq!(runtime.head_commit_seq(), Some(before.saturating_add(1)));
     let seq = receipt
         .get("commitSeq")
         .and_then(Value::as_u64)
@@ -348,7 +445,7 @@ fn reveal_refuses_malformed_duplicate_and_disagreeing_pins() -> Test {
 }
 
 #[test]
-fn stale_version_is_checked_before_receipt_replay_even_after_reopening() -> Test {
+fn a_new_key_checks_the_version_and_a_used_key_returns_the_first_value() -> Test {
     let cell = VaultCell::seeded()?;
     let actor = auditor();
     let runtime = cell.runtime(&[])?;
@@ -363,7 +460,7 @@ fn stale_version_is_checked_before_receipt_replay_even_after_reopening() -> Test
             stale,
         )?;
     }
-    assert_revealed(
+    let original = assert_revealed(
         &runtime,
         REVEAL_SLASH_PATH,
         IF_MATCH_1,
@@ -379,16 +476,22 @@ fn stale_version_is_checked_before_receipt_replay_even_after_reopening() -> Test
             (NO_HEADERS, Some(1)),
             (IF_MATCH_1, Some(1)),
         ] {
-            for key in ["second", "first"] {
-                assert_refused(
-                    &runtime,
-                    path,
-                    Some(&actor),
-                    headers,
-                    &reveal_body(key, version),
-                    stale,
-                )?;
-            }
+            assert_refused(
+                &runtime,
+                path,
+                Some(&actor),
+                headers,
+                &reveal_body("second", version),
+                stale,
+            )?;
+            let again = assert_revealed(
+                &runtime,
+                path,
+                headers,
+                &reveal_body("first", version),
+                (INITIAL_BALANCE, 1, true),
+            )?;
+            assert_eq!(again, original);
         }
         assert_refused(
             &runtime,
@@ -478,4 +581,67 @@ fn version_checks_never_disclose_the_state_of_an_inaccessible_row_or_field() -> 
         }
     }
     cell.assert_reveal_keys(&[])
+}
+
+fn first_answer_is_kept(changes: &[i64], repeats: usize) -> Test {
+    let cell = VaultCell::with_private_note()?;
+    let runtime = cell.runtime(&[])?;
+    let body = reveal_body("kept", None);
+    let ask = |runtime: &CellRuntime<NativeEngine>, replayed: bool| {
+        assert_revealed(
+            runtime,
+            REVEAL_SLASH_PATH,
+            NO_HEADERS,
+            &body,
+            (INITIAL_BALANCE, 1, replayed),
+        )
+    };
+    let first = ask(&runtime, false)?;
+    drop(runtime);
+    for (tick, change) in (20_u64..).zip(changes) {
+        let (label, balance, note) = match change {
+            0 => ("side", INITIAL_BALANCE.into(), "first"),
+            1 => ("main", UPDATED_BALANCE.into(), "first"),
+            2 => ("main", INITIAL_BALANCE.into(), "second"),
+            3 => ("main", RuntimeValue::Null, "first"),
+            _ => {
+                cell.release_balance(tick)?;
+                break;
+            }
+        };
+        cell.put_noted_vault(label, balance, note, tick)?;
+    }
+    for count in 1..=repeats {
+        let runtime = cell.runtime(&[])?;
+        assert_eq!(ask(&runtime, true)?, first);
+        drop(runtime);
+        assert_eq!(cell.reveal_entries()?, count.saturating_add(1));
+    }
+    let runtime = cell.runtime(&[])?;
+    let demoted = LocalActor::new(auditor().user_id, vec!["operator".to_owned()]);
+    assert_refused(
+        &runtime,
+        REVEAL_SLASH_PATH,
+        Some(&demoted),
+        NO_HEADERS,
+        &body,
+        (403, codes::AUTHZ_DENIED),
+    )?;
+    drop(runtime);
+    assert_eq!(cell.reveal_entries()?, repeats.saturating_add(1));
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn a_repeated_reveal_gives_the_first_answer_after_any_later_change(tc: hegel::TestCase) {
+    let changes = tc.draw(
+        gs::vecs(gs::integers::<i64>().min_value(0).max_value(4))
+            .min_size(0)
+            .max_size(4),
+    );
+    let repeats = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+    assert_eq!(
+        first_answer_is_kept(&changes, repeats).map_err(|error| error.to_string()),
+        Ok(())
+    );
 }

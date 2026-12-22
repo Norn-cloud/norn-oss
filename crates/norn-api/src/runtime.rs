@@ -750,14 +750,16 @@ impl<E: SqlEngine> CellRuntime<E> {
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
         with_actor(actor, || {
-            reveal(
-                &self.host,
-                scope,
-                actor_id,
-                (object_type, id),
-                request,
-                &access,
-            )
+            crate::privacy::settled(|| {
+                reveal(
+                    &self.host,
+                    scope,
+                    actor_id,
+                    (object_type, id),
+                    request,
+                    &access,
+                )
+            })
         })
     }
 
