@@ -211,6 +211,54 @@ test("the signed host scopes actors and workspaces, rejects stale writes, and re
   expect((await fetch(recovered.url + "/api/me", { headers: { cookie: newCookie } })).status).toBe(401)
 })
 
+test("an address for another organization is refused, and nothing reads the expected organization and environment headers", async () => {
+  const { host } = await setup()
+  const real = globalThis.fetch
+  const forwarded: Array<{ url: string; authorization: string }> = []
+  globalThis.fetch = Object.assign((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = String(input), authorization = new Headers(init?.headers).get("authorization") ?? ""
+    if (!url.startsWith(host.url) && url.includes("/v1/objects/purchasing.Order")) forwarded.push({ url, authorization })
+    return real(input, init)
+  }, { preconnect: real.preconnect })
+  try {
+    const chosen = await real(host.url + "/api/demo/actors/operator-1", {
+      method: "POST", headers: headers(host.url, { "content-type": "application/json" }), body: "{}" })
+    const cookie = chosen.headers.get("set-cookie")!.split(";")[0]!
+    const me = await real(host.url + "/api/me", { headers: { cookie } }).then(response => response.json())
+    expect((await real(host.url + "/api/workspaces/practice-1/activate", { method: "POST", body: "{}",
+      headers: headers(host.url, { cookie, "content-type": "application/json", "x-norn-session": me.sessionPin }) })).status).toBe(200)
+    const objects = "/api/host/v1/objects/purchasing.Order?limit=200&orgId="
+    const mismatched = { "x-norn-expected-org": "customer-1", "x-norn-expected-env": "other" }
+    const atHost = async (org: string, extra: Record<string, string> = {}) =>
+      (await real(host.url + objects + org + "&environmentId=dev", { headers: { cookie, ...extra } })).status
+    const readings: Record<string, number> = {
+      "host, address names another organization": await atHost("customer-1"),
+      "host, expected headers name another scope": await atHost("practice-1", mismatched),
+    }
+    const active = await real(host.url + "/api/me", { headers: { cookie } }).then(response => response.json())
+    readings["host, a write whose expected headers name another scope"] = (await real(host.url + "/api/host/v2/actions/purchasing.record_order?orgId=practice-1&environmentId=dev", {
+      method: "POST", headers: headers(host.url, { cookie, "content-type": "application/json", "x-norn-revision": active.revision, "x-norn-session": active.sessionPin, ...mismatched }),
+      body: JSON.stringify({ ids: { order: "ORD-1046" }, idempotencyKey: "expected-scope",
+        input: { id: "ORD-1046", customer: "Northwind Trading", placed: "2026-12-06", reported: 0, reference: "7782", amount: 100, received: 0 } }) })).status
+    const [direct] = forwarded
+    const atRuntime = async (url: string, extra: Record<string, string> = {}) =>
+      (await real(url, { headers: { authorization: direct!.authorization, ...extra } })).status
+    readings["runtime, address and headers agree"] = await atRuntime(direct!.url)
+    readings["runtime, address names another organization"] = await atRuntime(direct!.url.replace("orgId=practice-1", "orgId=customer-1"))
+    readings["runtime, scope header names another organization"] = await atRuntime(direct!.url, { "x-norn-org-id": "customer-1" })
+    readings["runtime, expected headers name another scope"] = await atRuntime(direct!.url, mismatched)
+    expect(readings).toEqual({
+      "host, address names another organization": 403,
+      "host, expected headers name another scope": 200,
+      "host, a write whose expected headers name another scope": 200,
+      "runtime, address and headers agree": 200,
+      "runtime, address names another organization": 403,
+      "runtime, scope header names another organization": 200,
+      "runtime, expected headers name another scope": 200,
+    })
+  } finally { globalThis.fetch = real }
+})
+
 test("a Studio page address survives a reload and nothing else does", async () => {
   const { host } = await setup()
   const status = async (path: string) => (await fetch(host.url + path)).status

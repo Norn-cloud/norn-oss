@@ -50,6 +50,16 @@ test("the shell does not swap for a loading screen when identity or access is as
   expect(app).toContain("loading=!current(pages)")
 })
 
+test("an address opened by one person never opens for the next", () => {
+  const app = read("app.contract")
+  expect(app).toContain('state routeOwner = "" persist window')
+  expect(app).toContain('derive foreignRoute = ownerKnown and routeOwner != "" and routeOwner != identity.owner')
+  expect(app).toContain("derive painted = mounted and !foreignRoute")
+  const claim = /^  action claimRoute\n([\s\S]*?)^  task /m.exec(app)![1]!
+  expect(claim).toContain('if routeOwner != ""\n      clearLostWorkspace()\n      resetSessionView()')
+  expect(/^  action clearLostWorkspace\n([\s\S]*?)^  task /m.exec(app)![1]).toContain('nav = open(nav, "/")')
+})
+
 test("every workspace renders through the one frame, and only the frame places the rail and mobile chrome", () => {
   for (const file of contracts) {
     const source = read(file)
