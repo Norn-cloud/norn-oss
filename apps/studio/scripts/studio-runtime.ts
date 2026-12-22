@@ -20,7 +20,7 @@ import { captureImpact } from "./studio-impact.ts"
 import { hash } from "./screen-admission.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { studioEditor, type TestSession } from "./studio-editor.ts"
-import { openStudioStore } from "./studio-store.ts"
+import { sentAs, openStudioStore } from "./studio-store.ts"
 import { rootOf, type FirstRoles, type SourceModule } from "./source-modules.ts"
 import { asEditor, assignedApps, assignedRoles, studioMembers, type Installation, type Person, type StudioAccess } from "./studio-project.ts"
 import { admittedCatalog } from "../exact/objects.ts"
@@ -67,6 +67,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
   const trials = new Map<string,Trial>()
   const answering = new Map<string,Promise<Outcome>>()
   const published = new Map<string,{request:string;outcome:Outcome}>()
+  const publishing = new Map<string,Promise<Outcome>>()
   const starting = new Set<string>()
   let closing = false
 
@@ -339,20 +340,35 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
     const param = (name: string) => url.searchParams.get(name)?.slice(0,160) ?? ""
     const test=testSession(session,current), admitted=native(origin,session)
     if (!body && param("section")==="releases") await store.revalidate(editor.id,test.impact.binding,admitted)
+    let command
+    if (body) {
+      try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
+      catch { throw Error("Invalid Studio action.") }
+    }
+    const input = isRecord(command?.input) ? command.input : {}
+    const sent = command && typeof input.digest === "string" ? sentAs(editor.id,command.stamp,input.digest) : ""
+    if (command && sent && input.command === "published") {
+      await publishing.get(sent)?.catch(() => undefined)
+      const {revision,ready} = store.settled(editor,command.stamp,String(input.digest),test.impact.binding)
+      return {ok:revision>0,outcome:revision ? "published" : ready ? "ready" : "changed",message:revision ? "Release " + revision + " is live." : "Not published.",
+        app:param("app"),section:param("section"),item:revision ? String(revision) : param("item"),
+        stopped:"",observed:"",checks:[],lines:[],samples:[],trace:[],restart:false} satisfies Outcome
+    }
     const view = studioEditor({dir,editor,people,store,current,test,install:()=>store.install(native(origin,null),firstRoles),native:admitted,financePolicy:store.financePolicy},
       {app:param("app"),section:param("section"),item:param("item")})
     if (!body) return view.panel
-    let command
-    try { command = decodeStrict(StudioRequestSchema,JSON.parse(new TextDecoder().decode(body))) }
-    catch { throw Error("Invalid Studio action.") }
-    if (!request) throw Error("Invalid Studio action.")
+    if (!request || !command) throw Error("Invalid Studio action.")
     const answer = view.submit(command.stamp,command.input)
     answering.set(request,answer)
+    if (input.command === "publish") publishing.set(sent,answer)
     try {
       const outcome = await answer
-      if (isRecord(command.input) && command.input.command === "publish") published.set(editor.id,{request,outcome})
+      if (input.command === "publish") published.set(editor.id,{request,outcome})
       return outcome
-    } finally { answering.delete(request) }
+    } finally {
+      answering.delete(request)
+      if (publishing.get(sent) === answer) publishing.delete(sent)
+    }
   }
   async function close() {
     closing = true
