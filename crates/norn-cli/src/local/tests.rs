@@ -749,9 +749,7 @@ fn assert_restart_durability(
     let reveal_route = format!("{object}:reveal");
     for (index, &path) in paths.iter().enumerate() {
         let reopened = reopen(path)?;
-        let ignored = reopened
-            .ignored_read_rules()
-            .map_err(|refusal| refusal.explanation)?;
+        let ignored = reopened.ignored_read_rules();
         assert!(ignored.is_empty(), "{ignored:?}");
         let ready_ver = s.json(&reopened, "GET", "/readyz", &[], "")?["definitionsVersion"].clone();
         let obj = s.json(&reopened, "GET", object, &actors.cleared, "")?;

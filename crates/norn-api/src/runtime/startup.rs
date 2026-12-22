@@ -4,7 +4,6 @@ use serde_json::value::RawValue;
 
 use super::{CellRuntime, encode_apply_body};
 use crate::cell_definitions::already_installed;
-use crate::kernel_set;
 use crate::refusal::Refusal;
 
 fn names_only_built_in_types(refusal: &Refusal) -> bool {
@@ -31,34 +30,29 @@ impl<E: SqlEngine> CellRuntime<E> {
         Ok(self)
     }
 
-    pub fn ignored_read_rules(&self) -> Result<Vec<String>, Refusal> {
-        let Some(active) = self.host.active_definitions()? else {
-            return Ok(Vec::new());
-        };
-        let retained =
-            kernel_set::retained_artifacts(&active.canonical_set).map_err(Refusal::host)?;
-        Ok(norn_checker::built_in_read_targets(&retained)
-            .into_iter()
-            .map(|finding| {
-                format!(
-                    "{}: {}",
-                    finding.artifact_id.as_deref().unwrap_or_default(),
-                    finding.message
-                )
-            })
-            .collect())
+    #[must_use]
+    pub fn ignored_read_rules(&self) -> Vec<String> {
+        self.policy.ignored_reads()
     }
 }
 
 #[cfg(all(test, feature = "native"))]
 mod tests {
     use super::{BUILT_IN_TARGET, CellRuntime};
+    use crate::authz::Authorizer;
     use crate::object_query::ObjectQueryParams;
+    use crate::policy::with_actor;
     use crate::runtime::LocalCellPacks;
     use crate::scope::CellScope;
     use norn_cell::InstalledDefinitionInput;
-    use norn_ir::RuntimeValue;
+    use norn_checker::{
+        DiagnosticsDigest, EntityArtifactSetContext, ReceiptSources,
+        check_artifact_set_with_receipt,
+    };
+    use norn_ir::{ActionRoot, ResourceLimitProfile, RuntimeValue};
+    use norn_kernel::{ActionDenial, ActionReadTypeAuthzRequest};
     use serde_json::{Value, json, value::RawValue};
+    use std::collections::{BTreeMap, BTreeSet};
 
     type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -105,6 +99,53 @@ mod tests {
             .collect()
     }
 
+    fn stored_as_admitted(artifacts: &[Value]) -> Test<InstalledDefinitionInput> {
+        let values = artifacts
+            .iter()
+            .map(|artifact| RuntimeValue::from_json_text(&artifact.to_string()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        let checked = check_artifact_set_with_receipt(
+            &ReceiptSources::new(&values, &[]).map_err(|error| error.to_string())?,
+            &EntityArtifactSetContext {
+                registry: &BTreeSet::new(),
+                base: &[],
+                tenant: None,
+            },
+            &ResourceLimitProfile::norn_limits_v1(),
+        )
+        .map_err(|error| error.to_string())?;
+        assert!(!checked.receipt.admitted);
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .all(|finding| finding.code.to_string() == BUILT_IN_TARGET)
+        );
+        let mut receipt = checked.receipt;
+        receipt.admitted = true;
+        receipt.diagnostics = DiagnosticsDigest::of(&[]).map_err(|error| error.to_string())?;
+        let canonical_set = RuntimeValue::Array(values)
+            .canonical_json()
+            .map_err(|error| error.to_string())?;
+        Ok(InstalledDefinitionInput {
+            canonical_set: String::from_utf8(canonical_set)?,
+            registry: Vec::new(),
+            receipt_sha256: receipt
+                .content_sha256()
+                .map_err(|error| error.to_string())?,
+            admission_receipt: Some(String::from_utf8(
+                receipt
+                    .canonical_json()
+                    .map_err(|error| error.to_string())?,
+            )?),
+            readmission: None,
+            diff: json!({}),
+            installed_at: 1_001,
+            layout: None,
+        })
+    }
+
     #[test]
     fn an_installed_rule_on_a_built_in_type_is_ignored_and_reported_but_never_reinstalled() -> Test
     {
@@ -126,35 +167,17 @@ mod tests {
         let bad = [rule("item", "demo.Item"), rule("calls", "norn.ActionCall")];
 
         let runtime = open(&pack("1.0.0", &good))?.map_err(|refusal| refusal.explanation)?;
-        assert!(
-            runtime
-                .ignored_read_rules()
-                .map_err(|refusal| refusal.explanation)?
-                .is_empty()
-        );
+        assert!(runtime.ignored_read_rules().is_empty());
         let active = runtime
             .host
             .active_definitions()
             .map_err(|refusal| refusal.explanation)?
             .ok_or("no definitions")?;
-        let canonical = RuntimeValue::from_json_text(&json!(pack("1.0.0", &bad)).to_string())
-            .map_err(|error| error.to_string())?
-            .canonical_json()
-            .map_err(|error| error.to_string())?;
         runtime
             .host
             .install_definitions_with(
                 None,
-                InstalledDefinitionInput {
-                    canonical_set: String::from_utf8(canonical)?,
-                    registry: Vec::new(),
-                    receipt_sha256: active.receipt_sha256.clone(),
-                    admission_receipt: active.admission_receipt.clone(),
-                    readmission: None,
-                    diff: json!({}),
-                    installed_at: active.installed_at.saturating_add(1),
-                    layout: None,
-                },
+                stored_as_admitted(&pack("1.0.0", &bad))?,
                 Some(active.version),
                 |_| Ok(()),
                 &[],
@@ -162,11 +185,13 @@ mod tests {
             .map_err(|refusal| refusal.explanation)?;
         drop(runtime);
 
+        let action: ActionRoot = serde_json::from_value(json!({
+            "actionId": "demo.touch", "scopeRequired": ["orgId", "environmentId"],
+            "idempotent": true, "ledgered": true, "inputSchema": {}, "outputSchema": {},
+        }))?;
         for startup in [Vec::new(), pack("1.0.0", &bad)] {
             let runtime = open(&startup)?.map_err(|refusal| refusal.explanation)?;
-            let ignored = runtime
-                .ignored_read_rules()
-                .map_err(|refusal| refusal.explanation)?;
+            let ignored = runtime.ignored_read_rules();
             assert_eq!(ignored.len(), 1);
             assert!(ignored.iter().all(|line| line.contains("norn.ActionCall")));
             let (owner, scope) = runtime.startup_owner();
@@ -179,6 +204,27 @@ mod tests {
             };
             assert_eq!(read("norn.ActionCall"), Some(403));
             assert_eq!(read("demo.Item"), None);
+
+            let within = BTreeMap::from([
+                ("orgId".to_owned(), "org_demo".to_owned()),
+                ("environmentId".to_owned(), "dev".to_owned()),
+            ]);
+            let slice = |object_type: &str| -> Test<Result<(), ActionDenial>> {
+                let object_type = serde_json::from_value(json!(object_type))?;
+                Ok(with_actor(Some(&owner), || {
+                    runtime
+                        .policy
+                        .action_read_type(&ActionReadTypeAuthzRequest {
+                            action: &action,
+                            scope: &within,
+                            actor: &owner.user_id,
+                            input: &action.input_schema,
+                            object_type: &object_type,
+                        })
+                }))
+            };
+            assert_eq!(slice("norn.ActionCall")?, Err(ActionDenial::Invisible));
+            assert_eq!(slice("demo.Item")?, Ok(()));
         }
 
         let refused = open(&pack("1.0.1", &bad))?.err().ok_or("installed again")?;
@@ -188,6 +234,11 @@ mod tests {
                 .iter()
                 .any(|diagnostic| diagnostic.code == BUILT_IN_TARGET)
         );
+
+        for startup in [pack("1.0.0", &good), Vec::new()] {
+            let repaired = open(&startup)?.map_err(|refusal| refusal.explanation)?;
+            assert!(repaired.ignored_read_rules().is_empty());
+        }
         Ok(())
     }
 }
