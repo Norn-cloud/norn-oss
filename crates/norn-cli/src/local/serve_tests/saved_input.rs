@@ -1,7 +1,7 @@
 use super::{
-    HOST_AUDIENCE, HostTokens, ISSUER, PackInput, Q_DEV, ServeAuth, ServeState, TempWorkspace,
-    TestHostIssuer, boot_durable_cell, boot_err, dispatch_serve, jwt_claims, make_request,
-    prepare_data_dir, spawn_jwks_server,
+    HOST_AUDIENCE, HostTokens, ISSUER, LocalCell, PackInput, Q_DEV, ServeAuth, ServeState,
+    TempWorkspace, TestHostIssuer, boot_durable_cell, boot_err, dispatch_serve, jwt_claims,
+    make_request, prepare_data_dir, spawn_jwks_server,
 };
 use serde_json::{Value, json};
 
@@ -42,17 +42,19 @@ fn signed(issuer: &TestHostIssuer, subject: &str, role: &str) -> Test<String> {
     Ok(format!("Bearer {}", issuer.sign_jwt(&claims)))
 }
 
-fn saved_input(snapshot: &Value) -> Option<&Value> {
+fn saved<'a>(snapshot: &'a Value, property: &str) -> Option<&'a Value> {
     snapshot
         .get("rows")?
         .as_array()?
         .iter()
         .find(|row| row.get("objectType") == Some(&json!("norn.ActionCall")))?
-        .pointer("/values/input")
+        .get("values")?
+        .get(property)
 }
 
-#[test]
-fn a_snapshot_returns_a_saved_input_only_to_the_caller_who_resubmits_it() -> Test {
+type Post<'a> = &'a dyn Fn(&LocalCell, &str, &str, &str, &Value) -> Test<Value>;
+
+fn desk(run: impl FnOnce(&dyn Fn(&str) -> Test<LocalCell>, Post<'_>) -> Test) -> Test {
     let issuer = TestHostIssuer::from_seed([9_u8; 32], "saved-input");
     let jwks = spawn_jwks_server(issuer.jwks_json())?;
     let host = HostTokens::new(jwks.url.clone(), ISSUER.into(), HOST_AUDIENCE.into())?
@@ -66,46 +68,79 @@ fn a_snapshot_returns_a_saved_input_only_to_the_caller_who_resubmits_it() -> Tes
     );
     let scratch = TempWorkspace::new("saved-input")?;
     let db = prepare_data_dir(&scratch.path().join("data"))?;
-    let pack = PackInput::Source(scratch.write("store.ts", STORE)?);
-    let cell = boot_durable_cell(
-        ("org_demo", "dev"),
-        None,
-        &db,
-        &["foundation".into()],
-        Some(&pack),
-        None,
-    )
-    .map_err(boot_err)?;
-    let call = |subject: &str, role: &str, path: &str, body: &Value| -> Test<Value> {
-        let auth = signed(&issuer, subject, role)?;
-        let headers = [("authorization", auth.as_str())];
-        let request = make_request("POST", path, Q_DEV, &headers, &body.to_string());
-        let response = dispatch_serve(&cell, &state, &request);
-        assert_eq!(
-            response.status, 200,
-            "{subject} {role} {path}: {}",
-            response.body
-        );
-        Ok(serde_json::from_str(&response.body)?)
+    let open = |source: &str| -> Test<LocalCell> {
+        let pack = PackInput::Source(scratch.write("store.ts", source)?);
+        let base = [std::path::PathBuf::from("foundation")];
+        Ok(
+            boot_durable_cell(("org_demo", "dev"), None, &db, &base, Some(&pack), None)
+                .map_err(boot_err)?,
+        )
     };
-    let sent = |price: u32| {
-        json!({
-            "ids": {"item": "I1"}, "input": {"label": "Box", "price": price},
-            "idempotencyKey": "k1",
-        })
-    };
-    let first = call("kai", "clerk", ADD, &sent(4242))?;
-    assert_eq!(call("kai", "clerk", ADD, &sent(4242))?, first);
+    let post =
+        |cell: &LocalCell, subject: &str, role: &str, path: &str, body: &Value| -> Test<Value> {
+            let auth = signed(&issuer, subject, role)?;
+            let headers = [("authorization", auth.as_str())];
+            let request = make_request("POST", path, Q_DEV, &headers, &body.to_string());
+            let response = dispatch_serve(cell, &state, &request);
+            assert_eq!(
+                response.status, 200,
+                "{subject} {role} {path}: {}",
+                response.body
+            );
+            Ok(serde_json::from_str(&response.body)?)
+        };
+    run(&open, &post)
+}
 
-    let own = call("kai", "clerk", SNAPSHOT, &sent(4242))?;
-    assert_eq!(
-        saved_input(&own).and_then(|input| input.pointer("/input/price")),
-        Some(&json!(4242))
+fn sent(price: u32) -> Value {
+    json!({
+        "ids": {"item": "I1"}, "input": {"label": "Box", "price": price}, "idempotencyKey": "k1",
+    })
+}
+
+#[test]
+fn a_snapshot_returns_a_saved_input_only_to_the_caller_who_resubmits_it() -> Test {
+    desk(|open, post| {
+        let cell = open(STORE)?;
+        let first = post(&cell, "kai", "clerk", ADD, &sent(4242))?;
+        assert_eq!(post(&cell, "kai", "clerk", ADD, &sent(4242))?, first);
+
+        let own = post(&cell, "kai", "clerk", SNAPSHOT, &sent(4242))?;
+        assert_eq!(
+            saved(&own, "input").and_then(|input| input.pointer("/input/price")),
+            Some(&json!(4242))
+        );
+        for (subject, role, price) in [("kai", "clerk", 1), ("ren", "porter", 4242)] {
+            let answer = post(&cell, subject, role, SNAPSHOT, &sent(price))?;
+            assert_eq!(saved(&answer, "input"), None, "{subject} {price}");
+        }
+        assert_eq!(post(&cell, "kai", "clerk", ADD, &sent(4242))?, first);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_result_protected_later_is_withheld_from_the_caller_who_resubmits_its_input() -> Test {
+    let later = STORE
+        .replace("1.0.0", "1.0.1")
+        .replace(", reveal: { auditor: [\"store.secret\"] }", "");
+    let open_price = later.replace("1.0.1", "1.0.0").replace(
+        "marking(\"store.secret\", T.int({ lo: 0, hi: 999999 }))",
+        "T.int({ lo: 0, hi: 999999 })",
     );
-    for (subject, role, price) in [("kai", "clerk", 1), ("ren", "porter", 4242)] {
-        let answer = call(subject, role, SNAPSHOT, &sent(price))?;
-        assert_eq!(saved_input(&answer), None, "{subject} {price}");
-    }
-    assert_eq!(call("kai", "clerk", ADD, &sent(4242))?, first);
-    Ok(())
+    desk(|open, post| {
+        for (source, shown) in [(&open_price, true), (&later, false)] {
+            let cell = open(source)?;
+            if shown {
+                post(&cell, "kai", "clerk", ADD, &sent(4242))?;
+            }
+            let own = post(&cell, "kai", "clerk", SNAPSHOT, &sent(4242))?;
+            assert_eq!(
+                saved(&own, "input").and_then(|input| input.pointer("/input/price")),
+                Some(&json!(4242))
+            );
+            assert_eq!(saved(&own, "derivedValues").is_some(), shown);
+        }
+        Ok(())
+    })
 }

@@ -1126,6 +1126,24 @@ mod confidential_outcome {
         assert_eq!(j1, jstr(&r1));
         assert_eq!(jstr(&disburse(&mut ch, "operator", "k1", amt).unwrap()), j1);
         assert_eq!(jstr(&disburse(&mut rh, "operator", "k1", amt).unwrap()), j1);
+        for fixture in [&mut ch, &mut rh] {
+            let reader = fixture.cell.owner().read();
+            let marks = |version| {
+                reader
+                    .effective_markings(
+                        norn_cell::MAIN_WORLD,
+                        norn_kernel::ACTION_CALL_TYPE,
+                        "treasury.disburse/k1",
+                        version,
+                    )
+                    .unwrap()
+                    .unwrap()
+            };
+            let saved = marks(None);
+            assert_eq!(saved, marks(Some(1)));
+            assert_eq!(saved["input"], ["treasury.balance"]);
+            assert_eq!(jstr(&disburse(fixture, "operator", "k1", amt).unwrap()), j1);
+        }
         let alt = amt.saturating_add(1);
         assert_eq!(
             disburse(&mut ch, "operator", "k1", alt).unwrap_err(),

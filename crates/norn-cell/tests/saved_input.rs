@@ -14,10 +14,10 @@ use norn_cell::disclosure::{AuthorityGrants, DisclosureRole};
 use norn_cell::test_door::TestCommit as _;
 use norn_cell::{HostStore, MAIN_WORLD, Model, SqliteCell};
 use norn_ir::{ObjectTypeDef, RuntimeValue};
-use norn_kernel::{ACTION_CALL_TYPE, ActionCallRecord};
+use norn_kernel::{ACTION_CALL_TYPE, ActionCallRecord, FactExpectation, FactKey, FactVersion};
 use serde_json::{Value, json};
 
-use super::builders::{install_input, put_row, writes_batch};
+use super::builders::{delete_row, install_input, put_row, writes_batch};
 
 const SCOPE: &str = "org_demo/dev";
 const ITEM: &str = "shop.Item";
@@ -192,10 +192,14 @@ fn install(store: &mut HostStore, types: &[Value], action: Option<Value>, versio
 }
 
 fn call(case: &Case) -> ActionCallRecord {
+    call_on(case, "i1", "t1")
+}
+
+fn call_on(case: &Case, item: &str, turn: &str) -> ActionCallRecord {
     from_v(json!({
-        "actionId": "shop.add", "object": {"objectType": ITEM, "key": "i1"},
-        "input": {"ids": {"item": "i1"}, "input": {"value": case.sent}},
-        "actor": "clerk", "turn": "t1", "transition": "shop.add", "from": "", "to": ""
+        "actionId": "shop.add", "object": {"objectType": ITEM, "key": item},
+        "input": {"ids": {"item": item}, "input": {"value": case.sent}},
+        "actor": "clerk", "turn": turn, "transition": "shop.add", "from": "", "to": ""
     }))
 }
 
@@ -378,5 +382,62 @@ fn a_cell_without_protection_keeps_its_open_records() {
     for declared in [true, false] {
         let store = store(&case(0, Body::Copied, 7), &[], &[], declared);
         assert!(marks(&store).values().all(Vec::is_empty));
+    }
+}
+
+#[hegel::test(cases(12))]
+fn a_mark_inherited_from_another_row_covers_the_input_that_fills_the_new_one(tc: TestCase) {
+    let case = case(draw(&tc, 0u16..3), Body::Copied, draw(&tc, 1u32..1_000_000));
+    let mut store = store(&case, &[], &[SECRET], true);
+    let mut item = json!({"label": "Crate"});
+    item[case.field] = case.sent.clone();
+    let second = "shop.add/t2";
+    let mut batch = writes_batch(
+        SCOPE,
+        11,
+        vec![
+            put_row(
+                ACTION_CALL_TYPE,
+                second,
+                call_on(&case, "i2", "t2").to_values(),
+            ),
+            put_row(ITEM, "i2", row(item)),
+        ],
+    );
+    let read = FactExpectation {
+        key: FactKey::new(ITEM, "i1"),
+        expected: FactVersion(1),
+    };
+    batch.marking_write_reads = vec![(
+        FactKey::new(ITEM, "i2"),
+        case.field.to_owned(),
+        vec![(read, vec!["label".to_owned()])],
+    )];
+    store.commit(&batch).expect("commit");
+    let found = |object_type: &str, id: &str| {
+        store
+            .read()
+            .effective_markings(MAIN_WORLD, object_type, id, None)
+            .expect("read")
+            .expect("marks")
+    };
+    assert_eq!(found(ITEM, "i2")[case.field], [SECRET]);
+    assert_eq!(found(ACTION_CALL_TYPE, second)["input"], [SECRET]);
+    assert_eq!(marks(&store)["input"], Vec::<String>::new());
+}
+
+#[hegel::test(cases(12))]
+fn a_call_on_a_dropped_type_is_closed_to_everyone(tc: TestCase) {
+    let case = draw_case(&tc);
+    let mut store = store(&case, &[SECRET], &[], true);
+    store
+        .commit(&writes_batch(SCOPE, 11, vec![delete_row(ITEM, "i1")]))
+        .expect("delete");
+    let [_, note] = types(&case, &[SECRET], &[]);
+    install(&mut store, &[note], None, 2);
+    assert_eq!(marks(&store)["input"], [UNKNOWN]);
+    let cell = cell(store);
+    for (principal, granted) in [("viewer", false), ("owner", true)] {
+        assert_eq!(shown(&cell, principal, granted), None, "{principal}");
     }
 }

@@ -55,15 +55,16 @@ fn proven<T>(found: Result<Option<T>, CellError>) -> Result<Option<T>, CellError
     }
 }
 
-fn saved_policy(canonical_set: String) -> CachedPolicy {
+fn saved_policy(canonical_set: &str) -> CachedPolicy {
     static CACHE: OnceLock<Mutex<Vec<(String, CachedPolicy)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    let digest = crate::lake_store::sha256_hex(canonical_set.as_bytes());
     if let Ok(entries) = cache.lock()
-        && let Some((_, policy)) = entries.iter().find(|(set, _)| *set == canonical_set)
+        && let Some((_, policy)) = entries.iter().find(|(known, _)| *known == digest)
     {
         return policy.clone();
     }
-    let policy = serde_json::from_str::<Vec<ArtifactEnvelope>>(&canonical_set)
+    let policy = serde_json::from_str::<Vec<ArtifactEnvelope>>(canonical_set)
         .ok()
         .and_then(|artifacts| SavedInputPolicy::from_artifacts(&artifacts).ok())
         .map(Arc::new);
@@ -71,7 +72,7 @@ fn saved_policy(canonical_set: String) -> CachedPolicy {
         if entries.len() >= POLICY_CACHE_CAP {
             entries.remove(0);
         }
-        entries.push((canonical_set, policy.clone()));
+        entries.push((digest, policy.clone()));
     }
     policy
 }
@@ -173,14 +174,19 @@ impl<E: SqlEngine> HostReader<'_, E> {
             self.receipt_for_fact_version(world, ACTION_CALL_TYPE, id, version)
                 .map(Some),
         )?;
-        let policy = match &receipt {
-            Some(receipt) => self.policy_at(receipt.body.definitions_version, policies)?,
-            None => None,
-        };
-        if !policy.as_ref().is_some_and(|policy| policy.has_markings())
-            && !self.declares_markings()?
-            && !self.stores_markings()?
+        let pinned = receipt
+            .as_ref()
+            .map_or(0, |receipt| receipt.body.definitions_version);
+        let unmarked = !self.declares_markings()? && !self.stores_markings()?;
+        if unmarked
+            && self
+                .active_definitions_version()?
+                .is_none_or(|active| active == pinned)
         {
+            return Ok(markings);
+        }
+        let policy = self.policy_at(pinned, policies)?;
+        if unmarked && !policy.as_ref().is_some_and(|policy| policy.has_markings()) {
             return Ok(markings);
         }
         let Some(record) = record else {
@@ -235,7 +241,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         }
         let policy = self
             .installed_definitions(Some(version))?
-            .and_then(|installed| saved_policy(installed.canonical_set));
+            .and_then(|installed| saved_policy(&installed.canonical_set));
         policies.insert(version, policy.clone());
         Ok(policy)
     }

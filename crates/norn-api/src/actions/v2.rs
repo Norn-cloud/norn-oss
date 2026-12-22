@@ -32,7 +32,7 @@ use crate::scope::CellScope;
 
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
 const TOKEN_TTL_MS: u64 = 60_000;
-const RESUBMITTED: &[&str] = &["input", "object", "claimDeltaDigest", "derivedValues"];
+const RESUBMITTED: &[&str] = &["input", "object", "claimDeltaDigest"];
 
 fn resubmits(call: &ActionCallRecord, msg: &ActionMsg) -> bool {
     let mut fields = call.input.clone();
