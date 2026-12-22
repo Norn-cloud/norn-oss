@@ -76,10 +76,12 @@ component StockList
     refresh base
   task follow when turn != seen
     after(1, catchUp)
-  derive look = view.stock.filter(i => i.shelves.filter(s => s.id == chosen).length > 0).map(i => i.mark.icon).join("")
+  derive held = view.stock.filter(i => i.shelves.filter(s => s.id == chosen).length > 0)
+  derive look = held.map(i => i.mark.icon).join("")
   action tell
     told = view.detail
     drawn = look
+    open = open.concat(held.map(i => i.id).filter(id => !open.includes(id)))
     opened(view.detail, look)
   task announce when ready and (view.detail != told or (look != "" and look != drawn)) key=(view.detail + ":" + look)
     after(1, tell)
