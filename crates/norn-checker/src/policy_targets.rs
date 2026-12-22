@@ -5,8 +5,8 @@ use norn_ir::{ArtifactEnvelope, ArtifactPayload, EntityRoot};
 
 use crate::Diagnostic;
 
-pub(crate) mod codes {
-    pub(crate) const BUILT_IN_TARGET: &str = "artifact_set.policy.built_in_target";
+pub mod codes {
+    pub const BUILT_IN_TARGET: &str = "artifact_set.policy.built_in_target";
 }
 
 fn interface_name(artifact: &ArtifactEnvelope) -> Option<String> {
@@ -20,6 +20,11 @@ fn interface_name(artifact: &ArtifactEnvelope) -> Option<String> {
         | EntityRoot::V2Markings(_)
         | EntityRoot::V2Extension(_) => None,
     }
+}
+
+#[must_use]
+pub fn built_in_read_targets(artifacts: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
+    check(artifacts, &[])
 }
 
 pub(crate) fn check(candidates: &[ArtifactEnvelope], base: &[ArtifactEnvelope]) -> Vec<Diagnostic> {
