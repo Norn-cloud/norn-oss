@@ -61,6 +61,7 @@ export type OperationsWorkspace = {
   sourcePaths: Record<string, string>
   studio?: StudioAccess
   firstRoles?: FirstRoles
+  seedRoles?: FirstRoles
 }
 
 export type OperationsHostOptions = {
@@ -222,6 +223,7 @@ export function warnIcons(file:string,applet:unknown) {
 
 export async function runOperationsHost(options: OperationsHostOptions) {
   const host = options.host ?? "127.0.0.1"
+  if (options.workspaces.some(workspace => workspace.seedRoles && (!workspace.studio || !workspace.practice || options.identity.kind !== "sample"))) throw Error("Only a sample company can hold roles for its seed")
   const port = options.port ?? 8791
   if (host !== "127.0.0.1") throw Error("Work host is loopback only")
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error("Invalid operations host port")
@@ -644,7 +646,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           environmentId:workspace.environmentId,amr:"password",pin:"",
         }
         const runtime = await studioRuntime({
-          sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},publishWaitSeconds,
+          sources:await readSources(workspace.sourcePaths),firstRoles:workspace.firstRoles ?? {},seedRoles:workspace.seedRoles ?? {},publishWaitSeconds,
           root,dir:definitions!,target:workspace,users:options.users,authority:workspace.studio,origin:cell.origin,reports,
           signAs:(session,id,roles) => signJwt(privateKey,issuer,workspace,{...session,user:{...session.user,id}},roles,tokenLifetime),
           sign:session => signJwt(privateKey,issuer,workspace,session ?? recovery,[],30,true),
