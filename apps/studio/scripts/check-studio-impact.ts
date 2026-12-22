@@ -1,4 +1,4 @@
-import { readRows } from "../exact/work-session.ts"
+import { readRows, readText } from "../exact/work-session.ts"
 import { projectOf } from "./studio-ontology.ts"
 import assert from "node:assert/strict"
 import { impact } from "./studio-compile.ts"
@@ -92,6 +92,12 @@ for (const page of [
 ]) {
   const result=await readRows(async ()=>JSON.stringify(page),scope,objectType,undefined,true)
   assert(result.incomplete)
+}
+for (const [code,moves,answers] of [["object.snapshot_moved",0,true],["object.snapshot_moved",3,true],["definitions.changed",1,false]] as const) {
+  let left=moves
+  const read=readRows(async ()=>readText(left-->0 ? Response.json({code},{status:409}) : Response.json(snapshot),"Read unavailable"),scope,objectType,undefined,true)
+  if (answers) assert.equal((await read).rows.length,snapshot.records.length)
+  else await assert.rejects(read,/Read unavailable/)
 }
 await assert.rejects(readRows(async ()=>JSON.stringify(snapshot),"other/dev",objectType,undefined,true),/outside collection/)
 process.stdout.write("Studio release impact checks passed for schema, access, rules, routes, history, mappings, privacy, and bounds.\n")
