@@ -510,10 +510,10 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const held = (binding: string, answers: Readonly<Record<string, string>>) => binding === own?.name ? row!.values
     : lookup.get(action.bindings.find(item => item.name === binding)?.objectType ?? "")?.find(option => option.id === answers[refKey(binding)])?.values
   const auto = action.input.filter(automatic)
-  const fixedCurrency = (input: GeneratedInput) => input.money && !input.money.input && input.money.binding === own?.name ? row!.values[input.money.property] : undefined
+  const fixedCurrency = (input: GeneratedInput) => input.money?.code ?? (input.money && !input.money.input && input.money.binding === own?.name ? row!.values[input.money.property] : undefined)
   const currencyFor = (input: GeneratedInput, answers: Readonly<Record<string, string>>) => {
     if (!input.money) return undefined
-    const code = input.money.input ? answers[input.money.input]?.trim().toUpperCase() : held(input.money.binding, answers)?.[input.money.property]
+    const code = input.money.code ?? (input.money.input ? answers[input.money.input]?.trim().toUpperCase() : held(input.money.binding, answers)?.[input.money.property])
     return isCurrency(code) && (!scope.currencies.length || scope.currencies.some(option => option.id === code)) ? code : undefined
   }
   const fields: WorkFormField[] = []

@@ -1,11 +1,11 @@
 import { BudgetSpecSchema, projectBudget, readableBudgets, type GeneratedBudget } from "./budget-model.ts"
 import * as Schema from "effect/Schema"
 import { decodeStrict } from "./studio-schema.ts"
-import type { WorkEffect } from "./work-items.ts"
+import { isCurrency, type WorkEffect } from "./work-items.ts"
 import { appMarks, type AppMark } from "./navigation.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
-import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
+import { inputEvidence, type ActionEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
 import { madeOf, measuresOf, pathOf, stampedIn, spotsIn, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
 import { leaves, type RuleLimit, type SavedValue } from "./rule-limits.ts"
@@ -14,7 +14,7 @@ export type CoreType = import("./work-form.ts").IrType
 
 export type FieldMoney = { currency: string; via: { field: string; type: string; key: string } | null }
 export type InputSupply = "" | "identity" | "version" | "digest" | "now" | "exact" | "source" | "entry"
-export type InputMoney = { input: string; binding: string; property: string }
+export type InputMoney = { input: string; binding: string; property: string; code?: string }
 export type InputChoice = { type: string; property: string; unique: boolean }
 export type KeyPart = { binding: string; property: string; input: string; from: Place | null }
 
@@ -612,25 +612,27 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
     const told = word("input:" + id + "." + key) ?? (shown ? objects.get(shown.type)!.fields.find(field => field.key === shown.property)!.entryLabel : undefined)
     return [{ key, label: told ?? (own ? own.label : fieldLabel(key)), type: type as CoreType, values: own ? own.values : {}, person, from: shown && !entry ? { type: shown.type, property: shown.property } : from, supply, entry: entry ? objects.get(entry.type)!.entry!.value : shown ? "label" : "",
       follow: supply === "exact" ? { ...exact!, above: false } : supply === "version" && floor && open(floor) ? floor : null,
-      money: inputMoney(objects, bindings, found?.writes ?? [], places, from, schema),
+      money: inputMoney(objects, bindings, found, places, from, schema),
       choice: !person && !supply ? inputChoice(objects, evidence, places, targets, key) : null }]
   })
   return inputs
 }
 
-function inputMoney(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], writes: readonly Written[],
+function inputMoney(objects: ReadonlyMap<string, GeneratedObject>, bindings: readonly GeneratedBinding[], found: ActionEvidence | undefined,
   places: readonly (Place & { type: string })[], from: { type: string; property: string } | null, schema: Record<string, unknown>): InputMoney | null {
   const named = bindings.find(binding => binding.objectType === from?.type)
   const all = places.length || !from || !named ? places : [{ binding: named.name, type: from.type, property: from.property }]
   for (const place of all) {
     const money = objects.get(place.type)!.fields.find(field => field.key === place.property)?.money
     if (!money || money.via) continue
-    const slot = writes.find(write => write.binding === place.binding && write.property === money.currency)?.slot
+    const slot = found?.writes.find(write => write.binding === place.binding && write.property === money.currency)?.slot
     if (slot?.kind === "input") return { input: slot.key, binding: "", property: "" }
     if (slot?.kind === "field") return { input: "", binding: slot.binding, property: slot.property }
     const binding = bindings.find(item => item.name === place.binding)!
     if (binding.mode !== "produce") return { input: "", binding: binding.name, property: money.currency }
     if (dict(schema[money.currency])) return { input: money.currency, binding: "", property: "" }
+    const code = found?.saved.find(item => item.binding === place.binding && item.property === money.currency)?.value
+    if (typeof code === "string" && isCurrency(code)) return { input: "", binding: "", property: "", code }
   }
   return null
 }
