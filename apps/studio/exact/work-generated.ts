@@ -271,7 +271,7 @@ function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string,
   const timers = offered.flatMap(action => action.timers.map(timer => ({ id: offerId(action) + "-" + timer.id, label: humanize(timer.id),
     due: action.label, after: wait(timer.after), detail: timer.daily ? "day-start" : "" })))
   const consumers = model.actions.filter(action => action.bindings.some(b => b.mode === "consume" && b.objectType === object.type)).map(action => action.label)
-  const claims = object.consumption ? [{ id: "consumption", label: "", mode: "single-use" as const, detail: consumers.join(", ") }] : []
+  const claims = object.consumption && !cycle ? [{ id: "consumption", label: "", mode: "single-use" as const, detail: consumers.join(", ") }] : []
   const states = cycle?.states.length ? lifecycleStates(cycle.states.map(id => ({ id, label: stateWord(object, id) })), cycle.initial[0] ?? "", cycle.terminal, state) : []
   return states.length + transitions.length + timers.length + claims.length ? { states, transitions, timers, claims } : undefined
 }
