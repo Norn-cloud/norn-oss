@@ -95,10 +95,10 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const people: GridOption[] = [["", "Anyone"], ["creator", "Who created it"], ["updater", "Who last changed it"], ["both", "Who created or changed it"]].map(([value, label]) => ({ value: value!, label: say(label!) }))
   const flagged = new Map(sheet.findings.map(item => [item.key, item.kind]))
   const personal = sheet.rows.some(row => row.person)
-  const outcome: GridColumnInput = { id: "label", label: say("Refuse and say"), kind: "text", width: narrow ? 210 : 166, editor: "text" }
+  const outcome: GridColumnInput = { id: "label", label: say("Refuse and say"), kind: "text", width: narrow ? 210 : 158, editor: "text" }
   const columns: GridColumnInput[] = [
-    { id: "order", label: "#", kind: "text", width: 84, editor: "custom" },
-    ...(tried || looking ? [{ id: "past", label: say("Would refuse"), kind: "text" as const, width: 104, editor: "custom" as const }] : []),
+    { id: "order", label: "#", kind: "text", width: 92, editor: "custom" },
+    ...((tried || looking) && !narrow ? [{ id: "past", label: say("Would refuse"), kind: "text" as const, width: 104, editor: "custom" as const }] : []),
     ...(narrow ? [outcome] : []),
     { id: "on", label: say("Action"), kind: "text", width: choices.some(choice => choice.label.length > 12) ? 140 : 108, editor: "choice", options: choices },
     ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: 112, editor: "custom" })),

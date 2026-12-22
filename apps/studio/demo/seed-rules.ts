@@ -17,8 +17,8 @@ export const rulesWorkspace: OperationsWorkspace = { id: "rules", name: "Juniper
 
 const fields = [
   { key: "supplier", label: "Supplier", kind: "text" },
-  { key: "units", label: "Units", kind: "int" },
   { key: "order_cost", label: "Order cost", kind: "int" },
+  { key: "units", label: "Units", kind: "int" },
   { key: "ordered", label: "Ordered", kind: "date" },
 ]
 export const costOf = (order: { units: number, cost: number }) => Math.ceil(order.units * order.cost / 100)
@@ -52,7 +52,7 @@ async function studio(url: string) {
 
 export async function seedRules(url: string) {
   const { read, run, publish } = await studio(url)
-  await run("apps", "+records", "create", { title: "Purchase orders", space: "Purchasing", objectKey: "purchase_orders", id: app, firstField: "Product", workflow: "simple" }, "")
+  await run("apps", "+records", "create", { title: "Purchase orders", space: "Purchasing", objectName: "Purchase order", objectKey: "purchase_orders", id: app, firstField: "Product", workflow: "simple" }, "")
   for (const field of fields) await run("model", "+", "save", field)
   await run("vocabulary", "record", "save", { en: "order", ar: "طلب" })
   for (const person of people) await run("access", "person:" + person.id, "change", { duty: source + "_editor" })

@@ -284,11 +284,11 @@ component RuleEditor
           if drawn.past.title != "" and !looking
             row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0 padding=(compact ? "0 0 12px" : "9px 16px") border-bottom-width=(compact ? 0 : 1) border-bottom-style="solid" border-bottom-color="line.hairline" role="status" testId="rule-past-total"
               text drawn.past.title font="type.strong" min-width=0 overflow-wrap="anywhere"
+              if drawn.past.shown.length > 0
+                button class=StudioLink press=show("@past", "past") padding=0 testId="rule-past-open"
+                  text t("Show them") font="type.row" color="ink.indigo"
               if drawn.past.change != ""
                 text drawn.past.change font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere" testId="rule-past-change"
-              if drawn.past.shown.length > 0
-                button class=StudioLink press=show("@past", "past") padding="4px 8px" testId="rule-past-open"
-                  text t("Show them") font="type.row"
           column gap="space.lg" min-width=0 min-height=0 padding=(compact ? 0 : "0 0 16px")
             Grid(grid=drawn.grid, label=t("Rules, checked from top to bottom"), height=max(160, min(height - 160, 96 + 46 * (sheet.rows.length + 1))), selectable=false, emptyLabel=t("No rules yet. Everything is allowed."), act=act, tid="rule")
             if drawn.notices.length > 0
