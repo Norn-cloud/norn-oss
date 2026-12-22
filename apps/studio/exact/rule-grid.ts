@@ -1,7 +1,7 @@
 import { behaviorText } from "./behavior-locale.ts"
 import { gridData, type GridColumnInput, type GridData, type GridInputValue, type GridOption, type GridSourceRow, type GridValueInput } from "./grid.ts"
 import { amountText, recordCurrency } from "./formula.ts"
-import { ruleBench, trialRow, typedRecord, usedMeasures, type CellOperator, type RuleField, type PastRecord, type PastReport, type RuleFinding, type RuleInput, type RulePart, type RuleProof, type RuleRow, type RuleSheet } from "./rule-table.ts"
+import { ordered, ruleBench, trialRow, typedRecord, usedMeasures, type CellOperator, type RuleField, type PastRecord, type PastReport, type RuleFinding, type RuleInput, type RulePart, type RuleProof, type RuleRow, type RuleSheet } from "./rule-table.ts"
 
 export type RulePlace = { row: string; column: string }
 export type RuleNotice = { row: string; text: string; wrong: boolean }
@@ -111,7 +111,9 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     [mine.elsewhere, "{count} left out: they stop before this rule is reached."],
   ]) : [])
 
-  const columned = new Set(sheet.rows.flatMap(row => row.parts.map(part => part.field))), used = sheet.measures.filter(field => columned.has(field.key)).sort((left, right) => Number(!!right.formula) - Number(!!left.formula))
+  const columned = new Set(sheet.rows.flatMap(row => row.parts.map(part => part.field))), limited = new Set(sheet.rows.flatMap(row => row.parts.filter(part => ordered.includes(part.operator)).map(part => part.field)))
+  const rank = (field: RuleField) => (limited.has(field.key) ? 0 : 2) + (field.formula ? 0 : 1)
+  const used = sheet.measures.filter(field => columned.has(field.key)).sort((left, right) => rank(left) - rank(right))
   const choices: GridOption[] = sheet.actions.map(item => ({ value: item.id, label: behaviorText(item.label, locale) }))
   const people: GridOption[] = [["", "Anyone"], ["creator", "Who created it"], ["updater", "Who last changed it"], ["both", "Who created or changed it"]].map(([value, label]) => ({ value: value!, label: say(label!) }))
   const origins = new Map(sheet.origins.map(item => [item.row, item]))

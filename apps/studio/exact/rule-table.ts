@@ -125,7 +125,7 @@ export function decideRow(rows: readonly RuleRow[], bench: RuleBench, action: st
   return rows.find(row => !row.off && rowApplies(row, action) && rowRefuses(row, bench, record, people))?.key ?? ""
 }
 
-const ordered: readonly CellOperator[] = ["gt", "ge", "lt", "le"]
+export const ordered: readonly CellOperator[] = ["gt", "ge", "lt", "le"]
 export const operatorsFor = (kind: string): CellOperator[] => kind === "text" ? ["eq", "ne", "empty", "present"] : kind === "bool" ? ["eq", "ne"] : [...ordered, "eq", "ne"]
 
 export function checkedPart(fields: readonly Measure[], typed: { field: string; operator: string; value: string; other: boolean }): Omit<RulePart, "id" | "need"> {
