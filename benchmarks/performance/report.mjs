@@ -41,6 +41,7 @@ const [mode, ...files] = process.argv.slice(2)
 if (mode === "collect") {
   const [revision, binary, examples] = files
   assert.match(revision, /^[a-f0-9]{40}$/)
+  const crowd = readFileSync("live-crowd.json", "utf8")
   const data = {
     schema,
     revision,
@@ -55,6 +56,7 @@ if (mode === "collect") {
     },
     ...read("loopback.json"),
     fanout: read("live.json"),
+    crowd: crowd.trim() ? JSON.parse(crowd) : null,
     split: read("live-split.json"),
     slowLink: read("slow-link.json"),
   }
@@ -108,13 +110,13 @@ if (mode === "collect") {
       metrics["Write to last update, same page × " + level.subscriptions + ", " + level.records + " records " + p + " (ms)"] =
         "fanout.largeType." + index + ".lastUpdateMs." + p
   for (const [name, label] of [["ownRecord", "own record"], ["samePage", "same page"], ["pagePerPerson", "page, one reader per 8 screens"]])
-    for (const [index, count] of [1, 50, 500].entries())
+    for (const [path, count] of [["fanout." + name + ".0", 1], ["fanout." + name + ".1", 50], ["crowd." + name + ".0", 500]])
       for (const p of ["p50", "p99"])
         metrics["Write to last update, " + label + " × " + count + ", " + sizes + " records " + p + " (ms)"] =
-          "fanout." + name + "." + index + ".lastUpdateMs." + p
+          path + ".lastUpdateMs." + p
   for (const [name, label] of [["ownRecord", "own record"], ["samePage", "same page"], ["pagePerPerson", "page, one reader per 8 screens"]])
     for (const [field, what] of [["frameBytes", "Largest update frame (B)"], ["heldKiB.before", "Memory before subscribing (KiB)"], ["heldKiB.afterWrites", "Memory with subscribers after writes (KiB)"]])
-      metrics[what + ", " + label + " × 500"] = "fanout." + name + ".2." + field
+      metrics[what + ", " + label + " × 500"] = "crowd." + name + ".0." + field
   for (const [name, label] of [["ownRecord", "own record"], ["samePage", "same page"]])
     for (const [index, count] of [1, 50].entries())
       for (const [part, what] of [["beforeSync", "Before the disk sync"], ["diskSync", "Disk sync"], ["afterSync", "Disk sync to reply"], ["syncedToLastScreen", "Disk sync to last screen"]])
@@ -154,7 +156,7 @@ if (mode === "collect") {
       )
   }
 } else if (mode === "budget") {
-  const { live, fanout, slowLink } = read(files[0])
+  const { live, fanout, crowd, slowLink } = read(files[0])
   assert.equal(live.n, 128)
   assert.ok(
     live.usedBytesPerCommit > 0 && live.usedBytesPerCommit <= 8192,
@@ -173,7 +175,7 @@ if (mode === "collect") {
       key + " payload exceeds " + limit + " B or is missing",
     )
   }
-  for (const level of [...fanout.ownRecord, ...fanout.samePage, ...fanout.pagePerPerson, ...fanout.largeType])
+  for (const level of [fanout, crowd ?? {}].flatMap((run) => Object.values(run)).flat())
     assert.ok(level.frameBytes > 0 && level.frameBytes < 1024, "one record change exceeds 1 KB for " + level.subscriptions + " subscribers")
   assert.ok(slowLink.bytesPerWrite > 0 && slowLink.bytesPerWrite < 1024, "one write exceeds 1 KB on the slow link")
 } else throw new Error("Use collect <revision> <binary> [examples], summary <reports...> or budget <report>")

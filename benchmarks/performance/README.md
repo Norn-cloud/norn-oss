@@ -13,4 +13,5 @@ For a standalone Linux sample, run `bun benchmarks/performance/measure.mjs /path
 - WebSocket sizes count JSON bodies before framing. Latency covers one insert into a page of 50 records and a separate object subscription on the same connection. Gzip sizes are estimates. No WAN behavior is inferred.
 - The four release examples separate prepared Core evaluation, octagon closure and bounded state exploration, durable empty-object commits and SQLite backup forks, and scoped DataFusion queries over Parquet. Peak RSS includes each example's input generation and checks.
 - `live.mjs <norn> <writes> --split` runs the engine under `strace` and splits each write at its disk sync. Tracing adds time, so compare totals from the run without it.
+- `live.mjs <norn> <writes> --crowd` samples 500 live subscriptions on their own, after every smaller case. A failure there fails the job and still keeps the other results.
 - Time samples are observational. The byte checks apply to the fixed 128-create workload only. CI wall time includes queueing and excludes cancellations.

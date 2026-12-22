@@ -67,6 +67,13 @@ jobs:
           sudo modprobe sch_netem || { sudo apt-get update; sudo apt-get install -y "linux-modules-extra-$(uname -r)"; sudo modprobe sch_netem; }
           (cd packages/norn-sdk && bun install --frozen-lockfile --ignore-scripts)
           bun benchmarks/performance/slow-link.mjs "$bin" > slow-link.json
+      - name: Sample 500 live subscriptions
+        id: crowd
+        continue-on-error: true
+        run: |
+          bin=target/release/norn
+          if [[ "$RELEASE_BUILD" == true ]]; then bin=dist/norn; fi
+          bun benchmarks/performance/live.mjs "$bin" 200 --crowd > live-crowd.json
       - name: Read recent CI durations
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,3 +93,6 @@ jobs:
           retention-days: 90
       - name: Check response and SQLite sizes
         run: bun benchmarks/performance/report.mjs budget performance.json
+      - name: Require the 500 live subscriptions
+        if: steps.crowd.outcome != 'success'
+        run: exit 1

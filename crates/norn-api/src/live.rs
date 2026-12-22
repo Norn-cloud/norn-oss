@@ -22,6 +22,8 @@ pub const SNAPSHOTS_PROTOCOL: &str = "norn.live.v1";
 pub const MAX_MESSAGE: usize = 4096;
 pub const MAX_SUBSCRIPTIONS: usize = 64;
 pub const PULSE_MS: u64 = 10_000;
+pub const TOO_SLOW_MS: u64 = 60_000;
+pub const TOO_SLOW: (u16, &str) = (4408, "reader too slow");
 
 const MAX_PATH: usize = 512;
 const MAX_FIELDS: usize = 128;
@@ -325,7 +327,7 @@ impl LiveReads {
         let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
         while self.over_limit() && self.drop_unused(&mut lines) {}
         let mut oldest_first = lines.iter().collect::<Vec<_>>();
-        oldest_first.sort_by_key(|line| line.used.load(Ordering::Acquire));
+        oldest_first.sort_by_cached_key(|line| line.used.load(Ordering::Acquire));
         for line in oldest_first {
             if !self.over_limit() {
                 break;

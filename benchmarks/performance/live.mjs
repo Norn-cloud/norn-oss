@@ -8,6 +8,7 @@ import { inflateRawSync } from "node:zlib"
 const exe = resolve(process.argv[2])
 const writes = Number(process.argv[3] ?? 200)
 const traced = process.argv[4] === "--split"
+const crowded = process.argv[4] === "--crowd"
 assert.ok(Number.isInteger(writes) && writes >= 100 && writes <= 2000)
 const firstRecords = 160
 const largeTypes = [2000, 30000]
@@ -93,11 +94,13 @@ async function start(scratch) {
     banner += new TextDecoder().decode(value)
     base = banner.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1]
   }
+  const said = { last: "" }
   void (async () => {
-    while (!(await reader.read()).done) {}
+    for (let part = await reader.read(); !part.done; part = await reader.read())
+      said.last = (said.last + new TextDecoder().decode(part.value)).slice(-2000)
   })()
   const headers = { "x-norn-dev-token": secret, "x-norn-actor": "clerk-1", "x-norn-roles": "member,clerk" }
-  return { child, base, headers, trace }
+  return { child, base, headers, trace, said }
 }
 async function measure({ child, base, headers, trace }) {
   let sent = 0
@@ -129,6 +132,7 @@ async function measure({ child, base, headers, trace }) {
     let arrivals = []
     let answered = new Set()
     let bytes = []
+    let writerSaw = 0
     const expect = (count, matches) => {
       waiting = count
       shows = matches
@@ -161,6 +165,7 @@ async function measure({ child, base, headers, trace }) {
         if (data === '{"type":"confirm"}') return socket.send('{"type":"confirmed"}')
         if (!shows(typeof data === "string" ? data : inflateRawSync(data).toString())) return
         arrivals.push(arrived)
+        if (index === 1) writerSaw = arrived
         answered.add(index)
         bytes.push(Buffer.byteLength(data))
         if (--waiting === 0) settle()
@@ -176,6 +181,7 @@ async function measure({ child, base, headers, trace }) {
     const first = []
     const last = []
     const later = []
+    const writer = []
     const seen = []
     const interested = path(0) === path(1) ? subscriptions : Math.ceil(subscriptions / records)
     for (let write = 0; write < rounds; write++) {
@@ -191,6 +197,7 @@ async function measure({ child, base, headers, trace }) {
       await updated
       first.push(Math.min(...arrivals) - began)
       last.push(Math.max(...arrivals) - began)
+      writer.push(writerSaw - began)
       later.push(Math.max(...arrivals) - replied)
       const wall = (moment) => performance.timeOrigin + moment
       seen.push({ began: wall(began), first: wall(Math.min(...arrivals)), last: wall(Math.max(...arrivals)) })
@@ -213,6 +220,7 @@ async function measure({ child, base, headers, trace }) {
       firstUpdateMs: summary(first),
       lastUpdateMs: summary(last),
       lastUpdateAfterAnswerMs: summary(later),
+      ...(interested === subscriptions && sockets.length > 1 ? { writerUpdateMs: summary(writer) } : {}),
       ...(traced ? { splitMs: split(trace, seen) } : {}),
     }
   }
@@ -221,12 +229,12 @@ async function measure({ child, base, headers, trace }) {
     result[name].push(level)
     console.error(name, JSON.stringify(level))
   }
-  for (const subscriptions of traced ? [1, 50] : [1, 50, 500]) {
+  for (const subscriptions of crowded ? [500] : [1, 50]) {
     report("ownRecord", await fanout(subscriptions, row))
     report("samePage", await fanout(subscriptions, () => page))
     report("pagePerPerson", await fanout(subscriptions, () => page, (person) => ({ ...headers, "x-norn-actor": "clerk-" + person })))
   }
-  for (const count of traced ? [] : largeTypes) {
+  for (const count of traced || crowded ? [] : largeTypes) {
     await grow(count)
     for (const subscriptions of [1, 50]) report("largeType", await fanout(subscriptions, () => page, () => headers, 100))
   }
@@ -248,6 +256,9 @@ let server
 try {
   server = await start(scratch)
   console.log(JSON.stringify(await measure(server), null, 2))
+} catch (failure) {
+  console.error("The engine said:", server?.said.last)
+  throw failure
 } finally {
   const engine = traced && server ? readFileSync("/proc/" + server.child.pid + "/task/" + server.child.pid + "/children", "utf8").trim() : ""
   if (engine) process.kill(Number(engine.split(" ")[0]))

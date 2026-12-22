@@ -13,6 +13,7 @@ use flate2::{Compress, Compression, FlushCompress, Status};
 pub(super) use norn_api::live::SUBSCRIBE_PATH;
 use norn_api::live::{
     CHANGES_PROTOCOL, LiveReads, LiveSession, MAX_MESSAGE, Outgoing, PULSE_MS, SNAPSHOTS_PROTOCOL,
+    TOO_SLOW, TOO_SLOW_MS,
 };
 use norn_api::local_cell::{LocalActor, LocalCell};
 use serde::Deserialize;
@@ -127,7 +128,7 @@ impl Mailbox {
 #[derive(Default)]
 struct Sockets {
     opened: u64,
-    open: BTreeMap<u64, Arc<Mailbox>>,
+    open: BTreeMap<u64, (Option<String>, Arc<Mailbox>)>,
 }
 
 #[derive(Default)]
@@ -140,12 +141,16 @@ impl LiveHub {
     pub(super) fn notify_commit(&self, cell: &LocalCell, writer: Option<&str>) {
         self.reads.committed(cell, writer);
         let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
-        for mailbox in sockets.open.values() {
+        let (own, others): (Vec<_>, Vec<_>) = sockets
+            .open
+            .values()
+            .partition(|(person, _)| person.as_deref() == writer);
+        for (_, mailbox) in own.into_iter().chain(others) {
             mailbox.wake();
         }
     }
 
-    fn try_acquire(self: &Arc<Self>) -> Option<SocketPermit> {
+    fn try_acquire(self: &Arc<Self>, person: Option<String>) -> Option<SocketPermit> {
         let mut sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
         if sockets.open.len() >= MAX_LIVE_SOCKETS {
             return None;
@@ -153,7 +158,7 @@ impl LiveHub {
         let mailbox = Arc::new(Mailbox::default());
         let id = sockets.opened;
         sockets.opened = id.saturating_add(1);
-        sockets.open.insert(id, Arc::clone(&mailbox));
+        sockets.open.insert(id, (person, Arc::clone(&mailbox)));
         drop(sockets);
         Some(SocketPermit {
             hub: Arc::clone(self),
@@ -294,10 +299,10 @@ fn check_optional_scope(cell: &LocalCell, req: &HttpRequest) -> Result<(), HttpR
 pub(super) fn complete_handshake(
     stream: &mut TcpStream,
     hub: &Arc<LiveHub>,
-    accept: &str,
-    protocol: Option<&str>,
+    (accept, protocol): (&str, Option<&str>),
+    person: Option<String>,
 ) -> Result<SocketPermit, HttpResponse> {
-    let Some(permit) = hub.try_acquire() else {
+    let Some(permit) = hub.try_acquire(person) else {
         return Err(synthetic_refusal(
             503,
             "live.too_many_readers",
@@ -324,6 +329,14 @@ pub(super) fn complete_handshake(
     Ok(permit)
 }
 
+struct Hangup(TcpStream);
+
+impl Drop for Hangup {
+    fn drop(&mut self) {
+        let _closed = self.0.shutdown(Shutdown::Both);
+    }
+}
+
 pub(super) fn serve_live_socket(
     runtime: &LiveRuntime<'_>,
     stream: TcpStream,
@@ -333,7 +346,7 @@ pub(super) fn serve_live_socket(
 ) {
     let _write_timeout = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let _nodelay = stream.set_nodelay(true);
-    let Ok(incoming) = stream.try_clone() else {
+    let (Ok(incoming), Ok(ending)) = (stream.try_clone(), stream.try_clone()) else {
         return;
     };
     let mut conn = BufferedStream {
@@ -345,6 +358,7 @@ pub(super) fn serve_live_socket(
     let stop = runtime.stop;
     let mut stream = stream;
     std::thread::scope(move |scope| {
+        let _hangup = Hangup(ending);
         let reader = std::thread::Builder::new()
             .name("norn-live-read".to_owned())
             .spawn_scoped(scope, move || read_frames(&mut conn, stop, &mailbox));
@@ -357,7 +371,6 @@ pub(super) fn serve_live_socket(
             };
             write_answers(&mut socket, &mut stream, &permit.mailbox);
         }
-        let _closed = stream.shutdown(Shutdown::Both);
         drop(permit);
     });
 }
@@ -411,6 +424,7 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
     let mut pulsed = Instant::now();
     let mut fragmented: Option<Vec<u8>> = None;
     let mut settle: Option<Instant> = None;
+    let mut kept_up = Instant::now();
 
     loop {
         if runtime.stop.load(Ordering::Acquire) {
@@ -423,6 +437,12 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
         }
         let current_epoch = runtime.hub.reads.epoch();
         let now = Instant::now();
+        if socket.session.keeps_up() {
+            kept_up = now;
+        } else if now.duration_since(kept_up) >= Duration::from_millis(TOO_SLOW_MS) {
+            let _closed = write_ws_close(stream, TOO_SLOW.0, TOO_SLOW.1);
+            break;
+        }
         let pulse = now.duration_since(pulsed) >= PULSE;
         let committed = current_epoch != seen_epoch;
         let settled = settle.is_some_and(|at| at <= now);
@@ -461,7 +481,11 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
                 let _closed = write_ws_close(stream, 1001, "server shutting down");
                 break;
             }
-            FrameRead::Eof | FrameRead::TimedOut => break,
+            FrameRead::Eof => break,
+            FrameRead::TimedOut => {
+                let _closed = write_ws_close(stream, 4408, "message not finished in time");
+                break;
+            }
             FrameRead::TooLarge => {
                 let _closed = write_ws_close(stream, 1009, "message too large");
                 break;
