@@ -11,7 +11,7 @@ use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
 use RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 use Board, BoardView, BoardEvent from "./board.contract"
-use Artifact, ArtifactNews, ArtifactShelf, ArtifactAsk, ArtifactResult, ArtifactNotice, artifactProblem, spaceName, ArtifactPage, ArtifactSave, ArtifactsPage, artifactLinks, blankArtifact, noNews from "./artifacts.contract"
+use Artifact, ArtifactNews, ArtifactShelf, ArtifactAsk, ArtifactResult, ArtifactNotice, artifactProblem, spaceName, ArtifactPage, ArtifactSave, ArtifactsPage, artifactLinks, blankArtifact, noNews, noSources from "./artifacts.contract"
 
 shape Membership
   id: string
@@ -616,7 +616,7 @@ component WorkSpace
   derive place = !aside ? page : apps.map(a => a.id).includes(lastPage) ? lastPage : firstPage
   derive spaceId = match first(apps.filter(a => a.id == place)) { case some(app) => app.space, case none => match first(groups) { case some(group) => group.id, case none => "" } }
   derive homes = spaces.filter(s => s.id != "studio")
-  resource stored = artifacts(pin, [], writing.lang) when apps.length > 0 as shape ArtifactShelf else empty()
+  resource stored = artifacts(pin, noSources(), writing.lang) when apps.length > 0 as shape ArtifactShelf else empty()
   action keepPage
     lastPage = page
   task holdPage when !aside and apps.map(a => a.id).includes(page) key=page
