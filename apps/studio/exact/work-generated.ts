@@ -90,10 +90,15 @@ const placeText = (object: GeneratedObject, actions: readonly GeneratedAction[],
   typeof value === "string" && value && isPlace(object, actions, field)
     ? field.values[value] ?? stageLabel(value) : cellText(field, value, values, locale)
 
+function spoken(object: GeneratedObject, key: string, row: CellRow, locale?: string) {
+  const own = locale?.startsWith("ar") ? key + "_ar" : key
+  return own !== key && object.fields.some(field => field.key === own && !field.marking) && !blank(row.values[own]) ? row.values[own] : row.values[key]
+}
+
 function titleOf(object: GeneratedObject, row: CellRow, locale?: string) {
   const keys = object.key.length > 1 && object.key.includes(object.title) ? [object.title, ...object.key.filter(key => key !== object.title)] : [object.title]
   const parts = keys.map(key => {
-    const field = object.fields.find(item => item.key === key), text = cellText(field, row.values[key], row.values, locale)
+    const field = object.fields.find(item => item.key === key), text = cellText(field, spoken(object, key, row, locale), row.values, locale)
     return text && key !== object.title && field && inner(field.type).kind === "int" ? field.label + " " + text : text
   }).filter(Boolean)
   return parts.join(" · ") || row.id
@@ -745,8 +750,8 @@ function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefin
   const status = statusKey(object)
   for (const key of object.columns) {
     const field = object.fields.find(entry => entry.key === key)
-    const text = [object.title, status, amount].includes(key) ? "" : cellText(field, row.values[key], row.values, locale)
-    if (text && !field?.money && text !== row.id && !coded(text)) return text
+    const text = [object.title, status, amount].includes(key) ? "" : cellText(field, spoken(object, key, row, locale), row.values, locale)
+    if (text && !field?.money && !["int", "decimal"].includes(field ? inner(field.type).kind : "") && text !== row.id && !coded(text)) return text
   }
   return ""
 }

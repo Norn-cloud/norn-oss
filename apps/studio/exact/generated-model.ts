@@ -135,6 +135,7 @@ export const AppletSpecSchema = Schema.Struct({
   objects: Schema.optionalKey(Schema.Record(Name, Schema.Struct({
     label: Schema.optionalKey(Text),
     plural: Schema.optionalKey(Text),
+    title: Schema.optionalKey(Field),
     columns: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(8))),
     sort: Schema.optionalKey(Schema.Struct({ field: Field, descending: Schema.optionalKey(Schema.Boolean) })),
     primary: Schema.optionalKey(Name),
@@ -427,7 +428,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       const name = word("enumValue:" + type + "." + lifecycle!.property + "=" + state) ?? fields.find(field => field.key === lifecycle!.property)?.values[state]
       if (name) lifecycle!.labels[state] = name
     }
-    const title = titleField(fields, keys, text(presentation.titleProperty))
+    const title = titleField(fields, keys, override?.title ?? text(presentation.titleProperty))
     const columns = defaultColumns(fields, title, lifecycle, [...override?.columns ?? strings(presentation.summaryColumns)], !override?.columns)
     const label = word("objectType:" + type) || text(presentation.title) || typeLabel(type)
     const links = dict(object.links) ? Object.entries(object.links).flatMap(([name, link]) => dict(link) && text(link.target)
@@ -829,7 +830,7 @@ export function appletSpec(raw: unknown, artifacts?: readonly unknown[]) {
       if ([...lead ? [lead] : [], ...facts, ...Object.keys(icons), ...trend ? [trend.field, trend.by] : []].some(field => !fields.has(field))) throw Error("The applet names a field that " + type + " does not have")
       if (visual && visual !== "none" && !object.measures.some(measure => measure.kind === visual)) throw Error("Nothing in " + type + " can be drawn as " + visual)
       if ([lead, trend?.field, trend?.by].some(key => object.fields.find(field => field.key === key)?.marking)) throw Error("A protected value cannot lead " + type)
-      if ([...item.columns ?? [], ...item.sort ? [item.sort.field] : []].some(field => !fields.has(field)))
+      if ([...item.title ? [item.title] : [], ...item.columns ?? [], ...item.sort ? [item.sort.field] : []].some(field => !fields.has(field)))
         throw Error("The applet names a field that " + type + " does not have")
       if (item.primary && !full.actions.some(action => action.id === item.primary && action.bindings.some(b => b.objectType === type)))
         throw Error("The primary action of " + type + " does not apply to it")
