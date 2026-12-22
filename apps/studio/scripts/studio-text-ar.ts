@@ -670,6 +670,7 @@ export const messages = {
   "Review the current definition set and access changes before publishing.": "راجع مجموعة التعريفات الحالية وتغييرات الصلاحيات قبل النشر.",
   "Model changes": "تغييرات النموذج",
   "Advisories": "ملاحظات",
+  "Existing records in affected types": "سجلات موجودة في الأنواع المتأثرة",
   "Inspect tests": "فحص الاختبارات",
   "End your test before publishing.": "أنهِ الاختبار قبل النشر.",
   "Publish release": "نشر الإصدار",
