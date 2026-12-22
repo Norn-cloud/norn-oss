@@ -302,19 +302,19 @@ component Designer
   state late = false
   state tries = 0
   derive waiting = busy or pending(panel)
-  derive releasing = busy and (command == "publish" or command == "review")
+  state seconds = 0
+  derive releasing = (command == "publish" or command == "review") and (busy or (pending(panel) and seconds > 0))
   derive outdated = failed(panel) and current(panel) and panel.stamp != "" and !waiting
   task noticeWait when waiting and !late key=`${busy ? "answer" : "page"}/${tries}`
     after(releasing ? 20000 : 5000, noteWait)
   action noteWait
     late = true
-  state seconds = 0
   task countSeconds when releasing key=seconds
     after(1000, countSecond)
   action countSecond
     seconds = seconds + 1
   task settleSeconds when !releasing and seconds > 0
-    after(1, clearSeconds)
+    after(250, clearSeconds)
   action clearSeconds
     seconds = 0
   task settleWait when late and !waiting
@@ -543,7 +543,7 @@ component Designer
   derive canSave = outcome == "allowed" or outcome == "blocked"
   derive warning = error or outcome == "blocked" or outcome == "earlier" or outcome == "changed"
   derive counting = releasing and panel.section == "releases" and !discarding and panel.controls.length > 0
-  derive nearby = panel.section == "releases" and error and notice != "" and !busy and !discarding and panel.controls.length > 0
+  derive nearby = panel.section == "releases" and error and notice != "" and !busy and !releasing and !discarding and panel.controls.length > 0
   derive actions = panel.controls.filter(c => c.id != "try" and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
   derive primaryId = discarding or doubted ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
   derive exporting = displayed.filter(v => v.key == "exportText").length > 0
@@ -1193,7 +1193,7 @@ component Designer
                             ReleaseStop(reasons=(match first(panel.stories.filter(s => s.locale == locale)) { case some(told) => told.stops, case none => [] }), busy=busy, keep=keepDraft, publish=run("publish"))
                           row flex-wrap="wrap" gap=9 align-items="center"
                             for ctl in actions.filter(c => !discarding and !doubted and !running and (!flowing or !["trace", "keep", "cases"].includes(c.id)) and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or c.id != "discard")) key=ctl.id
-                              button class=StudioPress press=press(ctl.id) disabled=(busy or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
+                              button class=StudioPress press=press(ctl.id) disabled=(busy or releasing or (hasIntent and !current(sentence)) or (ontology and modified and (ctl.id == "check" or ctl.id == "admit"))) background-color=(ctl.id == primaryId and !trying ? "action.fill" : "surface.island")
                                 color=(ctl.id == primaryId and !trying ? "action.text" : ctl.tone == "danger" ? "ink.rose" : "ink.primary") id=("studio-do-" + ctl.id) testId=("studio-action-" + ctl.id)
                                 text (ontology ? modelCommand(ctl.label) : panel.section == "rules" ? ruleTerm(ctl.label) : ctl.label) overflow-wrap="anywhere"
                             if modified and !leaving and !strayed and !discarding and !doubted and (!trying or settingsOpen) and !ruling
