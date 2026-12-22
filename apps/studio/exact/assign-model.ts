@@ -15,7 +15,7 @@ export const AssignSpecSchema = Schema.Struct({
   actions: Schema.Struct({ send: Name, publish: Name, giveBack: Name }),
 })
 export type AssignSpec = typeof AssignSpecSchema.Type
-export type GeneratedAssign = Omit<AssignSpec, "label"> & { label: string; domain: string; can: AssignStep[]; seesPay: boolean }
+export type GeneratedAssign = Omit<AssignSpec, "label"> & { label: string; domain: string; can: AssignStep[]; decides: string; seesPay: boolean }
 
 const shapes = {
   site: { name: "text", calendar: "list", shifts: "list", skill_names: "list", rest: "int", night_shift: "int", most: "list", nights: "list", skills: "list", away: "list", offs: "list" },
@@ -38,10 +38,10 @@ export function projectAssign(spec: AssignSpec, objects: ReadonlyMap<string, Gen
     if (!action || action.bindings.some(binding => binding.mode !== "pin") || action.bindings.map(binding => binding.name).sort().join() !== pins[step].join() ||
       action.input.map(input => input.key).sort().join() !== inputs[step].join()) throw broken("an action for " + step)
   }
-  return { ...spec, label, domain: spec.week.split(".")[0]!, can: [...steps], seesPay: false }
+  return { ...spec, label, domain: spec.week.split(".")[0]!, can: [...steps], decides: "", seesPay: false }
 }
 
 export const readableAssigns = (items: readonly GeneratedAssign[], reads: ReadonlySet<string>, actions: readonly GeneratedAction[], objects: readonly GeneratedObject[]) =>
   items.filter(item => [item.site, item.week, item.person, item.wish, item.pay].every(object => reads.has(object)))
-    .map(item => ({ ...item, can: steps.filter(step => actions.some(action => action.id === item.actions[step])),
+    .map(item => ({ ...item, can: steps.filter(step => actions.some(action => action.id === item.actions[step])), decides: actions.find(action => action.id === item.actions.publish)?.label ?? "",
       seesPay: objects.find(object => object.type === item.pay)?.fields.some(field => field.key === "hourly_minor" && field.revealable === true) === true }))
