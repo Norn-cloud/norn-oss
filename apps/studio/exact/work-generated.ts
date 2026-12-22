@@ -334,7 +334,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const trend = detailTrend(object, row, own, (item, field) => currencyIn(field, item.values), locale)
   const lead = object.detail.lead ? object.fields.find(field => field.key === object.detail.lead) : money_(object)
   const leadText = lead ? cellText(lead, row.values[lead.key], row.values, locale) : ""
-  const main = lead && leadText ? tally(lead, leadText, locale) : { label: "", text: "" }
+  const main = lead ? tally(lead, leadText, locale) : { label: "", text: "" }
   const steps = detailSteps(object, state, events, value => stateWord(object, value), locale)
   const started = events.filter(event => event.at).map(event => ({ id: event.id, label: event.title, at: event.at, shown: localDate(event.at.slice(0, 10), locale) }))
   const dates = steps.length ? emptyFigures.dates : detailDates(started, deadlines(typed, object, row, held, locale), context.clock?.asOf ?? new Date().toISOString(), locale)
@@ -726,8 +726,10 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
 }
 
 function tally(field: GeneratedField, text: string, locale?: string) {
-  const plural = /^[A-Z][a-z]+s$/.test(field.label) && !locale?.startsWith("ar")
-  return plural ? { label: "", text: text + " " + (text === "1" ? field.label.slice(0, -1) : field.label).toLowerCase() } : { label: field.label, text }
+  if (!text) return { label: "", text: "" }
+  const plural = /^[A-Z][a-z]*[a-rtv-z]s$/.test(field.label) && !locale?.startsWith("ar"), one = text === "1"
+  if (!plural || one && /(i|[sxz]|[cs]h)es$/.test(field.label)) return { label: field.label, text }
+  return { label: "", text: text + " " + (one ? field.label.slice(0, -1) : field.label).toLowerCase() }
 }
 
 function strange(action: GeneratedAction, held: Readonly<Record<string, CellRow["values"]>>, own: string | undefined, lookup: Lookup, actor: string) {
