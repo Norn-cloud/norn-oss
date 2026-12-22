@@ -69,7 +69,7 @@ async function ask(browser: Browser, link: Link, text: string) {
   if (typeof message !== "object" || message === null) return browser.close(1007, "not JSON")
   const { type, id, path, fields, since } = message
   if (type === "confirmed") return browser.data.upstream.send(JSON.stringify({ type }))
-  if (type === "unsubscribe") return browser.data.upstream.send(JSON.stringify({ type, id }))
+  if (type === "unsubscribe" || type === "catchUp") return browser.data.upstream.send(JSON.stringify({ type, id }))
   if (type === "subscribe" && typeof path === "string" && path.startsWith("/v1/")) {
     const target = new URL(path, "http://cell")
     const allowed = await browser.data.permits(target.pathname + target.search).catch(() => false)
