@@ -10,7 +10,7 @@ import { record, type Send } from "./work-session.ts"
 type Route = [pin: string, app: string, section: string, item: string, locale?: string]
 
 class Refused extends Error {
-  constructor(message: string, readonly field: string) { super(message) }
+  constructor(message: string, readonly field: string, readonly outcome: string) { super(message) }
 }
 
 class Unheard extends Error {}
@@ -55,7 +55,7 @@ async function request(send: Send,[pin,app,section,item,locale=""]: Route, chang
   const data: unknown = await response.json().catch(cause => { throw new Unheard("Studio did not answer.",{cause}) })
   await confirm()
   if (!record(data)) throw Error("Could not read the Studio response.")
-  if (!response.ok) throw new Refused(typeof data.message === "string" ? data.message : "The change could not be completed.",typeof data.field === "string" ? data.field : "")
+  if (!response.ok) throw new Refused(typeof data.message === "string" ? data.message : "The change could not be completed.",typeof data.field === "string" ? data.field : "",typeof data.outcome === "string" ? data.outcome : "")
   return data
 }
 
@@ -80,7 +80,7 @@ export async function studioEdit(send: Send,...args: [pin: string, app: string, 
     return {...data as Outcome,field:"",trace:(data as Outcome).trace ?? [],past:(data as Outcome).past ?? emptyPast()}
   } catch (error) {
     if (unheard(error)) throw error
-    return {ok:false,outcome:"",stopped:"",observed:"",checks:[],app,section,item,field:error instanceof Refused ? error.field : "",message:error instanceof Error ? error.message : "Check the connection and reload.",
+    return {ok:false,outcome:error instanceof Refused ? error.outcome : "",stopped:"",observed:"",checks:[],app,section,item,field:error instanceof Refused ? error.field : "",message:error instanceof Error ? error.message : "Check the connection and reload.",
       restart:false,lines:[],samples:[],trace:[],past:emptyPast()}
   }
 }

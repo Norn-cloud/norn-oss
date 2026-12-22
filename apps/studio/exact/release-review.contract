@@ -75,7 +75,7 @@ component ReviewPartRows
     open: action
     busy: bool
   view
-    column gap="space.md" min-width=0 role=(part.id == "failed" ? "alert" : "group") testId=("release-" + part.id)
+    column gap="space.md" min-width=0 role=(part.id == "failed" or part.id == "differs" ? "alert" : "group") testId=("release-" + part.id)
       text part.label font="type.strong" role="heading" aria-level=3
       for line in part.lines key=line.id
         ReviewLineRow(line=line, open=open, busy=busy)
@@ -108,7 +108,7 @@ component ReleaseReview
           ReviewLineRow(line=line, open=open, busy=busy)
         if story.more != ""
           text story.more font="type.row" color="ink.muted" overflow-wrap="anywhere"
-      for part in story.parts.filter(p => !leading(p.id)) key=part.id
+      for part in story.parts.filter(p => !leading(p.id) and (p.id != "differs" or !busy)) key=part.id
         ReviewPartRows(part=part, open=open, busy=busy)
 
 component ReleaseStop

@@ -71,6 +71,10 @@ const steps = localizeModel(projectModel(staged), Object.fromEntries(stages.map(
   .objects.find(object => object.type === "shop.StepEvent")
 none("A step does not use its record's Arabic stage names.", steps ? ["from_stage", "to_stage"].flatMap(key => stages.filter((stage, at) => steps.fields.find(field => field.key === key)?.values[stage] !== "مرحلة " + at).map(stage => key + "=" + stage)) : ["No steps"])
 
+const script = (file: string) => readFileSync(join(import.meta.dir, file), "utf8")
+const answers = [...script("studio-form-errors.ts").matchAll(/^  \w+: "(Not published\. [^"]+)",$/gm), ...script("studio-store.ts").matchAll(/new Outdated\("([^"]+)"\)/g)].map(match => match[1]!)
+none("An answer to publishing or checking has no Arabic.", answers.length < 6 ? ["Only " + answers.length + " answers found"] : answers.filter(text => /[A-Za-z]/.test(arabicText(text, noWords))))
+
 const studio = await sampleStudio()
 try {
   const words = panelWords(studio.project(), dir), english = new Set<string>(), moved = new Set<string>()
