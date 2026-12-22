@@ -32,13 +32,13 @@ export function resolveApps(project:Blueprint) {
 }
 
 export function projectionOf(app:AppDesign):AppProjection {
-  const {name,kind,model,nativeLabel,bindings,history,...page}=app
+  const {name,kind,model,nativeLabel,bindings,history,independentOf,...page}=app
   return page
 }
 
 export function objectOf(app:AppDesign):CompanyObject {
-  const {source,name,kind,model,nativeLabel,bindings,history}=app
-  return {source,name,kind,model,bindings,...(history===undefined?{}:{history}),...(nativeLabel?{nativeLabel}:{})}
+  const {source,name,kind,model,nativeLabel,bindings,history,independentOf}=app
+  return {source,name,kind,model,bindings,...(independentOf?{independentOf}:{}),...(history===undefined?{}:{history}),...(nativeLabel?{nativeLabel}:{})}
 }
 
 export function addObject(project:Blueprint,app:CompanyObject,reuse:ReadonlyMap<string,string>=new Map()) {

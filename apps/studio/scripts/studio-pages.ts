@@ -1,15 +1,16 @@
 import ts from "typescript"
-import { addDesign, addObject, projectionOf, resolveApp } from "./studio-ontology.ts"
+import { addDesign, addObject, companyObject, projectionOf, resolveApp } from "./studio-ontology.ts"
 import { appIcon, type AppDesign } from "../exact/blueprint.ts"
 import type { WorkDestination } from "../exact/work-pages.ts"
 import { choice, directions, entry, fieldValue, names, option, options, quantity, type Active, type Context, type Form } from "./studio-form.ts"
 import { appIcons, designFor, makeDesign, makeObject, rolesOf, safeName } from "./studio-project.ts"
 import { objectGrants } from "./studio-permissions.ts"
+import { recordSeparation } from "./studio-reuse.ts"
 import { starterModel } from "./model-source.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
-import { pageActions, typedSource } from "./studio-compile.ts"
+import { pageActions, typedSource, type RecordMatch } from "./studio-compile.ts"
 
-export function apps(f: Form, ctx:Context) {
+export function apps(f: Form, ctx:Context, matches:RecordMatch[]) {
   const {project,editor,dir}=ctx
   const available=studioPacks(dir).filter(pack=>!project.objects.some(object=>object.source===pack.object.source))
   const templates = [
@@ -58,6 +59,7 @@ export function apps(f: Form, ctx:Context) {
       project.apps.push(projectionOf(app))
       return {app:app.id,section:"page",item:"@",message:app.title+" now uses "+object.name+"."}
     })
+    recordSeparation(f,project,object,matches)
     return
   }
   if (key==="+domains") {
@@ -154,8 +156,8 @@ export function page(f: Form, {app,dir}: Active) {
   })
 }
 
-export function definitions(f: Form, {app,dir}: Active) {
-  const code = typedSource(dir,app)
+export function definitions(f: Form, {app,dir,project}: Active) {
+  const code = typedSource(dir,companyObject(project,app.source))
   const source = ts.createSourceFile("model.norn.ts",code,ts.ScriptTarget.Latest)
   const items = source.statements.flatMap(node => {
     if (!ts.isVariableStatement(node)) return []

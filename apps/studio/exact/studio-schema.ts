@@ -114,7 +114,8 @@ export type LegacyBlueprint = Mutable<typeof LegacyBlueprintSchema.Type>
 
 export const AppProjectionSchema = Schema.Struct({...projectionFields,source:Text})
 export type AppProjection = Mutable<typeof AppProjectionSchema.Type>
-export const CompanyObjectSchema = Schema.Struct({source:Text,name:Text,nativeLabel:Schema.optional(Text),kind:Kind,history:Schema.optional(Bool),model:RecordModelSchema,bindings:Schema.Record(Text,Text)})
+export const CompanyObjectSchema = Schema.Struct({source:Text,name:Text,nativeLabel:Schema.optional(Text),kind:Kind,history:Schema.optional(Bool),
+  independentOf:Schema.optional(Schema.Struct({source:Text,reason:Text})),model:RecordModelSchema,bindings:Schema.Record(Text,Text)})
 export type CompanyObject = Mutable<typeof CompanyObjectSchema.Type>
 export const CompanyDutySchema = Schema.Struct({id:Text,label:Text})
 export type CompanyDuty = Mutable<typeof CompanyDutySchema.Type>

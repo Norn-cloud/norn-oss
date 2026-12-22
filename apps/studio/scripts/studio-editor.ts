@@ -229,7 +229,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,()=>store.compilation(project))
   else if (section === "test") preview(f,ctx,host)
-  else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
+  else if (section === "transfer") reuse(f,ctx,app,store)
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,workflow:modelWorkflow,roles:modelRoles,groups,people,grants:dutyGrid,source:definitions}
     const show = forms[section as keyof typeof forms]
@@ -260,7 +260,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       ...app.model.steps.map(step => ({id:step.key,kind:"step",flag:step.independent})),
       {id:panel.item,kind:"current",flag:false},
     ]
-  } else apps(f,ctx)
+  } else apps(f,ctx,store.recordMatches(editor.id,stamp))
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     if (expected !== stamp || !await host.current()) throw Error("This draft or your access changed. Reload before continuing.")
