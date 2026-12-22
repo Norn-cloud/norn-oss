@@ -6,6 +6,7 @@ use crate::engine::{SqlEngine, SqlRow, params};
 use crate::error::CellError;
 use crate::history::FactSnapshot;
 use crate::read::{HostReader, ObjectRecord, to_i64};
+use crate::record_vouch::{Commitment, Vouched, WrittenRow};
 use crate::system::{DEFINITION_ACTIVE, DEFINITION_VERSION, FACT_VALUES, VERSIONS};
 use crate::{HostStore, MAIN_WORLD, Receipt};
 
@@ -15,31 +16,36 @@ const SHAPES: usize = 1_024;
 const PROVE_RECORDS: usize = 32;
 const PROVE_WINDOW: usize = 1_024;
 
-type Digest = [u8; 32];
-
-fn digest(commitment: &str) -> Option<Digest> {
-    hex::decode(commitment).ok()?.try_into().ok()
+fn commitment(text: &str) -> Option<Commitment> {
+    let bytes: [u8; 32] = hex::decode(text).ok()?.try_into().ok()?;
+    let mut words = bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|word| u64::from_be_bytes(*word));
+    Some(Commitment {
+        words: (words.next()?, words.next()?, words.next()?, words.next()?),
+    })
 }
 
-#[derive(Debug)]
-pub(crate) struct ReceiptProof(Digest);
-
-impl ReceiptProof {
-    pub(crate) fn issue(
-        snapshot: &FactSnapshot,
-        commitment: &str,
-        receipt: &Receipt,
-    ) -> Option<Self> {
-        (receipt.body.world == snapshot.world
-            && receipt.body.written.iter().any(|row| {
-                row.object_type == snapshot.object_type
-                    && row.key == snapshot.key
-                    && row.version == snapshot.version
-                    && row.snapshot_sha256.as_deref() == Some(commitment)
-            }))
-        .then(|| digest(commitment).map(Self))
-        .flatten()
-    }
+pub(crate) fn vouch(snapshot: &FactSnapshot, stored: &str, receipt: &Receipt) -> Option<Vouched> {
+    let stored = WrittenRow {
+        world: &snapshot.world,
+        object_type: &snapshot.object_type,
+        id: &snapshot.key,
+        version: snapshot.version,
+        commitment: commitment(stored)?,
+    };
+    receipt.body.written.iter().find_map(|row| {
+        let receipted = WrittenRow {
+            world: &receipt.body.world,
+            object_type: &row.object_type,
+            id: &row.key,
+            version: row.version,
+            commitment: commitment(row.snapshot_sha256.as_deref()?)?,
+        };
+        Vouched::by_receipt(stored, receipted)
+    })
 }
 
 #[derive(Debug)]
@@ -64,8 +70,8 @@ pub(crate) struct RecordProofs {
     external: Option<u64>,
     model_hash: String,
     releases: Vec<String>,
-    shapes: BTreeMap<(String, usize), Shape>,
-    proven: BTreeMap<Digest, usize>,
+    shapes: BTreeMap<(String, u16), Shape>,
+    proven: BTreeMap<u64, (Vouched, u16)>,
     walk: Walk,
 }
 
@@ -88,25 +94,31 @@ impl RecordProofs {
         self.external.is_some() && self.model_hash == model_hash
     }
 
-    fn shape(&self, object_type: &str, commitment: &str) -> Option<(&str, &Shape)> {
-        let release = *self.proven.get(&digest(commitment)?)?;
-        let shape = self.shapes.get(&(object_type.to_owned(), release))?;
-        Some((self.releases.get(release)?, shape))
+    fn known(&self, object_type: &str, stored: Commitment) -> Option<(&Vouched, &str, &Shape)> {
+        let (vouched, release) = self.proven.get(&stored.words.0)?;
+        let shape = self.shapes.get(&(object_type.to_owned(), *release))?;
+        Some((vouched, self.releases.get(usize::from(*release))?, shape))
     }
 
-    fn remember(&mut self, proof: &ReceiptProof, snapshot: FactSnapshot, shape: Shape) {
+    fn remember(
+        &mut self,
+        (stored, vouched): (Commitment, Vouched),
+        snapshot: FactSnapshot,
+        shape: Shape,
+    ) {
         let known = self
             .releases
             .iter()
             .position(|hash| *hash == snapshot.model_hash);
-        let release = match known {
-            Some(at) => at,
-            None if self.releases.len() < RELEASES => {
-                self.releases.push(snapshot.model_hash);
-                self.releases.len().saturating_sub(1)
-            }
-            None => return,
+        let Ok(release) = u16::try_from(known.unwrap_or(self.releases.len())) else {
+            return;
         };
+        if known.is_none() {
+            if self.releases.len() >= RELEASES {
+                return;
+            }
+            self.releases.push(snapshot.model_hash);
+        }
         let key = (snapshot.object_type, release);
         if self.proven.len() >= PROVEN_RECORDS
             || (self.shapes.len() >= SHAPES && !self.shapes.contains_key(&key))
@@ -114,7 +126,7 @@ impl RecordProofs {
             return;
         }
         self.shapes.insert(key, shape);
-        self.proven.insert(proof.0, release);
+        self.proven.insert(stored.words.0, (vouched, release));
     }
 }
 
@@ -133,16 +145,16 @@ impl<E: SqlEngine> HostReader<'_, E> {
         &self,
         world: &str,
         record: &ObjectRecord,
-        commitment: &str,
+        stored: &str,
     ) -> Result<bool, CellError> {
-        let Some(proofs) = self.record_proofs else {
+        let (Some(proofs), Some(stored)) = (self.record_proofs, commitment(stored)) else {
             return Ok(false);
         };
         let proofs = proofs.borrow();
         if !proofs.serves(self.model.model_hash()) {
             return Ok(false);
         }
-        let Some((model_hash, shape)) = proofs.shape(&record.object_type, commitment) else {
+        let Some((vouched, model_hash, shape)) = proofs.known(&record.object_type, stored) else {
             return Ok(false);
         };
         if shape.columns != record.values.len()
@@ -158,20 +170,27 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .iter()
             .filter(|(name, _)| !shape.added.contains_key(*name))
             .collect();
-        Ok(self.snapshot_hash_under(world, record, model_hash, prior)? == commitment)
+        let live = self.snapshot_hash_under(world, record, model_hash, prior)?;
+        let Some(live) = commitment(&live) else {
+            return Ok(false);
+        };
+        Ok(Vouched::admits(vouched, stored, live))
     }
 
     pub(crate) fn remember_record(
         &self,
-        proof: Option<ReceiptProof>,
+        stored: &str,
+        vouched: Option<Vouched>,
         snapshot: FactSnapshot,
         added: BTreeMap<String, Value>,
         columns: usize,
     ) {
-        if let (Some(proofs), Some(proof)) = (self.record_proofs, proof) {
+        if let (Some(proofs), Some(stored), Some(vouched)) =
+            (self.record_proofs, commitment(stored), vouched)
+        {
             let mut proofs = proofs.borrow_mut();
             if proofs.serves(self.model.model_hash()) {
-                proofs.remember(&proof, snapshot, Shape { columns, added });
+                proofs.remember((stored, vouched), snapshot, Shape { columns, added });
             }
         }
     }
@@ -191,6 +210,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
         root: &str,
         after: &str,
     ) -> Result<(Vec<String>, Option<String>), CellError> {
+        if crate::history_selection::storage_root(root, self.model.chain(root)?) != Some(root) {
+            return Err(CellError::UnknownObjectType(root.to_owned()));
+        }
         let rows = self.conn.query(
             &format!(
                 r#"SELECT v.id, fv.commit_seq < (SELECT d.commit_seq FROM "{DEFINITION_ACTIVE}" AS a
@@ -256,12 +278,9 @@ impl<E: SqlEngine> HostStore<E> {
                     reader.classified_records(MAIN_WORLD, &records.iter().collect::<Vec<_>>())?;
                 Ok(next)
             });
-        let next = match proved {
-            Ok(next) => next.map(|id| (root.clone(), id)),
-            Err(error) => {
-                tracing::warn!(object_type = %root, %error, "left older records to be proven when read");
-                None
-            }
+        let (next, failed) = match proved {
+            Ok(next) => (next.map(|id| (root.clone(), id)), None),
+            Err(error) => (None, Some(error)),
         };
         let mut proofs = self.record_proofs.borrow_mut();
         proofs.walk = if proofs.proven.len() >= PROVEN_RECORDS {
@@ -274,6 +293,6 @@ impl<E: SqlEngine> HostStore<E> {
             })
             .map_or(Walk::Done, |(root, id)| Walk::After { root, id })
         };
-        Ok(!matches!(proofs.walk, Walk::Done))
+        failed.map_or_else(|| Ok(!matches!(proofs.walk, Walk::Done)), Err)
     }
 }

@@ -31,6 +31,7 @@ CALLER = "crates/norn-api/src/privacy/read_binding.rs"
 VISIBILITY = "crates/norn-api/src/privacy/row_visibility.rs"
 PROJECTION = "crates/norn-api/src/privacy/projection_core.rs"
 STORE = "crates/norn-cell/src/marking_evidence.rs"
+VOUCH = "crates/norn-cell/src/record_vouch.rs"
 SUBJECTS = "crates/norn-cell/src/review_subjects.rs"
 FUEL = "crates/norn-core/src/fuel_core.rs"
 VERSION_HANDOFF = "verification/engine/version_handoff.rs"
@@ -586,6 +587,18 @@ CONTROLS = [
      "scope == stored_scope", "true"),
     ("ignore-marking-subject", "information-flow", STORE, "same_slot",
      "subject == slot_subject", "true"),
+    ("reuse-another-record", "information-flow", VOUCH, "admits",
+     "same_commitment(self.commitment, stored)", "true"),
+    ("reuse-after-a-change", "information-flow", VOUCH, "admits",
+     "same_commitment(live, stored)", "true"),
+    ("never-reuse-a-proof", "progress", VOUCH, "admits",
+     "same_commitment(self.commitment, stored)", "false"),
+    ("vouch-for-an-unreceipted-value", "information-flow", VOUCH, "by_receipt",
+     "same_commitment(stored.commitment, receipted.commitment)", "true"),
+    ("vouch-for-another-version", "information-flow", VOUCH, "by_receipt",
+     "stored.version == receipted.version", "true"),
+    ("vouch-for-another-id", "information-flow", VOUCH, "by_receipt",
+     "stored.id == receipted.id", "true"),
     ("accept-another-version", "information-flow", STORE, "accept_slot",
      "if version != self.version", "if false"),
     ("accept-excess-slots", "information-flow", STORE, "accept_slot",

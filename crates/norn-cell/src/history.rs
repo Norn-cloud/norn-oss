@@ -10,7 +10,7 @@ use crate::error::CellError;
 use crate::export::ExportRecord;
 use crate::export_journal::{ConsumedInput, JournalObservation, JournalTimer};
 use crate::read::{HostReader, LedgerEntry, ObjectRecord, to_i64, to_u64};
-use crate::record_proof::ReceiptProof;
+use crate::record_proof::vouch;
 use crate::system::{FACT_VALUES, RECEIPT, RUN};
 use crate::{HostStore, Receipt};
 
@@ -153,10 +153,9 @@ impl<E: SqlEngine> HostReader<'_, E> {
             }
             added.insert(name.to_owned(), expected);
         }
-        let proof = receipt
-            .and_then(|receipt| ReceiptProof::issue(&snapshot, commitment, receipt.as_ref()));
+        let vouched = receipt.and_then(|receipt| vouch(&snapshot, commitment, &receipt));
         let columns = columns.len();
-        self.remember_record(proof, snapshot, added, columns);
+        self.remember_record(commitment, vouched, snapshot, added, columns);
         Ok(true)
     }
 }
