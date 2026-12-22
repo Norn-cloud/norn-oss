@@ -443,8 +443,12 @@ function listedOf(model: MemberModel, object: GeneratedObject, row: CellRow, hel
   const { list } = object.detail, from = list && model.objects.find(item => item.type === list.object), page = from ? pageOf(model, from.type) : ""
   const state = from?.fields.find(field => field.key === list?.field), note = from?.fields.find(field => field.key === list?.note), own = list && row.values[list.from]
   if (!list || !from || !page || !state || !note || !own) return noLines
+  const said = (item: CellRow) => [cellText(note, item.values[note.key], item.values, locale), ...(list.numbers ?? []).flatMap(key => {
+    const field = from.fields.find(entry => entry.key === key), text = field && cellText(field, item.values[key], item.values, locale)
+    return text ? [field.label + " " + (/^(ar|fa|he|ur)(-|$)/i.test(locale) ? "\u2068" + text + "\u2069" : text)] : []
+  })].filter(Boolean).join(" · ")
   const items = held(from.type).filter(item => item.values[list.by] === own && item.values[list.field] === list.value).sort((a, b) => a.id < b.id ? -1 : 1).map((item): DetailLine =>
-    ({ id: item.id, title: titleOf(from, item), code: "", status: "", tone: "", note: cellText(note, item.values[note.key], item.values, locale), amount: "" }))
+    ({ id: item.id, title: titleOf(from, item), code: "", status: "", tone: "", note: said(item), amount: "" }))
   return { label: cellText(state, list.value, {}, locale), page, count: items.length, items: items.slice(0, detailLimits.lines), more: items.slice(detailLimits.lines, detailLimits.lines + detailLimits.more) }
 }
 

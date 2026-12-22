@@ -151,7 +151,7 @@ export const AppletSpecSchema = Schema.Struct({
       icons: Schema.optionalKey(Schema.Record(Field, Label)),
       trend: Schema.optionalKey(Schema.Struct({ field: Field, by: Field })),
       compare: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(2), Schema.isMaxLength(4))),
-      list: Schema.optionalKey(Schema.Struct({ object: Name, by: Field, from: Field, field: Field, value: Label, note: Field })),
+      list: Schema.optionalKey(Schema.Struct({ object: Name, by: Field, from: Field, field: Field, value: Label, note: Field, numbers: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(2))) })),
       quiet: Schema.optionalKey(Schema.Array(Field).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimits.facts))),
       running: Schema.optionalKey(Schema.Struct({ field: Field, states: Schema.Record(Schema.String, Schema.Struct({ since: Field, seconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })), late: Schema.String })) })),
     })),
@@ -899,7 +899,7 @@ function fittedObject(type: string, item: ObjectSpec, object: GeneratedObject, o
     if (trend && ![trend.field, trend.by].every(open)) delete detail.trend
     if (compare && !compare.every(open)) delete detail.compare
     if (list) {
-      const from = objects.get(list.object), told = new Map(from?.fields.map(field => [field.key, field])), keys = [list.by, list.field, list.note], own = fields.get(list.from)
+      const from = objects.get(list.object), told = new Map(from?.fields.map(field => [field.key, field])), keys = [list.by, list.field, list.note, ...list.numbers ?? []], own = fields.get(list.from)
       if (!own || own.marking || keys.some(key => !told.has(key)) || !enumValues(told.get(list.field)!.type).includes(list.value)) {
         refuse(Error("The applet cannot list " + list.object + " on " + type))
         delete detail.list
