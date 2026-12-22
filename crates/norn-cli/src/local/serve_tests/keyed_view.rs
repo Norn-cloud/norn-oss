@@ -42,6 +42,26 @@ fn run_with(
     source: &str,
     check: impl FnOnce(&dyn Fn(&str, &str, &str, u16) -> Test<Value>) -> Test,
 ) -> Test {
+    serve(source, |call| {
+        for index in 0..=2 {
+            call(
+                "clerk",
+                "/v2/actions/archive.insert",
+                Q_DEV,
+                &insert(index),
+                200,
+            )?;
+        }
+        check(&|role, path, body, status| call(role, path, Q_DEV, body, status))?;
+        call("clerk", LOOKUP, "orgId=other&environmentId=dev", KEY, 403)?;
+        Ok(())
+    })
+}
+
+fn serve(
+    source: &str,
+    check: impl FnOnce(&dyn Fn(&str, &str, &str, &str, u16) -> Test<Value>) -> Test,
+) -> Test {
     let issuer = TestHostIssuer::from_seed([8_u8; 32], "lookup");
     let jwks = spawn_jwks_server(issuer.jwks_json())?;
     let host = HostTokens::new(jwks.url.clone(), ISSUER.into(), HOST_AUDIENCE.into())?
@@ -65,28 +85,49 @@ fn run_with(
         None,
     )
     .map_err(boot_err)?;
-    let call = |role: &str, path: &str, body: &str, status: u16| -> Test<Value> {
+    let call = |role: &str, path: &str, query: &str, body: &str, status: u16| -> Test<Value> {
         let auth = signed(&issuer, role)?;
         let verb = if body.is_empty() { "GET" } else { "POST" };
-        let request = make_request(verb, path, Q_DEV, &[("authorization", &auth)], body);
+        let request = make_request(verb, path, query, &[("authorization", &auth)], body);
         let response = dispatch_serve(&cell, &state, &request);
         assert_eq!(response.status, status, "{role} {path}: {}", response.body);
         Ok(serde_json::from_str(&response.body)?)
     };
-    for index in 0..=2 {
-        call("clerk", "/v2/actions/archive.insert", &insert(index), 200)?;
-    }
-    check(&call)?;
-    let bearer = signed(&issuer, "clerk")?;
-    let wrong_scope = make_request(
-        "POST",
-        LOOKUP,
-        "orgId=other&environmentId=dev",
-        &[("authorization", &bearer)],
-        KEY,
+    check(&call)
+}
+
+#[test]
+fn capability_and_snapshot_routes_enforce_the_mandate() -> Test {
+    let source = format!(
+        "{}{}",
+        include_str!("../../../tests/fixtures/decision_basis.ts.txt"),
+        r#"
+export const issue = Norn.action(d, { id: "issue", produces: { mandate: Mandate }, decide: (ctx) => ({ write: { mandate: { company_id: "north", branch_id: "east", principal_id: ctx.actor.id, action_id: "ops.finish", grant_state: ctx.input.state, valid_from: "2020-01-01", valid_until: "2099-01-01" } } }) })
+"#
     );
-    assert_eq!(dispatch_serve(&cell, &state, &wrong_scope).status, 403);
-    Ok(())
+    serve(&source, |call| {
+        let run = |action: &str, body: &Value, status| {
+            let path = format!("/v2/actions/ops.{action}");
+            call("staff", &path, Q_DEV, &body.to_string(), status)
+        };
+        run(
+            "create",
+            &json!({"ids": {"entry": "e1"}, "input": {"company": "north", "branch": "east"}, "idempotencyKey": "e1"}),
+            200,
+        )?;
+        for (state, decision, status) in [("active", "allow", 200), ("revoked", "deny", 403)] {
+            run(
+                "issue",
+                &json!({"ids": {"mandate": state}, "input": {"state": state}, "idempotencyKey": state}),
+                200,
+            )?;
+            let finish = json!({"ids": {"entry": "e1", "mandate": state}, "input": {}, "idempotencyKey": "finish"});
+            let token = run("finish/capability", &finish, 200)?;
+            assert_eq!(token.pointer("/claims/decision"), Some(&json!(decision)));
+            run("finish/snapshot", &finish, status)?;
+        }
+        Ok(())
+    })
 }
 
 #[test]
