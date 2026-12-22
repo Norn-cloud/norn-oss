@@ -1168,18 +1168,25 @@ component SpaceRail
     panels: string
   resource writing = exactPage() as shape Writing
   state choosing = false
+  state step = 0
   derive term = query.toLowerCase()
   derive destinations = pins.filter(app => appName(app).toLowerCase().includes(term))
   derive open = openApp(pins, destination)
   derive slots = tileSlots(pins, open, 8)
   derive matches = query == "" ? [] : foundPages(pins, items).filter(item => navTerm(item.label, item.owner).toLowerCase().includes(term))
   derive tile = tileWidth(slots.map(app => appName(app)))
+  derive count = destinations.length + matches.length
+  derive aimed = min(query == "" ? step - 1 : step, count - 1)
+  derive visible = matches.some(item => item.id == selected)
+  action find(value: string)
+    step = 0
+    search(value)
   action jump
     if narrow
       toggleRail()
     focus(`jump-${space}`)
   action clearSearch
-    search("")
+    find("")
     jump()
   action openPage(id: string)
     search("")
@@ -1201,7 +1208,26 @@ component SpaceRail
       toggleRail()
     if !choosing
       focus(`jump-${space}`)
+    step = 0
     choosing = !choosing
+  action findKey(k: string, e: KeyboardEvent)
+    if !e.isComposing and (choosing or query != "") and count > 0
+      if k == "ArrowDown" or k == "ArrowUp"
+        preventDefault()
+        let next = k == "ArrowDown" ? min(step + 1, query == "" ? count : count - 1) : max(step - 1, 0)
+        step = next
+        scrollIntoView(`found-${space}-${query == "" ? next - 1 : next}`, block="nearest")
+      else if k == "Enter" and aimed >= 0
+        preventDefault()
+        match destinations.at(aimed)
+          case some(app)
+            openTile(app.id, app.home)
+          case none
+            match matches.at(aimed - destinations.length)
+              case some(item)
+                openPage(item.id)
+              case none
+                search("")
   action resizeRail
     search("")
     choosing = false
@@ -1223,7 +1249,8 @@ component SpaceRail
           image glyph("search") class=IconControl color="space.caption" aria-hidden=true
       else
         row position="relative" height="rail.row" margin="0 2px" align-items="center" testId=`search-shell-${space}`
-          input id=`jump-${space}` value=query input=search placeholder=(choosing ? t("Find an app") : t("Search")) aria-label=(choosing ? t("Find an app") : t("Search workspace"))
+          input id=`jump-${space}` value=query input=find key=findKey placeholder=(choosing ? t("Find an app") : t("Search")) aria-label=(choosing ? t("Find an app") : t("Search workspace"))
+            role="combobox" autocomplete="off" aria-expanded=(choosing or query != "") aria-controls=`found-${space}` aria-activedescendant=(aimed >= 0 ? `found-${space}-${aimed}` : "")
             class=TextField width="100%" height="100%" padding-inline-start=36 padding-inline-end=58 border-radius="rail.radius" border-color="transparent" background-color="rail.wash"
             ::placeholder
               color="space.caption"
@@ -1265,24 +1292,28 @@ component SpaceRail
               if choosing
                 button class=RailAction press=browseSpaces aria-label=t("Back to pages") padding="0 3px"
                   text t("Done") font="type.meta" color="space.caption"
-            for app in destinations key=app.id
-              button class=RailView press=openTile(app.id, app.home) testId=`app-${space}-${app.id}` aria-label=appName(app) aria-current=(open == app.id ? "true" : "false")
-                height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
-                background-color=(open == app.id ? "rail.current" : "transparent") box-shadow=(open == app.id ? "shadow.control" : "none")
-                PageMark(page=tileOf(app))
-                text appName(app) font="type.row" flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
-                if open == app.id
-                  image glyph("checkmark") class=IconSmall color="space.caption" aria-hidden=true
+            if count > 0
+              column id=`found-${space}` role="listbox" aria-label=(choosing ? t("Apps") : t("Apps and pages")) gap="space.hair"
+                for app, at in destinations key=app.id
+                  button id=`found-${space}-${at}` class=RailView role="option" tabindex=-1 retainFocus=true press=openTile(app.id, app.home) testId=`app-${space}-${app.id}` aria-label=appName(app) aria-selected=(at == aimed) aria-current=(open == app.id ? "true" : "false")
+                    height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
+                    background-color=(at == aimed ? "rail.current" : "transparent") box-shadow=(at == aimed ? "shadow.control" : "none")
+                    PageMark(page=tileOf(app))
+                    text appName(app) font="type.row" flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
+                    if open == app.id and !visible
+                      image glyph("checkmark") class=IconSmall color="space.caption" aria-hidden=true
+                for item, at in matches key=item.id
+                  button id=`found-${space}-${destinations.length + at}` class=RailView role="option" tabindex=-1 retainFocus=true press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=foundName(pins, item) aria-selected=(destinations.length + at == aimed) aria-current=(selected == item.id ? "page" : "false")
+                    height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
+                    background-color=(destinations.length + at == aimed ? "rail.current" : "transparent") box-shadow=(destinations.length + at == aimed ? "shadow.control" : "none")
+                    PageMark(page=item)
+                    text navTerm(item.label, item.owner) font="type.row" flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
+                    if appOf(pins, item) != ""
+                      text appOf(pins, item) font="type.meta" color="space.caption" text-align="end" max-width="45%" min-width=0 overflow-wrap="anywhere"
+                    if selected == item.id
+                      image glyph("checkmark") class=IconSmall color="space.caption" aria-hidden=true
             if destinations.length == 0 and choosing
               text t("No matches") font="type.meta" color="space.caption" padding=10
-          for item in matches key=item.id
-            button class=RailView press=openPage(item.id) testId=`page-${space}-${item.id}` aria-label=foundName(pins, item) aria-current=(selected == item.id ? "page" : "false")
-              height="auto" min-height="rail.row" box-sizing="border-box" padding-top="space.sm" padding-bottom="space.sm"
-              background-color=(selected == item.id ? "rail.current" : "transparent") box-shadow=(selected == item.id ? "shadow.control" : "none")
-              PageMark(page=item)
-              text navTerm(item.label, item.owner) font=(selected == item.id ? "type.strong" : "type.row") flex=1 text-align="start" min-width=0 overflow-wrap="anywhere"
-              if appOf(pins, item) != ""
-                text appOf(pins, item) font="type.meta" color="space.caption" text-align="end" max-width="45%" min-width=0 overflow-wrap="anywhere"
       SpaceStrip(scope=space, spaces=spaces, space=space, pick=visit, panels=panels, narrow=narrow)
       column gap=5
         row flex-direction=(narrow ? "column" : "row") align-items="center" justify-content="center" padding=(narrow ? "0" : "4px 5px") border-radius="rail.radius" background-color=(narrow ? "transparent" : "rail.current") box-shadow=(narrow ? "none" : "shadow.control")
