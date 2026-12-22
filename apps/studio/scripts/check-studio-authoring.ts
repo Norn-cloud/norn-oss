@@ -508,7 +508,7 @@ async function setup(host: Host) {
   assert.equal((await alex.profile()).workApps.length,0)
   assert.equal((await sam.profile()).workApps.length,3)
   assert.equal((await sam.profile()).workHome,"@inbox")
-  assert.deepEqual(Object.keys((await sam.profile()).workApps[0]!).sort(),["accent","group","id","initialFilter","space","title","view"])
+  assert.deepEqual(Object.keys((await sam.profile()).workApps[0]!).sort(),["accent","id","initialFilter","space","title","view"])
   const samMe = await (await sam.send("/api/me",{})).json() as {workCatalog:WorkCatalog;operationPages:WorkPage[]}
   assert(!JSON.stringify(samMe).includes("Approve nine"))
   assert(!JSON.stringify(samMe).includes("Test only"))
