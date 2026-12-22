@@ -728,7 +728,8 @@ component WorkInbox
   derive active = inspecting != "" ? inspecting : firstGroup
   derive firstRow = match first(inboxes.filter(g => g.rows.length > 0 and g.plan == "")) { case some(g) => match first(g.rows) { case some(r) => r.id, case none => "" }, case none => "" }
   derive currentRow = selected != "" ? selected : firstRow
-  derive split = !compact and !failed(inboxes)
+  derive idle = current(inboxes) and message == "" and reviewing == "" and inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable or g.incoming > 0 or g.waiting > 0).length == 0
+  derive split = !compact and !failed(inboxes) and !idle
   action selectDefault
     if inspecting == ""
       inspecting = firstGroup
@@ -797,7 +798,13 @@ component WorkInbox
               if !current(inboxes)
                 WorkLoadingRows(label=t("Checking your work"), lead="groups")
               else
-                column padding="0 0 16px"
+                if idle and !compact
+                  column align-items="center" padding=28 gap="space.lg"
+                    row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.pill"
+                      image glyph("checkmark") class=IconLarge color="ink.emerald" aria-hidden=true
+                    text t("You’re caught up") font="type.stat" role="status" text-align="center"
+                    text t("Open an app to create a record or check previous work.") font="type.row" color="ink.muted" text-align="center"
+                column width="100%" max-width=(idle and !compact ? "72rem" : "none") align-self="center" padding="0 0 16px"
                   for inbox in inboxes key=inbox.id
                     AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
       if split or (compact and reviewing != "")
@@ -834,11 +841,6 @@ component WorkInbox
                           image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true
                           text t("Waiting for you") font="type.stat" role="status" text-align="center"
                           text t("Choose an item to open it.") font="type.row" color="ink.muted" text-align="center"
-                        else
-                          row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.pill"
-                            image glyph("checkmark") class=IconLarge color="ink.emerald" aria-hidden=true
-                          text t("You’re caught up") font="type.stat" role="status" text-align="center"
-                          text t("Open an app to create a record or check previous work.") font="type.row" color="ink.muted" text-align="center"
 
 component InboxNotice
   props
@@ -1253,7 +1255,7 @@ component WorkBoard
     focus("work-result")
     refresh board
     recount()
-  derive paned = !offline and shownView == "list-detail" and (!compact or showPane)
+  derive paned = !offline and !vacant and shownView == "list-detail" and (!compact or showPane)
   derive split = paned and !compact
   derive roomy = wide and !split
   derive stocked = ready and board.available and (board.all > 0 or board.incomplete)
@@ -1346,18 +1348,27 @@ component WorkBoard
                   view class=Rule
                 if query.trim().length > 200
                   text t("Use up to 200 characters to search.") role="alert" color="ink.rose" font="type.meta" padding="9px 17px"
-                if board.rows.length == 0
+                if vacant
+                  column gap="space.xl" align-items="flex-start" min-width=0 max-width=520 padding="space.xl"
+                    row width=42 height=42 border-radius="radius.island" align-items="center" justify-content="center" background-color="surface.well"
+                      image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
+                    text emptyText(board.emptyCode, board.empty) font="type.row" color="ink.muted" overflow-wrap="anywhere" role="status"
+                    if startHere
+                      row gap=9 align-items="center" flex-wrap="wrap"
+                        for offer in board.offers key=offer.id
+                          button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
+                            image glyph("plus") class=IconControl aria-hidden=true
+                            text offer.label overflow-wrap="anywhere"
+                        if board.imports
+                          button class=WorkButton press=pane("import")
+                            image glyph("document") class=IconControl aria-hidden=true
+                            text t("Import CSV")
+                else if board.rows.length == 0
                   column gap="space.lg" padding=20 align-items="flex-start"
-                    if compact or !vacant
-                      text (board.incomplete ? t("No matching records are visible in this partial result.") : emptyText(board.emptyCode, board.empty)) font="type.row" color="ink.muted" role="status"
+                    text (board.incomplete ? t("No matching records are visible in this partial result.") : emptyText(board.emptyCode, board.empty)) font="type.row" color="ink.muted" role="status"
                     if board.all > 0
                       button class=WorkButton press=chooseFilter("all")
                         text t("Show all records")
-                    else if startHere and compact
-                      for offer in board.offers key=offer.id
-                        button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
-                          image glyph("plus") class=IconControl aria-hidden=true
-                          text offer.label
                 else if shownView == "table"
                   RecordTable(columns=board.columns, rows=board.table, sortColumn=sortColumn, sortDescending=sortDown, selected=last, sort=sortTable, open=openRecord)
                 else if shownView == "board"
@@ -1393,7 +1404,7 @@ component WorkBoard
           else
             scroll flex=1 min-height=0 min-width=0 testId="work-scroll"
               column class=WorkCanvas
-                if mode != "create" and !vacant
+                if mode != "create"
                   row align-items="center" gap="space.lg"
                     text (mode == "import" or autoImport ? board.sampleImport ? t("Import sample records") : t("Import records") : t("Queue overview")) font="type.stat" role="heading" aria-level=2 flex=1
                     if mode != "" and !autoImport
@@ -1409,21 +1420,6 @@ component WorkBoard
                       text t("This action is no longer available.") font="type.row" role="alert"
                       button class=WorkButton press=clearMode align-self="flex-start"
                         text t("Back to queue")
-                else if vacant
-                  column gap="space.xl" align-items="flex-start" min-width=0 max-width=520 padding="18px 0"
-                    row width=42 height=42 border-radius="radius.island" align-items="center" justify-content="center" background-color="surface.well"
-                      image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
-                    text emptyText(board.emptyCode, board.empty) font="type.row" color="ink.muted" overflow-wrap="anywhere" role="status"
-                    if startHere
-                      row gap=9 align-items="center" flex-wrap="wrap"
-                        for offer in board.offers key=offer.id
-                          button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
-                            image glyph("plus") class=IconControl aria-hidden=true
-                            text offer.label overflow-wrap="anywhere"
-                        if board.imports
-                          button class=WorkButton press=pane("import")
-                            image glyph("document") class=IconControl aria-hidden=true
-                            text t("Import CSV")
                 else
                   WorkBlocks(blocks=board.blocks.filter(b => b.kind != "field"))
                   if board.metrics.length > 0
@@ -1627,9 +1623,9 @@ component WorkListLabel
           if aside != "" and reference != ""
             text ("· " + aside) class=WorkMuted flex=1 testId=`apart-${reference}` white-space="normal" overflow-wrap="anywhere"
           if reference != ""
-            text reference class=WorkMuted flex="0 1 auto" white-space="normal" overflow-wrap="anywhere" direction="ltr"
+            text reference class=WorkMuted flex=(reference.length > 24 ? "0 1 auto" : "none") white-space=(reference.length > 24 ? "normal" : "nowrap") overflow-wrap="anywhere" direction="ltr"
           else if aside != ""
-            text aside class=WorkMuted flex="0 1 auto" white-space="normal" overflow-wrap="anywhere"
+            text aside class=WorkMuted flex=(aside.length > 24 ? "0 1 auto" : "none") white-space=(aside.length > 24 ? "normal" : "nowrap") overflow-wrap="anywhere"
 
 component WorkRecordLabel
   props
