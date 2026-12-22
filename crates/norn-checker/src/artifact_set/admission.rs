@@ -179,7 +179,12 @@ impl<'a> SetPasses<'a> {
 
     fn markings(&self) -> Vec<Diagnostic> {
         self.observe.run(CheckPhase::Markings, || {
-            crate::markings::check_references(self.artifacts, self.context.base)
+            let mut findings = crate::markings::check_references(self.artifacts, self.context.base);
+            findings.extend(crate::policy_targets::check(
+                self.artifacts,
+                self.context.base,
+            ));
+            findings
         })
     }
 

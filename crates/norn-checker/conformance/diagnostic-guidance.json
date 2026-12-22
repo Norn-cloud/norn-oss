@@ -312,6 +312,10 @@
     "fix": "Include the referenced declaration at its exact required identity, kind and version in the effective definition set."
   },
   {
+    "code": "artifact_set.policy.built_in_target",
+    "fix": "Remove the rule. Built-in records are read only through the routes made for them; grant access to the object types your app declares."
+  },
+  {
     "code": "artifact_set.policy.principal_catalog_conflict",
     "fix": "Keep one definition of each principal catalog name across the access policies of the set and the installed base, at the type the set's access rules use that principal attribute at."
   },
