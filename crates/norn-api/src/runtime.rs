@@ -592,7 +592,10 @@ impl<E: SqlEngine> CellRuntime<E> {
             apply_definitions_internal(&self.host, scope, actor_id, body, now_ms, publication)
         })?;
         self.refresh_policies()?;
-        if let Some(replaced) = replaced {
+        let current = self.host.compiled_pack();
+        if let Some(replaced) = replaced
+            && !current.is_some_and(|pack| Arc::ptr_eq(&pack, &replaced))
+        {
             global_pack_registry().retire(&replaced);
         }
         Ok(applied)
