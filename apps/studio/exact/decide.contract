@@ -365,7 +365,7 @@ component DecidePage
                   text t("What can’t be broken?") font="type.section" role="heading" aria-level=2
                   PlanSlider(label=t("Most to spend this week"), unit=plan.currency, value=(spent < 0 ? plan.budgetAt : spent), low=plan.budgetLow, high=plan.budgetHigh, step=plan.budgetStep, shown=(budget == "" ? t("No limit") : `${budget} ${plan.currency}`), field=typed, hint=t("No limit"), wide=true, still=false, tid="decide-budget", slide=slideBudget, settle=settled, write=write, commit=spend)
                   if plan.budgetBad
-                    text t("Enter an amount like 5,000.") font="type.meta" color="ink.primary" role="alert"
+                    text t("Enter an amount of 0 or more, like 5,000.") font="type.meta" color="ink.primary" role="alert"
                   PlanCount(label=t("Past weeks fully served, at least"), unit=t("of {weeks}", weeks=plan.weeks), value=weeks, low=1, high=plan.weeks, counts=plan.counts, tid="decide-weeks", slide=slideWeeks, settle=settled)
                   if weeks * 2 == plan.weeks
                     text t("Starts at half of the last {weeks} weeks. It is only a starting point: set what you need.", weeks=plan.weeks) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-weeks-why"
@@ -388,6 +388,10 @@ component DecidePage
                   column class=Panel gap="space.md" role="status" testId="decide-unsure"
                     text t("The forecast isn’t good enough to plan from") font="type.stat" role="heading" aria-level=2
                     text t("On past weeks it was no better than repeating the week before, so no plan is shown.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                else if plan.budgetBad
+                  column class=Panel gap="space.md" role="status" testId="decide-badvalue"
+                    text t("No plan is shown until the amount is right") font="type.stat" role="heading" aria-level=2
+                    text t("Correct the most to spend this week, or clear it for no limit.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
                 else
                   column class=Panel gap="space.lg" testId=(ready ? "decide-answer" : "decide-nofit")
                     if ready
@@ -425,7 +429,7 @@ component DecidePage
                           else
                             text t("You can view this plan but not apply it") font="type.row" color="ink.muted" text-align="end" testId="decide-viewonly"
                           text t("Only the first day is applied now") font="type.meta" color="ink.muted" text-align="end"
-              if base.state != "unsure"
+              if base.state != "unsure" and !plan.budgetBad
                 column min-width=0 gap="space.lg" grid-row="2" grid-column="2"
                   @media (max-width: 1039px)
                     grid-row="3" grid-column="1"

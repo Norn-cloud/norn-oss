@@ -183,11 +183,13 @@ export function domainLabel(namespace: string) {
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "subject", "description"]
 
-function titleField(fields: GeneratedField[], key: string[], hint: string) {
+function titleField(fields: GeneratedField[], keys: string[][], hint: string) {
+  const key = keys[0] ?? []
   if (hint && fields.some(field => field.key === hint)) return hint
   const textual = fields.filter(field => field.type.kind === "text" && !field.marking && !field.technical)
   return titleKeys.find(name => textual.some(field => field.key === name)) ?? key.find(name => textual.some(field => field.key === name)) ??
-    textual.find(field => /(_ref|_code|reference|code)$/.test(field.key))?.key ?? textual[0]?.key ?? ""
+    textual.find(field => /(_ref|_code|reference|code)$/.test(field.key))?.key ?? textual[0]?.key ??
+    fields.find(field => field.type.kind === "date" && !field.marking && keys.some(parts => parts.length === 1 && parts[0] === field.key))?.key ?? ""
 }
 
 function datedColumns(fields: GeneratedField[], columns: string[]) {
@@ -390,7 +392,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       const name = word("enumValue:" + type + "." + lifecycle!.property + "=" + state) ?? fields.find(field => field.key === lifecycle!.property)?.values[state]
       if (name) lifecycle!.labels[state] = name
     }
-    const title = titleField(fields, key, text(presentation.titleProperty))
+    const title = titleField(fields, keys, text(presentation.titleProperty))
     const columns = defaultColumns(fields, title, lifecycle, [...override?.columns ?? strings(presentation.summaryColumns)], !override?.columns)
     const label = word("objectType:" + type) || text(presentation.title) || typeLabel(type)
     const links = dict(object.links) ? Object.entries(object.links).flatMap(([name, link]) => dict(link) && text(link.target)

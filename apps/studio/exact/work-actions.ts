@@ -48,6 +48,7 @@ function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter)
     return response("denied", "This step needs a different authorized person. The record shows who can act.")
   if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch")
     return response("stale", "The record changed. Refresh and review the current details.")
+  if (code === "claim.already_produced") return response("invalid", "A record with this number already exists. Use a different number.")
   const hidden = /^diagnostic detail is unavailable/i.test(explanation.trim())
   const plain = hidden || !explanation.trim() ? generic.find(([pattern]) => pattern.test(message.trim())) : undefined
   if (plain) return response(plain[2], plain[1])

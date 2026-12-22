@@ -344,8 +344,8 @@ component BudgetPage
                     @media (max-width: 819px)
                       min-height="segment.compact"
                     button class=PrimaryAction press=perform("set") disabled=(!steady or plan.dirty == 0 or plan.bad) testId="budget-save"
-                      text (busy and step == "set" ? t("Saving…") : plan.dirty == 0 ? t("Saved") : (plan.dirty == 1 ? t("Save 1 change") : t("Save {count} changes", count=plan.dirty)))
-                    if plan.dirty > 0
+                      text (busy and step == "set" ? t("Saving…") : plan.bad and plan.dirty == 0 ? t("Not saved") : plan.dirty == 0 ? t("Saved") : (plan.dirty == 1 ? t("Save 1 change") : t("Save {count} changes", count=plan.dirty)))
+                    if plan.dirty > 0 or plan.bad
                       button class=PillAction press=undo disabled=busy testId="budget-undo"
                         text t("Undo")
                 else if plan.stage != "draft" or plan.locked

@@ -9,8 +9,8 @@ import { definitions, rulesWorkspace, seedRules } from "./seed-rules.ts"
 import { engine, member } from "./session.ts"
 import { answers, company, costingOver, nextOrder, olderOrders, orders, people, priceRise, suppliers } from "./story.ts"
 
-const [scratch, assets, port = "8791"] = process.argv.slice(2)
-if (!scratch || !assets) throw Error("Usage: bun demo/run.ts <scratch directory> <built Studio> [port]")
+const [scratch, assets, port = "8791", roster] = process.argv.slice(2)
+if (!scratch || !assets) throw Error("Usage: bun demo/run.ts <scratch directory> <built Studio> [port] [shift pack directory]")
 const home = mkdtempSync(join(resolve(scratch), "demo-story-"))
 const page = "g-supply-record"
 const supplierPage = "g-supply-supplier"
@@ -19,7 +19,8 @@ const host = await runOperationsHost({ home, definitions, assets: resolve(assets
   identity: { kind: "sample" }, users: people.map(({ id, name, roles }) => ({ id, name, workspaceRoles: { [company.id]: roles } })),
   workspaces: [{ id: company.id, name: company.name, environmentId: "local", practice: true,
     sourcePaths: { supply: join(import.meta.dir, "supply.norn.ts"),
-      planning: join(packs, "app-planning/src/planning.norn.ts"), staffing: join(packs, "app-staffing/src/staffing.norn.ts") } }, rulesWorkspace] })
+      planning: join(packs, "app-planning/src/planning.norn.ts"), staffing: join(packs, "app-staffing/src/staffing.norn.ts"),
+      ...roster ? { roster: join(resolve(roster), "src/roster.norn.ts") } : {} } }, rulesWorkspace] })
 async function stop(code: number) {
   await host.close()
   rmSync(home, { recursive: true, force: true })
@@ -50,6 +51,11 @@ for (const { reference, supplier, product, units, cost, price, ordered, promised
     unit_price_minor: price, ordered_on: ordered, promised_on: promised, received_on: received, approval_asked_on: asked, approval_given_on: approved }, "bring-in-" + reference)
 const started = new Date()
 await Promise.all([seedPlanning(direct, started), seedStaffing(direct, Math.floor(started.getTime() / 86_400_000))])
+if (roster) {
+  const act = { planner: record, approver: recorder(await engine(await member(host.url, "kim"))) }
+  const { seed } = await import(join(resolve(roster), "sample/seed.ts")) as { seed: (perform: (who: keyof typeof act, ...step: Parameters<typeof record>) => Promise<void>) => Promise<void> }
+  await seed((who, ...step) => act[who](...step))
+}
 const { supplier: nextSupplier, ...next } = nextOrder
 await perform("supply-create", "", { ...next, x_ref_supplier: numberOf(nextSupplier) })
 

@@ -8,8 +8,8 @@ import { engine, member } from "./session.ts"
 import { costingOver, olderOrders, orders, people } from "./story.ts"
 
 const author = "kim"
-const app = "purchase-orders"
-const source = "company_purchase_orders"
+export const app = "purchase-orders"
+export const source = "company_purchase_orders"
 export const limit = 40_000
 export const definitions = join(import.meta.dir, "../exact")
 export const rulesWorkspace: OperationsWorkspace = { id: "rules", name: "Juniper Foods rules", environmentId: "local", practice: true, sourcePaths: {},
