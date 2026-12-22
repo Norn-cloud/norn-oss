@@ -33,7 +33,7 @@ export type ActivityFeed = {
 }
 export type ActivityRecord = { id: string; object: string; record: string; page: string; kind: string; partial: boolean; names: string; lines: ActivityLine[] }
 export type ActivityDetail = {
-  state: string; row: ActivityRow; near: string; day: string; exact: string; until: string; receipt: string; commit: number
+  state: string; row: ActivityRow; near: string; day: string; exact: string; until: string
   calls: { id: string; by: string; action: string; initials: string }[]; records: ActivityRecord[]
 }
 
@@ -452,7 +452,7 @@ export async function loadActivity(send: Send, adapters: readonly WorkAdapter[],
     people: people.map(id => ({ id, label: personName(known, id), note: "" })).sort(byLabel) }
 }
 
-const noDetail = (state: string): ActivityDetail => ({ state, row: blank, near: "", day: "", exact: "", until: "", receipt: "", commit: 0, calls: [], records: [] })
+const noDetail = (state: string): ActivityDetail => ({ state, row: blank, near: "", day: "", exact: "", until: "", calls: [], records: [] })
 
 export async function loadActivityChange(send: Send, adapters: readonly WorkAdapter[], pin: string, key: string, locale: string): Promise<ActivityDetail> {
   const active = await currentWork(send, adapters, pin, { locale }), wanted = readKey(key), whole = active.activity === "all"
@@ -489,7 +489,7 @@ export async function loadActivityChange(send: Send, adapters: readonly WorkAdap
   const records = [lead, ...written.filter(item => item !== lead)].map(({ entry, lines }): ActivityRecord => { const first = leadingLine(lines, known.objects.get(entry.type), row.by); return { id: entry.type + "/" + entry.id, object: objectName(known, entry.type),
     record: entry.id, page: known.pages.get(entry.type) ?? "", kind: entry.change?.kind ?? "changed", partial: entry.partial, lines: first ? [first, ...lines.filter(line => line !== first)] : lines,
     names: entry.change ? "" : changedNames(known, entry) } })
-  return { ...noDetail("ready"), row, ...change ? { ...dated(known, change.at), receipt: String(change.commit), commit: change.commit } : { near: "", day: localDate(lead.entry.day, locale) },
+  return { ...noDetail("ready"), row, ...change ? dated(known, change.at) : { near: "", day: localDate(lead.entry.day, locale) },
     calls: change?.calls.map((call, at) => person(known, call, at)) ?? [], records }
 }
 
@@ -504,11 +504,11 @@ const noLanes = { lanes: { ready: false, more: 0, now: -1, first: "", last: "", 
 const span = (row: ActivityRow): [number, number] => row.date ? [Date.parse(row.date), Date.parse(row.date) + dayMs] : [row.at, row.at + 1]
 
 export function foldTitle(rows: readonly ActivityRow[], locale: string): string {
-  const comma = /^ar(-|$)/i.test(locale) ? "، " : ", ", id = rows[0]!.group.slice(rows[0]!.group.indexOf("/") + 1)
+  const arabic = /^ar(-|$)/i.test(locale), comma = arabic ? "، " : ", ", held = (text: string) => arabic ? "\u2068" + text + "\u2069" : text, id = rows[0]!.group.slice(rows[0]!.group.indexOf("/") + 1)
   const steps = [...new Map(rows.toReversed().map(row => [JSON.stringify([row.by, row.step]), row])).values()], shown = steps.slice(0, 4), more = steps.length > 4 ? comma + "…" : ""
   const listed = (by: string) => shown.filter(row => row.by === by).map(row => row.step).join(comma), people = [...new Set(shown.map(row => row.by))], by = people[0]!
   if (by && steps.every(row => row.by === by && row.step[0] !== row.step[0]!.toUpperCase())) return by + " " + listed(by) + more + " " + id
-  return [id, ...people.map(name => (name ? name + ": " : "") + listed(name))].join(" · ") + more
+  return [held(id), ...people.map(name => (name ? held(name) + ": " : "") + listed(name))].join(" · ") + more
 }
 
 const strips = new WeakMap<readonly ActivityDay[], { locale: string; strip: StripData }>()

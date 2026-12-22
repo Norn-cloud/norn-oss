@@ -39,8 +39,9 @@ for (let round = 0; round < 600; round++) {
 }
 
 for (let round = 0; round < 5000; round++) {
-  const run = Array.from({ length: 2 + next(5) }, (_, place) => ({ ...row(place), group: "till/T-1" })), title = foldTitle(run, one(["en", "ar"]))
+  const run = Array.from({ length: 2 + next(5) }, (_, place) => ({ ...row(place), group: "till/T-1" })), locale = one(["en", "ar"]), title = foldTitle(run, locale)
   assert(title.includes("T-1"), "a joined row names its record", run)
+  if (locale === "ar" && title.startsWith("\u2068")) assert([...title.matchAll(/\u2068[^\u2068\u2069]+\u2069/g)].length === title.split("\u2068").length - 1, "a record and each person keep their own place in Arabic", { title, run })
   assert(people.every(name => !title.includes(name) || run.some(item => item.by === name)), "a joined row names only people who took part", run)
   assert(!run.at(-1)!.by || title.includes(run.at(-1)!.by), "a joined row names who came first", run)
   if (run.some(item => !item.by)) assert(!people.some(name => title.startsWith(name)), "a hidden change is never given to a person", { title, run })

@@ -125,8 +125,6 @@ shape ActivityDetail
   day: string
   exact: string
   until: string
-  receipt: string
-  commit: number
   calls: ActivityCall[]
   records: ActivityRecord[]
 
@@ -326,10 +324,6 @@ component ActivityPane
               if detail.row.count > 1
                 ActivityFact(label=t("Attempts"))
                   text `${detail.row.count}` font="type.row" flex=1
-            if detail.receipt != ""
-              ActivityFact(label=t("Receipt"))
-                row flex=1 min-width=0
-                  text ("#" + detail.receipt) font="type.row" direction="ltr"
         for entry in detail.records key=entry.id
           ActivityRecordChange(entry=entry, openRecord=openRecord)
         if detail.row.kind == "refused"

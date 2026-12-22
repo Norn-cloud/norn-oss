@@ -1851,8 +1851,7 @@ component WorkRecord
                   RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
                     RecordActivity(entries=eventEntries(record.history), more=false)
                 else if tab == "activity" and record.activityType != ""
-                  RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
-                    RecordChanges(pin=pin, type=record.activityType, record=record.id, visit=visit)
+                  RecordChanges(pin=pin, type=record.activityType, record=record.id, visit=visit)
                 else if tab == "activity" and record.activityState == "ready"
                   RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
                     RecordActivity(entries=record.activity, more=record.activityMore)
