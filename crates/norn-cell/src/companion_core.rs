@@ -39,10 +39,7 @@ pub(crate) fn padding(used: usize) -> Option<usize> {
                 assert((size * 2) % 2 == 0);
             }
         }
-        let Some(next) = size.checked_mul(2) else {
-            return None;
-        };
-        size = next;
+        size = size.checked_mul(2)?;
     }
     size.checked_sub(used)
 }
