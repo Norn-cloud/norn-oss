@@ -251,7 +251,7 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
     let subject = principal.subject.clone();
     let Some((permitted, mut cell)) = permitted_cell(host, || {
         message(action, verb, body.as_bytes())
-            .is_ok_and(|msg| hosted.permits(host, &subject, msg, now_ms))
+            .is_ok_and(|msg| hosted.permits(host, (actor, &subject), (&msg, body), now_ms))
     }) else {
         return Some(refused(&internal()));
     };
@@ -884,15 +884,15 @@ impl HostedCell {
     fn permits<E: SqlEngine>(
         &self,
         host: &DevHost<E>,
-        subject: &str,
-        msg: ActionMsg,
+        (actor, subject): (Option<&str>, &str),
+        (msg, body): (&ActionMsg, &str),
         now_ms: u64,
     ) -> bool {
         if self.shared.defs.server_decides(&msg.action_id) {
-            return native::preflights(host, subject, msg, now_ms);
+            return native::run(host, actor, &msg.action_id, body, now_ms, true, None).is_ok();
         }
-        self.primary(&msg)
-            .and_then(|target| native::authorizes(host, subject, &msg, &target))
+        self.primary(msg)
+            .and_then(|target| native::authorizes(host, subject, msg, &target))
             .unwrap_or(false)
     }
 
