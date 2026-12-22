@@ -1,8 +1,9 @@
 import * as Schema from "effect/Schema"
-import { aheadOf, changed, forecastLine, resultOf, stepsBetween, type BudgetLine } from "./budget-plan.ts"
+import { aheadOf, changed, forecastLine, resultOf, stepsBetween, type BudgetLine, type LineForecast } from "./budget-plan.ts"
 import type { BudgetStep, GeneratedBudget } from "./budget-model.ts"
 import { chartData, type ChartData } from "./chart.ts"
-import { localeText, openWork } from "./decide.ts"
+import { explainBudget, unexplained, type Explanation } from "./explain.ts"
+import { apart, localeText, openWork } from "./decide.ts"
 import { installedAction } from "./installed.ts"
 import { localInstant } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
@@ -13,30 +14,33 @@ const Minor = Schema.String.check(Schema.isPattern(/^\d{1,18}$/))
 const Book = Schema.Struct({
   currency: Schema.String,
   lines: Schema.Array(Schema.Struct({ line: Schema.String, label: Schema.String, position: Schema.Int, income: Schema.Boolean,
-    months: Schema.Array(Schema.Struct({ month: Schema.String, budget: Minor, closed: Schema.Boolean, actual: Minor })) })),
+    months: Schema.Array(Schema.Struct({ id: Schema.String, month: Schema.String, budget: Minor, closed: Schema.Boolean, actual: Minor })) })),
   versions: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, position: Schema.Int, stage: Schema.String, locked: Schema.Boolean, by: Schema.String, at: Schema.String })),
   assumptions: Schema.Array(Schema.Struct({ id: Schema.String, version: Schema.String, line: Schema.String, base: Minor, change: Schema.Int, low: Schema.Int, high: Schema.Int, forecast: Minor })),
   notes: Schema.Array(Schema.Struct({ id: Schema.String, version: Schema.String, text: Schema.String, by: Schema.String, at: Schema.String })),
   names: Schema.Record(Schema.String, Schema.String),
-  can: Schema.Array(Schema.String), actor: Schema.String,
+  pages: Schema.Struct({ lines: Schema.String, assumptions: Schema.String }),
+  can: Schema.Array(Schema.String), actor: Schema.String, today: Schema.String,
 })
 type Book = typeof Book.Type
 const AskSchema = Schema.Struct({
   version: Schema.String.check(Schema.isMaxLength(200)), against: Schema.String.check(Schema.isMaxLength(200)), line: Schema.String.check(Schema.isMaxLength(200)),
   changes: Schema.Array(Schema.Struct({ line: Schema.String, text: Schema.String.check(Schema.isMaxLength(12)) })).check(Schema.isMaxLength(40)),
+  words: Schema.Struct({ budget: Schema.String.check(Schema.isMaxLength(80)), result: Schema.String.check(Schema.isMaxLength(80)) }),
+  why: Schema.Struct({ open: Schema.Boolean, line: Schema.String.check(Schema.isMaxLength(200)), month: Schema.String.check(Schema.isMaxLength(40)) }),
   locale: localeText,
 })
 type Ask = typeof AskSchema.Type
 
 export type BudgetVersion = { id: string; name: string; stage: string; locked: boolean; chosen: boolean }
-export type BudgetRow = { line: string; label: string; kind: "income" | "cost" | "result"; soFar: string; ahead: string; year: string; budget: string; gap: string; share: string; tone: "good" | "bad" | ""; picked: boolean }
+export type BudgetRow = { line: string; label: string; kind: "income" | "cost" | "result"; soFar: string; ahead: string; year: string; budget: string; gap: string; side: number; share: string; exact: string; tone: "good" | "bad" | ""; picked: boolean }
 export type BudgetSlider = { line: string; label: string; income: boolean; change: number; low: number; high: number; text: string; shown: string; ahead: string; effect: string; helps: string; dirty: boolean; bad: boolean }
 export type BudgetView = {
   state: "ready" | "missing"; version: string; name: string; stage: string; locked: boolean; by: string; when: string; currency: string; closed: number; open: number
   versions: BudgetVersion[]; rows: BudgetRow[]; sliders: BudgetSlider[]; dirty: number; bad: boolean
-  year: string; budget: string; gap: string; gapSide: number; line: string; lineLabel: string; against: string; difference: string; differenceSide: number
+  year: string; budget: string; gap: string; gapSide: number; exact: string; closedGap: string; closedSide: number; openGap: string; openSide: number; line: string; lineLabel: string; against: string; difference: string; differenceSide: number
   chart: ChartData; steps: ChartData; notes: { id: string; text: string; by: string; when: string }[]
-  canSet: boolean; canLock: boolean; canUnlock: boolean; canSend: boolean; canApprove: boolean; canReturn: boolean; canNote: boolean; sentByYou: boolean
+  canSet: boolean; canLock: boolean; canUnlock: boolean; canSend: boolean; canApprove: boolean; canReturn: boolean; canNote: boolean; sentByYou: boolean; why: Explanation
 }
 export type BudgetBase = { state: "ready" | "missing"; reason: string; facts: string }
 export type BudgetResult = { status: string; receipt: string; code: string; message: string; step: string; saved: number }
@@ -77,12 +81,12 @@ async function openBook(send: Send, adapters: readonly WorkAdapter[], page: stri
     if (value === undefined || value < 0n) throw Error("Invalid plan amount")
     return String(value)
   }
-  const lines = new Map<string, { line: string; label: string; position: number; income: boolean; months: { month: string; budget: string; closed: boolean; actual: string }[] }>()
+  const lines = new Map<string, { line: string; label: string; position: number; income: boolean; months: { id: string; month: string; budget: string; closed: boolean; actual: string }[] }>()
   for (const row of lineRows!.rows) {
     const line = readText(row, plan.lines.line), found = lines.get(line)
     const item = found ?? { line, label: readText(row, plan.lines.label), position: readWhole(row, plan.lines.position), income: readFlag(row, plan.lines.income), months: [] }
     if (item.income !== readFlag(row, plan.lines.income)) throw new Missing("months")
-    item.months.push({ month: readText(row, plan.lines.month), budget: cash(row, plan.lines.budget), closed: readFlag(row, plan.lines.closed), actual: cash(row, plan.lines.actual) })
+    item.months.push({ id: row.id, month: readText(row, plan.lines.month), budget: cash(row, plan.lines.budget), closed: readFlag(row, plan.lines.closed), actual: cash(row, plan.lines.actual) })
     lines.set(line, item)
   }
   const ordered = [...lines.values()].sort((a, b) => a.position - b.position)
@@ -105,7 +109,8 @@ async function openBook(send: Send, adapters: readonly WorkAdapter[], page: stri
     if (!record(value) || !record(value.names)) return {}
     return Object.fromEntries(Object.entries(value.names).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
   }).catch(() => ({}))
-  const book: Book = { currency, lines: ordered, versions, assumptions, notes, names, can: plan.can, actor: active.actor }
+  const pageOf = (object: string) => active.pages.find(item => item.source === object)?.id ?? ""
+  const book: Book = { currency, lines: ordered, versions, assumptions, notes, names, pages: { lines: pageOf(plan.lines.object), assumptions: pageOf(plan.assumptions.object) }, can: plan.can, actor: active.actor, today: active.clock?.date ?? new Date().toISOString().slice(0, 10) }
   for (const version of versions) for (const line of linesOf(book)) {
     const own = assumptions.filter(item => item.version === version.name && item.line === line.line)
     if (own.length !== 1) throw new Missing("assumptions")
@@ -139,7 +144,16 @@ function assumed(book: Book, version: string, asked: Ask["changes"]) {
 function shareText(gap: bigint, budget: bigint) {
   if (budget === 0n || gap === 0n) return ""
   const size = budget < 0n ? -budget : budget, tenths = ((gap < 0n ? -gap : gap) * 2000n + size) / (size * 2n)
-  return (gap > 0n ? "+" : "−") + tenths / 10n + "." + tenths % 10n + "%"
+  return tenths / 10n + "." + tenths % 10n + "%"
+}
+
+function todayAt(book: Book) {
+  const months = book.lines[0]!.months.map(month => month.month), at = months.findLastIndex(month => month <= book.today)
+  if (at < 0) return {}
+  const start = Date.parse(months[at]! + "T00:00:00Z"), next = new Date(start)
+  next.setUTCMonth(next.getUTCMonth() + 1)
+  const part = (Date.parse(book.today + "T00:00:00Z") - start) / (next.getTime() - start)
+  return part < 1 ? { now: Math.round((at + part) * 10000 / months.length) / 100 } : {}
 }
 
 export function previewBudget(text: string, raw: unknown): BudgetView {
@@ -149,23 +163,26 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
   const version = book.versions.find(item => item.id === ask.version) ?? book.versions[0]!
   const chosen = assumed(book, version.name, ask.changes)
   const forecasts = lines.map((line, at) => forecastLine(line, chosen[at]!.next)), result = resultOf(lines, forecasts)
-  const cash = (value: bigint, signed = false) => money(value, currency, signed).replace(/\.0+$/, "")
+  const unit = 10n ** BigInt(currencyDigits(currency)), size = (value: bigint) => value < 0n ? -value : value, side = (value: bigint) => value > 0n ? 1 : value < 0n ? -1 : 0
+  const cash = (value: bigint) => apart(money((size(value) * 2n + unit) / (unit * 2n) * unit * (value < 0n ? -1n : 1n), currency).replace(/\.0+$/, ""), ask.locale)
   const row = (line: string, label: string, kind: BudgetRow["kind"], item: { soFar: bigint; ahead: bigint; year: bigint; budget: bigint }): BudgetRow => {
     const gap = item.year - item.budget, helps = kind === "cost" ? -gap : gap
-    return { line, label, kind, soFar: cash(item.soFar), ahead: cash(item.ahead), year: cash(item.year), budget: cash(item.budget), gap: gap === 0n ? "0" : cash(gap, true), share: shareText(gap, item.budget),
+    return { line, label, kind, soFar: cash(item.soFar), ahead: cash(item.ahead), year: cash(item.year), budget: cash(item.budget), gap: cash(size(gap)), side: side(gap), share: apart(shareText(gap, item.budget), ask.locale), exact: money(item.year, currency),
       tone: helps > 0n ? "good" : helps < 0n ? "bad" : "", picked: ask.line === line }
   }
   const at = lines.findIndex(line => line.line === ask.line), shown = at < 0 ? result : forecasts[at]!
+  const longMonth = new Intl.DateTimeFormat(ask.locale, { month: "long", year: "numeric", timeZone: "UTC" })
   const scale = 10 ** currencyDigits(currency), monthName = new Intl.DateTimeFormat(ask.locale, { month: "short", timeZone: "UTC" })
   const plain = (value: bigint | null) => value === null ? null : Number(value) / scale
-  const chart = chartData({ kind: "line", format: { style: "currency", currency, digits: 0 },
-    series: [{ id: "actual", label: "Actual", tone: "indigo" }, { id: "forecast", label: "Forecast", tone: "amber", hollow: true }, { id: "budget", label: "Budget", tone: "neutral" }],
-    points: shown.months.map(month => ({ id: month.month, label: monthName.format(new Date(month.month + "T00:00:00Z")), values: [plain(month.actual), plain(month.forecast), plain(month.budget)] })) })
+  const nameMonth = (month: string, long: boolean) => (long ? longMonth : monthName).format(new Date(month + "T00:00:00Z"))
+  const monthly = (item: LineForecast) => chartData({ kind: "line", format: { style: "currency", currency, digits: 0 },
+    series: [{ id: "actual", label: "Actual", tone: "indigo" }, { id: "forecast", label: "Forecast", tone: "amber", hollow: true, joins: "actual" }, { id: "budget", label: "Budget", tone: "neutral" }], totals: false, ...todayAt(book),
+    points: item.months.map(month => ({ id: month.month, label: nameMonth(month.month, false), values: [plain(month.actual), plain(month.forecast), plain(month.budget)] })) })
   const other = book.versions.find(item => item.id === ask.against && item.id !== version.id)
   const before = other ? assumed(book, other.name, []).map((item, i) => forecastLine(lines[i]!, item.next).year) : forecasts.map(item => item.budget)
   const steps = stepsBetween(lines, before, forecasts.map(item => item.year)), difference = steps.reduce((sum, step) => sum + step.value, 0n)
-  const waterfall = chartData({ kind: "waterfall", format: { style: "currency", currency, digits: 0 }, digits: currencyDigits(currency),
-    steps: steps.map(step => ({ id: step.line, label: step.label, value: Number(step.value) })), end: { id: "@total", label: "Σ", value: Number(difference) } })
+  const waterfall = chartData({ kind: "waterfall", format: { style: "currency", currency, digits: 0 }, digits: currencyDigits(currency), start: { id: "@start", label: other?.name ?? ask.words.budget, value: Number(resultOf(lines, forecasts).year - difference) },
+    steps: steps.map(step => ({ id: step.line, label: step.label, value: Number(step.value) })), end: { id: "@end", label: ask.words.result, value: Number(result.year) } })
   const gap = result.year - result.budget, draft = version.stage === "draft", dirty = chosen.filter(item => item.next !== item.change).length, can = (step: BudgetStep) => book.can.includes(step)
   const bad = chosen.some(item => item.bad)
   return {
@@ -176,23 +193,27 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
     sliders: chosen.map((item, i) => {
       const line = lines[i]!, effect = (forecasts[i]!.ahead - aheadOf(line)) * (line.income ? 1n : -1n)
       return { line: item.line, label: line.label, income: line.income, change: item.next, low: item.low, high: item.high, text: item.typed ?? percentText(item.next), shown: percentShown(item.next),
-        ahead: cash(forecasts[i]!.ahead), effect: effect === 0n ? "" : cash(effect < 0n ? -effect : effect), helps: effect > 0n ? "good" : effect < 0n ? "bad" : "", dirty: item.next !== item.change, bad: item.bad }
+        ahead: cash(forecasts[i]!.ahead), effect: effect === 0n ? "" : cash(size(effect)), helps: effect > 0n ? "good" : effect < 0n ? "bad" : "", dirty: item.next !== item.change, bad: item.bad }
     }),
-    dirty, bad, year: cash(result.year), budget: cash(result.budget), gap: cash(gap < 0n ? -gap : gap), gapSide: gap > 0n ? 1 : gap < 0n ? -1 : 0,
-    line: at < 0 ? "" : lines[at]!.line, lineLabel: at < 0 ? "" : lines[at]!.label, against: other?.name ?? "", difference: cash(difference < 0n ? -difference : difference), differenceSide: difference > 0n ? 1 : difference < 0n ? -1 : 0,
-    chart, steps: waterfall,
+    dirty, bad, year: cash(result.year), budget: cash(result.budget), gap: cash(size(gap)), gapSide: side(gap), exact: money(result.year, currency),
+    closedGap: cash(size(result.soFar - result.passed)), closedSide: side(result.soFar - result.passed), openGap: cash(size(result.year - result.budget - result.soFar + result.passed)), openSide: side(result.year - result.budget - result.soFar + result.passed),
+    line: at < 0 ? "" : lines[at]!.line, lineLabel: at < 0 ? "" : lines[at]!.label, against: other?.name ?? "", difference: cash(size(difference)), differenceSide: side(difference),
+    chart: monthly(shown), steps: waterfall,
     notes: book.notes.filter(note => note.version === version.name).map(note => ({ id: note.id, text: note.text, by: book.names[note.by] ?? "", when: localInstant(note.at, ask.locale) })),
     canSet: can("set") && draft && !version.locked, canLock: can("lock") && draft && !version.locked, canUnlock: can("unlock") && draft && version.locked,
     canSend: can("send") && draft, canApprove: can("approve") && version.stage === "sent" && version.by !== book.actor, canReturn: can("giveBack") && version.stage === "sent",
     canNote: can("note"), sentByYou: can("approve") && version.stage === "sent" && version.by === book.actor,
+    why: ask.why.open ? explainBudget({ pick: ask.why, lines, forecasts, result, pages: book.pages, chart: monthly, cash, exact: value => money(value, currency), monthName: nameMonth,
+      records: book.lines.flatMap(line => line.months.map(month => ({ line: line.line, month: month.month, id: month.id }))),
+      assumptions: chosen.map(item => ({ line: item.line, id: item.id, shown: percentShown(item.next) })) }) : unexplained(),
   }
 }
 
 const blank = (): BudgetView => ({
-  state: "missing", version: "", name: "", stage: "", locked: false, by: "", when: "", currency: "", closed: 0, open: 0, versions: [], rows: [], sliders: [], dirty: 0, bad: false, year: "", budget: "", gap: "", gapSide: 0,
+  state: "missing", version: "", name: "", stage: "", locked: false, by: "", when: "", currency: "", closed: 0, open: 0, versions: [], rows: [], sliders: [], dirty: 0, bad: false, year: "", budget: "", gap: "", gapSide: 0, exact: "", closedGap: "", closedSide: 0, openGap: "", openSide: 0,
   line: "", lineLabel: "", against: "", difference: "", differenceSide: 0, chart: chartData({ kind: "line", format: { style: "number" }, series: [], points: [] }),
   steps: chartData({ kind: "waterfall", format: { style: "number" }, digits: 0, steps: [], end: { id: "end", label: "", value: 0 } }), notes: [],
-  canSet: false, canLock: false, canUnlock: false, canSend: false, canApprove: false, canReturn: false, canNote: false, sentByYou: false,
+  canSet: false, canLock: false, canUnlock: false, canSend: false, canApprove: false, canReturn: false, canNote: false, sentByYou: false, why: unexplained(),
 })
 
 export async function loadBudget(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, locale: string): Promise<BudgetBase> {

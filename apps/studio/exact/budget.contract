@@ -1,20 +1,32 @@
 use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
-use OptionControl, Options, Choice from "./registry.contract"
+use OptionControl, Options, Choice, StatusPill from "./registry.contract"
 use ActionReceipt, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData from "./chart.contract"
 use PlanSlider from "./decide.contract"
+use Explanation, ExplainPanel, Figure from "./explain.contract"
 
 shape BudgetChange
   line: string
   text: string
+
+shape BudgetWords
+  budget: string
+  result: string
 
 shape BudgetAsk
   version: string
   against: string
   line: string
   changes: BudgetChange[]
+  words: BudgetWords
+  why: BudgetWhy
   locale: string
+
+shape BudgetWhy
+  open: bool
+  line: string
+  month: string
 
 shape BudgetBase
   state: string
@@ -37,7 +49,9 @@ shape BudgetRow
   year: string
   budget: string
   gap: string
+  side: number
   share: string
+  exact: string
   tone: string
   picked: bool
 
@@ -82,6 +96,11 @@ shape BudgetView
   budget: string
   gap: string
   gapSide: number
+  exact: string
+  closedGap: string
+  closedSide: number
+  openGap: string
+  openSide: number
   line: string
   lineLabel: string
   against: string
@@ -98,6 +117,7 @@ shape BudgetView
   canReturn: bool
   canNote: bool
   sentByYou: bool
+  why: Explanation
 
 shape BudgetResult
   status: string
@@ -109,8 +129,12 @@ shape BudgetResult
 
 fn budgetMissing(reason: string): string = reason == "lines" ? t("Add the budget for each month first.") : reason == "versions" ? t("Add between 1 and 6 plans to choose from.") : reason == "currency" ? t("The budget uses more than one currency. A plan needs one.") : reason == "months" ? t("Every line needs the same months, closed in order.") : reason == "assumptions" ? t("Each plan needs one assumption for each budget line.") : reason == "moved" ? t("The budget changed after the assumptions were made. Update the assumptions first.") : t("Some records are hidden from you, so a complete plan can’t be shown.")
 fn stageName(stage: string, shut: bool): string = stage == "approved" ? t("Approved") : stage == "sent" ? t("Waiting for approval") : shut ? t("Locked draft") : t("Draft")
-fn doneText(step: string, saved: number): string = step == "set" ? t("{count} assumptions saved.", count=saved) : step == "lock" ? t("The plan is locked. Nobody can change it until it is unlocked.") : step == "unlock" ? t("The plan can be changed again.") : step == "send" ? t("The plan was sent for approval and is locked.") : step == "approve" ? t("The plan is approved.") : step == "giveBack" ? t("The plan was returned to draft.") : t("Your note was added.")
+fn doneText(step: string, saved: number): string = step == "set" ? (saved == 1 ? t("1 assumption saved.") : t("{count} assumptions saved.", count=saved)) : step == "lock" ? t("The plan is locked. Nobody can change it until it is unlocked.") : step == "unlock" ? t("The plan can be changed again.") : step == "send" ? t("The plan was sent for approval and is locked.") : step == "approve" ? t("The plan is approved.") : step == "giveBack" ? t("The plan was returned to draft.") : t("Your note was added.")
 fn gapLine(view: BudgetView): string = view.gapSide == 0 ? t("Exactly on budget") : view.gapSide > 0 ? t("{money} better than the budget of {budget}", money=view.gap, budget=view.budget) : t("{money} worse than the budget of {budget}", money=view.gap, budget=view.budget)
+fn closedLine(view: BudgetView): string = view.closedSide == 0 ? t("Months already closed are on budget") : view.closedSide > 0 ? t("{money} better from months already closed", money=view.closedGap) : t("{money} worse from months already closed", money=view.closedGap)
+fn openLine(view: BudgetView): string = view.openSide == 0 ? t("nothing changed by your assumptions") : view.openSide > 0 ? t("{money} better from your assumptions", money=view.openGap) : t("{money} worse from your assumptions", money=view.openGap)
+fn budgetGap(row: BudgetRow): string = row.side == 0 ? t("On budget") : row.side > 0 ? t("{money} over budget", money=row.gap) : t("{money} under budget", money=row.gap)
+fn stageTone(stage: string): string = stage == "approved" ? "emerald" : stage == "sent" ? "amber" : "neutral"
 fn compareLine(view: BudgetView): string = view.differenceSide == 0 ? (view.against == "" ? t("Same result as the budget") : t("Same result as {plan}", plan=view.against)) : view.differenceSide > 0 ? (view.against == "" ? t("{money} better than the budget", money=view.difference) : t("{money} better than {plan}", money=view.difference, plan=view.against)) : view.against == "" ? t("{money} worse than the budget", money=view.difference) : t("{money} worse than {plan}", money=view.difference, plan=view.against)
 fn toneInk(tone: string): string = tone == "good" ? "ink.emerald" : tone == "bad" ? "ink.rose" : "ink.primary"
 
@@ -156,11 +180,16 @@ component BudgetPage
     title: string
     pin: string
     compact: bool
+    visit: action
   resource writing = exactPage() as shape Writing
   state version = ""
   state against = ""
   state line = ""
   state changes: BudgetChange[] = []
+  state asking = false
+  state aboutLine = ""
+  state aboutMonth = ""
+  state from = ""
   state note = ""
   state outcome = ""
   state step = ""
@@ -168,7 +197,8 @@ component BudgetPage
   state receipt = ""
   state message = ""
   state code = ""
-  derive ask = BudgetAsk(version=version, against=against, line=line, changes=changes, locale=writing.lang)
+  derive words = BudgetWords(budget=t("Budget"), result=t("Expected result"))
+  derive ask = BudgetAsk(version=version, against=against, line=line, changes=changes, words=words, why=BudgetWhy(open=asking, line=aboutLine, month=aboutMonth), locale=writing.lang)
   resource base = loadBudget(page, pin, writing.lang) as shape BudgetBase else empty()
   resource plan = previewBudget(base.facts, ask) as shape BudgetView else empty()
   mutation acted as shape BudgetResult then settle
@@ -203,7 +233,7 @@ component BudgetPage
   action perform(id: string)
     if steady
       step = id
-      send acted = actBudget(page, pin, base.facts, BudgetAsk(version=plan.version, against="", line="", changes=changes, locale=writing.lang), id, id == "note" ? note : "")
+      send acted = actBudget(page, pin, base.facts, BudgetAsk(version=plan.version, against="", line="", changes=changes, words=words, why=BudgetWhy(open=false, line="", month=""), locale=writing.lang), id, id == "note" ? note : "")
   action settle
     match acted
       case some(r)
@@ -220,128 +250,172 @@ component BudgetPage
           refresh base
       case none
         outcome = "unknown"
-  action ignore(id: string)
-    step = step
+  action ask_about(id: string)
+    aboutLine = id
+    aboutMonth = ""
+    from = id == "" ? "budget-figure-result" : `budget-figure-${id}`
+    asking = true
+  action ask_year(id: string)
+    aboutLine = id
+    aboutMonth = ""
+    from = "budget-year"
+    asking = true
+  action ask_month(id: string)
+    aboutLine = line
+    aboutMonth = id
+    from = "budget-year"
+    asking = true
+  action ask_step(id: string)
+    aboutLine = id == "@start" or id == "@end" ? "" : id
+    aboutMonth = ""
+    from = "budget-year"
+    asking = true
+  action narrow(id: string)
+    if plan.sliders.map(s => s.line).includes(id)
+      aboutLine = id
+    else
+      aboutMonth = id
+  action widen
+    if aboutMonth != ""
+      aboutMonth = ""
+    else
+      aboutLine = ""
+  action shut
+    asking = false
+    focus(from)
+  action arrive
+    focus("budget-why-close")
+  task land when asking key=from
+    after(1, arrive)
   view
-    scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="budget"
-      column gap="space.lg" padding="20px 24px 32px" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
-        @media (max-width: 819px)
-          padding="16px 16px 32px"
-        row align-items="center" gap="space.md" min-width=0 flex-wrap="wrap"
-          text title font="type.stat" role="heading" aria-level=1 min-width=0 overflow-wrap="anywhere"
-          if open
-            OptionControl(options=Options(items=plan.versions.map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon="")), pills=true), selected=plan.version, label=t("Plan to show"), pick=show, tid="budget-version")
-            text stageName(plan.stage, plan.locked) font="type.meta" color="ink.muted" testId="budget-stage"
-            row gap="space.sm" align-items="center" flex-wrap="wrap" margin-inline-start="auto" min-width=0
-              if plan.canLock
-                button class=PillAction press=perform("lock") disabled=(!steady or plan.dirty > 0) testId="budget-lock"
-                  text t("Lock")
-              if plan.canUnlock
-                button class=PillAction press=perform("unlock") disabled=!steady testId="budget-unlock"
-                  text t("Unlock")
-              if plan.canSend
-                button class=PrimaryAction press=perform("send") disabled=(!steady or plan.dirty > 0 or plan.bad) testId="budget-send"
-                  text (busy and step == "send" ? t("Sending…") : t("Send for approval"))
-              if plan.canReturn
-                button class=PillAction press=perform("giveBack") disabled=!steady testId="budget-return"
-                  text t("Return to draft")
-              if plan.canApprove
-                button class=PrimaryAction press=perform("approve") disabled=!steady testId="budget-approve"
-                  text (busy and step == "approve" ? t("Approving…") : t("Approve plan"))
-        if base.state == "missing"
-          column gap="space.md" padding="40px 0" align-items="center"
-            text t("A plan needs a bit more first") font="type.stat" role="heading" aria-level=2 text-align="center"
-            text budgetMissing(base.reason) font="type.row" color="ink.muted" text-align="center" role="status" testId="budget-missing"
-            button class=PillAction press=again
-              text t("Check again")
-        else if failed(base) or failed(plan)
-          ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid="budget-failed")
-        else if !open
-          Skeleton(still=false, tid="budget-loading")
-            SkeletonBlock(kind="field", width="100%")
-            SkeletonBlock(kind="bar", width="62%")
-            SkeletonBlock(kind="bar", width="44%")
-        else
-          if outcome == "confirmed"
-            ActionReceipt(status="confirmed", message=doneText(step, saved), who="", at="", version="", receipt=receipt, receiptTid="budget-receipt", linkLabel="", open=clearOutcome, dismiss=clearOutcome, tid="budget-done")
-          else if outcome != ""
-            ActionRefusal(status=outcome, reason=(saved > 0 ? t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="budget-refused")
-          row gap="space.lg" align-items="flex-start" min-width=0
-            @media (max-width: 1039px)
-              flex-direction="column" align-items="stretch"
-            column class=Panel width=304 flex-shrink=0 gap="space.lg" role="group" aria-label=t("What you expect")
+    column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
+      scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="budget"
+        column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
+          @media (max-width: 819px)
+            padding="space.xl space.xl page.foot"
+          row align-items="center" gap="space.md" min-width=0 flex-wrap="wrap"
+            text title font="type.stat" role="heading" aria-level=1 min-width=0 overflow-wrap="anywhere"
+            if open
+              StatusPill(label=stageName(plan.stage, plan.locked), tone=stageTone(plan.stage), tid="budget-stage")
+              OptionControl(options=Options(items=plan.versions.map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon="")), pills=true), selected=plan.version, label=t("Plan to show"), pick=show, tid="budget-version")
+              row gap="space.sm" align-items="center" flex-wrap="wrap" margin-inline-start="auto" min-width=0
+                if plan.canLock
+                  button class=PillAction press=perform("lock") disabled=(!steady or plan.dirty > 0) testId="budget-lock"
+                    text t("Lock")
+                if plan.canUnlock
+                  button class=PillAction press=perform("unlock") disabled=!steady testId="budget-unlock"
+                    text t("Unlock")
+                if plan.canSend
+                  button class=PrimaryAction press=perform("send") disabled=(!steady or plan.dirty > 0 or plan.bad) testId="budget-send"
+                    text (busy and step == "send" ? t("Sending…") : t("Send for approval"))
+                if plan.canReturn
+                  button class=PillAction press=perform("giveBack") disabled=!steady testId="budget-return"
+                    text t("Return to draft")
+                if plan.canApprove
+                  button class=PrimaryAction press=perform("approve") disabled=!steady testId="budget-approve"
+                    text (busy and step == "approve" ? t("Approving…") : t("Approve plan"))
+          if base.state == "missing"
+            column gap="space.md" padding="size.row 0" align-items="center"
+              text t("A plan needs a bit more first") font="type.stat" role="heading" aria-level=2 text-align="center"
+              text budgetMissing(base.reason) font="type.row" color="ink.muted" text-align="center" role="status" testId="budget-missing"
+              button class=PillAction press=again
+                text t("Check again")
+          else if failed(base) or failed(plan)
+            ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid="budget-failed")
+          else if !open
+            Skeleton(still=false, tid="budget-loading")
+              SkeletonBlock(kind="field", width="100%")
+              SkeletonBlock(kind="bar", width="62%")
+              SkeletonBlock(kind="bar", width="44%")
+          else
+            if outcome == "confirmed"
+              ActionReceipt(status="confirmed", message=doneText(step, saved), who="", at="", version="", receipt=receipt, receiptTid="budget-receipt", linkLabel="", open=clearOutcome, dismiss=clearOutcome, tid="budget-done")
+            else if outcome != ""
+              ActionRefusal(status=outcome, reason=(saved > 0 ? (saved == 1 ? t("1 assumption was saved before this stopped. Check the plan and save the rest again.") : t("{count} assumptions were saved before this stopped. Check the plan and save the rest again.", count=saved)) : outcome == "stale" ? t("Someone changed this plan while you had it open. Nothing was saved. Load it again to go on.") : message), code=code, busy=busy, again=again, tid="budget-refused")
+            view display="grid" grid-template-columns="304px minmax(0, 1fr)" grid-template-rows="auto 1fr" gap="space.lg" align-items="start" min-width=0
               @media (max-width: 1039px)
-                width="100%"
-              column gap="space.xs" min-width=0
-                text t("What do you expect?") font="type.section" role="heading" aria-level=2
-                text t("Change from the budget for the {count} months still to come", count=plan.open) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-              for s in plan.sliders key=s.line
-                BudgetSlide(slider=s, editable=plan.canSet, change=change)
-              if plan.canSet
-                view class=Rule
-                row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
-                  button class=PrimaryAction press=perform("set") disabled=(!steady or plan.dirty == 0 or plan.bad) testId="budget-save"
-                    text (busy and step == "set" ? t("Saving…") : plan.dirty == 0 ? t("Saved") : t("Save {count} changes", count=plan.dirty))
-                  if plan.dirty > 0
-                    button class=PillAction press=undo disabled=busy testId="budget-undo"
-                      text t("Undo")
-              else if plan.stage != "draft" or plan.locked
-                text (plan.stage == "sent" ? t("Sent for approval, so it can’t be changed.") : plan.stage == "approved" ? t("Approved, so it can’t be changed.") : t("Locked, so it can’t be changed.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-readonly"
-              else
-                text t("You can view this plan but not change it") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-viewonly"
-              if plan.sentByYou
-                text t("You changed this plan last, so someone else must approve it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-same"
-            column flex=1 min-width=0 gap="space.lg"
-              row class=Panel gap="space.lg" align-items="center" flex-wrap="wrap" testId="budget-answer"
-                column gap="space.xs" min-width=0 flex="1 1 260px"
-                  text (plan.dirty > 0 ? t("Expected result this year, with changes not saved yet") : t("Expected result this year")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-status"
-                  text plan.year font="type.hero" font-variant-numeric="tabular-nums" direction="ltr" align-self="flex-start" testId="budget-year"
-                  text gapLine(plan) font="type.row" color=toneInk(plan.gapSide > 0 ? "good" : plan.gapSide < 0 ? "bad" : "") overflow-wrap="anywhere" aria-live="polite" testId="budget-gap"
-                text t("{closed} months are actual figures. {open} months are an estimate.", closed=plan.closed, open=plan.open) font="type.meta" color="ink.muted" flex="1 1 200px" min-width=0 overflow-wrap="anywhere"
-              Chart(chart=plan.chart, title=(plan.lineLabel == "" ? t("Result by month") : t("{line} by month", line=plan.lineLabel)), captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], height=320, inspect=ignore, tid="budget-chart")
-              column class=Panel padding=0 overflow-x="auto"
-                table width="100%" border-spacing=0 aria-label=t("The plan by line") testId="budget-table"
-                  thead
-                    tr
-                      for head, i in [t("Line"), t("Actual so far"), t("Forecast to come"), t("Year"), t("Budget"), t("Difference")] key=head
-                        th font="type.meta" padding="10px 14px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align=(i == 0 ? "start" : "end") scope="col"
-                          text head color="ink.muted"
-                  tbody
-                    for r in plan.rows key=r.line
-                      tr background-color=(r.picked ? "surface.well" : "transparent") testId=`budget-row-${r.kind == "result" ? "result" : r.line}`
-                        th padding="8px 14px" text-align="start" white-space="nowrap" scope="row"
-                          button press=look(r.line) aria-pressed=r.picked background-color="transparent" border-width=0 padding=0 cursor="pointer" color="ink.primary" font=(r.kind == "result" ? "type.strong" : "type.row") text-align="start" title=t("Show on the chart") testId=`budget-look-${r.kind == "result" ? "result" : r.line}`
-                            :focus-visible
-                              outline="focus.ring solid rail.focus" outline-offset="focus.ring"
-                            text (r.kind == "result" ? t("Result") : r.label)
-                        td padding="8px 14px" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
-                          text r.soFar direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.primary"
-                        td padding="8px 14px" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
-                          text r.ahead direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
-                        td padding="8px 14px" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
-                          text r.year direction="ltr" font="type.strong" color="ink.primary"
-                        td padding="8px 14px" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
-                          text r.budget direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
-                        td padding="8px 14px" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
-                          text (r.share == "" ? r.gap : `${r.gap} (${r.share})`) direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color=toneInk(r.tone)
-              row gap="space.lg" min-width=0 align-items="stretch"
-                @media (max-width: 819px)
-                  flex-direction="column"
-                column flex="3 1 0" min-width=0 gap="space.sm"
+                grid-template-columns="minmax(0, 1fr)" grid-template-rows="auto"
+              column class=Panel gap="space.lg" grid-row="1 / span 2" grid-column="1" role="group" aria-label=t("What you expect")
+                @media (max-width: 1039px)
+                  grid-row="2"
+                column gap="space.xs" min-width=0
+                  text t("What do you expect?") font="type.section" role="heading" aria-level=2
+                  text (plan.open == 1 ? t("Change from the budget for the 1 month still to come") : t("Change from the budget for the {count} months still to come", count=plan.open)) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                for s in plan.sliders key=s.line
+                  BudgetSlide(slider=s, editable=plan.canSet, change=change)
+                if plan.canSet
+                  view class=Rule
                   row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
-                    text t("Compare with") font="type.meta" color="ink.muted"
-                    OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "budget" : against), label=t("Compare with"), pick=compare, tid="budget-against")
-                  Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Difference"), "", plan.currency], height=320, inspect=ignore, tid="budget-steps")
-                column class=Panel flex="2 1 0" gap="space.md" testId="budget-notes"
-                  text t("Notes on this plan") font="type.section" role="heading" aria-level=2
-                  if plan.notes.length == 0
-                    text t("No notes yet") font="type.row" color="ink.muted" testId="budget-no-notes"
-                  for n in plan.notes key=n.id
-                    column gap=0 min-width=0
-                      text n.text font="type.row" overflow-wrap="anywhere"
-                      text [n.by, n.when].filter(p => p != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-                  if plan.canNote
-                    row gap="space.sm" align-items="center" min-width=0
-                      input class=TextField value=note input=write submit=perform("note") placeholder=t("Write a note") aria-label=t("Write a note") maxlength=300 flex=1 min-width=0 testId="budget-note"
-                      button class=PillAction press=perform("note") disabled=(!steady or note == "") flex-shrink=0 testId="budget-note-add"
-                        text t("Add")
+                    button class=PrimaryAction press=perform("set") disabled=(!steady or plan.dirty == 0 or plan.bad) testId="budget-save"
+                      text (busy and step == "set" ? t("Saving…") : plan.dirty == 0 ? t("Saved") : (plan.dirty == 1 ? t("Save 1 change") : t("Save {count} changes", count=plan.dirty)))
+                    if plan.dirty > 0
+                      button class=PillAction press=undo disabled=busy testId="budget-undo"
+                        text t("Undo")
+                else if plan.stage != "draft" or plan.locked
+                  text (plan.stage == "sent" ? t("Sent for approval, so it can’t be changed.") : plan.stage == "approved" ? t("Approved, so it can’t be changed.") : t("Locked, so it can’t be changed.")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-readonly"
+                else
+                  text t("You can view this plan but not change it") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-viewonly"
+                if plan.sentByYou
+                  text t("You changed this plan last, so someone else must approve it.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-same"
+              row class=Panel gap="space.lg" align-items="center" flex-wrap="wrap" grid-row="1" grid-column="2" testId="budget-answer"
+                @media (max-width: 1039px)
+                  grid-column="1"
+                column gap="space.xs" min-width=0 flex="3 1 260px"
+                  text (plan.dirty > 0 ? t("Expected result this year, with changes not saved yet") : t("Expected result this year")) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-status"
+                  Figure(value=plan.year, label=t("Explain {figure}", figure=t("Expected result this year")), strong="type.hero", hint=plan.exact, tone="", tid="budget-year", about="", open=ask_year)
+                  text gapLine(plan) font="type.row" color=toneInk(plan.gapSide > 0 ? "good" : plan.gapSide < 0 ? "bad" : "") overflow-wrap="anywhere" aria-live="polite" testId="budget-gap"
+                  if plan.gapSide != 0 or plan.closedSide != 0
+                    text `${closedLine(plan)} · ${openLine(plan)}` font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="budget-reason"
+                text t("{closed} months are actual figures. {open} months are an estimate.", closed=plan.closed, open=plan.open) font="type.meta" color="ink.muted" flex="1 1 160px" min-width=0 overflow-wrap="anywhere"
+              column min-width=0 gap="space.lg" grid-row="2" grid-column="2"
+                @media (max-width: 1039px)
+                  grid-row="3" grid-column="1"
+                Chart(chart=plan.chart, title=(plan.lineLabel == "" ? t("Result by month") : t("{line} by month", line=plan.lineLabel)), captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], height=320, inspect=ask_month, tid="budget-chart")
+                column class=Panel padding=0 overflow-x="auto"
+                  table width="100%" border-spacing=0 aria-label=t("The plan by line") testId="budget-table"
+                    thead
+                      tr
+                        for head, i in [t("Line"), t("Actual so far"), t("Forecast to come"), t("Year"), t("Budget"), t("Difference")] key=head
+                          th font="type.meta" padding="space.md space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align=(i == 0 ? "start" : "end") scope="col"
+                            text head color="ink.muted"
+                    tbody
+                      for r in plan.rows key=r.line
+                        tr background-color=(r.picked ? "surface.well" : "transparent") testId=`budget-row-${r.kind == "result" ? "result" : r.line}`
+                          th padding="space.md space.lg" text-align="start" white-space="nowrap" scope="row"
+                            button press=look(r.line) aria-pressed=r.picked background-color="transparent" border-width=0 padding=0 cursor="pointer" color="ink.primary" font=(r.kind == "result" ? "type.strong" : "type.row") text-align="start" title=t("Show on the chart") testId=`budget-look-${r.kind == "result" ? "result" : r.line}`
+                              :focus-visible
+                                outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+                              text (r.kind == "result" ? t("Result") : r.label)
+                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                            text r.soFar direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.primary"
+                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                            text r.ahead direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
+                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                            Figure(value=r.year, label=t("Explain {figure}", figure=(r.kind == "result" ? t("Result") : r.label)), strong="type.strong", hint=r.exact, tone="", tid=`budget-figure-${r.kind == "result" ? "result" : r.line}`, about=r.line, open=ask_about)
+                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                            text r.budget direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
+                          td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
+                            text (r.share == "" ? budgetGap(r) : `${budgetGap(r)} (${r.share})`) font=(r.kind == "result" ? "type.strong" : "type.row") color=toneInk(r.tone)
+                row gap="space.lg" min-width=0 align-items="stretch"
+                  @media (max-width: 819px)
+                    flex-direction="column"
+                  column flex="3 1 0" min-width=0 gap="space.sm"
+                    row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
+                      text t("Compare with") font="type.meta" color="ink.muted"
+                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "budget" : against), label=t("Compare with"), pick=compare, tid="budget-against")
+                    Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result"), "", plan.currency], height=320, inspect=ask_step, tid="budget-steps")
+                  column class=Panel flex="2 1 0" gap="space.md" testId="budget-notes"
+                    text t("Notes on this plan") font="type.section" role="heading" aria-level=2
+                    if plan.notes.length == 0
+                      text t("No notes yet") font="type.row" color="ink.muted" testId="budget-no-notes"
+                    for n in plan.notes key=n.id
+                      column gap=0 min-width=0
+                        text n.text font="type.row" overflow-wrap="anywhere"
+                        text [n.by, n.when].filter(p => p != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                    if plan.canNote
+                      row gap="space.sm" align-items="center" min-width=0
+                        input class=TextField value=note input=write submit=perform("note") placeholder=t("Write a note") aria-label=t("Write a note") maxlength=300 flex=1 min-width=0 testId="budget-note"
+                        button class=PillAction press=perform("note") disabled=(!steady or note == "") flex-shrink=0 testId="budget-note-add"
+                          text t("Add")
+      if asking and open
+        ExplainPanel(about=plan.why, captions=[t("Actual"), t("Forecast"), t("Budget"), "", plan.currency], nested=(aboutMonth != "" or aboutLine != ""), pick=narrow, up=widen, visit=visit, shut=shut, tid="budget-why")

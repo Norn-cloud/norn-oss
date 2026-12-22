@@ -5,12 +5,14 @@ export type ValueFormat = { style: ValueStyle; currency?: string; unit?: string;
 export type ChartInput = {
   kind: ChartKind
   format: ValueFormat
-  series: readonly { id: string; label: string; tone?: string; hollow?: boolean }[]
+  series: readonly { id: string; label: string; tone?: string; hollow?: boolean; joins?: string }[]
   points: readonly { id: string; label: string; values: readonly (number | null)[] }[]
+  totals?: boolean
+  now?: number
   loading?: boolean
   formatter?: (value: number) => string
 }
-export type MarkShape = "dot" | "square" | "diamond"
+export type MarkShape = "dot" | "square" | "diamond" | "line"
 type PlotSeries = { id: string; label: string; tone?: string; hollow?: boolean; shape?: MarkShape }
 export type ScatterInput = {
   kind: "scatter"
@@ -51,7 +53,7 @@ export type ChartData = {
   kind: ChartKind | PlotKind; state: "ready" | "loading" | "empty"; unit: string; summary: string
   low: number; high: number; gutter: number; everyWide: number; everyMid: number; everyNarrow: number; lined: boolean; group: string
   series: ChartSeries[]; points: ChartPoint[]; ticks: ChartTick[]
-  axes: { id: string; label: string }[]; marks: ChartMark[]; columns: ChartColumn[]; bands: ChartBand[]
+  axes: { id: string; label: string }[]; marks: ChartMark[]; columns: ChartColumn[]; bands: ChartBand[]; now: number; cut: string
 }
 export type Scale = { low: number; high: number; step: number; values: number[] }
 
@@ -198,7 +200,7 @@ function scatterData(input: ScatterInput): ChartData {
     ...flatShape, id: String(i), series: axis.label, tone: tone(p.series).tone, hollow: tone(p.series).hollow, value: p.at[i as 0 | 1], shown: shown(p, i as 0 | 1), present: true,
     y: exact(100 - part(p.at[1], up)) })) }))
   return {
-    kind: "scatter", state, unit: "", lined: false, group: "", series, points, ticks, bands: [],
+    kind: "scatter", state, unit: "", lined: false, group: "", series, points, ticks, bands: [], now: -1, cut: "",
     summary: input.axes.map(axis => axis.label).join(", "), low: up.low, high: up.high,
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10), everyWide: 1, everyMid: 1, everyNarrow: 1,
     axes: input.axes.map((axis, i) => ({ id: String(i), label: axis.label })),
@@ -232,7 +234,7 @@ function rangeData(input: RangeInput): ChartData {
   }) }))
   const ticks = scale.values.map(value => ({ value, y: at(value), zero: value === 0, label: state === "ready" ? formatTick(value, scale.step, input.format, Math.max(Math.abs(scale.low), Math.abs(scale.high))) : "" }))
   return {
-    kind: "range", state, unit: unitLabel(input.format), lined: false, group: "", series, points, ticks, marks: [], columns: [], axes: series.map(({ id, label }) => ({ id, label })),
+    kind: "range", state, unit: unitLabel(input.format), lined: false, group: "", series, points, ticks, marks: [], columns: [], now: -1, cut: "", axes: series.map(({ id, label }) => ({ id, label })),
     summary: state === "ready" ? `${points[0]!.label} – ${points[points.length - 1]!.label}, ${show(least(all))} – ${show(most(all))}` : "", low: scale.low, high: scale.high,
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10),
     ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
@@ -255,18 +257,19 @@ function waterfallData(input: WaterfallInput): ChartData {
     level = from + bar.value
     return { bar, total, from: from / size, to: level / size }
   })
+  const levels = spans.map(span => span.to), lowest = least(levels), highest = most(levels), short = !!input.start && state === "ready" && lowest > 0 && highest - lowest < highest / 2
   const all = spans.flatMap(span => [span.from, span.to])
-  const scale = state === "ready" ? niceScale(least(all), most(all), 5, true) : niceScale(0, 1, 5)
+  const scale = state !== "ready" ? niceScale(0, 1, 5) : short ? niceScale(Math.max(0, lowest - Math.max(highest - lowest, highest / 100)), highest, 5, false) : niceScale(least(all), most(all), 5, true)
   const at = (value: number) => exact((scale.high - value) / (scale.high - scale.low) * 100)
   const show = (value: number, signed: boolean) => (signed && value > 0 ? "+" : "") + formatValue(value, input.format)
-  const points = spans.map(({ bar, total, from, to }) => ({ id: bar.id, label: bar.label, total: "", values: series.map(s => {
+  const points = spans.map(({ bar, total, from: start, to }) => ({ from: total && short ? scale.low : start, bar, total, to })).map(({ bar, total, from, to }) => ({ id: bar.id, label: bar.label, total: "", values: series.map(s => {
     const own = s.id === (total ? "total" : bar.value < 0 ? "down" : "up"), y = Math.min(at(from), at(to))
     return { ...flatShape, id: s.id, series: s.label, tone: s.tone, hollow: false, value: own ? bar.value / size : 0, base: own ? from : 0, present: own, y: own ? y : 0,
       h: own ? exact(Math.abs(at(from) - at(to))) : 0, cap: to >= from ? 3 : 0, foot: to >= from ? 0 : 3, shown: own ? show(bar.value / size, !total || !input.start) : "—" }
   }) }))
   const ticks = scale.values.map(value => ({ value, y: at(value), zero: value === 0, label: state === "ready" ? formatTick(value, scale.step, input.format, Math.max(Math.abs(scale.low), Math.abs(scale.high))) : "" }))
   return {
-    kind: "waterfall", state, unit: unitLabel(input.format), lined: false, group: "56px", series, points, ticks, marks: [], columns: [], bands: [], axes: series.map(({ id, label }) => ({ id, label })),
+    kind: "waterfall", state, unit: unitLabel(input.format), lined: false, group: "56px", series, points, ticks, marks: [], columns: [], bands: [], now: -1, cut: short ? formatTick(scale.low, scale.step, input.format, Math.max(Math.abs(scale.low), Math.abs(scale.high))) : "", axes: series.map(({ id, label }) => ({ id, label })),
     summary: spans.map(({ bar, total }) => bar.label + " " + show(bar.value / size, !total || !input.start)).join(", "), low: scale.low, high: scale.high,
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10), ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
   }
@@ -318,16 +321,21 @@ function barData(input: ChartInput): ChartData {
       }
     })
     const sum = p.values.reduce<number>((a, v) => exact(a + (v ?? 0)), 0)
-    return { id: p.id, label: p.label, total: series.length > 1 && values.some(v => v.present) ? show(sum) : "", values }
+    return { id: p.id, label: p.label, total: input.totals !== false && series.length > 1 && values.some(v => v.present) ? show(sum) : "", values }
   })
+  const plotted = (i: number) => {
+    const own = input.points.map(p => p.values[i]!), joins = series.findIndex(s => s.id === input.series[i]!.joins)
+    return own.map((value, at) => value === null && joins >= 0 && (own[at + 1] ?? null) !== null ? input.points[at]!.values[joins]! : value)
+  }
+  if (input.now !== undefined && !(input.now >= 0 && input.now <= 100)) throw RangeError("The mark for now must be inside the plot")
   const first = points[0], last = points[points.length - 1]
   const summary = state === "ready" ? `${first!.label} – ${last!.label}, ${show(scale.low)} – ${show(scale.high)}` : ""
   return {
     kind: input.kind, state, unit, summary, low: scale.low, high: scale.high, lined, group: (groups === 1 ? 44 : groups * 22) + "px",
     gutter: Math.max(28, most(ticks.map(t => textWidth(t.label, 6.6))) + 10),
     ...labelSteps(points.length, Math.max(24, most(points.map(p => textWidth(p.label, 6.4))) + 8)),
-    series: lined && state === "ready" ? series.map((s, i) => ({ ...s, ...curve(input.points.map(p => p.values[i]!), at, at(level), input.kind === "area", s.hollow) })) : series,
-    points, ticks, axes: series.map(({ id, label }) => ({ id, label })), marks: [], columns: [], bands: [],
+    series: lined && state === "ready" ? series.map((s, i) => ({ ...s, ...curve(plotted(i), at, at(level), input.kind === "area", s.hollow) })) : series,
+    points, ticks, axes: series.map(({ id, label }) => ({ id, label })), marks: [], columns: [], bands: [], now: state === "ready" ? input.now ?? -1 : -1, cut: "",
   }
 }
 

@@ -1,6 +1,6 @@
 export type BudgetMonth = { month: string; budget: bigint; closed: boolean; actual: bigint }
 export type BudgetLine = { line: string; label: string; position: number; income: boolean; months: readonly BudgetMonth[] }
-export type LineForecast = { line: string; soFar: bigint; ahead: bigint; year: bigint; budget: bigint; months: { month: string; actual: bigint | null; forecast: bigint | null; budget: bigint }[] }
+export type LineForecast = { line: string; soFar: bigint; ahead: bigint; year: bigint; budget: bigint; passed: bigint; months: { month: string; actual: bigint | null; forecast: bigint | null; budget: bigint }[] }
 export type StepUp = { line: string; label: string; value: bigint }
 
 const whole = 10000n
@@ -29,6 +29,7 @@ export function forecastLine(line: BudgetLine, change: number): LineForecast {
   const soFar = line.months.reduce((sum, month) => month.closed ? sum + month.actual : sum, 0n)
   let next = 0
   return { line: line.line, soFar, ahead, year: soFar + ahead, budget: line.months.reduce((sum, month) => sum + month.budget, 0n),
+    passed: line.months.reduce((sum, month) => month.closed ? sum + month.budget : sum, 0n),
     months: line.months.map(month => ({ month: month.month, budget: month.budget, actual: month.closed ? month.actual : null, forecast: month.closed ? null : parts[next++]! })) }
 }
 
@@ -38,7 +39,7 @@ export function resultOf(lines: readonly BudgetLine[], forecasts: readonly LineF
   const months = forecasts[0]?.months ?? []
   if (forecasts.some(item => item.months.length !== months.length || item.months.some((month, at) => month.month !== months[at]!.month || (month.actual === null) !== (months[at]!.actual === null))))
     throw Error("Every line needs the same months, closed at the same time")
-  return { line: "", soFar: add(item => item.soFar), ahead: add(item => item.ahead), year: add(item => item.year), budget: add(item => item.budget),
+  return { line: "", soFar: add(item => item.soFar), ahead: add(item => item.ahead), year: add(item => item.year), budget: add(item => item.budget), passed: add(item => item.passed),
     months: months.map((month, at) => ({ month: month.month, budget: add(item => item.months[at]!.budget),
       actual: month.actual === null ? null : add(item => item.months[at]!.actual!), forecast: month.forecast === null ? null : add(item => item.months[at]!.forecast!) })) }
 }

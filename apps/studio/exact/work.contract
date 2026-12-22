@@ -666,9 +666,9 @@ component WorkSpace
                               text t("Switch organization")
                   case some(app)
                     if app.view == "plan"
-                      DecidePage(page=app.id, title=app.title, pin=pin, compact=compact)
+                      DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit)
                     else if app.view == "budget"
-                      BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact)
+                      BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit)
                     else
                       WorkBoard(app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve)
 

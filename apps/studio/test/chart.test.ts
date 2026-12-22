@@ -319,3 +319,24 @@ test("a step chart adds up exactly and refuses steps that do not", () => {
   expect(() => chartData({ ...input, end: { ...input.end, value: -219999 } })).toThrow("add up")
   expect(() => chartData({ ...input, steps: [{ id: "x", label: "X", value: 0.5 }] })).toThrow("smallest unit")
 })
+
+test("a step chart between two large totals says where its scale starts", () => {
+  const input = { kind: "waterfall" as const, format: { style: "currency" as const, currency: "USD", digits: 0 }, digits: 2, start: { id: "from", label: "Budget", value: 22920100 },
+    steps: [{ id: "sales", label: "Sales", value: 713000 }, { id: "pay", label: "Pay", value: -1616500 }], end: { id: "end", label: "Result", value: 22016600 } }
+  const c = chartData(input)
+  expect(c.cut).not.toBe("")
+  expect(c.low).toBeGreaterThan(0)
+  for (const p of c.points) for (const v of p.values) if (v.present) { expect(v.y).toBeGreaterThanOrEqual(0); expect(v.y + v.h).toBeLessThanOrEqual(100.000001) }
+  expect(c.points[0]!.values[2]!.shown).toBe("229,201 USD")
+  expect(chartData({ ...input, start: { ...input.start, value: 0 }, end: { ...input.end, value: -903500 } }).cut).toBe("")
+})
+
+test("a forecast can join the last actual month without inventing a value for it", () => {
+  const c = chartData({ kind: "line", format: { style: "number" }, totals: false, now: 60, series: [{ id: "a", label: "A" }, { id: "f", label: "F", hollow: true, joins: "a" }],
+    points: [["p0", 4, null], ["p1", 6, null], ["p2", null, 7], ["p3", null, 9]].map(([id, a, f]) => ({ id: String(id), label: String(id), values: [a as number | null, f as number | null] })) })
+  expect(c.points[1]!.values[1]!.present).toBe(false)
+  expect(c.points.every(p => p.total === "")).toBe(true)
+  expect(c.now).toBe(60)
+  expect(c.series[1]!.under + c.series[1]!.steep).toContain("37.5%")
+  expect(() => chartData({ kind: "line", format: { style: "number" }, series: [{ id: "a", label: "A" }], points: [{ id: "p", label: "p", values: [1] }], now: 101 })).toThrow("inside the plot")
+})

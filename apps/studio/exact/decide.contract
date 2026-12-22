@@ -3,6 +3,7 @@ use OptionControl, Options, Choice from "./registry.contract"
 use ActionReceipt, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData, ChartSwatch from "./chart.contract"
+use Explanation, ExplainPanel, Figure from "./explain.contract"
 
 shape PlanAsk
   goal: string
@@ -11,6 +12,7 @@ shape PlanAsk
   change: number
   locked: string[]
   chosen: string
+  why: string
   locale: string
 
 shape PlanOption
@@ -62,6 +64,11 @@ shape PlanCheck
   key: string
   proof: string
 
+shape PlanBetter
+  id: string
+  cost: string
+  covered: number
+
 shape PlanView
   state: string
   key: string
@@ -73,6 +80,7 @@ shape PlanView
   options: PlanOption[]
   days: PlanDay[]
   fixes: PlanFix[]
+  better: PlanBetter[]
   tradeoff: ChartData
   schedule: ChartData
   error: string
@@ -87,6 +95,7 @@ shape PlanView
   budgetAt: number
   reach: number
   counts: number[]
+  why: Explanation
 
 shape PlanResult
   status: string
@@ -97,14 +106,14 @@ shape PlanResult
 fn goalName(goal: string): string = goal == "cost" ? t("Lowest cost") : goal == "served" ? t("Serves the most") : goal == "changes" ? t("Fewest changes") : goal
 fn optionName(option: PlanOption): string = option.named.length > 0 ? option.named.map(goal => goalName(goal)).join(" · ") : option.current ? t("Current schedule") : option.fits ? t("Your pick") : t("Nearest plan")
 fn missingText(reason: string): string = reason == "rate" ? t("Add one staff rate first: what a shift costs and how many visits one person serves.") : reason == "history" ? t("There are not enough finished days yet. The plan needs 8 full weeks of visits.") : reason == "days" ? t("Add the next 7 days to the schedule first.") : reason == "dates" ? t("The day numbers in the schedule do not match their dates. Correct them first.") : t("Some records are hidden from you, so a complete plan can’t be made.")
-fn fixText(fix: PlanFix): string = fix.kind == "budget" ? t("Raise the budget to {amount}", amount=fix.shown) : fix.kind == "weeks" ? t("Ask for {count} full weeks", count=fix.shown) : fix.kind == "unlock" ? t("Let the kept days change") : t("Allow {count} more or fewer people a day", count=fix.shown)
+fn fixText(fix: PlanFix): string = fix.kind == "budget" ? t("Raise the budget to {amount}", amount=fix.shown) : fix.kind == "weeks" ? (fix.shown == "1" ? t("Ask for 1 full week") : t("Ask for {count} full weeks", count=fix.shown)) : fix.kind == "unlock" ? t("Let the kept days change") : (fix.shown == "1" ? t("Allow 1 person more or fewer a day") : t("Allow {count} more or fewer people a day", count=fix.shown))
 fn signed(value: number): string = value > 0 ? `+${value}` : value < 0 ? `−${0 - value}` : "0"
 
 fn headline(o: PlanOption, now: PlanOption, weeks: number): string = o.current ? t("This is the schedule you have now. It fully served {now} of the last {weeks} weeks.", now=now.covered, weeks=weeks) : o.costMore != "" and o.weeksMore > 0 ? t("{money} more this week than now, because today’s schedule fully served {now} of the last {weeks} weeks. This plan would have served {count}.", money=o.costMore, now=now.covered, weeks=weeks, count=o.covered) : o.costMore != "" and o.missLess > 0 ? t("{money} more this week than now, to miss {count} fewer visits in the worst week.", money=o.costMore, count=o.missLess) : o.costMore != "" ? t("{money} more this week than now, with no gain in service.", money=o.costMore) : o.costLess != "" and o.weeksLess > 0 ? t("{money} less this week than now, but it would have fully served {count} of the last {weeks} weeks instead of {now}.", money=o.costLess, now=now.covered, weeks=weeks, count=o.covered) : o.costLess != "" ? t("{money} less this week than now. It would have fully served {count} of the last {weeks} weeks. Today’s schedule: {now}.", money=o.costLess, now=now.covered, weeks=weeks, count=o.covered) : t("The same cost as now. It would have fully served {count} of the last {weeks} weeks. Today’s schedule: {now}.", now=now.covered, weeks=weeks, count=o.covered)
-fn gains(o: PlanOption): string[] = (o.weeksMore > 0 ? [t("{count} more full weeks", count=o.weeksMore)] : []).concat(o.missLess > 0 ? [t("{count} fewer missed visits", count=o.missLess)] : []).concat(o.costLess != "" ? [t("{money} less", money=o.costLess)] : [])
-fn gives(o: PlanOption): string[] = (o.costMore != "" ? [t("{money} more", money=o.costMore)] : []).concat(o.weeksLess > 0 ? [t("{count} fewer full weeks", count=o.weeksLess)] : []).concat(o.missMore > 0 ? [t("{count} more missed visits", count=o.missMore)] : []).concat(o.changes > 0 ? [t("{count} shift changes", count=o.changes)] : [])
+fn gains(o: PlanOption): string[] = (o.weeksMore > 0 ? [(o.weeksMore == 1 ? t("1 more full week") : t("{count} more full weeks", count=o.weeksMore))] : []).concat(o.missLess > 0 ? [(o.missLess == 1 ? t("1 fewer missed visit") : t("{count} fewer missed visits", count=o.missLess))] : []).concat(o.costLess != "" ? [t("{money} less", money=o.costLess)] : [])
+fn gives(o: PlanOption): string[] = (o.costMore != "" ? [t("{money} more", money=o.costMore)] : []).concat(o.weeksLess > 0 ? [(o.weeksLess == 1 ? t("1 fewer full week") : t("{count} fewer full weeks", count=o.weeksLess))] : []).concat(o.missMore > 0 ? [(o.missMore == 1 ? t("1 more missed visit") : t("{count} more missed visits", count=o.missMore))] : []).concat(o.changes > 0 ? [(o.changes == 1 ? t("1 shift change") : t("{count} shift changes", count=o.changes))] : [])
 fn partsLine(parts: string[], blank: string): string = parts.length > 0 ? parts.join(" · ") : blank
-fn gap(o: PlanOption): string = (o.overBudget != "" ? [t("{money} over your budget", money=o.overBudget)] : []).concat(o.underWeeks > 0 ? [t("{count} full weeks short of what you asked", count=o.underWeeks)] : []).join(" · ")
+fn gap(o: PlanOption): string = (o.overBudget != "" ? [t("{money} over your budget", money=o.overBudget)] : []).concat(o.underWeeks > 0 ? [(o.underWeeks == 1 ? t("1 full week short of what you asked") : t("{count} full weeks short of what you asked", count=o.underWeeks))] : []).join(" · ")
 
 component PlanSlider
   props
@@ -138,9 +147,9 @@ component PlanSlider
       row gap="space.sm" align-items="center" min-width=0
         button class=PillAction press=nudge(0 - step) disabled=(value <= low) aria-label=t("Less") padding=0 flex-shrink=0 testId=`${tid}-less`
           image glyph("minus") class=IconMicro aria-hidden=true
-        input type="range" min=low max=high step=step value=value input=slide change=finish pointerup=settle blur=settle aria-label=label aria-valuetext=shown accent-color="viz.indigo" flex=1 min-width=0 height=32 cursor="pointer" testId=`${tid}-slider`
+        input type="range" min=low max=high step=step value=value input=slide change=finish pointerup=settle blur=settle aria-label=label aria-valuetext=shown accent-color="viz.indigo" flex=1 min-width=0 height="segment.desktop" cursor="pointer" testId=`${tid}-slider`
           @media (max-width: 819px)
-            height=44
+            height="segment.compact"
         button class=PillAction press=nudge(step) disabled=(value >= high) aria-label=t("More") padding=0 flex-shrink=0 testId=`${tid}-more`
           image glyph("plus") class=IconMicro aria-hidden=true
 
@@ -177,10 +186,12 @@ component PlanFact
     value: string
     note: string
     tid: string
+    about: string
+    open: action
   view
     column gap="space.xs" min-width=0 flex="1 1 120px"
       text label font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-      text value font="type.stat" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" testId=tid
+      Figure(value=value, label=t("Explain {figure}", figure=label), strong="type.stat", hint="", tone="", tid=tid, about=about, open=open)
       text note font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" overflow-wrap="anywhere"
 
 component DecidePage
@@ -189,6 +200,7 @@ component DecidePage
     title: string
     pin: string
     compact: bool
+    visit: action
   resource writing = exactPage() as shape Writing
   state goal = "cost"
   state budget = ""
@@ -197,16 +209,17 @@ component DecidePage
   state change = 3
   state locked: string[] = []
   state chosen = ""
-  state asked = ""
+  state asking = ""
+  state from = ""
   state spent = -1
   state sliding = false
   state outcome = ""
   state receipt = ""
   state message = ""
   state code = ""
-  derive ask = PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, locale=writing.lang)
+  derive ask = PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why="", locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
-  resource plan = previewPlan(base.facts, ask) as shape PlanView else empty()
+  resource plan = previewPlan(base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=chosen, why=asking, locale=writing.lang)) as shape PlanView else empty()
   resource check = checkPlan(page, pin, sliding or base.state != "ready" ? "" : base.facts, ask) as shape PlanCheck else empty()
   mutation applied as shape PlanResult then settle
   derive busy = pending(applied)
@@ -259,8 +272,20 @@ component DecidePage
   action choose(id: string)
     chosen = id
     clearOutcome()
+  action ask_about(id: string)
+    asking = id
+    from = id == "cost" or id == "covered" or id == "worst" ? `decide-${id}` : `decide-day-${id}`
   action ignore(id: string)
-    asked = id
+    from = id
+  action widen
+    asking = ""
+  action shut
+    asking = ""
+    focus(from)
+  action arrive
+    focus("decide-why-close")
+  task land when asking != "" key=from
+    after(1, arrive)
   action relax(fix: PlanFix)
     if fix.kind == "budget"
       typed = fix.value
@@ -279,7 +304,7 @@ component DecidePage
     refresh base
   action apply
     if ready and fresh and !busy
-      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, locale=writing.lang), check.proof)
+      send applied = applyPlan(page, pin, base.facts, PlanAsk(goal=goal, budget=budget, weeks=weeks, change=change, locked=locked, chosen=best.id, why="", locale=writing.lang), check.proof)
   action settle
     match applied
       case some(r)
@@ -293,163 +318,180 @@ component DecidePage
       case none
         outcome = "unknown"
   view
-    scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="decide"
-      column gap="space.lg" padding="20px 24px 32px" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
-        @media (max-width: 819px)
-          padding="16px 16px 32px"
-        row align-items="center" gap="space.md" min-width=0 flex-wrap="wrap"
-          text title font="type.stat" role="heading" aria-level=1 flex="1 1 auto" min-width=0 overflow-wrap="anywhere"
-          if base.state == "ready" and !fresh and !moved and ready
-            text (failed(check) ? t("This plan couldn’t be checked") : t("Checking…")) font="type.meta" color="ink.muted" role="status" testId="decide-updating"
-          if base.state == "ready" and plan.until != ""
-            text t("Visits counted to {day}", day=plan.until) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
-        if base.state == "missing"
-          column gap="space.md" padding="40px 0" align-items="center"
-            text t("A plan needs a bit more first") font="type.stat" role="heading" aria-level=2 text-align="center"
-            text missingText(base.reason) font="type.row" color="ink.muted" text-align="center" role="status" testId="decide-missing"
-            button class=PillAction press=again
-              text t("Check again")
-        else if failed(base) or failed(plan)
-          ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid="decide-failed")
-        else if base.state == "" or plan.state == "" or plan.weeks == 0
-          Skeleton(still=false, tid="decide-loading")
-            SkeletonBlock(kind="field", width="100%")
-            SkeletonBlock(kind="bar", width="62%")
-            SkeletonBlock(kind="bar", width="44%")
-        else
-          row gap="space.lg" align-items="flex-start" min-width=0
-            @media (max-width: 1039px)
-              flex-direction="column" align-items="stretch"
-            column class=Panel width=288 flex-shrink=0 gap="space.lg" role="group" aria-label=t("What the plan must do")
+    column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
+      scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="decide"
+        column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
+          @media (max-width: 819px)
+            padding="space.xl space.xl page.foot"
+          row align-items="center" gap="space.md" min-width=0 flex-wrap="wrap"
+            text title font="type.stat" role="heading" aria-level=1 flex="1 1 auto" min-width=0 overflow-wrap="anywhere"
+            if base.state == "ready" and !fresh and !moved and ready
+              text (failed(check) ? t("This plan couldn’t be checked") : t("Checking…")) font="type.meta" color="ink.muted" role="status" testId="decide-updating"
+            if base.state == "ready" and plan.until != ""
+              text t("Visits counted to {day}", day=plan.until) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          if base.state == "missing"
+            column gap="space.md" padding="size.row 0" align-items="center"
+              text t("A plan needs a bit more first") font="type.stat" role="heading" aria-level=2 text-align="center"
+              text missingText(base.reason) font="type.row" color="ink.muted" text-align="center" role="status" testId="decide-missing"
+              button class=PillAction press=again
+                text t("Check again")
+          else if failed(base) or failed(plan)
+            ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid="decide-failed")
+          else if base.state == "" or plan.state == "" or plan.weeks == 0
+            Skeleton(still=false, tid="decide-loading")
+              SkeletonBlock(kind="field", width="100%")
+              SkeletonBlock(kind="bar", width="62%")
+              SkeletonBlock(kind="bar", width="44%")
+          else
+            view display="grid" grid-template-columns="288px minmax(0, 1fr)" grid-template-rows="auto 1fr" gap="space.lg" align-items="start" min-width=0
               @media (max-width: 1039px)
-                width="100%"
-              column gap="space.sm" min-width=0
-                text t("What do you want?") font="type.section" role="heading" aria-level=2
-                OptionControl(options=Options(items=["cost", "served", "changes"].map(g => Choice(owner="", short="", tone="", id=g, label=(g == "cost" ? t("Cost") : g == "served" ? t("Service") : t("Stability")), icon="")), pills=true), selected=goal, label=t("What do you want?"), pick=aim, tid="decide-goal")
-                text goalName(goal) font="type.meta" color="ink.muted"
-              view class=Rule
-              column gap="space.md" min-width=0
-                text t("What can’t be broken?") font="type.section" role="heading" aria-level=2
-                PlanSlider(label=t("Most to spend this week"), unit=plan.currency, value=(spent < 0 ? plan.budgetAt : spent), low=plan.budgetLow, high=plan.budgetHigh, step=plan.budgetStep, shown=(budget == "" ? t("No limit") : `${budget} ${plan.currency}`), field=typed, hint=t("No limit"), wide=true, tid="decide-budget", slide=slideBudget, settle=settled, write=write, commit=spend)
-                if plan.budgetBad
-                  text t("Enter an amount like 5,000.") font="type.meta" color="ink.primary" role="alert"
-                PlanCount(label=t("Past weeks fully served, at least"), unit=t("of {weeks}", weeks=plan.weeks), value=weeks, high=plan.weeks, counts=plan.counts, tid="decide-weeks", slide=slideWeeks, settle=settled)
-                if weeks * 2 == plan.weeks
-                  text t("Starts at half of the last {weeks} weeks. It is only a starting point: set what you need.", weeks=plan.weeks) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-weeks-why"
-              view class=Rule
-              column gap="space.md" min-width=0
-                text t("What may change?") font="type.section" role="heading" aria-level=2
-                PlanCount(label=t("People added or removed on a day, at most"), unit="", value=min(change, plan.reach), high=plan.reach, counts=plan.counts, tid="decide-change", slide=slideChange, settle=settled)
-              if plan.error != ""
+                grid-template-columns="minmax(0, 1fr)" grid-template-rows="auto"
+              column class=Panel gap="space.lg" grid-row="1 / span 2" grid-column="1" role="group" aria-label=t("What the plan must do")
+                @media (max-width: 1039px)
+                  grid-row="2"
+                column gap="space.sm" min-width=0
+                  text t("What do you want?") font="type.section" role="heading" aria-level=2
+                  OptionControl(options=Options(items=["cost", "served", "changes"].map(g => Choice(owner="", short="", tone="", id=g, label=(g == "cost" ? t("Cost") : g == "served" ? t("Service") : t("Stability")), icon="")), pills=true), selected=goal, label=t("What do you want?"), pick=aim, tid="decide-goal")
+                  text goalName(goal) font="type.meta" color="ink.muted"
                 view class=Rule
-                column gap="space.xs" min-width=0
-                  text t("How good is the forecast?") font="type.section" role="heading" aria-level=2
-                  text t("Off by {error} visits a day on past weeks. Repeating last week was off by {simple}.", error=plan.error, simple=plan.simple) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-error"
-                  text t("The expected range aims to hold 80% of days. It held {share} of {count} past days.", share=plan.inside, count=plan.insideOf) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-range"
-                  if plan.narrow
-                    text t("The range is too narrow: very busy and very quiet days come more often than it shows.") font="type.meta" color="ink.primary" overflow-wrap="anywhere" testId="decide-narrow"
-            column flex=1 min-width=0 gap="space.lg"
-              if outcome == "confirmed"
-                ActionReceipt(status="confirmed", message=t("Staff for the first day is set. The rest of the week is planned again from here."), who="", at="", version="", receipt=receipt, receiptTid="decide-receipt", linkLabel="", open=clearOutcome, dismiss=clearOutcome, tid="decide-done")
-              else if moved and outcome == ""
-                ActionRefusal(status="stale", reason=t("The schedule or the visits changed while you were planning. Load the new numbers to go on."), code="", busy=false, again=again, tid="decide-moved")
-              else if outcome != ""
-                ActionRefusal(status=outcome, reason=(outcome == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code=code, busy=busy, again=again, tid="decide-refused")
-              if base.state == "unsure"
-                column class=Panel gap="space.md" role="status" testId="decide-unsure"
-                  text t("The forecast isn’t good enough to plan from") font="type.stat" role="heading" aria-level=2
-                  text t("On past weeks it was no better than repeating the week before, so no plan is shown.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
-              else
-                column class=Panel gap="space.lg" testId=(ready ? "decide-answer" : "decide-nofit")
-                  if ready
-                    column gap="space.xs" min-width=0
-                      text `${optionName(best)} · ${t("best found of {count} plans", count=plan.checked)}` font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-name"
-                      text headline(best, now, plan.weeks) font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere" testId="decide-headline"
-                  else
-                    column gap="space.xs" min-width=0
-                      text t("No plan found fits all your limits") font="type.stat" role="heading" aria-level=2
-                      text t("{count} plans checked. The nearest is shown below: {gap}.", count=plan.checked, gap=gap(best)) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="decide-nearest"
-                    if plan.fixes.length > 0
-                      column gap="space.sm" min-width=0
-                        text t("Any one of these changes gives you a plan:") font="type.meta" color="ink.muted"
-                        row gap="space.md" flex-wrap="wrap"
-                          for fix in plan.fixes key=fix.kind
-                            button class=PillAction press=relax(fix) testId=`decide-fix-${fix.kind}`
-                              text fixText(fix)
-                  row gap="space.lg" align-items="flex-start" min-width=0 flex-wrap="wrap"
-                    PlanFact(label=t("Cost this week"), value=best.cost, note=(best.changeCost == "" ? t("now {value}", value=now.cost) : t("now {value} · {money} of it is for changes", value=now.cost, money=best.changeCost)), tid="decide-cost")
-                    PlanFact(label=t("Past weeks fully served"), value=t("{count} of {weeks}", count=best.covered, weeks=plan.weeks), note=t("now {value}", value=now.covered), tid="decide-covered")
-                    PlanFact(label=t("Missed in the worst week"), value=t("{count} visits", count=best.worst), note=t("now {value}", value=now.worst), tid="decide-worst")
+                column gap="space.md" min-width=0
+                  text t("What can’t be broken?") font="type.section" role="heading" aria-level=2
+                  PlanSlider(label=t("Most to spend this week"), unit=plan.currency, value=(spent < 0 ? plan.budgetAt : spent), low=plan.budgetLow, high=plan.budgetHigh, step=plan.budgetStep, shown=(budget == "" ? t("No limit") : `${budget} ${plan.currency}`), field=typed, hint=t("No limit"), wide=true, tid="decide-budget", slide=slideBudget, settle=settled, write=write, commit=spend)
+                  if plan.budgetBad
+                    text t("Enter an amount like 5,000.") font="type.meta" color="ink.primary" role="alert"
+                  PlanCount(label=t("Past weeks fully served, at least"), unit=t("of {weeks}", weeks=plan.weeks), value=weeks, high=plan.weeks, counts=plan.counts, tid="decide-weeks", slide=slideWeeks, settle=settled)
+                  if weeks * 2 == plan.weeks
+                    text t("Starts at half of the last {weeks} weeks. It is only a starting point: set what you need.", weeks=plan.weeks) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-weeks-why"
+                view class=Rule
+                column gap="space.md" min-width=0
+                  text t("What may change?") font="type.section" role="heading" aria-level=2
+                  PlanCount(label=t("People added or removed on a day, at most"), unit="", value=min(change, plan.reach), high=plan.reach, counts=plan.counts, tid="decide-change", slide=slideChange, settle=settled)
+                if plan.error != ""
+                  view class=Rule
+                  column gap="space.xs" min-width=0
+                    text t("How good is the forecast?") font="type.section" role="heading" aria-level=2
+                    text t("Off by {error} visits a day on past weeks. Repeating last week was off by {simple}.", error=plan.error, simple=plan.simple) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-error"
+                    text t("The expected range aims to hold 80% of days. It held {share} of {count} past days.", share=plan.inside, count=plan.insideOf) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-range"
+                    if plan.narrow
+                      text t("The range is too narrow: very busy and very quiet days come more often than it shows.") font="type.meta" color="ink.primary" overflow-wrap="anywhere" testId="decide-narrow"
+              column min-width=0 gap="space.lg" grid-row="1" grid-column="2"
+                @media (max-width: 1039px)
+                  grid-column="1"
+                if outcome == "confirmed"
+                  ActionReceipt(status="confirmed", message=t("Staff for the first day is set. The rest of the week is planned again from here."), who="", at="", version="", receipt=receipt, receiptTid="decide-receipt", linkLabel="", open=clearOutcome, dismiss=clearOutcome, tid="decide-done")
+                else if moved and outcome == ""
+                  ActionRefusal(status="stale", reason=t("The schedule or the visits changed while you were planning. Load the new numbers to go on."), code="", busy=false, again=again, tid="decide-moved")
+                else if outcome != ""
+                  ActionRefusal(status=outcome, reason=(outcome == "stale" ? t("The schedule or the visits changed since this plan was made. Nothing was applied.") : message), code=code, busy=busy, again=again, tid="decide-refused")
+                if base.state == "unsure"
+                  column class=Panel gap="space.md" role="status" testId="decide-unsure"
+                    text t("The forecast isn’t good enough to plan from") font="type.stat" role="heading" aria-level=2
+                    text t("On past weeks it was no better than repeating the week before, so no plan is shown.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                else
+                  column class=Panel gap="space.lg" testId=(ready ? "decide-answer" : "decide-nofit")
                     if ready
-                      column gap="space.xs" align-items="flex-end" min-width=0
-                        if today.units == today.current
-                          text t("{day} stays at {count} people", day=today.day, count=today.current) font="type.row" color="ink.muted" text-align="end" testId="decide-same"
-                        else if plan.canApply
-                          button class=PrimaryAction press=apply disabled=(busy or !fresh) testId="decide-apply"
-                            text (busy ? t("Applying…") : t("Set {day} to {count} people", day=today.day, count=today.units))
-                        else
-                          text t("You can view this plan but not apply it") font="type.row" color="ink.muted" text-align="end" testId="decide-viewonly"
-                        text t("Only the first day is applied now") font="type.meta" color="ink.muted" text-align="end"
-                row gap="space.lg" min-width=0 align-items="stretch"
-                  @media (max-width: 819px)
-                    flex-direction="column"
-                  column flex="1 1 0" min-width=0
-                    Chart(chart=plan.tradeoff, title=t("What more service costs"), captions=[t("Fits your limits"), t("Breaks a limit"), t("Current schedule"), t("Cost this week, {currency}", currency=plan.currency), t("Past weeks fully served")], height=340, inspect=choose, tid="decide-tradeoff")
-                  column flex="1 1 0" min-width=0
-                    Chart(chart=plan.schedule, title=t("Expected visits and what this plan can serve"), captions=[t("Expected visits"), t("This plan can serve"), t("Day"), t("Visits a day")], height=340, inspect=ignore, tid="decide-schedule")
-                column class=Panel padding=0 overflow-x="auto"
-                  table width="100%" border-spacing=0 aria-label=t("Plans to choose from") testId="decide-options"
-                    thead
-                      tr
-                        for head, i in [t("Plan"), t("What you gain"), t("What it costs"), t("Cost this week"), t("Full weeks"), t("Missed, worst week")] key=head
-                          th font="type.meta" padding="10px 14px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align=(i < 3 ? "start" : "end") scope="col"
-                            text head color="ink.muted"
-                    tbody
-                      for o in plan.options key=o.id
-                        tr background-color=(o.chosen ? "surface.well" : "transparent") testId=`decide-row-${o.id}`
-                          th font="type.row" padding="8px 14px" text-align="start" scope="row"
-                            row align-items="center" gap="space.sm"
-                              ChartSwatch(tone=(o.current ? "amber" : o.fits ? "indigo" : "neutral"), hollow=(!o.current and !o.fits), shape=(o.current ? "diamond" : o.fits ? "dot" : "square"))
-                              column gap=0 min-width=0
-                                if o.fits
-                                  button press=choose(o.id) aria-pressed=o.chosen background-color="transparent" border-width=0 padding=0 cursor="pointer" color="ink.primary" font="type.strong" text-align="start" testId=`decide-option-${o.id}`
-                                    :focus-visible
-                                      outline="focus.ring solid rail.focus" outline-offset="focus.ring"
-                                    text (o.current and o.named.length > 0 ? `${optionName(o)} · ${t("Current schedule")}` : optionName(o))
-                                else
-                                  text optionName(o) font="type.row"
-                                  text t("breaks a limit") font="type.meta" color="ink.muted"
-                          td font="type.row" padding="8px 14px" text-align="start" color="ink.primary"
-                            text partsLine(gains(o), o.current ? "—" : t("Nothing")) overflow-wrap="anywhere"
-                          td font="type.row" padding="8px 14px" text-align="start" color="ink.muted"
-                            text partsLine(gives(o), o.current ? "—" : t("Nothing")) overflow-wrap="anywhere"
-                          td font="type.row" padding="8px 14px" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
-                            text o.cost direction="ltr"
-                          td font="type.row" padding="8px 14px" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
-                            text `${o.covered} / ${plan.weeks}` direction="ltr"
-                          td font="type.row" padding="8px 14px" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
-                            text `${o.worst}` direction="ltr"
-                column class=Panel padding=0 overflow-x="auto"
-                  table width="100%" border-spacing=0 aria-label=t("The schedule in this plan") testId="decide-days"
-                    thead
-                      tr
-                        th font="type.meta" padding="10px 14px" text-align="start" scope="col" white-space="nowrap"
-                          text t("Staff by day") color="ink.muted"
-                        for d in plan.days key=d.id
-                          th font="type.meta" padding="10px 8px" text-align="end" scope="col" white-space="nowrap"
-                            text d.day color="ink.primary" title=d.date
-                    tbody
-                      for line in ["expected", "current", "units", "most"] key=line
+                      column gap="space.xs" min-width=0
+                        text `${optionName(best)} · ${t("best found of {count} plans", count=plan.checked)}` font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="decide-name"
+                        text headline(best, now, plan.weeks) font="type.stat" role="heading" aria-level=2 overflow-wrap="anywhere" testId="decide-headline"
+                        for b in plan.better key=b.id
+                          row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0 padding-top="space.xs" testId="decide-better"
+                            text (b.covered == plan.weeks ? (b.cost == "" ? t("At the same cost, all {weeks} weeks would have been fully served.", weeks=plan.weeks) : t("For {money} more, all {weeks} weeks would have been fully served.", money=b.cost, weeks=plan.weeks)) : b.cost == "" ? t("At the same cost, {count} weeks would have been fully served.", count=b.covered) : t("For {money} more, {count} weeks would have been fully served.", money=b.cost, count=b.covered)) font="type.row" min-width=0 overflow-wrap="anywhere"
+                            button class=PillAction press=choose(b.id) testId="decide-better-choose"
+                              text t("Choose that plan")
+                    else
+                      column gap="space.xs" min-width=0
+                        text t("No plan found fits all your limits") font="type.stat" role="heading" aria-level=2
+                        text t("Plans checked: {count}. The nearest is shown below: {gap}.", count=plan.checked, gap=gap(best)) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="decide-nearest"
+                      if plan.fixes.length > 0
+                        column gap="space.sm" min-width=0
+                          text t("Any one of these changes gives you a plan:") font="type.meta" color="ink.muted"
+                          row gap="space.md" flex-wrap="wrap"
+                            for fix in plan.fixes key=fix.kind
+                              button class=PillAction press=relax(fix) testId=`decide-fix-${fix.kind}`
+                                text fixText(fix)
+                    row gap="space.lg" align-items="flex-start" min-width=0 flex-wrap="wrap"
+                      PlanFact(label=t("Cost this week"), value=best.cost, note=(best.changeCost == "" ? t("now {value}", value=now.cost) : t("now {value} · {money} of it is for changes", value=now.cost, money=best.changeCost)), tid="decide-cost", about="cost", open=ask_about)
+                      PlanFact(label=t("Past weeks fully served"), value=t("{count} of {weeks}", count=best.covered, weeks=plan.weeks), note=t("now {value}", value=now.covered), tid="decide-covered", about="covered", open=ask_about)
+                      PlanFact(label=t("Missed in the worst week"), value=(best.worst == 1 ? t("1 visit") : t("{count} visits", count=best.worst)), note=t("now {value}", value=now.worst), tid="decide-worst", about="worst", open=ask_about)
+                      if ready
+                        column gap="space.xs" align-items="flex-end" min-width=0
+                          if today.units == today.current
+                            text (today.current == 1 ? t("{day} stays at 1 person", day=today.day) : t("{day} stays at {count} people", day=today.day, count=today.current)) font="type.row" color="ink.muted" text-align="end" testId="decide-same"
+                          else if plan.canApply
+                            button class=PrimaryAction press=apply disabled=(busy or !fresh) testId="decide-apply"
+                              text (busy ? t("Applying…") : (today.units == 1 ? t("Set {day} to 1 person", day=today.day) : t("Set {day} to {count} people", day=today.day, count=today.units)))
+                          else
+                            text t("You can view this plan but not apply it") font="type.row" color="ink.muted" text-align="end" testId="decide-viewonly"
+                          text t("Only the first day is applied now") font="type.meta" color="ink.muted" text-align="end"
+              if base.state != "unsure"
+                column min-width=0 gap="space.lg" grid-row="2" grid-column="2"
+                  @media (max-width: 1039px)
+                    grid-row="3" grid-column="1"
+                  row gap="space.lg" min-width=0 align-items="stretch"
+                    @media (max-width: 819px)
+                      flex-direction="column"
+                    column flex="1 1 0" min-width=0
+                      Chart(chart=plan.tradeoff, title=t("What more service costs"), captions=[t("Fits your limits"), t("Breaks a limit"), t("Current schedule"), t("Cost this week, {currency}", currency=plan.currency), t("Past weeks fully served")], height=340, inspect=choose, tid="decide-tradeoff")
+                    column flex="1 1 0" min-width=0
+                      Chart(chart=plan.schedule, title=t("Expected visits and what this plan can serve"), captions=[t("Expected visits"), t("This plan can serve"), t("Day"), t("Visits a day")], height=340, inspect=ask_about, tid="decide-schedule")
+                  column class=Panel padding=0 overflow-x="auto"
+                    table width="100%" border-spacing=0 aria-label=t("Plans to choose from") testId="decide-options"
+                      thead
                         tr
-                          th font="type.row" padding="6px 14px" text-align="start" scope="row" white-space="nowrap" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
-                            text (line == "expected" ? t("Expected visits") : line == "current" ? t("Staff now") : line == "units" ? t("Staff in this plan") : t("Staff available")) color="ink.muted"
+                          for head, i in [t("Plan"), t("What you gain"), t("What it costs"), t("Cost this week"), t("Full weeks"), t("Missed, worst week")] key=head
+                            th font="type.meta" padding="space.md space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" white-space="nowrap" text-align=(i < 3 ? "start" : "end") scope="col"
+                              text head color="ink.muted"
+                      tbody
+                        for o in plan.options key=o.id
+                          tr background-color=(o.chosen ? "surface.well" : "transparent") testId=`decide-row-${o.id}`
+                            th font="type.row" padding="space.md space.lg" text-align="start" scope="row" min-width=168
+                              row align-items="center" gap="space.sm"
+                                ChartSwatch(tone=(o.current ? "amber" : o.fits ? "indigo" : "neutral"), hollow=(!o.current and !o.fits), shape=(o.current ? "diamond" : o.fits ? "dot" : "square"))
+                                column gap=0 min-width=0
+                                  if o.fits
+                                    button press=choose(o.id) aria-pressed=o.chosen background-color="transparent" border-width=0 padding=0 cursor="pointer" color="ink.primary" font="type.strong" text-align="start" testId=`decide-option-${o.id}`
+                                      :focus-visible
+                                        outline="focus.ring solid rail.focus" outline-offset="focus.ring"
+                                      text (o.current and o.named.length > 0 ? `${optionName(o)} · ${t("Current schedule")}` : optionName(o))
+                                  else
+                                    text optionName(o) font="type.row"
+                                    text t("breaks a limit") font="type.meta" color="ink.muted"
+                            td font="type.row" padding="space.md space.lg" text-align="start" color="ink.primary"
+                              text partsLine(gains(o), o.current ? "—" : t("Nothing")) overflow-wrap="anywhere"
+                            td font="type.row" padding="space.md space.lg" text-align="start" color="ink.muted"
+                              text partsLine(gives(o), o.current ? "—" : t("Nothing")) overflow-wrap="anywhere"
+                            td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                              text o.cost direction="ltr"
+                            td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                              text `${o.covered} / ${plan.weeks}` direction="ltr"
+                            td font="type.row" padding="space.md space.lg" white-space="nowrap" text-align="end" font-variant-numeric="tabular-nums"
+                              text `${o.worst}` direction="ltr"
+                  column class=Panel padding=0 overflow-x="auto"
+                    table width="100%" border-spacing=0 aria-label=t("The schedule in this plan") testId="decide-days"
+                      thead
+                        tr
+                          th font="type.meta" padding="space.md space.lg" text-align="start" scope="col" white-space="nowrap"
+                            text t("Staff by day") color="ink.muted"
                           for d in plan.days key=d.id
-                            td font="type.row" padding="6px 8px" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums" border-top-width=1 border-top-style="solid" border-top-color="line.hairline" direction="ltr"
-                              text (line == "expected" ? `${d.low}–${d.high}` : line == "current" ? `${d.current}` : line == "most" ? `${d.most}` : d.units == d.current ? `${d.units}` : `${d.units} (${signed(d.units - d.current)})`) font=(line == "units" ? "type.strong" : "type.row") color=(line == "units" ? "ink.primary" : "ink.muted")
-                      tr
-                        th font="type.row" padding="6px 14px" text-align="start" scope="row" white-space="nowrap" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
-                          text t("Keep as it is") color="ink.muted"
-                        for d in plan.days key=d.id
-                          td padding="4px 8px" text-align="end" border-top-width=1 border-top-style="solid" border-top-color="line.hairline"
-                            button class=PillAction press=lock(d.id) aria-pressed=d.locked aria-label=t("Keep {day} as it is", day=d.day) padding=0 min-width=32 background-color=(d.locked ? "action.fill" : "surface.island") color=(d.locked ? "action.text" : "ink.muted") testId=`decide-lock-${d.day}`
-                              image glyph("lock") class=IconMicro aria-hidden=true
+                            th font="type.meta" padding="space.md space.md" text-align="end" scope="col" white-space="nowrap"
+                              text d.day color="ink.primary" title=d.date
+                      tbody
+                        for line in ["expected", "current", "units", "most"] key=line
+                          tr
+                            th font="type.row" padding="space.sm space.lg" text-align="start" scope="row" white-space="nowrap" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+                              text (line == "expected" ? t("Expected visits") : line == "current" ? t("Staff now") : line == "units" ? t("Staff in this plan") : t("Staff available")) color="ink.muted"
+                            for d in plan.days key=d.id
+                              td font="type.row" padding="space.sm space.md" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" direction="ltr"
+                                if line == "expected"
+                                  Figure(value=`${d.low}–${d.high}`, label=t("Explain {figure}", figure=t("Expected visits, {day}", day=d.date)), strong="type.row", hint="", tone="", tid=`decide-day-${d.id}`, about=d.id, open=ask_about)
+                                else
+                                  text (line == "current" ? `${d.current}` : line == "most" ? `${d.most}` : d.units == d.current ? `${d.units}` : `${d.units} (${signed(d.units - d.current)})`) font=(line == "units" ? "type.strong" : "type.row") color=(line == "units" ? "ink.primary" : "ink.muted")
+                        tr
+                          th font="type.row" padding="space.sm space.lg" text-align="start" scope="row" white-space="nowrap" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+                            text t("Keep as it is") color="ink.muted"
+                          for d in plan.days key=d.id
+                            td padding="space.xs space.md" text-align="end" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
+                              button class=PillAction press=lock(d.id) aria-pressed=d.locked aria-label=t("Keep {day} as it is", day=d.day) padding=0 min-width="segment.desktop" background-color=(d.locked ? "action.fill" : "surface.island") color=(d.locked ? "action.text" : "ink.muted") testId=`decide-lock-${d.day}`
+                                image glyph("lock") class=IconMicro aria-hidden=true
+      if asking != "" and base.state == "ready"
+        ExplainPanel(about=plan.why, captions=[], nested=false, pick=ignore, up=widen, visit=visit, shut=shut, tid="decide-why")
