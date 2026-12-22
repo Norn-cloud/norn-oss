@@ -17,7 +17,7 @@ import { resolve, basename, dirname, join } from "node:path"
 import ts from "typescript"
 import { Norn } from "@norn/authoring/v2"
 import { UI } from "../exact/screens.ts"
-import { pageSource, memberCall, pageInput } from "./page-source.ts"
+import { pageSource, memberCall, pageInput, unwrapped } from "./page-source.ts"
 import { screen, row, note, review, orders, chart, heading, columns, cashDesk } from "../exact/screens.ts"
 
 function loadSource(file: string) {
@@ -56,7 +56,7 @@ function legacyCalls(source:ts.SourceFile) {
   const names = new Set<string>()
   for (const n of named.elements) {
     const key = n.name.text
-    if (n.propertyName || n.isTypeOnly || names.has(key) || !["screen","row","note","review","orders","chart","heading","columns","cashDesk"].includes(key)) throw Error("Invalid import")
+    if (n.propertyName || n.isTypeOnly || names.has(key) || !["screen","row","note","review","orders","chart","heading","columns","cashDesk","override","custom"].includes(key)) throw Error("Invalid import")
     names.add(key)
   }
   function call(x: ts.Expression) {
@@ -66,7 +66,12 @@ function legacyCalls(source:ts.SourceFile) {
   }
   const root = call(exp.expression)
   if (root.name !== "screen") throw Error("Expected screen()")
-  return {call,args:root.args}
+  function declared(x: ts.Expression, wanted: "override" | "custom") {
+    const {value,kind} = unwrapped(x)
+    if (kind && (kind !== wanted || !names.has(kind))) throw Error("Declare a page color with override and a hand-written block with custom")
+    return value
+  }
+  return {call,args:root.args.map((x,at) => at < 2 ? x : declared(x,at === 2 ? "override" : "custom"))}
 }
 
 export function compileSource(code: string, pageOnly = false) {
