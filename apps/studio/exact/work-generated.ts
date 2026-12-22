@@ -1026,6 +1026,12 @@ function logged(model: MemberModel, type: string) {
   return object.sign === "history" || steps.length > 0 && steps.every(action => action.bindings.every(binding => binding.objectType !== type || binding.mode === "produce") && action.bindings.some(binding => binding.objectType !== type))
 }
 
+export function openFilters(model: MemberModel, type: string): ReadonlySet<string> {
+  const object = model.objects.find(item => item.type === type), status = object?.fields.find(field => field.key === statusKey(object))
+  const states = !object || !status || status.marking ? [] : object.lifecycle?.states ?? Object.keys(status.values)
+  return new Set(["all", "attention", ...states.map(state => "state:" + state)])
+}
+
 export function generatedPages(model: MemberModel, used: readonly string[] = []) {
   const shown = model.domains.flatMap((domain, index) => [...domain.objects.filter(type => !logged(model, type)), ...domain.objects.filter(type => logged(model, type))].map(type => ({ domain, type, accent: accents[index % accents.length]! })))
   markedIcons.set(model, distinctIcons(model, shownTypes(model), used))

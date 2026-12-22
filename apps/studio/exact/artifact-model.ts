@@ -26,7 +26,7 @@ export const CommandSchema = Schema.Union([
 ])
 export type ArtifactCommand = typeof CommandSchema.Type
 export const ArtifactSchema = Schema.Struct({
-  id: Id, version: Version, space: Space, title: Title, content: ContentSchema, partial: Schema.Boolean, pinned: Schema.Boolean,
+  id: Id, version: Version, space: Space, title: Title, content: ContentSchema, partial: Schema.Boolean, solo: Schema.Boolean, pinned: Schema.Boolean,
   maker: Schema.String, mine: Schema.Boolean, at: Schema.String,
 })
 export type Artifact = typeof ArtifactSchema.Type
@@ -37,9 +37,15 @@ export type ArtifactRefusal = "changed" | "missing" | "full" | "page"
 export const readCommand = (value: unknown) => decodeStrict(CommandSchema, value)
 export const readContent = (value: unknown) => decodeStrict(ContentSchema, value)
 
-export function openTo(content: ArtifactContent, pages: ReadonlySet<string>): { content: ArtifactContent; partial: boolean } | null {
-  if (content.kind !== "dashboard") return pages.has(content.page) ? { content, partial: false } : null
-  const tiles = content.tiles.filter(tile => pages.has(tile.page))
+export type OpenPages = ReadonlyMap<string, ReadonlySet<string>>
+
+export function openTo(content: ArtifactContent, pages: OpenPages, mine: boolean): { content: ArtifactContent; partial: boolean } | null {
+  const open = ({ page, filter, term }: { page: string; filter: string; term: string }) => {
+    const filters = pages.get(page)
+    return !!filters && (mine || (term === "" && filters.has(filter)))
+  }
+  if (content.kind !== "dashboard") return open(content) ? { content, partial: false } : null
+  const tiles = content.tiles.filter(open)
   return tiles.length ? { content: { kind: "dashboard", tiles }, partial: tiles.length < content.tiles.length } : null
 }
 

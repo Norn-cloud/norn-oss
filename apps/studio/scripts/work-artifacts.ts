@@ -2,10 +2,10 @@ import { Database } from "bun:sqlite"
 import { randomUUID } from "node:crypto"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
-import { inOrder, openTo, readContent, type Artifact, type ArtifactCommand, type ArtifactRefusal } from "../exact/artifact-model.ts"
+import { inOrder, openTo, readContent, type OpenPages, type Artifact, type ArtifactCommand, type ArtifactRefusal } from "../exact/artifact-model.ts"
 
 type Row = { id: string; version: number; space: string; title: string; content: string; pinned: number; maker: string; at: string; removed: string | null }
-export type Reader = { workspace: string; person: string; pages: ReadonlySet<string>; names: ReadonlyMap<string, string> }
+export type Reader = { workspace: string; person: string; pages: OpenPages; names: ReadonlyMap<string, string> }
 export type ArtifactChange = { id: string; version: number } | { refused: ArtifactRefusal }
 const most = 500, keptDays = 30
 
@@ -24,13 +24,13 @@ export function openArtifacts(home: string) {
 
   function list({ workspace, person, pages, names }: Reader): Artifact[] {
     return inOrder(kept.all(workspace).flatMap(row => {
-      const open = openTo(readContent(JSON.parse(row.content)), pages)
-      return open ? [{ id: row.id, version: row.version, space: row.space, title: row.title, ...open, pinned: row.pinned === 1, maker: names.get(row.maker) ?? "", mine: row.maker === person, at: row.at }] : []
+      const content = readContent(JSON.parse(row.content)), mine = row.maker === person, open = openTo(content, pages, mine)
+      return open ? [{ id: row.id, version: row.version, space: row.space, title: row.title, ...open, solo: mine && !openTo(content, pages, false), pinned: row.pinned === 1, maker: names.get(row.maker) ?? "", mine, at: row.at }] : []
     }))
   }
   const change = db.transaction(({ workspace, person, pages }: Reader, command: ArtifactCommand, now: Date): ArtifactChange => {
     if (command.op === "save") {
-      const open = openTo(command.content, pages)
+      const open = openTo(command.content, pages, true)
       if (!open || open.partial) return { refused: "page" }
       clear.run(workspace, new Date(now.getTime() - keptDays * 86400000).toISOString())
       if (kept.all(workspace).length >= most) return { refused: "full" }
@@ -39,7 +39,7 @@ export function openArtifacts(home: string) {
       return { id, version: 1 }
     }
     const row = one.get(workspace, command.id)
-    if (!row || row.maker !== person || (row.removed !== null) !== (command.op === "restore") || !openTo(readContent(JSON.parse(row.content)), pages)) return { refused: "missing" }
+    if (!row || row.maker !== person || (row.removed !== null) !== (command.op === "restore") || !openTo(readContent(JSON.parse(row.content)), pages, true)) return { refused: "missing" }
     if (row.version !== command.version) return { refused: "changed" }
     write.run(command.op === "move" ? command.space : row.space, command.op === "rename" ? command.title.trim() : row.title,
       command.op === "pin" ? Number(command.pinned) : row.pinned, command.op === "delete" ? now.toISOString() : null, workspace, row.id, row.version)

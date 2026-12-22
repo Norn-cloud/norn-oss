@@ -1,4 +1,4 @@
-import { chartData } from "./chart.ts"
+import { requirePresentation } from "./cardinality.ts"
 import { ArtifactListSchema, ArtifactResultSchema, inOrder, type Artifact, type ArtifactCommand, type ArtifactContent, type ArtifactRefusal } from "./artifact-model.ts"
 import { localDate, localDayOf } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
@@ -14,9 +14,9 @@ const icons = { view: "list", chart: "chart", dashboard: "dashboards" } as const
 const none: Source & { layout: string; sort: string; down: boolean } = { page: "", filter: "", term: "", layout: "", sort: "", down: false }
 
 function shown(item: Artifact, titles: ReadonlyMap<string, string>, locale: string) {
-  const { content, id, version, space, title, partial, pinned, maker, mine, at } = item
+  const { content, id, version, space, title, partial, solo, pinned, maker, mine, at } = item
   const single = content.kind === "dashboard" ? none : { ...none, ...content }
-  return { id, version, space, title, partial, pinned, maker, mine, kind: content.kind, icon: icons[content.kind], source: "symbol:" + icons[content.kind], day: localDate(localDayOf(at), locale),
+  return { id, version, space, title, partial, solo, pinned, maker, mine, kind: content.kind, icon: icons[content.kind], source: "symbol:" + icons[content.kind], day: localDate(localDayOf(at), locale),
     page: single.page, filter: single.filter, term: single.term, layout: single.layout, sort: single.sort, down: single.down, from: titles.get(single.page) ?? "",
     tiles: content.kind === "dashboard" ? content.tiles.map((tile, at) => ({ id: String(at), title: tile.title, figure: tile.figure, page: tile.page, filter: tile.filter, term: tile.term, from: titles.get(tile.page) ?? "" })) : [] }
 }
@@ -64,26 +64,27 @@ export async function changeArtifact(send: Send, adapters: readonly WorkAdapter[
 }
 
 const number = (value: number) => new Intl.NumberFormat("en").format(value)
-const emptyChart = () => chartData({ kind: "bar", format: { style: "number", digits: 0 }, series: [{ id: "records", label: "" }], points: [] })
+requirePresentation({ kind: "groups", series: 1 }, "bars")
 
 async function loadFigure(send: Send, adapters: readonly WorkAdapter[], pin: string, { id, page, filter, term }: Source & { id: string }, locale: string) {
   const work = await openWork(send, adapters, page, pin, { locale })
   const list = await work.adapter.load(work.context), query = term.trim().toLowerCase()
   const metric = list.metrics.find(item => item.id === filter), known = !!metric || filter === "attention" || filter === "all"
   await work.check()
-  if (work.incomplete || !known) return { id, state: known ? "partial" : "gone", count: "", chart: emptyChart() }
+  if (work.incomplete || !known) return { id, state: known ? "partial" : "gone", count: "", points: [] }
   const rows = list.rows.filter(row => (metric ? Object.hasOwn(row.contributions, filter) : filter === "all" || row.attention) &&
     (!query || [row.title, row.id, row.status, row.owner].some(item => item.toLowerCase().includes(query))))
   const counts = new Map<string, number>()
   for (const lane of list.lanes ?? []) counts.set(lane.label, 0)
   for (const row of rows) if (row.status) counts.set(row.status, (counts.get(row.status) ?? 0) + 1)
-  const points = [...counts].filter(([, value]) => value > 0).map(([label, value]) => ({ id: label, label, values: [value] }))
-  return { id, state: "ready", count: number(rows.length), chart: points.length ? chartData({ kind: "bar", format: { style: "number", digits: 0 }, series: [{ id: "records", label: "" }], points }) : emptyChart() }
+  const peak = Math.max(0, ...counts.values())
+  const points = [...counts].filter(([, value]) => value > 0).map(([label, value]) => ({ id: label, label, value, display: number(value), tone: "indigo", share: value / peak * 100 }))
+  return { id, state: "ready", count: number(rows.length), points }
 }
 
 export async function loadShelf(send: Send, adapters: readonly WorkAdapter[], pin: string, raw: unknown, locale: string) {
   const sources = raw as readonly (Source & { id: string })[]
   if (!sources.length) return { items: await loadArtifacts(send, adapters, pin, locale), figures: [] }
   return { items: [], figures: await Promise.all(sources.map(source => loadFigure(send, adapters, pin, source, locale)
-    .catch(() => ({ id: source.id, state: "failed", count: "", chart: emptyChart() })))) }
+    .catch(() => ({ id: source.id, state: "failed", count: "", points: [] })))) }
 }

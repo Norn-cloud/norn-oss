@@ -6,7 +6,7 @@ import { FormRefusal } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
-import { generatedPages } from "../exact/work-generated.ts"
+import { generatedPages, openFilters } from "../exact/work-generated.ts"
 import { readCommand } from "../exact/artifact-model.ts"
 import { openArtifacts } from "./work-artifacts.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
@@ -476,7 +476,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         if (keeping) {
           const model=member(installed), people=managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
           const reader={workspace:workspace.id,person:managed?.person.id ?? activeUser.id,names:new Map(people.map(user => [user.id,user.name])),
-            pages:new Set([...currentPages(),...generatedPages(model).map(entry => entry.page)].map(page => page.id))}
+            pages:new Map([...currentPages(),...generatedPages(model).map(entry => entry.page)].map(page => [page.id,openFilters(model,page.source)]))}
           if (request.method === "GET") return json({format:"norn-artifacts/1",revision:currentRevision,items:artifacts.list(reader)})
           if (managed?.testing) return denied(403)
           if (request.headers.get("content-type") !== "application/json" || !bodyBytes) return denied(415)
