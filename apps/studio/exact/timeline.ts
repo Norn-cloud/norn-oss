@@ -5,7 +5,7 @@ import { localDate } from "./record-model.ts"
 export const noMark: IdentityMark = { shape: "circle", picture: "", initials: "", icon: "", tone: "neutral" }
 export const sameMark = (a: IdentityMark, b: IdentityMark) => a.shape === b.shape && a.picture === b.picture && a.initials === b.initials && a.icon === b.icon && a.tone === b.tone
 
-export type TimelineInput = { id: string; at: number | string; title: string; detail: string; mark: IdentityMark; refused: boolean; fold: string; plain?: boolean }
+export type TimelineInput = { id: string; at: number | string; title: string; detail: string; mark: IdentityMark; refused: boolean; approved?: boolean; fold: string; plain?: boolean }
 export type TimelineOptions = {
   now: number; open: readonly string[]; locale: string; foldTitle: (events: readonly TimelineInput[]) => string
   grouped?: boolean; quiet?: boolean; top?: number
@@ -13,7 +13,7 @@ export type TimelineOptions = {
 export type TimelineKind = "day" | "hour" | "quiet" | "event" | "fold"
 export type TimelineRow = {
   id: string; kind: TimelineKind; level: number; y: number; h: number; stop: number; near: "" | "today" | "yesterday"; day: string; time: string
-  title: string; detail: string; mark: IdentityMark; refused: boolean; count: number; unit: "" | "hours" | "days"; open: boolean; plain: boolean; up: boolean; down: boolean
+  title: string; detail: string; mark: IdentityMark; refused: boolean; approved: boolean; count: number; unit: "" | "hours" | "days"; open: boolean; plain: boolean; up: boolean; down: boolean
 }
 export type TimelineData = { grouped: boolean; height: number; from: number; to: number; count: number; rows: TimelineRow[] }
 
@@ -50,18 +50,19 @@ const newest = (a: Placed, b: Placed) => a.day === b.day ? (b.at ?? -Infinity) =
 function runs(items: readonly Placed[]) {
   const groups: Placed[][] = [], latest = new Map<string, Placed[]>()
   for (const item of items) {
-    const { fold, plain, refused } = item.event, own = fold && !plain && !refused ? latest.get(fold) : undefined, near = own?.at(-1)
+    const { fold, plain, refused, approved } = item.event, own = fold && !plain && !refused && !approved ? latest.get(fold) : undefined, near = own?.at(-1)
     if (own && near && (near.at === null ? item.at === null : item.at !== null && near.at - item.at <= hourMs)) { own.push(item); continue }
     const group = [item]
     groups.push(group)
-    if (fold && !plain && !refused) latest.set(fold, group)
+    if (fold && !plain && !refused && !approved) latest.set(fold, group)
   }
   return groups
 }
 
 function lay(events: readonly TimelineInput[], options: TimelineOptions) {
   const ids = new Set<string>()
-  for (const { id } of events) {
+  for (const { id, refused, approved } of events) {
+    if (refused && approved) throw TypeError("An event is refused or approved, not both " + id)
     if (!id || ids.has(id)) throw TypeError("Timeline events need unique ids")
     ids.add(id)
   }
@@ -71,7 +72,7 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
   for (const item of items) if (days.at(-1)?.[0]!.day === item.day) days.at(-1)!.push(item); else days.push([item])
   days.forEach((list, d) => {
     const day = list[0]!.day, away = dayNumber(today) - dayNumber(day), near: Line["near"] = away === 0 ? "today" : away === 1 ? "yesterday" : ""
-    const label = name(day), blank = { level: 1, near, day: label, time: "", title: "", detail: "", mark: noMark, refused: false, count: 0, unit: "" as const, open: false, plain: false }
+    const label = name(day), blank = { level: 1, near, day: label, time: "", title: "", detail: "", mark: noMark, refused: false, approved: false, count: 0, unit: "" as const, open: false, plain: false }
     const newer = days[d - 1]?.[0]!.day, empty = newer ? dayNumber(newer) - dayNumber(day) - 1 : 0
     if (grouped && options.quiet !== false && empty > 0) lines.push({ ...blank, id: "quiet:" + day, kind: "quiet", count: empty, unit: "days" })
     if (grouped) lines.push({ ...blank, id: "day:" + day, kind: "day", count: list.length })
@@ -88,7 +89,7 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
       if (busy && first.at !== null && hour !== first.hour) lines.push({ ...blank, id: `hour:${day}:${first.hour}`, kind: "hour", time: two(first.hour) + ":00", count: hours.get(first.hour)! })
       const line = ({ event, at }: Placed, level: number): Line => {
         const { id, title, detail, mark, refused } = event
-        return { ...blank, id, kind: "event", level, title, detail, mark, refused, plain: event.plain === true,
+        return { ...blank, id, kind: "event", level, title, detail, mark, refused, approved: event.approved === true, plain: event.plain === true,
           time: at === null ? "" : clock(at) + ((minutes.get(clock(at)) ?? 0) > 1 ? ":" + two(new Date(at).getSeconds()) : "") }
       }
       if (run.length === 1) lines.push(line(first, 1))

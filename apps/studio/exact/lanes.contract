@@ -2,7 +2,7 @@ use Dot, IconSmall, Writing, counted, glyph from "./controls.contract"
 use chartInk from "./chart.contract"
 use softColor, tagInk from "./registry.contract"
 use Identity, IdentityMark, hasMark, identityFill, identityRadius from "./identity-mark.contract"
-use countWord, refusedWord from "./timeline.contract"
+use approvedWord, countWord, refusedWord from "./timeline.contract"
 
 shape LaneStop
   key: string
@@ -24,6 +24,7 @@ shape LaneStop
   mark: IdentityMark
   tone: string
   refused: number
+  approved: number
   unknown: bool
   running: bool
   before: bool
@@ -58,7 +59,8 @@ fn barred(s: LaneStop): bool = s.kind == "bar" or s.kind == "stages"
 fn stopTitle(s: LaneStop, lang: string): string = s.kind == "stages" ? stagesWord(s.count, lang) : s.kind == "group" ? countWord(s.count, lang) : s.title
 fn stopFacts(s: LaneStop, lang: string): string = [s.unknown ? t("Start not known") : "", s.unknown and s.when != "" ? t("Until") + " " + s.when : s.when, lasted(s, lang), s.running ? t("Still running") : "", s.detail].filter(part => part != "").join(" · ")
 fn stopRefused(s: LaneStop, lang: string): string = s.refused == 0 ? "" : s.kind == "group" ? refusedWord(s.refused, lang) : t("Refused")
-fn stopSpoken(s: LaneStop, lang: string): string = [stopTitle(s, lang), stopRefused(s, lang), stopFacts(s, lang)].filter(part => part != "").join(", ")
+fn stopApproved(s: LaneStop, lang: string): string = s.approved == 0 ? "" : s.kind == "group" ? approvedWord(s.approved, lang) : t("Approved")
+fn stopSpoken(s: LaneStop, lang: string): string = [stopTitle(s, lang), stopRefused(s, lang), stopApproved(s, lang), stopFacts(s, lang)].filter(part => part != "").join(", ")
 fn fade(left: bool, right: bool): string = left and right ? "linear-gradient(to right, transparent, black 15%, black 85%, transparent)" : left ? "linear-gradient(to right, transparent, black 15%)" : right ? "linear-gradient(to right, black 85%, transparent)" : "none"
 
 component Lanes
@@ -139,6 +141,9 @@ component Lanes
                 if s.refused > 0
                   view class=Dot background-color="viz.rose" aria-hidden=true
                   text stopRefused(s, page.lang) font="type.meta" color="ink.primary" flex-shrink=0
+                if s.approved > 0
+                  image glyph("checkmark") class=IconSmall color="ink.emerald" aria-hidden=true
+                  text stopApproved(s, page.lang) font="type.meta" color="ink.primary" flex-shrink=0
               text stopFacts(s, page.lang) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
             case none
               text `${data.first} – ${data.last}` font="type.meta" color="ink.muted"
@@ -199,8 +204,13 @@ component LaneMark
   view
     row id=`${tid}-at-${stop.key}` role="option" aria-selected=chosen aria-label=stopSpoken(stop, lang) press=press(stop) tabindex=-1 pointermove=pick(stop.key) position="absolute" top=0 bottom=0 inset-inline-start=`${stop.x}%` width=0 z-index=1 align-items="center" justify-content="center" cursor="pointer" testId=`${tid}-${stop.key}`
       row flex-shrink=0 width="size.iconHero" height="100%" align-items="center" justify-content="center"
-        row flex-shrink=0 min-width=(own ? "size.iconHero" : tall ? "size.line" : "size.iconSmall") height=(own ? "size.iconHero" : tall ? "size.line" : "size.iconSmall") padding-inline=(tall and !own ? "focus.ring" : "0px") box-sizing="border-box" align-items="center" justify-content="center" border-radius=(own ? identityRadius(stop.mark.shape, "small") : stop.refused > 0 and !tall ? "radius.mark" : "radius.pill") border-style="solid" border-width="focus.ring" border-color=(chosen or active ? "ink.primary" : stop.refused > 0 ? "viz.rose" : "surface.island") background-color=(own ? "surface.island" : tall ? softColor(stop.tone) : stop.refused > 0 ? "surface.island" : identityFill(stop.mark.tone))
+        row position="relative" flex-shrink=0 min-width=(own ? "size.iconHero" : tall ? "size.line" : "size.iconSmall") height=(own ? "size.iconHero" : tall ? "size.line" : "size.iconSmall") padding-inline=(tall and !own ? "focus.ring" : "0px") box-sizing="border-box" align-items="center" justify-content="center" border-radius=(own ? identityRadius(stop.mark.shape, "small") : stop.refused > 0 and !tall ? "radius.mark" : "radius.pill") border-style="solid" border-width="focus.ring" border-color=(chosen or active ? "ink.primary" : stop.refused > 0 ? "viz.rose" : stop.approved > 0 and stop.kind != "group" ? "viz.emerald" : "surface.island") background-color=(own ? "surface.island" : tall ? softColor(stop.tone) : stop.refused > 0 or stop.approved > 0 ? "surface.island" : identityFill(stop.mark.tone))
           if own
             Identity(mark=stop.mark, size="small")
           else if tall
             text formatNumber(stop.count, "decimal") font="type.meta" color=tagInk(stop.tone) white-space="nowrap" font-variant-numeric="tabular-nums"
+          if stop.approved > 0 and tall
+            row position="absolute" inset-inline-end="-8px" bottom="-8px" align-items="center" justify-content="center" border-radius="radius.pill" background-color="surface.island"
+              image glyph("checkmark") width="size.iconMicro" height="size.iconMicro" color="ink.emerald"
+          else if stop.approved > 0
+            image glyph("checkmark") width="space.md" height="space.md" flex-shrink=0 color="ink.emerald"

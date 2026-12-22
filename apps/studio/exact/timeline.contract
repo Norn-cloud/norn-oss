@@ -15,6 +15,7 @@ shape TimelineRow
   detail: string
   mark: IdentityMark
   refused: bool
+  approved: bool
   count: number
   unit: string
   open: bool
@@ -71,9 +72,10 @@ shape StripEvent
 fn dayName(row: TimelineRow): string = row.near == "today" ? t("Today") : row.near == "yesterday" ? t("Yesterday") : row.day
 fn quietWord(row: TimelineRow, lang: string): string = `${t("Quiet for")} ${row.unit == "days" ? counted(row.count, lang, t("1 day"), t("2 days"), t("days (few)"), t("days (many)"), t("days")) : counted(row.count, lang, t("1 hour"), t("2 hours"), t("hours (few)"), t("hours (many)"), t("hours"))}`
 fn whenWord(row: TimelineRow): string = row.time == "" ? dayName(row) : `${dayName(row)}, ${row.time}`
-fn spoken(row: TimelineRow, lang: string): string = [row.title, row.refused ? t("Refused") : "", row.detail, row.count > 1 ? countWord(row.count, lang) : "", whenWord(row)].filter(part => part != "").join(", ")
+fn spoken(row: TimelineRow, lang: string): string = [row.title, row.refused ? t("Refused") : row.approved ? t("Approved") : "", row.detail, row.count > 1 ? countWord(row.count, lang) : "", whenWord(row)].filter(part => part != "").join(", ")
 fn countWord(count: number, lang: string): string = counted(count, lang, t("1 event"), t("2 events"), t("events (few)"), t("events (many)"), t("events"))
 fn refusedWord(count: number, lang: string): string = count == 0 ? "" : counted(count, lang, t("1 refused"), t("2 refused"), t("refused (few)"), t("refused (many)"), t("refused"))
+fn approvedWord(count: number, lang: string): string = count == 0 ? "" : counted(count, lang, t("1 approved"), t("2 approved"), t("approved (few)"), t("approved (many)"), t("approved"))
 fn countsWord(count: number, refused: number, lang: string): string = [countWord(count, lang), refusedWord(refused, lang)].filter(part => part != "").join(" · ")
 fn stripWord(bars: StripBar[], lang: string): string = countsWord(sum(bars.map(b => b.count)), sum(bars.map(b => b.refused)), lang)
 fn reach(a: StripBar, b: StripBar): string = a.id == b.id and a.until == a.label ? a.label : `${a.label} – ${a.day != "" and b.until.startsWith(a.day + ", ") ? b.until.slice(a.day.length + 2) : b.until}`
@@ -134,11 +136,14 @@ component TimelineBody
       TimelineNode(row=row, chosen=chosen, compared=compared)
       column flex=1 min-width=0 padding=(fit ? "space.md 0px" : "0px")
         text row.title font="type.strong" color="ink.primary" min-width=0 white-space=(fit ? "normal" : "nowrap") overflow=(fit ? "visible" : "hidden") text-overflow="ellipsis" overflow-wrap="anywhere" title=(fit ? "" : row.title)
-        if row.refused or row.detail != ""
+        if row.refused or row.approved or row.detail != ""
           row gap="space.sm" align-items="center" min-width=0
             if row.refused
               view class=Dot background-color="viz.rose" aria-hidden=true
               text t("Refused") font="type.meta" color="ink.primary" flex-shrink=0
+            if row.approved
+              image glyph("checkmark") class=IconSmall color="ink.emerald" aria-hidden=true
+              text t("Approved") font="type.meta" color="ink.primary" flex-shrink=0
             if row.detail != ""
               text row.detail font="type.meta" color="ink.muted" flex=1 min-width=0 white-space=(fit ? "normal" : "nowrap") overflow=(fit ? "visible" : "hidden") text-overflow="ellipsis" overflow-wrap="anywhere" title=(fit ? "" : row.detail)
         if !grouped

@@ -4,11 +4,11 @@ import { localDate } from "./record-model.ts"
 import { noMark, sameMark } from "./timeline.ts"
 
 export type LaneInput = { id: string; label: string; mark: IdentityMark }
-export type LaneMarkInput = { id: string; lane: string; at: number; title: string; detail: string; mark: IdentityMark; refused: boolean }
+export type LaneMarkInput = { id: string; lane: string; at: number; title: string; detail: string; mark: IdentityMark; refused: boolean; approved?: boolean }
 export type LaneBarInput = { id: string; lane: string; label: string; tone: string; start: number | null; end: number | null }
 export type LaneStop = {
   key: string; lane: number; at: number; id: string; kind: "mark" | "group" | "bar" | "stages"; x: number; width: number; from: number; to: number; ids: string[]; title: string; detail: string; when: string
-  count: number; hours: number; minutes: number; mark: IdentityMark; tone: string; refused: number; unknown: boolean; running: boolean; before: boolean; after: boolean
+  count: number; hours: number; minutes: number; mark: IdentityMark; tone: string; refused: number; approved: number; unknown: boolean; running: boolean; before: boolean; after: boolean
 }
 export type Lane = LaneInput & { stops: LaneStop[] }
 export type LanesData = { ready: boolean; more: number; now: number; first: string; last: string; lanes: Lane[] }
@@ -69,11 +69,12 @@ export function laneData(input: { lanes: readonly LaneInput[]; marks: readonly L
     const x = place(start ?? from), minutes = start === null ? 0 : Math.round((end - start) / 60000)
     own.bars.push({ key: "bar:" + bar.id, lane: 0, at: 0, id: bar.id, kind: "bar", x, width: round(place(end) - x), from: start ?? from, to: end, ids: [bar.id], title: bar.label, detail: "",
       when: start === null ? bar.end === null ? "" : moment(end) : bar.end === null ? moment(start) : between(start, end),
-      count: 1, hours: Math.floor(minutes / 60), minutes: minutes % 60, mark: noMark, tone: tone(bar.tone), refused: 0,
+      count: 1, hours: Math.floor(minutes / 60), minutes: minutes % 60, mark: noMark, tone: tone(bar.tone), refused: 0, approved: 0,
       unknown: start === null, running: bar.end === null, before: start === null || start < from, after: bar.end === null || end > to })
   }
   for (const mark of input.marks) {
     if (!Number.isFinite(mark.at)) throw RangeError("A lane mark needs a time " + mark.id)
+    if (mark.refused && mark.approved) throw TypeError("A lane mark is refused or approved, not both " + mark.id)
     const own = row(mark.lane)
     if (mark.at >= from && mark.at <= to) own.marks.push(mark)
   }
@@ -91,7 +92,7 @@ export function laneData(input: { lanes: readonly LaneInput[]; marks: readonly L
       const one = group[0]!, last = group.at(-1)!, single = group.length === 1
       return { key: "mark:" + one.id, lane: 0, at: 0, id: single ? one.id : "", kind: single ? "mark" : "group", x: round((place(one.at) + place(last.at)) / 2), width: 0, from: one.at, to: last.at, ids: group.map(mark => mark.id),
         title: single ? one.title : "", detail: single ? one.detail : "", when: between(one.at, last.at), count: group.length, hours: 0, minutes: 0,
-        mark: !single ? noMark : sameMark(one.mark, lane.mark) ? { ...one.mark, initials: "", picture: "" } : one.mark, tone: "neutral", refused: group.filter(mark => mark.refused).length, unknown: false, running: false, before: false, after: false }
+        mark: !single ? noMark : sameMark(one.mark, lane.mark) ? { ...one.mark, initials: "", picture: "" } : one.mark, tone: "neutral", refused: group.filter(mark => mark.refused).length, approved: group.filter(mark => mark.approved).length, unknown: false, running: false, before: false, after: false }
     })
     any ||= stops.length + bars.length > 0
     return { ...lane, stops: [...bars, ...stops].sort((a, b) => a.x - b.x || drawn(a) - drawn(b)).map((stop, at) => ({ ...stop, lane: index, at })) }

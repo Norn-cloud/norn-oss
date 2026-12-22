@@ -27,6 +27,10 @@ test("events with one key fold while each is within an hour of the next, whateve
   expect(outline(same)).toEqual(["day:4", "fold:Changed 4"])
   expect(outline(same, { open: ["fold:s4"] })).toEqual(["day:4", "fold:Changed 4", "event:s1", "event:s2", "event:s3", "event:s4"])
   expect(outline(same.map((item, i) => i === 1 ? { ...item, refused: true } : item))).toEqual(["day:4", "fold:Changed 3", "event:s2"])
+  const signed = same.map((item, i) => i === 1 ? { ...item, approved: true } : item)
+  expect(outline(signed)).toEqual(["day:4", "fold:Changed 3", "event:s2"])
+  expect(timelineData(signed, base).rows.map(row => row.approved)).toEqual([false, false, true])
+  expect(() => timelineData([event("both", time(22), { refused: true, approved: true })], base)).toThrow("not both")
   const mixed = [event("a", time(22, 11, 2), { fold: "till", mark: personMark({ id: "user:mona", name: "Mona Adel" }) }), event("x", time(22, 11), { fold: "other" }), event("b", time(22, 10, 2), { fold: "till", mark: personMark({ id: "user:sam", name: "Sam Reed" }) }), event("c", time(22, 9, 1), { fold: "till" })]
   expect(outline(mixed)).toEqual(["day:4", "fold:Changed 2", "event:x", "event:c"])
   const fold = timelineData(mixed, base).rows[1]!

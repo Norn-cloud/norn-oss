@@ -22,6 +22,8 @@ test("bars are cut at the period, stay open while running and never claim a star
 test("marks too close to tell apart join into one that opens its own time", () => {
   const joined = stops({ marks: [mark("c", time(5)), mark("a", time(3)), mark("b", time(3, 2), { refused: true })] })
   expect(joined.map(stop => [stop.kind, stop.id, stop.count, stop.mark.initials, stop.refused])).toEqual([["group", "", 2, "", 1], ["mark", "c", 1, "MA", 0]])
+  expect(stops({ marks: [mark("a", time(3), { approved: true }), mark("b", time(3, 2), { refused: true }), mark("c", time(5), { approved: true })] }).map(stop => [stop.approved, stop.refused])).toEqual([[1, 1], [1, 0]])
+  expect(() => stops({ marks: [mark("a", time(3), { approved: true, refused: true })] })).toThrow("not both")
   expect(joined[0]).toMatchObject({ ids: ["a", "b"], from: time(3), to: time(3, 2), when: "3 Dec 2026, 00:00 – 02:00" })
 })
 
