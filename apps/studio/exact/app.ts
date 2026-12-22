@@ -283,6 +283,8 @@ const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example
 const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + sampleRoot + path, init), studioOrigin,
   path => studioPath(operationsOrigin, path))
 
+let editorLanguage = ""
+
 export async function session(persisted = "", locale = "en") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
   if (preview) return empty
@@ -379,12 +381,12 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "ruleSheet") return ruleSheet(...args as Parameters<typeof ruleSheet>)
     if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
-    if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
-      .then(panel => spokenFields(panel, document.documentElement.lang)).then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
+    if (name === "studioView") return studioView(workSend,...args.slice(0,4) as [string,string,string,string])
+      .then(panel => spokenFields(panel, editorLanguage = args[4] as string)).then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
         apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),
         starters: panel.starters.map(entry => studioEntry(entry)), cases: panel.cases.map(entry => studioEntry(entry)) }))
     if (name === "studioEdit") return studioEdit(workSend,...args as [string,string,string,string,string,unknown])
-      .then(result => ({ ...result, message: args[2] === "model" && args[1] ? fieldWords(result.message, document.documentElement.lang) : result.message, checks: result.checks.map((entry, index) => studioEntry(entry,
+      .then(result => ({ ...result, message: args[2] === "model" && args[1] ? fieldWords(result.message, editorLanguage) : result.message, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
