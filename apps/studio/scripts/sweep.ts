@@ -1,3 +1,4 @@
+import { ownedProcess } from "../../../tools/norn-ts/src/owned-process.ts"
 import { overBudget, checkBudget, checkFindings, testBudget, repetitions, summarize, type Timings, type Timing } from "./sweep-budget.ts"
 import { record, type Journey } from "./sweep-record.ts"
 import assert from "node:assert/strict"
@@ -290,7 +291,7 @@ export async function runSweep(config:SweepConfig) {
 
 export async function runConfig(path:string) {
   const config:SweepConfig = (await import(resolve(path))).default
-  const host = config.boot && Bun.spawn(config.boot,{stdout:"inherit",stderr:"inherit"})
+  const host = config.boot && ownedProcess(config.boot,{output:"inherit",errors:"inherit"})
   try {
     if (host) {
       const deadline = Date.now()+60000

@@ -109,7 +109,13 @@ export function heading(text: string): Block {
 }
 export function cashDesk(): Block { return { kind: "drawer" } }
 export { calendar, roster, timeline, gallery }
-export const UI = { metrics, chart, calendar, roster, timeline, gallery, orders, review, heading, note, columns, workQueue, interaction }
+export function checkReason(reason: string) {
+  if (typeof reason !== "string" || reason.trim() !== reason || reason.length < 12 || reason.length > 200) throw Error("Say why this departs from the default")
+  return reason
+}
+export function override<const T>(value: T, reason: string): T { checkReason(reason); return value }
+export function custom<const T>(value: T, reason: string): T { checkReason(reason); return value }
+export const UI = { override, custom, metrics, chart, calendar, roster, timeline, gallery, orders, review, heading, note, columns, workQueue, interaction }
 
 function validate(b: Block): Block {
   checkKind(b)

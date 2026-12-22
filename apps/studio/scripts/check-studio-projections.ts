@@ -8,8 +8,8 @@ type Client = Awaited<ReturnType<typeof login>>
 
 async function addCashAlias(alex:Client) {
   await alex.run("apps","+cash-count","create",{title:"Cash desk",space:"Finance"})
-  await alex.run("people","+","save",{user:"sam",duty:"cashier"},"cash-count")
-  await alex.run("people","+","save",{user:"kim",duty:"supervisor"},"cash-count")
+  await alex.run("access","person:sam","change",{duty:"cashier"},"cash-count")
+  await alex.run("access","person:kim","change",{duty:"supervisor"},"cash-count")
   await alex.release()
   const added=await alex.run("apps","object/treasury","create",{
     title:"Till oversight",space:"Finance","id":"till-oversight",
@@ -69,7 +69,7 @@ async function sameLabelDuties(alex:Client,kim:Client) {
   }
   const first="company_left_reviewer",second="company_right_reviewer"
   assert.notEqual(first,second)
-  await alex.run("people","+","save",{user:"kim",duty:first})
+  await alex.run("access","person:kim","change",{duty:first})
   await alex.release()
   assert((await kim.me()).roles.includes(first))
   assert(!(await kim.me()).roles.includes(second))

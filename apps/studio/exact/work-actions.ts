@@ -1,4 +1,5 @@
 import { recordedType } from "./activity.ts"
+import { builtCollectionViews, collectionSwitch, uiLimits, type Presentation } from "./cardinality.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { reviewChoices, reviewSummary, type ReviewReading, type ReviewValue } from "./review.ts"
 import { stageLabel } from "./record-model.ts"
@@ -260,9 +261,17 @@ export function queueInput(page: string, pin: string, id: string, raw: unknown):
   return [page, pin, id, term, start, filter, localeOf(locale)]
 }
 
+const viewLabels: Partial<Record<Presentation, string>> = { "list-detail": "List", table: "Table", board: "Board", calendar: "Calendar",
+  timeline: "Timeline", gallery: "Gallery", map: "Places" }
+
+function viewChoices(list?: WorkList) {
+  return collectionSwitch(list?.shape ?? { kind: "collection" }, uiLimits(), view => ({ id: view, label: viewLabels[view] ?? view, owner: "", short: "", tone: "", icon: "" }),
+    builtCollectionViews.filter(view => view !== "table" || !!list?.table?.columns.length))
+}
+
 export function unavailableQueue() {
   return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -314,6 +323,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
     sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
+    views: viewChoices(list),
     columns: list.table?.columns ?? [], table: rows.flatMap(row => list.table?.rows.filter(line => line.id === row.id) ?? []),
     all: list.rows.length, waiting: list.rows.filter(row => row.attention).length,
     metrics: incomplete ? [] : list.metrics,

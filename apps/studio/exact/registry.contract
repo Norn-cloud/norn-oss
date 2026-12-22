@@ -188,23 +188,6 @@ component StatusPill
       view width=6 height=6 border-radius="radius.pill" flex-shrink=0 background-color=vizColor(tone) aria-hidden=true
       text label font="type.meta" color="ink.muted" testId=tid
 
-component SplitBar
-  props
-    parts: Share[]
-    height: number
-    tid: string
-  view
-    column gap=8
-      row height=height gap=2 border-radius=999 overflow="hidden" testId=tid
-        for s in parts key=s.id
-          view flex-grow=s.share flex-shrink=1 flex-basis=0 background-color=vizColor(s.tone)
-      row flex-wrap="wrap" gap=16
-        for s in parts key=s.id
-          row align-items="center" gap=6
-            view width=6 height=6 border-radius=2 background-color=vizColor(s.tone)
-            text s.name font="type.meta" color="ink.muted"
-            text s.pct font="type.meta" font-variant-numeric="tabular-nums"
-
 shape Options
   items: Choice[]
   pills: bool
@@ -238,7 +221,7 @@ component PanelControl
           button class=Segment role="tab" aria-selected=(selected == o.id) press=pick(o.id) testId=`${tid}-${o.id}`
             background-color=(selected == o.id ? "segment.active" : "transparent")
             box-shadow=(selected == o.id ? "shadow.control" : "none")
-            text o.label font="type.row" font-weight=(selected == o.id ? 500 : 400) color=(selected == o.id ? "ink.primary" : "ink.muted")
+            text o.label font=(selected == o.id ? "type.strong" : "type.row") color=(selected == o.id ? "ink.primary" : "ink.muted")
     else
       OptionControl(options=options, selected=selected, label=label, pick=pick, tid=tid)
 
@@ -382,44 +365,6 @@ component OptionPicker
           if found.length > 50
             text (t("More results") + ": " + `${found.length - 50}` + ". " + t("Refine the search to see them.")) font="type.meta" color="ink.muted" padding="space.md" overflow-wrap="anywhere"
 
-component MapperRow
-  props
-    m: FieldMap
-    tid: string
-  resource writing = exactPage() as shape Writing
-  view
-    row class=TableRow testId=tid
-      row class=MapFlow flex=1 min-width=0
-        text m.from font="type.mono" flex="1 1 0" min-width=0 testId=`${tid}-from`
-        image glyphDir("forward", writing.dir) class=IconMicro color="ink.faint" aria-hidden=true
-          @media (max-width: 819px)
-            display="none"
-        row class=ZenChip
-          text m.zen font="type.mono" color="ink.muted" testId=`${tid}-zen`
-        image glyphDir("forward", writing.dir) class=IconMicro color="ink.faint" aria-hidden=true
-          @media (max-width: 819px)
-            display="none"
-        text m.to font="type.mono" flex="1 1 0" min-width=0 testId=`${tid}-to`
-      StatusPill(label=m.label, tone=m.tone, tid=`${tid}-status`)
-
-component WithheldCard
-  props
-    title: string
-    tid: string
-  view
-    ShellCard(title=title, icon=glyph("lock"), meta="", tid=tid, grow=1)
-      column class=Well gap=16 align-items="center" padding=28
-        column width=44 height=44 align-items="center" justify-content="center" border-radius=999
-          background-color="surface.raised" border-width=1 border-style="solid" border-color="line.hairline"
-          image glyph("lock") class=IconControl color="ink.muted" aria-hidden=true
-        text "Unavailable in this view" font="type.strong" testId=`${tid}-title`
-        row gap=6 align-items="flex-end" height=40 width="100%" max-width="16rem" aria-hidden=true
-          view flex=1 height="40%" border-radius=3 background-color="bar.redacted"
-          view flex=1 height="70%" border-radius=3 background-color="bar.redacted"
-          view flex=1 height="100%" border-radius=3 background-color="bar.redacted"
-          view flex=1 height="55%" border-radius=3 background-color="bar.redacted"
-          view flex=1 height="30%" border-radius=3 background-color="bar.redacted"
-
 style RailAction
   display="flex" flex-direction="row" align-items="center" height=32 padding="0 7px" gap=7
   cursor="pointer" border-radius="radius.row" border-width=0 text-align="start" color="ink.primary"
@@ -473,9 +418,9 @@ component MobilePages
   derive leading = siblings.slice(0, room)
   derive visible = siblings.length <= room or leading.map(tab => tab.id).includes(selected) ? leading : siblings.slice(0, room > 1 ? room - 1 : 0).concat(siblings.filter(tab => tab.id == selected))
   view
-    row flex=1 min-width=0 gap=2 padding=4 border-radius=28 background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.panel"
+    row flex=1 min-width=0 gap=2 padding=4 border-radius="radius.pill" background-color="surface.island" border-width=1 border-style="solid" border-color="line.border" box-shadow="shadow.panel"
       for item in visible key=item.id
-        button press=pick(item.id) aria-label=navTerm(item.label, item.owner) aria-current=(selected == item.id ? "page" : "false") testId=`mobile-${item.id}` flex=1 min-width=0 min-height=58 padding="4px 3px" border-width=0 border-radius=23 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=3 background-color=(selected == item.id ? published ? "surface.well" : studio ? "space.studio.selected" : "space.operations.selected" : "surface.island")
+        button press=pick(item.id) aria-label=navTerm(item.label, item.owner) aria-current=(selected == item.id ? "page" : "false") testId=`mobile-${item.id}` flex=1 min-width=0 min-height=58 padding="4px 3px" border-width=0 border-radius="radius.pill" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=3 background-color=(selected == item.id ? published ? "surface.well" : studio ? "space.studio.selected" : "space.operations.selected" : "surface.island")
           image iconSource(item.icon) class=IconAction color=(selected == item.id ? accent : "ink.muted") aria-hidden=true
           text navTerm(item.short, item.owner) font="type.meta" color=(selected == item.id ? accent : "ink.muted") max-width="100%" text-align="center" overflow-wrap="anywhere"
 
@@ -753,14 +698,6 @@ component FrameRail
           SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=toggleRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, sectionTabs=sectionTabs, readOnly=readOnly, sample=sample, items=items, pins=pins, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openSpace, query=query, search=search, parts=railParts, brand=brand, panels=panels)
             children
 
-component RailSwitcher
-  inject
-    railHead: string
-  slot
-  view
-    row portal=railHead flex=1 min-width=0 align-items="center"
-      children
-
 component RailFind
   inject
     railQuery: string
@@ -770,6 +707,14 @@ component RailFind
     if railQuery.trim() != ""
       column portal=railFind
         children
+
+component RailSwitcher
+  inject
+    railHead: string
+  slot
+  view
+    row portal=railHead flex=1 min-width=0 align-items="center"
+      children
 
 component RailSection
   inject
@@ -824,12 +769,12 @@ component MobileBar
         MobilePages(limit=limit, items=items, selected=selected, pick=pick, studio=studio, published=published)
       else
         view flex=1
-      button press=toggleSpaces testId="switch-spaces" aria-label=t("Switch spaces") width=54 height=54 padding=0 border-width=1 border-style="solid" border-color="line.border" background-color=tint border-radius=27 box-shadow="shadow.control" display="flex" justify-content="center" align-items="center"
+      button press=toggleSpaces testId="switch-spaces" aria-label=t("Switch spaces") width=54 height=54 padding=0 border-width=1 border-style="solid" border-color="line.border" background-color=tint border-radius="radius.pill" box-shadow="shadow.control" display="flex" justify-content="center" align-items="center"
         :focus-visible
           outline="2px solid rail.focus" outline-offset=2
         row position="relative" width=25 height=25 aria-hidden=true
-          view position="absolute" top=0 inset-inline-end=0 width=20 height=20 border-width=1.5 border-style="solid" border-color=(studio ? "ink.violet" : "ink.indigo") border-radius=6
-          row position="absolute" bottom=0 inset-inline-start=0 width=20 height=20 background-color="surface.island" align-items="center" justify-content="center" border-width=1.5 border-style="solid" border-color=(studio ? "ink.violet" : "ink.indigo") border-radius=6
+          view position="absolute" top=0 inset-inline-end=0 width=20 height=20 border-width=1.5 border-style="solid" border-color=(studio ? "ink.violet" : "ink.indigo") border-radius="radius.row"
+          row position="absolute" bottom=0 inset-inline-start=0 width=20 height=20 background-color="surface.island" align-items="center" justify-content="center" border-width=1.5 border-style="solid" border-color=(studio ? "ink.violet" : "ink.indigo") border-radius="radius.row"
             text `${count}` font="type.meta" color="ink.primary"
 
 component MobileApplets
@@ -852,8 +797,8 @@ component MobileApplets
           if query == ""
             row flex-wrap="wrap" align-items="stretch" gap=12
               for pin in pins key=pin.id
-                column flex="1 1 43%" max-width="48%" min-width=0 box-sizing="border-box" padding=4 border-radius=22 background-color="surface.island" border-width=2 border-style="solid" border-color=(pin.pageIds.includes(destination) ? vizColor(pin.tone) : "surface.island")
-                  button press=pick(pin.pageIds.includes(destination) ? selected : pin.home) aria-label=t("Open {name}", name=navTerm(pin.label, pin.id)) aria-describedby=(pin.badge != "" ? `applet-badge-${pin.id}` : "") aria-current=(pin.pageIds.includes(destination) ? "true" : "false") testId=`applet-${pin.id}` display="flex" flex-direction="column" flex=1 justify-content="flex-start" gap=12 padding=12 border-width=0 border-radius=16 background-color=softColor(pin.tone) color="ink.primary" text-align="start"
+                column flex="1 1 43%" max-width="48%" min-width=0 box-sizing="border-box" padding=4 border-radius="radius.sheet" background-color="surface.island" border-width=2 border-style="solid" border-color=(pin.pageIds.includes(destination) ? vizColor(pin.tone) : "surface.island")
+                  button press=pick(pin.pageIds.includes(destination) ? selected : pin.home) aria-label=t("Open {name}", name=navTerm(pin.label, pin.id)) aria-describedby=(pin.badge != "" ? `applet-badge-${pin.id}` : "") aria-current=(pin.pageIds.includes(destination) ? "true" : "false") testId=`applet-${pin.id}` display="flex" flex-direction="column" flex=1 justify-content="flex-start" gap=12 padding=12 border-width=0 border-radius="radius.island" background-color=softColor(pin.tone) color="ink.primary" text-align="start"
                     row align-items="center" gap=6
                       PinMark(pin=pin)
                       view flex=1
@@ -867,7 +812,7 @@ component MobileApplets
                         if pin.marks.length > 0
                           row gap=4 height=36 align-items="flex-end" aria-hidden=true
                             for mark in pin.marks key=mark.id
-                              view flex=1 height=mark.height background-color=vizColor(pin.tone) border-radius=4
+                              view flex=1 height=mark.height background-color=vizColor(pin.tone) border-radius="radius.chip"
                         text pin.caption font="type.meta" color=tagInk(pin.tone)
             if single.length < pins.length
               column gap=2
@@ -886,14 +831,14 @@ component MobileApplets
               button class=RailAction height=48 background-color="surface.island" press=pick(result.id) aria-label=t("Go to {name}", name=navTerm(result.label, result.owner))
                 image iconSource(single.includes(result.owner) ? appMark(result.owner, result.icon) : result.icon) color=tagInk(result.tone) class=IconRail aria-hidden=true
                 text navTerm(result.label, result.owner) font="type.row"
-      row background-color="surface.island" border-radius=25 align-items="center" padding="0 14px" gap=8 height=50
+      row background-color="surface.island" border-radius="radius.pill" align-items="center" padding="0 14px" gap=8 height=50
         image glyph("search") class=IconControl color="ink.muted" aria-hidden=true
-        input value=query input=search aria-label=t("Find apps and pages") placeholder=t("Find apps and pages") flex=1 min-width=0 height=44 font-size=16 color="ink.primary" background-color="surface.island" border-width=0
+        input value=query input=search aria-label=t("Find apps and pages") placeholder=t("Find apps and pages") flex=1 min-width=0 height=44 font="type.entry" color="ink.primary" background-color="surface.island" border-width=0
         if query != ""
           button class=RailAction press=search("") aria-label=t("Clear search") height=44 padding=0
             text t("Clear") font="type.row" color="ink.indigo"
 
-fn navTerm(raw: string, owner: string): string = owner.startsWith("work-") ? raw : raw == "Apps" ? t("Apps") : raw == "Page" ? t("Page") : raw == "Page blocks" ? t("Page blocks") : raw == "Saved views" ? t("Saved views") : raw == "Shared pages" ? t("Shared pages") : raw == "Reuse app" ? t("Reuse app") : raw == "Model and rules" ? t("Model and rules") : raw == "Model" ? t("Model") : raw == "Rules" ? t("Rules") : raw == "Decision table" ? t("Decision table") : raw == "Vocabulary" ? t("Vocabulary") : raw == "Definitions" ? t("Definitions") : raw == "Data" ? t("Data") : raw == "Record source" ? t("Record source") : raw == "Workflow" ? t("Workflow") : raw == "Actions" ? t("Actions") : raw == "Scenarios" ? t("Scenarios") : raw == "People and duties" ? t("People and duties") : raw == "People" ? t("People") : raw == "Assign duties" ? t("Assign duties") : raw == "Groups" ? t("Groups") : raw == "Duties" ? t("Duties") : raw == "Test and publish" ? t("Test and publish") : raw == "Test as" ? t("Test as") : raw == "Releases" ? t("Releases") : raw == "Purchasing" ? t("Purchasing") : raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Collections" ? t("Collections") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Dashboards" ? t("Dashboards") : raw == "Views" ? t("Views") : raw == "Data lake" ? t("Data lake") : raw == "Datasets" ? t("Datasets") : raw == "Ontology" ? t("Ontology") : raw == "Mapper" ? t("Mapper") : raw == "Mappings" ? t("Mappings") : raw == "Lineage" ? t("Lineage") : raw == "Automations" ? t("Automations") : raw == "Connectors" ? t("Connectors") : raw == "My work" ? t("My work") : raw == "Activity" ? t("Activity") : raw == "Home" ? t("Home") : raw == "Review" ? t("Review") : raw == "Due" ? t("Due") : raw == "Lake" ? t("Lake") : raw == "Map" ? t("Map") : raw
+fn navTerm(raw: string, owner: string): string = owner.startsWith("work-") ? raw : raw == "Access" ? t("Access") : raw == "Roles" ? t("Roles") : raw == "Apps" ? t("Apps") : raw == "Page" ? t("Page") : raw == "Page blocks" ? t("Page blocks") : raw == "Saved views" ? t("Saved views") : raw == "Shared pages" ? t("Shared pages") : raw == "Reuse app" ? t("Reuse app") : raw == "Model and rules" ? t("Model and rules") : raw == "Model" ? t("Model") : raw == "Rules" ? t("Rules") : raw == "Decision table" ? t("Decision table") : raw == "Vocabulary" ? t("Vocabulary") : raw == "Definitions" ? t("Definitions") : raw == "Data" ? t("Data") : raw == "Record source" ? t("Record source") : raw == "Workflow" ? t("Workflow") : raw == "Actions" ? t("Actions") : raw == "Scenarios" ? t("Scenarios") : raw == "Groups" ? t("Groups") : raw == "Test and publish" ? t("Test and publish") : raw == "Test as" ? t("Test as") : raw == "Releases" ? t("Releases") : raw == "Purchasing" ? t("Purchasing") : raw == "Overview" ? t("Overview") : raw == "Orders" ? t("Orders") : raw == "Flagged" ? t("Flagged") : raw == "Collections" ? t("Collections") : raw == "Outstanding" ? t("Outstanding") : raw == "Paid" ? t("Paid") : raw == "Dashboards" ? t("Dashboards") : raw == "Views" ? t("Views") : raw == "Data lake" ? t("Data lake") : raw == "Datasets" ? t("Datasets") : raw == "Ontology" ? t("Ontology") : raw == "Mapper" ? t("Mapper") : raw == "Mappings" ? t("Mappings") : raw == "Lineage" ? t("Lineage") : raw == "Automations" ? t("Automations") : raw == "Connectors" ? t("Connectors") : raw == "My work" ? t("My work") : raw == "Activity" ? t("Activity") : raw == "Home" ? t("Home") : raw == "Review" ? t("Review") : raw == "Due" ? t("Due") : raw == "Lake" ? t("Lake") : raw == "Map" ? t("Map") : raw
 
 fn appMark(id: string, icon: string): string = ["requests", "history", "lake", "ontology", "mapper", "connections", "flows", "purchasing", "collections", "dashboards"].includes(id) ? glyph(id) : icon
 
@@ -1025,7 +970,7 @@ component SpaceRail
             button class=RailAction position="absolute" inset-inline-end=0 padding=0 press=clearSearch aria-label=t("Clear search") title=t("Clear search") width=32 justify-content="center"
               image glyph("close") class=IconSmall color="space.caption" aria-hidden=true
           else
-            button class=RailAction position="absolute" inset-inline-end=6 height=24 padding="0 5px" press=jump aria-keyshortcuts="Mod+K" aria-label=t("Search workspace") justify-content="center" border-radius=6
+            button class=RailAction position="absolute" inset-inline-end=6 height=24 padding="0 5px" press=jump aria-keyshortcuts="Mod+K" aria-label=t("Search workspace") justify-content="center" border-radius="radius.row"
               text formatShortcut("Mod+K") testId=`shortcut-key-${space}` font="type.meta" color="space.caption"
       scroll flex=1 min-height=0
         column gap=2 padding="1px 2px 6px"
@@ -1070,7 +1015,7 @@ component SpaceRail
                 background-color=(selected == item.id ? "rail.current" : "transparent") box-shadow=(selected == item.id ? "shadow.control" : "none")
                 image iconSource(single.includes(item.owner) ? appMark(item.owner, item.icon) : item.icon) class=IconRail color=tagInk(item.tone) aria-hidden=true
                 if !narrow
-                  text navTerm(item.label, item.owner) font="type.row" font-weight=(selected == item.id ? 500 : 400) flex=1 text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                  text navTerm(item.label, item.owner) font=(selected == item.id ? "type.strong" : "type.row") flex=1 text-align="start" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
             if !narrow and query == "" and shortcuts.length > 0
               row gap=8 align-items="center" padding="5px 8px 0"
                 view flex=1 height=1 background-color="rail.rule"
@@ -1201,7 +1146,7 @@ component OrgOption
   view
     OrgMark(initials=item.initials, logo=item.logo, tone=item.tone, size=28)
     column flex=1 min-width=0 gap=1
-      text item.name font="type.row" font-weight=(item.active ? 500 : 400) color=(state == "" ? "ink.primary" : "ink.muted") direction=labelDirection(item.name) text-align=(locale.dir == "rtl" ? "right" : "left") min-width=0 line-clamp=2 overflow-wrap="anywhere"
+      text item.name font=(item.active ? "type.strong" : "type.row") color=(state == "" ? "ink.primary" : "ink.muted") direction=labelDirection(item.name) text-align=(locale.dir == "rtl" ? "right" : "left") min-width=0 line-clamp=2 overflow-wrap="anywhere"
       if state != ""
         row align-items="center" gap=6 min-width=0
           view width=6 height=6 flex-shrink=0 border-radius="radius.pill" background-color=(state == "pending" ? "viz.gold" : state == "expired" or state == "revoked" ? "viz.rose" : "viz.neutral") aria-hidden=true
@@ -1287,7 +1232,7 @@ component OrganizationPicker
       if alert != ""
         column padding="10px 10px 0"
           row role="alert" gap=10 align-items="flex-start" padding="10px 12px" border-radius="radius.card" background-color="viz.rose.soft" testId="org-notice"
-            row width=24 height=24 flex-shrink=0 align-items="center" justify-content="center" border-radius=8 background-color="surface.island" aria-hidden=true
+            row width=24 height=24 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.search" background-color="surface.island" aria-hidden=true
               image glyph("help") class=IconControl color="ink.rose"
             column flex=1 min-width=0 gap=8 align-items="flex-start"
               text alert font="type.row" color="ink.primary" overflow-wrap="anywhere"
@@ -1308,8 +1253,8 @@ component OrganizationPicker
                 row align-items="center" gap=10 min-height=44 box-sizing="border-box" padding="8px 10px"
                   view width=28 height=28 flex-shrink=0 border-radius="radius.pill" background-color="viz.track"
                   column flex=1 gap=7
-                    view height=10 width="46%" border-radius=5 background-color="viz.track"
-                    view height=8 width="28%" border-radius=4 background-color="viz.track"
+                    view height=10 width="46%" border-radius="radius.chip" background-color="viz.track"
+                    view height=8 width="28%" border-radius="radius.chip" background-color="viz.track"
           else if unavailable
             column gap=10 padding="12px 10px" align-items="flex-start"
               text t("Couldn’t load organizations.") role="alert" font="type.row" testId="org-error"
@@ -1365,7 +1310,7 @@ component OrganizationPicker
               text t("Sign out") font="type.row"
 
 style WorkLink
-  display="flex" flex-direction="row" align-items="center" gap=6 padding="5px 7px" border-width=0 border-radius=8 cursor="pointer"
+  display="flex" flex-direction="row" align-items="center" gap=6 padding="5px 7px" border-width=0 border-radius="radius.search" cursor="pointer"
   color="ink.muted" font="type.row" background-color="transparent" text-align="start" min-height=30 box-sizing="border-box"
   :hover
     background-color="fill.hover"
@@ -1389,7 +1334,7 @@ component EntryOption
     choose: action
   resource writing = exactPage() as shape Writing
   view
-    button class=WorkLink padding="13px 10px" gap=14 press=choose(item) disabled=busy testId=tid min-height=68 border-radius=12
+    button class=WorkLink padding="13px 10px" gap=14 press=choose(item) disabled=busy testId=tid min-height=68 border-radius="radius.well"
       row width=38 height=38 border-radius="radius.pill" background-color="surface.well" flex-shrink=0 justify-content="center" align-items="center" aria-hidden=true
         if mark != ""
           text mark color="ink.primary" font="type.strong"
@@ -1424,6 +1369,6 @@ component Metric
     column class=MetricTile
       text label font="type.meta" color="ink.muted"
       text value font="type.figure" letter-spacing=(locale.lang.startsWith("ar") ? "0" : "-0.025em") font-variant-numeric="tabular-nums" testId=tid
-      row height=4 border-radius=999 background-color="viz.track" overflow="hidden" aria-hidden=true
-        view flex-grow=share flex-basis=0 background-color=vizColor(tone) border-radius=999
+      row height=4 border-radius="radius.pill" background-color="viz.track" overflow="hidden" aria-hidden=true
+        view flex-grow=share flex-basis=0 background-color=vizColor(tone) border-radius="radius.pill"
         view flex-grow=(100 - share) flex-basis=0

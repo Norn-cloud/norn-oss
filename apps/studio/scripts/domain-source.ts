@@ -49,6 +49,7 @@ export function checkDomains(project:Blueprint,publishing:boolean) {
       checkMembers([...object.fields,...object.links,...rows].map(field=>field.name),owner)
       for (const field of object.fields) checkType(field.type,owner+"."+field.name)
       if ("unique" in object) {
+        if (publishing && !object.implements.length) throw Error((object.title || object.name)+" needs a kind. Open its properties and choose one.")
         distinct(object.implements,owner+" · interface")
         distinct(object.unique.map(key=>[...key].sort().join(", ")),owner+" · unique key")
         for (const key of object.unique) distinct(key,owner+" · key field")

@@ -1,7 +1,8 @@
+import { objectShape } from "./cardinality.ts"
 import { entryPoints, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
 import { formatNumber, humanize, localDate, localInstant } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
-import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField,
+import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink } from "./record-surface.ts"
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
   type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome } from "./work-items.ts"
@@ -565,6 +566,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       }), "", false, object.lifecycle?.property ?? "status", context.locale) }
       const emptyCode = rows.length ? "attention" as const : offers.length ? "first" as const : "none" as const
       return { rows: items, records: plain, metrics, offers, table, emptyCode,
+        shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)),
         empty: { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet." }[emptyCode] }
     },
   }
@@ -599,11 +601,20 @@ function completed(own: readonly Offer[], generated: readonly Offer[], english: 
   return [...adopted, ...generated.filter(offer => !sameWork(own, offer.action).length).map(offer => ({ ...offer, primary: false, optional: true }))]
 }
 
+function sameStatus(lines: readonly TableRow[], rows: readonly WorkItem[]): TableRow[] {
+  const known = new Map(rows.map(row => [row.id, row]))
+  const order = [...new Set(rows.map(row => row.status))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  return lines.map(line => {
+    const row = known.get(line.id)
+    return row ? { ...line, status: row.status, tone: row.tone,
+      cells: line.cells.map(cell => cell.status ? { ...cell, value: row.status, rank: order.indexOf(row.status) } : cell) } : line
+  })
+}
+
 export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAdapter): { page: WorkPage; adapter: WorkAdapter } {
   const object = model.objects.find(item => item.type === page.source)
   if (!object) return { page, adapter }
   const generated = generatedAdapter(model, object)
-  if (!generated.actions.length) return { page, adapter }
   const bindings = bindingsFor(model, generated, object.type)
   return {
     page: { ...page, bindings: [...page.bindings, ...bindings] },
@@ -622,7 +633,7 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
         const english = /^en(-|$)/i.test(context.locale ?? "en")
         const bound = (offers: readonly Offer[], scope: WorkScope) => offers.map(offer => ({ ...offer, bind: (command: Command) => generated.bind(command, scope) }))
         const known = new Set(list.rows.map(row => row.id)), rows = new Map(extra.rows.map(row => [row.id, row]))
-        return { ...list, offers: completed(list.offers, bound(extra.offers, "setup"), english),
+        return { ...list, ...extra.shape && !list.shape ? { shape: extra.shape } : {}, ...extra.table && !list.table ? { table: { columns: extra.table.columns, rows: sameStatus(extra.table.rows, list.rows) } } : {}, offers: completed(list.offers, bound(extra.offers, "setup"), english),
           rows: [...list.rows.map(row => ({ ...row, offers: completed(row.offers, bound(rows.get(row.id)?.offers ?? [], "record"), english) })),
             ...extra.rows.filter(row => !known.has(row.id) && row.offers.length).map(row => ({ ...row, attention: false, contributions: {},
               offers: completed([], bound(row.offers, "record"), english) }))] }

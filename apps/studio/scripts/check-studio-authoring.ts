@@ -1,6 +1,7 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import assert from "node:assert/strict"
 import { createPublicKey, verify } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -12,6 +13,7 @@ import { importData, transferRecords } from "../exact/work-import.ts"
 import type { WorkCatalog, WorkPage } from "../exact/studio-boundary.ts"
 import type { Outcome, StudioPanel } from "../exact/studio-view.ts"
 import type { Send } from "../exact/work-session.ts"
+import { studioView } from "../exact/studio-client.ts"
 
 type Host = Awaited<ReturnType<typeof runOperationsHost>> & { account?: ReturnType<typeof accountService> }
 export type StudioGateway = {origin:string; forward:(destination:string,request:Request)=>Promise<Response>}
@@ -137,6 +139,42 @@ export async function login(host: Host, id: string) {
   return {pin,send,me,profile,get,run,submit,release,queue,act}
 }
 
+async function openEveryPage(client: Awaited<ReturnType<typeof login>>) {
+  const contract = await readFile(join(import.meta.dir,"../exact/designer.contract"),"utf8")
+  const shape = /^shape StudioPanel\n((?: {2}\w+: .+\n)+)/m.exec(contract)?.[1]
+  assert(shape,"Missing StudioPanel shape")
+  const needed = [...shape.matchAll(/^ {2}(\w+):/gm)].map(match=>match[1]!).filter(key=>key !== "stateTone")
+  const {appPin} = await client.profile()
+  const {tools} = await studioView(client.send,appPin,"expenses","page","")
+  for (const {id} of tools) {
+    const panel: Record<string,unknown> = await studioView(client.send,appPin,"expenses",id,"")
+    assert.deepEqual(needed.filter(key=>panel[key] === undefined),[],id+" is missing fields the screen needs")
+  }
+}
+
+async function compareAccess(host: Host, manager: Awaited<ReturnType<typeof login>>) {
+  const counts = {allowed:0,refused:0}
+  for (const id of members) {
+    const client = await login(host,id)
+    const headers = {...client.pin,"x-norn-revision":(await client.me()).revision,"content-type":"application/json"}
+    const person = (await manager.get("access","person:"+id)).access?.[0]?.person[0]
+    assert(person,"Missing access page for "+id)
+    for (const object of person.objects) for (const action of object.actions) {
+      if (!action.read && !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(action.id)) continue
+      const type = object.id === "treasury" ? "treasury.CashAccount" : object.id + ".Record"
+      const response = action.read ? await client.send("/api/host/v1/objects/" + type + scope,{headers}) :
+        await client.send("/api/host/v2/actions/" + action.id + "/preflight" + scope,{method:"POST",headers,
+          body:JSON.stringify({ids:{record:"none",event:"none"},input:{},idempotencyKey:"access-" + id + "-" + action.id})})
+      const answer = await response.text()
+      assert(response.status < 500 && response.status !== 409,answer)
+      const refused = response.status === 403 || /"code":"(?:action\.permission_denied|authz\.)/.test(answer)
+      assert.equal(action.allowed,!refused,[id,action.id,response.status,answer].join(" "))
+      counts[refused ? "refused" : "allowed"]++
+    }
+  }
+  assert(counts.allowed > 0 && counts.refused > 0)
+}
+
 async function setup(host: Host) {
   const alex = await login(host,"alex")
   const sam = await login(host,"sam")
@@ -157,7 +195,7 @@ async function setup(host: Host) {
   assert.equal(simple.layouts[0]?.initial,"active")
   assert.equal(simple.layouts[0]?.fields[0]?.label,"Supplier")
   assert.deepEqual(simple.layouts[0]?.steps,[])
-  assert.deepEqual((await jo.get("grants","@","private")).matrices[0]?.actions.map(duty=>duty.id),["company_private_editor"])
+  assert.deepEqual((await jo.get("access","","private")).access?.[0]?.columns.map(role=>role.id),["company_private_editor"])
   await assert.rejects(jo.run("releases","@","publish"),/review/)
   await alex.run("model","+","save",{label:"Amount",kind:"int"})
   await alex.run("page","@","save",{size:"8",summaryField:"amount",accent:"violet"})
@@ -177,17 +215,15 @@ async function setup(host: Host) {
   await alex.run("views","+","save",{key:"large",label:"High value",stage:"",condition1_field:"amount",condition1_operator:"gt",condition1_value:"100"})
   await alex.run("vocabulary","record","save",{en:"the expense",fr:"la dépense",es:"el gasto",ar:"المصروف"})
   assert.equal((await alex.get("rules","positive")).vocabulary[0]?.ar,"المصروف")
-  const link = "connect/pending/draft"
+  const link = "path/pending"
   const pendingLink = await alex.get("workflow",link)
   assert.equal(pendingLink.fields.find(f => f.key === "from")?.value,"pending")
-  assert.equal(pendingLink.fields.find(f => f.key === "to")?.value,"draft")
-  assert.equal(pendingLink.graphs[0]?.edges.filter(edge => edge.active).length,2)
-  await assert.rejects(alex.get("workflow","connect/missing/draft"),/two existing stages/)
-  await assert.rejects(alex.get("workflow","connect/pending/pending"),/two existing stages/)
-  await assert.rejects(alex.run("workflow",link,"save",{label:"Return",to:"approved"}),/value of to/)
+  assert(pendingLink.path?.cards.some(card => card.id === link && card.form === "open"))
+  assert((await alex.get("workflow","path/missing")).path?.cards.every(card => card.form !== "open" || card.icon === "plus"))
+  await assert.rejects(alex.run("workflow",link,"save",{label:"Return",to:""}),/Choose where the record goes/)
   assert.equal((await alex.get("workflow")).stamp,pendingLink.stamp)
-  await alex.run("workflow",link,"save",{label:"Return",key:"return_draft",role:"reviewer",independent:"yes"})
-  await alex.run("workflow","connect/approved/draft","save",{label:"Reopen",key:"reopen",role:"reviewer",task:"no"})
+  await alex.run("workflow",link,"save",{label:"Return",key:"return_draft",to:"Draft",role:"reviewer",independent:"yes"})
+  await alex.run("workflow","path/approved","save",{label:"Reopen",key:"reopen",to:"draft",role:"reviewer",task:"no"})
   assert.equal((await alex.get("workflow","reopen")).fields.find(f=>f.key==="task")?.value,"no")
   await alex.run("data","field/name","save",{column:"memo",transform:"trim"})
   await alex.run("data","+","save",{label:"Normalize",operation:"upper",field:"name"})
@@ -209,11 +245,10 @@ async function setup(host: Host) {
   assert.match(ruleTest.lines[2]!,/Plane → PLANE/)
   assert.equal((await alex.run("data","?","check",{csv})).samples[0]?.steps[0]?.value,"train → TRAIN")
   await alex.run("data","step/normalize","save",onlyLarge)
-  for (const id of ["condition","skip","join"]) {
-    const dataStep=await alex.get("data",id+"/normalize")
-    assert.equal(dataStep.item,"step/normalize")
-    assert.equal(dataStep.fields.find(field=>field.key==="when1_value")?.value,"135")
-  }
+  const guarded=await alex.get("data","step/normalize")
+  assert.equal(guarded.fields.find(field=>field.key==="when1_value")?.value,"135")
+  const shown=guarded.path!.cards.find(card=>card.id==="step/normalize")!
+  assert(["Only if","Skipped rows","Held rows"].every(label=>shown.facts.some(fact=>fact.label===label)),"a conditional step shows its condition and what happened to the sample")
   const normalized=await alex.run("data","?","check",{csv:rows})
   assert.match(normalized.samples[0]?.steps[0]?.value??"",/Skipped/)
   assert.equal(normalized.samples[2]?.steps.length,1)
@@ -228,21 +263,13 @@ async function setup(host: Host) {
     if (kind !== "records") await alex.run("apps","+" + kind,"create",{title})
     const app = kind === "records" ? "expenses" : kind
     const duties=roles.map(role=>kind==="records" ? "company_expenses_"+role : role)
-    const choices = {[JSON.stringify(["sam",duties[0]])]:"yes",[JSON.stringify(["kim",duties[1]])]:"yes"}
-    const grid = await alex.get("grants","@",app)
-    assert.equal(grid.matrices[0]?.rows.length,members.length)
-    const preview = await alex.submit(grid,"run",choices)
-    assert.equal(preview.lines.filter(line=>line.startsWith("Grant · ")).length,2)
-    const prior=grid.fields.filter(field=>field.value==="yes").length
-    assert.equal((await alex.get("grants","@",app)).fields.filter(field=>field.value==="yes").length,prior)
-    await alex.submit(grid,"save",choices)
-    assert.equal((await alex.get("grants","@",app)).fields.filter(field=>field.value==="yes").length,prior+2)
-    const grant="grant:"+JSON.stringify(["kim",duties[1]])
-    const selected = await alex.get("people",grant,app)
-    assert.equal(selected.item,grant)
-    assert.equal(selected.fields.find(field=>field.key==="duty")?.value,duties[1])
-    assert.equal(selected.fields.find(field=>field.key==="user")?.value,"kim")
-    await alex.submit(selected,"save")
+    assert.equal((await alex.get("access","people",app)).access?.[0]?.people.length,members.length)
+    await alex.run("access","person:sam","change",{duty:duties[0]!},app)
+    await alex.run("access","person:kim","change",{duty:duties[1]!},app)
+    const given = await alex.get("access","person:kim",app)
+    assert.equal(given.item,"person:kim")
+    assert.equal(given.access?.[0]?.person[0]?.roles.find(role=>role.id===duties[1])?.direct,true)
+    assert((await alex.get("access","people",app)).access?.[0]?.changes.some(change=>change.id==="kim" && change.gains.length>0))
   }
   await alex.run("surfaces","+","save",{
     id:"expense-review",title:"Expense review",space:"Finance review",accent:"violet",icon:"checkmark",size:"8",
@@ -270,16 +297,15 @@ async function setup(host: Host) {
   const testOrders = await alex.run("data","?","run",{csv:orders,testAs:"sam"},"receivables")
   assert.match(testOrders.message,/1 accepted · 2 held/)
   assert.match(testOrders.lines.join(),/Request a larger order limit/)
-  await assert.rejects(alex.run("people","+","save",{user:"sam",duty:"supervisor"},"cash-count"),/different people/)
+  await assert.rejects(alex.run("access","person:sam","change",{duty:"supervisor"},"cash-count"),/different people/)
   assert.equal((await alex.get("apps")).apps.length,3)
   await alex.run("groups","+","save",{key:"backups",label:"Relief reviewers"})
   await alex.run("groups","backups","add-member",{member:"pat"})
   await alex.run("groups","backups","add-duty",{duty:"company_expenses_reviewer"})
   await assert.rejects(alex.run("groups","backups","remove"),/Choose a group source/)
-  const inheritedKey = JSON.stringify(["pat","company_expenses_reviewer"])
-  const inherited = await alex.get("grants","@")
-  assert.equal(inherited.fields.find(field=>field.key===inheritedKey)?.options.length,1)
-  await assert.rejects(alex.submit(inherited,"save",{[inheritedKey]:"yes"}),/Check the value/)
+  const inherited = (await alex.get("access","person:pat")).access?.[0]?.person[0]?.roles.find(role=>role.id==="company_expenses_reviewer")
+  assert.deepEqual(inherited?.groups,["Relief reviewers"])
+  assert.equal(inherited?.direct,false)
   const decision = await alex.get("decisions","approve")
   const attempt = {actor0:"sam",actor1:"sam",user:"pat",in_name:"Test only",in_amount:"12"}
   assert.equal(decision.decisions?.find(row=>row.code==="company_expenses.positive")?.item,"positive")
@@ -353,10 +379,10 @@ async function setup(host: Host) {
   assert((await alex.run("transfer","import","run",copy)).lines.some(line=>line.includes("Unassigned duties")))
   assert.equal((await alex.get("apps")).apps.length,3)
   await alex.run("transfer","import","import",copy)
-  assert(!(await alex.get("grants","@","travel")).fields.some(field=>field.key.includes("company_travel_") && field.value==="yes"))
-  await alex.run("people","+","save",{user:"sam",duty:"company_travel_editor"},"travel")
-  await alex.run("people","+","save",{user:"kim",duty:"company_travel_reviewer"},"travel")
-  await alex.run("people","+","save",{user:"jo",duty:"company_travel_editor"},"travel")
+  assert((await alex.get("access","","travel")).access?.[0]?.columns.filter(role=>role.id.startsWith("company_travel_")).every(role=>role.people===0))
+  await alex.run("access","person:sam","change",{duty:"company_travel_editor"},"travel")
+  await alex.run("access","person:kim","change",{duty:"company_travel_reviewer"},"travel")
+  await alex.run("access","person:jo","change",{duty:"company_travel_editor"},"travel")
   await alex.run("feeds","expenses","save",{view:"large",column0:"name",column1:"amount",inbox:"yes"},"travel")
   await alex.run("apps","object/company_expenses","create",{title:"Small expenses",id:"small",space:"Team"})
   await alex.run("views","+","save",{key:"large",label:"Under 100",stage:"",condition1_field:"amount",condition1_operator:"lt",condition1_value:"100"},"small")
@@ -507,6 +533,8 @@ async function setup(host: Host) {
   assert.deepEqual((await kim.profile()).workApps.filter(page=>page.id==="expense-review").map(page=>page.initialFilter),["view:large"])
   const pat = await login(host,"pat")
   assert((await pat.me()).roles.includes("company_expenses_reviewer"))
+  await compareAccess(host,alex)
+  await openEveryPage(alex)
   const ownerHeaders = {...alex.pin,"x-norn-revision":(await alex.me()).revision}
   assert.equal((await alex.send("/api/host/v1/objects/company_expenses.Record" + scope,{headers:ownerHeaders})).status,403)
   assert.equal((await alex.send("/api/host/v1/objects/treasury.CashAccount/main-till/reveal" + scope,{
@@ -647,7 +675,8 @@ async function setup(host: Host) {
   assert.equal((await alex.get("releases","@")).review,"")
   await assert.rejects(alex.submit(previousPlan,"publish"),/review/i)
   assert.equal((await kim.queue("E-3")).all,2)
-  await alex.run("people","grant:"+JSON.stringify(["sam","company_expenses_editor"]),"save",{user:"pat",duty:"company_expenses_editor"})
+  await alex.run("access","person:sam","change",{duty:"company_expenses_editor"})
+  await alex.run("access","person:pat","change",{duty:"company_expenses_editor"})
   await alex.release()
   assert.equal((await sam.send("/api/host/v1/objects/company_expenses.Record" + scope,{headers})).status,409)
   assert.equal((await sam.send("/api/host/v1/objects/company_expenses.Record" + scope,{})).status,403)
@@ -667,7 +696,7 @@ async function setup(host: Host) {
 }
 
 export async function studioFixture(shared:boolean,definitions=join(import.meta.dir,"../exact"),gateway?:StudioGateway,web?:string) {
-  const home = await mkdtemp(join(tmpdir(),"studio-authoring-"))
+  const home = ownedScratch(join(tmpdir(),"studio-authoring-"))
   const assets = web ?? join(home,"web")
   if (!web) await mkdir(assets)
   const account = shared ? accountService(home,gateway) : undefined
@@ -729,10 +758,8 @@ export async function checkStudioAuthoring(shared = false) {
     const found = await returned.run("releases","find","find",{revision:"3"})
     assert.equal(found.item,"3")
     await returned.run("releases",found.item,"restore")
-    const grants=(await returned.get("grants","@","expenses")).fields
-    for (const [user,duty] of [["pat","company_expenses_editor"],["kim","company_expenses_reviewer"]])
-      assert.equal(grants.find(field=>field.key===JSON.stringify([user,duty]))?.value,"yes")
-    assert.equal(grants.find(field=>field.key===JSON.stringify(["sam","company_expenses_editor"]))?.value,"no")
+    for (const [user,duty,direct] of [["pat","company_expenses_editor",true],["kim","company_expenses_reviewer",true],["sam","company_expenses_editor",false]] as const)
+      assert.equal((await returned.get("access","person:"+user,"expenses")).access?.[0]?.person[0]?.roles.find(role=>role.id===duty)?.direct,direct)
     await returned.release()
     assert.equal((await restoredEditor.queue("E-3")).detail[0]?.history.length,6)
     assert.equal((await restoredEditor.queue("E-3")).detail[0]?.title,"Coach")
