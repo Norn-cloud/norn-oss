@@ -1093,6 +1093,7 @@ export const messages = {
   "No datasets": "لا توجد مجموعات بيانات",
   "Studio": "الاستوديو",
   "Change person": "تغيير الشخص",
+  "The rules changed. Check again.": "تغيّرت القواعد. افحص مرة أخرى.",
   "Saved dashboards": "لوحات المعلومات المحفوظة",
   "Local sample": "عيّنة محلية",
   "Choose a person": "اختر شخصًا",
