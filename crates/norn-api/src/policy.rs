@@ -307,11 +307,25 @@ fn permits_marking(rules: &[AccessRule], actor_id: &str, marking_id: &str) -> bo
     false
 }
 
+fn ignored_reads(artifacts: &[norn_ir::ArtifactEnvelope]) -> Vec<String> {
+    norn_checker::built_in_read_targets(artifacts)
+        .into_iter()
+        .map(|finding| {
+            format!(
+                "{}: {}",
+                finding.artifact_id.as_deref().unwrap_or_default(),
+                finding.message
+            )
+        })
+        .collect()
+}
+
 pub struct PolicySnapshot {
     pub declared_reads: DeclaredReads,
     declared_actions: actions::DeclaredActions,
     pub reveal_rules: Vec<AccessRule>,
     declassify_rules: Vec<AccessRule>,
+    ignored_reads: Vec<String>,
     pub fail_closed: bool,
 }
 
@@ -322,6 +336,7 @@ impl Default for PolicySnapshot {
             declared_actions: actions::DeclaredActions::default(),
             reveal_rules: Vec::new(),
             declassify_rules: Vec::new(),
+            ignored_reads: Vec::new(),
             fail_closed: false,
         }
     }
@@ -366,6 +381,7 @@ impl PolicySnapshot {
             declared_actions,
             reveal_rules,
             declassify_rules,
+            ignored_reads: ignored_reads(artifacts),
             fail_closed: false,
         }
     }
@@ -396,6 +412,7 @@ impl PolicySnapshot {
             declared_actions: actions::DeclaredActions::default(),
             reveal_rules: Vec::new(),
             declassify_rules: Vec::new(),
+            ignored_reads: Vec::new(),
             fail_closed: true,
         }
     }
@@ -476,6 +493,10 @@ impl PolicyEngine {
             |_| Arc::new(PolicySnapshot::failed()),
             |g| Arc::clone(&g.rules),
         )
+    }
+
+    pub(crate) fn ignored_reads(&self) -> Vec<String> {
+        self.snapshot().ignored_reads.clone()
     }
 
     fn evaluate_read(&self, request: &ReadRequest<'_>, unconditional: bool) -> bool {

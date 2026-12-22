@@ -280,15 +280,10 @@ fn run_serve(run: &ServeRunArgs) -> CommandOutput {
         Ok(cell) => cell,
         Err(failure) => return failure.into_output(),
     };
-    match cell.ignored_read_rules() {
-        Ok(ignored) => {
-            for rule in ignored {
-                log(&format!("norn serve ignored an installed rule: {rule}"));
-            }
-        }
-        Err(refusal) => {
-            return CommandOutput::usage_or_io_error(&super::format_refusal(&refusal));
-        }
+    for rule in cell.ignored_read_rules() {
+        log(&format!(
+            "norn serve ignored an installed rule: {rule}. Remove this rule from the policy and install it again; other definition changes are refused until then"
+        ));
     }
     let listener = match TcpListener::bind(addr) {
         Ok(listener) => listener,

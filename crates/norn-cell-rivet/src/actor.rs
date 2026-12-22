@@ -287,7 +287,7 @@ fn runtime_on_slot(
             ..LocalCellPacks::default()
         };
         let opened = CellRuntime::open_engine(slot.open_engine(), scope, now, &packs, None)?;
-        for rule in opened.ignored_read_rules()? {
+        for rule in opened.ignored_read_rules() {
             tracing::warn!(rule, "ignored an installed rule on a built-in type");
         }
         slot.runtime = Some(opened);
