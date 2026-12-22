@@ -208,8 +208,6 @@ pub struct ActionDef {
     decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
     #[serde(default)]
     count_binding: Option<norn_ir::v2::decision::CountBinding>,
-    #[serde(default)]
-    pub global: bool,
 }
 
 impl ActionDef {

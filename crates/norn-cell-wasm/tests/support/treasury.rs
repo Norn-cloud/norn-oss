@@ -21,16 +21,12 @@ pub(crate) fn fixture(key: &SigningKey) -> (String, Policies) {
     let mut b: Value = from_str(BUNDLE).expect("b");
     let m = b.as_object_mut().expect("obj");
     let mut authoring: Value = from_str(COMPILED).expect("c");
-    let flagged = authoring
-        .pointer_mut("/definitions/9/payload")
+    let contract = authoring
+        .pointer_mut("/definitions/9/payload/contract")
         .and_then(Value::as_object_mut)
         .expect("begin_count");
-    flagged.insert("global".into(), json!(true));
-    flagged
-        .get_mut("contract")
-        .and_then(Value::as_object_mut)
-        .expect("contract")
-        .insert("preflightOnly".into(), json!(true));
+    contract.insert("global".into(), json!(true));
+    contract.insert("preflightOnly".into(), json!(true));
     m.insert("authoring".into(), authoring);
     let pk = hex(key.verifying_key().as_bytes());
     m.insert("authz".into(), json!({"key": pk, "policies": pol.hashes()}));

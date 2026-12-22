@@ -237,8 +237,6 @@ pub struct ActionDecl {
     pub decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count_binding: Option<norn_ir::v2::decision::CountBinding>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub global: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

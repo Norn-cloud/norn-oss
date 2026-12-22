@@ -1457,7 +1457,14 @@ const SCOPED_REFUSALS: &[(&str, &str, &str)] = &[
 #[test]
 fn principal_relative_rules_refuse_unscopable_actions_and_untyped_matches() {
     let source = include_str!("../../../../norn-cli/tests/fixtures/v2/scoped.ts");
-    let _ = expect_ok(&[("/scoped.ts", source)], &Options::default());
+    let output = expect_ok(&[("/scoped.ts", source)], &Options::default());
+    let docs = envelopes(&output, &EnvelopeOptions::default()).unwrap();
+    let close = &find_artifact(&docs, "floor.close.action")["payload"]["extensions"]["norn.v2/1.0.0"]
+        ["action"];
+    assert_eq!(close["contract"]["global"], true);
+    assert_eq!(close.get("global"), None);
+    let desk = find_artifact(&docs, "floor.desk.policy").to_string();
+    assert!(desk.contains("norn.subject") && !desk.contains("verified_subject"));
     let mut cases = vec![(
         vec![
             ("/scoped.ts", source.to_owned()),

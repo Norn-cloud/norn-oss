@@ -516,8 +516,6 @@ pub(super) struct ActionDecl {
     _owned_rows: IgnoredAny,
     #[serde(default, rename = "distinctFrom")]
     _distinct_from: IgnoredAny,
-    #[serde(default, rename = "global")]
-    _global: IgnoredAny,
 }
 
 #[derive(Deserialize)]

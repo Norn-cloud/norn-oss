@@ -352,6 +352,31 @@ fn entitlement_grantee_types_are_typed_and_distinct() {
 }
 
 #[test]
+fn only_the_host_operand_names_the_verified_subject() {
+    for (operand, expected) in [
+        ("norn.subject", Ok("verified_subject")),
+        ("verified_subject", Err(AuthzCode::AccessPrincipalReserved)),
+        ("norn.other", Err(AuthzCode::AccessNameInvalid)),
+    ] {
+        let access: AccessIr = serde_json::from_value(json!({
+            "accessVersion": "0.1", "policyId": "own.access", "rules": [{
+                "ruleId": "own", "actions": ["orders.read"], "resourceType": "commerce.Order",
+                "scope": {"dimensions": ["org"]},
+                "allOf": [{"role": {"anyOf": ["Reader"]}}, {"resource": {
+                    "name": "state", "op": "eq", "value": {"principalAttribute": operand}
+                }}]
+            }]
+        }))
+        .expect("own policy");
+        let inferred = infer_principal_attributes(std::slice::from_ref(&access), &projection());
+        match expected {
+            Ok(name) => assert!(inferred.is_ok_and(|names| names.contains_key(name))),
+            Err(code) => assert!(inferred.is_err_and(|error| error.has(code)), "{operand}"),
+        }
+    }
+}
+
+#[test]
 fn synchronous_writer_schema_conjuncts_and_unbound_refusal() {
     let kinds = [
         "commerce.Order",

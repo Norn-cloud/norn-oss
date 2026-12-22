@@ -189,7 +189,7 @@ pub(super) fn lower(
                 .locals
                 .action_bindings
                 .insert(id.clone(), decl.contract.bindings.clone());
-            let unattended = decl.global || decl.contract.preflight_only;
+            let unattended = decl.contract.global || decl.contract.preflight_only;
             if (unattended && registry.locals.timer_targets.contains(&id))
                 || decl.timers.iter().any(|timer| {
                     registry.locals.unattended_actions.contains(&timer.action)
@@ -209,7 +209,7 @@ pub(super) fn lower(
             if unattended {
                 registry.locals.unattended_actions.insert(id.clone());
             }
-            if decl.global {
+            if decl.contract.global {
                 registry.locals.global_actions.insert(id.clone());
             }
             registry

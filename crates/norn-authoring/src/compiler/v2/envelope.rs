@@ -709,7 +709,7 @@ impl<'a> Module<'a> {
         for action in &component_actions {
             if action.access == policy_id {
                 let roles = granted.entry(&action.contract.action_id).or_default();
-                if action.global {
+                if action.contract.global {
                     continue;
                 }
                 roles.extend(access.roles.iter().map(String::as_str));

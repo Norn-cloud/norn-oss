@@ -149,6 +149,7 @@ pub(super) fn action(
         action_version: ActionVersionV2::V2,
         bindings,
         preflight_only: flag(scope, &record, "preflightOnly")?,
+        global: flag(scope, &record, "global")?,
     };
     let (decision_basis, count_binding) = match record.get("decisionBasis") {
         Some(node) if scope.deref(node).kind() == Kind::ObjectLiteralExpression => {
@@ -187,7 +188,6 @@ pub(super) fn action(
         review: None,
         decision_basis,
         count_binding,
-        global: flag(scope, &record, "global")?,
     };
     if decl.decision_basis.is_some() {
         decl.system_params.insert(
