@@ -24,6 +24,7 @@ const COMPRESS_FROM: usize = 512;
 const MAX_LIVE_SOCKETS: usize = 64;
 const STOP_CHECK: Duration = Duration::from_millis(100);
 const SETTLE: Duration = Duration::from_millis(50);
+const BETWEEN_TURNS: Duration = Duration::from_millis(1);
 const MAX_WAITING_FRAMES: usize = 16;
 const SHUTDOWN_POLL_SLICE: Duration = Duration::from_millis(50);
 const FRAME_IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -423,23 +424,24 @@ fn write_answers(socket: &mut Socket<'_>, stream: &mut TcpStream, mailbox: &Mail
         let current_epoch = runtime.hub.reads.epoch();
         let now = Instant::now();
         let pulse = now.duration_since(pulsed) >= PULSE;
+        let committed = current_epoch != seen_epoch;
         let settled = settle.is_some_and(|at| at <= now);
-        if (current_epoch != seen_epoch || pulse || settled) && socket.session.keeps_up() {
+        if (committed || pulse || settled) && socket.session.keeps_up() {
             socket.advance_clock();
             let reads = &runtime.hub.reads;
             let out = if pulse {
                 pulsed = now;
                 socket.session.pulse(reads, runtime.cell)
-            } else if settled {
-                socket.session.refresh(reads, runtime.cell)
-            } else {
+            } else if committed {
                 socket.session.refresh_likely(reads, runtime.cell)
-            };
-            settle = if pulse || settled {
-                None
             } else {
-                settle.or_else(|| now.checked_add(SETTLE))
+                socket.session.refresh_oldest(reads, runtime.cell)
             };
+            let wait = if settled { BETWEEN_TURNS } else { SETTLE };
+            settle = settle
+                .filter(|_| committed && !pulse)
+                .or_else(|| Instant::now().checked_add(wait))
+                .filter(|_| socket.session.overdue(reads));
             seen_epoch = current_epoch;
             if !send_live_messages(socket, stream, out) {
                 break;

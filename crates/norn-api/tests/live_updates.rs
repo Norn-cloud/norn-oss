@@ -371,7 +371,10 @@ fn every_screen_equals_a_fresh_read_and_never_shows_a_hidden_value(tc: hegel::Te
                 let out = screen.session.refresh_likely(&reads, &cell);
                 screen.take(&cell, out);
             } else if pick % 5 == 0 {
-                let out = screen.session.refresh(&reads, &cell);
+                let mut out = Vec::new();
+                while screen.session.overdue(&reads) {
+                    out.extend(screen.session.refresh_oldest(&reads, &cell));
+                }
                 screen.settle(&cell, out);
             }
         }
