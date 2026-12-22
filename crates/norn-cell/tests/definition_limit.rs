@@ -29,9 +29,10 @@ enum Edit {
     ChildNarrower,
     ChildRenamed,
     InterfaceReworded,
+    ParentDefaultRedeclared,
 }
 
-const EDITS: [Edit; 12] = [
+const EDITS: [Edit; 13] = [
     Edit::OptionalOnChild,
     Edit::OptionalOnParent,
     Edit::RequiredOnChild,
@@ -44,6 +45,7 @@ const EDITS: [Edit; 12] = [
     Edit::ChildNarrower,
     Edit::ChildRenamed,
     Edit::InterfaceReworded,
+    Edit::ParentDefaultRedeclared,
 ];
 
 #[derive(Debug, Clone)]
@@ -128,6 +130,16 @@ impl Declared {
                         json!({"id": "level", "type": {"kind": "integer"}, "constraints": optional}),
                     );
                 }
+                Edit::ParentDefaultRedeclared => {
+                    put_property(
+                        &mut next.parent,
+                        json!({"id": "origin", "type": {"kind": "text"}, "default": "unknown"}),
+                    );
+                    put_property(
+                        &mut next.child,
+                        json!({"id": "origin", "type": {"kind": "text"}, "constraints": {"nullable": true, "maxLength": 2}}),
+                    );
+                }
                 Edit::InterfaceReworded => {
                     next.interface = json!({
                         "name": "yard.Located",
@@ -147,28 +159,45 @@ impl Declared {
         ]
     }
 
-    fn holds(&self, record: &Map<String, Value>) -> bool {
+    fn effective(&self) -> Vec<Value> {
         let mut effective = self.parent.clone();
         for property in &self.child {
             put_property(&mut effective, property.clone());
         }
+        effective
+    }
+
+    fn reads(&self, record: &Map<String, Value>, id: &str) -> Option<Value> {
+        record.get(id).cloned().or_else(|| {
+            self.parent
+                .iter()
+                .chain(&self.child)
+                .find(|property| property.get("id").and_then(Value::as_str) == Some(id))
+                .and_then(|stored| stored.get("default").cloned())
+        })
+    }
+
+    fn holds(&self, record: &Map<String, Value>) -> bool {
+        let effective = self.effective();
         record.keys().all(|id| {
             effective
                 .iter()
                 .any(|property| property.get("id") == Some(&json!(id)))
         }) && effective.iter().all(|property| {
-            let held = property
+            property
                 .get("id")
                 .and_then(Value::as_str)
-                .and_then(|id| record.get(id));
-            held.map_or_else(
-                || {
-                    property.pointer("/constraints/nullable") == Some(&json!(true))
-                        || property.get("default").is_some()
-                },
-                |value| value_fits(property, value),
-            )
+                .and_then(|id| self.reads(record, id))
+                .map_or_else(
+                    || property.pointer("/constraints/nullable") == Some(&json!(true)),
+                    |value| value_fits(property, &value),
+                )
         })
+    }
+
+    fn only_the_parent_narrows(&self, edits: &BTreeSet<Edit>) -> bool {
+        self.child == Self::first().child
+            && (edits.contains(&Edit::ParentNarrower) || edits.contains(&Edit::ParentShorter))
     }
 }
 
@@ -235,19 +264,76 @@ fn full_yard() -> Outcome<(HostStore, Vec<Map<String, Value>>)> {
         {"status": "lost", "label": "wooden", "place": "hall", "grade": 5},
         {"label": "ab", "place": "x"},
     ]))?;
+    fill(&mut store, CHILD, &shapes, 2)?;
+    Ok((store, shapes))
+}
+
+fn fill(
+    store: &mut HostStore,
+    object_type: &str,
+    shapes: &[Map<String, Value>],
+    from: u64,
+) -> Outcome<()> {
     let keys: Vec<usize> = (0..OVER_THE_LIMIT).collect();
-    for (at, chunk) in (2_u64..).zip(keys.chunks(500)) {
+    for (at, chunk) in (from..).zip(keys.chunks(500)) {
         let rows = chunk
             .iter()
             .zip(shapes.iter().cycle())
             .map(|(key, shape)| {
                 let values = from_value(Value::Object(shape.clone()))?;
-                Ok(put_row(CHILD, format!("c{key:06}"), values))
+                Ok(put_row(object_type, format!("c{key:06}"), values))
             })
             .collect::<Outcome<Vec<_>>>()?;
         store.commit(&writes_batch(SCOPE, at, rows))?;
     }
-    Ok((store, shapes))
+    Ok(())
+}
+
+#[cfg(feature = "native")]
+fn rebuilt(store: &HostStore, dir: &std::path::Path) -> Outcome<HostStore> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut exporter = norn_cell::export::Exporter::local(&dir.join("export"))?;
+        crate::common::export_all(store, &mut exporter).await;
+        let target = dir.join("rebuilt.sqlite");
+        let model = store.model().clone();
+        crate::common::restore_with_source_identity(&mut exporter, &target, model.clone(), SCOPE)
+            .await?;
+        Ok(HostStore::open(
+            &target,
+            model,
+            norn_cell::StoreOptions::default(),
+        )?)
+    })
+}
+
+fn assert_removed_value_stays_in_history(store: &HostStore) -> Outcome<()> {
+    let listed =
+        store
+            .read()
+            .list_after(MAIN_WORLD, PARENT, None, OVER_THE_LIMIT.saturating_add(1))?;
+    assert_eq!(listed.len(), OVER_THE_LIMIT);
+    for record in &listed {
+        assert_eq!(
+            record.values.get("f0"),
+            Some(&RuntimeValue::from_json(json!("b"))?)
+        );
+        assert!(
+            record.values.get("note").is_none_or(RuntimeValue::is_null),
+            "{record:?}"
+        );
+    }
+    let then = store
+        .read()
+        .object_at_version(MAIN_WORLD, PARENT, "t1", 1)?
+        .ok_or("the first version stays in history")?;
+    assert_eq!(
+        then.values.get("note"),
+        Some(&RuntimeValue::from_json(json!(5))?)
+    );
+    Ok(())
 }
 
 fn answer(store: &HostStore, declared: &Declared) -> Outcome<Result<(), CellError>> {
@@ -270,9 +356,8 @@ fn judge(
     let declared = Declared::edited(edits);
     let said = answer(store, &declared)?;
     let fits = shapes.iter().all(|shape| declared.holds(shape));
-    let child_kept = declared.child == Declared::first().child;
     assert!(
-        said.is_err() || fits || child_kept,
+        said.is_err() || fits || declared.only_the_parent_narrows(edits),
         "{edits:?} accepted: {declared:?}"
     );
     Ok(said)
@@ -301,6 +386,7 @@ fn each_change_to_a_large_type_is_accepted_only_if_every_stored_record_fits() ->
             | Edit::ParentShorter
             | Edit::ParentWider
             | Edit::InterfaceReworded
+            | Edit::ParentDefaultRedeclared
             | Edit::ChildNarrower => {
                 matches!(
                     said,
@@ -316,6 +402,16 @@ fn each_change_to_a_large_type_is_accepted_only_if_every_stored_record_fits() ->
     let both = BTreeSet::from([Edit::OptionalOnChild, Edit::OptionalOnParent]);
     let said = judge(&store, &shapes, &both)?;
     assert!(said.is_ok(), "{said:?}");
+
+    let first = Declared::first();
+    let [parent, child] = first.types();
+    let (without_child, _) = definitions(std::slice::from_ref(&parent), &first.interface, 1_000)?;
+    let (_, with_child) = definitions(&[parent, child], &first.interface, 1_000)?;
+    let missing = store.check_definitions_in_scope(&without_child, &with_child, Some(1), SCOPE);
+    assert!(
+        matches!(missing, Err(CellError::DefinitionReceiptInvalid(_))),
+        "{missing:?}"
+    );
     Ok(())
 }
 
@@ -333,6 +429,7 @@ fn combined_changes_to_a_large_type_are_accepted_only_if_every_stored_record_fit
     Ok(())
 }
 
+#[cfg(feature = "native")]
 #[test]
 fn a_field_named_like_a_removed_one_never_shows_the_removed_values() -> Outcome<()> {
     for crowded in [false, true] {
@@ -350,47 +447,31 @@ fn a_field_named_like_a_removed_one_never_shows_the_removed_values() -> Outcome<
         let (model, input) = definitions(&fields(Some(note("integer"))), &interface, 1)?;
         let mut store = HostStore::open_in_memory(model.clone())?;
         store.install_definitions(model, input, Some(0), SCOPE)?;
-        let row = |id: &str, values: Value| -> Outcome<_> {
-            Ok(put_row(PARENT, id, from_value(values)?))
-        };
         store.commit(&writes_batch(
             SCOPE,
             2,
-            vec![row("t1", json!({"f0": "a", "note": 5}))?],
+            vec![put_row(
+                PARENT,
+                "t1",
+                from_value(json!({"f0": "a", "note": 5}))?,
+            )],
         ))?;
         store.commit(&writes_batch(SCOPE, 3, vec![delete_row(PARENT, "t1")]))?;
         let (model, input) = definitions(&fields(None), &interface, 4)?;
         store.install_definitions(model, input, Some(1), SCOPE)?;
-        store.commit(&writes_batch(
-            SCOPE,
-            5,
-            vec![row("t2", json!({"f0": "b"}))?],
-        ))?;
+        let shape: Map<String, Value> = from_value(json!({"f0": "b"}))?;
+        fill(&mut store, PARENT, &[shape], 5)?;
+        let dir = tempfile::tempdir()?;
+        let mut copy = rebuilt(&store, dir.path())?;
 
-        let (model, input) = definitions(&fields(Some(note("text"))), &interface, 6)?;
-        let again = store.install_definitions(model, input, Some(2), SCOPE);
-        assert_eq!(again.is_ok(), crowded, "{again:?}");
-
-        let now = store
-            .read()
-            .object(MAIN_WORLD, PARENT, "t2")?
-            .ok_or("the record is live")?;
-        assert_eq!(
-            now.values.get("f0"),
-            Some(&RuntimeValue::from_json(json!("b"))?)
-        );
-        assert!(
-            now.values.get("note").is_none_or(RuntimeValue::is_null),
-            "{now:?}"
-        );
-        let then = store
-            .read()
-            .object_at_version(MAIN_WORLD, PARENT, "t1", 1)?
-            .ok_or("the first version stays in history")?;
-        assert_eq!(
-            then.values.get("note"),
-            Some(&RuntimeValue::from_json(json!(5))?)
-        );
+        for kept in [&mut store, &mut copy] {
+            let (model, input) = definitions(&fields(Some(note("text"))), &interface, 1_000)?;
+            let again = kept.install_definitions(model, input, Some(2), SCOPE);
+            assert_eq!(again.is_ok(), crowded, "{again:?}");
+            assert_removed_value_stays_in_history(kept)?;
+        }
+        let dir = tempfile::tempdir()?;
+        assert_removed_value_stays_in_history(&rebuilt(&store, dir.path())?)?;
     }
     Ok(())
 }
