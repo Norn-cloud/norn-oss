@@ -38,6 +38,7 @@ export const messages = {
   "Field ID": "معرّف الحقل",
   "Action ID": "معرّف الإجراء",
   "Record version": "إصدار السجل",
+  "Exact time": "الوقت بدقة",
   "Change number": "رقم التغيير",
   "Hide technical details": "إخفاء التفاصيل التقنية",
   "Show technical details": "عرض التفاصيل التقنية",

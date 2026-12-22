@@ -2,7 +2,7 @@ import { installedCatalog } from "./installed-views.ts"
 import { traceEvents } from "./generated-detail.ts"
 import type { GeneratedAction, GeneratedObject, MemberModel } from "./generated-model.ts"
 import { readHistory, type History } from "./record-history.ts"
-import { formatNumber, humanize, localDate, localInstant } from "./record-model.ts"
+import { formatNumber, humanize, localDate, localInstant, wallTime } from "./record-model.ts"
 import { displayText } from "./record-surface.ts"
 import { flatRef, known, noRef, originLimit, section, shown, unavailableOrigin, valueRef, type Known, type OriginChange, type OriginInput, type OriginSource,
   noCap, type OriginStep, type OriginUse, type ValueOrigin, type ValueRef } from "./value-origin.ts"
@@ -38,6 +38,8 @@ const plain = (text: string): Known => text === "" || text === "—" ? known("em
 
 const named = (object: GeneratedObject | undefined, field: string) => object?.fields.find(entry => entry.key === field)?.label ?? humanize(field)
 const listed = (items: readonly string[]) => items.join(", ")
+
+const clockTime = (iso: string, locale: string) => localInstant(wallTime(iso).replace(/(?:Z|\+00:00)$/, ""), locale)
 
 function coversTime(history: History, row: History["versions"][number], at: number) {
   const before = history.versions[history.versions.indexOf(row) + 1]
@@ -226,7 +228,7 @@ async function madeIn(work: Work, object: GeneratedObject | undefined, row: Cell
   const rows = await work.context.read(trace.type).catch((): CellRow[] => [])
   const found = traceEvents(row, [trace], () => rows, (id, from) => nameOf(work, id) || (by ? cellText(by, id, from.values, locale) : ""))
   const event = found.length === 1 ? found[0] : undefined
-  return { label: trace.label, done: !!event, who: event?.by ?? "", at: !event?.at ? "" : event.at.includes("T") ? localInstant(event.at, locale) : localDate(event.at, locale) }
+  return { label: trace.label, done: !!event, who: event?.by ?? "", at: !event?.at ? "" : event.at.includes("T") ? clockTime(event.at, locale) : localDate(event.at, locale) }
 }
 
 async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef): Promise<ValueOrigin> {
@@ -238,7 +240,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const held = heldValue(object, item, row, field, locale)
   if (!held) return unavailableOrigin()
   const { stored } = held
-  const at = (ms: number) => localInstant(new Date(ms).toISOString(), locale)
+  const at = (ms: number) => clockTime(new Date(ms).toISOString(), locale)
   const hidden = held.value.state === "hidden"
   const { history, state } = hidden ? { history: undefined, state: "not-recorded" as const } : await recordChanges(work, type, item)
   const limit = ref.asOf?.commit ?? Infinity
@@ -299,7 +301,8 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
     record: { type: work.active.pages.some(page => page.id === ref.source) ? ref.source : "", id: item.id },
     technical: hidden ? [] : [{ id: "type", text: type }, { id: "record", text: item.id }, ...(watched ?? []).map(key => ({ id: "field" as const, text: key })),
       ...act?.action ? [{ id: "action" as const, text: act.action }] : [],
-      ...latest ? [{ id: "version" as const, text: String(latest.version) }, { id: "commit" as const, text: String(latest.commit) }] : [],
+      ...latest ? [{ id: "version" as const, text: String(latest.version) }, { id: "commit" as const, text: String(latest.commit) },
+        { id: "time" as const, text: new Date(latest.logicalTime).toISOString().slice(0, 19).replace("T", " ") + " UTC" }] : [],
       ...limits.flatMap(line => line.place === "later" || !line.release ? [] : [{ id: line.place === "now" ? "limit-now" as const : "limit-then" as const, text: String(line.release) }])],
   }
 }

@@ -21,7 +21,7 @@ export type OriginChange = {
 }
 export type OriginUse = { id: string; kind: "action" | "field" | "view" | "count"; label: string; how: "checks" | "reads" | "changes" | "currency" | "counts" | "shows" | "adds" | "calculates" }
 
-export type OriginDetail = { id: "type" | "record" | "field" | "action" | "version" | "commit" | "limit-then" | "limit-now"; text: string }
+export type OriginDetail = { id: "type" | "record" | "field" | "action" | "version" | "commit" | "time" | "limit-then" | "limit-now"; text: string }
 
 type Section<T> = { state: KnownState; items: T[]; more: boolean }
 
