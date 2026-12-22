@@ -1,0 +1,379 @@
+use glyph, IconControl, PillAction, Writing, glyphDir from "./controls.contract"
+use Choice, Options, OptionControl, OptionPicker, PickItem from "./registry.contract"
+use ReviewSearch from "./review.contract"
+use StudioLink from "./intent.contract"
+use Grid, GridCell, GridColumn, GridData, GridEvent, GridRow, gridRow, gridTable from "./grid.contract"
+
+shape AccessCondition
+  kind: string
+  field: string
+  operator: string
+  value: string
+
+shape AccessGridCell
+  id: string
+  row: string
+  column: string
+  state: string
+  read: bool
+  change: string
+  conditions: AccessCondition[]
+  locked: string
+
+shape AccessGridRow
+  id: string
+  label: string
+  detail: string
+  cells: AccessGridCell[]
+
+shape AccessGridGroup
+  id: string
+  label: string
+  fixed: bool
+  rows: AccessGridRow[]
+
+shape AccessGridColumn
+  id: string
+  label: string
+  people: number
+  here: bool
+
+shape AccessRisk
+  id: string
+  kind: string
+  group: string
+  row: string
+  roles: string[]
+  object: string
+  action: string
+  people: string[]
+  conditions: AccessCondition[]
+
+shape AccessSource
+  role: string
+  label: string
+  group: string
+
+shape PersonAction
+  id: string
+  label: string
+  read: bool
+  allowed: bool
+  sources: AccessSource[]
+  conditions: AccessCondition[]
+  givers: string[]
+
+shape PersonObject
+  id: string
+  label: string
+  actions: PersonAction[]
+
+shape PersonRole
+  id: string
+  label: string
+  direct: bool
+  groups: string[]
+  change: string
+
+shape PersonAccess
+  id: string
+  name: string
+  apps: string[]
+  roles: PersonRole[]
+  objects: PersonObject[]
+
+shape AccessPerson
+  id: string
+  name: string
+  roles: string[]
+  groups: string[]
+
+shape AccessChange
+  id: string
+  person: string
+  gains: AccessGain[]
+  loses: AccessGain[]
+
+shape AccessGain
+  action: string
+  object: string
+
+shape AccessPage
+  view: string
+  views: Options
+  scopes: Options
+  editable: bool
+  columns: AccessGridColumn[]
+  groups: AccessGridGroup[]
+  risks: AccessRisk[]
+  people: AccessPerson[]
+  person: PersonAccess[]
+  changes: AccessChange[]
+  count: number
+  undo: bool
+
+fn choiceName(id: string): string = id == "here" ? t("This app’s roles") : id == "all" ? t("All roles") : id == "people" ? t("By person") : t("By role")
+
+fn accessAction(raw: string): string = raw == "View records" ? t("View records") : raw == "Create records" ? t("Create records") : raw == "Edit new records" ? t("Edit new records") : raw
+
+fn conditionTest(c: AccessCondition): string = c.operator == "present" ? t("{field} has a value", field=c.field) : c.operator == "eq" ? t("{field} is {value}", field=c.field, value=c.value) : c.operator == "ne" ? t("{field} is not {value}", field=c.field, value=c.value) : c.operator == "gt" ? t("{field} is more than {value}", field=c.field, value=c.value) : c.operator == "ge" ? t("{field} is at least {value}", field=c.field, value=c.value) : c.operator == "lt" ? t("{field} is less than {value}", field=c.field, value=c.value) : t("{field} is at most {value}", field=c.field, value=c.value)
+
+fn conditionText(c: AccessCondition): string = c.kind == "creator" ? t("Not the person who created it") : c.kind == "updater" ? t("Not the last person to edit it") : c.kind == "both" ? t("Not the person who created or last edited it") : c.kind == "requester" ? t("Not the person who asked for it") : c.kind == "rule" ? t("Checked when {test}", test=conditionTest(c)) : t("Only if {test}", test=conditionTest(c))
+
+fn sourceText(source: AccessSource): string = source.group == "" ? t("Has the role {role}", role=source.label) : t("Has the role {role} through the group {group}", role=source.label, group=source.group)
+
+fn peopleText(names: string[]): string = names.length <= 3 ? names.join(", ") : t("{names} and {count} more", names=names.slice(0, 3).join(", "), count=formatNumber(names.length - 3, "decimal"))
+
+fn riskText(risk: AccessRisk): string = risk.kind == "self" ? t("Can create a record and also do “{action}” on it: {people}", action=accessAction(risk.action), people=peopleText(risk.people)) : risk.kind == "partial" ? t("Can create a record and do “{action}” on it, unless {test}: {people}", action=accessAction(risk.action), test=risk.conditions.map(c => conditionTest(c)).join(", "), people=peopleText(risk.people)) : risk.kind == "stuck" ? t("Nobody else can do “{action}” on records created by {people}", action=accessAction(risk.action), people=peopleText(risk.people)) : t("Nobody can do “{action}”", action=accessAction(risk.action))
+
+fn grantWord(cell: AccessGridCell): string = cell.state == "none" ? t("No access") : cell.read ? t("Can view") : t("Can do")
+
+fn grantNote(cell: AccessGridCell): string = cell.change == "removed" ? (cell.read ? t("Removed: Can view") : t("Removed: Can do")) : cell.conditions.map(c => conditionText(c)).join(" · ")
+
+fn grantCell(cell: AccessGridCell, saving: string, label: string, width: number): GridCell = GridCell(id=cell.column, label=label, kind=(cell.state == "none" or cell.locked == "fixed" ? "text" : "action"), text=grantWord(cell), full=(cell.state == "none" ? "" : grantWord(cell)), note=grantNote(cell), tone=(cell.state == "none" ? "" : "emerald"), icon=(cell.state == "checked" ? "lock" : cell.state == "allowed" ? "checkmark" : ""), ref="", width=width, numeric=false, value=cell.id, editor=(cell.locked == "fixed" ? "" : cell.state == "none" ? "custom" : ""), options=[], mark=(saving == cell.id ? "saving" : cell.change == "added" or cell.change == "removed" ? cell.change : ""), disabled=(cell.locked == "manage"), reason=(cell.locked == "manage" ? t("Only people who manage access can change this") : ""))
+
+fn nameCell(id: string, label: string, note: string, ref: string, width: number): GridCell = GridCell(id=id, label=label, kind=(ref == "" ? "text" : "reference"), text=label, full=label, note=note, tone="", icon="", ref=ref, width=width, numeric=false, value="", editor="", options=[], mark="", disabled=false, reason="")
+
+fn nameColumn(id: string, label: string, note: string, width: number, press: bool): GridColumn = GridColumn(id=id, label=label, note=note, kind="text", width=width, numeric=false, sortable=false, sort="", press=press)
+
+fn accessRow(row: AccessGridRow, shown: string[], saving: string, lit: string, lead: number, span: number): GridRow = GridRow(gridRow(row.id, accessAction(row.label), [nameCell("action", accessAction(row.label), row.detail, "", lead)].concat(row.cells.filter(cell => shown.includes(cell.column)).map(cell => grantCell(cell, saving, accessAction(row.label), span)))), lit=(row.id == lit))
+
+fn accessGroup(group: AccessGridGroup, closed: bool): GridRow = GridRow(key=group.id, kind="group", label=group.label, note="", tag=(group.fixed ? t("Set by the app") : ""), cells=[], level=0, fold=(closed ? "closed" : "open"), lit=false, movable=false)
+
+fn groupTouched(group: AccessGridGroup, shown: string[]): bool = group.rows.map(row => row.cells.map(cell => shown.includes(cell.column) and (cell.state != "none" or cell.change == "removed")).includes(true)).includes(true)
+
+fn peopleCount(count: number): string = count == 0 ? t("No one") : count == 1 ? t("1 person") : t("{count} people", count=formatNumber(count, "decimal"))
+
+style AccessBlock
+  display="flex" flex-direction="column" gap="space.md" min-width=0 padding="space.xl"
+  border-radius="radius.panel" background-color="surface.island" border-width="space.hair" border-style="solid" border-color="line.hairline"
+
+component RoleGrid
+  props
+    page: AccessPage
+    width: number
+    height: number
+    saving: string
+    change: action
+    openRole: action
+  state scope = "here"
+  state chosen: string[] = []
+  state closed: string[] = []
+  state lit = ""
+  state risksOpen = false
+  derive lead = width < 460 ? 160 : 232
+  derive span = width < 460 ? max(140, width - lead - 2) : 168
+  derive fit = width < 460 ? 1 : max(1, floor((width - lead) / span))
+  derive pool = scope == "here" ? page.columns.filter(c => c.here) : page.columns
+  derive picked = (chosen.length == 0 ? pool.map(c => c.id) : chosen).slice(0, fit)
+  derive columns = pool.filter(c => picked.includes(c.id))
+  derive shown = columns.map(c => c.id)
+  derive rest = pool.filter(c => !shown.includes(c.id))
+  derive groups = page.groups.filter((group, i) => scope == "all" or i == 0 or groupTouched(group, shown))
+  derive rows = groups.map(group => [accessGroup(group, closed.includes(group.id))].concat(closed.includes(group.id) ? [] : group.rows.map(row => accessRow(row, shown, saving, lit, lead, span)))).flat()
+  derive heads = [nameColumn("action", t("Action"), "", lead, false)].concat(columns.map(c => nameColumn(c.id, c.label, peopleCount(c.people), span, page.editable)))
+  derive grid = GridData(gridTable(heads, rows, rows.length, false, "", "asc", lead + span * columns.length), fit="content", row=lit)
+  derive scopes = Options(page.scopes, items=page.scopes.items.map(o => Choice(o, label=choiceName(o.id))))
+  action pickScope(id: string)
+    scope = id
+    chosen = []
+  action toggleRisks
+    risksOpen = !risksOpen
+  action compare(id: string)
+    if id != ""
+      chosen = (fit > 1 and shown.length >= fit ? shown.slice(0, fit - 1) : fit > 1 ? shown : []).concat([id])
+  action jump(risk: AccessRisk)
+    if risk.roles.filter(id => !shown.includes(id)).length > 0
+      scope = "all"
+      chosen = risk.roles.concat(shown.filter(id => !risk.roles.includes(id))).slice(0, fit)
+    closed = page.groups.map(group => group.id).filter(id => id != risk.group)
+    lit = risk.row
+    scrollIntoView("access-grid-port", block="nearest")
+  action act(e: GridEvent)
+    if e.kind == "fold"
+      closed = e.value == "closed" ? closed.concat([e.row]) : closed.filter(id => id != e.row)
+    else if e.kind == "press"
+      if e.row == ""
+        openRole(e.column)
+      else if e.value != ""
+        change(e.value)
+  view
+    column gap="space.lg" min-width=0
+      row gap="space.lg" align-items="center" flex-wrap="wrap"
+        OptionControl(options=scopes, selected=scope, label=t("Roles to show"), pick=pickScope, tabs=false, tid="access-scope")
+        if rest.length > 0
+          OptionPicker(items=(fit == 1 ? pool : rest).map(c => PickItem(id=c.id, label=c.label, note=peopleCount(c.people))), selected=(fit == 1 ? shown.join("") : ""), label=t("Compare a role"), empty=t("Compare a role"), entry=false, optional=false, typed=false, busy=false, hintId="", pick=compare, tid="access-compare")
+        if page.risks.length > 0
+          button class=PillAction press=toggleRisks aria-expanded=risksOpen testId="access-risks"
+            row gap="space.sm" align-items="center"
+              image glyph("alert") class=IconControl color="ink.amber" aria-hidden=true
+              text t("{count} worth checking", count=formatNumber(page.risks.length, "decimal"))
+              image glyph("dropdown") class=IconControl rotate=(risksOpen ? "180deg" : "0deg") color="ink.muted" aria-hidden=true
+      if risksOpen and page.risks.length > 0
+        AccessRisks(risks=page.risks, jump=jump)
+      Grid(grid=grid, label=t("What each role can do"), height=height, selectable=false, emptyLabel=t("Add a role to see what it can do."), act=act, tid="access-grid")
+
+component PeopleGrid
+  props
+    people: AccessPerson[]
+    width: number
+    height: number
+    open: action
+  state query = ""
+  derive needle = query.trim().toLowerCase()
+  derive found = needle == "" ? people : people.filter(p => (p.name + " " + p.roles.join(" ") + " " + p.groups.join(" ")).toLowerCase().includes(needle))
+  derive narrow = width < 640
+  derive rows = found.map(p => gridRow(p.id, p.name, [nameCell("name", p.name, (narrow ? (p.roles.length == 0 ? t("No roles") : p.roles.join(", ")) : ""), p.id, 180)].concat(narrow ? [] : [nameCell("roles", (p.roles.length == 0 ? t("No roles") : p.roles.join(", ")), "", "", 320), nameCell("groups", p.groups.join(", "), "", "", 200)])))
+  derive heads = [nameColumn("name", t("Person"), "", 180, false)].concat(narrow ? [] : [nameColumn("roles", t("Roles"), "", 320, false), nameColumn("groups", t("Groups"), "", 200, false)])
+  action search(term: string)
+    query = term
+  action act(e: GridEvent)
+    if e.kind == "open"
+      open("person:" + e.value)
+  view
+    column gap="space.lg" min-width=0
+      ReviewSearch(query=query, update=search, label=t("Find a person"), placeholder=t("Find by name, role or group"), tid="access-people-search", busy=false)
+      Grid(grid=gridTable(heads, rows, rows.length, false, "", "asc", (narrow ? 180 : 700)), label=t("People"), height=min(height, 120 + 41 * max(1, found.length)), selectable=false, emptyLabel=t("No one matches"), act=act, tid="access-people")
+
+component AccessRisks
+  props
+    risks: AccessRisk[]
+    jump: action
+  view
+    column class=AccessBlock testId="access-risk-list"
+      for risk in risks key=risk.id
+        button class=StudioLink press=jump(risk) align-items="flex-start" gap="space.md" testId=`access-risk-${risk.id}`
+          image (risk.kind == "nobody" ? glyph("person") : glyph("alert")) class=IconControl color=(risk.kind == "nobody" ? "ink.muted" : "ink.amber") margin-top="space.xs" aria-hidden=true
+          column min-width=0 flex=1 align-items="flex-start"
+            text riskText(risk) font="type.row" color="ink.primary" text-align="start" overflow-wrap="anywhere"
+            text risk.object font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
+component AccessChanges
+  props
+    changes: AccessChange[]
+  state whole = false
+  action toggle
+    whole = !whole
+  view
+    if changes.length > 0
+      column class=AccessBlock testId="access-changes"
+        row gap="space.lg" align-items="center" flex-wrap="wrap"
+          column flex="1 1 auto" min-width=0
+            text t("When you publish") font="type.strong" role="heading" aria-level=2
+            text t("Nothing changes for anyone until the release is live.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        for person in (whole ? changes : changes.slice(0, 5)) key=person.id
+          column min-width=0 gap="space.xs" testId=`access-change-${person.id}`
+            text person.person font="type.strong" overflow-wrap="anywhere"
+            if person.gains.length > 0
+              row gap="space.md" align-items="flex-start"
+                image glyph("plus") class=IconControl color="ink.emerald" margin-top="space.xs" aria-hidden=true
+                text t("Gains: {list}", list=person.gains.map(g => accessAction(g.action) + " · " + g.object).join(", ")) font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
+            if person.loses.length > 0
+              row gap="space.md" align-items="flex-start"
+                image glyph("minus") class=IconControl color="ink.rose" margin-top="space.xs" aria-hidden=true
+                text t("Loses: {list}", list=person.loses.map(g => accessAction(g.action) + " · " + g.object).join(", ")) font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
+        if changes.length > 5
+          button class=PillAction align-self="flex-start" press=toggle aria-expanded=whole testId="access-changes-more"
+            text (whole ? t("Show fewer") : t("Show all {count}", count=formatNumber(changes.length, "decimal")))
+
+component PersonAccessView
+  props
+    person: PersonAccess
+    editable: bool
+    busy: bool
+    saving: string
+    change: action
+    back: action
+  resource writing = exactPage() as shape Writing
+  view
+    column gap="space.xl" min-width=0 max-width="46rem" testId="access-person"
+      row gap="space.lg" align-items="center" flex-wrap="wrap"
+        button class=PillAction press=back disabled=busy testId="access-back"
+          row gap="space.sm" align-items="center"
+            image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
+            text t("All people")
+        text person.name font="type.stat" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
+      column gap="space.xs"
+        text t("What {name} can do, by role and rule.", name=person.name) font="type.row" overflow-wrap="anywhere"
+        text t("A specific record can still be refused by its own conditions.") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        text (person.apps.length == 0 ? t("Sees no apps") : t("Sees these apps: {list}", list=person.apps.join(", "))) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      column class=AccessBlock
+        text t("Roles") font="type.strong" role="heading" aria-level=3
+        for role in person.roles key=role.id
+          row gap="space.lg" align-items="center" min-width=0
+            column flex=1 min-width=0
+              text role.label font="type.row" overflow-wrap="anywhere"
+              if role.groups.length > 0
+                text t("Through the group {list}", list=role.groups.join(", ")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+              if role.change != ""
+                text (role.change == "added" ? t("Added in this draft") : t("Removed in this draft")) font="type.meta" color=(role.change == "added" ? "ink.emerald" : "ink.rose")
+            if editable
+              button class=PillAction press=change(role.id) disabled=busy aria-label=(role.direct ? t("Remove {role}", role=role.label) : t("Give {role}", role=role.label)) testId=`access-role-${role.id}`
+                text (saving == role.id ? t("Saving…") : role.direct ? t("Remove") : t("Give"))
+            else
+              text (role.direct ? t("Has it") : t("No access")) font="type.meta" color="ink.muted"
+      for object in person.objects key=object.id
+        column class=AccessBlock
+          text object.label font="type.strong" role="heading" aria-level=3 overflow-wrap="anywhere"
+          for item in object.actions key=item.id
+            row gap="space.md" align-items="flex-start" min-width=0 testId=`access-can-${item.id}`
+              image (item.allowed ? (item.conditions.length > 0 ? glyph("lock") : glyph("checkmark")) : glyph("minus")) class=IconControl color=(item.allowed ? "ink.emerald" : "ink.muted") margin-top="space.xs" aria-hidden=true
+              column flex=1 min-width=0
+                row gap="space.md" flex-wrap="wrap"
+                  text accessAction(item.label) font="type.row" overflow-wrap="anywhere"
+                  text (item.allowed ? (item.read ? t("Can view") : t("Can do")) : t("No access")) font="type.meta" color=(item.allowed ? "ink.emerald" : "ink.muted")
+                for source in item.sources key=(source.role + "/" + source.group)
+                  text sourceText(source) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                for condition in item.conditions key=(condition.kind + condition.field + condition.operator + condition.value)
+                  text conditionText(condition) font="type.meta" color="ink.primary" overflow-wrap="anywhere"
+                if !item.allowed
+                  text (item.givers.length == 0 ? t("No role gives this yet") : t("Given by the role {list}", list=item.givers.join(", "))) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+
+component AccessView
+  props
+    page: AccessPage
+    busy: bool
+    notice: string
+    error: bool
+    pick: action
+    change: action
+    review: action
+    openRole: action
+    undo: action
+    width: number
+    height: number
+  state saving = ""
+  derive views = Options(page.views, items=page.views.items.map(o => Choice(o, label=choiceName(o.id))))
+  action apply(key: string)
+    saving = key
+    change(key)
+  action open(id: string)
+    saving = ""
+    pick(id)
+  action showPeople
+    open("people")
+  action takeBack
+    saving = "undo"
+    undo()
+  view
+    column gap="space.xl" min-width=0 testId="access-page"
+      row gap="space.lg" align-items="center" flex-wrap="wrap" min-height="segment.compact"
+        if page.editable
+          OptionControl(options=views, selected=(page.view == "roles" ? "" : "people"), label=t("Show access"), pick=open, tabs=true, tid="access-view")
+        text (!busy ? notice : saving == "" ? "" : t("Saving…")) font="type.row" color=(busy ? "ink.muted" : error ? "ink.rose" : "ink.emerald") role=(error ? "alert" : "status") flex="1 1 auto" min-width=0 overflow-wrap="anywhere" testId="access-status"
+        if page.count > 0
+          text (page.count == 1 ? t("1 change in this draft") : t("{count} changes in this draft", count=formatNumber(page.count, "decimal"))) font="type.strong" testId="access-count"
+        if page.undo
+          button class=PillAction press=takeBack disabled=busy testId="access-undo"
+            text t("Undo")
+        if page.count > 0 and page.editable
+          button class=PillAction press=review disabled=busy testId="access-review"
+            text t("Review")
+      if page.view == "roles"
+        RoleGrid(page=page, width=width, height=height, saving=(busy ? saving : ""), change=apply, openRole=openRole)
+      else if page.view == "people"
+        PeopleGrid(people=page.people, width=width, height=height, open=open)
+      for person in page.person key=person.id
+        PersonAccessView(person=person, editable=page.editable, busy=busy, saving=(busy ? saving : ""), change=apply, back=showPeople)
+      if page.view != "person"
+        AccessChanges(changes=page.changes)

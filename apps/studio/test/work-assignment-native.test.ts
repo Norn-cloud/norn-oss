@@ -1,5 +1,6 @@
+import { ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { installedAction } from "../exact/installed.ts"
@@ -9,7 +10,7 @@ import { canRevealVersion } from "../scripts/work-reveals.ts"
 import { nativeCli } from "../scripts/native-cli.ts"
 
 test("Work rechecks the selected cashier, company and version at the signed action boundary", async () => {
-  const home = await mkdtemp(join(tmpdir(),"work-members-"))
+  const home = ownedScratch(join(tmpdir(),"work-members-"))
   const origin = "https://studio.example.test"
   const shop = {id:"shop", name:"Shop", environmentId:"trial", practice:false,
     sourcePaths:{treasury:join(import.meta.dir,"../packs/app-cash-count/src/cash-desk.norn.ts")}}

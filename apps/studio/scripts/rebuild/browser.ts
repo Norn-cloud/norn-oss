@@ -44,6 +44,11 @@ async function rendered(page:Page,url:string,out:string):Promise<Controls> {
       area=section
       current=""
     }
+    if (section==="model") {
+      const list=id("model-view-list")
+      await list.or(id("studio-item-+")).first().waitFor()
+      if (await list.isVisible() && await list.getAttribute("aria-selected")!=="true") await list.click()
+    }
     const parts=target.split("/")
     if (target!==current) {
       if (mobile) await click("model-outline")

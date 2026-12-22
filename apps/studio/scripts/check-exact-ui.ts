@@ -1,6 +1,7 @@
+import { ownedProcess, ownedScratch } from "../../../tools/norn-ts/src/owned-process.ts"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { chromium } from "playwright-core"
 import { admitInteraction, measureControl } from "./control-admission.ts"
@@ -34,7 +35,7 @@ if (sweep && configPath) {
 const pack = sweep ? process.env.EXACT_PREVIEW_HOME : process.env.EXACT_LIVE_TEST
 if (sweep && !pack) throw Error("Set EXACT_PREVIEW_HOME and run bun run pack:preview first, or pass --sweep ./config.ts")
 const dist = sweep ? join(pack!,readFileSync(join(pack!,"current"),"utf8").trim(),"dist") : process.argv[2]!
-const temp = mkdtempSync(join(process.cwd(), ".screen-test-"))
+const temp = ownedScratch(join(process.cwd(), ".screen-test-"))
 const db = join(temp, "preview.db")
 const file = join(temp, "collections.screen.ts")
 const code = readFileSync(join(import.meta.dir, "../exact/collections.screen.ts"), "utf8")
@@ -169,9 +170,7 @@ async function startPreview(home:string) {
   copyFileSync(join(import.meta.dir,"../exact/purchasing.norn.ts"),join(scope,"purchasing.ts"))
   assert.equal(run(["seed-orders",scope]),6)
   writeFileSync(join(scope,"ready"),"")
-  const proc = Bun.spawn([...cli,...launch],{
-    env:{...process.env,EXACT_PROOF_CELL_HOME:home},stdout:"pipe",stderr:"inherit",
-  })
+  const proc = ownedProcess([...cli,...launch],{env:{...process.env,EXACT_PROOF_CELL_HOME:home},errors:"inherit"})
   const stop = async () => {
     proc.kill()
     await proc.exited
