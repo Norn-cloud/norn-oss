@@ -716,7 +716,7 @@ export const messages = {
   "What else uses it": "ما الذي يستخدمها أيضًا",
   "When": "متى",
   "Where did this come from?": "من أين جاءت هذه القيمة؟",
-  "Who made each change, why, and the value before it aren’t available here yet.": "صاحب كل تغيير وسببه والقيمة السابقة غير متاحة هنا بعد.",
+  "Some changes don’t show who made them, why, or the value before.": "بعض التغييرات لا يظهر من أجراها ولا سببها ولا القيمة السابقة.",
   "Actions": "الإجراءات",
   "Actions and rules": "الإجراءات والقواعد",
   "Binding": "الربط",
