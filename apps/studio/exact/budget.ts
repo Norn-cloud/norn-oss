@@ -161,7 +161,7 @@ export function previewBudget(text: string, raw: unknown): BudgetView {
   if (!text) return blank()
   const book = readBook(text), lines = linesOf(book), { currency } = book
   const version = book.versions.find(item => item.id === ask.version) ?? book.versions[0]!
-  const chosen = assumed(book, version.name, ask.changes)
+  const chosen = assumed(book, version.name, version.stage === "draft" && !version.locked ? ask.changes : [])
   const forecasts = lines.map((line, at) => forecastLine(line, chosen[at]!.next)), result = resultOf(lines, forecasts)
   const unit = 10n ** BigInt(currencyDigits(currency)), size = (value: bigint) => value < 0n ? -value : value, side = (value: bigint) => value > 0n ? 1 : value < 0n ? -1 : 0
   const cash = (value: bigint) => apart(money((size(value) * 2n + unit) / (unit * 2n) * unit * (value < 0n ? -1n : 1n), currency).replace(/\.0+$/, ""), ask.locale)

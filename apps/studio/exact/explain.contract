@@ -106,9 +106,9 @@ component ExplainPanel
     if about.kind == "result" or about.kind == "line" or about.kind == "result-month" or about.kind == "line-month"
       pick(id)
   view
-    column role="complementary" aria-label=t("Explanation") key=pressed position="absolute" top=0 bottom=0 inset-inline-end=0 z-index=2 width="page.aside" max-width="100%" min-width=0 box-sizing="border-box" background-color="surface.ground" border-inline-start-width="space.hair" border-inline-start-style="solid" border-inline-start-color="line.border" box-shadow="shadow.panel" testId=tid
+    column role="complementary" aria-label=t("Explanation") key=pressed position="absolute" top=0 bottom=0 inset-inline-end=0 z-index=2 width="page.aside" max-width="100%" min-width=0 box-sizing="border-box" background-color="surface.ground" box-shadow="shadow.panel" testId=tid
       @media (max-width: 819px)
-        width="100%" border-inline-start-width=0
+        width="100%"
       row align-items="center" gap="space.md" padding="space.lg space.xl" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" flex-shrink=0 min-width=0
         if nested
           button class=PillAction press=up padding=0 aria-label=t("Back to the wider figure") title=t("Back to the wider figure") flex-shrink=0 testId=`${tid}-up`
