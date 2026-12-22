@@ -55,7 +55,7 @@ export type LiveState = "idle" | "connecting" | "open" | "unavailable"
 
 export type LiveListener = (snapshot: LiveSnapshot) => void
 
-/** Optional fields: `onStale`, `onRefused`, `fields`, `resume`. */
+/** Optional fields: `fields`, `resume`, `onStale`, `onRefused`. */
 export interface LiveSubscribeOptions {
   readonly fields?: readonly string[]
   readonly resume?: LiveSnapshot
