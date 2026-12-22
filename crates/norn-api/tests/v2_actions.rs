@@ -2000,7 +2000,8 @@ mod confidential_outcome {
             "till",
             [("label", 3_i64.into()), ("balance", 70_i64.into())],
         );
-        let rows = vec![vault, call("kim", "till"), call("sam", "other")];
+        let ledger = put_row("treasury.Ledger", "l1", [("note", "counted".into())]);
+        let rows = vec![vault, ledger, call("kim", "till"), call("sam", "other")];
         store
             .commit(&writes("org_demo/dev".into(), 2 * DAY_MS, rows))
             .unwrap();
@@ -2022,6 +2023,24 @@ mod confidential_outcome {
         assert_eq!(change["attribution"], "recorded");
         assert_eq!(change["actions"], json!([taken("kim"), taken("sam")]));
         assert_eq!(named(&open, Some("sam")), change);
+
+        let ledger = |actor: &str| {
+            let asked = ActivityParams {
+                object_type: Some("treasury.Ledger".into()),
+                id: Some("l1".into()),
+                ..ActivityParams::default()
+            };
+            activity(&open, actor, asked).unwrap()["entries"][0]["change"].clone()
+        };
+        assert_eq!(
+            ledger("auditor")["actions"],
+            json!([taken("kim"), taken("sam")])
+        );
+        let change = ledger("operator");
+        assert_eq!(
+            (&change["attribution"], &change["actions"]),
+            (&json!("unclear"), &json!([]))
+        );
 
         let reserved = dev_host(shared_change(), demo_scope(), Reserved).unwrap();
         let change = named(&reserved, None);
