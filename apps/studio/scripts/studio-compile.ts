@@ -165,7 +165,7 @@ export function matchingRecords(target:Target,records:CompanyObject[],object:Com
 }
 
 export function compileProject(dir: string, target: Target, project: Blueprint, people: Person[],sources:readonly SourceModule[]=[],
-  onDuplicates?:(matches:RecordMatch[])=>void) {
+  onDuplicates?:(matches:RecordMatch[])=>void,installed:ReadonlySet<string>=new Set()) {
   checkBlueprint(project,people,true)
   checkSources(project,sources)
   const binary = nativeCli()
@@ -181,7 +181,7 @@ export function compileProject(dir: string, target: Target, project: Blueprint, 
     if (project.domains?.length) module("domains","domain0",domainProgram(project.domains,project.modules))
     if (records.length) module("records",records[0]!.source+"__domain",modelProgram(records))
     for (const app of project.objects) if (app.kind !== "records") module(app.source,app.source,typedSource(dir,app))
-    for (const module of applySourceRules(sources,project.sourceRules ?? [])) writeFileSync(join(staging,stagedSource(namespaceOf(module))),module.source,{flag:"wx",mode:0o600})
+    for (const module of applySourceRules(sources,project.sourceRules ?? [],installed)) writeFileSync(join(staging,stagedSource(namespaceOf(module))),module.source,{flag:"wx",mode:0o600})
     if (imports.length>1) write("workspace",['import { Norn } from "@norn/authoring/v2"',...imports,""].join("\n"))
     function run(...args: string[]) {
       const result = Bun.spawnSync([binary,...args,"--org",target.id,"--env",target.environmentId],
