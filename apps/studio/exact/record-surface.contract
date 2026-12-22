@@ -79,6 +79,7 @@ shape TableCell
   align: string
   width: string
   status: bool
+  ltr: bool
   rank: number
 
 shape TableLine
@@ -91,7 +92,7 @@ fn activityTone(kind: string): string = kind == "approval" ? "emerald" : kind ==
 fn activityWord(kind: string): string = kind == "approval" ? t("Approval") : kind == "receipt" ? t("Receipt") : kind == "refusal" ? t("Refused") : kind == "timer" ? t("Timer") : kind == "import" ? t("Import") : kind == "created" ? t("Created") : t("Edit")
 fn activityTitle(entry: ActivityEntry): string = entry.title != "" ? entry.title : entry.kind == "created" ? t("Created") : entry.kind == "import" ? t("Imported from source") : t("Updated")
 fn activityDetail(entry: ActivityEntry): string = [entry.detail, (entry.changed == "" ? "" : t("Changed") + " " + entry.changed), (entry.version > 0 ? t("Version") + ` ${entry.version}` : "")].filter(part => part != "").join(" · ")
-fn groupHeading(group: RecordGroup): string = group.code == "identity" ? t("Overview") : group.code == "amounts" ? t("Amounts") : group.code == "dates" ? t("Dates and times") : group.code == "people" ? t("People") : group.code == "references" ? t("Linked records") : group.code == "other" ? t("Other details") : group.label
+fn groupHeading(group: RecordGroup): string = group.code == "identity" ? t("Names and references") : group.code == "amounts" ? t("Amounts") : group.code == "dates" ? t("Dates and times") : group.code == "people" ? t("People") : group.code == "references" ? t("Linked records") : group.code == "other" ? t("Other details") : group.label
 fn moveReason(code: string): string = code == "separation" ? t("Needs a different person.") : code == "role" ? t("Done by another role.") : code == "paused" ? t("Paused until every record can be read.") : code == "unavailable" ? t("Not available to you.") : code
 fn timerDetail(timer: RecordTimer): string = timer.after != "" ? t("after") + " " + timer.after : timer.detail == "day-start" ? t("at the next local day start") : timer.detail
 fn claimTone(mode: string): string = mode == "pinned" ? "indigo" : mode == "single-use" ? "amber" : "neutral"
@@ -144,12 +145,12 @@ component RecordFieldValue
         image glyph("lock") class=IconSmall color="ink.muted" aria-hidden=true
         text t("Protected") font="type.row" color="ink.muted"
         if revealable
-          button class=QuietAction color="ink.primary" press=reveal(item.id) aria-label=(t("Reveal") + " " + item.label) testId=`reveal-${item.id}`
+          button class=QuietAction margin-top=-6 margin-bottom=-6 color="ink.primary" press=reveal(item.id) aria-label=(t("Reveal") + " " + item.label) testId=`reveal-${item.id}`
             text t("Reveal")
     else if item.state == "empty"
       text "—" font="type.row" color="ink.faint" aria-label=t("Not set")
     else if item.kind == "reference" and item.linkType != ""
-      button class=QuietAction color="ink.primary" text-decoration-line="underline" press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
+      button class=QuietAction margin-top=-6 margin-bottom=-6 color="ink.primary" text-decoration-line="underline" press=openLink(item.linkType, item.linkId) title=item.value testId=`link-${item.id}`
         text item.value overflow-wrap="anywhere" min-width=0
     else if item.kind == "bool"
       text cellWord(item.value) font="type.row" color="ink.primary"
@@ -157,7 +158,7 @@ component RecordFieldValue
       row gap=6 align-items="center" min-width=0
         view class=Dot background-color=vizColor(item.tone) aria-hidden=true
         text item.value font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
-    else if item.kind == "money" or item.kind == "number"
+    else if ["money", "number", "date", "instant"].includes(item.kind)
       text item.value font="type.row" color="ink.primary" font-variant-numeric="tabular-nums" overflow-wrap="anywhere" direction="ltr"
     else if item.kind == "json"
       text item.value font="type.mono" color="ink.primary" overflow-wrap="anywhere" max-height=120 overflow="hidden" direction="ltr"
@@ -184,7 +185,7 @@ component RecordFields
                 row class=TableRow align-items="baseline" min-width=0 testId=`field-${item.id}`
                   dt width="38%" max-width=168 flex-shrink=0 margin=0 min-width=0
                     text item.label font="type.row" color="ink.muted" overflow-wrap="anywhere"
-                  dd flex=1 min-width=0 margin=0
+                  dd display="flex" flex-direction="column" align-items="flex-start" flex=1 min-width=0 margin=0
                     RecordFieldValue(item=item, openLink=openLink, reveal=reveal, revealable=canReveal.includes(item.id))
 
 component RecordLifecycle
@@ -193,11 +194,9 @@ component RecordLifecycle
     transitions: RecordTransition[]
     timers: RecordTimer[]
     claims: RecordClaim[]
-    choose: action
-  derive possible = transitions.filter(t => t.available)
   derive blocked = transitions.filter(t => !t.available)
   view
-    if states.length + transitions.length + timers.length + claims.length > 0
+    if states.length + blocked.length + timers.length + claims.length > 0
       column gap=12 min-width=0 testId="record-lifecycle"
         if states.length > 0
           row gap=14 row-gap=6 align-items="center" flex-wrap="wrap" min-width=0 role="list" aria-label=t("Lifecycle")
@@ -207,11 +206,6 @@ component RecordLifecycle
                 text phase.label font=(phase.state == "current" ? "type.strong" : "type.meta") color=(phase.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere" min-width=0
                 if phase.terminal
                   text t("Final") font="type.meta" color="ink.faint" white-space="nowrap"
-        if possible.length > 0
-          row gap=4 column-gap=14 align-items="center" flex-wrap="wrap" min-width=0
-            for move in possible key=move.id
-              button class=QuietAction color="ink.primary" press=choose(move.id) testId=`transition-${move.id}`
-                text move.label overflow-wrap="anywhere" min-width=0
         if blocked.length > 0
           column gap=4 min-width=0
             for move in blocked key=move.id
@@ -296,7 +290,8 @@ component RecordTableEntry
           else if cell.value == ""
             text "—" color="ink.faint" aria-label=t("Not set")
           else
-            text cellWord(cell.value) display="block" max-width=cellLimit(cell.width) white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=cell.value font=(index == 0 ? "type.strong" : "type.row") font-variant-numeric="tabular-nums" margin-inline-start=(cell.align == "end" ? "auto" : 0)
+            row min-width=0 justify-content=(cell.align == "end" ? "flex-end" : "flex-start")
+              text cellWord(cell.value) min-width=0 direction=(cell.ltr ? "ltr" : "inherit") max-width=cellLimit(cell.width) white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=cell.value font=(index == 0 ? "type.strong" : "type.row") font-variant-numeric="tabular-nums"
 
 component RecordTable
   props

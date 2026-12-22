@@ -30,12 +30,12 @@ export type ActivityReceipt = {
 }
 
 export type TableColumn = { id: string; label: string; align: "start" | "end"; width: "narrow" | "normal" | "wide" }
-export type TableCell = { id: string; value: string; align: "start" | "end"; width: "narrow" | "normal" | "wide"; status: boolean; rank: number }
+export type TableCell = { id: string; value: string; align: "start" | "end"; width: "narrow" | "normal" | "wide"; status: boolean; ltr: boolean; rank: number }
 export type TableRow = { id: string; cells: TableCell[]; tone: string; status: string }
 export type TableRecord = { id: string; values: Readonly<Record<string, unknown>>; tone?: string; status?: string }
 
 const groupLimit = 8
-const identityKey = /(^|_)(id|key|title|name|display_name|label|code|reference|ref|number|no|slug|subject)$/
+const identityKey = /(^|_)(id|key|title|name|display_name|label|code|reference|ref|number|no|slug|subject|version)$/
 const actorKey = /(^|_)(by|owner|assignee|approver|reviewer|requester|author|manager|contact)$/
 const amountKey = /(^|_)(amount|total|subtotal|balance|price|cost|fee|tax|rate|quantity|qty|count|units|weight|percent|value)$/
 const dateKey = /(^|_)(at|on|date|day|time|due|deadline|until|from|since|expires|period)$/
@@ -113,7 +113,7 @@ export function recordValue(field: SurfaceField, raw: unknown, masked: readonly 
 
 type Category = "identity" | "amounts" | "dates" | "people" | "references" | "other"
 const categories: readonly { id: Category; label: string }[] = [
-  { id: "identity", label: "Overview" }, { id: "amounts", label: "Amounts" }, { id: "dates", label: "Dates and times" },
+  { id: "identity", label: "Names and references" }, { id: "amounts", label: "Amounts" }, { id: "dates", label: "Dates and times" },
   { id: "people", label: "People" }, { id: "references", label: "Linked records" }, { id: "other", label: "Other details" },
 ]
 
@@ -177,7 +177,7 @@ function writerActivity(writer: string, version: number): { kind: ActivityKind; 
   return { kind: "edit", title: "" }
 }
 
-export function activityFrom(history: readonly HistoryRow[], receipts: readonly ActivityReceipt[] = []): ActivityEntry[] {
+export function activityFrom(history: readonly HistoryRow[], receipts: readonly ActivityReceipt[] = [], names: Readonly<Record<string, string>> = {}): ActivityEntry[] {
   const byCommit = new Map<number, ActivityReceipt>()
   for (const receipt of receipts) if (receipt.commit !== undefined && !byCommit.has(receipt.commit)) byCommit.set(receipt.commit, receipt)
   const joined = new Set<ActivityReceipt>()
@@ -186,7 +186,7 @@ export function activityFrom(history: readonly HistoryRow[], receipts: readonly 
     const receipt = byCommit.get(row.commit)
     if (receipt) joined.add(receipt)
     const source = /unavailable$/.test(row.source) ? "" : row.source
-    const changed = row.version > 1 && row.changed?.length ? row.changed.map(key => humanize(key.replace(/_minor$/, "")).toLowerCase()).join(", ") : ""
+    const changed = row.version > 1 && row.changed?.length ? row.changed.map(key => (names[key] ?? humanize(key.replace(/_minor$/, ""))).toLowerCase()).join(", ") : ""
     const detail = [receipt?.detail ?? "", source].filter(Boolean).join(" · ")
     return { ms: instant(row.recordedAt), order, entry: {
       id: "v" + row.version, kind: receipt?.kind && receipt.kind !== "receipt" ? receipt.kind : kind,
@@ -281,6 +281,7 @@ export function tableRows(fields: readonly SurfaceField[], records: readonly Tab
       const isStatus = item.key === statusColumn
       const value = isStatus && record.status ? record.status : displayText(valueKind(item.kind), record.values[item.key], item.options)
       return { id: item.key, value, align: columns[index]!.align, width: columns[index]!.width, status: isStatus,
+        ltr: value !== "" && value !== "Protected" && value !== "Not shared" && ["money", "number", "date", "instant"].includes(valueKind(item.kind)),
         rank: ranks.get(item.key)!.get(record)! }
     }),
   }))

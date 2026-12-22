@@ -12,7 +12,7 @@ import { currentWork, hideProtected, openWork, revealField, StaleSelection, type
 
 type Workspace = Awaited<ReturnType<typeof openWork>>
 type ActionInput = [page: string, pin: string, id: string, offer: string, value: unknown, expected: string]
-export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string]
+export type QueueInput = [page: string, pin: string, id: string, term: string, offset: number, filter: string, locale?: string]
 
 const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "" }
 
@@ -24,6 +24,12 @@ type Refused = { code: string; message: string; explanation: string }
 
 const sentence = (text: string) => { const trimmed = text.trim(); return trimmed.charAt(0).toUpperCase() + trimmed.slice(1) + (/[.!?]$/.test(trimmed) ? "" : ".") }
 
+const generic: [RegExp, string][] = [
+  [/^a declared precondition does not hold/i, "This change breaks one of the record’s rules. Your access doesn’t show which one."],
+  [/^the request conflicts with current state/i, "The current record does not permit that change. Refresh and check the evidence."],
+  [/^the request is invalid/i, "Check the values and try again."],
+]
+
 function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter) {
   const domain = adapter?.refusalMessage?.(code)
   if (domain) return response(adapter?.refusalStatus?.(code) ?? "refused", domain)
@@ -31,7 +37,10 @@ function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter)
     return response("denied", "This step needs a different authorized person. The record shows who can act.")
   if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch")
     return response("stale", "The record changed. Refresh and review the current details.")
-  const server = [message, explanation].filter(Boolean).map(sentence).join(" ")
+  const hidden = /^diagnostic detail is unavailable/i.test(explanation.trim())
+  const plain = hidden ? generic.find(([pattern]) => pattern.test(message.trim())) : undefined
+  if (plain) return response("refused", plain[1])
+  const server = [message, hidden ? "" : explanation].filter(Boolean).map(sentence).join(" ")
   return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
 
@@ -147,10 +156,10 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
   } catch { return [unavailable] }
 }
 
-async function objectActivity(work: Workspace, type: string, id: string): Promise<{ activity: ActivityEntry[]; activityState: string }> {
+async function objectActivity(work: Workspace, type: string, id: string, names: WorkItem["fieldNames"]): Promise<{ activity: ActivityEntry[]; activityState: string }> {
   try {
     const response = await work.request("/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/lineage", {})
-    if (response.ok) return { activity: activityFrom(historyRows(JSON.parse(await response.text()), type, id)), activityState: "ready" }
+    if (response.ok) return { activity: activityFrom(historyRows(JSON.parse(await response.text()), type, id), [], names), activityState: "ready" }
   } catch {}
   return { activity: [], activityState: "unavailable" }
 }
@@ -226,15 +235,22 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
   return entries.sort((a,b) => Number(b.waiting + b.incoming > 0) - Number(a.waiting + a.incoming > 0))
 }
 
+export function queueInput(page: string, pin: string, id: string, raw: unknown): QueueInput {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Invalid queue window")
+  const { term, start, filter, locale } = raw as Record<string, unknown>
+  if (typeof term !== "string" || typeof start !== "number" || typeof filter !== "string") throw Error("Invalid queue window")
+  return [page, pin, id, term, start, filter, localeOf(locale)]
+}
+
 export function unavailableQueue() {
   return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "" }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
-  const [page, pin, id, term, offset, filter] = args
+  const [page, pin, id, term, offset, filter, locale = "en"] = args
   if (term.length > 200 || !Number.isSafeInteger(offset) || offset < 0) throw Error("Invalid queue window")
-  const work = await openWork(send, adapters, page, pin, {detail:id})
+  const work = await openWork(send, adapters, page, pin, {detail:id,locale})
   const list = await work.adapter.load(work.context)
   const query = term.trim().toLowerCase()
   const metric = list.metrics.find(m => m.id === filter)
@@ -268,7 +284,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const history = selected && design?.history && design.kind === "records" ?
     await recordHistory(work,list,selected) : selected?.history ?? []
   const activity = !selected?.activity ? { activity: [], activityState: "" } : incomplete ? { activity: [], activityState: "unavailable" } :
-    await objectActivity(work,selected.activity,selected.id)
+    await objectActivity(work,selected.activity,selected.id,selected.fieldNames)
   const opened = new Set(offers.map(offer => offer.id))
   const lifecycle = selected?.lifecycle
   const transitions = (lifecycle?.transitions ?? []).map(move => !move.available || opened.has(move.id) ? move :
@@ -296,6 +312,9 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   await work.check()
   return { ...result, available: true, hideAfter: work.hideAfter }
 }
+
+const localeOf = (value: unknown) => typeof value === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : "en"
+const formLocale = (raw: unknown) => raw && typeof raw === "object" && "locale" in raw ? localeOf(raw.locale) : "en"
 
 function formValue(raw: unknown) {
   if (typeof raw === "string") return { value: raw, answers: {} as Record<string, string> }
@@ -337,8 +356,9 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
 
 export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
   const [page, pin, id, key, value, expected] = args
+  const locale = formLocale(value)
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id})
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
     const { current, proof, offer, command, token } = await candidate(work,id,key,value)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
@@ -352,9 +372,10 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
 
 export async function submitStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
   const [page, pin, id, key, value, expected] = args
+  const locale = formLocale(value)
   let started = false
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id})
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
     const { proof, offer, command, token, binding, row } = await candidate(work,id,key,value)
     if (proof !== expected) return stale()
     const submit: Send = (path, init) => {
@@ -380,10 +401,10 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
 }
 
 export async function showProtected(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string,
-  id: string, key: string, expected: string) {
+  id: string, key: string, expected: string, locale = "en") {
   let answered = 0
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id})
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
     const list = await work.adapter.load(work.context)
     const row = list.rows.find(item => item.id === id)
     const field = row?.reveals?.find((_, i) => "reveal-" + i === key)

@@ -93,6 +93,7 @@ async function verify() {
     journey.push("repeat: the engine returned the original receipt; the response carries no replay outcome, so no \"Already recorded\" is shown")
     const conflict = await step(collector, pin, page, "", "receivables-open_receivable", { ...opened, amount_minor: "260000" })
     assert(conflict.check.status === "refused" && conflict.check.message, "Reopening a recorded receivable with other values was not refused by the engine: " + JSON.stringify(conflict))
+    assert(!/declared precondition|disclosure authority|conflicts with current state/i.test(conflict.check.message), "The refusal shows engine wording: " + conflict.check.message)
     journey.push("refusal: " + conflict.check.message)
 
     const record = await loadQueue(collector, adapters, page, pin, order, "", 0, "all")
@@ -130,6 +131,14 @@ async function verify() {
       treasury.objects.every(object => object.domain === "treasury"), "The cash count applet did not group or hide treasury objects")
     journey.push("treasury navigation: " + desk.workApps.length + " generated areas, " + tills.length + "/" + treasury.actions.length + " supervisor actions reachable, variances hidden")
     const till = generatedPageId("treasury.CashAccount"), tillPin = desk.workPin
+    const setup = await loadQueue(supervisor, adapters, till, tillPin, "", "", 0, "all")
+    const cashier = setup.offers.find(offer => offer.id === "treasury-register_account")?.inputs.find(input => input.key === "assigned_cashier_id")
+    assert(cashier?.kind === "reference" && JSON.stringify(cashier.options) === JSON.stringify([{ id: "user:cashier-five", label: "Cashier" }]),
+      "Registering a till did not offer the workspace's cashiers: " + JSON.stringify(cashier))
+    const wrong = await step(supervisor, tillPin, till, "", "treasury-register_account",
+      { resource_code: "till-8", account_kind: "cash_till", currency: "USD", assigned_cashier_id: "user:observer-three" })
+    assert(wrong.check.status === "invalid", "A person who cannot count the till was accepted: " + JSON.stringify(wrong))
+    journey.push("till registration: offers " + cashier.options.map(option => option.label).join(", ") + "; another member is refused before submit")
     const registered = await step(supervisor, tillPin, till, "", "treasury-register_account",
       { resource_code: "till-9", account_kind: "cash_till", currency: "USD", assigned_cashier_id: "user:cashier-five" })
     assert(registered.check.status === "ready" && registered.outcome?.status === "confirmed" && registered.outcome.receipt,
@@ -137,7 +146,22 @@ async function verify() {
     journey.push("treasury queue -> confirm -> receipt: " + registered.outcome.receipt.slice(0, 19))
     const stale = await step(supervisor, tillPin, till, "till-9", "treasury-open_shift", { expected_balance: "100.00", previous_shift: "4" })
     assert(stale.check.status === "refused" && stale.check.message && !stale.outcome, "Opening a shift with a stale count was not refused by the engine: " + JSON.stringify(stale))
+    assert(!/declared precondition|disclosure authority|conflicts with current state/i.test(stale.check.message), "The refusal shows engine wording: " + stale.check.message)
     journey.push("treasury refusal: " + stale.check.message)
+
+    const requests: string[] = []
+    const reading: Send = (path, init) => { requests.push(path); return supervisor(path, init) }
+    const arabic = /[\u0600-\u06ff]/
+    const named = await studioIdentity(reading, "", "", "ar")
+    assert(named.workspaces.some(group => group.title === "المالية") && named.workApps.some(app => app.title === "الأدراج النقدية"),
+      "Generated navigation is not in Arabic: " + JSON.stringify(named.workApps.map(app => app.title)))
+    const tables = () => requests.filter(path => path.startsWith("/api/work/labels")).map(path => new URL(path, host.url).searchParams.get("area"))
+    assert(JSON.stringify(tables()) === JSON.stringify([""]), "Navigation loaded an area's labels: " + JSON.stringify(tables()))
+    const board = await loadQueue(reading, adapters, till, tillPin, "till-9", "", 0, "all", "ar")
+    assert(board.available && JSON.stringify(tables()) === JSON.stringify(["", "treasury"]), "The page did not load only its own area's labels: " + JSON.stringify(tables()))
+    assert([...board.columns.map(column => column.label), ...board.offers.map(offer => offer.label), ...board.detail.flatMap(detail => detail.facts.map(fact => fact.label))]
+      .every(label => arabic.test(label) || label === "ID") && arabic.test(board.title) && board.detail[0]?.status === "مغلقة", "The till page still shows English labels: " + JSON.stringify(board))
+    journey.push("arabic: navigation, columns, actions, fields and status come from the installed lexicon; only the open area's labels load")
 
     const outsider = await model(observer)
     assert(!outsider.actions.length && !outsider.objects.length, "A member without duties saw generated areas")

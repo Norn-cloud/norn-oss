@@ -1,4 +1,4 @@
-import { entryPoints, generatedPageId, type CoreType, type GeneratedAction, type GeneratedField, type GeneratedObject, type MemberModel } from "./generated-model.ts"
+import { entryPoints, generatedPageId, type CoreType, type GeneratedAction, type GeneratedField, type GeneratedInput, type GeneratedObject, type MemberModel } from "./generated-model.ts"
 import { formatDate, formatInstant, formatNumber, humanize } from "./record-model.ts"
 import { fieldError, formField, formInput, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordLifecycle, type RelatedGroup, type SurfaceField,
@@ -12,6 +12,10 @@ const definition = "0".repeat(64)
 const optionLimit = 200
 const inner = (type: CoreType): CoreType => type.kind === "option" ? type.inner : type
 const wait = (after: string) => after.replace(/^P(T?)/, "").toLowerCase()
+
+const personName = (value: string) => value.replace(/^user:/, "")
+const stateWord = (object: GeneratedObject, state: string) => object.lifecycle?.labels[state] ??
+  object.fields.find(field => field.key === (object.lifecycle?.property ?? "status"))?.values[state] ?? humanize(state)
 
 export function cellText(field: GeneratedField | undefined, value: unknown, values: Record<string, unknown>) {
   if (value === undefined || value === null || value === "") return ""
@@ -30,7 +34,8 @@ export function cellText(field: GeneratedField | undefined, value: unknown, valu
   }
   if (type.kind === "date" && typeof value === "string") return formatDate(value)
   if (type.kind === "instant" && typeof value === "string") return formatInstant(value)
-  if (type.kind === "enum" && typeof value === "string") return humanize(value)
+  if (type.kind === "enum" && typeof value === "string") return field?.values[value] ?? humanize(value)
+  if (field?.person && typeof value === "string") return personName(value)
   if (Array.isArray(value)) return value.length === 1 ? "1 item" : value.length + " items"
   if (typeof value === "object") return Object.keys(value as object).length + " values"
   return String(value)
@@ -76,7 +81,7 @@ function surfaceField(model: MemberModel, object: GeneratedObject, field: Genera
     : /_minor$/.test(field.key) && (type.kind === "int" || type.kind === "decimal") && object.fields.some(f => f.key === "currency") ? "money"
     : type.kind === "list" || type.kind === "record" || type.kind === "json-ext" ? "json" : type.kind
   return { key: field.key, label: field.label, kind, ...type.kind === "enum" ? { options: type.values.map(id =>
-    ({ id, label: humanize(id), ...toneNames[field.tones[id] ?? ""] ? { tone: toneNames[field.tones[id]!] } : {} })) } : {} }
+    ({ id, label: field.values[id] ?? humanize(id), ...toneNames[field.tones[id] ?? ""] ? { tone: toneNames[field.tones[id]!] } : {} })) } : {} }
 }
 
 function surfaceValues(object: GeneratedObject, row: CellRow) {
@@ -84,19 +89,24 @@ function surfaceValues(object: GeneratedObject, row: CellRow) {
   const currency = typeof row.values.currency === "string" && isCurrency(row.values.currency) ? row.values.currency : ""
   for (const field of object.fields) {
     const raw = row.values[field.key], type = inner(field.type)
-    if (currency && /_minor$/.test(field.key) && typeof raw === "number") values[field.key] = { currency, minor: raw }
+    if (field.person && typeof raw === "string") values[field.key] = personName(raw)
+    else if (currency && /_minor$/.test(field.key) && typeof raw === "number") values[field.key] = { currency, minor: raw }
     else if (type.kind === "quantity" && raw && typeof raw === "object") values[field.key] = { amount: (raw as Record<string, unknown>).amount, unit: type.unit?.code ?? "" }
   }
   return values
 }
+
+const flatLimit = 16
 
 function hiddenOf(object: GeneratedObject, row: CellRow) {
   const masked = row.revealable ?? []
   return { masked, withheld: object.fields.filter(f => f.marking && !(f.key in row.values) && !masked.includes(f.key)).map(f => f.key) }
 }
 
-function groupsOf(model: MemberModel, object: GeneratedObject, row: CellRow, lookup: Lookup) {
-  const fields = object.fields.filter(field => field.key !== object.title).map(field => surfaceField(model, object, field))
+const detailOrder = ["amounts", "dates", "references", "people", "other", "identity"] as const
+
+function groupsOf(model: MemberModel, object: GeneratedObject, row: CellRow, lookup: Lookup, headed: ReadonlySet<string>) {
+  const fields = object.fields.filter(field => field.key !== object.title && !headed.has(field.key)).map(field => surfaceField(model, object, field))
   const links: Record<string, SurfaceLink> = {}
   for (const field of fields) {
     const link = field.kind === "reference" ? linkOf(object, field.key) : undefined
@@ -105,7 +115,13 @@ function groupsOf(model: MemberModel, object: GeneratedObject, row: CellRow, loo
     if (link && typeof id === "string") links[field.key] = { type: pageOf(model, link.target), ...label ? { label } : {} }
   }
   const { masked, withheld } = hiddenOf(object, row)
-  return fieldGroups(fields, surfaceValues(object, row), masked, withheld, links)
+  const groups = fieldGroups(fields, surfaceValues(object, row), masked, withheld, links)
+  const place = (code: string) => detailOrder.indexOf(code as typeof detailOrder[number])
+  if (fields.length > flatLimit) return groups.map((group, at) => ({ group, at, code: group.code || group.id.replace(/-\d+$/, "") }))
+    .sort((a, b) => place(a.code) - place(b.code) || a.at - b.at).map(item => item.group)
+  const values = groups.map(group => ({ ...group, code: group.code || group.id.replace(/-\d+$/, "") }))
+    .sort((a, b) => place(a.code) - place(b.code)).flatMap(group => group.values)
+  return values.length ? [{ id: "details", label: "", code: "", values: [...values.filter(value => value.state !== "empty"), ...values.filter(value => value.state === "empty")] }] : []
 }
 
 function relatedOf(model: MemberModel, object: GeneratedObject, row: CellRow, lookup: Lookup): RelatedGroup[] {
@@ -130,22 +146,24 @@ function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string,
   const transitions = !cycle || cycle.terminal.includes(state) ? [] : cycle.transitions.filter(t => !t.from.length || t.from.includes(state)).map(t => {
     const action = actions.find(item => transitionFor(object, item) === t)
     const open = !!action && offered.includes(action)
-    return { id: action ? offerId(action) : "transition-" + t.action, label: action?.label ?? humanize(t.action), from: humanize(state), to: humanize(t.to),
+    return { id: action ? offerId(action) : "transition-" + t.action, label: action?.label ?? humanize(t.action), from: stateWord(object, state), to: stateWord(object, t.to),
       available: open, reason: open ? "" : action ? "separation" : "role" }
   })
   const timers = offered.flatMap(action => action.timers.map(timer => ({ id: offerId(action) + "-" + timer.id, label: humanize(timer.id),
     due: action.label, after: wait(timer.after), detail: timer.daily ? "day-start" : "" })))
   const consumers = model.actions.filter(action => action.bindings.some(b => b.mode === "consume" && b.objectType === object.type)).map(action => action.label)
   const claims = object.consumption ? [{ id: "consumption", label: "", mode: "single-use" as const, detail: consumers.join(", ") }] : []
-  const states = cycle?.states.length ? lifecycleStates(cycle.states, cycle.initial[0] ?? "", cycle.terminal, state) : []
+  const states = cycle?.states.length ? lifecycleStates(cycle.states.map(id => ({ id, label: stateWord(object, id) })), cycle.initial[0] ?? "", cycle.terminal, state) : []
   return states.length + transitions.length + timers.length + claims.length ? { states, transitions, timers, claims } : undefined
 }
 
 function money_(object: GeneratedObject) {
-  return object.fields.find(field => !field.marking && ["int", "decimal"].includes(inner(field.type).kind) &&
-    /amount|total|balance|price|_minor$/.test(field.key))
+  const shown = object.fields.filter(field => !field.marking && ["int", "decimal"].includes(inner(field.type).kind))
+  return [/^amount(_minor)?$/, /^(total|balance)(_|$)/, /amount|total|balance|price|_minor$/]
+    .flatMap(pattern => shown.find(field => pattern.test(field.key)) ?? [])[0]
 }
 
+type People = Record<string, Record<string, readonly { id: string; name: string }[]>>
 type Lookup = Map<string, { id: string; label: string }[]>
 
 function transitionFor(object: GeneratedObject, action: GeneratedAction) {
@@ -161,8 +179,12 @@ function produceId(action: GeneratedAction, model: MemberModel, binding: string)
 const refKey = (binding: string) => "x_ref_" + binding
 const newKey = (binding: string) => "x_new_" + binding
 
+const memberOptions = (people: Readonly<Record<string, readonly { id: string; name: string }[]>>, input: GeneratedInput) =>
+  input.person === "member" && Object.hasOwn(people, input.key) ? people[input.key]!.map(({ id, name }, _, all) =>
+    ({ id, label: all.some(other => other.id !== id && other.name === name) ? name + " · " + personName(id) : name })) : undefined
+
 export function actionOffer(model: MemberModel, object: GeneratedObject, action: GeneratedAction, row: CellRow | undefined,
-  lookup: Lookup): Offer {
+  lookup: Lookup, people: Readonly<Record<string, readonly { id: string; name: string }[]>> = {}): Offer {
   const own = row ? action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type) : undefined
   const fields: WorkFormField[] = []
   for (const binding of action.bindings) {
@@ -176,14 +198,23 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
   for (const input of action.input) {
     const prior = row && Object.hasOwn(row.values, input.key) && object.fields.some(f => f.key === input.key &&
       JSON.stringify(inner(f.type)) === JSON.stringify(inner(input.type))) ? row.values[input.key] : undefined
-    fields.push(formField(input.key, input.type, { label: input.label,
+    const members = memberOptions(people, input)
+    if (members) {
+      fields.push({ ...referenceField(input.key, input.label, members, members.some(person => person.id === prior) ? String(prior) : ""),
+        required: input.type.kind !== "option", code: members.length ? "person" : "no-person" })
+      continue
+    }
+    const options = inner(input.type)
+    fields.push(formField(input.key, input.type, { label: input.label, ...input.person ? { code: "account" }
+      : options.kind === "int" && /_minor$/.test(input.key) ? { code: "minor" } : {},
+      ...options.kind === "enum" ? { choices: options.values.map(id => ({ id, label: input.values[id] ?? humanize(id) })) } : {},
       ...(prior === undefined || prior === null || typeof prior === "object" ? {} : { value: String(prior) }) }))
   }
   const transition = transitionFor(object, action)
   const consumed = action.bindings.filter(b => b.mode === "consume").map(b => model.objects.find(o => o.type === b.objectType)?.label ?? b.name)
   const produced = action.bindings.filter(b => b.mode === "produce").map(b => model.objects.find(o => o.type === b.objectType)?.label ?? b.name)
   const outcomes: WorkOutcome[] = [
-    ...transition && row ? [{ kind: "moves" as const, value: humanize(transition.to), detail: "" }] : [],
+    ...transition && row ? [{ kind: "moves" as const, value: stateWord(object, transition.to), detail: "" }] : [],
     ...produced.length ? [{ kind: "records" as const, value: produced.join(", "), detail: "" }] : [],
     ...consumed.length ? [{ kind: "uses" as const, value: consumed.join(", "), detail: "" }] : [],
     ...action.timers.map(timer => ({ kind: "starts" as const, value: humanize(timer.id), detail: timer.daily ? "day-start" : wait(timer.after) })),
@@ -206,7 +237,10 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
       }
     }
     const values = Object.fromEntries(action.input.map(field => [field.key, answers[field.key] ?? ""]))
-    return { action: action.id, ids, input: formInput(action.input, values) as Command["input"] }
+    return { action: action.id, ids, input: formInput(action.input.map(input => {
+      const options = memberOptions(people, input)
+      return options ? { ...input, options } : input
+    }), values) as Command["input"] }
   }
   return {
     action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields,
@@ -223,7 +257,7 @@ function separated(action: GeneratedAction, row: CellRow, context: WorkContext) 
 }
 
 function item(model: MemberModel, object: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
-  context: WorkContext): WorkItem {
+  context: WorkContext, people: People): WorkItem {
   const state = stateOf(object, row)
   const offers: Offer[] = []
   const waiting: string[] = []
@@ -234,7 +268,7 @@ function item(model: MemberModel, object: GeneratedObject, row: CellRow, actions
       waiting.push(action.label)
       continue
     }
-    offers.push(actionOffer(model, object, action, row, lookup))
+    offers.push(actionOffer(model, object, action, row, lookup, people[action.id]))
   }
   const tasks = offers.filter(offer => !offer.optional)
   const attention = tasks.length > 0
@@ -250,13 +284,15 @@ function item(model: MemberModel, object: GeneratedObject, row: CellRow, actions
     return field?.revealable ? [{ label: "Reveal " + field.label.toLowerCase(), subject: field.label, objectType: object.type, id: row.id, version: row.version, property }] : []
   })
   const lifecycle = lifecycleOf(model, object, state, actions, offers)
+  const headed = new Set([...state ? [object.lifecycle?.property ?? "status"] : [], ...amount ? [amountField!.key] : [],
+    ...object.fields.filter(field => row.values[field.key] === row.id).map(field => field.key)])
   return {
     id: row.id, version: row.version, title: titleOf(object, row), amount, amountLabel: amount ? amountField!.label : "",
-    status: state ? humanize(state) : "", tone: toneOf(object, state, attention), owner: "",
+    status: state ? stateWord(object, state) : "", tone: toneOf(object, state, attention), owner: "",
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
-    groups: groupsOf(model, object, row, lookup), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
-    activity: object.type, history: [], offers,
+    groups: groupsOf(model, object, row, lookup, headed), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
+    activity: object.type, fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }
 
@@ -289,15 +325,21 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
         return [type, others[index]!.slice(0, optionLimit).map(row => ({ id: row.id, label: titleOf(target, row) + (titleOf(target, row) === row.id ? "" : " · " + row.id) }))]
       }))
       lookup.set(object.type, rows.slice(0, optionLimit).map(row => ({ id: row.id, label: titleOf(object, row) })))
-      const items = rows.map(row => item(model, object, row, recordActions, lookup, context))
-      const sort = object.sort
+      const byId = new Map(rows.map(row => [row.id, row.values]))
+      const people: People = {}
+      if (context.people) for (const action of used) if (action.input.some(input => input.person === "member")) {
+        const found = await context.people(action.id)
+        if (found) people[action.id] = found
+      }
+      const items = rows.map(row => item(model, object, row, recordActions, lookup, context, people))
+      const sort = object.sort ?? filledSort(object.dated, rows)
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || (sort
-        ? compareValues(rows.find(r => r.id === a.id)!.values[sort.field], rows.find(r => r.id === b.id)!.values[sort.field]) * (sort.descending ? -1 : 1)
+        ? compareValues(byId.get(a.id)![sort.field], byId.get(b.id)![sort.field], sort.descending)
         : a.title.localeCompare(b.title, undefined, { numeric: true })) || a.id.localeCompare(b.id))
       const states = object.lifecycle?.states ?? [...new Set(rows.map(row => stateOf(object, row)).filter(Boolean))]
-      const metrics = states.length < 2 ? [] : states.map(state => ({ id: "state:" + state, label: humanize(state),
+      const metrics = states.length < 2 ? [] : states.map(state => ({ id: "state:" + state, label: stateWord(object, state),
         value: formatNumber(items.filter(entry => entry.contributions["state:" + state] !== undefined).length) }))
-      const offers = listActions.map(action => actionOffer(model, object, action, undefined, lookup))
+      const offers = listActions.map(action => actionOffer(model, object, action, undefined, lookup, people[action.id]))
       const fields = object.columns.flatMap(key => object.fields.filter(field => field.key === key).map(field => surfaceField(model, object, field)))
       const shown = new Map(items.map(entry => [entry.id, entry]))
       const table = { columns: tableColumns(fields), rows: tableRows(fields, rows.map(row => {
@@ -314,7 +356,19 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
   }
 }
 
-function compareValues(a: unknown, b: unknown) {
+const blank = (value: unknown) => value === undefined || value === null || value === ""
+
+export function filledSort(dated: readonly string[], rows: readonly { values: Record<string, unknown> }[]) {
+  const field = dated.find(key => rows.filter(row => !blank(row.values[key])).length * 2 > rows.length)
+  return field ? { field, descending: true } : null
+}
+
+function compareValues(a: unknown, b: unknown, descending: boolean) {
+  if (blank(a) || blank(b)) return Number(blank(a)) - Number(blank(b))
+  return ordered(a, b) * (descending ? -1 : 1)
+}
+
+function ordered(a: unknown, b: unknown) {
   if (typeof a === "number" && typeof b === "number") return a - b
   return String(a ?? "").localeCompare(String(b ?? ""), undefined, { numeric: true })
 }
@@ -332,7 +386,7 @@ export function generatedPages(model: MemberModel) {
     })
     const page: WorkPage = { id: adapter.id, title: object.plural, accent, source: type, size: 24, definition,
       bindings: bindings.length ? bindings : [] }
-    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: object.lifecycle ? "activity" : "list",
+    const app = { id: adapter.id, title: object.plural, accent, space: object.group || domain.label, icon: object.icon || (object.lifecycle ? "activity" : "list"),
       initialFilter: object.lifecycle && adapter.actions.length ? "attention" : "all" }
     return [{ adapter, page, app }]
   })

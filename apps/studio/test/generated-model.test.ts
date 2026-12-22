@@ -1,9 +1,9 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { appletSpec, entryPoints, generatedCoverage, generatedPageId, memberModel, projectModel, withDesks, type AppletSpec,
+import { appletSpec, eligiblePeople, entryPoints, generatedCoverage, generatedPageId, localizeModel, memberLabels, memberModel, projectModel, withDesks, type AppletSpec,
   type DeskPage } from "../exact/generated-model.ts"
-import { generatedAdapter, generatedPages } from "../exact/work-generated.ts"
+import { filledSort, generatedAdapter, generatedPages } from "../exact/work-generated.ts"
 import type { CellRow } from "../exact/work-items.ts"
 import { nativeCli } from "../scripts/native-cli.ts"
 import { admitWorkPage } from "../scripts/work-admission.ts"
@@ -128,6 +128,7 @@ describe("generated surfaces", () => {
     const order = model.objects.find(item => item.type === "shop.Order")!
     expect([order.columns, order.sort, order.primary]).toEqual([["customer", "amount_minor"], { field: "placed", descending: true }, "shop.submit"])
     expect(() => appletSpec({ format: "norn-applet/1", objects: { "shop.Order": { columns: ["missing"] } } }, artifacts)).toThrow("does not have")
+    expect(() => appletSpec({ format: "norn-applet/1", objects: { "shop.Order": { icon: "rocket" } } }, artifacts)).toThrow()
     expect(() => appletSpec({ format: "norn-applet/1", objects: { "shop.Voucher": { hidden: true } } }, artifacts)).toThrow("unreachable")
     expect(() => appletSpec({ format: "norn-applet/1", extra: 1 })).toThrow()
   })
@@ -155,7 +156,11 @@ describe("generated record surfaces", () => {
     const list = await generatedAdapter(model, object("shop.Order")).load(context({ "shop.Order": orders }))
     const draft = list.rows.find(row => row.id === "O-1")!
     const values = draft.groups!.flatMap(group => group.values)
-    expect(values.find(value => value.id === "amount_minor")).toMatchObject({ kind: "money", value: "$2,500.00", state: "value" })
+    expect([draft.amount, draft.status]).toEqual(["$2,500.00", "Draft"])
+    expect(draft.groups!.map(group => group.id)).toEqual(["details"])
+    expect(values.some(value => ["amount_minor", "status"].includes(value.id) || value.value === draft.id)).toBe(false)
+    const blanks = values.map(value => value.state === "empty")
+    expect(blanks).toEqual([...blanks].sort((a, b) => Number(a) - Number(b)))
     expect(values.find(value => value.id === "note")).toMatchObject({ state: "withheld", value: "" })
     expect(values.find(value => value.id === "weight")).toMatchObject({ kind: "number", value: "1.5 kg" })
     expect(values.some(value => value.id === "customer")).toBe(false)
@@ -198,6 +203,78 @@ describe("generated record surfaces", () => {
   })
 })
 
+describe("labels from the installed lexicon", () => {
+  const entry = (target: Record<string, unknown>, label: Record<string, string>, more: Record<string, unknown> = {}) => ({ target, label, ...more })
+  const lexicon = (id: string, layer: string, entries: unknown[]) => ({ kind: "labels", artifactId: id, payload: { labelsVersion: "0.1", entries, ...ext({ layer }) } })
+  const labelled = [...artifacts,
+    lexicon("shop.tenant.labels", "tenant", [entry({ kind: "property", objectType: "shop.Order", property: "customer" }, { "ar-EG": "الزبون" })]),
+    lexicon("shop.base.labels", "base", [
+      entry({ kind: "objectType", objectType: "shop.Order" }, { en: "Sales order", ar: "طلب" }, { plural: { ar: { few: "{count} طلبات", other: "الطلبات" } } }),
+      entry({ kind: "objectType", objectType: "shop.Voucher" }, { ar: "قسيمة" }),
+      entry({ kind: "property", objectType: "shop.Order", property: "customer" }, { "ar-EG": "العميل" }),
+      entry({ kind: "enumValue", objectType: "shop.Order", property: "status", value: "draft" }, { ar: "مسودة" }),
+      entry({ kind: "action", actionId: "shop.submit" }, { ar: "إرسال" }),
+      entry({ kind: "action", actionId: "shop.approve" }, { ar: "اعتماد" }),
+      entry({ kind: "refusal", code: "shop.closed" }, { ar: "الطلب مغلق." }),
+    ])]
+  const spec = [appletSpec({ format: "norn-applet/1", domain: { id: "shop", label: { en: "Store", ar: "المتجر" } },
+    groups: [{ label: { en: "Selling", ar: "البيع" }, objects: ["shop.Order"] }], actions: { "shop.close": { label: "Close order" } } }, labelled)]
+  const model = memberModel(labelled, ["clerk"], "r1", spec)
+  const area = memberLabels(labelled, ["clerk"], "r1", "shop", "ar", spec).labels
+  const rows: CellRow[] = [{ id: "O-1", version: 1, state: "draft", values: { code: "O-1", customer: "Harbor Supplies", status: "draft" } }]
+
+  test("the page shows the member's language and falls back to the model's own label", async () => {
+    const page = generatedPages(localizeModel(model, area)).find(item => item.page.source === "shop.Order")!
+    const list = await page.adapter.load({ actor: "user:clerk", roles: ["clerk"], practice: false, read: async type => type === "shop.Order" ? rows : [] })
+    const order = list.rows[0]!
+    expect(list.table!.columns.map(column => column.label)).toEqual(expect.arrayContaining(["الزبون", "Amount"]))
+    expect([order.status, order.lifecycle!.states[0]!.label, order.lifecycle!.states[1]!.label]).toEqual(["مسودة", "مسودة", "Open"])
+    expect(order.offers.map(offer => offer.label)).toEqual(expect.arrayContaining(["إرسال", "Redeem"]))
+    expect(localizeModel(model, area).actions.find(action => action.id === "shop.close")!.label).toBe("Close order")
+    expect(page.adapter.refusalMessage!("shop.closed")).toBe("الطلب مغلق.")
+    const create = list.offers!.find(offer => offer.action === "shop.open_order")!
+    expect(create.fields!.map(field => field.label)).toEqual(expect.arrayContaining(["الزبون", "Currency"]))
+  })
+
+  test("the model itself carries only English, and says which languages can be loaded", () => {
+    expect(model.locales).toEqual(["ar", "ar-EG"])
+    expect(model.objects.find(item => item.type === "shop.Order")!.label).toBe("Sales order")
+    expect(JSON.stringify(model)).not.toMatch(/[\u0600-\u06ff]/)
+  })
+
+  test("navigation loads names only, and an area never carries another area's or an ungranted label", () => {
+    const names = memberLabels(labelled, ["clerk"], "r1", "", "ar", spec).labels
+    expect(names).toEqual({ "domain:shop": "المتجر", "group:shop.Order": "البيع", "objectType:shop.Order": "طلب", "plural:shop.Order": "الطلبات",
+      "objectType:shop.Voucher": "قسيمة" })
+    const titles = generatedPages(localizeModel(model, names)).map(({ app }) => [app.space, app.title])
+    expect(titles).toEqual(expect.arrayContaining([["البيع", "الطلبات"], ["المتجر", "قسيمة"]]))
+    expect(area["action:shop.approve"]).toBeUndefined()
+    expect(memberLabels(labelled, ["clerk"], "r1", "billing", "ar", spec).labels).toEqual({})
+    expect(memberLabels(labelled, ["clerk"], "r1", "shop", "fr", spec).labels).toEqual({})
+  })
+})
+
+describe("default order", () => {
+  const rows = [{ values: { closed_at: "2026-12-01", placed: "2026-11-01" } }, { values: { closed_at: null, placed: "2026-11-03" } }, { values: { placed: "2026-11-02" } }]
+
+  test("a mostly empty date never becomes the default order", () => {
+    expect(filledSort(["closed_at", "placed"], rows)).toEqual({ field: "placed", descending: true })
+    expect(filledSort(["closed_at"], rows)).toBeNull()
+    expect(filledSort(["placed"], [])).toBeNull()
+  })
+
+  test("records without the sorted value come last in either direction", async () => {
+    for (const descending of [true, false]) {
+      const model = memberModel(artifacts, ["auditor", "clerk"], "r1", [appletSpec({ format: "norn-applet/1",
+        objects: { "shop.Shipment": { sort: { field: "carrier", descending } } } }, artifacts)])
+      const list = await generatedAdapter(model, model.objects.find(item => item.type === "shop.Shipment")!).load({ actor: "user:clerk", roles: ["clerk"], practice: false,
+        read: async type => type !== "shop.Shipment" ? [] : [{ id: "S-1", version: 1, state: "", values: { code: "S-1" } },
+          { id: "S-2", version: 1, state: "", values: { code: "S-2", carrier: "Alpha" } }, { id: "S-3", version: 1, state: "", values: { code: "S-3", carrier: "Beta" } }] })
+      expect(list.rows.map(row => row.id)).toEqual(descending ? ["S-3", "S-2", "S-1"] : ["S-2", "S-3", "S-1"])
+    }
+  })
+})
+
 describe("bundled demo domains", () => {
   const studio = resolve(import.meta.dir, "..")
   const sources = { treasury: "packs/app-cash-count/src/cash-desk.norn.ts", receivables: "packs/app-receivables/src/receivables.norn.ts",
@@ -210,7 +287,7 @@ describe("bundled demo domains", () => {
       if (run.exitCode !== 0) throw Error(run.stderr.toString() || run.stdout.toString())
       const artifacts = JSON.parse(run.stdout.toString()) as unknown[]
       const applet = resolve(studio, file, "../../applet.json")
-      demo.set(domain, { artifacts, specs: domain === "treasury" ? [appletSpec(JSON.parse(readFileSync(applet, "utf8")), artifacts)] : [] })
+      demo.set(domain, { artifacts, specs: domain === "purchasing" ? [] : [appletSpec(JSON.parse(readFileSync(applet, "utf8")), artifacts)] })
     }
     const definitions = resolve(studio, "exact")
     desks = installedAdapters(definitions).map(app => admitWorkPage(definitions, app).projection)
@@ -255,6 +332,52 @@ describe("bundled demo domains", () => {
     const alone = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), [])
     expect(generatedPages(alone).map(({ app }) => app.title)).toContain("Tills")
     const receivables = withDesks(memberModel(demo.get("receivables")!.artifacts, ["collector"], "r1"), desks)
+    expect(receivables.objects.find(object => object.type === "receivables.BankCredit")!.columns)
+      .toEqual(["customer", "status", "amount_minor", "allocated_amount_minor", "booking_date"])
     expect(generatedPages(receivables).map(({ page }) => page.source)).not.toContain("receivables.Receivable")
+  })
+
+  test("an amount stored in minor units says so on the form", async () => {
+    const { artifacts } = demo.get("receivables")!
+    const model = memberModel(artifacts, ["reviewer"], "r1")
+    const adapter = generatedAdapter(model, model.objects.find(item => item.type === "receivables.BankCredit")!)
+    const page = await adapter.load({ actor: "user:kim", roles: ["reviewer"], practice: false, read: async () => [] })
+    const fields = page.offers!.find(offer => offer.action === "receivables.record_credit")!.fields!
+    expect(fields.filter(field => field.code === "minor").map(field => field.key)).toEqual(["amount_minor"])
+  })
+
+  test("registering a till offers the people who can count it, by name", async () => {
+    const { artifacts, specs } = demo.get("treasury")!
+    const model = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), [])
+    const members = [{ id: "sam", name: "Sam", roles: ["cashier"] }, { id: "kim", name: "Kim", roles: ["supervisor"] }]
+    const people = eligiblePeople(artifacts, ["supervisor"], "treasury.register_account", members)!
+    expect(people).toEqual({ assigned_cashier_id: [{ id: "sam", name: "Sam" }] })
+    expect(eligiblePeople(artifacts, ["cashier"], "treasury.register_account", members)).toBeNull()
+    const context = { actor: "user:kim", roles: ["supervisor"], practice: false, read: async () => [] }
+    const adapter = generatedAdapter(model, model.objects.find(item => item.type === "treasury.CashAccount")!)
+    const offered = async (found: Record<string, { id: string; name: string }[]> | null) =>
+      (await adapter.load({ ...context, people: async () => found })).offers!.find(offer => offer.action === "treasury.register_account")!
+    const field = async (found: Parameters<typeof offered>[0]) => (await offered(found)).fields!.find(item => item.key === "assigned_cashier_id")!
+    expect(await field({ assigned_cashier_id: [{ id: "user:sam", name: "Sam" }] }))
+      .toMatchObject({ kind: "reference", code: "person", options: [{ id: "user:sam", label: "Sam" }] })
+    expect(await field({ assigned_cashier_id: [] })).toMatchObject({ kind: "reference", code: "no-person", options: [] })
+    expect(await field(null)).toMatchObject({ kind: "text", code: "account" })
+    const offer = await offered({ assigned_cashier_id: [{ id: "user:sam", name: "Sam" }] })
+    const answers = { resource_code: "till-1", account_kind: "cash_till", currency: "USD", assigned_cashier_id: "user:kim" }
+    expect(() => offer.commandFields!(answers)).toThrow("Choose Assigned cashier")
+    expect(offer.commandFields!({ ...answers, assigned_cashier_id: "user:sam" }).input.assigned_cashier_id).toBe("user:sam")
+  })
+
+  test("every readable label of the bundled areas has Arabic", () => {
+    for (const [domain, roles] of [["treasury", ["supervisor", "cashier"]], ["receivables", ["collector", "reviewer"]]] as const) {
+      const { artifacts, specs } = demo.get(domain)!
+      const model = memberModel(artifacts, roles, "r1", specs)
+      const shown = localizeModel(model, memberLabels(artifacts, roles, "r1", domain, "ar", specs).labels)
+      const hidden = new Set(["id", "expected_amount_snapshot", "variance_amount"])
+      const missing = [...shown.actions.map(action => action.label), ...shown.objects.filter(object => object.type !== "treasury.CountVariance")
+        .flatMap(object => [object.label, object.plural, ...object.fields.filter(field => !hidden.has(field.key)).flatMap(field => [field.label, ...Object.values(field.values)])])]
+        .filter(label => !/[\u0600-\u06ff]/.test(label))
+      expect([domain, missing]).toEqual([domain, []])
+    }
   })
 })
