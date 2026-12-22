@@ -37,6 +37,9 @@ none("A starter offered in Studio has no Arabic name or summary.", readdirSync(p
   return [summary, ...apps.map(app => app.title)].filter(text => arabicText(text, noWords) === text || !/^[^A-Za-z]*$/.test(arabicText(text, noWords)))
 }))
 
+none("A heading of the release review has no Arabic.", readdirSync(import.meta.dir).filter(file => file.endsWith(".ts")).flatMap(file =>
+  [...readFileSync(join(import.meta.dir, file), "utf8").matchAll(/\breleaseGroup\("([^"]+)"/g)].map(match => match[1]!).filter(text => /[A-Za-z]/.test(arabicText(text, noWords)))))
+
 const studio = await sampleStudio()
 try {
   const words = panelWords(studio.project(), dir), english = new Set<string>(), moved = new Set<string>()
