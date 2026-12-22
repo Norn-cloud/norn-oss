@@ -181,7 +181,8 @@ component ArtifactSave
     done: action
     cancel: action
   state title = draft.title
-  state kind = "view"
+  state picked = ""
+  derive form = picked != "" ? picked : match first(kinds) { case some(k) => k, case none => "" }
   state space = draft.space
   mutation changed as shape ArtifactResult then settle
   derive problem = match changed { case some(r) => artifactProblem(r.outcome), case none => "" }
@@ -196,12 +197,12 @@ component ArtifactSave
   action typed(value: string)
     title = value
   action pickKind(id: string)
-    kind = id
+    picked = id
   action pickSpace(id: string)
     space = id
   action keep
     if usable and !pending(changed)
-      send changed = changeArtifact(pin, ArtifactAsk(artifactAsk(kind, draft), title=title.trim(), space=space))
+      send changed = changeArtifact(pin, ArtifactAsk(artifactAsk(form, draft), title=title.trim(), space=space))
   view
     column gap="space.lg" padding="space.xl" min-width=0
       column gap="space.xs" min-width=0
@@ -215,7 +216,7 @@ component ArtifactSave
       if kinds.length > 1
         column gap="space.sm" min-width=0 align-items="flex-start"
           text t("Save as") font="type.label" color="ink.muted" aria-hidden=true
-          PillSwitch(items=kinds.map(k => pill(k, artifactKind(k))), selected=kind, label=t("Save as"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=pickKind, tid="artifact-kind")
+          PillSwitch(items=kinds.map(k => pill(k, artifactKind(k))), selected=form, label=t("Save as"), tabs=false, panel="", fill=false, rail=false, busy=false, hintId="", pick=pickKind, tid="artifact-kind")
       if spaces.length > 1
         column gap="space.sm" min-width=0
           text t("Space") font="type.label" color="ink.muted" aria-hidden=true
