@@ -77,6 +77,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
       if (written.slot?.kind === "field") join(written.type + "." + written.property, written.slot.key)
     }
     for (const limit of found.limits) {
+      if (limit.held) continue
       const { value, bound } = limit
       const same = sums.find(item => sameSum(item.sum, value)) ?? ("input" in value && "value" in bound && typeof bound.value === "string"
         ? found.writes.find(item => item.slot?.kind === "input" && item.slot.key === value.input) : undefined)
