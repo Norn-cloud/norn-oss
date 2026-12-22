@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { CodegenError, codegenCli, generateTypes, readArtifactSet } from "../src/codegen/v2.ts"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "../src/file-system.ts"
-import { Effect, checkContract, checkProperty, shuffled } from "./property.ts"
+import { Arbitrary, Effect, between, checkContract, checkProperty, literals, shuffled } from "./property.ts"
 
 const catalog = {
   artifactId: "base.catalog",
@@ -97,39 +97,41 @@ test("v2 codegen is order-independent, omits actor-derived fields, and refuses E
   { runs: 12 },
 )))
 
-test("norn-ts codegen --ts writes and drift-checks generated .d.ts files", () => Effect.runPromise(checkContract(
-  "codegenCli --ts writes deterministic output and enforces --check",
-  [{ artifacts: [invoice, approve], base: [catalog] }],
-  entry => Effect.acquireUseRelease(
+const digits = Arbitrary.map(between(0, 40), step => String(9007199254740982n + BigInt(step)))
+test("codegen writes what the definitions say, passes its own check, and any later difference is drift", () => Effect.runPromise(checkContract(
+  "generated definitions with exact digits, written, checked, edited and changed",
+  Arbitrary.all({ digits, other: digits, scale: between(0, 6), rescaled: between(0, 6), at: between(0, 5000), noise: literals([" ", "x", "\n"]) }),
+  input => Effect.acquireUseRelease(
     Effect.sync(() => mkdtempSync(join(tmpdir(), "norn-codegen-v2-"))),
-    dir => Effect.gen(function* () {
-      const setFile = join(dir, "set.json")
-      const baseFile = join(dir, "base.json")
-      const outFile = join(dir, "norn.d.ts")
-      writeFileSync(setFile, JSON.stringify(entry.artifacts))
-      writeFileSync(baseFile, JSON.stringify(entry.base))
-      const wrote = yield* Effect.promise(() => codegenCli(["--ts", setFile, "--base", baseFile, "--out", outFile]))
-      const checked = yield* Effect.promise(() => codegenCli(["--ts", setFile, "--base", baseFile, "--out", outFile, "--check"]))
-      const text = readFileSync(outFile, "utf8")
-      writeFileSync(outFile, `${text}// drift\n`)
-      const drifted = yield* Effect.promise(() => codegenCli(["--ts", setFile, "--base", baseFile, "--out", outFile, "--check"]))
-      const withSequence = (sequence: string) => {
-        const payload = { ...invoice.payload, extensions: { "audit/1.0.0": { sequence: "number_here" } } }
-        const raw = JSON.stringify([{ ...invoice, payload }]).replace('"number_here"', sequence)
+    dir => Effect.promise(async () => {
+      const setFile = join(dir, "set.json"), baseFile = join(dir, "base.json"), outFile = join(dir, "norn.d.ts")
+      const run = (...flags: ReadonlyArray<string>) => codegenCli(["--ts", setFile, "--base", baseFile, "--out", outFile, ...flags])
+      const define = (sequence: string, scale: number) => {
+        const extended = { ...invoice, payload: { ...invoice.payload, extensions: { "audit/1.0.0": { sequence: "number_here" } } } }
+        const raw = JSON.stringify([extended, approve]).replace('"number_here"', sequence)
         writeFileSync(setFile, raw)
-        const artifacts = readArtifactSet(setFile)
-        assert.equal(JSON.stringify(artifacts), raw)
-        return generateTypes(artifacts, { base: [catalog] })
+        writeFileSync(baseFile, JSON.stringify([{ ...catalog, payload: { ...catalog.payload, propertyTypes: [{ name: "base.Money", type: { kind: "decimal", scale } }] } }]))
+        assert.equal(JSON.stringify(readArtifactSet(setFile)), raw)
       }
-      assert.notEqual(withSequence("9007199254740992"), withSequence("9007199254740993"))
-      return { wrote, checked, drifted, text }
+      define(input.digits, input.scale)
+      const missing = await run("--check")
+      const wrote = await run()
+      const text = readFileSync(outFile, "utf8")
+      const checked = await run("--check")
+      writeFileSync(outFile, `${text.slice(0, input.at)}${input.noise}${text.slice(input.at)}`)
+      const edited = await run("--check")
+      writeFileSync(outFile, text)
+      define(input.other, input.rescaled)
+      const changed = await run("--check")
+      return { missing, wrote, checked, edited, changed, text, left: readFileSync(outFile, "utf8") }
     }),
     dir => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
   ),
-  (_entry, result) => Effect.sync(() => {
-    assert.equal(result.wrote, 0)
-    assert.equal(result.checked, 0)
-    assert.equal(result.drifted, 1)
-    assert(result.text.includes("export interface NornDefinitions"))
+  (input, result) => Effect.sync(() => {
+    const same = input.digits === input.other && input.scale === input.rescaled
+    assert.deepEqual([result.missing, result.wrote, result.checked, result.edited, result.changed], [1, 0, 0, 1, same ? 0 : 1])
+    assert(result.text.includes(`/** Exact decimal text, scale ${input.scale}. */\n    readonly "amount": string`))
+    assert.equal(result.left, result.text)
   }),
-)))
+  { runs: 60 },
+)), 60_000)

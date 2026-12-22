@@ -1,4 +1,4 @@
-import type { CoreOp } from "../src/v2/core-wire.ts"
+import type { CoreOp, RulePayloadV3 } from "../src/v2/core-wire.ts"
 
 export const accepted: ReadonlyArray<CoreOp> = [
   { kind: "exists", path: { alias: "self", property: "name" } },
@@ -42,3 +42,9 @@ export const rejected: Rejects<[
   tokensTextCap: { kind: "tokens"; text: 0; maxCount: "8"; maxBytes: 16 },
 ]> = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
 export const rejectsIsNotVacuous: Rejects<[count: { kind: "tally"; list: 0; measure: { kind: "count" } }]> = [false]
+type Never<T> = [T] extends [never] ? true : false
+export const undeclared: readonly [
+  comparedCount: Never<Exclude<keyof Extract<Extract<CoreOp, { kind: "tally" }>["measure"], { kind: "count" }>, "kind">>,
+  tokensMode: Never<Exclude<keyof Extract<CoreOp, { kind: "tokens" }>, "kind" | "text" | "maxCount" | "maxBytes">>,
+  invariantParameter: Never<RulePayloadV3["params"][string]>,
+] = [true, true, true]
