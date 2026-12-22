@@ -1461,9 +1461,9 @@ component ModelField
       else if field.key == "kind" and field.options.length > 0
         KindPicker(field=control, busy=busy, changeValue=changeValue)
       else if field.key == "identityIcon"
-        IdentityIcons(field=control, terms=terms, tone=look(inputText(fields, "identityTone"), terms, 1), busy=busy, changeValue=changeValue)
+        IdentityIcons(field=control, terms=terms, tone=look(inputText(fields, "identityTone"), terms, 1), busy=busy, changeValue=changeValue, locale=locale)
       else if field.key == "identityTone"
-        IdentityTones(field=control, icon=look(inputText(fields, "identityIcon"), terms, 0), usual=usualLook(terms, 1), busy=busy, changeValue=changeValue)
+        IdentityTones(field=control, terms=terms, icon=look(inputText(fields, "identityIcon"), terms, 0), usual=usualLook(terms, 1), busy=busy, changeValue=changeValue, locale=locale)
         IdentityPreview(mark=typeMark(look(inputText(fields, "identityIcon"), terms, 0), look(field.value, terms, 1)), name=name)
       else if modelToggle(field.key) and field.options.length > 0
         row min-width=0 align-items="center" gap="0.4rem"

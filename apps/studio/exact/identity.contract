@@ -70,21 +70,25 @@ component IdentityLink
           IdentityPeek(card=card)
 
 fn usualLook(terms: StudioTerm[], part: number): string = match first(terms.filter(term => term.kind == "identity")) { case some(term) => term.id.split("/").slice(part, part + 1).join(""), case none => "" }
+fn identityWord(terms: StudioTerm[], locale: string, word: string): string = locale == "ar" ? (match first(terms.filter(term => term.kind == `ar/${word}`)) { case some(term) => term.id, case none => word }) : word
 fn iconWords(terms: StudioTerm[], id: string): string = terms.filter(term => term.kind == `icon/${id}`).map(term => term.id).join(" ")
 component IdentityChoice
   props
     field: StudioInput
     items: PickItem[]
+    terms: StudioTerm[]
+    locale: string
     busy: bool
     changeValue: action
   action choose(id: string)
     changeValue(field.index, id)
+  derive label = identityWord(terms, locale, field.label)
   view
     column gap="space.sm" min-width=0
-      text field.label font="type.strong" overflow-wrap="anywhere"
-      OptionPicker(items=items, selected=field.value, label=field.label, empty=t("Automatic"), entry=false, optional=false, typed=false, busy=busy, hintId="", pick=choose, tid=`studio-${field.key}`)
+      text label font="type.strong" overflow-wrap="anywhere"
+      OptionPicker(items=items.map(item => PickItem(item, label=identityWord(terms, locale, item.label))), selected=field.value, label=label, empty=t("Automatic"), entry=false, optional=false, typed=false, busy=busy, hintId="", pick=choose, tid=`studio-${field.key}`)
       if field.hint != ""
-        text field.hint font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        text identityWord(terms, locale, field.hint) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
 component IdentityIcons
   props
@@ -93,18 +97,21 @@ component IdentityIcons
     tone: string
     busy: bool
     changeValue: action
+    locale: string
   view
-    IdentityChoice(field=field, items=field.options.map(option => PickItem(id=option.id, label=option.label, note="", look=[PickLook(mark=typeMark((option.id == "" ? usualLook(terms, 0) : option.id), tone), words=iconWords(terms, option.id))])), busy=busy, changeValue=changeValue)
+    IdentityChoice(terms=terms, locale=locale, field=field, items=field.options.map(option => PickItem(id=option.id, label=option.label, note="", look=[PickLook(mark=typeMark((option.id == "" ? usualLook(terms, 0) : option.id), tone), words=iconWords(terms, option.id))])), busy=busy, changeValue=changeValue)
 
 component IdentityTones
   props
     field: StudioInput
+    terms: StudioTerm[]
     icon: string
     usual: string
     busy: bool
     changeValue: action
+    locale: string
   view
-    IdentityChoice(field=field, items=field.options.map(option => PickItem(id=option.id, label=option.label, note="", look=[PickLook(mark=typeMark(icon, (option.id == "" ? usual : option.id)), words="")])), busy=busy, changeValue=changeValue)
+    IdentityChoice(terms=terms, locale=locale, field=field, items=field.options.map(option => PickItem(id=option.id, label=option.label, note="", look=[PickLook(mark=typeMark(icon, (option.id == "" ? usual : option.id)), words="")])), busy=busy, changeValue=changeValue)
 
 component IdentityPreview
   props

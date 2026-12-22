@@ -1,10 +1,13 @@
 import { identityChoice, identityIcons, identityTones, typeIdentities, type IdentityChoice, type TypeIdentity } from "../exact/identity.ts"
+import { behaviorText } from "../exact/behavior-locale.ts"
 import { objectType } from "../exact/blueprint.ts"
 import type { Blueprint } from "../exact/studio-schema.ts"
 import { choice, fieldValue, type Form } from "./studio-form.ts"
 import type { Values } from "./studio-form.ts"
 
 const toneNames = { blue: "Blue", sky: "Sky blue", petrol: "Petrol", violet: "Violet", plum: "Plum", clay: "Clay", slate: "Slate" }
+const iconHint = "The same icon marks this object in lists, records, charts and graphs.", toneHint = "Red, amber and green are kept for status."
+export const identityWords = [...new Set(["Icon", "Colour", iconHint, toneHint, ...Object.values(toneNames), ...identityIcons.map(icon => icon.label)])]
 
 type Holder = { identity?: IdentityChoice | undefined }
 type ProjectType = { type: string; label: string; group?: string; holder: Holder }
@@ -41,11 +44,12 @@ export function identityFields(f: Form, project: Blueprint, type: string) {
   const usual = resolve(types, item => item.type === type ? undefined : now.get(item.type)).get(type)!
   const chosen = types.find(item => item.type === type)?.holder.identity
   f.panel.terms.push({ id: usual.icon + "/" + usual.tone, kind: "identity", flag: false },
-    ...identityIcons.map(icon => ({ id: icon.words, kind: "icon/" + icon.id, flag: false })))
+    ...identityIcons.map(icon => ({ id: icon.words, kind: "icon/" + icon.id, flag: false })),
+    ...identityWords.map(word => ({ id: behaviorText(word, "ar"), kind: "ar/" + word, flag: false })))
   f.select("identityIcon", "Icon", [choice("", "Automatic"), ...identityIcons.map(icon => choice(icon.id, icon.label))], chosen?.icon ?? "",
-    "The same icon marks this object in lists, records, charts and graphs.")
+    iconHint)
   f.select("identityTone", "Colour", [choice("", "Automatic"), ...identityTones.map(tone => choice(tone, toneNames[tone]))], chosen?.tone ?? "",
-    "Red, amber and green are kept for status.")
+    toneHint)
   return (holder: Holder, values: Values) => {
     const icon = fieldValue(values, "identityIcon"), tone = fieldValue(values, "identityTone")
     const next = { ...icon ? { icon } : {}, ...tone ? { tone } : {} }

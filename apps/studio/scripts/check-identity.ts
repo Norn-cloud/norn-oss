@@ -4,7 +4,8 @@ import { packLooks, typeIdentities, identityTones } from "../exact/identity.ts"
 import type { Blueprint, DraftObject } from "../exact/studio-schema.ts"
 import { domainProgram } from "./domain-source.ts"
 import { domainImpact } from "./studio-domain-impact.ts"
-import { keepLooks } from "./studio-identity.ts"
+import { messages } from "./exact-strings.ts"
+import { identityWords, keepLooks } from "./studio-identity.ts"
 import { blank } from "./studio-project.ts"
 import { resolveBase } from "./check-ui-lint.ts"
 
@@ -112,7 +113,8 @@ if (import.meta.main) {
   const prior = git(["show", `${base}:${relative(git(["rev-parse", "--show-toplevel"])!.trim(), path)}`])
   const errors = markErrors(found, JSON.parse(readFileSync(path, "utf8")) as IdentityList, prior ? JSON.parse(prior) as IdentityList : undefined)
   const types = packTypes(root), looks = typeIdentities(types)
-  errors.push(...lookErrors(types.map(item => item.type)), ...new Set(orders.flatMap(keptErrors)))
+  errors.push(...lookErrors(types.map(item => item.type)), ...new Set(orders.flatMap(keptErrors)),
+    ...identityWords.filter(word => !Object.hasOwn(messages, word)).map(word => `${word}: has no Arabic; add it to exact-strings.ts`))
   if (errors.length) {
     for (const error of errors) console.error(error)
     process.exit(1)
