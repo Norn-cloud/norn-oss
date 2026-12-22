@@ -524,13 +524,14 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     const left = settled[binding.name] ? [] : usableFor(binding)
     if (left.length === 1) settled[binding.name] = left[0]!.values
   }
+  const tied = (binding: GeneratedBinding) => !!own && action.needs.some(need => !need.not && need.other && (need.binding === binding.name && need.other.binding === own.name || need.binding === own.name && need.other.binding === binding.name))
   for (const binding of action.bindings) {
     if (binding === own || binding.mode === "produce") continue
     const priced = action.input.find(input => input.money?.binding === binding.name)?.money?.property
     const usable = usableFor(binding)
     fields.push({ ...referenceField(refKey(binding.name), labelOf(binding), usable.map(({ id, label, values }) =>
       ({ id, label, ...priced && isCurrency(values[priced]) ? { unit: values[priced] } : {} })), usable.length === 1 ? usable[0]!.id : ""),
-      ...usable.length === 1 && action.mine.some(place => place.binding === binding.name) ? { code: "own" } : usable.every(({ id }) => coded(id)) || opaque(model.objects.find(item => item.type === binding.objectType)) ? { code: "opaque" } : {} })
+      ...usable.length === 1 && (tied(binding) || action.mine.some(place => place.binding === binding.name)) ? { code: "own" } : usable.every(({ id }) => coded(id)) || opaque(model.objects.find(item => item.type === binding.objectType)) ? { code: "opaque" } : {} })
   }
   for (const input of orderedInputs(action)) {
     if (auto.includes(input)) continue
@@ -565,7 +566,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const transition = transitionFor(object, action)
   const consumed = action.bindings.filter(b => b.mode === "consume").map(labelOf)
   const produced = action.bindings.filter(b => b.mode === "produce" && b.objectType !== stepLog(model, object)?.type).map(labelOf)
-  const move = transition ? undefined : action.moves.find(item => item.binding === own?.name)
+  const step = action.moves.find(item => item.binding === own?.name), move = transition ? undefined : step
   const outcomes: WorkOutcome[] = [
     ...transition && row ? [{ kind: "moves" as const, value: stateWord(object, transition.to), detail: "" }] : [],
     ...move ? [{ kind: "moves" as const, value: object.fields.find(field => field.key === move.property)?.values[move.to] ?? stageLabel(move.to), detail: "" }] : [],
@@ -653,14 +654,19 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
     for (const rule of action.limits) {
       const broken = rule.code === code ? brokenLimit(rule, input, binding => held(binding, answers), preferred, range) : null
       if (!broken) continue
-      const target = rule.field && model.objects.find(item => item.type === rule.field!.type)
-      const field = target?.fields.find(item => item.key === rule.field!.property)
+      const place = rule.held && "binding" in rule.value ? { type: action.bindings.find(item => item.name === (rule.value as { binding: string }).binding)?.objectType, property: rule.value.property } : rule.field
+      const target = place && model.objects.find(item => item.type === place.type)
+      const field = target?.fields.find(item => item.key === place!.property)
       const own = "input" in rule.value ? action.input.find(item => item.key === (rule.value as { input: string }).input) : undefined
       const values = { ...row?.values, ...input }
       const show = (value: bigint | string) => typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value) ? localDate(value, scope.context.locale) : own ? amountText(own, value, answers)
         : field && (!field.money || currencyIn(field, values)) ? cellText(field, String(value), values, scope.context.locale) : ""
       const name = own?.label ?? field?.label ?? "", value = show(broken.value), bound = show(broken.bound)
       if (!name || !value || !bound) continue
+      if (rule.held) {
+        const way = step && model.actions.find(item => item.id !== action.id && item.moves.some(other => other.property === step.property && other.from === step.from && other.to !== step.to && item.bindings.some(binding => binding.name === other.binding && binding.objectType === object.type)))
+        return { kind: broken.kind + "-held", name, value: apart(value), bound: apart(bound), field: way?.label ?? "", pass: "" }
+      }
       const other = broken.pass && action.input.find(item => item.key === broken.pass!.input)
       const pass = other ? amountText(other, broken.pass!.value, answers) : ""
       return { kind: broken.kind + (pass ? broken.pass!.most ? "-most" : "-least" : ""), name, value: apart(value), bound: apart(bound), field: pass ? other!.label : "", pass: apart(pass) }

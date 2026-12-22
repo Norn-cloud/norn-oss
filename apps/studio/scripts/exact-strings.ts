@@ -1014,6 +1014,8 @@ export const messages = {
   "Couldn’t stop the test. Open Manage test and try again.": "تعذّر إيقاف الاختبار. افتح إدارة الاختبار وحاول مجددًا.",
   "Would become": "ستصبح",
   "{name} would be {value}.": "ستكون قيمة {name} {value}.",
+  "You can still choose “{action}”, or ask for a higher limit.": "لا يزال بإمكانك اختيار «{action}»، أو طلب حد أعلى.",
+  "You can still choose “{action}”.": "لا يزال بإمكانك اختيار «{action}».",
   "The limit is {bound}.": "الحد الأقصى هو {bound}.",
   "The least allowed is {bound}.": "الحد الأدنى المسموح به هو {bound}.",
   "The latest allowed is {bound}.": "آخر تاريخ مسموح به هو {bound}.",
