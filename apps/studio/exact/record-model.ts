@@ -392,5 +392,6 @@ export function happened(label: string): string {
 export function took(label: string, by: string): string {
   const [first = "", ...rest] = label.split(" "), done = past[first.toLowerCase()]
   if (first === "New" && rest.length) return by + " created the " + rest.join(" ").toLowerCase()
-  return done ? [by, done, ...["for", "to", "back", "in", "on"].includes(rest[0] ?? "") ? ["it"] : [], ...rest].join(" ") : ""
+  const named = ["back", "in", "on"].includes(rest[0] ?? "") && ["a", "an", "the"].includes(rest[1] ?? "")
+  return done ? [by, done, ...!named && ["for", "to", "back", "in", "on"].includes(rest[0] ?? "") ? ["it"] : [], ...rest].join(" ") : ""
 }

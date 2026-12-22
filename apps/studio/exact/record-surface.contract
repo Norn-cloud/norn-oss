@@ -300,32 +300,83 @@ component RecordFields
 
 fn stepTone(state: string): string = state == "done" ? "emerald" : state == "stopped" ? "rose" : "indigo"
 
+component StepMark
+  props
+    state: string
+  view
+    row width="size.line" height="size.line" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" border-width="focus.ring" border-style="solid" border-color=(state == "upcoming" ? "line.input" : vizColor(stepTone(state))) background-color=(state == "done" or state == "stopped" ? vizColor(stepTone(state)) : "transparent") aria-hidden=true
+      if state == "done" or state == "stopped"
+        image glyph(state == "done" ? "checkmark" : "close") class=IconSmall color="surface.island" aria-hidden=true
+      else if state == "current"
+        view width="space.md" height="space.md" border-radius="radius.pill" background-color="viz.indigo"
+
+component StepRow
+  props
+    step: DetailStep
+    last: bool
+  slot
+  view
+    row role="listitem" gap="space.lg" min-width=0 align-items="stretch" aria-current=(step.state == "current" ? "step" : "") testId=`record-step-${step.id}`
+      column align-items="center" flex-shrink=0
+        StepMark(state=step.state)
+        if !last
+          view flex=1 width="focus.ring" min-height="space.md" border-radius="radius.mark" background-color=(step.state == "done" ? "viz.emerald" : "line.border") aria-hidden=true
+      column flex=1 min-width=0 padding-bottom=(last ? "0" : "space.xl")
+        row align-items="baseline" flex-wrap="wrap" gap="space.xs space.md" min-width=0 min-height="size.line"
+          text step.label font=(step.state == "current" ? "type.strong" : "type.row") color=(step.state == "current" ? "ink.primary" : "ink.muted") overflow-wrap="anywhere"
+          if step.by != "" or step.at != ""
+            text (step.state == "current" and step.at != "" ? `${t("since")} ${step.at}` : [step.by, step.at].filter(part => part != "").join(" · ")) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+        children
+
+component RecordWork
+  props
+    steps: DetailStep[]
+  slot
+  derive ahead = steps.filter(s => s.state == "upcoming")
+  view
+    column role="list" aria-label=t("Progress") min-width=0 testId="record-work"
+      for step in steps.filter(s => s.state == "done") key=step.id
+        StepRow(step=step, last=false)
+          view height=0
+      match first(steps.filter(s => s.state == "current"))
+        case some(step)
+          StepRow(step=step, last=(ahead.length == 0))
+            column min-width=0 padding-top="space.md"
+              children
+        case none
+          view height=0
+      for step, index in ahead key=step.id
+        StepRow(step=step, last=(index == ahead.length - 1))
+          view height=0
+
 component RecordSteps
   props
     steps: DetailStep[]
+  state open = false
+  derive reached = steps.filter(s => s.state != "upcoming")
+  derive now = steps.filter(s => s.state == "current").concat(reached.slice(reached.length - 1)).slice(0, 1)
+  action toggle
+    open = !open
   view
     if steps.length > 0
-      row role="list" aria-label=t("Progress") min-width=0 gap="space.md" testId="record-steps"
-        @media (max-width: 819px)
-          flex-direction="column" gap=0
-        for step, index in steps key=step.id
-          row role="listitem" flex=1 min-width=0 gap="space.md" align-items="flex-start" aria-current=(step.state == "current" ? "step" : "") testId=`record-step-${step.id}`
-            @media (min-width: 820px)
-              flex-direction="column"
-            column align-items="center" align-self="stretch" flex-shrink=0
-              @media (min-width: 820px)
-                flex-direction="row" gap="space.md"
-              row width="size.line" height="size.line" flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" border-radius="radius.pill" border-width="focus.ring" border-style="solid" border-color=(step.state == "upcoming" ? "line.input" : vizColor(stepTone(step.state))) background-color=(step.state == "done" or step.state == "stopped" ? vizColor(stepTone(step.state)) : "transparent")
-                if step.state == "done" or step.state == "stopped"
-                  image glyph(step.state == "done" ? "checkmark" : "close") class=IconSmall color="surface.island" aria-hidden=true
-                else if step.state == "current"
-                  view width="space.md" height="space.md" border-radius="radius.pill" background-color="viz.indigo"
-              if index < steps.length - 1
-                view flex=1 min-width="focus.ring" min-height="focus.ring" border-radius="radius.mark" background-color=(step.state == "done" ? "viz.emerald" : "line.border")
-            column flex=1 min-width=0 padding-bottom="space.md"
-              text step.label font=(step.state == "upcoming" ? "type.row" : "type.strong") color=(step.state == "upcoming" ? "ink.muted" : "ink.primary") overflow-wrap="anywhere"
-              if step.by != "" or step.at != ""
-                text [step.by, step.at].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+      column gap="space.sm" min-width=0 testId="record-steps"
+        row gap="space.xs" min-width=0 aria-hidden=true
+          for step in steps key=step.id
+            view flex=1 height="space.xs" border-radius="radius.mark" background-color=(step.state == "upcoming" ? "line.border" : vizColor(stepTone(step.state)))
+        row align-items="baseline" flex-wrap="wrap" gap="space.xs space.md" min-width=0
+          for step in now key=step.id
+            text step.label font="type.strong" overflow-wrap="anywhere"
+            if step.at != ""
+              text (step.state == "current" ? `${t("since")} ${step.at}` : step.at) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          view flex=1
+          button class=WorkLink press=toggle aria-expanded=open testId="record-steps-all"
+            text t("Step {n} of {total}", n=`${reached.length}`, total=`${steps.length}`)
+            image glyph("dropdown") class=IconSmall rotate=(open ? "180deg" : "0deg") aria-hidden=true
+        if open
+          column role="list" aria-label=t("Progress") min-width=0 padding-top="space.md"
+            for step, index in steps key=step.id
+              StepRow(step=step, last=(index == steps.length - 1))
+                view height=0
 
 fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? t("Waiting for someone else:") + " " + step + ". " + t("Needs a different person.") : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
 
@@ -530,6 +581,7 @@ component RecordLines
 component RecordOverview
   props
     layers: DetailLayers
+    worked: bool
     groups: RecordGroup[]
     entries: ActivityEntry[]
     openLink: action
@@ -544,9 +596,11 @@ component RecordOverview
     seeAll()
   view
     view display="grid" grid-template-columns="minmax(0, 1fr)" gap=22 min-width=0 testId="record-overview"
-      column gap=22 min-width=0
-        RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
-        RecordLines(lines=layers.lines, openLink=openLink)
+      if layers.lines.count > 0 or (layers.visual != "" and !(worked and layers.visual == "steps"))
+        column gap=22 min-width=0
+          if !worked or layers.visual != "steps"
+            RecordFigure(layers=layers, canReveal=canReveal, reveal=reveal)
+          RecordLines(lines=layers.lines, openLink=openLink)
       if layers.facts.length > 0
         view display="grid" grid-template-columns="repeat(2, minmax(0, 1fr))" gap="16px 14px" align-content="start" min-width=0 testId="record-facts"
           for fact in layers.facts key=fact.id
