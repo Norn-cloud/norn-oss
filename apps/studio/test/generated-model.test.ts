@@ -209,7 +209,7 @@ describe("generated record surfaces", () => {
     expect(values.find(value => value.id === "weight")).toMatchObject({ kind: "number", value: "1.5 kg" })
     expect(values.some(value => value.id === "customer")).toBe(false)
     expect(draft.lifecycle!.states.map(state => [state.id, state.state])).toEqual([["draft", "current"], ["open", "upcoming"], ["closed", "terminal"]])
-    expect(draft.lifecycle!.transitions).toEqual([{ id: "shop-submit", label: "Submit", from: "Draft", to: "Open", available: true, reason: "" }])
+    expect(draft.lifecycle!.transitions).toEqual([{ id: "shop-submit", label: "Submit", from: "Draft", fromId: "draft", to: "Open", toId: "open", available: true, reason: "" }])
     expect(draft.offers.map(offer => offer.id)).toContain("shop-submit")
     expect(draft.lifecycle!.timers).toEqual([])
     expect(draft.activity).toBe("shop.Order")
@@ -438,11 +438,24 @@ describe("bundled demo domains", () => {
     expect(speaker("fr", own, own)("Ready for a first shift")).toBe("Ready for a first shift")
   })
 
+  test("a desk with its own steps moves a record through the step it offers", async () => {
+    const { artifacts, specs } = demo.get("treasury")!
+    const model = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), desks)
+    const page = desks.find(item => item.id === "cash-count")!
+    const till: CellRow = { id: "till-3", version: 1, state: "closed", values: { resource_code: "TILL-03", status: "closed", currency: "USD", shift_number: 0, assigned_cashier_id: "user:lee", account_kind: "cash_till" } }
+    const row = (await completeDesk(model, { ...page, bindings: [] } as unknown as WorkPage, cashCount).adapter.load({ actor: "user:kim", roles: ["supervisor"], practice: false, clock,
+      read: async type => type === "treasury.CashAccount" ? [till] : [] })).rows[0]!
+    expect(row.lane).toBe("closed")
+    const moves = row.moves!.filter(move => move.available)
+    expect(moves.map(move => [move.id, move.toId])).toEqual([["open-shift", "open"]])
+    expect(row.offers.map(offer => offer.id)).toContain(moves[0]!.id)
+  })
+
   test("the cash count applet keeps its desk, groups the count records and hides variances", () => {
     const { artifacts, specs } = demo.get("treasury")!
     const supervisor = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), desks)
     expect(supervisor.domains[0]!.objects).not.toContain("treasury.CountVariance")
-    expect(generatedPages(supervisor).map(({ app }) => [app.space, app.title])).toEqual([["Finance", "Cash counts"], ["Finance", "Count reviews"]])
+    expect(generatedPages(supervisor).map(({ app }) => [app.space, app.title])).toEqual([["Finance", "Submitted counts"], ["Finance", "Count reviews"]])
     expect(entryPoints(supervisor).every(point => point.page === "cash-count")).toBe(true)
     expect(entryPoints(supervisor).filter(point => point.scope === "list").map(point => point.action)).toEqual(["treasury.register_account"])
     const counts = supervisor.objects.find(object => object.type === "treasury.CashCount")!

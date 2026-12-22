@@ -1,7 +1,7 @@
 import type { Cardinality } from "./cardinality.ts"
 import type { WorkCommand } from "./studio-boundary.ts"
 import type { WorkClock } from "./studio-schema.ts"
-import type { RecordGroup, RecordLifecycle, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
+import type { RecordGroup, RecordLifecycle, RecordState, RecordTransition, RelatedGroup, TableColumn, TableRow } from "./record-surface.ts"
 
 export function businessDay(timezone:string, now:Date):string {
   const fields = new Intl.DateTimeFormat("en", {
@@ -182,6 +182,9 @@ export type WorkItem = {
   reveals?: Reveal[]
   groups?: RecordGroup[]
   lifecycle?: RecordLifecycle
+  lane?: string
+  aside?: string
+  moves?: RecordTransition[]
   related?: RelatedGroup[]
   activity?: string
   amountField?: string
@@ -201,6 +204,7 @@ export type WorkList = {
   importHint?: string
   table?: { columns: TableColumn[]; rows: TableRow[] }
   shape?: Cardinality
+  lanes?: RecordState[]
   offers: Offer[]
 }
 

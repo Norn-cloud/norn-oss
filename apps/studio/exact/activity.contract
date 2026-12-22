@@ -1,5 +1,5 @@
 use glyph, glyphDir, Writing, IconSmall, IconControl, Dot, PillAction, Rule, WorkListEntry from "./controls.contract"
-use Choice, OptionControl, OptionPicker, Options, PickItem, StatusPill, WorkLink from "./registry.contract"
+use OptionControl, OptionPicker, Options, PickItem, StatusPill, WorkLink from "./registry.contract"
 use Skeleton, SkeletonBlock, SkeletonLine from "./shell.contract"
 use cellWord from "./record-surface.contract"
 use OriginValue from "./value-origin.contract"
@@ -70,6 +70,7 @@ shape ActivityLook
   to: number
   sure: bool
   grouped: bool
+  view: string
   locale: string
 
 shape ActivityShown
@@ -78,6 +79,8 @@ shape ActivityShown
   days: ActivityDay[]
   cut: bool
   count: number
+  views: Options
+  view: string
 
 shape ActivityCall
   id: string
@@ -365,7 +368,7 @@ component RecordChanges
   state top = 0
   resource writing = exactPage() as shape Writing
   resource feed = workActivity(pin, ActivityQuery(type=type, id=record, person="", action="", result="", period="", pages=pages, locale=writing.lang)) as shape ActivityFeed else empty()
-  resource shown = activityView(feed, ActivityLook(open=[], top=top, from=0, to=0, sure=false, grouped=false, locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
+  resource shown = activityView(feed, ActivityLook(open=[], top=top, from=0, to=0, sure=false, grouped=false, view="", locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
   action older
     pages = min(100, pages * 2)
   action retry
@@ -410,7 +413,7 @@ component ActivityScreen
   state period = ""
   state pages = 1
   state last = ""
-  state mode = "timeline"
+  state mode = ""
   state folds: string[] = []
   state top = 0
   state from = 0
@@ -418,7 +421,7 @@ component ActivityScreen
   resource writing = exactPage() as shape Writing
   resource feed = workActivity(pin, ActivityQuery(type=type, id="", person=person, action=act, result=result, period=period, pages=pages, locale=writing.lang)) as shape ActivityFeed else empty()
   derive plain = person == "" and act == "" and type == "" and result == ""
-  resource shown = activityView(feed, ActivityLook(open=folds, top=top, from=from, to=to, sure=plain, grouped=true, locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
+  resource shown = activityView(feed, ActivityLook(open=folds, top=top, from=from, to=to, sure=plain, grouped=true, view=mode, locale=writing.lang)) when feed.state == "ready" as shape ActivityShown else empty()
   derive listing = mode == "list" and !compact
   derive firstKey = match first(shown.days) { case some(day) => match first(day.rows) { case some(entry) => entry.id, case none => "" }, case none => "" }
   derive chosen = selected != "" ? selected : compact ? "" : firstKey
@@ -522,8 +525,8 @@ component ActivityScreen
               button class=WorkLink press=clearFilters flex-shrink=0 testId="activity-clear"
                 text t("Clear filters") font="type.meta" white-space="nowrap"
           view flex=1
-          if !compact
-            OptionControl(options=Options(pills=true, items=[Choice(id="timeline", label=t("Timeline"), icon="", owner="", short="", tone=""), Choice(id="list", label=t("List"), icon="", owner="", short="", tone="")]), selected=mode, label=t("View"), pick=show, tid="activity-view")
+          if !compact and shown.views.items.length > 0
+            OptionControl(options=shown.views, selected=shown.view, label=t("View"), pick=show, tid="activity-view")
           button class=PillAction press=retry disabled=pending(feed) flex-shrink=0 aria-label=t("Refresh") title=t("Refresh") testId="activity-refresh"
             image glyph("refresh") class=IconControl aria-hidden=true
         view class=Rule

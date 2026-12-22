@@ -1,5 +1,6 @@
 import { readDocument, member } from "../src/lib/exact.ts"
 import type { CoreType, GeneratedAction, NamedAction, GeneratedField, GeneratedObject } from "./generated-model.ts"
+import { fixedOptions, uiLimits } from "./cardinality.ts"
 import { behaviorText } from "./behavior-locale.ts"
 import { humanize, localDate } from "./record-model.ts"
 import { stripData, timelineData, type StripData, type TimelineData, type TimelineInput } from "./timeline.ts"
@@ -474,9 +475,11 @@ export async function loadActivityChange(send: Send, adapters: readonly WorkAdap
     calls: change?.calls.map((call, at) => person(known, call, at)) ?? [], records }
 }
 
-export type ActivityLook = { open: string[]; top: number; from: number; to: number; sure: boolean; grouped: boolean; locale: string }
-export type ActivityShown = { line: TimelineData; strip: StripData; days: ActivityDay[]; cut: boolean; count: number }
+export type ActivityLook = { open: string[]; top: number; from: number; to: number; sure: boolean; grouped: boolean; view: string; locale: string }
+export type ActivityShown = { line: TimelineData; strip: StripData; days: ActivityDay[]; cut: boolean; count: number; views: ReturnType<typeof choices>; view: string }
 
+const viewChoice = (id: string, label: string) => ({ id, label, icon: "", owner: "", short: "", tone: "" })
+const choices = (locale: string) => fixedOptions(uiLimits(), viewChoice("timeline", say(locale, "Timeline")), viewChoice("list", say(locale, "List")))
 const span = (row: ActivityRow): [number, number] => row.date ? [Date.parse(row.date), Date.parse(row.date) + dayMs] : [row.at, row.at + 1]
 
 export function foldTitle(rows: readonly ActivityRow[], locale: string): string {
@@ -506,5 +509,5 @@ export function activityView(feed: ActivityFeed, look: ActivityLook): ActivitySh
     quiet: look.sure && !feed.stopped && !events.some(event => typeof event.at === "string"), ...events.length > drawnRows ? { top: look.top } : {} })
   const counted = feed.days.flatMap(day => day.rows).flatMap(row => row.date && !wide ? [] : [{ at: row.date ? Date.parse(row.date) + dayMs / 2 : row.at, refused: row.kind === "refused" }])
   const strip = feed.from > 0 && feed.from < feed.to ? stripData({ events: counted, from: feed.from, to: feed.to, locale: look.locale }) : { ready: false, from: 0, to: 0, first: "", last: "", bars: [] }
-  return { line, strip, days, cut, count: events.length }
+  return { line, strip, days, cut, count: events.length, views: choices(look.locale), view: look.view || "timeline" }
 }

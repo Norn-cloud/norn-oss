@@ -205,7 +205,7 @@ test("without the runtime read nothing is asked and no page is offered", async (
   expect(listsRefusals({ paths: { "/v1/activity": { get: { parameters } } } })).toBe(false)
 })
 
-const look: ActivityLook = { open: [], top: 0, from: 0, to: 0, sure: true, grouped: true, locale: "en" }
+const look: ActivityLook = { open: [], top: 0, from: 0, to: 0, sure: true, grouped: true, view: "", locale: "en" }
 const at = (id: string, time: number, more: Partial<ActivityRow> = {}): ActivityRow => ({ id, kind: "changed", title: id, note: "", at: time, date: "", step: id, group: "shop.Order/O-1", icon: "document", tone: "neutral",
   by: "Kim", action: "", initials: "K", doubt: "", time: "", partial: false, reason: "", needs: "", count: 1, ...more })
 const feedOf = (rows: ActivityRow[], more: Partial<ActivityFeed> = {}): ActivityFeed => ({ state: "ready", days: [{ id: "d", near: "", label: "", rows }], more: false, stopped: "", type: "", whole: true, refusals: true,
