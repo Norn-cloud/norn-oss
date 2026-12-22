@@ -1,0 +1,12 @@
+{
+  "app-planning": {
+    "repository": "Norn-cloud/norn-packs",
+    "commit": "693c2a12809f2f9b10e5159d9d03337f951b9f5a",
+    "files": {
+      "applet.json": "4ce6504812c8740cfc6a6e561020ac40ff5d502d27e0ff27b87b04da5cc02fec",
+      "norn.json": "2867fd0eae1733ccf5d02bfe87e9a161ca2183af9cf77c77424c782b70fabd39",
+      "scenarios/plan-independent-approval.scenario.json": "8bcc67b5cfa01bdefd4cbe1ca726daf0b97d2f85a5c49ac66dc6ca2957ee7555",
+      "src/planning.norn.ts": "bf15cf55208b3f2a32648d446f873f246ff277e3b69977cf3c106a3259f33ed0"
+    }
+  }
+}

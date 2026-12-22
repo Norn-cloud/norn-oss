@@ -19,7 +19,7 @@ export const BindingCatalog = Norn.object(studio, {
       min_arity: T.int({ lo: 0, hi: 6 }),
       arguments: T.list(T.enum(["text", "number", "boolean", "unknown"]), { maxLen: 6 }),
       surfaces: T.list(T.enum(["preview", "web", "native"]), { maxLen: 3 }),
-    }), { maxLen: 64 }),
+    }), { maxLen: 80 }),
   },
   invariants: {
     argument_arity: catalog => E.fold(catalog.operations, E.bool(true), (ok, operation) =>
@@ -44,6 +44,12 @@ export const BindingCatalog = Norn.object(studio, {
         op.name === "submitStep" || op.name === "showProtected"
         ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
           op.effect === "action"
+        : true)),
+    planning_screens: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
+      ok && (op.name === "loadPlan" || op.name === "previewPlan" || op.name === "checkPlan" || op.name === "applyPlan" ||
+        op.name === "loadBudget" || op.name === "previewBudget" || op.name === "actBudget"
+        ? E.eq(E.len(op.surfaces), 1) && E.fold(op.surfaces, true, (web, surface) => web && surface === "web") &&
+          (op.name === "applyPlan" || op.name === "actBudget" ? op.effect === "action" : op.effect === "read")
         : true)),
     signed_in_views: catalog => E.fold(catalog.operations, E.bool(true), (ok, op) =>
       ok && (op.name === "studioAccess" || op.name === "installedViews" || op.name === "reportEvidence" ||

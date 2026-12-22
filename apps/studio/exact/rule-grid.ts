@@ -13,7 +13,7 @@ const signs: Record<CellOperator, string> = {
   eq: "Is {value}", ne: "Is not {value}", gt: "Above {value}", ge: "At least {value}", lt: "Below {value}", le: "At most {value}", present: "Has a value", empty: "Is empty",
 }
 const reasons: Record<string, string> = {
-  permission_denied: "This person does not have the duty this action needs.",
+  permission_denied: "This person does not have the role this action needs.",
   independent_step: "This person created or last changed the record, so someone else must do this.",
   wrong_stage: "The record is not in the stage this action starts from.",
   edit_locked: "Only records in the starting stage can be edited.",

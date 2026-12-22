@@ -1,0 +1,187 @@
+use glyphDir, Writing, IconControl, PillAction, RangeControl from "./controls.contract"
+use OptionPicker, PickItem from "./registry.contract"
+use SkeletonLine, Skeleton from "./shell.contract"
+
+shape VersionField
+  id: string
+  label: string
+  kind: string
+  value: string
+  state: string
+  touched: number
+
+shape VersionStop
+  position: number
+  version: number
+  at: string
+  by: string
+  step: string
+  from: string
+  to: string
+  source: string
+  commit: number
+  fields: VersionField[]
+
+shape VersionDay
+  id: string
+  day: string
+  changed: string
+
+shape VersionSet
+  stops: VersionStop[]
+  days: VersionDay[]
+  partial: bool
+  truncated: bool
+  named: bool
+  complete: bool
+  state: string
+
+shape WorkWindow
+  term: string
+  start: number
+  filter: string
+  locale: string
+  versions: bool
+
+shape Viewport
+  prefersReducedMotion: bool
+
+fn stopTitle(stop: VersionStop): string = stop.step != "" and stop.step != "Created" ? stop.step : stop.version == 1 ? t("Created") : stop.source != "" ? t("Imported from source") : t("Updated")
+fn stopName(stop: VersionStop): string = stopTitle(stop) + " · " + stop.at
+fn stopWho(stop: VersionStop): string = stop.by != "" ? stop.by : t("Who made this change isn’t shown here")
+fn fieldName(field: VersionField): string = field.kind == "stage" ? t("Stage") : field.label
+fn fieldText(field: VersionField): string = field.state == "hidden" ? t("Protected") : field.state == "unknown" ? t("Not available") : field.state == "empty" ? "—" : field.kind == "bool" ? (field.value == "Yes" ? t("Yes") : field.value == "No" ? t("No") : field.value) : field.value
+fn known(field: VersionField): bool = field.state == "value" or field.state == "empty"
+fn fieldAt(stop: VersionStop[], id: string): VersionField[] = match first(stop) { case some(s) => s.fields.filter(f => f.id == id), case none => [] }
+fn differs(before: VersionField[], after: VersionField, at: number, low: number, high: number): bool = match first(before) { case some(b) => known(b) and known(after) ? b.value != after.value : high == at ? after.touched > low : b.touched > low, case none => after.touched == at and after.state != "empty" }
+fn beforeText(before: VersionField[]): string = match first(before) { case some(b) => fieldText(b), case none => t("Not available") }
+fn figure(kind: string): string = ["money", "number", "date", "instant"].includes(kind) ? "ltr" : "auto"
+
+component RecordVersions
+  props
+    sets: VersionSet[]
+    loading: bool
+  slot
+  resource writing = exactPage() as shape Writing
+  resource viewport = exactViewport() as shape Viewport
+  view
+    if loading
+      Skeleton(still=viewport.prefersReducedMotion, tid="versions-loading")
+        SkeletonLine(size="strong", width="42%")
+        SkeletonLine(size="meta", width="100%")
+        SkeletonLine(size="meta", width="58%")
+        SkeletonLine(size="meta", width="36%")
+    else
+      column gap="space.xl" min-width=0
+        match first(sets)
+          case some(set)
+            if set.partial
+              column gap="space.lg" min-width=0 testId="versions-partial"
+                text t("Partial history") font="type.strong" role="heading" aria-level=3
+                text t("Some of this record’s fields aren’t shared with you, so its versions can’t be shown. These are the days when a field you can see changed.") font="type.row" color="ink.muted" overflow-wrap="anywhere"
+                if set.days.length == 0
+                  text t("No changes to show.") font="type.row" color="ink.muted"
+                else
+                  column role="list" min-width=0
+                    for entry in set.days key=entry.id
+                      row role="listitem" gap="space.xl" align-items="baseline" flex-wrap="wrap" min-width=0 padding-top="space.lg" padding-bottom="space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
+                        text entry.day font="type.strong"
+                        text entry.changed font="type.row" color="ink.muted" flex=1 min-width=0 overflow-wrap="anywhere"
+                if set.truncated
+                  text t("Older changes may exist.") font="type.meta" color="ink.muted"
+            else if set.stops.length > 0
+              VersionSlider(set=set, dir=writing.dir)
+            else if set.state == "ready"
+              text t("No changes to show.") font="type.row" color="ink.muted" role="status" testId="versions-empty"
+              if set.truncated
+                text t("Older changes may exist.") font="type.meta" color="ink.muted"
+            else
+              children
+          case none
+            children
+
+component VersionSlider
+  props
+    set: VersionSet
+    dir: string
+  state chosen = 0
+  state against = 0
+  state everything = false
+  derive stops = set.stops
+  derive last = stops.length
+  derive at = chosen >= 1 and chosen <= last ? chosen : last
+  derive base = at == 1 ? 0 : against > 0 and against != at ? against : at - 1
+  derive before = stops.filter(s => s.position == base)
+  derive was = match first(before) { case some(s) => stopName(s), case none => "" }
+  derive from = min(base, at)
+  derive to = max(base, at)
+  derive fields = match first(stops.filter(s => s.position == at)) { case some(s) => s.fields, case none => [] }
+  derive moved = fields.filter(f => base > 0 and differs(fieldAt(before, f.id), f, at, from, to))
+  derive shown = everything ? fields : moved
+  action toggle
+    everything = !everything
+  action move(value: number)
+    chosen = value
+  action older
+    chosen = max(at - 1, 1)
+  action newer
+    chosen = min(at + 1, last)
+  action compare(id: string)
+    against = match parseNumber(id) { case some(n) => n, case none => 0 }
+  view
+    match first(stops.filter(s => s.position == at))
+      case none
+        text t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.") font="type.row" color="ink.muted"
+      case some(stop)
+        column gap="space.xl" min-width=0 role="group" aria-label=t("Record versions") testId="record-versions"
+          column gap="space.sm" min-width=0
+            row gap="space.lg" align-items="center" min-width=0
+              button class=PillAction press=older disabled=(at == 1) aria-label=t("Previous version") title=t("Previous version") testId="version-older"
+                image glyphDir("back", dir) class=IconControl aria-hidden=true
+              for end in [last] key=`${end}`
+                input type="range" class=RangeControl flex=1 min=1 max=end step=1 value=at input=move disabled=(end == 1) aria-label=t("Version") aria-valuetext=(stopTitle(stop) + ", " + stop.at) testId="version-range"
+              button class=PillAction press=newer disabled=(at == last) aria-label=t("Next version") title=t("Next version") testId="version-newer"
+                image glyphDir("forward", dir) class=IconControl aria-hidden=true
+            row gap="space.lg" align-items="baseline" flex-wrap="wrap" min-width=0
+              text stop.at font="type.strong" font-variant-numeric="tabular-nums" testId="version-position"
+              text (at == last ? t("Current") : t("Earlier version, for reading only")) font="type.meta" color="ink.muted"
+          column gap="space.xs" min-width=0 testId="version-details"
+            row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
+              text stopTitle(stop) font="type.strong" overflow-wrap="anywhere"
+              if stop.to != ""
+                text (stop.from != "" ? stop.from + (dir == "rtl" ? " ← " : " → ") + stop.to : stop.to) font="type.row" color="ink.muted" overflow-wrap="anywhere"
+            text stopWho(stop) font="type.row" color="ink.muted" overflow-wrap="anywhere" testId="version-who"
+            text (t("Receipt") + " · " + t("Commit") + ` ${stop.commit}`) font="type.meta" color="ink.muted" testId="version-receipt"
+          if at > 1
+            row gap="space.lg" align-items="center" flex-wrap="wrap" min-width=0
+              text t("Compare with") font="type.row" color="ink.muted"
+              OptionPicker(items=stops.filter(s => s.position != at).map(s => PickItem(id=`${s.position}`, label=stopName(s), note="")), selected=(against == at or against == 0 ? "" : `${against}`), label=t("Compare with"), empty=t("The version before"), entry=true, optional=true, typed=false, busy=false, hintId="", pick=compare, tid="version-compare")
+          column min-width=0 aria-label=t("Fields in the two versions") role="group" testId="version-fields"
+            for field in shown key=field.id
+              VersionLine(field=field, before=fieldAt(before, field.id), changed=moved.map(f => f.id).includes(field.id), was=was, now=stopName(stop), dir=dir)
+            if shown.length == 0 and at > 1
+              text t("No changes to show.") font="type.row" color="ink.muted"
+          button class=PillAction press=toggle aria-expanded=everything align-self="flex-start" testId="version-everything"
+            text (everything ? t("Show changed fields only") : t("Show everything")) font="type.row"
+          text t("Earlier values are worked out from the changes you can see.") font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId="version-note"
+          if set.truncated
+            text t("Older changes may exist.") font="type.meta" color="ink.muted"
+
+component VersionLine
+  props
+    field: VersionField
+    before: VersionField[]
+    changed: bool
+    was: string
+    now: string
+    dir: string
+  view
+    row display="grid" grid-template-columns="minmax(0, 1fr) minmax(0, 2fr)" column-gap="space.xl" row-gap="space.xs" align-items="baseline" min-width=0 padding-top="space.lg" padding-bottom="space.lg" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" role="group" aria-label=fieldName(field) testId=`version-field-${field.id}`
+      @media (max-width: 819px)
+        grid-template-columns="minmax(0, 1fr)"
+      text fieldName(field) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere"
+      row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
+        if changed
+          text beforeText(before) aria-label=(was + ": " + beforeText(before)) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere" direction=figure(field.kind)
+          image glyphDir("forward", dir) font-size="size.iconControl" color="ink.muted" align-self="center" aria-hidden=true
+        text fieldText(field) aria-label=(now + ": " + fieldText(field)) font=(changed ? "type.strong" : "type.row") color=(known(field) ? "ink.primary" : "ink.muted") min-width=0 overflow-wrap="anywhere" direction=figure(field.kind)
