@@ -202,7 +202,7 @@ component Calendar
           said = ""
   view
     if calendar.ready
-      column flex=1 min-width=0 min-height=0 gap="space.md" padding="0 space.lg space.lg" testId=tid
+      column flex=1 min-width=0 min-height=0 gap="space.md" padding="space.md space.lg space.lg" testId=tid
         row gap="space.sm" align-items="center" flex-shrink=0 min-width=0
           text calendar.title role="heading" aria-level=2 font="type.section" color="ink.primary" flex=1 min-width=0 aria-live="polite" testId=`${tid}-title`
           button class=PillAction press=month("") testId=`${tid}-today`
