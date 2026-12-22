@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path"
 const [target, studio, norn, runtime, first] = process.argv.slice(2).map(path => resolve(path))
 if (!target || !studio || !norn || !runtime) throw Error("Usage: bun demo/package.ts <new directory> <built Studio> <Norn CLI> <Bun> [first step folder]")
 if (existsSync(target)) throw Error("Choose a new directory")
+if (!existsSync(join(studio, "web/index.html"))) throw Error("Build Studio first: web/index.html is missing")
 const root = join(import.meta.dir, "../../..")
 const git = (...args: string[]) => {
   const result = Bun.spawnSync(["git", "-C", root, ...args])
@@ -28,7 +29,7 @@ root=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 export PATH="$root/runtime:/usr/bin:/bin"
 `
 const scripts = {
-  start: enter + `export DEMO_STUDIO="$root/studio"
+  start: enter + `export DEMO_STUDIO="$root/studio/web"
 exec "$root/runtime/bun" "$root/apps/studio/demo/serve.ts"
 `,
   demo: enter + `case "\${1:-}" in
