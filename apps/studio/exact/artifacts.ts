@@ -1,6 +1,6 @@
 import { chartData } from "./chart.ts"
 import { ArtifactListSchema, ArtifactResultSchema, inOrder, type Artifact, type ArtifactCommand, type ArtifactContent, type ArtifactRefusal } from "./artifact-model.ts"
-import { localDay } from "./record-model.ts"
+import { localDate, localDayOf } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
 import { currentWork, openWork, type Send } from "./work-session.ts"
 import type { WorkAdapter } from "./work-items.ts"
@@ -16,7 +16,7 @@ const none: Source & { layout: string; sort: string; down: boolean } = { page: "
 function shown(item: Artifact, titles: ReadonlyMap<string, string>, locale: string) {
   const { content, id, version, space, title, partial, pinned, maker, mine, at } = item
   const single = content.kind === "dashboard" ? none : { ...none, ...content }
-  return { id, version, space, title, partial, pinned, maker, mine, kind: content.kind, icon: icons[content.kind], day: localDay(at.slice(0, 10), locale),
+  return { id, version, space, title, partial, pinned, maker, mine, kind: content.kind, icon: icons[content.kind], day: localDate(localDayOf(at), locale),
     page: single.page, filter: single.filter, term: single.term, layout: single.layout, sort: single.sort, down: single.down, from: titles.get(single.page) ?? "",
     tiles: content.kind === "dashboard" ? content.tiles.map((tile, at) => ({ id: String(at), title: tile.title, figure: tile.figure, page: tile.page, filter: tile.filter, term: tile.term, from: titles.get(tile.page) ?? "" })) : [] }
 }
