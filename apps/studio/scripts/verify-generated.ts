@@ -98,7 +98,7 @@ async function verify() {
     assert(owned.actions.length === 5 && new Set(points.map(point => point.action)).size === owned.actions.length &&
       points.every(point => pages.has(point.page)), "Some granted actions have no generated entry point")
     assert(identity.workApps.every(app => !/[._]/.test(app.title)) &&
-      identity.workspaces.some(group => group.title === "Receivables"), "Generated navigation shows technical names or no domain group")
+      identity.workspaces.some(space => space.pins.some(app => app.label === "Receivables")), "Generated navigation shows technical names or no app")
     journey.push("navigation: " + identity.workApps.length + " generated areas under Receivables, " + points.length + "/" + owned.actions.length + " actions reachable")
 
     const page = "g-receivables-receivable", pin = identity.workPin, order = "ORD-2001"
