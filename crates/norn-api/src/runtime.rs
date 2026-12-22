@@ -1372,17 +1372,10 @@ impl<E: SqlEngine> CellRuntime<E> {
             Err(refusal) => return HttpResponse::refusal(&refusal),
         };
         let binding = format!("{}:{}:{version}", self.host.scope().key(), caller.user_id);
-        let tool = match crate::mcp::report_issue_tool() {
-            Ok(tool) => tool,
+        let tools = match crate::mcp::host_tools() {
+            Ok(tools) => tools,
             Err(refusal) => return HttpResponse::refusal(&refusal),
         };
-        let mut tools = vec![tool];
-        if cfg!(all(feature = "datafusion", not(target_arch = "wasm32"))) {
-            match crate::mcp::capacity_tool() {
-                Ok(tool) => tools.push(tool),
-                Err(refusal) => return HttpResponse::refusal(&refusal),
-            }
-        }
         let mut session = match crate::mcp::Session::new(tools, &binding) {
             Ok(s) => s
                 .stateless()

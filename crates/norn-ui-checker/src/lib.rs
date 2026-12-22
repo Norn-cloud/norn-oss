@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::disallowed_types)]
 
+pub mod coverage;
+
 use norn_checker::{
     CheckedArtifactSet, Diagnostic, EntityArtifactSetContext, ReceiptError, ReceiptSources,
     ReceiptVersion,

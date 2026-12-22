@@ -32,5 +32,7 @@ impl JsonAt for serde_json::Value {
     }
 }
 
+#[path = "coverage.rs"]
+mod coverage;
 #[path = "extension_scope.rs"]
 mod extension_scope;

@@ -320,6 +320,7 @@ pub(super) fn read_check_manifest(
         Vec<PathBuf>,
         bool,
         Option<super::relationship_reachability::Policy>,
+        Option<super::ui_coverage::Policy>,
     ),
     String,
 > {
@@ -329,7 +330,12 @@ pub(super) fn read_check_manifest(
         .map(super::relationship_reachability::Policy::from_manifest)
         .transpose()?
         .flatten();
-    Ok((packs, strict, policy))
+    let coverage = parsed
+        .as_ref()
+        .map(super::ui_coverage::Policy::from_manifest)
+        .transpose()?
+        .flatten();
+    Ok((packs, strict, policy, coverage))
 }
 
 fn read_manifest_options(

@@ -7,6 +7,15 @@ decls! {
     "ui.chrome.nested_cards", T2, Error, "a container nests inside a container of its kind beyond the one allowed well: {detail}", "0.2.0";
     "ui.claim.unconfirmed_consume", T2, Error, "an action that consumes or cannot be undone lacks the confirmation its severity requires: {detail}", "0.2.0";
     "ui.copy.no_raw_ids", T2, Error, "user-facing text is a raw identifier instead of localized text: {detail}", "0.2.0";
+    "ui.coverage.blocked", T2, Error, "every binding for an engine capability is blocked by its gateway: {detail}", "0.2.0";
+    "ui.coverage.expired", T2, Error, "an exception for a missing screen has expired: {detail}", "0.2.0";
+    "ui.coverage.invalid", T2, Error, "the screen coverage facts or an exception cannot be used: {detail}", "0.2.0";
+    "ui.coverage.no_outcome", T2, Error, "a control does not show every result its capability can return: {detail}", "0.2.0";
+    "ui.coverage.stale", T2, Error, "an exception no longer matches a missing screen: {detail}", "0.2.0";
+    "ui.coverage.unbound", T2, Error, "an engine capability has no admitted binding: {detail}", "0.2.0";
+    "ui.coverage.unhosted", T2, Error, "an engine module is not reached by any running host: {detail}", "0.2.0";
+    "ui.coverage.unknown", T2, Error, "a screen calls a capability the engine does not declare: {detail}", "0.2.0";
+    "ui.coverage.unreachable", T2, Error, "an engine capability has no control on a page people can open: {detail}", "0.2.0";
     "ui.dup.fact", T2, Error, "one page presents the same fact more than once: {detail}", "0.2.0";
     "ui.empty.missing_state", T2, Error, "a list its page machine reads declares no loading, empty or unavailable state: {detail}", "0.2.0";
     "ui.ifc.unmasked_secret", T2, Error, "a marked property is rendered by a catalog component that does not declare it handles masked values: {detail}", "0.2.0";

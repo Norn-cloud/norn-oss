@@ -2920,6 +2920,42 @@
     "fix": "Replace the identifier with words a person reads, as a message or locale text."
   },
   {
+    "code": "ui.coverage.blocked",
+    "fix": "Let the gateway relay the route, or add a dated exception with an owner."
+  },
+  {
+    "code": "ui.coverage.expired",
+    "fix": "Build the screen and delete the exception. Renew it only when its owner sets a new date."
+  },
+  {
+    "code": "ui.coverage.invalid",
+    "fix": "Generate the surfaces file again and give each exception one subject, an owner, a reason and a date at most 92 days away."
+  },
+  {
+    "code": "ui.coverage.no_outcome",
+    "fix": "Show the result after reading. After a change, show both the committed and the refused result."
+  },
+  {
+    "code": "ui.coverage.stale",
+    "fix": "Delete the exception."
+  },
+  {
+    "code": "ui.coverage.unbound",
+    "fix": "Add a typed binding that calls the capability, or add a dated exception with an owner."
+  },
+  {
+    "code": "ui.coverage.unhosted",
+    "fix": "Connect the module to a host route or command, or delete it."
+  },
+  {
+    "code": "ui.coverage.unknown",
+    "fix": "Remove the call, or restore the route in the engine's route table."
+  },
+  {
+    "code": "ui.coverage.unreachable",
+    "fix": "Mount a control for the binding on a page reachable from the application root."
+  },
+  {
     "code": "ui.dup.fact",
     "fix": "Present each property of a record once per page and remove the repeated presentation."
   },

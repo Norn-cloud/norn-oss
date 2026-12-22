@@ -618,6 +618,14 @@ pub(crate) fn capacity_tool() -> Result<McpTool, Refusal> {
     })).map_err(Refusal::host)
 }
 
+pub(crate) fn host_tools() -> Result<Vec<McpTool>, Refusal> {
+    let mut tools = vec![report_issue_tool()?];
+    if cfg!(all(feature = "datafusion", not(target_arch = "wasm32"))) {
+        tools.push(capacity_tool()?);
+    }
+    Ok(tools)
+}
+
 pub fn report_issue_tool() -> Result<McpTool, Refusal> {
     use crate::issue_routes::{
         MAX_ARTIFACT_ID_BYTES, MAX_CALLER_MODEL_BYTES, MAX_RECEIPT_ID_BYTES, MAX_TOOL_BYTES,

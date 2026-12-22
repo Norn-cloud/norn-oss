@@ -2921,6 +2921,42 @@
       "message": "نص موجه للمستخدم هو معرّف خام بدلاً من نص مترجم: {$detail}",
       "review": "needs_review"
     },
+    "ui.coverage.blocked": {
+      "message": "كل ربط لقدرة من قدرات المحرك تحجبه البوابة: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.coverage.expired": {
+      "message": "انتهت مهلة استثناء لشاشة ناقصة: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.coverage.invalid": {
+      "message": "لا يمكن استخدام بيانات تغطية الشاشات أو أحد الاستثناءات: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.coverage.no_outcome": {
+      "message": "عنصر تحكم لا يعرض كل النتائج الممكنة لقدرته: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.coverage.stale": {
+      "message": "استثناء لم يعد يطابق شاشة ناقصة: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.coverage.unbound": {
+      "message": "قدرة من قدرات المحرك ليس لها ربط معتمد: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.coverage.unhosted": {
+      "message": "وحدة من المحرك لا يصل إليها أي مضيف عامل: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.coverage.unknown": {
+      "message": "شاشة تستدعي قدرة لا يعلنها المحرك: {$detail}",
+      "review": "needs_review"
+    },
+    "ui.coverage.unreachable": {
+      "message": "قدرة من قدرات المحرك ليس لها عنصر تحكم في صفحة يمكن فتحها: {$detail}",
+      "review": "needs_review"
+    },
     "ui.dup.fact": {
       "message": "صفحة واحدة تعرض الحقيقة نفسها أكثر من مرة: {$detail}",
       "review": "needs_review"

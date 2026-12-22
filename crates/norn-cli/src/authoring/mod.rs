@@ -10,6 +10,7 @@ mod security_tests;
 #[cfg(test)]
 mod tests;
 pub(crate) mod ts;
+mod ui_coverage;
 
 pub(crate) mod atomic_io {
     pub(crate) use super::fs_io::write_bytes_atomic;
@@ -834,15 +835,16 @@ pub(crate) fn execute_check_source_run(
         Err(failure) => return failure.into_output().into(),
     };
     let start_dir = project::start_dir(&target);
-    let (manifest_base_packs, manifest_strict_anchoring, reachability) = match app_root.as_ref() {
-        Some(matched) => {
-            match base_packs::read_check_manifest(matched.as_dir(start_dir), &mut budget) {
-                Ok(options) => options,
-                Err(err) => return CommandOutput::usage_or_io_error(&err).into(),
+    let (manifest_base_packs, manifest_strict_anchoring, reachability, coverage) =
+        match app_root.as_ref() {
+            Some(matched) => {
+                match base_packs::read_check_manifest(matched.as_dir(start_dir), &mut budget) {
+                    Ok(options) => options,
+                    Err(err) => return CommandOutput::usage_or_io_error(&err).into(),
+                }
             }
-        }
-        None => (Vec::new(), false, None),
-    };
+            None => (Vec::new(), false, None, None),
+        };
     let (resolved_org, resolved_env, manifest) =
         match resolve_check_source_scope(&target, app_root.as_ref(), req, &mut budget) {
             Ok(resolved) => resolved,
@@ -912,10 +914,16 @@ pub(crate) fn execute_check_source_run(
         return relationship_reachability::refusal(message).into();
     }
     let effective_policy = policy.with_manifest(manifest_strict_anchoring);
-    base_packs::run_checked_with_context(
+    let run = base_packs::run_checked_with_context(
         &effective_policy,
         &artifacts_json,
         context_json,
         &base_scope.scope,
-    )
+    );
+    match (coverage, app_root.as_ref()) {
+        (Some(coverage), Some(matched)) if !single_file => {
+            coverage.apply(run, &artifacts_json, matched.as_dir(start_dir))
+        }
+        _ => run,
+    }
 }

@@ -1,0 +1,800 @@
+{
+  "format": "norn-engine-modules/1",
+  "modules": [
+    {
+      "id": "norn-api/actions",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/authz",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/cell_definitions",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/cell_restore",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/clock",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/contracts",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/declared_reads",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/explore",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-api/guest",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/host",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/http_server",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/intelligence_routes",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-api/issue_routes",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/kernel_set",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/label_routes",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/local_cell",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/mcp",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/net",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-api/nornfs",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/object_query",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/object_routes",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/objects",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/openapi",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/pack_registry",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/policy",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/principal",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/principal_member",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-api/privacy",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/provision",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/refusal",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/refusal_disclosure",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-api/route_table",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/routes",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/runtime",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/science_routes",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-api/scope",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/screens",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/uploads",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-api/view_routes",
+      "source": "crates/norn-api/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/analytics",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/cell_identity",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/classification",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/compose",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-cell/compute",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/dataset_manifest",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/disclosure",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/due_retry",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/engine",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/engine_release",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/error",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/export",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/federation",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/flow_run",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/fork",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/fork_evidence",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/function_receipt",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/git_lake",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/history_selection",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/host",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/install_backfill",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/invariant",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/lake_store",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/mapping_bundle",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/mapping_page",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/mapping_process",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/model",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/reactive",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/read",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/restore",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/retained",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/search",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/store",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/system",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-cell/transparency",
+      "source": "crates/norn-cell/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/admission_analysis",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/agent",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-checker/answerable",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/artifact_set",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/cardinality",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/codes",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/connector_path",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-checker/consumption",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-checker/decision",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/entity_artifacts",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/entity_instance",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/entity_lowering",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/entity_model",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/entity_scopes",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/envelope",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/exact_rational",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/execution_profile",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/feature_reachability",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/formal",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/grades",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/graph",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/ifc",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/interfaces",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/jdm_profile",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/join_graph",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-checker/labels",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/law_honesty",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/lcwa",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/lifecycle_guard",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/lifecycle_soundness",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-checker/lifecycle_writes",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-checker/lifecycles",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/metric_interchange",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/naming_series",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/object_types",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/obligations",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/parameter",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-checker/partition_analysis",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/posting",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-checker/principal_inputs",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/property_codec",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/property_types",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/quantity_ledger",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/receipt",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/red_team",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/ripple",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/soundness",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-checker/table_analysis",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-checker/tool_ports",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/typed_roots",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-checker/v2_ext",
+      "source": "crates/norn-checker/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/action_commit",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/authz",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/cell_commitment",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/cell_host",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/connector_function",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/counter_identity",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/decision_commit",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/escrow",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/limits",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/naming_series",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/normative",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/predicate_read",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/quantity",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/read_envelope",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/receipt_binding",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/refusal",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/result_reconciliation",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/system_types",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/timer_schedule",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-kernel/world",
+      "source": "crates/norn-kernel/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-olap-datafusion/compose",
+      "source": "crates/norn-olap-datafusion/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-olap-datafusion/datafusion",
+      "source": "crates/norn-olap-datafusion/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-olap-datafusion/datalog_bridge",
+      "source": "crates/norn-olap-datafusion/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-olap-datafusion/live_introspect",
+      "source": "crates/norn-olap-datafusion/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-olap-datafusion/remote",
+      "source": "crates/norn-olap-datafusion/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-olap-datafusion/snapshot_bus",
+      "source": "crates/norn-olap-datafusion/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-olap-datafusion/sql_guard",
+      "source": "crates/norn-olap-datafusion/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-olap-datafusion/telemetry",
+      "source": "crates/norn-olap-datafusion/src/lib.rs",
+      "reachable": false
+    },
+    {
+      "id": "norn-olap-datafusion/v2_view",
+      "source": "crates/norn-olap-datafusion/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-projections/cedar",
+      "source": "crates/norn-projections/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-projections/lifecycle",
+      "source": "crates/norn-projections/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-projections/mcp",
+      "source": "crates/norn-projections/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-projections/sqlite_ddl",
+      "source": "crates/norn-projections/src/lib.rs",
+      "reachable": true
+    },
+    {
+      "id": "norn-projections/tool_manifest",
+      "source": "crates/norn-projections/src/lib.rs",
+      "reachable": false
+    }
+  ]
+}

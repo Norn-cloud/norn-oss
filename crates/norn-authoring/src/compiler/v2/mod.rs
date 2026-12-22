@@ -77,23 +77,24 @@ impl Default for Options {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum DefinitionKind {
-    Rule,
-    Law,
-    Affine,
-    Domain,
-    Object,
-    Refusal,
-    Action,
-    Setting,
-    Ledger,
-    Access,
-    NoOverlap,
-    View,
-    Lexicon,
+macro_rules! definition_kinds {
+    ($($name:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum DefinitionKind {
+            $($name),+
+        }
+
+        impl DefinitionKind {
+            pub const ALL: &'static [Self] = &[$(Self::$name),+];
+        }
+    };
 }
+
+definition_kinds!(
+    Rule, Law, Affine, Domain, Object, Refusal, Action, Setting, Ledger, Access, NoOverlap, View,
+    Lexicon,
+);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]

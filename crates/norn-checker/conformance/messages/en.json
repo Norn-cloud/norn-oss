@@ -2192,6 +2192,33 @@
     "ui.copy.no_raw_ids": {
       "message": "user-facing text is a raw identifier instead of localized text: {$detail}"
     },
+    "ui.coverage.blocked": {
+      "message": "every binding for an engine capability is blocked by its gateway: {$detail}"
+    },
+    "ui.coverage.expired": {
+      "message": "an exception for a missing screen has expired: {$detail}"
+    },
+    "ui.coverage.invalid": {
+      "message": "the screen coverage facts or an exception cannot be used: {$detail}"
+    },
+    "ui.coverage.no_outcome": {
+      "message": "a control does not show every result its capability can return: {$detail}"
+    },
+    "ui.coverage.stale": {
+      "message": "an exception no longer matches a missing screen: {$detail}"
+    },
+    "ui.coverage.unbound": {
+      "message": "an engine capability has no admitted binding: {$detail}"
+    },
+    "ui.coverage.unhosted": {
+      "message": "an engine module is not reached by any running host: {$detail}"
+    },
+    "ui.coverage.unknown": {
+      "message": "a screen calls a capability the engine does not declare: {$detail}"
+    },
+    "ui.coverage.unreachable": {
+      "message": "an engine capability has no control on a page people can open: {$detail}"
+    },
     "ui.dup.fact": {
       "message": "one page presents the same fact more than once: {$detail}"
     },

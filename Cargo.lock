@@ -3679,6 +3679,7 @@ dependencies = [
  "norn-expr",
  "norn-ir",
  "norn-testkit",
+ "serde",
  "serde_json",
 ]
 
