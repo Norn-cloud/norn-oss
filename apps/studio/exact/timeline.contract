@@ -95,9 +95,11 @@ component TimelineItem
     dir: string
     tid: string
   view
-    row id=`${tid}-at-${row.stop}` role="treeitem" aria-level=row.level aria-selected=chosen aria-expanded=(row.kind == "fold" ? some(row.open) : none) aria-label=spoken(row) press=press(row) gap="space.md" align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" border-radius="radius.card" cursor="pointer" background-color=(chosen ? "surface.selection" : "transparent") box-shadow=(marked ? "inset 0 0 0 2px rail.focus" : "none") testId=`${tid}-row-${row.id}`
+    row id=`${tid}-at-${row.stop}` role="treeitem" aria-level=row.level aria-selected=chosen aria-expanded=(row.kind == "fold" ? some(row.open) : none) aria-label=spoken(row) press=press(row) gap="space.md" align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" border-radius="radius.card" cursor="pointer" background-color=(chosen ? "surface.selection" : "transparent") position="relative" testId=`${tid}-row-${row.id}`
       :hover
         background-color="fill.hover"
+      if marked
+        view position="absolute" inset=0 box-sizing="border-box" border-style="solid" border-width="focus.ring" border-color="rail.focus" border-radius="radius.card" pointer-events="none" aria-hidden=true testId=`${tid}-ring`
       if grouped
         text row.time width="segment.desktop" flex-shrink=0 font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" text-align=(dir == "rtl" ? "left" : "right")
       if row.level > 1
@@ -181,6 +183,11 @@ component Timeline
     if !e.within
       inside = false
       keyed = true
+  action settle
+    scrollIntoView(`${tid}-slot`, block="nearest")
+    scrollIntoView(`${tid}-at-${here}`, block="nearest")
+  task follows when fit and at >= 0 and at == chosenAt key=selected
+    change(settle)
   action choose(row: TimelineRow)
     if row.kind == "fold"
       act(TimelineEvent(kind="fold", id=row.id, at=row.stop))
@@ -251,7 +258,8 @@ component Timeline
             else
               TimelineItem(row=row, grouped=data.grouped, fit=fit, chosen=(selected == row.id), compared=(against == row.id), marked=(inside and keyed and here == row.stop), press=touch, dir=page.dir, tid=tid)
               if fit and selected == row.id
-                children
+                view id=`${tid}-slot` role="presentation" min-width=0
+                  children
 
 component ActivityStrip
   props
