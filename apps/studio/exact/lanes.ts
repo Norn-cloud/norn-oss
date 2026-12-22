@@ -1,3 +1,4 @@
+import { wallText } from "./company-time.ts"
 import { chartTones } from "./chart.ts"
 import { localDate } from "./record-model.ts"
 
@@ -14,7 +15,6 @@ export type LanesData = { ready: boolean; more: number; now: number; first: stri
 const laneLimit = 12
 const joinWithin = 3
 const hourMs = 3600000
-const two = (value: number) => String(value).padStart(2, "0")
 const round = (value: number) => Number(value.toFixed(3))
 
 function unique(items: readonly { id: string }[], what: string) {
@@ -32,8 +32,8 @@ export function laneData(input: { lanes: readonly LaneInput[]; marks: readonly L
   const rows = new Map(input.lanes.map(({ id, label, initials, icon }) => [id, { lane: { id, label, initials, icon }, marks: [] as LaneMarkInput[], bars: [] as LaneStop[] }]))
   const row = (id: string) => rows.get(id) ?? (() => { throw TypeError("Unknown lane " + id) })()
   const tone = (value: string) => { if (!(chartTones as readonly string[]).includes(value)) throw TypeError("Unknown lane tone " + value); return value }
-  const day = (at: number) => { const date = new Date(at); return localDate(`${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`, locale) }
-  const clock = (at: number) => two(new Date(at).getHours()) + ":" + two(new Date(at).getMinutes())
+  const day = (at: number) => localDate(wallText(at).slice(0, 10), locale)
+  const clock = (at: number) => wallText(at).slice(11, 16)
   const moment = (at: number) => `${day(at)}, ${clock(at)}`
   const between = (a: number, b: number) => moment(a) === moment(b) ? moment(a) : `${moment(a)} – ${day(a) === day(b) ? clock(b) : moment(b)}`
   const place = (at: number) => round((Math.min(to, Math.max(from, at)) - from) / (to - from) * 100)

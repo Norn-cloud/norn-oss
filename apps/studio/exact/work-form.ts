@@ -1,3 +1,4 @@
+import { companyZone, wallText, zoneOffset } from "./company-time.ts"
 import { currencyDigits, isCurrency, type WorkFieldKind, type WorkFieldOption, type WorkFormField } from "./work-items.ts"
 
 type Bound = number | string
@@ -205,14 +206,6 @@ function civil(text: string) {
   return year >= 1 && date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
 }
 
-function zoneOffset(epoch: number, timeZone: string) {
-  const fields = new Intl.DateTimeFormat("en-US", {
-    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
-  }).formatToParts(new Date(epoch))
-  const at = (type: string) => Number(fields.find(item => item.type === type)?.value)
-  return Date.UTC(at("year"), at("month") - 1, at("day"), at("hour"), at("minute"), at("second")) - Math.floor(epoch / 1000) * 1000
-}
-
 function instant(raw: string, label: string, timeZone: string) {
   const text = readMoment(raw) || raw.trim()
   const parts = /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(\.\d{1,9})?)?(Z|z|[+-]\d{2}:\d{2})?$/.exec(text)
@@ -353,7 +346,7 @@ function json(value: unknown, label: string): JsonValue {
 
 export function formInput(spec: readonly FormSpec[], answers: Readonly<Record<string, string>>,
   settings: { timeZone?: string } = {}): Record<string, JsonValue> {
-  const timeZone = settings.timeZone ?? "UTC"
+  const timeZone = settings.timeZone ?? companyZone()
   const input: Record<string, JsonValue> = {}
   for (const { key, type, label: given, options, currency } of spec) {
     const label = given ?? humanize(key)
@@ -379,8 +372,7 @@ export function formFields(spec: readonly FormSpec[], values: Readonly<Record<st
     : formField(key, type, { label: label ?? humanize(key), value: values[key] ?? "" }))
 }
 
-const dayKey = (day: Date) => [String(day.getFullYear()).padStart(4, "0"), ...[day.getMonth() + 1, day.getDate()].map(part => String(part).padStart(2, "0"))].join("-")
-
 export function dayEntry(now = new Date()) {
-  return { today: dayKey(now), yesterday: dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)) }
+  const today = wallText(now.getTime()).slice(0, 10)
+  return { today, yesterday: new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10) }
 }

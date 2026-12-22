@@ -1,3 +1,4 @@
+import { wallText } from "./company-time.ts"
 import { localDate } from "./record-model.ts"
 
 export type DateChange = { step: string; startKey: string; endKey: string; available: boolean; reason: string }
@@ -24,7 +25,7 @@ function local(value: string) {
   }
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) throw TypeError("Unreadable calendar day " + value)
-  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-")
+  return wallText(date.getTime()).slice(0, 10)
 }
 
 export function monthWindow(month: string, weekStart: number) {

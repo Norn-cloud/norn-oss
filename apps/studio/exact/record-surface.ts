@@ -1,4 +1,5 @@
-import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localDayOf, localInstant, wallTime } from "./record-model.ts"
+import { formatBoolean, formatMoney, formatNumber, humanize, localDate, localDayOf, localInstant } from "./record-model.ts"
+import { wallTime } from "./company-time.ts"
 import { isCurrency, money, timestamp } from "./work-items.ts"
 
 export type RecordValueKind = "text" | "number" | "money" | "date" | "instant" | "bool" | "enum" | "reference" | "json"

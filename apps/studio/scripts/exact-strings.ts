@@ -1931,7 +1931,7 @@ export const messages = {
   "Choose a CSV file": "اختر ملف CSV",
   "CSV rows": "صفوف CSV",
   "Hours, minutes and seconds, for example 1h 30m": "ساعات ودقائق وثوانٍ، مثل 1h 30m",
-  "Date and time in UTC": "التاريخ والوقت بتوقيت UTC",
+  "Date and time, in the company’s time zone": "التاريخ والوقت بتوقيت الشركة",
   "A JSON list": "قائمة JSON",
   "A JSON list of up to": "قائمة JSON بحد أقصى",
   "items": "عناصر",

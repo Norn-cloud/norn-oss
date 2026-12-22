@@ -1,4 +1,5 @@
 import type { AppDesign, AppField, AppRule, AppRole, AppStep, Comparison, RecordModel, CompanyObject } from "./blueprint.ts"
+import { wallTime } from "./company-time.ts"
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "reference", "code"]
 const opaqueId = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:sha256:)?[0-9a-f]{32,}|[0-9A-HJKMNP-TV-Z]{26})$/i
@@ -37,14 +38,6 @@ export const localDate = (value: string, locale = "en") => {
 export const localShortDate = (value: string, locale = "en") =>
   english(locale) ? formatDate(value).replace(/ \d{4}$/, "")
     : turned(new Intl.DateTimeFormat(locale + "-u-ca-gregory-nu-latn", { timeZone: "UTC", day: "numeric", month: "short" }).format(new Date(value + "T00:00:00Z")), locale)
-
-const two = (part: number) => String(part).padStart(2, "0")
-
-export function wallTime(value: string): string {
-  const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|\+00:00)$/.test(value) ? new Date(value) : null
-  return !at || !Number.isFinite(at.getTime()) || at.getTimezoneOffset() === 0 ? value
-    : at.getFullYear() + "-" + two(at.getMonth() + 1) + "-" + two(at.getDate()) + "T" + two(at.getHours()) + ":" + two(at.getMinutes())
-}
 
 export const localDayOf = (value: string) => wallTime(value).slice(0, 10)
 

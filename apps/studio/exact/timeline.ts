@@ -1,5 +1,6 @@
 import { chartData } from "./chart.ts"
 import { localDate } from "./record-model.ts"
+import { wallInstant, wallText, zoneOffset } from "./company-time.ts"
 
 export type TimelineInput = { id: string; at: number | string; title: string; detail: string; initials: string; icon: string; tone: string; refused: boolean; fold: string; plain?: boolean }
 export type TimelineOptions = {
@@ -22,11 +23,9 @@ const dayMs = 24 * hourMs
 const dayOnly = /^\d{4}-\d{2}-\d{2}$/
 const two = (value: number) => String(value).padStart(2, "0")
 
-const localDay = (at: number) => {
-  const date = new Date(at)
-  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`
-}
-const clock = (at: number) => two(new Date(at).getHours()) + ":" + two(new Date(at).getMinutes())
+const localDay = (at: number) => wallText(at).slice(0, 10)
+const clock = (at: number) => wallText(at).slice(11, 16)
+const hourOf = (at: number) => Number(wallText(at).slice(11, 13))
 const dayNumber = (day: string) => Date.parse(day) / dayMs
 
 type Placed = { event: TimelineInput; day: string; at: number | null; hour: number }
@@ -38,7 +37,7 @@ function placed(event: TimelineInput): Placed {
     return { event, day: event.at, at: null, hour: -1 }
   }
   if (!Number.isFinite(event.at) || Number.isNaN(new Date(event.at).getTime())) throw TypeError("Unreadable event time " + event.at)
-  return { event, day: localDay(event.at), at: event.at, hour: new Date(event.at).getHours() }
+  return { event, day: localDay(event.at), at: event.at, hour: hourOf(event.at) }
 }
 
 const newest = (a: Placed, b: Placed) => a.day === b.day ? (b.at ?? -Infinity) === (a.at ?? -Infinity) ? 0 : (b.at ?? -Infinity) > (a.at ?? -Infinity) ? 1 : -1 : a.day < b.day ? 1 : -1
@@ -83,7 +82,7 @@ function lay(events: readonly TimelineInput[], options: TimelineOptions) {
       const line = ({ event, at }: Placed, level: number): Line => {
         const { id, title, detail, initials, icon, tone, refused } = event
         return { ...blank, id, kind: "event", level, title, detail, initials, icon, tone, refused, plain: event.plain === true,
-          time: at === null ? "" : clock(at), moment: at === null ? "" : clock(at) + ":" + two(new Date(at).getSeconds()) }
+          time: at === null ? "" : clock(at), moment: at === null ? "" : wallText(at).slice(11) }
       }
       if (run.length === 1) lines.push(line(first, 1))
       else {
@@ -128,14 +127,14 @@ function unitFor(span: number): StripUnit {
 }
 
 function edge(at: number, unit: StripUnit, step: number) {
-  const date = new Date(at), year = date.getFullYear(), month = date.getMonth(), day = date.getDate()
-  return unit === "hour" ? new Date(year, month, day, date.getHours() + step).getTime() : unit === "day" ? new Date(year, month, day + step).getTime()
-    : unit === "week" ? new Date(year, month, day - (date.getDay() + 6) % 7 + 7 * step).getTime() : new Date(year, month + step, 1).getTime()
+  const date = new Date(at + zoneOffset(at)), year = date.getUTCFullYear(), month = date.getUTCMonth(), day = date.getUTCDate()
+  return wallInstant(unit === "hour" ? Date.UTC(year, month, day, date.getUTCHours() + step) : unit === "day" ? Date.UTC(year, month, day + step)
+    : unit === "week" ? Date.UTC(year, month, day - (date.getUTCDay() + 6) % 7 + 7 * step) : Date.UTC(year, month + step, 1))
 }
 
 export function stripData(input: { events: readonly { at: number; refused: boolean }[]; from: number; to: number; locale: string }): StripData {
   if (!Number.isFinite(input.from) || !Number.isFinite(input.to) || input.from >= input.to) throw RangeError("A strip needs an ordered period")
-  const unit = unitFor(input.to - input.from), label = (from: number) => localDate(localDay(from), input.locale) + (unit === "hour" ? `, ${two(new Date(from).getHours())}:00` : "")
+  const unit = unitFor(input.to - input.from), label = (from: number) => localDate(localDay(from), input.locale) + (unit === "hour" ? `, ${two(hourOf(from))}:00` : "")
   const bars: StripBar[] = []
   for (let from = edge(input.from, unit, 0); from < input.to;) {
     const to = edge(from, unit, 1)

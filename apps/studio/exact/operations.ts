@@ -1,3 +1,4 @@
+import { setCompanyZone } from "./company-time.ts"
 import { workNavigation, type AuthorizedPage } from "./workspace-navigation.ts"
 import type { AppMark } from "./navigation.ts"
 import { organizationProfile } from "./workspace-context.ts"
@@ -94,7 +95,9 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const designer = !!profile.org && data.studio === true
   const testing = designer && record(data.testing) && typeof data.testing.name === "string" ? data.testing.name : ""
   if (!profile.org || (Array.isArray(data.roles) && data.roles.length === 0)) return { ...entry, designer, testing, operations: true, ...workNavigation([],{apps:[],spaces:[]},designer) }
-  const active = await withGenerated(send,workSession(data,adapters),{locale}).catch(() => workSession(data,adapters))
+  const session = workSession(data,adapters)
+  setCompanyZone(session.clock?.timezone ?? "UTC")
+  const active = await withGenerated(send,session,{locale}).catch(() => session)
   const accentOf = (domain: string) => active.generatedApps.find(app => active.pages.some(page => page.id === app.id && page.source.startsWith(domain + ".")))?.accent ?? "indigo"
   const plans = [...active.budgets.map(item => ({...item,view:"budget"})),...active.decisions.map(item => ({...item,view:"plan"}))].map(({id,label,domain,view}) =>
     ({id,title:label,accent:accentOf(domain),initialFilter:"",view,app:active.apps.find(app => app.id === domain)?.id ?? active.apps.find(app => app.domain === domain)?.id ?? domain,icon:view === "budget" ? "chart" : "flows"}))
