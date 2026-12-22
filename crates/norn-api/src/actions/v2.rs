@@ -14,12 +14,12 @@ use norn_cell_wasm::{
     ActionMsg, Authorize, CapabilityToken, Ctx, Decision, Definitions, Grant, Policies, Principal,
     REFUSAL_FORMAT, RefusalV2, Snapshot, decide_with_catalog,
 };
-use norn_ir::RuntimeObject;
 use norn_ir::access::{AccessIr, PolicyRoot};
+use norn_ir::{MarkingId, RuntimeObject};
 use norn_kernel::authz::ScopeKey;
 use norn_kernel::{
     ACTION_CALL_TYPE, ActionCallRecord, CellCommit, CellHost, CommitError, FactEvent, FactKey,
-    RefusalCategory,
+    FactVersion, RefusalCategory,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -346,6 +346,41 @@ impl DefinitionsTemplate {
 }
 
 const UNKNOWN_LINEAGE: &str = "norn.unknown-lineage";
+
+fn marks<E: SqlEngine>(
+    reader: &norn_cell::HostReader<'_, E>,
+    key: &FactKey,
+    version: FactVersion,
+    properties: &[&str],
+) -> Result<BTreeMap<String, BTreeSet<String>>, norn_cell::CellError> {
+    let unknown = || UNKNOWN_LINEAGE.to_owned();
+    let (object_type, id) = (key.object_type.as_str(), key.key.as_str());
+    let occurrence =
+        reader.fact_occurrence_markings(MAIN_WORLD, object_type, id, Some(version.0))?;
+    let snapshot = match occurrence {
+        Some(_) => reader.effective_markings(MAIN_WORLD, object_type, id, Some(version.0))?,
+        None => None,
+    };
+    let mut row = occurrence.unwrap_or_default();
+    if snapshot.is_none() {
+        row.insert(unknown());
+    }
+    let mut out = BTreeMap::from([(String::new(), row.clone())]);
+    for &property in properties {
+        let mut labels = row.clone();
+        match snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.get(property))
+        {
+            Some(marks) => labels.extend(marks.iter().cloned()),
+            None => {
+                labels.insert(unknown());
+            }
+        }
+        out.insert(property.to_owned(), labels);
+    }
+    Ok(out)
+}
 
 pub(crate) struct SharedV2Pack {
     defs: Definitions,
@@ -707,7 +742,7 @@ impl HostedCell {
         }
         let decided = self.decide(cell, caller, msg)?;
         if let Some(recorded) = decided.replayed {
-            return self.replayed(cell, &recorded, msg);
+            return self.replayed(cell, caller, &recorded, msg);
         }
         let (Some(commit), Some(preview)) = (decided.commit, decided.preflight.optimistic_preview)
         else {
@@ -762,6 +797,7 @@ impl HostedCell {
     fn replayed<S: SqlEngine>(
         &self,
         cell: &Cell<S>,
+        caller: &Caller<'_, S>,
         recorded: &ActionCallRecord,
         msg: &ActionMsg,
     ) -> Result<(Committed, norn_cell::Receipt, super::ActionCallOutcome), Box<RefusalV2>> {
@@ -771,10 +807,16 @@ impl HostedCell {
         for derived in &recorded.derived_values {
             let field = derived.field.trim_start_matches('/');
             if let Some((binding, property)) = field.split_once('/') {
+                let value = if self.still_visible(cell, caller, &receipt, msg, (binding, property))
+                {
+                    derived.value.clone()
+                } else {
+                    norn_ir::RuntimeValue::Null
+                };
                 output
                     .entry(binding.to_owned())
                     .or_default()
-                    .insert(property.to_owned(), derived.value.clone());
+                    .insert(property.to_owned(), value);
             }
         }
         Ok((
@@ -785,6 +827,57 @@ impl HostedCell {
             receipt,
             super::ActionCallOutcome::Replayed,
         ))
+    }
+
+    fn still_visible<S: SqlEngine>(
+        &self,
+        cell: &Cell<S>,
+        caller: &Caller<'_, S>,
+        receipt: &norn_cell::Receipt,
+        msg: &ActionMsg,
+        (binding, property): (&str, &str),
+    ) -> bool {
+        let defs = &self.shared.defs;
+        let Some(key) = defs.actions.get(&msg.action_id).and_then(|action| {
+            Some(FactKey::new(
+                action.binding_type(binding)?.0.clone(),
+                msg.ids.get(binding)?.clone(),
+            ))
+        }) else {
+            return false;
+        };
+        let Some(written) = receipt.body.written.iter().find(|row| {
+            row.fork_world.is_none()
+                && row.object_type == key.object_type.as_str()
+                && row.key == key.key
+        }) else {
+            return false;
+        };
+        let (Ok(state), Ok(clearance)) = (
+            cell.load(&key),
+            defs.catalog.label(&caller.principal.clearance),
+        ) else {
+            return false;
+        };
+        let reader = cell.owner().read();
+        let cleared = |version: FactVersion| {
+            marks(&reader, &key, version, &[property])
+                .ok()
+                .and_then(|mut labels| labels.remove(property))
+                .is_some_and(|labels| {
+                    let ids: Vec<MarkingId> = labels.into_iter().map(MarkingId).collect();
+                    defs.catalog
+                        .label(&ids)
+                        .is_ok_and(|label| defs.catalog.flows_to(&label, &clearance))
+                })
+        };
+        state.exists()
+            && (caller.readable)(cell, &key)
+            && defs
+                .catalog
+                .flows_to(&defs.label(&key.object_type, property), &clearance)
+            && cleared(FactVersion(written.version))
+            && cleared(state.version)
     }
 
     fn permits<E: SqlEngine>(
@@ -880,48 +973,7 @@ impl HostedCell {
             &keys,
             consumed,
             caller.now_ms,
-            |key, version, properties| {
-                let unknown = || UNKNOWN_LINEAGE.to_owned();
-                let Some(mut occurrence) = reader.fact_occurrence_markings(
-                    MAIN_WORLD,
-                    key.object_type.as_str(),
-                    &key.key,
-                    Some(version.0),
-                )?
-                else {
-                    let mut out = BTreeMap::from([(String::new(), BTreeSet::from([unknown()]))]);
-                    for &prop in properties {
-                        out.insert(prop.to_owned(), BTreeSet::from([unknown()]));
-                    }
-                    return Ok(Some(out));
-                };
-                let snap = reader.effective_markings(
-                    MAIN_WORLD,
-                    key.object_type.as_str(),
-                    &key.key,
-                    Some(version.0),
-                )?;
-                let Some(snap) = snap else {
-                    occurrence.insert(unknown());
-                    let mut out = BTreeMap::from([(String::new(), occurrence.clone())]);
-                    for &prop in properties {
-                        out.insert(prop.to_owned(), occurrence.clone());
-                    }
-                    return Ok(Some(out));
-                };
-                let mut out = BTreeMap::from([(String::new(), occurrence.clone())]);
-                for &prop in properties {
-                    let mut labels = occurrence.clone();
-                    match snap.get(prop) {
-                        Some(m) => labels.extend(m.iter().cloned()),
-                        None => {
-                            labels.insert(unknown());
-                        }
-                    }
-                    out.insert(prop.to_owned(), labels);
-                }
-                Ok(Some(out))
-            },
+            |key, version, properties| marks(&reader, key, version, properties).map(Some),
         )
         .ok()
     }
