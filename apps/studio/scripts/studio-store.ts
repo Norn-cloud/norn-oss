@@ -20,7 +20,7 @@ import { accessChanges } from "./studio-access-map.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
-import { Unanswered, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
+import { Outdated, Unanswered, type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, type Compilation, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
@@ -299,7 +299,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       releaseGroup("Changes",impact(live.blueprint,project)),caseSummary(actor,project),
     ].filter(group=>group.rows.length)
   }
-  async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession) {
+  async function inspect(editor: Editor, stamp: string, native: NativeRequest, session:ImpactSession, prior?:Preview) {
     const {project} = assertCurrent(editor,stamp)
     if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
     checkAccessChange(live.blueprint,project,editor)
@@ -310,7 +310,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
       live.receipt,live.nativeVersion,live.at,hash(project),hash(compiled.artifacts),compiled.pages,
       ...(nextReports ? [nextReports.pages] : [])])
-    const plan = await native("plan",compiled.artifacts,live.nativeVersion,{impactContext})
+    const pinned = prior?.impactContext===impactContext && prior.artifacts===compiled.artifacts ? prior.plan : undefined
+    const plan = pinned ?? await native("plan",compiled.artifacts,live.nativeVersion,{impactContext})
     if (plan.receiptSha256!==compiled.receipt) throw Error("The installed definitions differ from the checked project.")
     if (plan.baseVersion !== live.nativeVersion || !plan.impactSnapshot)
       throw Error("The cell cannot pin this release. Check the installed version and review it again.")
@@ -323,8 +324,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       records.push(id+" · "+(count===undefined ? "Record count unavailable for this account." :
         count+" visible record"+(count===1?"":"s")+" in the current workspace."))
     }
-    const confirmed=await native("plan",compiled.artifacts,plan.baseVersion,{impactContext,expectedSnapshot:plan.impactSnapshot})
-    if (!isDeepStrictEqual(confirmed,plan)) throw Error("The reviewed inputs changed. Check the release again.")
+    if (!pinned && !isDeepStrictEqual(await native("plan",compiled.artifacts,plan.baseVersion,{impactContext,expectedSnapshot:plan.impactSnapshot}),plan))
+      throw Error("The reviewed inputs changed. Check the release again.")
     assertCurrent(editor,stamp)
     const capabilities=dutyChanges(live.blueprint,project,publishedFinance,compiled,live.pages,{before:publishedReports,after:nextReports})
     const assignments = objectGrants(project)
@@ -370,9 +371,10 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     return reviewed
   }
   async function publish(editor: Editor, stamp: string, digest: string, native: NativeRequest, current: () => Promise<boolean>, session:ImpactSession) {
-    if (!editor.publish || !digest || activeReview(editor.id,session.binding)?.digest !== digest)
+    const prior = activeReview(editor.id,session.binding)
+    if (!editor.publish || !digest || prior?.digest !== digest)
       throw Error("Review this exact change before publishing it.")
-    const { reviewed, compiled, project, nextReports } = await inspect(editor,stamp,native,session)
+    const { reviewed, compiled, project, nextReports } = await inspect(editor,stamp,native,session,prior)
     if (digest !== reviewed.digest || !await current()) throw Error("The plan or your access changed. Review it again.")
     assertCurrent(editor,stamp)
     if (previews.get(editor.id)?.digest !== digest) throw Error("Test results changed. Review the release again.")
@@ -402,7 +404,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       } catch (error) {
         previews.delete(author)
         await recover()
-        if (live.revision !== value.revision) throw Error("Publication failed. Your saved draft is still available.",{cause:error})
+        if (live.revision !== value.revision) throw error instanceof Outdated ? error : Error("Publication failed. Your saved draft is still available.",{cause:error})
       }
       return live
     } finally { busy = false }
