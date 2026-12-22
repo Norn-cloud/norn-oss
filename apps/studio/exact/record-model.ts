@@ -363,3 +363,6 @@ export function checkModel(app: AppDesign | CompanyObject): void {
     if (rule.kind && rule.kind !== "condition" && (rule.on === "create" || rule.on === "all")) fail(`model.rules.${rule.key}.on`, "independent review applies only to edits or named workflow steps")
   }
 }
+
+export const readsRight = (locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale)
+export const apart = (text: string, locale: string) => text && readsRight(locale) ? "\u2066" + text + "\u2069" : text

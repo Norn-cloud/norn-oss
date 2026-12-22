@@ -328,13 +328,13 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const fieldOf = (type: string, property: string) => (type ? typed(type) : object)?.fields.find(field => field.key === property)
   const read = (type: string, property: string): Figure | null => {
     const from = !type || type === object.type ? row : far, field = fieldOf(type, property)
-    return from && field ? figure(from.values[property], inner(field.type).kind, currencyIn(field, from.values)) : null
+    return from && field ? figure(from.values[property], inner(field.type).kind, currencyIn(field, from.values), locale) : null
   }
   const secrets = secretsOf(model, object, row, held), locked = secrets.some(item => item.hidden)
   const label = (type: string, property: string) => fieldOf(type, property)?.label ?? ""
   const shown = detailFigure(locked ? undefined : measure, label, read, most => {
     const field = fieldOf("", measure!.kind === "limit" ? measure!.field : "")
-    return field ? figure(most, inner(field.type).kind, currencyIn(field, row.values)) : null
+    return field ? figure(most, inner(field.type).kind, currencyIn(field, row.values), locale) : null
   })
   const pair: DetailSecret[] = secrets.map(item => ({ id: item.spot.property, label: item.field.label, held: item.hidden }))
   const events = traceEvents(row, object.traces, held, (id, from) => personName(id, from.values))

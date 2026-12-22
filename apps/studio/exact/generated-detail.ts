@@ -3,7 +3,7 @@ import { walked, type Measure, type Trace } from "./generated-measures.ts"
 import type { GeneratedAction, GeneratedField, GeneratedObject } from "./generated-model.ts"
 import { timelineData, type TimelineData, type TimelineInput } from "./timeline.ts"
 import { minorUnits, money, recordInitials, type CellRow } from "./work-items.ts"
-import { formatNumber, localDate } from "./record-model.ts"
+import { apart, formatNumber, localDate } from "./record-model.ts"
 
 export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, events: 3, lines: 5, more: 45 } as const
 
@@ -27,10 +27,10 @@ export type Figure = { value: Reading; show: Show }
 const inner = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? inner(type.inner) : type
 const plainNumber: Show = value => formatNumber(value)
 
-export function figure(value: unknown, kind: string, currency: string): Figure {
+export function figure(value: unknown, kind: string, currency: string, locale: string): Figure {
   if (!currency) return { value: typeof value === "number" && Number.isFinite(value) ? value : typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value) ? Number(value) : null, show: plainNumber }
   const minor = kind === "int" ? value === null || value === undefined || value === "" ? undefined : Number(value) : Number(minorUnits(value, currency) ?? NaN)
-  return { value: minor !== undefined && Number.isSafeInteger(minor) ? minor : null, show: amount => money(amount, currency) }
+  return { value: minor !== undefined && Number.isSafeInteger(minor) ? minor : null, show: amount => apart(money(amount, currency), locale) }
 }
 
 const signs: readonly [RegExp, string][] = [[/event|history|log$|step/i, "history"], [/person|people|employee|member|customer|supplier|vendor/i, "people"], [/order|purchase/i, "purchasing"],
@@ -139,8 +139,8 @@ export function detailTrend(object: GeneratedObject, row: CellRow, rows: readonl
   const all = group ? rows.filter(item => item.values[trend.by] === group && currencyOf(item, field) === currency && day(item)).sort((a, b) => day(a) < day(b) ? -1 : day(a) > day(b) ? 1 : a.id < b.id ? -1 : 1) : []
   const at = all.findIndex(item => item.id === row.id), start = Math.max(0, Math.min(at - 6, all.length - 12))
   if (at < 0 || all.length < 3) return null
-  const { show } = figure(0, kind, currency)
-  return { field: field.key, data: trendLine({ points: all.slice(start, start + 12).map(item => ({ id: item.id, label: localDate(day(item).slice(0, 10), locale), value: figure(item.values[field.key], kind, currency).value })), current: row.id, show }) }
+  const { show } = figure(0, kind, currency, locale)
+  return { field: field.key, data: trendLine({ points: all.slice(start, start + 12).map(item => ({ id: item.id, label: localDate(day(item).slice(0, 10), locale), value: figure(item.values[field.key], kind, currency, locale).value })), current: row.id, show }) }
 }
 
 export function detailDates(started: readonly DateInput[], dates: readonly DateInput[], now: string, locale: string): DatesData {
