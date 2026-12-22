@@ -1,7 +1,7 @@
 export type Values = Readonly<Record<string, string>>
 export type Say<K extends string> = (key: K, values?: Values) => string
 
-const isolate = (value: string) => "\u2068" + value + "\u2069"
+export const isolate = (value: string) => "\u2068" + value + "\u2069"
 
 export function fill(text: string, values: Values = {}, wrap: (value: string) => string = value => value) {
   return text.replace(/\{([a-z]+)\}/g, (slot, name: string) => Object.hasOwn(values, name) ? wrap(values[name]!) : slot)

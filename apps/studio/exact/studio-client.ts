@@ -3,16 +3,16 @@ import { accountProfile } from "./dashboard.ts"
 import type { Outcome, StudioPanel } from "./studio-view.ts"
 import { record, type Send } from "./work-session.ts"
 
-type Route = [pin: string, app: string, section: string, item: string]
+type Route = [pin: string, app: string, section: string, item: string, locale?: string]
 
-async function request(send: Send,[pin,app,section,item]: Route, change?: {stamp:string;input:unknown}) {
+async function request(send: Send,[pin,app,section,item,locale=""]: Route, change?: {stamp:string;input:unknown}) {
   const confirm = async () => {
     if (!pin || (await accountProfile(send)).pin !== pin) throw Error("Account changed. Reload to continue.")
   }
   await confirm()
   const session = JSON.parse(pin)[2]
   if (typeof session !== "string" || !session) throw Error("A Studio session is required.")
-  const query = "app=" + encodeURIComponent(app) + "&section=" + encodeURIComponent(section) + "&item=" + encodeURIComponent(item)
+  const query = "app=" + encodeURIComponent(app) + "&section=" + encodeURIComponent(section) + "&item=" + encodeURIComponent(item) + (locale ? "&locale=" + encodeURIComponent(locale) : "")
   const response = await send("/api/studio?" + query,{
     method:change ? "POST" : "GET",cache:"no-store",credentials:"same-origin",redirect:"error",
     headers:{"x-norn-session":session,"content-type":"application/json"},
@@ -35,10 +35,11 @@ export async function studioView(send: Send,...args: Route) {
   return {...view,actionOverview:view.actionOverview ?? null,path:view.path ?? null,cases:view.cases ?? [],starters:view.starters ?? [],releaseGroups:view.releaseGroups ?? [],samples:view.samples ?? [],decisions:view.decisions ?? [],rail:studioNavigation(view.tools)}
 }
 
-export async function studioEdit(send: Send,...args: [...Route,stamp:string,input:unknown]): Promise<Outcome> {
-  const [pin,app,section,item,stamp,input] = args
+export async function studioEdit(send: Send,...args: [pin: string, app: string, section: string, item: string, stamp: string, input: unknown]): Promise<Outcome> {
+  const [pin,app,section,item,stamp,command] = args
+  const {locale,...input} = record(command) ? command : {}
   try {
-    const data = await request(send,[pin,app,section,item],{stamp,input})
+    const data = await request(send,[pin,app,section,item,typeof locale === "string" ? locale : ""],{stamp,input})
     if (data.ok !== true || !Array.isArray(data.lines)) throw Error("Refresh to confirm whether the command completed.")
     return {...data as Outcome,trace:(data as Outcome).trace ?? []}
   } catch (error) {

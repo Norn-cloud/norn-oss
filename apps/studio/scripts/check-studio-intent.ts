@@ -191,7 +191,7 @@ const assignmentWords = {
   en:"Assign the Reviewer duty to Sam across the company.",
   fr:"Attribuer le rôle Reviewer à Sam dans toute l’entreprise.",
   es:"Asignar el rol Reviewer a Sam en toda la empresa.",
-  ar:"إسناد واجب Reviewer إلى Sam على مستوى الشركة.",
+  ar:"إسناد مهمة Reviewer إلى Sam على مستوى الشركة.",
 } as const
 for (const locale of ["en","fr","es","ar"] as const) {
   const intent=studioIntent("people",locale,"Leave requests",terms,assignmentFields)

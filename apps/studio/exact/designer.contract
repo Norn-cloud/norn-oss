@@ -130,6 +130,7 @@ shape StudioPanel
   testing: string
 
 shape StudioCommand
+  locale: string
   command: string
   values: string[]
   digest: string
@@ -246,7 +247,7 @@ component Designer
   derive item = holding ? heldItem : atItem
   derive strayed = holding and (atApp != heldApp or atSection != heldSection or atItem != heldItem)
   derive tool = section != "" ? section : testing != "" ? "test" : ""
-  resource panel = studioView(pin, app, tool, item) as shape StudioPanel else empty()
+  resource panel = studioView(pin, app, tool, item, locale) as shape StudioPanel else empty()
   derive elsewhere = !holding and current(panel) and atSection != "" and (panel.section != atSection or (atApp != "" and panel.app != atApp))
   mutation answer as shape StudioResult then applyAnswer
   derive busy = pending(answer)
@@ -460,7 +461,7 @@ component Designer
     after(600, checkDraftValue)
   action checkDraftValue
     sentRevision = expressionRevision
-    send admission = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command="validate", values=values.map(v => v.value), digest=""))
+    send admission = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(locale=locale, command="validate", values=values.map(v => v.value), digest=""))
   action acceptAdmission
     match admission
       case some(result)
@@ -584,7 +585,7 @@ component Designer
       notice = ""
       output = []
       leaving = false
-      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review)))
+      send answer = studioEdit(pin, panel.app, panel.section, panel.item, panel.stamp, StudioCommand(locale=locale, command=id, values=values.map(v => v.value), digest=(id == "capture" ? observed : panel.review)))
   action applyAnswer
     sending = false
     match answer

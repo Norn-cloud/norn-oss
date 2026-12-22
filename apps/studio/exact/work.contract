@@ -867,6 +867,7 @@ component SourceReview
     inbox: InboxGroup
     pin: string
     retry: action
+  resource writing = exactPage() as shape Writing
   mutation incomingPlan as shape FileResult
   mutation incomingResult as shape FileResult
   derive busy = pending(incomingPlan) or pending(incomingResult)
