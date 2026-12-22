@@ -18,7 +18,7 @@ import { accessChanges } from "./studio-access-map.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
-import { type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, impact, installedPages, scoped } from "./studio-compile.ts"
+import { type RecordMatch, type DefinitionsPlan, type NativeRequest, type Target, type InstalledCatalog, compileProject, impact, installedPages, matchingRecords, scoped } from "./studio-compile.ts"
 import { checkAccessChange, checkBlueprint, rolesOf, initial, blank, type Editor, type LiveVersion, type Person } from "./studio-project.ts"
 
 export type Draft = { base: number; stamp: string; project: Blueprint; saved: boolean }
@@ -47,6 +47,11 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   const pending = db.query<Row,[]>("SELECT revision,content,digest FROM release WHERE active=0 ORDER BY revision DESC LIMIT 1")
   const saved = db.query<DraftRow,[string]>("SELECT base,stamp,content FROM draft WHERE actor=?")
   const previews = new Map<string,Preview>()
+  const comparisons = new Map<string,{stamp:string;matches:RecordMatch[]}>()
+  function recordMatches(actor:string,stamp:string) {
+    const checked=comparisons.get(actor)
+    return checked?.stamp===stamp ? checked.matches : []
+  }
   const results = new Map<string,Map<string,"matched"|"changed"|"unavailable">>()
   const accessHistory = new Map<string,{stamp:string;project:Blueprint}[]>()
   const directory = hash(people)
@@ -284,7 +289,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     if (hash(live.blueprint) === hash(project)) throw Error("Make a change before reviewing a release.")
     checkAccessChange(live.blueprint,project,editor)
     keepPublishedObjects(live.blueprint,project)
-    const compiled = compilation(project)
+    comparisons.delete(editor.id)
+    const compiled = compileProject(dir,target,project,people,matches=>comparisons.set(editor.id,{stamp,matches}))
     const nextReports=reports?.(target,JSON.parse(compiled.artifacts),compiled.receipt,compiled.pages)
     const impactContext=hash([target.id,target.environmentId,editor,session.binding,stamp,live.revision,live.digest,
       live.receipt,live.nativeVersion,live.at,hash(project),hash(compiled.artifacts),compiled.pages,
@@ -389,7 +395,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     return () => { writes--; previews.clear() }
   }
   const reportPages=(roles:string[])=>publishedReports?.select(roles) ?? []
-  return { active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
+  return { recordMatches, matchingRecords:matchingRecords.bind(null,target),
+    active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,
     previousAccess,saveAccess,reviewed:activeReview,revalidate,

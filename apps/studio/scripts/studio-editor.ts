@@ -230,7 +230,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   else if (section === "releases") releases(f,ctx,host)
   else if (section === "declarations") declarations(f,ctx,(draft=project)=>store.compilation(draft))
   else if (section === "test") preview(f,ctx,host)
-  else if (section === "transfer") reuse(f,ctx,app,store.checkAddresses)
+  else if (section === "transfer") reuse(f,ctx,app,store)
   else if (app && section !== "apps") {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,rules:modelRules,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
@@ -257,7 +257,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       ...(section === "workflow" ? [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => ({id:stage,kind:"stage",flag:false})) : []),
       {id:panel.item,kind:"current",flag:false},
     ]
-  } else apps(f,ctx)
+  } else apps(f,ctx,store.recordMatches(editor.id,stamp))
 
   async function submit(expected: string, input: unknown): Promise<Outcome> {
     try { return await apply(expected,input) }
