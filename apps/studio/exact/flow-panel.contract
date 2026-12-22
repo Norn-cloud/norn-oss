@@ -144,7 +144,7 @@ fn stageWord(key: string): string = key.slice(0, 1).toUpperCase() + key.slice(1)
 fn checkText(check: DecisionRow): string = check.id == "duty" ? t("The person has the role: {name}", name=check.requirement) : check.id == "independent" ? t("The person did not create or last change the record") : check.requirement
 fn signWord(id: string): string = id == "present" ? t("has a value") : id == "eq" ? t("is") : id == "ne" ? t("is not") : id == "gt" ? t("is above") : id == "ge" ? t("is at least") : id == "lt" ? t("is below") : t("is at most")
 fn kindOf(terms: StudioTerm[], key: string): string = match first(terms.filter(term => term.id == key and term.kind != "step" and term.kind != "stage")) { case some(term) => term.kind, case none => "text" }
-fn signFits(kind: string, id: string): bool = kind == "int" or id == "eq" or id == "ne" or (kind == "text" and id == "present")
+fn signFits(kind: string, id: string): bool = kind == "link" ? id == "present" : kind == "money" or (kind == "int" and id != "present") or id == "eq" or id == "ne" or ((kind == "text" or kind == "person") and id == "present")
 
 component StepCondition
   props
@@ -175,7 +175,7 @@ component StepCondition
           OptionPicker(items=field.options.filter(o => signFits(kind, o.id)).map(o => PickItem(id=o.id, label=signWord(o.id), note="")), selected=field.value, label=t("Comparison"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("step-" + base + "operator"))
       if sign != "present"
         for field in fields.filter(f => f.key == base + "value") key=field.key
-          ConditionValue(field=field, kind=kind, changeValue=changeValue, busy=busy)
+          ConditionValue(field=field, kind=kind, people=(match first(fields.filter(f => f.key == "try.who.create")) { case some(f) => f.options, case none => [] }), changeValue=changeValue, busy=busy)
       button class=StudioLink press=drop disabled=busy aria-label=t("Remove condition") width=32 min-height=32 padding=0 justify-content="center" flex-shrink=0 testId=("step-" + base + "remove")
         image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
 
@@ -183,6 +183,7 @@ component ConditionValue
   props
     field: StudioInput
     kind: string
+    people: StudioChoice[]
     changeValue: action
     busy: bool
   action choose(id: string)
@@ -191,10 +192,12 @@ component ConditionValue
     column flex=1 min-width=0
       if kind == "bool"
         OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=field.value, label=t("Value"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=choose, tid=("step-" + field.key))
+      else if kind == "person"
+        OptionPicker(items=people.map(o => PickItem(id=("user:" + o.id), label=o.label, note="")), selected=field.value, label=t("Person"), empty=t("Choose a person"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=choose, tid=("studio-field-" + field.key))
       else if kind == "date"
         input class=StudioText appearance="none" type="date" value=field.value input=changeValue(field.index) aria-label=t("Value") disabled=busy testId=("studio-field-" + field.key)
       else
-        input class=StudioText inputmode=(kind == "int" ? "numeric" : "text") value=field.value input=changeValue(field.index) aria-label=t("Value") disabled=busy testId=("studio-field-" + field.key)
+        input class=StudioText inputmode=(kind == "int" ? "numeric" : "text") placeholder=(kind == "money" ? t("Amount") : "") value=field.value input=changeValue(field.index) aria-label=t("Value") disabled=busy testId=("studio-field-" + field.key)
 
 component RunPanel
   props
@@ -219,7 +222,7 @@ component RunPanel
         for field in fields.filter(f => f.key == "try.through") key=field.key
           FlowField(field=field, label=t("Run through"), choices=field.options, typed=false, empty="", changeValue=changeValue, busy=busy)
         for field in fields.filter(f => f.key.startsWith("try.value.")) key=field.key
-          FlowField(field=field, label=field.label, choices=field.options.map(o => StudioChoice(o, label=(o.id == "true" ? t("Yes") : t("No")))), typed=false, empty=field.hint, changeValue=changeValue, busy=busy)
+          FlowField(field=field, label=field.label, choices=field.options.map(o => StudioChoice(o, label=(o.id == "true" ? t("Yes") : o.id == "false" ? t("No") : o.id == "" ? t("No one") : o.label))), typed=false, empty=field.hint, changeValue=changeValue, busy=busy)
       row gap="space.md" align-items="center" flex-wrap="wrap"
         button class=StudioPress press=run("trace") disabled=busy background-color="action.fill" color="action.text" testId="flow-run-start"
           text (running ? t("Running…") : t("Run"))

@@ -10,6 +10,7 @@ shape LayoutField
   required: bool
 
 shape LayoutCondition
+  other: bool
   field: string
   operator: string
   value: string

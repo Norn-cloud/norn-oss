@@ -478,7 +478,8 @@ component Designer
   resource sentence = studioIntent(panel.section, locale, title, panel.terms, values, panel.vocabulary) when current(panel) and hasIntent as shape StudioIntent else empty()
   derive blockKind = match first(values.filter(f => f.key == "kind")) { case some(f) => f.value, case none => "" }
   derive blockFields = values.filter(f => (f.key != "field" or blockKind != "instruction") and (f.key != "stage" or (blockKind != "instruction" and blockKind != "field")) and (f.key != "text" or blockKind == "instruction"))
-  derive shown = panel.section == "access" ? [] : hasIntent ? sentence.fields : panel.section == "blocks" ? blockFields : values
+  derive modelFields = values.filter(f => (f.key != "currency" or blockKind == "money") and ((f.key != "target" and f.key != "amount") or blockKind == "link"))
+  derive shown = panel.section == "access" ? [] : panel.section == "model" and !ontology ? modelFields : hasIntent ? sentence.fields : panel.section == "blocks" ? blockFields : values
   derive onField = faulty != "" and error and (panel.section == "rules" ? faulty == "label" : flowing ? ["label", "from", "to", "role"].includes(faulty) : ruling ? faulty == "message" : shown.filter(f => f.key == faulty).length > 0)
   derive displayed = onField ? shown.map(f => StudioInput(f, hint=(f.key == faulty ? "! " + notice : f.hint))) : shown
   derive amountRule = panel.section == "rules" and panel.terms.filter(t => t.kind == "money").length > 0

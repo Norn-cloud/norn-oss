@@ -1,16 +1,18 @@
-import { enforcedRules } from "../exact/record-model.ts"
+import { enforcedRules, holdsForRecord, matchesRecord, namesPerson } from "../exact/record-model.ts"
+import { isTyped, typedSamples } from "../exact/record-fields.ts"
 import type { AppDesign, AppField, AppRule, AppStep, Comparison } from "../exact/blueprint.ts"
-import { matchesRecord } from "../exact/records.ts"
 
 type SampleValue = string | number | boolean
 type Values = Record<string,SampleValue>
 type Condition = boolean | undefined
+const given = (field: AppField,values: Record<string,unknown>) => values[field.key]
 const against = (rule: AppRule) => !rule.kind || rule.kind === "condition" ? [rule,...rule.conditions ?? []] : []
 const all = (values: Condition[]) => values.includes(false) ? false : values.includes(undefined) ? undefined : true
 const any = (values: Condition[]) => values.includes(true) ? true : values.includes(undefined) ? undefined : false
 
 function domain(field: AppField, checks: Comparison[]): SampleValue[] {
-  const values = new Set(checks.filter(c => c.field === field.key && c.operator !== "present").map(c => c.value))
+  const values = new Set(checks.filter(c => c.field === field.key && c.operator !== "present" && !c.other).map(c => c.value))
+  const paired = checks.some(c => c.other && (c.field === field.key || c.value === field.key))
   if (field.kind === "bool") return [false,true]
   if (field.kind === "int") {
     const candidates = new Set<number>()
@@ -26,24 +28,27 @@ function domain(field: AppField, checks: Comparison[]): SampleValue[] {
   if (field.kind === "date") {
     let day = Date.UTC(2026,0,15)
     while (values.has(new Date(day).toISOString().slice(0,10))) day += 86_400_000
-    return [...values,new Date(day).toISOString().slice(0,10)]
+    return [...values,new Date(day).toISOString().slice(0,10),...(paired ? [new Date(day + 86_400_000).toISOString().slice(0,10)] : [])]
   }
+  if (isTyped(field)) return typedSamples(field,[...values])
   let sample = "Sample"
   let suffix = 1
   while (values.has(sample)) sample = "Sample " + suffix++
-  return [sample,...values,...(field.required ? [] : [""])]
+  return [sample,...(paired ? [sample + " B"] : []),...values,...(field.required ? [] : [""])]
 }
 
 export type ExampleGoal = { selectedWhen?: "match" | "miss" }
 
-export function sampleValues(app: AppDesign, actions: string[], selected?: AppRule, refuse = false, goal: ExampleGoal = {}) {
+export function sampleValues(app: AppDesign, actions: string[], selected?: AppRule, refuse = false, goal: ExampleGoal = {}, people: Readonly<Record<string,string>> = {}) {
   const fields = app.model.fields
   const rules = enforcedRules(app.model).filter(r => r.on === "all" || actions.includes(r.on))
   if (selected && (selected.on === "all" || actions.includes(selected.on)) && !rules.some(rule => rule.key === selected.key)) rules.push(selected)
   const required = app.model.steps.filter(s => actions.includes(s.key)).flatMap(s => s.when ?? [])
   const comparisons = [...required,...rules.flatMap(rule => [...against(rule),...rule.when ?? []])]
   const values: Values = Object.create(null)
-  const accepts = (test: Comparison) => Object.hasOwn(values,test.field) ? matchesRecord(fields,values,test) : undefined
+  const known = (test: Comparison) => Object.hasOwn(values,test.field) && (!test.other || Object.hasOwn(values,test.value))
+  const accepts = (test: Comparison) => known(test) ? matchesRecord(fields,values,test,given) : undefined
+  const meets = (test: Comparison) => known(test) ? holdsForRecord(fields,values,test,given) : undefined
   function possible() {
     if (required.some(test => accepts(test) === false)) return false
     const applicability = selected?.when?.map(accepts) ?? []
@@ -55,13 +60,13 @@ export function sampleValues(app: AppDesign, actions: string[], selected?: AppRu
       if (!tests.length) continue
       const enabled = all((rule.when ?? []).map(accepts))
       if (enabled !== true) continue
-      const ok = (rule.combine === "any" ? any : all)(tests.map(accepts))
+      const ok = (rule.combine === "any" ? any : all)(tests.map(meets))
       if (ok !== undefined && ok === (refuse && selected?.key === rule.key)) return false
     }
     return true
   }
   const inputs = fields.map(field => ({
-    field,candidates:domain(field,comparisons),priority:comparisons.filter(c => c.field === field.key).length,
+    field,candidates:people[field.key] === undefined ? domain(field,comparisons) : [people[field.key]!],priority:comparisons.filter(c => c.field === field.key || (c.other && c.value === field.key)).length,
   })).sort((a,b) => b.priority - a.priority)
   let budget = 8192
   function choose(i: number): boolean {
@@ -104,7 +109,9 @@ export function pathTo(app: AppDesign, target?: AppStep): AppStep[] {
   return longest
 }
 
-export function exclusions(app: AppDesign, action: string, inputs: Record<string,string>, author: string, editor: string) {
+export const namedPeople = (app: AppDesign, actions: string[]) => [...new Set(enforcedRules(app.model).filter(rule => namesPerson(rule) && (rule.on === "all" || actions.includes(rule.on))).map(rule => rule.field))]
+
+export function exclusions(app: AppDesign, action: string, inputs: Record<string,string>, author: string, editor: string, people: readonly string[] = []) {
   const values = Object.fromEntries(app.model.fields.map(field => [field.key,
     field.kind === "int" ? Number(inputs[field.key]) : field.kind === "bool" ? inputs[field.key] === "true" : inputs[field.key]]))
   const denied = new Set<string>()
@@ -113,7 +120,11 @@ export function exclusions(app: AppDesign, action: string, inputs: Record<string
     denied.add(editor)
   }
   for (const rule of enforcedRules(app.model)) {
-    if (rule.on !== action || rule.when?.some(c => !matchesRecord(app.model.fields,values,c))) continue
+    if ((rule.on !== action && !(rule.on === "all" && namesPerson(rule))) || rule.when?.some(c => !matchesRecord(app.model.fields,values,c,given))) continue
+    if (namesPerson(rule)) {
+      for (const person of people) if (("user:" + person === values[rule.field]) === (rule.kind === "different_person")) denied.add(person)
+      continue
+    }
     if (rule.kind === "different_creator" || rule.kind === "different_both") denied.add(author)
     if (rule.kind === "different_updater" || rule.kind === "different_both") denied.add(editor)
   }

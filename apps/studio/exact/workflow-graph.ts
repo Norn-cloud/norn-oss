@@ -1,13 +1,12 @@
 import type { AppDesign, AppStep, Comparison } from "./blueprint.ts"
 import { fact, link, pill, type GraphCard, type GraphFact, type GraphFork, type GraphInput, type GraphLink } from "./graph.ts"
-import { stageLabel } from "./record-model.ts"
+import { conditionValue, stageLabel } from "./record-model.ts"
 
 const symbols: Record<Comparison["operator"], string> = { eq: "=", ne: "≠", gt: ">", ge: "≥", lt: "<", le: "≤", present: "≠ ∅" }
 
 export function clause(app: AppDesign, test: Comparison) {
   const field = app.model.fields.find(item => item.key === test.field)
-  const value = field?.kind === "bool" ? (test.value === "true" ? "Yes" : "No") : test.value
-  return [field?.label ?? stageLabel(test.field), symbols[test.operator], test.operator === "present" ? "" : value].filter(Boolean).join(" ")
+  return [field?.label ?? stageLabel(test.field), symbols[test.operator], conditionValue(app.model.fields, test)].filter(Boolean).join(" ")
 }
 
 function facts(app: AppDesign, step?: AppStep): GraphFact[] {

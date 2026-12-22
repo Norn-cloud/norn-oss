@@ -1,9 +1,9 @@
 import type { PageBlock } from "../exact/blueprint.ts"
-import { checkBlocks } from "../exact/record-blocks.ts"
+import { canTotal, checkBlocks } from "../exact/record-blocks.ts"
 import { choice, entry, fieldValue, stableKey, type Active, type Form, type Values } from "./studio-form.ts"
 
 const kinds = [choice("instruction","Instruction"),choice("field","Selected record field"),
-  choice("total","Total whole number field"),choice("count","Record count"),choice("list","Field values")]
+  choice("total","Total of a number or amount"),choice("count","Record count"),choice("list","Field values")]
 const stages = ({app}: Active) => [...new Set(["",app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])]
   .map(stage => choice(stage,stage || "All stages"))
 const controls = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/
@@ -15,7 +15,7 @@ function saveKey(values: Values, before?: PageBlock) {
 export function blocks(f: Form, ctx: Active) {
   const {app} = ctx
   const saved = app.blocks ?? (app.blocks = [])
-  const addItems = ["field","count","list","instruction",...(app.model.fields.some(field => field.kind === "int") ? ["total"] : [])]
+  const addItems = ["field","count","list","instruction",...(app.model.fields.some(canTotal) ? ["total"] : [])]
   const selected = f.list("Page blocks","Add instructions and record summaries to shape the app around the work people do.","Blocks",[
     ...saved.map(block => entry(block.key,block.label,block.kind,block.stage || "All stages")),
     entry("+","+ Add block"),
@@ -29,7 +29,7 @@ export function blocks(f: Form, ctx: Active) {
   const kind = (block?.kind ?? quickKind) || "field"
   f.select("kind","Type",kinds,kind)
   const fields = [choice("",kind === "count" ? "No field filter" : "Choose a field"),...app.model.fields.map(field => choice(field.key,field.label))]
-  const candidate = kind === "total" ? app.model.fields.find(field => field.kind === "int") : app.model.fields[0]
+  const candidate = kind === "total" ? app.model.fields.find(canTotal) : app.model.fields[0]
   f.select("field","Field",fields,block?.field ?? (kind === "count" || kind === "instruction" ? "" : candidate?.key))
   f.select("stage","Stage",stages(ctx),block?.stage ?? "")
   f.field("text","Instruction text",block?.text ?? (quickKind === "instruction" ? "A concise instruction for this team." : ""),[],"Used by the Instruction block.")
@@ -42,8 +42,8 @@ export function blocks(f: Form, ctx: Active) {
     }
     if (!next.label.trim() || next.label.length > 80 || controls.test(next.label) ||
         next.text.length > 240 || controls.test(next.text)) throw Error("Use a short label and text without control characters.")
-    if (next.kind === "total" && app.model.fields.find(field => field.key === next.field)?.kind !== "int")
-      throw Error("Choose a whole-number field for the total.")
+    if (next.kind === "total" && !canTotal(app.model.fields.find(field => field.key === next.field)))
+      throw Error("Choose a whole number or money field for the total.")
     const candidate = [...saved]
     if (block) candidate[saved.indexOf(block)] = next
     else candidate.push(next)

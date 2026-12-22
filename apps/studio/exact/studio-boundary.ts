@@ -10,13 +10,13 @@ const Whole = Schema.Number.check(Schema.makeFilter<number>(Number.isSafeInteger
 const Decimal = Text.check(Schema.isPattern(/^-?(0|[1-9]\d*)(\.\d+)?$/))
 const Digest = Text.check(Schema.isPattern(/^[a-f0-9]{64}$/))
 const Version = Schema.Number.check(Schema.isInt(),Schema.isGreaterThan(0))
-const Kind = Schema.Literals(["text","int","bool","enum","date","instant","decimal","currency"])
+const Kind = Schema.Literals(["text","int","bool","enum","date","instant","decimal","currency","list"])
 const Scope = Schema.Literals(["record","setup","import"])
 const Destination = Schema.Literals(["record","queue"])
 export const WorkBindingSchema = Schema.Struct({
   action:Text,scope:Scope,after:Destination,
   ids:Schema.Array(Name).check(Schema.isMinLength(1),Schema.isMaxLength(32)),roles:Names.check(Schema.isMinLength(1)),
-  inputs:Schema.Array(Schema.Struct({name:Name,kind:Kind})),
+  inputs:Schema.Array(Schema.Struct({name:Name,kind:Kind,optional:Schema.optionalKey(Schema.Boolean)})),
 })
 const pageFields = {
   id:Text,title:Text,accent:Schema.Literals(["indigo","amber","emerald","violet"]),
@@ -36,16 +36,16 @@ export type WorkBinding = Mutable<typeof WorkBindingSchema.Type>
 export type WorkScope = typeof Scope.Type
 export type WorkDestination = typeof Destination.Type
 export const WorkCommandSchema = Schema.Struct({
-  action:Text,ids:Schema.Record(Text,Target),input:Schema.Record(Text,Schema.Union([Text,Whole,Schema.Boolean])),
+  action:Text,ids:Schema.Record(Text,Target),input:Schema.Record(Text,Schema.Union([Text,Whole,Schema.Boolean,Schema.Null,Names])),
 })
 export type WorkCommand = Mutable<typeof WorkCommandSchema.Type>
-const inputs = {text:Text,int:Whole,bool:Schema.Boolean,enum:Text,date:Text,instant:Text,decimal:Decimal,currency:Text}
+const inputs = {text:Text,int:Whole,bool:Schema.Boolean,enum:Text,date:Text,instant:Text,decimal:Decimal,currency:Text,list:Names}
 const emptyInput = Schema.Record(Text,Schema.Never)
 export function boundCommandSchema(binding:WorkBinding) {
   return Schema.Struct({
     action:Schema.Literal(binding.action),
     ids:Schema.Struct(Object.fromEntries(binding.ids.map(id=>[id,Target]))),
-    input:binding.inputs.length ? Schema.Struct(Object.fromEntries(binding.inputs.map(({name,kind})=>[name,inputs[kind]]))) : emptyInput,
+    input:binding.inputs.length ? Schema.Struct(Object.fromEntries(binding.inputs.map(({name,kind,optional})=>[name,optional ? Schema.Union([inputs[kind],Schema.Null]) : inputs[kind]]))) : emptyInput,
   })
 }
 const {outbound:_outbound,scenario:_scenario,sampleCsv:_sample,vocabulary:_words,examples:_examples,...publicFields} = AppProjectionSchema.fields

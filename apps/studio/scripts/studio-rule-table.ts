@@ -1,9 +1,10 @@
 import type { AppDesign, ScenarioAction } from "../exact/blueprint.ts"
 import { fieldMeasures } from "../exact/formula.ts"
-import { checkedPart, reviewRows, rowRule, ruleBench, ruleRow, usedMeasures, type RuleExample, type RulePerson, type RuleRow, type RuleSheet } from "../exact/rule-table.ts"
+import { actorOf } from "./studio-scenario.ts"
+import { checkedPart, reviewRows, rowRule, ruleBench, rulePerson, ruleRow, usedMeasures, type RuleExample, type RulePerson, type RuleRow, type RuleSheet } from "../exact/rule-table.ts"
 import { pathTo } from "./studio-examples.ts"
-import { choice, entry, fieldValue, stableKey, option, yesNo, type Active, type Form, type Values } from "./studio-form.ts"
-import { casesFor, expectation, keepCase, participants, replayCases, startingPeople, startingValues, type RecordCase } from "./studio-flow.ts"
+import { choice, entry, fieldValue, stableKey, option, type Active, type Form, type Values } from "./studio-form.ts"
+import { casesFor, expectation, keepCase, participants, replayCases, sampleField, startingPeople, startingValues, type RecordCase } from "./studio-flow.ts"
 import { emptyMessage, FormRefusal } from "./studio-form-errors.ts"
 import { tryPastRecords, type ReadPast } from "./studio-past-records.ts"
 import { observeCases } from "./studio-trace.ts"
@@ -26,12 +27,9 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
   for (const key of ["row", "column", "part", "operator", "value", "other"]) f.field("edit." + key, key)
   f.field("edit.label", "Refusal message")
   const people = ctx.people.map(person => choice(person.id, person.name))
-  const values = startingValues(app, ["create"]), who = startingPeople(ctx, undefined)
+  const values = startingValues(ctx, ["create"]), who = startingPeople(ctx, undefined)
   f.select("try.action", "Action", actions.slice(1), rules.find(rule => rule.key === f.panel.item && rule.on !== "all")?.on ?? "create")
-  for (const field of fields) {
-    if (field.kind === "bool") f.select("try.value." + field.key, field.label, yesNo.map(({ id, label }) => choice(id === "yes" ? "true" : "false", label)), values[field.key])
-    else f.field("try.value." + field.key, field.label, values[field.key])
-  }
+  for (const field of fields) sampleField(f, ctx.people, "try.value." + field.key, field, values[field.key]!)
   if (people.length) {
     f.select("try.who.create", "Create", people, who("create"))
     f.select("try.who.edit", "Edit", people, startingPeople(ctx, undefined)("edit", app.model.roles.find(role => role.edit)?.key))
@@ -51,9 +49,15 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
     if (!example) return []
     const same = example.people.creator || example.people.updater ? both(example.action) ?? who("create") : undefined
     const before = example.people.updater && !example.people.creator ? pathFor(app, example.action).at(-2) ?? "create" : "create"
+    const role = example.action === "edit" ? app.model.roles.find(item => item.edit)?.key : steps.find(step => step.key === example.action)?.role
+    const acting = same ?? who(example.action, role), other = ctx.people.find(person => person.id !== acting)?.id
+    const answered = (key: string, value: string) => {
+      if (value === rulePerson) return actorOf(acting)
+      return value && fields.find(field => field.key === key)?.kind === "person" && !ctx.people.some(person => actorOf(person.id) === value) ? (other ? actorOf(other) : "") : value
+    }
     return inputs({
-      "try.action": example.action, ...Object.fromEntries(Object.entries(example.record).map(([key, value]) => ["try.value." + key, String(value)])),
-      ...(same ? { ["try.who." + before]: same, ["try.who." + example.action]: same } : {}),
+      "try.action": example.action, ...Object.fromEntries(Object.entries(example.record).map(([key, value]) => ["try.value." + key, answered(key, String(value))])),
+      ...(same ? { ["try.who." + before]: same } : {}), ["try.who." + example.action]: acting,
     })
   }
   const caseInputs = (test: ScenarioAction[]) => {
@@ -64,7 +68,7 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
     })
   }
   const sheet: RuleSheet = {
-    rows, fields: measures, measures: [...new Set([...measures.map(field => field.key), ...usedMeasures(rows)])].map(bench.measure), actions, source: false, origins: [], locked: [],
+    rows, fields: measures, measures: [...new Set([...measures.map(field => field.key), ...usedMeasures(rows)])].map(bench.measure), actions, members: ctx.people.map(person => choice(actorOf(person.id), person.name)), source: false, origins: [], locked: [],
     paths: actions.slice(1).map(action => ({ action: action.id, steps: pathFor(app, action.id) })),
     complete: report.complete, findings: report.findings, gaps: report.gaps, blocked: report.blocked,
     samples: rows.map(row => ({ row: row.key, refused: sample(report.refused[row.key]), passed: sample(report.passed[row.key]) })),
@@ -84,7 +88,19 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
     return { message: "" }
   }
   const condition = (v: Values) => checkedPart(measures, { field: fieldValue(v, "edit.column"), operator: fieldValue(v, "edit.operator"), value: fieldValue(v, "edit.value"), other: v["edit.other"] === "true" })
+  const personal = (v: Values): RulePerson | undefined => {
+    const sign = fieldValue(v, "edit.operator")
+    if (sign !== "acting" && sign !== "others") return undefined
+    const field = fields.find(field => field.key === v["edit.column"] && field.kind === "person")
+    if (!field) throw Error("Choose a person field for this check.")
+    return `${sign === "acting" ? "not" : "only"}:${field.key}`
+  }
   f.action("cell", "Save condition", v => change(v, row => {
+    const person = personal(v)
+    if (person) {
+      if (row.person && row.person !== person) throw Error("This rule already checks a person. Add another rule for a second check.")
+      return { ...row, person, parts: row.parts.filter(part => part.id !== v["edit.part"]) }
+    }
     const part = condition(v), known = row.parts.findIndex(item => item.id === v["edit.part"])
     if (known < 0) row.parts.push({ id: "new", need: row.either, ...part })
     else row.parts[known] = { ...row.parts[known]!, ...part }
@@ -110,7 +126,8 @@ export function ruleTable(f: Form, ctx: Active, record: RecordCase, readPast: Re
     const on = fieldValue(v, "edit.row")
     if (!actions.some(action => action.id === on)) throw Error("Choose when this rule applies.")
     const key = freeKey(app, label)
-    rules.push(rowRule({ key, label, on, person: "", either: false, off: false, parts: [{ id: "new", need: false, ...condition(v) }] }))
+    const person = personal(v)
+    rules.push(rowRule({ key, label, on, person: person ?? "", either: false, off: false, parts: person ? [] : [{ id: "new", need: false, ...condition(v) }] }))
     return { item: key, message: "" }
   })
   f.action("move", "Move rule", v => {

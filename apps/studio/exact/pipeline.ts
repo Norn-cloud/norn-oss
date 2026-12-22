@@ -4,7 +4,8 @@ import { financeContext } from "./finance-adapter.ts"
 import type { AppDesign, AppField, DataPipeline, DataStep, FieldMap } from "./blueprint.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
 import type { CellRow, Command, ImportRow, WorkContext } from "./work-items.ts"
-import { appComparison, conditionMatches, isRecordDate, isRecordInteger, recordTextFits } from "./record-model.ts"
+import { appComparison, displayValue, isRecordDate, isRecordInteger, matchesRecord, recordTextFits } from "./record-model.ts"
+import { fieldEntry, fieldGap, isTyped, sameStored, storedValue, type FieldInput } from "./record-fields.ts"
 
 const MAX_BYTES = 262144
 export const MAX_ROWS = 250
@@ -130,13 +131,13 @@ function applySteps(steps: DataStep[], currentValues: { field: string; value: st
       let failedCondition = ""
       let applies = true
       for (const condition of step.when) {
-        const field=modelFields?.get(condition.field)
-        const value=values.get(condition.field) ?? ""
-        if (!field || (value.trim() === "" ? field.required || field.kind === "date" : !validValue(field,value))) {
-          failedCondition=`cannot evaluate because ${field?.label ?? condition.field} is not a valid ${field ? typeName(field.kind) : "field value"}`
+        const checked=[condition.field,...(condition.other ? [condition.value] : [])].map(key=>({key,field:modelFields?.get(key),value:values.get(key) ?? ""}))
+        const invalid=checked.find(({field,value})=>!field || (value.trim() === "" ? field.required || field.kind === "date" : !validValue(field,value)))
+        if (invalid) {
+          failedCondition=`cannot evaluate because ${invalid.field?.label ?? invalid.key} is not a valid ${invalid.field ? typeName(invalid.field.kind) : "field value"}`
           break
         }
-        if (!conditionMatches(wireType(field,value),field,condition)) applies=false
+        if (!matchesRecord([...modelFields!.values()],Object.fromEntries(checked.map(({key,field,value})=>[key,wireType(field!,value)])),condition,(field,row)=>row[field.key])) applies=false
       }
       if (failedCondition) {
         const message=`Step “${step.label}” ${failedCondition}.`
@@ -202,7 +203,7 @@ export function checkPipeline(app: AppDesign): void {
       throw Error("Define the record fields and at least one role before connecting a file.")
     for (const field of app.model.fields) {
       if (!validName(field.key) || keys.has(field.key) || typeof field.label !== "string" ||
-          !field.label.trim() || field.label.length > 120 || !["text", "int", "bool", "date"].includes(field.kind) ||
+          !field.label.trim() || field.label.length > 120 || !["text", "int", "bool", "date", "money", "person", "link"].includes(field.kind) ||
           typeof field.required !== "boolean") throw Error("Every record field needs a unique key, label, type, and required setting.")
       keys.add(field.key)
     }
@@ -302,7 +303,7 @@ function mappingForRow(app: AppDesign, headers: string[], cells: string[], line:
         if (field.required || field.kind === "date") errors.push("“" + field.label + "” is required.")
         continue
       }
-      if (!validValue(field, value)) errors.push("“" + field.label + "” must be a valid " + typeName(field.kind) + ".")
+      if (!validValue(field, value)) errors.push(invalidValue(field,value))
     }
   }
   return { line, key, values: stepped.values, mappedValues, mappings, steps:stepped.trace, error: [stepped.error, ...errors].filter(Boolean).join(" "),
@@ -310,10 +311,13 @@ function mappingForRow(app: AppDesign, headers: string[], cells: string[], line:
 }
 
 function typeName(kind: AppField["kind"]) {
-  return kind === "int" ? "whole number" : kind === "bool" ? "true or false" : kind
+  return kind === "int" ? "whole number" : kind === "bool" ? "true or false" : kind === "money" ? "amount" : kind === "link" ? "linked record" : kind
 }
 
+const invalidValue = (field: AppField, value: string) => isTyped(field) ? fieldGap(field,value) + "." : "“" + field.label + "” must be a valid " + typeName(field.kind) + "."
+
 function validValue(field: AppField, value: string) {
+  if (isTyped(field)) return !fieldGap(field,value)
   if (field.kind === "text") return recordTextFits(value)
   if (field.kind === "int") return isRecordInteger(value)
   if (field.kind === "bool") return value === "true" || value === "false"
@@ -434,12 +438,12 @@ async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow
   const existing = destination ?? await context.read(namespace + ".Record")
   const byReference = new Map(existing.flatMap(row => typeof row.values.reference === "string"
     ? [[row.values.reference, row] as const] : []))
-  const accepted = new Map<string, Record<string, string | number | boolean>>()
+  const accepted = new Map<string, Record<string, FieldInput>>()
   for (const row of rows) {
     if (row.status !== "Pending") continue
     const preview = previews.find(item => item.line === row.line)!
     const fields = app.model.fields
-    const input: Record<string, string | number | boolean> = { reference: preview.key }
+    const input: Record<string, FieldInput> = { reference: preview.key }
     let invalid = ""
     for (const field of fields) {
       const text = preview.values.find(item => item.field === field.key)?.value
@@ -447,11 +451,11 @@ async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow
       if (value.trim() === "" && (field.required || field.kind === "date")) {
         invalid = "“" + field.label + "” is required."; break
       }
-      if (value.trim() !== "" && !validValue(field, value)) { invalid = "“" + field.label + "” must be a valid " + typeName(field.kind) + "."; break }
-      input[field.key] = wireType(field, value)
+      if (value.trim() !== "" && !validValue(field, value)) { invalid = invalidValue(field,value); break }
+      Object.assign(input,isTyped(field) ? fieldEntry(field,value) : { [field.key]: wireType(field,value) })
     }
     if (invalid) { row.status = "Held"; row.reason = invalid; continue }
-    row.detail=fields.map(field=>field.label+" · "+(input[field.key]===""?"—":String(input[field.key]))).join("\n")
+    row.detail=fields.map(field=>field.label+" · "+((isTyped(field) ? displayValue(field,storedValue(field,input)) : String(input[field.key])) || "—")).join("\n")
     const repeated = accepted.get(preview.key)
     if (repeated) {
       const same = JSON.stringify(repeated) === JSON.stringify(input)
@@ -462,9 +466,7 @@ async function planRecords(app:AppDesign,context:WorkContext,previews:PreviewRow
     }
     const current = byReference.get(preview.key)
     if (current) {
-      const same = Object.entries(input).every(([key, value]) => current.values[key] === value) &&
-        Object.keys(current.values).filter(key => app.model.fields.some(field => field.key === key) && !(key in input))
-          .every(key => current.values[key] === "" || current.values[key] === undefined || current.values[key] === null)
+      const same = fields.every(field => isTyped(field) ? sameStored(field,current.values,input) : current.values[field.key] === input[field.key])
       row.status = same ? "Unchanged" : "Held"
       row.recordCheck = same ? "existing" : "conflict"
       row.reason = same ? "This record is already in the workspace." : "This key already exists with different values."
@@ -496,8 +498,9 @@ export async function planFeed(app: AppDesign, source: AppDesign, selected: Cell
     if (row.id !== row.values.reference || !Number.isSafeInteger(row.version) || row.version < 1)
       throw Error("Invalid record identity")
     const cells = columns.map(key => {
-      const value = row.values[key!]
-      if (!Object.hasOwn(row.values,key!) || !["string","boolean","number"].includes(typeof value))
+      const field = source.model.fields.find(item => item.key === key && isTyped(item))
+      const value = field ? storedValue(field,row.values) : row.values[key!]
+      if ((!field && !Object.hasOwn(row.values,key!)) || (field?.required && value === "") || !["string","boolean","number"].includes(typeof value))
         throw Error("Unavailable source field")
       return String(value)
     })

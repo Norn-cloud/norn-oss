@@ -169,6 +169,8 @@ export function checkBlueprint(blueprint: Blueprint, people: Person[], publishin
       if (object.nativeLabel && !object.model.fields.some(f=>f.key===object.nativeLabel && f.kind==="text"))
         throw Error("Keep the original catalog label field while it identifies stored records.")
       checkModel(object)
+      for (const field of object.model.fields) if (field.kind==="link" && !objects.some(peer=>peer.kind==="records" && peer.source===field.target))
+        throw Error(object.name+" · "+field.label+" links to a record type that is not in this workspace. Choose another record type or remove the field.")
     } else {
       if (object.source!==pack(object.kind).namespace || object.nativeLabel || object.history || object.model.fields.length ||
           object.model.roles.length || object.model.steps.length || object.model.initial)

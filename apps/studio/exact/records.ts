@@ -1,7 +1,9 @@
 import type { AppDesign, AppField, AppStep, Comparison, CompanyObject } from "./blueprint.ts"
-import { checkModel, isRecordDate, isRecordInteger, recordTextFits, conditionMatches, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
+import { checkModel, isRecordDate, isRecordInteger, recordTextFits, displayValue, enforcedRules, fieldValue, formatInstant, formatNumber, matchesRecord, namesPerson, progressForRecord, recordDisplayFields, recordHighlights, recordTitle, recordTypeLabel, stageLabel } from "./record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "./blueprint.ts"
-import type { Command, Fact, Offer, WorkAdapter, WorkContext, WorkItem } from "./work-items.ts"
+import { amountEntry, amountOf, currencies, currencyKey, fieldEntry, fieldGap, fieldParts, isTyped, linkKey, moneyLimit, splitAmount, storedValue, type FieldInput, type FieldNames } from "./record-fields.ts"
+import { fieldError, numeral } from "./work-form.ts"
+import { currencyDigits, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type WorkAdapter, type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem } from "./work-items.ts"
 import type { WorkBinding, WorkPage } from "./work-pages.ts"
 import type { LimitText } from "./rule-limits.ts"
 
@@ -37,19 +39,57 @@ function modelFields(app: AppDesign) {
   return app.model.fields
 }
 
-function fieldInputs(fields: AppField[], values: Record<string, unknown> = {}) {
-  return fields.map(field => ({ key: field.key, label: field.label, kind: field.kind, required: field.required,
-    value: Object.hasOwn(values, field.key) ? fieldValue(field, values[field.key]) : blankValue(field) }))
+type Choices = { people: readonly WorkFieldOption[]; records: ReadonlyMap<string, readonly WorkFieldOption[]>; currencies: WorkFieldOption[]; names: FieldNames }
+
+const withCurrent = (options: readonly WorkFieldOption[], ids: readonly string[], name: (id: string) => string) =>
+  [...options, ...ids.filter(id => id && !options.some(option => option.id === id)).map(id => ({ id, label: name(id) }))]
+
+function typedInputs(field: AppField, values: Record<string, unknown>, choices: Choices): WorkFormField[] {
+  const { key, label, required } = field, stored = storedValue(field, values), value = typeof stored === "string" ? stored : ""
+  if (field.kind === "money") {
+    const { amount, currency } = amountEntry(field, value)
+    if (field.currency) return [{ key, label, kind: "money", required, value: amount, unit: field.currency }]
+    return [{ key, label, kind: "money", required, value: amount, unitFrom: currencyKey(field) },
+      { key: currencyKey(field), label: label + " · currency", kind: "reference", code: "currency", required, value: currency, options: withCurrent(choices.currencies, [currency], id => id) }]
+  }
+  if (field.kind === "person") return [{ key, label, kind: "reference", code: "member", required, value, options: withCurrent(choices.people, [value], id => displayValue(field, id, choices.names)) }]
+  const name = (id: string) => choices.names.link?.(field.target!, id) || id
+  return [{ key: linkKey(field), label, kind: field.many ? "references" : "reference", code: "linked", required, value,
+    options: withCurrent(choices.records.get(field.target!) ?? [], value.split(","), name) }]
 }
 
-function inputRecord(fields: AppField[], answers: Record<string, string>) {
-  const known = new Set(fields.map(field => field.key))
+function fieldInputs(fields: AppField[], choices: Choices, values: Record<string, unknown> = {}): WorkFormField[] {
+  return fields.flatMap((field): WorkFormField[] => isTyped(field) ? typedInputs(field, values, choices)
+    : [{ key: field.key, label: field.label, kind: field.kind as "text" | "int" | "bool" | "date", required: field.required,
+      value: Object.hasOwn(values, field.key) ? fieldValue(field, values[field.key]) : blankValue(field) }])
+}
+
+function answered(field: AppField, answers: Record<string, string>) {
+  const answer = (key: string) => answers[key]?.trim() ?? ""
+  if (field.kind !== "money") return answer(field.kind === "link" ? linkKey(field) : field.key)
+  const amount = numeral(answer(field.key)), currency = answer(currencyKey(field))
+  return amount && !field.currency && currency ? amount + " " + currency : amount
+}
+
+function typedEntry(field: AppField, text: string): Record<string, FieldInput> {
+  if (!fieldGap(field, text)) return fieldEntry(field, text)
+  if (field.kind !== "money") throw fieldError("choose", field.label)
+  const parts = splitAmount(text), currency = field.currency || parts?.currency
+  if (!parts) throw fieldError("enter", field.label, text.trim() ? "number" : "")
+  if (!currency) throw fieldError("choose", field.label + " · currency")
+  const digits = currencyDigits(currency), limit = formatNumber(moneyLimit)
+  if (minorUnits(parts.amount, currency) !== undefined) throw fieldError("enter", field.label, "between", "−" + limit, limit)
+  throw digits ? fieldError("enter", field.label, "decimals", String(digits)) : fieldError("enter", field.label, "whole")
+}
+
+function inputRecord(fields: AppField[], answers: Record<string, string>): Record<string, FieldInput> {
+  const known = new Set(fields.flatMap(field => fieldParts(field).map(part => part.name)))
   if (Object.keys(answers).some(key => !known.has(key))) throw Error("Unknown record field")
-  return Object.fromEntries(fields.map(field => [field.key, typedValue(field,
-    Object.hasOwn(answers, field.key) ? answers[field.key] : blankValue(field))])) as Record<string, string | number | boolean>
+  return Object.assign({}, ...fields.map(field => isTyped(field) ? typedEntry(field, answered(field, answers))
+    : { [field.key]: typedValue(field, Object.hasOwn(answers, field.key) ? answers[field.key] : blankValue(field)) }))
 }
 
-function command(app: AppDesign, action: string, record: string, input: Record<string, string | number | boolean> = {}): Command {
+function command(app: AppDesign, action: string, record: string, input: Record<string, FieldInput> = {}): Command {
   return { action: modelNamespace(app) + "." + action, ids: recordTargets(app,record,Number(input.previous ?? 0)), input }
 }
 
@@ -85,20 +125,28 @@ const edges: Partial<Record<Comparison["operator"], { kind: "most" | "least"; sh
 function brokenRule(app: AppDesign, code: string, input: Command["input"]): LimitText | undefined {
   const rule = enforcedRules(app.model).find(item => code === modelNamespace(app) + "." + item.key)
   const field = rule && app.model.fields.find(item => item.key === rule.field), edge = rule && edges[rule.operator]
-  if (!rule || !edge || field?.kind !== "int" || rule.conditions?.length || (rule.kind && rule.kind !== "condition")) return undefined
+  if (!rule || !edge || !field || rule.other || rule.conditions?.length || (rule.kind && rule.kind !== "condition")) return undefined
+  if (field.kind === "money") {
+    const amount = amountOf(field, storedValue(field, input)), limit = amountOf(field, rule.value)
+    if (!amount || !limit || amount.currency !== limit.currency) return undefined
+    const bound = limit.minor + BigInt(edge.shift)
+    if (edge.kind === "most" ? amount.minor <= bound : amount.minor >= bound) return undefined
+    return { kind: edge.kind, name: field.label, value: money(amount.minor, amount.currency), bound: money(bound, limit.currency), field: "", pass: "" }
+  }
+  if (field.kind !== "int") return undefined
   const value = input[field.key], bound = Number(rule.value) + edge.shift
   if (typeof value !== "number" || (edge.kind === "most" ? value <= bound : value >= bound)) return undefined
   return { kind: edge.kind, name: field.label, value: formatNumber(value), bound: formatNumber(bound), field: "", pass: "" }
 }
 
-function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
+function initialRecord(app: AppDesign, fields: AppField[], choices: Choices): Offer | undefined {
   const createRoles = app.model.roles.filter(role => role.create)
   if (!createRoles.length) return undefined
   const action = modelNamespace(app) + ".create"
   return {
     action, id: "create-record", label: "Create " + recordTypeLabel(app),
     consequence: "The new record starts in " + stageLabel(app.model.initial) + ".",
-    fields: [{ key: "reference", label: "Reference", kind: "text", required: true, value: "" }, ...fieldInputs(fields)],
+    fields: [{ key: "reference", label: "Reference", kind: "text", required: true, value: "" }, ...fieldInputs(fields, choices)],
     command: () => { throw Error("Enter the record fields") },
     limit: (code, _values, input) => brokenRule(app, code, input),
     commandFields: ({reference: raw, ...values}) => {
@@ -109,7 +157,7 @@ function initialRecord(app: AppDesign, fields: AppField[]): Offer | undefined {
   }
 }
 
-function editOffer(app: AppDesign, row: { id: string; version: number; values: Record<string, unknown> }, context: WorkContext): Offer | undefined {
+function editOffer(app: AppDesign, row: { id: string; version: number; values: Record<string, unknown> }, context: WorkContext, choices: Choices): Offer | undefined {
   if (!app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))) return undefined
   const revision = row.values.revision
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1) return undefined
@@ -117,17 +165,12 @@ function editOffer(app: AppDesign, row: { id: string; version: number; values: R
   return {
     action, id: "edit-record", label: "Edit record", consequence: "Update the record fields and record who made this change.",
     optional:true,
-    fields: fieldInputs(app.model.fields, row.values), command: () => { throw Error("Enter the record fields") },
+    fields: fieldInputs(app.model.fields, choices, row.values), command: () => { throw Error("Enter the record fields") },
     limit: (code, _values, input) => brokenRule(app, code, input),
     changes: input => ({ calculated: [], changes: app.model.fields.map(field => ({ key: field.key, label: field.label,
-      before: displayValue(field, row.values[field.key]), after: displayValue(field, input[field.key]) })).filter(item => item.before !== item.after) }),
+      before: displayValue(field, storedValue(field, row.values), choices.names), after: displayValue(field, storedValue(field, input), choices.names) })).filter(item => item.before !== item.after) }),
     commandFields: values => command(app, "edit", row.id, { previous: revision, ...inputRecord(app.model.fields, values) }),
   }
-}
-
-export function matchesRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison) {
-  const field = fields.find(f => f.key === test.field)
-  return !!field && conditionMatches(values[test.field],field,test)
 }
 
 function separationReason(app: AppDesign, action: string, values: Record<string, unknown>, context: WorkContext, independent = false) {
@@ -135,8 +178,13 @@ function separationReason(app: AppDesign, action: string, values: Record<string,
   const updater = values.updated_by === context.actor
   if (independent && (creator || updater)) return "A different person must take this step."
   for (const rule of enforcedRules(app.model)) {
-    if (rule.on !== action || !rule.kind || rule.kind === "condition") continue
+    if ((rule.on !== action && !(rule.on === "all" && namesPerson(rule))) || !rule.kind || rule.kind === "condition") continue
     if (rule.when?.length && (action === "edit" || !rule.when.every(test => matchesRecord(app.model.fields,values,test)))) continue
+    if (namesPerson(rule)) {
+      const named = values[rule.field] === context.actor
+      if (named === (rule.kind === "different_person")) return rule.label
+      continue
+    }
     if ((creator && rule.kind !== "different_updater") || (updater && rule.kind !== "different_creator")) return rule.label
   }
   return ""
@@ -158,18 +206,18 @@ function stepOffer(app: AppDesign, step: AppStep, row: { id: string; version: nu
   }
 }
 
-function recordItem(app: AppDesign, fields: AppField[], row: { id: string; version: number; values: Record<string, unknown>; state: string }, context: WorkContext, position: number): WorkItem {
+function recordItem(app: AppDesign, fields: AppField[], row: { id: string; version: number; values: Record<string, unknown>; state: string }, context: WorkContext, position: number, choices: Choices): WorkItem {
   const stage = rawText(row.values.stage) || app.model.initial
   const { titleField, summaryField } = recordDisplayFields(app,fields)
   const detailFields = [titleField, ...(summaryField ? [summaryField] : []),
     ...fields.filter(field => field.key !== titleField.key && field.key !== summaryField?.key)]
-  const facts: Fact[] = detailFields.map(field => ({ label: field.label, value: displayValue(field, row.values[field.key]) || "—" }))
+  const facts: Fact[] = detailFields.map(field => ({ label: field.label, value: displayValue(field, storedValue(field, row.values), choices.names) || "—" }))
   facts.push({ label: "Created by", value: actor(row.values.created_by) || "Unknown" },
     { label: "Last updated by", value: actor(row.values.updated_by) || "Unknown" },
     { label: "Revision", value: typeof row.values.revision === "number" ? formatNumber(row.values.revision) : "—" })
   const offers: Offer[] = []
   const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))
-  const edit = editing && stage === app.model.initial ? editOffer(app, row, context) : undefined
+  const edit = editing && stage === app.model.initial ? editOffer(app, row, context, choices) : undefined
   const waiting: string[] = []
   if (edit) {
     const reason = separationReason(app,"edit",row.values,context)
@@ -181,9 +229,9 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
       if (step.task !== false) waiting.push(offer)
     } else if (offer) offers.push(offer)
   }
-  const title = recordTitle(app, row.values, row.id, position, fields)
-  const amount = summaryField ? displayValue(summaryField, row.values[summaryField.key]) : ""
-  const highlights=recordHighlights(app,row.values,stage).map(item=>({
+  const title = recordTitle(app, row.values, row.id, position, fields, choices.names)
+  const amount = summaryField ? displayValue(summaryField, storedValue(summaryField, row.values), choices.names) : ""
+  const highlights=recordHighlights(app,row.values,stage,choices.names).map(item=>({
     ...item,id:item.id==="stage" ? item.id : String(detailFields.findIndex(field=>field.key===item.id)),
   }))
   const stageSteps = app.model.steps.filter(step => step.from === stage)
@@ -213,25 +261,53 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   }
 }
 
+const currencyNames = new Map<string, WorkFieldOption[]>()
+function currencyChoices(locale: string) {
+  const known = currencyNames.get(locale)
+  if (known) return known
+  const names = new Intl.DisplayNames([locale, "en"], { type: "currency" })
+  const options = currencies.map(id => ({ id, label: id + " · " + (names.of(id) ?? id), unit: id }))
+  currencyNames.set(locale, options)
+  return options
+}
+
+async function choicesFor(app: AppDesign, context: WorkContext): Promise<Choices> {
+  const { fields } = app.model, persons = fields.filter(field => field.kind === "person")
+  const asking = recordAccess(app).actions.find(item => (item.key === "create" || item.key === "edit") && item.roles.some(role => context.roles.includes(role)))
+  const targets = [...new Set(fields.flatMap(field => field.kind === "link" ? [field.target!] : []))]
+  const [members, linked] = await Promise.all([
+    persons.length && asking ? context.people?.(asking.id).catch(() => null) : null,
+    Promise.all(targets.map(async target => [target, await context.read(target + ".Record").catch((): CellRow[] => [])] as const)),
+  ])
+  const people = members?.[persons[0]!.key] ?? []
+  const records = new Map(linked.map(([target, rows]) => [target, rows.map(row => ({ id: row.id, label: rawText(row.values.label).trim() || row.id }))
+    .sort((left, right) => left.label.localeCompare(right.label))]))
+  const labels = new Map([...records].map(([target, options]) => [target, new Map(options.map(option => [option.id, option.label]))]))
+  return {
+    people: people.map(({ id, name }) => ({ id, label: name })), records, currencies: fields.some(field => field.kind === "money" && !field.currency) ? currencyChoices(context.locale ?? "en") : [],
+    names: { person: id => context.names?.get(id) ?? people.find(person => person.id === id)?.name ?? "", link: (target, id) => labels.get(target)?.get(id) ?? "" },
+  }
+}
+
 export function recordsAdapter(app: AppDesign): WorkAdapter {
   const fields = modelFields(app)
   const namespace = modelNamespace(app)
   const roles = app.model.roles.map(role => modelRole(app, role.key))
   const actions = [namespace + ".create", namespace + ".edit", ...app.model.steps.map(step => namespace + "." + step.key)]
   return {
-    id: app.id, namespace, roles, actions,
+    id: app.id, namespace, roles, actions, reads: [...new Set(fields.flatMap(field => field.kind === "link" ? [field.target + ".Record"] : []))],
     refusalMessage: code => {
       if (code === namespace + ".route_condition") return "This action no longer matches the record. Refresh to see the available steps."
       const rule = app.model.rules.find(item => code === namespace + "." + item.key)
       return rule?.label
     },
     async load(context) {
-      const [rows] = await Promise.all([context.read(namespace + ".Record")])
-      const items = rows.map((row, index) => recordItem(app, fields, row, context, index + 1))
+      const [rows, choices] = await Promise.all([context.read(namespace + ".Record"), choicesFor(app, context)])
+      const items = rows.map((row, index) => recordItem(app, fields, row, context, index + 1, choices))
         .sort((a, b) => Number(b.attention) - Number(a.attention) || a.id.localeCompare(b.id))
       const offers = []
       const create = context.roles.some(role => app.model.roles.some(item => item.create && role === modelRole(app, item.key)))
-        ? initialRecord(app, fields) : undefined
+        ? initialRecord(app, fields, choices) : undefined
       if (create) offers.push(create)
       const stages = new Set([app.model.initial, ...app.model.steps.map(step => step.to)])
       const metrics = stages.size < 2 ? [] : [...stages].map(stage => ({ id: "stage:" + stage,
@@ -254,15 +330,15 @@ export function recordPage(app: AppDesign, definition: string): WorkPage {
   const namespace = modelNamespace(app)
   const createRoles = app.model.roles.filter(role => role.create).map(role => modelRole(app, role.key))
   const editRoles = app.model.roles.filter(role => role.edit).map(role => modelRole(app, role.key))
-  const args = (field: AppField) => ({ name: field.key, kind: field.kind === "int" ? "int" as const : field.kind === "bool" ? "bool" as const : field.kind })
-  const form = [{ name: "reference", kind: "text" as const }, ...fields.map(args)]
+  const args = fields.flatMap(fieldParts).map(({ name, kind, optional }) => ({ name, kind, ...(optional ? { optional } : {}) }))
+  const form = [{ name: "reference", kind: "text" as const }, ...args]
   const ids = Object.keys(recordTargets(app,"record"))
   const bindings: WorkBinding[] = []
   if (createRoles.length) {
     bindings.push(binding(namespace + ".create", "setup", "queue", createRoles, ids, form))
   }
   if (editRoles.length) bindings.push(binding(namespace + ".edit", "record", "record", editRoles, ids,
-    [{ name: "previous", kind: "int" }, ...fields.map(args)]))
+    [{ name: "previous", kind: "int" }, ...args]))
   for (const step of app.model.steps) bindings.push(binding(namespace + "." + step.key, "record", app.destinations[namespace+"."+step.key] ?? "record",
     [modelRole(app, step.role)], ids, [{ name: "previous", kind: "int" }]))
   return { id: app.id, title: app.title, accent: app.accent, source: namespace + ".Record", size: app.size,

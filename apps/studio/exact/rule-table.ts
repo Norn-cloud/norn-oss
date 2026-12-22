@@ -1,12 +1,13 @@
 import type { AppRule, Comparison } from "./blueprint.ts"
-import { isRecordDate } from "./record-model.ts"
-import { atScale, calculate, comparableMeasures, compareExact, exactText, exactValue, formulaText, measureOf, numeric, parseFormula, typedAmount, type Formula, type Measure } from "./formula.ts"
+import { isRecordDate, namesPerson } from "./record-model.ts"
+import { isPerson, splitAmount } from "./record-fields.ts"
+import { atScale, calculate, chosenCurrency, comparableMeasures, compareExact, exactText, exactValue, formulaText, measureOf, numeric, parseFormula, typedAmount, type Formula, type Measure } from "./formula.ts"
 
 export type CellOperator = Comparison["operator"] | "empty"
 export type RulePart = { id: string; field: string; operator: CellOperator; value: string; need: boolean; other: boolean }
-export type RulePerson = "" | "creator" | "updater" | "both"
+export type RulePerson = "" | "creator" | "updater" | "both" | `not:${string}` | `only:${string}`
 export type RuleRow = { key: string; label: string; on: string; person: RulePerson; either: boolean; off: boolean; parts: RulePart[] }
-export type RulePeople = { creator: boolean; updater: boolean }
+export type RulePeople = { creator: boolean; updater: boolean; actor?: string }
 export type RuleRecord = Record<string, string | number | boolean>
 export type RuleFinding = { key: string; kind: "never" | "covered" | "partial"; by: string[] }
 export type RuleExample = { action: string; record: RuleRecord; people: RulePeople }
@@ -18,7 +19,7 @@ const needLimit = 8
 const whenLimit = 6
 const caseLimit = 20_000
 const plain = (rule: AppRule) => !rule.kind || rule.kind === "condition"
-const person = (rule: AppRule): RulePerson => plain(rule) ? "" : rule.kind!.slice("different_".length) as RulePerson
+const person = (rule: AppRule): RulePerson => plain(rule) ? "" : namesPerson(rule) ? `${rule.kind === "only_person" ? "only" : "not"}:${rule.field}` : rule.kind!.slice("different_".length) as RulePerson
 
 export function ruleRow(rule: AppRule): RuleRow {
   const needs: Comparison[] = plain(rule) ? [rule, ...rule.conditions ?? []] : []
@@ -38,11 +39,12 @@ export function rowRule(row: RuleRow): AppRule {
     return { field: part.field, operator: operator as Comparison["operator"], value: operator === "present" ? "" : part.value, ...(part.other ? { other: true } : {}) }
   }
   if (row.person) {
-    if (on === "all" || on === "create") throw Error("Choose Edit or a workflow step first. A new record has no earlier person to compare with.")
+    const [mode, field = ""] = row.person.split(":")
+    if (!field && (on === "all" || on === "create")) throw Error("Choose Edit or a workflow step first. A new record has no earlier person to compare with.")
     if (row.parts.some(part => part.operator === "empty")) throw Error("A person check cannot be combined with “is empty”. Put the empty field in its own rule.")
     if (row.either) throw Error("A person check cannot be combined with “any of these”. Split the conditions into separate rules first.")
     if (row.parts.length > whenLimit) throw Error("A person check can have up to six conditions.")
-    return { ...own, kind: ("different_" + row.person) as AppRule["kind"], field: "", operator: "present", value: "",
+    return { ...own, kind: (field ? mode === "only" ? "only_person" : "different_person" : "different_" + row.person) as AppRule["kind"], field, operator: "present", value: "",
       ...(row.parts.length ? { when: row.parts.map(part => written(part, false)) } : {}) }
   }
   let needs = row.parts.filter(part => part.need || part.operator === "empty")
@@ -90,11 +92,23 @@ export function ruleBench(fields: readonly Measure[]): RuleBench {
   return { measure, read }
 }
 
-export function partMatches(part: Pick<RulePart, "field" | "operator" | "value" | "other">, bench: RuleBench, record: RuleRecord) {
-  const { kind } = bench.measure(part.field), { operator } = part, value = bench.read(record, part.field)
-  if (operator === "empty" || operator === "present") return kind === "text" && (typeof value === "string" && value.trim() !== "") === (operator === "present")
-  const against = part.other ? bench.read(record, part.value) : part.value
-  if (value === undefined || against === undefined) return false
+const wordy = (kind: string) => kind === "text" || kind === "money" || kind === "person" || kind === "link"
+
+export function partMatches(part: Pick<RulePart, "field" | "operator" | "value" | "other"> & { need?: boolean }, bench: RuleBench, record: RuleRecord) {
+  const { kind } = bench.measure(part.field), { operator } = part
+  let value = bench.read(record, part.field)
+  if (operator === "empty" || operator === "present") return wordy(kind) && (typeof value === "string" && value.trim() !== "") === (operator === "present")
+  let against = part.other ? bench.read(record, part.value) : part.value
+  if (value === undefined || against === undefined || (kind === "person" && (!value || !against))) return false
+  if (kind === "money") {
+    const left = splitAmount(value), right = splitAmount(against), named = (key: string) => bench.measure(key).currency.replace(/^@.*/, "")
+    if (left && right) {
+      const own = left.currency || named(part.field), other = right.currency || (part.other ? named(part.value) : own)
+      if (own !== other) return !!part.need
+      value = left.amount
+      against = right.amount
+    }
+  }
   const left = numeric(kind) ? exactValue(value) : undefined, right = numeric(kind) ? exactValue(against) : undefined
   if (numeric(kind) && (!left || !right)) return false
   const order = left && right ? compareExact(left, right) : String(value) === String(against) ? 0 : String(value) < String(against) ? -1 : 1
@@ -113,7 +127,8 @@ export const rowApplies = (row: RuleRow, action: string) => row.on === "all" || 
 export function rowRefuses(row: RuleRow, bench: RuleBench, record: RuleRecord, people: RulePeople) {
   const hit = (part: RulePart) => partMatches(part, bench, record)
   if (row.person) {
-    const same = row.person === "both" ? people.creator || people.updater : people[row.person]
+    const [mode, field] = row.person.split(":"), named = !!field && !!people.actor && record[field] === people.actor
+    const same = field ? named === (mode === "not") : row.person === "both" ? people.creator || people.updater : people[row.person as "creator" | "updater"]
     return same && row.parts.every(hit)
   }
   const needs = row.parts.filter(part => part.need)
@@ -126,7 +141,8 @@ export function decideRow(rows: readonly RuleRow[], bench: RuleBench, action: st
 }
 
 const ordered: readonly CellOperator[] = ["gt", "ge", "lt", "le"]
-export const operatorsFor = (kind: string): CellOperator[] => kind === "text" ? ["eq", "ne", "empty", "present"] : kind === "bool" ? ["eq", "ne"] : [...ordered, "eq", "ne"]
+export const operatorsFor = ({ kind, required }: Pick<Measure, "kind" | "required">): CellOperator[] => kind === "text" || kind === "person" ? ["eq", "ne", "empty", "present"] : kind === "link" ? ["empty", "present"] : kind === "bool" ? ["eq", "ne"]
+  : [...ordered, "eq", "ne", ...(kind === "money" && !required ? ["empty" as const, "present" as const] : [])]
 
 export function checkedPart(fields: readonly Measure[], typed: { field: string; operator: string; value: string; other: boolean }): Omit<RulePart, "id" | "need"> {
   const known = new Map(fields.map(field => [field.key, field]))
@@ -135,7 +151,7 @@ export function checkedPart(fields: readonly Measure[], typed: { field: string; 
     const tree = parseFormula(known.get(text)?.formula || text), measure = measureOf(tree, known)
     return { measure, key: formulaText(tree) }
   }
-  const { measure, key } = settle(typed.field), operator = operatorsFor(measure.kind).find(item => item === typed.operator)
+  const { measure, key } = settle(typed.field), operator = operatorsFor(measure).find(item => item === typed.operator)
   if (!operator) throw Error("This comparison does not fit " + measure.label + ". Choose another one.")
   if (operator === "present" || operator === "empty") return { field: key, operator, value: "", other: false }
   if (typed.other) {
@@ -147,12 +163,13 @@ export function checkedPart(fields: readonly Measure[], typed: { field: string; 
   if (numeric(measure.kind)) return { field: key, operator, value: typedAmount(measure, typed.value), other: false }
   if (measure.kind === "date" && !isRecordDate(typed.value)) throw Error("Choose a date for " + measure.label + ".")
   if (measure.kind === "bool" && typed.value !== "true" && typed.value !== "false") throw Error("Choose Yes or No for " + measure.label + ".")
+  if (measure.kind === "person" && !isPerson(typed.value)) throw Error("Choose a person for " + measure.label + ".")
   if (!typed.value) throw Error("Enter a value for " + measure.label + ".")
   return { field: key, operator, value: typed.value, other: false }
 }
 
 function readTyped(field: Measure, value: string) {
-  if (!value.trim()) return field.kind === "int" ? 0 : "0"
+  if (!value.trim()) return field.kind === "int" ? 0 : field.kind === "money" && (!field.required || field.currency === chosenCurrency) ? "" : "0"
   try {
     const exact = typedAmount(field, value)
     return field.kind === "int" ? Number(exact) : exact
@@ -173,8 +190,18 @@ const limitsOf = (field: Measure) => {
   return { low: (low && atScale(low, field.scale)) ?? -most, high: (high && atScale(high, field.scale)) ?? most }
 }
 
+export const rulePerson = "user:reader"
+
 export function boundaryValues(field: Measure, values: readonly string[]): (string | number | boolean)[] {
   if (field.kind === "bool") return [true, false]
+  const blank = field.required ? [] : [""]
+  if (field.currency === chosenCurrency) {
+    const known = values.flatMap(value => splitAmount(value) ?? []), named = [...new Set(known.map(item => item.currency || "USD"))]
+    const near = named.flatMap(currency => boundaryValues({ ...field, required: true, currency, scale: 2 }, known.filter(item => (item.currency || "USD") === currency).map(item => item.amount)).map(value => value + " " + currency))
+    return [...near, named.includes("USD") ? "100 EUR" : "100 USD", ...blank]
+  }
+  if (field.kind === "person") return [...new Set([rulePerson, "user:someone", ...values.filter(isPerson), ...blank])]
+  if (field.kind === "link") return ["LINK-1", ...blank]
   if (numeric(field.kind)) {
     const { low, high } = limitsOf(field)
     const near = values.flatMap(value => {
@@ -184,7 +211,7 @@ export function boundaryValues(field: Measure, values: readonly string[]): (stri
       return [at - 1n, at, at + 1n]
     })
     const kept = [...new Set(near.length ? near : [10n ** BigInt(field.scale)])].filter(value => value >= low && value <= high).sort((a, b) => a < b ? -1 : 1)
-    return kept.map(units => field.kind === "int" ? Number(units) : exactText({ units, scale: field.scale }))
+    return [...kept.map(units => field.kind === "int" ? Number(units) : exactText({ units, scale: field.scale })), ...(field.kind === "money" ? blank : [])]
   }
   const known = new Set(values.filter(value => value !== ""))
   if (field.kind === "date") {
@@ -220,7 +247,7 @@ export const usedMeasures = (rows: readonly RuleRow[]) => [...new Set(rows.flatM
 
 export function ruleGaps(rows: readonly RuleRow[], fields: readonly Measure[], actions: readonly string[]): RuleGap[] {
   const gaps: RuleGap[] = [], bench = ruleBench(fields)
-  for (const field of usedMeasures(rows).map(bench.measure)) if (numeric(field.kind)) for (const action of actions) {
+  for (const field of usedMeasures(rows).map(bench.measure)) if (numeric(field.kind) && field.currency !== chosenCurrency) for (const action of actions) {
     const covered = rows.filter(row => rowApplies(row, action) && row.parts.some(part => part.field === field.key)).flatMap(row => spans(row, field)).sort((left, right) => left.from < right.from ? -1 : left.from > right.from ? 1 : 0)
     const text = (units: bigint) => exactText({ units, scale: field.scale })
     let last = covered[0]
@@ -253,7 +280,7 @@ function signsAgree(record: RuleRecord, products: readonly { key: string; factor
 
 function explore(rows: readonly RuleRow[], actions: readonly string[], axes: readonly Axis[], bench: RuleBench, seen: Seen) {
   const products = axes.map(({ key }) => ({ key, factors: productOf(key, bench) })).filter(({ factors }) => factors.length)
-  const people: RulePeople[] = rows.some(row => row.person)
+  const people: RulePeople[] = rows.some(row => row.person && !row.person.includes(":"))
     ? [{ creator: false, updater: false }, { creator: true, updater: false }, { creator: false, updater: true }, { creator: true, updater: true }]
     : [{ creator: false, updater: false }]
   const total = axes.reduce((count, axis) => count * axis.values.length, 1)
@@ -267,20 +294,23 @@ function explore(rows: readonly RuleRow[], actions: readonly string[], axes: rea
         record[axis.key] = axis.values[at % axis.values.length]!
         at = Math.floor(at / axis.values.length)
       }
-      if (signsAgree(record, products, bench)) seen(action, record, who, active.filter(row => rowRefuses(row, bench, record, who)), active)
+      const known = { ...who, actor: rulePerson }
+      if (signsAgree(record, products, bench)) seen(action, record, known, active.filter(row => rowRefuses(row, bench, record, known)), active)
     }
   }
   return true
 }
 
+const namedFields = (rows: readonly RuleRow[]) => rows.flatMap(row => row.person.includes(":") ? [row.person.split(":")[1]!] : [])
+
 function measureAxes(rows: readonly RuleRow[], bench: RuleBench): Axis[] {
-  const parts = rows.flatMap(row => row.parts), used = usedMeasures(rows)
+  const parts = rows.flatMap(row => row.parts), used = [...new Set([...usedMeasures(rows), ...namedFields(rows)])]
   const signed = new Set(used.flatMap(key => { const factors = productOf(key, bench); return factors.length ? [key, ...factors] : [] }))
   return used.map(key => ({ key, values: boundaryValues(bench.measure(key), [...signed.has(key) ? ["0"] : [], ...parts.flatMap(part => part.operator === "present" || part.operator === "empty" ? []
     : part.other ? (part.field === key || part.value === key ? [String(sampleOf(bench.measure(key)))] : []) : part.field === key ? [part.value] : [])]) }))
 }
 
-const sampleOf = (field: Measure) => numeric(field.kind) ? "100" : field.kind === "date" ? "2026-01-15" : field.kind === "bool" ? "true" : "Sample"
+const sampleOf = (field: Measure) => field.currency === chosenCurrency ? "100 EUR" : field.kind === "person" ? rulePerson : numeric(field.kind) ? "100" : field.kind === "date" ? "2026-01-15" : field.kind === "bool" ? "true" : "Sample"
 
 function fieldAxes(rows: readonly RuleRow[], bench: RuleBench): Axis[] {
   const points = new Map<string, string[]>()
@@ -300,13 +330,14 @@ function fieldAxes(rows: readonly RuleRow[], bench: RuleBench): Axis[] {
     reach(parseFormula(part.field), wordless ? undefined : part.other ? sampleOf(bench.measure(part.field)) : part.value)
     if (part.other) reach(parseFormula(part.value), sampleOf(bench.measure(part.value)))
   }
+  for (const field of namedFields(rows)) reach(field, undefined)
   return [...points].map(([key, values]) => ({ key, values: boundaryValues(bench.measure(key), values) }))
 }
 
 function related(rows: readonly RuleRow[], bench: RuleBench): RuleRow[][] {
   const groups: { rows: RuleRow[]; keys: Set<string> }[] = []
   for (const row of rows) {
-    const keys = new Set([...fieldAxes([row], bench).map(axis => axis.key), ...(row.person ? ["@person"] : [])])
+    const keys = new Set([...fieldAxes([row], bench).map(axis => axis.key), ...(row.person && !row.person.includes(":") ? ["@person"] : [])])
     const joined = groups.filter(group => [...keys].some(key => group.keys.has(key)))
     for (const group of joined) groups.splice(groups.indexOf(group), 1)
     groups.push({ rows: [...joined.flatMap(group => group.rows), row], keys: new Set([...keys, ...joined.flatMap(group => [...group.keys])]) })
@@ -366,6 +397,7 @@ export type RuleSheet = {
   rows: RuleRow[]
   fields: RuleField[]
   measures: RuleField[]
+  members: { id: string; label: string }[]
   source: boolean
   origins: RuleOrigin[]
   locked: { key: string; label: string; actions: string[] }[]
@@ -400,9 +432,9 @@ export function trialRow(sheet: RuleSheet, inputs: readonly RuleInput[]): RuleTr
   let updater = creator
   for (const action of steps) {
     const actor = typed["try.who." + action] ?? ""
-    const blank = action === "create" || action === "edit" ? fields.find(field => field.required && field.kind === "text" && !String(record[field.key]).trim()) : undefined
+    const blank = action === "create" || action === "edit" ? fields.find(field => field.required && wordy(field.kind) && !String(record[field.key]).trim()) : undefined
     if (blank) return { row: "", outcome: "refused", at: action, reason: "missing_field" }
-    const row = decideRow(sheet.rows, bench, action, record, { creator: actor === creator, updater: actor === updater })
+    const row = decideRow(sheet.rows, bench, action, record, { creator: actor === creator, updater: actor === updater, actor: "user:" + actor })
     if (row) return { row, outcome: "refused", at: action, reason: "rule" }
     updater = actor
   }

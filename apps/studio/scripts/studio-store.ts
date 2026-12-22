@@ -1,4 +1,5 @@
 import { enforcedRules } from "../exact/record-model.ts"
+import { fieldChange } from "../exact/record-fields.ts"
 import { Database } from "bun:sqlite"
 import { chmodSync, existsSync, lstatSync, realpathSync } from "node:fs"
 import { join } from "node:path"
@@ -34,6 +35,13 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
   const sources=new Set(next.objects.map(object=>object.source))
   for (const object of before.objects) if (!sources.has(object.source))
     throw Error("Keep the published company object "+object.name+" even when no app uses it.")
+  for (const object of next.objects) {
+    const released=before.objects.find(item=>item.source===object.source)?.model.fields ?? []
+    for (const field of object.model.fields) {
+      const prior=released.find(item=>item.key===field.key), change=prior && fieldChange(prior,field)
+      if (change) throw Error("Keep the "+change+" of "+field.label+" in "+object.name+". Released records may already store it. Add another field instead.")
+    }
+  }
 }
 
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog,incoming:readonly SourceModule[]=[]) {
@@ -58,7 +66,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     return checked?.stamp===stamp ? checked.matches : []
   }
   const results = new Map<string,Map<string,"matched"|"changed"|"unavailable">>()
-  const accessHistory = new Map<string,{stamp:string;project:Blueprint}[]>()
+  const editHistory = new Map<string,{stamp:string;section:string;project:Blueprint}[]>()
   const directory = hash(people)
   const financePolicy=createFinancePolicyReader(dir)
   let publishedFinance=installedFinance(blank(),[])
@@ -184,19 +192,19 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     results.delete(editor.id)
     return draft(editor.id)
   })
-  function previousAccess(actor:string,stamp:string) {
-    const last = accessHistory.get(actor)?.at(-1)
-    return last?.stamp===stamp ? last.project : undefined
+  function previousDraft(actor:string,stamp:string,section:string) {
+    const last = editHistory.get(actor)?.at(-1)
+    return last?.stamp===stamp && last.section===section ? last.project : undefined
   }
-  function saveAccess(editor:Editor,stamp:string,before:Blueprint,project:Blueprint,undo:boolean) {
-    const steps = previousAccess(editor.id,stamp) ? accessHistory.get(editor.id)! : []
+  function saveUndoable(editor:Editor,stamp:string,before:Blueprint,project:Blueprint,undo:boolean,section:string) {
+    const past = editHistory.get(editor.id), steps = past?.at(-1)?.stamp===stamp ? past : []
     const next = save.immediate(editor,stamp,isDeepStrictEqual(project,live.blueprint) ? null : project)
     if (undo) {
       steps.pop()
       const last = steps.at(-1)
       if (last) last.stamp = next.stamp
-    } else steps.push({stamp:next.stamp,project:before})
-    accessHistory.set(editor.id,steps.slice(-20))
+    } else steps.push({stamp:next.stamp,section,project:before})
+    editHistory.set(editor.id,steps.slice(-20))
     return next
   }
   function compareDraft(editor: Editor, stamp: string) {
@@ -437,7 +445,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, install, sources, waiting:()=>refused ? incoming : [], refusedInstall:()=>refused, recover, beginWrite,
-    previousAccess,saveAccess,reviewed:activeReview,revalidate,
+    previousDraft,saveUndoable,reviewed:activeReview,revalidate,
     blocked:() => busy || !!pending.get(), save:(actor: Editor,stamp:string,project:Blueprint|null) => save.immediate(actor,stamp,project),
     close:() => db.close() }
 }

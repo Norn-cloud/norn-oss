@@ -1,12 +1,14 @@
 import type { AppDesign, AppField, AppStep, Comparison, PageBlock } from "./blueprint.ts"
 import { appIcon, modelNamespace } from "./blueprint.ts"
 import { recordInitials, type WorkProgress } from "./work-items.ts"
-import { conditionMatches, enforcedRules, progressForRecord, recordDisplayFields, recordHighlights, stageLabel } from "./record-model.ts"
+import { amountOf, isTyped, storedValue, typedSamples } from "./record-fields.ts"
+import { canTotal } from "./record-blocks.ts"
+import { conditionMatches, displayValue, enforcedRules, matchesRecord, progressForRecord, recordDisplayFields, recordHighlights, stageLabel } from "./record-model.ts"
 import { recordBlocks, type BlockRow } from "./record-blocks.ts"
 import type { Input } from "./studio-view.ts"
 
 export type LayoutField = { id:string; label:string; kind:string; required:boolean }
-export type LayoutCondition = { field:string; operator:string; value:string }
+export type LayoutCondition = { field:string; operator:string; value:string; other:boolean }
 export type LayoutStep = { id:string; target:string; label:string; from:string; to:string; when:LayoutCondition[] }
 export type LayoutDatum = { id:string; value:string }
 export type LayoutBlock = { id:string; key:string; kind:string; label:string; value:string; detail:string; field:string; stage:string; text:string; selected:boolean; location:string }
@@ -19,7 +21,7 @@ export type LayoutScreen = { title:string; icon:string; accent:string; space:str
 
 function comparisons(app:AppDesign,field:string) {
   return [...app.model.rules.flatMap(rule => [rule,...rule.conditions ?? [],...rule.when ?? []]),...app.model.steps.flatMap(step => step.when ?? [])]
-    .filter(test => test.field === field && test.operator !== "present")
+    .filter(test => test.field === field && test.operator !== "present" && !test.other)
 }
 
 function samples(field:AppField,app:AppDesign):unknown[] {
@@ -47,6 +49,8 @@ function samples(field:AppField,app:AppDesign):unknown[] {
       return (rule.combine === "any" ? matches.some(Boolean) : matches.every(Boolean))
     })).sort((a,b) => a-b)
   }
+  if (field.kind === "money" || field.kind === "link") return typedSamples({...field,required:true},comparisons(app,field.key).map(test => test.value))
+  if (field.kind === "person") return ["user:Person 1","user:Person 2","user:Person 3"]
   if (field.kind === "date") return ["2026-03-01","2026-03-02","2026-03-03"]
   return ["Sample 1","Sample 2","Sample 3"]
 }
@@ -57,13 +61,23 @@ function sampleValue(field:AppField,index:number,app:AppDesign):unknown {
   return domain[Math.max(0,rank)] ?? (field.kind === "int" ? 1 : field.kind === "bool" ? false : field.kind === "date" ? "2026-03-01" : `Sample ${index+1}`)
 }
 const quickKinds = ["field","total","count","list","instruction"] as const
-const labelFor = (kind:string) => ({field:"Field value",total:"Whole-number total",count:"Record count",list:"Field values",instruction:"Instruction"}[kind] ?? "Page block")
+const labelFor = (kind:string) => ({field:"Field value",total:"Total",count:"Record count",list:"Field values",instruction:"Instruction"}[kind] ?? "Page block")
+
+function sampleColumns(field:AppField,value:unknown):Record<string,unknown> {
+  const amount=field.kind === "money" ? amountOf(field,value) : undefined
+  if (amount) return {[field.key]:String(value).split(" ")[0],[field.key+"_currency"]:amount.currency}
+  return field.kind === "link" ? {[field.key+"_ref"]:value} : {[field.key]:value}
+}
+
+const plainFields = (app:AppDesign):AppDesign => ({...app,model:{...app.model,fields:app.model.fields.map(({currency:_,many:__,...field}) => field)}})
+const shown = (field:AppField | undefined,row:BlockRow | undefined,fallback:string) =>
+  field && isTyped(field) ? displayValue(field,storedValue(field,row?.values ?? {})) || fallback : String(row?.values[field?.key ?? ""] ?? fallback)
 
 function previewRows(app:AppDesign): BlockRow[] {
   const stages = [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])]
   return Array.from({length:3},(_,index) => {
     const values:Record<string,unknown> = {stage:stages[index % stages.length] ?? app.model.initial}
-    for (const field of app.model.fields) values[field.key] = sampleValue(field,index,app)
+    for (const field of app.model.fields) Object.assign(values,sampleColumns(field,sampleValue(field,index,app)))
     return {id:`sample-${String(index+1).padStart(3,"0")}`,values}
   })
 }
@@ -77,7 +91,7 @@ function safeKey(blocks:PageBlock[]) {
 function ghostBlock(app:AppDesign,item:string,configured:PageBlock[]):PageBlock | undefined {
   const kind = item === "+" ? "field" : item.startsWith("+") ? item.slice(1) : ""
   if (!quickKinds.includes(kind as typeof quickKinds[number])) return undefined
-  const field = kind === "total" ? app.model.fields.find(candidate => candidate.kind === "int") : app.model.fields[0]
+  const field = kind === "total" ? app.model.fields.find(canTotal) : app.model.fields[0]
   return {key:safeKey(configured),label:labelFor(kind),kind:kind as PageBlock["kind"],field:kind === "count" || kind === "instruction" ? "" : field?.key ?? "",
     stage:"",text:kind === "instruction" ? "A concise instruction for this team." : ""}
 }
@@ -101,20 +115,25 @@ function previewIdentity(app:AppDesign) {
   return {title:app.title,icon:appIcon(app),accent:app.accent,space:app.space,size:app.size,titleField:app.titleField ?? "",summaryField:app.summaryField ?? ""}
 }
 
+const limitCurrency = (app:AppDesign,condition:Comparison) => {
+  const field=app.model.fields.find(item => item.key === condition.field)
+  return field?.kind === "money" && field.currency && condition.value ? " " + field.currency : ""
+}
+
 function queueRows(rows:BlockRow[],app:AppDesign) {
   const {titleField,summaryField}=recordDisplayFields(app)
   return rows.map(row => {
-    const title=String(row.values[titleField.key] ?? "Sample record")
+    const title=shown(titleField,row,"Sample record")
     return {title,initials:recordInitials(title),status:stageLabel(String(row.values.stage ?? app.model.initial)),
-      amount:summaryField ? String(row.values[summaryField.key] ?? "") : "",amountLabel:summaryField?.label ?? ""}
+      amount:summaryField ? shown(summaryField,row,"") : "",amountLabel:summaryField?.label ?? ""}
   })
 }
 
-export function layoutPreview(app:AppDesign,item:string):LayoutPreview {
-  const rows=previewRows(app),configured=app.blocks ?? [],ghost=ghostBlock(app,item,configured)
+export function layoutPreview(design:AppDesign,item:string):LayoutPreview {
+  const app=plainFields(design),rows=previewRows(design),configured=app.blocks ?? [],ghost=ghostBlock(app,item,configured)
   const fields:LayoutField[]=app.model.fields.map(field => ({id:field.key,label:field.label,kind:field.kind,required:field.required}))
   const steps:LayoutStep[]=app.model.steps.map(step => ({id:step.key,target:modelNamespace(app)+"."+step.key,label:step.label,from:step.from,to:step.to,
-    when:(step.when ?? []).map(condition => ({field:condition.field,operator:condition.operator,value:condition.value}))}))
+    when:(step.when ?? []).map(condition => ({field:condition.field,operator:condition.operator,other:!!condition.other,value:condition.other ? condition.value : condition.value + limitCurrency(design,condition)}))}))
   const definitions=[...configured,...(ghost ? [ghost] : [])]
   const baseLayout={...previewIdentity(app),initial:app.model.initial,fields,steps,rows:[],blocks:[],quickAdds:[],selected:item,ghost:"",subtitle:""}
   const preview=recordBlocks(minimalDesign(baseLayout,configured),rows,false,rows[0]?.id ?? "")
@@ -128,7 +147,7 @@ export function layoutPreview(app:AppDesign,item:string):LayoutPreview {
   const sampleRows:LayoutRow[]=rows.map((row,index) => ({id:row.id,...display[index]!,
     stage:String(row.values.stage ?? ""),selected:false,
     values:Object.entries(row.values).map(([id,value]) => ({id,value:String(value ?? "—")}))}))
-  const quickAdds:LayoutQuickAdd[]=quickKinds.filter(kind => kind !== "total" || app.model.fields.some(field => field.kind === "int"))
+  const quickAdds:LayoutQuickAdd[]=quickKinds.filter(kind => kind !== "total" || app.model.fields.some(canTotal))
     .map(kind => ({id:"+"+kind,label:labelFor(kind)}))
   return {...previewIdentity(app),subtitle:"Values generated from field types",selected:item,initial:app.model.initial,fields,steps,blocks,rows:sampleRows,
     quickAdds,ghost:ghost?.kind ?? ""}
@@ -149,7 +168,7 @@ export function studioLayout(layout:LayoutPreview,inputs:Input[],recordId:string
     if (!["instruction","field","total","count","list"].includes(kind)) invalid="Choose a supported block type."
     else if (kind === "instruction") edited.field=""
     else if (kind === "count" && field === "") edited.field=""
-    else if (kind === "total" && layout.fields.find(candidate => candidate.id === field)?.kind !== "int") invalid="Choose a whole-number field for a total."
+    else if (kind === "total" && !["int","money"].includes(layout.fields.find(candidate => candidate.id === field)?.kind ?? "")) invalid="Choose a whole number or money field for a total."
     else if (["field","list"].includes(kind) && !layout.fields.some(candidate => candidate.id === field)) invalid="Choose a field for this block."
     else if (kind === "count" && field !== "" && !layout.fields.some(candidate => candidate.id === field)) invalid="Choose a field filter or no filter."
     if (edited.stage !== "" && !layout.steps.some(step => step.from === edited!.stage || step.to === edited!.stage) && edited.stage !== layout.initial)
@@ -171,12 +190,10 @@ export function studioLayout(layout:LayoutPreview,inputs:Input[],recordId:string
     return value ? {...value,id:view.id,key:definition.key,field:definition.field,stage:definition.stage,text:definition.text,selected:isSelected,location:definition.kind === "field" ? "Record details" : "Queue and record"} :
       {id:view.id,key:view.key,kind:edited?.kind ?? view.kind,label:edited?.label ?? view.label,value:"Unavailable",detail:invalid || "Choose a supported field before saving.",field:edited?.field ?? view.field,stage:edited?.stage ?? view.stage,text:edited?.text ?? view.text,selected:isSelected,location:view.kind === "field" ? "Record details" : "Queue and record"}
   })
-  const facts:LayoutFact[]=layout.fields.map(field => ({id:field.id,label:field.label,value:String(record?.values[field.id] ?? "—")}))
+  const facts:LayoutFact[]=layout.fields.map(field => ({id:field.id,label:field.label,value:shown(model.model.fields.find(item => item.key === field.id),record,"—")}))
   const stage=String(record?.values.stage ?? "")
-  const actions:LayoutAction[]=layout.steps.filter(step => step.from === stage && step.when.every(condition => {
-    const field=model.model.fields.find(f => f.key === condition.field)
-    return field && conditionMatches(record?.values[condition.field],field,condition as Comparison)
-  })).map(step => ({id:step.id,target:step.target,label:step.label}))
+  const actions:LayoutAction[]=layout.steps.filter(step => step.from === stage && step.when.every(condition =>
+    matchesRecord(model.model.fields,record?.values ?? {},condition as Comparison))).map(step => ({id:step.id,target:step.target,label:step.label}))
   const display={...model,titleField:values.get("titleField") ?? layout.titleField,summaryField:values.get("summaryField") ?? layout.summaryField}
   const changed=values.has("titleField") || values.has("summaryField") ? queueRows(rows,display) : []
   const highlights=blocks.some(block=>block.kind==="field") ? [] : recordHighlights({...display,blocks:[]},record?.values ?? {},stage)

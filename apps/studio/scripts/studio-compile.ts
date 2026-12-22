@@ -9,7 +9,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Norn } from "@norn/authoring/v2"
-import { appIcon, type AppDesign, type CompanyObject, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
+import { conditionValue } from "../exact/record-model.ts"
+import { fieldChange } from "../exact/record-fields.ts"
+import { appIcon, type AppDesign, type Comparison, type CompanyObject, type Blueprint, type SharedPage } from "../exact/blueprint.ts"
 import { recordPage, recordsAdapter } from "../exact/records.ts"
 import { interaction, workQueue, type WorkPage } from "../exact/work-pages.ts"
 import { applyTemplateRules, templateCondition } from "./studio-template-limits.ts"
@@ -238,15 +240,15 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
   const changes: string[] = []
   const text = (value: string, limit = 64) => value.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "").slice(0,limit) || "Unnamed"
   const fieldLabel = (app: CompanyObject, key: string) => text(app.model.fields.find(field => field.key === key)?.label ?? key,48)
-  const typeName = (kind: string) => ({text:"Text",int:"Whole number",bool:"Yes/no",date:"Date"}[kind] ?? "Unknown type")
+  const typeName = (kind: string) => ({text:"Text",int:"Whole number",bool:"Yes/no",date:"Date",money:"Money",person:"Person",link:"Link"}[kind] ?? "Unknown type")
   const opName = (operator: string) => ({eq:"equals",ne:"does not equal",gt:"greater than",ge:"at least",lt:"less than",le:"at most",present:"is present"}[operator] ?? "matches")
-  const comparison = (app: CompanyObject, condition: {field:string;operator:string;value:string}) => {
+  const comparison = (app: CompanyObject, condition: Comparison) => {
     const field=app.model.fields.find(candidate => candidate.key === condition.field)
-    const limit=(field?.kind === "int" || ["gt","ge","lt","le"].includes(condition.operator)) && condition.operator !== "present" && /^-?\d{1,10}$/.test(condition.value)
+    const limit=condition.other || field?.kind === "money" ? " " + text(conditionValue(app.model.fields,condition),48) : (field?.kind === "int" || ["gt","ge","lt","le"].includes(condition.operator)) && condition.operator !== "present" && /^-?\d{1,10}$/.test(condition.value)
       ? " " + condition.value : ""
     return fieldLabel(app,condition.field) + " " + opName(condition.operator) + limit
   }
-  const comparisonSet = (app: CompanyObject, values: {field:string;operator:string;value:string}[] = [], combine = "all") =>
+  const comparisonSet = (app: CompanyObject, values: Comparison[] = [], combine = "all") =>
     values.length ? values.map(value => comparison(app,value)).slice(0,4).join(combine === "any" ? " or " : " and ") + (values.length > 4 ? " …" : "") : "none"
   const mappingSource = (value: {column:string;transform:string}) =>
     value.transform === "constant" ? "constant (literal hidden)" : "column “" + text(value.column,40) + "”"
@@ -295,6 +297,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
       if (!prior) add("Add field " + name + " (" + typeName(field.kind) + (field.required ? ", required" : ", optional") + ").")
       else {
         if (prior.kind !== field.kind) add("Change field " + name + " type from " + typeName(prior.kind) + " to " + typeName(field.kind) + ". Existing values need a compatible migration.")
+        else if (fieldChange(prior,field)) add("Change the " + fieldChange(prior,field) + " of field " + name + ".")
         if (prior.required !== field.required) add("Change " + name + " from " + (prior.required ? "required" : "optional") + " to " + (field.required ? "required" : "optional") + (field.required ? ". Existing records must satisfy this requirement." : "."))
         if (prior.label !== field.label) add("Rename field label " + text(prior.label,48) + " to " + name + ".")
       }

@@ -368,7 +368,7 @@ fn lower(
                         inner: Box::new(target.ty.clone()),
                     };
                     if target.clears {
-                        program(rule_id, Some(absent), target.value).map_err(|_| refused)
+                        program(rule_id, Some(absent), target.value).map_err(|_invalid| refused)
                     } else {
                         Err(refused)
                     }

@@ -1,5 +1,6 @@
 import type { WorkPage } from "../exact/work-pages.ts"
 import type { Blueprint, CompanyObject } from "../exact/blueprint.ts"
+import { isTyped } from "../exact/record-fields.ts"
 import { recordAccess } from "../exact/records.ts"
 import { companyGrants, dutyOf, rolesOf } from "./studio-ontology.ts"
 import type { FinancePolicyReader } from "./studio-finance.ts"
@@ -7,8 +8,8 @@ import type { FinancePolicyReader } from "./studio-finance.ts"
 export function objectPolicy(object:CompanyObject) {
   const {source,kind,history,bindings,model}=object
   return [source,kind,history,bindings,model.roles,model.initial,
-    model.fields.map(field=>[field.key,field.kind,field.required]),
-    model.rules.map(rule=>[rule.key,rule.on,rule.kind,rule.combine,rule.conditions,rule.when,rule.field,rule.operator,rule.value,...(rule.off ? ["off"] : [])]),
+    model.fields.map(field=>[field.key,field.kind,field.required,...(isTyped(field) ? [field.currency ?? "",field.target ?? "",!!field.many] : [])]),
+    model.rules.map(rule=>[rule.key,rule.on,rule.kind,rule.combine,rule.conditions,rule.when,rule.field,rule.operator,rule.value,...(rule.other ? ["other"] : []),...(rule.off ? ["off"] : [])]),
     model.steps.map(step=>[step.key,step.from,step.to,step.role,step.independent,step.when,step.task!==false]),
   ]
 }

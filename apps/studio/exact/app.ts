@@ -6,6 +6,7 @@ import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
+import { fieldWords, spokenFields } from "./studio-words.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
 import { actBudget, loadPlan, previewBudget } from "./budget.ts"
@@ -379,11 +380,11 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
-      .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
+      .then(panel => spokenFields(panel, document.documentElement.lang)).then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
         apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),
         starters: panel.starters.map(entry => studioEntry(entry)), cases: panel.cases.map(entry => studioEntry(entry)) }))
     if (name === "studioEdit") return studioEdit(workSend,...args as [string,string,string,string,string,unknown])
-      .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
+      .then(result => ({ ...result, message: args[2] === "model" && args[1] ? fieldWords(result.message, document.documentElement.lang) : result.message, checks: result.checks.map((entry, index) => studioEntry(entry,
         result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")

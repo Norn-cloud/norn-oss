@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema"
+import { fieldParts } from "./record-fields.ts"
 import { isRecordDate, recordIntLimit, recordKeyPattern, recordTextFits } from "./record-model.ts"
 
 export type Mutable<T> = T extends readonly (infer U)[] ? Mutable<U>[] : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T
@@ -43,7 +44,8 @@ export const WorkClockSchema = Schema.Struct({
 export type WorkClock = typeof WorkClockSchema.Type
 const RecordInt = Schema.Number.check(Schema.isInt(),Schema.isBetween({minimum:-recordIntLimit,maximum:recordIntLimit}))
 
-export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date"]),required:Bool})
+export const AppFieldSchema = Schema.Struct({key:Key,label:Label,kind:Schema.Literals(["text","int","bool","date","money","person","link"]),required:Bool,
+  currency:Schema.optional(Text),target:Schema.optional(Text),many:Schema.optional(Bool)})
 export type AppField = Mutable<typeof AppFieldSchema.Type>
 export const AppRoleSchema = Schema.Struct({key:Key,label:Label,create:Bool,edit:Bool})
 export type AppRole = Mutable<typeof AppRoleSchema.Type>
@@ -54,7 +56,7 @@ export type AppTerm = Mutable<typeof AppTermSchema.Type>
 export const RecordViewSchema = Schema.Struct({key:Key,label:Label,stage:Text,combine:Schema.Literals(["all","any"]),conditions:Schema.Array(ComparisonSchema)})
 export type RecordView = Mutable<typeof RecordViewSchema.Type>
 export const AppRuleSchema = Schema.Struct({
-  kind:Schema.optional(Schema.Literals(["condition","different_creator","different_updater","different_both"])),
+  kind:Schema.optional(Schema.Literals(["condition","different_creator","different_updater","different_both","different_person","only_person"])),
   combine:Schema.optional(Schema.Literals(["all","any"])),
   conditions:Schema.optional(Schema.Array(ComparisonSchema)),when:Schema.optional(Schema.Array(ComparisonSchema)),
   key:Key,label:Label,on:Identifier,field:Identifier,operator:Operator,value:Text,other:Schema.optional(Bool),off:Schema.optional(Bool),
@@ -68,9 +70,10 @@ export type RecordModel = Mutable<typeof RecordModelSchema.Type>
 const LegacyStepSchema=Schema.Struct({...AppStepSchema.fields,after:Destination})
 const LegacyModelSchema=Schema.Struct({...RecordModelSchema.fields,steps:Schema.Array(LegacyStepSchema)})
 export function recordCreateCommandSchema(object:Pick<CompanyObject,"model"|"history">) {
-  const scalar = {int:RecordInt,bool:Bool,date:RecordDate,text:RecordText}
+  const parts = {int:RecordInt,bool:Bool,date:RecordDate,text:RecordText,decimal:Text,currency:Text,list:Schema.Array(RecordText)}
   const fieldTypes:Record<string,Schema.ConstraintDecoder<unknown>>={reference:RecordText}
-  for (const field of object.model.fields) fieldTypes[field.key]=scalar[field.kind]
+  for (const field of object.model.fields) for (const {name,kind,optional} of fieldParts(field))
+    fieldTypes[name]=optional ? Schema.Union([parts[kind],Schema.Null]) : parts[kind]
   const ids=object.history ? Schema.Struct({record:Text,event:Text}) : Schema.Struct({record:Text})
   return Schema.Struct({ids,input:Schema.Struct(fieldTypes),idempotencyKey:Text.check(Schema.isMinLength(1))})
 }

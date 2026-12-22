@@ -1,5 +1,6 @@
 import type { AppDesign, AppField, AppRule, Comparison, RecordModel } from "../exact/blueprint.ts"
 import { modelNamespace } from "../exact/blueprint.ts"
+import { fieldGap, isTyped, sampleText, storedValue } from "../exact/record-fields.ts"
 import { checkModel, enforcedRules, isRecordDate, isRecordInteger, recordTextFits } from "../exact/record-model.ts"
 import { rowApplies, ruleRow, type PastRecord, type PastReport, type RuleRow } from "../exact/rule-table.ts"
 import type { CellRow } from "../exact/work-items.ts"
@@ -12,8 +13,7 @@ export type ReadPast = (source: string) => Promise<PastSource>
 
 const workload = 6000
 const listed = 50
-const nobody = "nobody"
-const blank = { text: "-", int: "1", bool: "false", date: "2026-01-15" }
+const nobody = "user:nobody"
 
 function comparable(app: AppDesign, rules: AppRule[]): AppDesign | undefined {
   const same = { ...app, model: { ...app.model, rules } }
@@ -22,6 +22,7 @@ function comparable(app: AppDesign, rules: AppRule[]): AppDesign | undefined {
 }
 
 function savedValue(field: AppField, value: unknown) {
+  if (isTyped(field)) return typeof value === "string" && !fieldGap({ ...field, required: false }, value) ? value : undefined
   if (field.kind === "int") return typeof value === "number" && isRecordInteger(String(value)) ? String(value) : undefined
   if (field.kind === "bool") return typeof value === "boolean" ? String(value) : undefined
   if (typeof value !== "string") return undefined
@@ -49,8 +50,8 @@ export async function tryPastRecords(app: AppDesign, people: Person[], source: P
   const before = earlier?.model.rules.map(ruleRow) ?? [], every = [...rows, ...before]
   const actions = ["create", "edit", ...app.model.steps.map(step => step.key)].filter(action => every.some(row => rowApplies(row, action)))
   const tests: Comparison[] = [...every.flatMap(row => row.parts.map(part => part as unknown as Comparison)), ...app.model.steps.filter(step => actions.includes(step.key)).flatMap(step => step.when ?? [])]
-  const read = new Set(tests.map(test => test.field))
-  const personal = every.some(row => row.person), unclear = new Set(source.unclear)
+  const read = new Set([...tests.flatMap(test => test.other ? [test.field, test.value] : [test.field]), ...every.flatMap(row => row.person.split(":")[1] ?? [])])
+  const personal = every.some(row => row.person && !row.person.includes(":")), unclear = new Set(source.unclear)
   const needed = ["reference", ...(personal ? ["created_by", "updated_by"] : [])]
   let missing = 0, broken = source.broken
   const known = source.rows.flatMap(row => {
@@ -58,29 +59,30 @@ export async function tryPastRecords(app: AppDesign, people: Person[], source: P
     if (needed.some(key => typeof row.values[key] !== "string") || (personal && (unclear.has("") || unclear.has(String(row.values.reference))))) { broken++; return [] }
     const values: Record<string, string> = {}
     for (const field of app.model.fields) {
-      const value = row.values[field.key], saved = savedValue(field, value)
+      const value = isTyped(field) ? storedValue(field, row.values) : row.values[field.key], saved = savedValue(field, value)
       if (saved === undefined && read.has(field.key)) {
         if (value === undefined || value === null) missing++
         else broken++
         return []
       }
-      values[field.key] = saved ?? blank[field.kind]
+      values[field.key] = saved ?? sampleText(field)
     }
     return [{ row, values }]
   })
   const newest = known.sort((left, right) => String(right.row.values.updated_at).localeCompare(String(left.row.values.updated_at)))
   const records = newest.slice(0, Math.floor(workload / Math.max(1, actions.length * 2)))
   const steps = history(source.events)
-  const alias = new Map<string, string>()
+  const peopleFields = app.model.fields.filter(field => field.kind === "person"), named = new Set(peopleFields.map(field => field.key))
+  const alias = new Map(tests.filter(test => named.has(test.field) && !test.other && test.value).map(test => [test.value, test.value]))
   const masked = (id: string) => {
-    const name = alias.get(id) ?? "person-" + (alias.size + 1)
+    const name = alias.get(id) ?? "user:person-" + (alias.size + 1)
     alias.set(id, name)
     return name
   }
   const past = (record: CellRow, action: string) => steps.get(String(record.values.reference))?.get(action)
   const trials = records.flatMap(({ row, values }) => actions.map((action): PastTrial => {
     const done = past(row, action), creator = masked(String(row.values.created_by))
-    return { action, values, creator, actor: action === "create" ? creator : done ? masked(done.actor) : nobody, updater: done ? masked(done.updater) : masked(String(row.values.updated_by)) }
+    return { action, values: { ...values, ...Object.fromEntries(peopleFields.map(field => [field.key, values[field.key] ? masked(values[field.key]!) : ""])) }, creator, actor: action === "create" ? creator : done ? masked(done.actor) : nobody, updater: done ? masked(done.updater) : masked(String(row.values.updated_by)) }
   }))
   const unchanged = JSON.stringify(rows) === JSON.stringify(before)
   const [codes, live] = await Promise.all([observePast(app, trials), earlier && !unchanged ? observePast(earlier, trials) : undefined])

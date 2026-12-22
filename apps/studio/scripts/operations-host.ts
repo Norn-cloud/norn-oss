@@ -7,6 +7,8 @@ import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
+import type { CompanyObject } from "../exact/blueprint.ts"
+import { recordAccess } from "../exact/records.ts"
 import { hostedProject } from "./hosted-project.ts"
 import { appletSpec, eligiblePeople, memberLabels, memberModel, ownedModel, type AppletSpec } from "../exact/generated-model.ts"
 import { decodeStrict, recordCreateCommandSchema } from "../exact/studio-schema.ts"
@@ -20,6 +22,10 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { homedir } from "node:os"
 
 const audience = "norn-cell"
+const peopleFields = (designs: readonly Pick<CompanyObject,"kind" | "source" | "model" | "bindings">[]) => designs.flatMap(design => {
+  const fields = design.kind === "records" ? design.model.fields.filter(field => field.kind === "person").map(field => field.key) : []
+  return fields.length ? [{ fields, actions: new Map(recordAccess(design).actions.filter(item => item.key === "create" || item.key === "edit").map(item => [item.id,item.roles])) }] : []
+})
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   Response.json(body, { status, headers: { "cache-control": "no-store", "cross-origin-resource-policy": "same-origin", ...headers } })
 const denied = (status = 403) => new Response(null, { status, headers: { "cache-control": "no-store" } })
@@ -452,7 +458,8 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           return json(memberLabels(installed.artifacts,userRoles,currentRevision,area,locale,installed.applets))
         }
         if (path === "/api/work/people") {
-          if (managed && !managed.modules.length) return denied(404)
+          const recordPeople=managed ? peopleFields(managed.catalog.objects) : []
+          if (managed && !managed.modules.length && !recordPeople.length) return denied(404)
           const ids=url.searchParams.getAll("id")
           if (ids.length) {
             if (ids.length>40 || ids.some(id => id.length>256)) return denied(400)
@@ -462,7 +469,9 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           const action=url.searchParams.get("action") ?? ""
           const members=managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
             .map(user => ({id:user.id,name:user.name,roles:user.workspaceRoles[workspace.id]!}))
-          const eligible=eligiblePeople(installed.artifacts,userRoles,action,members)
+          const form=recordPeople.find(item => item.actions.has(action))
+          const eligible=!form ? eligiblePeople(installed.artifacts,userRoles,action,members)
+            : form.actions.get(action)!.some(role => userRoles.includes(role)) ? Object.fromEntries(form.fields.map(key => [key,members.map(({id,name}) => ({id,name}))])) : null
           if (!eligible) return denied(403)
           const people:Record<string,{id:string;name:string}[]>={}
           for (const [key,candidates] of Object.entries(eligible)) {

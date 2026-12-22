@@ -38,7 +38,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const place = new Map(sheet.rows.map((row, i) => [row.key, i + 1]))
   const actionName = (id: string) => behaviorText(sheet.actions.find(item => item.id === id)?.label ?? id, locale)
   const bench = ruleBench(sheet.measures), measured = (key: string) => bench.measure(key)
-  const shownValue = (field: RuleField, value: string) => field.kind === "bool" ? behaviorText(value === "true" ? "Yes" : "No", locale) : amountText(field, value)
+  const shownValue = (field: RuleField, value: string) => field.kind === "bool" ? behaviorText(value === "true" ? "Yes" : "No", locale) : field.kind === "person" ? sheet.members.find(member => member.id === value)?.label ?? value : amountText(field, value)
   const against = (field: RuleField, part: RulePart) => part.other ? measured(part.value).label : shownValue(field, part.value)
   const written = (field: RuleField, part: RulePart) => say((field.kind === "date" && dates[part.operator]) || signs[part.operator], { value: against(field, part) })
   const spoken = (parts: RulePart[], either: boolean) => parts.map(part => measured(part.field).label + " · " + written(measured(part.field), part)).join(either ? " " + say("or") + " " : ", ")
@@ -106,6 +106,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const columned = new Set(sheet.rows.flatMap(row => row.parts.map(part => part.field))), used = sheet.measures.filter(field => columned.has(field.key))
   const choices: GridOption[] = sheet.actions.map(item => ({ value: item.id, label: behaviorText(item.label, locale) }))
   const people: GridOption[] = [["", "Anyone"], ["creator", "Who created it"], ["updater", "Who last changed it"], ["both", "Who created or changed it"]].map(([value, label]) => ({ value: value!, label: say(label!) }))
+  for (const { key, label, kind } of sheet.fields) if (kind === "person") people.push({ value: "not:" + key, label: say("The person in {field}", { field: label }) }, { value: "only:" + key, label: say("Not the person in {field}", { field: label }) })
   const origins = new Map(sheet.origins.map(item => [item.row, item]))
   const words = sheet.rows.map((row): RuleWords => {
     const origin = origins.get(row.key), [only] = row.parts, sole = row.parts.length === 1 && !row.person && only

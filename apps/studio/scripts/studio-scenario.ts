@@ -5,10 +5,12 @@ import { join } from "node:path"
 import type { AppDesign, AppStep, ScenarioAction } from "../exact/blueprint.ts"
 import { isRecordDate, isRecordInteger, recordTextFits } from "../exact/record-model.ts"
 import { modelNamespace, modelRole, recordTargets } from "../exact/blueprint.ts"
-import { exclusions, pathTo, sampleValues } from "./studio-examples.ts"
-import { modelSource, checkModel } from "./model-source.ts"
+import { fieldEntry, fieldGap, fieldParts, isTyped, type FieldInput } from "../exact/record-fields.ts"
+import { exclusions, namedPeople, pathTo, sampleValues } from "./studio-examples.ts"
+import { trialSource, checkModel } from "./model-source.ts"
 
 export type ScenarioPerson = { id: string; name?: string; roles: string[] }
+export const actorOf = (id: string) => "user:" + id
 
 export const controls = /[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
 function fail(message: string): never { throw Error(message) }
@@ -36,16 +38,28 @@ function choose(people: Map<string, ScenarioPerson>, role: string, excluded: Set
 
 export function sampleScenario(app: AppDesign, people: ScenarioPerson[], target?: AppStep): ScenarioAction[] {
   checkModel(app)
+  const named = namedPeople(app, ["create", "edit", ...app.model.steps.map(step => step.key)])
+  if (!named.length) return scenarioWith(app, people, target)
+  let first: unknown
+  for (let at = 0; at < Math.min(people.length ** named.length, 256); at++) {
+    const chosen = Object.fromEntries(named.map((field, index) => [field, actorOf(people[Math.floor(at / people.length ** index) % people.length]!.id)]))
+    try { return scenarioWith(app, people, target, chosen) } catch (error) { first ??= error }
+  }
+  throw first
+}
+
+function scenarioWith(app: AppDesign, people: ScenarioPerson[], target?: AppStep, named: Readonly<Record<string, string>> = {}): ScenarioAction[] {
   const byId = peopleByRole(app, people)
   const creates = app.model.roles.filter(role => role.create)
   const edits = app.model.roles.filter(role => role.edit)
-  const creatorRole = creates.find(role => edits.some(edit => edit.key === role.key && choose(byId, role.key))) ??
-    creates.find(role => choose(byId, role.key))
-  if (!creatorRole) fail("Assign a sample person to a role that can create records.")
-  const creator = choose(byId,creatorRole.key)!
   const path = pathTo(app,target)
-  const actions = path.map(step => step.key)
-  const values = sampleValues(app,["create",...actions])
+  const actions = path.map(step => step.key), everyone = [...byId.keys()]
+  const values = sampleValues(app,["create",...actions],undefined,false,{},named)
+  const barred = exclusions(app,"create",values,"","",everyone)
+  const creatorRole = creates.find(role => edits.some(edit => edit.key === role.key && choose(byId, role.key, barred))) ??
+    creates.find(role => choose(byId, role.key, barred))
+  if (!creatorRole) fail("Assign a sample person to a role that can create records.")
+  const creator = choose(byId,creatorRole.key,barred)!
   const scenario: ScenarioAction[] = [{
     action:"create",user:creator.id,expect:"ok",values:{reference:"studio-sample-1",...values},
   }]
@@ -53,8 +67,8 @@ export function sampleScenario(app: AppDesign, people: ScenarioPerson[], target?
   let updater = creator.id
   let current = values
   if (!target && edits.some(role => choose(byId,role.key))) {
-    current = sampleValues(app,["edit",...actions])
-    const excluded = exclusions(app,"edit",current,creator.id,creator.id)
+    current = sampleValues(app,["edit",...actions],undefined,false,{},named)
+    const excluded = exclusions(app,"edit",current,creator.id,creator.id,everyone)
     const editor = edits.map(role => choose(byId,role.key,excluded)).find(Boolean)
     if (!editor) fail("Assign a second editor to exercise independent changes.")
     scenario.push({action:"edit",user:editor.id,expect:"ok",values:{previous:String(revision),...current}})
@@ -62,7 +76,7 @@ export function sampleScenario(app: AppDesign, people: ScenarioPerson[], target?
     updater = editor.id
   }
   for (const step of path) {
-    const excluded = exclusions(app,step.key,current,creator.id,updater)
+    const excluded = exclusions(app,step.key,current,creator.id,updater,everyone)
     const actor = choose(byId,step.role,excluded)
     if (!actor) fail("Assign " + step.role + " to " + (excluded.size ? "another person" : "a person") + " to exercise " + step.label + ".")
     scenario.push({action:step.key,user:actor.id,expect:"ok",values:{previous:String(revision)}})
@@ -82,7 +96,7 @@ export function nativeInput(app: AppDesign, action: string, values: Record<strin
   const missing = allowed.filter(key => !Object.hasOwn(values, key))
   const extra = Object.keys(values).filter(key => !allowed.includes(key))
   if (missing.length || extra.length) fail(`Values for ${action} must contain exactly ${allowed.join(", ")}${missing.length ? `; missing ${missing.join(", ")}` : ""}${extra.length ? `; remove ${extra.join(", ")}` : ""}.`)
-  const input: Record<string, string | number | boolean> = {}
+  const input: Record<string, FieldInput> = {}
   for (const [key, raw] of Object.entries(values)) {
     if (typeof raw !== "string") fail(`Value ${key} for ${action} must be text.`)
     if (key === "reference") {
@@ -93,7 +107,11 @@ export function nativeInput(app: AppDesign, action: string, values: Record<strin
       input[key] = Number(raw)
     } else {
       const field = fields.get(key)!
-      if (field.kind === "text") {
+      if (isTyped(field)) {
+        const unanswered = mode === "decision" && !raw.trim() && field.required && field.kind !== "money", gap = unanswered ? "" : fieldGap(field, raw)
+        if (gap) fail(gap + ".")
+        Object.assign(input, unanswered ? { [fieldParts(field)[0]!.name]: field.many ? [] : "" } : fieldEntry(field, raw))
+      } else if (field.kind === "text") {
         if (!recordTextFits(raw) || controls.test(raw) || (mode === "scenario" && field.required && !raw.trim())) fail(`Enter a valid value for ${field.label}.`)
         input[key] = raw
       } else if (field.kind === "int") {
@@ -152,7 +170,7 @@ export function runScenario(app: AppDesign, cases: ScenarioAction[], people: Sce
     const roles = person.roles.map(role => modelRole(app, role))
     nativeSteps.push({
       op: "action", actionId, idempotencyKey,
-      actor: { userId: person.id, roles },
+      actor: { userId: actorOf(person.id), roles },
       input: nativeInput(app, item.action, item.values, recordId),
       expect: expectedRefusal ? { refusalCode: expectedRefusal } : { ok: true, assertReceipt: true },
     })
@@ -164,7 +182,7 @@ export function runScenario(app: AppDesign, cases: ScenarioAction[], people: Sce
 
   const staging = mkdtempSync(join(tmpdir(), "norn-scenario-"))
   try {
-    writeFileSync(join(staging, "model.ts"), modelSource(app), { mode: 0o600, flag: "wx" })
+    writeFileSync(join(staging, "model.ts"), trialSource(app), { mode: 0o600, flag: "wx" })
     writeFileSync(join(staging, "scenario.json"), JSON.stringify({
       name: `studio-${app.id}-scenario`, org: "org_demo", env: "dev",
       pack: { source: "./model.ts" }, steps: nativeSteps,

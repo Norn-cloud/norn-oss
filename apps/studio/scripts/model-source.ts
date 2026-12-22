@@ -1,24 +1,18 @@
 import type { AppField, AppRule, AppStep, Comparison, CompanyObject, RecordModel } from "../exact/blueprint.ts"
 import { modelRole, modelNamespace } from "../exact/blueprint.ts"
 import { recordAccess } from "../exact/records.ts"
-import { checkModel, enforcedRules, recordIntLimit, recordTextBytes } from "../exact/record-model.ts"
+import { checkModel, enforcedRules, namesPerson } from "../exact/record-model.ts"
+import { allOf as all, columnWrites, conditionText, heldInvariants, inputColumns, missingInputs, personOf, propertyColumns, recordLinks } from "./field-source.ts"
 export { domainProgram, typeSource } from "./domain-source.ts"
 export { checkModel } from "../exact/record-model.ts"
 
 const quote = (value: string) => JSON.stringify(value)
-const nativeType = {
-  text:`T.text({ maxBytes: ${recordTextBytes} })`,
-  int:`T.int({ lo: -${recordIntLimit}, hi: ${recordIntLimit} })`,
-  bool:"T.bool()",
-  date:"T.date()",
-} satisfies Record<AppField["kind"],string>
-export const modelFieldType = (field: AppField) => nativeType[field.kind]
 const properties = (fields: AppField[]) => [
   `id: T.text({ maxBytes: 120 })`,
   `code: T.text({ maxBytes: 120 })`,
   `label: T.text({ maxBytes: 120 })`,
   `reference: T.text({ maxBytes: 120 })`,
-  ...fields.map(field => `${field.key}: ${modelFieldType(field)}`),
+  ...fields.flatMap(propertyColumns).map(({name,type}) => `${name}: ${type}`),
   `stage: T.text({ maxBytes: 24 })`,
   `revision: T.int({ lo: 1, hi: 2000000000 })`,
   `created_by: T.text({ maxBytes: 256 })`,
@@ -26,37 +20,23 @@ const properties = (fields: AppField[]) => [
   `updated_at: T.instant()`,
 ].join(",\n    ")
 
-function value(field: AppField, source: string) {
-  return `${source}.${field.key}`
-}
-
-function present(field: AppField, source: string) {
-  if (field.kind !== "text") throw Error("Only text fields can be blank.")
-  return `E.gt(E.len(E.trim(${value(field,source)})), 0)`
-}
-
-function checkedComparison(comparison: Comparison, fields: AppField[], source: string) {
-  const field = fields.find(item => item.key === comparison.field)!
-  const selected = value(field, source)
-  if (comparison.operator === "present") return present(field, source)
-  const literal = field.kind === "text" || field.kind === "date" ? quote(comparison.value)
-    : field.kind === "bool" ? comparison.value : String(Number(comparison.value))
-  const operator = ({ eq: "===", ne: "!==", gt: ">", ge: ">=", lt: "<", le: "<=" } as const)[comparison.operator]
-  return `${selected} ${operator} ${literal}`
-}
-
-function all(expressions: string[]) { return expressions.length ? expressions.map(expression => `(${expression})`).join(" && ") : "true" }
 function any(expressions: string[]) { return expressions.length ? expressions.map(expression => `(${expression})`).join(" || ") : "false" }
 function conditionRule(rule: AppRule, fields: AppField[], source: string) {
-  const comparisons: Comparison[] = [{ field: rule.field, operator: rule.operator, value: rule.value }, ...(rule.conditions ?? [])]
-  const expressions = comparisons.map(comparison => checkedComparison(comparison, fields, source))
+  const comparisons: Comparison[] = [rule, ...(rule.conditions ?? [])]
+  const expressions = comparisons.map(comparison => conditionText(comparison, fields, source, "holds"))
   return rule.combine === "any" ? any(expressions) : all(expressions)
 }
-function ruleViolation(prefix: string, rule: AppRule, fields: AppField[], record: boolean) {
-  const source = record ? "ctx.record" : "ctx.input"
-  const enabled = all((rule.when ?? []).map(comparison => checkedComparison(comparison, fields, source)))
+function personChecks(rule: AppRule, fields: AppField[], action: "create" | "edit" | "step") {
+  const field = fields.find(item => item.key === rule.field)!
+  const sources = action === "create" ? ["ctx.input"] : action === "edit" && rule.kind === "different_person" ? ["ctx.record", "ctx.input"] : ["ctx.record"]
+  return sources.map(source => `ctx.actor.id ${rule.kind === "only_person" ? "!==" : "==="} ${personOf(field, source)}`)
+}
+function ruleViolation(prefix: string, rule: AppRule, fields: AppField[], action: "create" | "edit" | "step") {
+  const source = action === "step" ? "ctx.record" : "ctx.input"
+  const enabled = all((rule.when ?? []).map(comparison => conditionText(comparison, fields, source, "matches")))
   let violated: string
   if (!rule.kind || rule.kind === "condition") violated = `!(${conditionRule(rule, fields, source)})`
+  else if (namesPerson(rule)) violated = any(personChecks(rule, fields, action))
   else {
     const checks = [
       ...(rule.kind === "different_creator" || rule.kind === "different_both" ? ["ctx.record.created_by"] : []),
@@ -67,15 +47,13 @@ function ruleViolation(prefix: string, rule: AppRule, fields: AppField[], record
   return `Norn.refuseIf((${enabled}) && (${violated}), ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule)`
 }
 
-function actionRules(prefix: string, model: RecordModel, action: "create" | "edit" | AppStep["key"], record: boolean) {
+function actionRules(prefix: string, model: RecordModel, action: "create" | "edit" | AppStep["key"]) {
   const applicable = model.rules.filter(rule => rule.on === "all" || rule.on === action)
-  return applicable.map(rule => ruleViolation(prefix, rule, model.fields, record))
+  return applicable.map(rule => ruleViolation(prefix, rule, model.fields, action === "create" || action === "edit" ? action : "step"))
 }
 
-function requiredChecks(prefix: string, fields: AppField[]) {
-  return fields.filter(field => field.required && field.kind === "text")
-    .map(field => `Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.${field.key})), 0), ${prefix}MissingField)`)
-}
+const requiredChecks = (prefix: string, fields: AppField[]) => fields.flatMap(missingInputs).map(check => `Norn.refuseIf(${check}, ${prefix}MissingField)`)
+const inputs = (fields: AppField[]) => fields.flatMap(inputColumns).map(({name,type}) => `${name}: ${type}`).join(", ")
 
 function grants(prefix: string, object: CompanyObject) {
   const model = object.model
@@ -113,15 +91,19 @@ export function modelSource(object: CompanyObject): string {
   return modelProgram([object])
 }
 
-export function modelProgram(objects: CompanyObject[]): string {
+export function trialSource(object: CompanyObject): string {
+  return modelProgram([object],false)
+}
+
+export function modelProgram(objects: CompanyObject[],linked = true): string {
   if (new Set(objects.map(object => object.source)).size !== objects.length)
     throw Error("Compile each company object once.")
   return `import { E, Norn, T } from "@norn/authoring/v2"
 
-${[...objects].sort((a,b) => a.source < b.source ? -1 : a.source > b.source ? 1 : 0).map(modelDeclarations).join("\n")}`
+${[...objects].sort((a,b) => a.source < b.source ? -1 : a.source > b.source ? 1 : 0).map(object => modelDeclarations(object,linked)).join("\n")}`
 }
 
-function modelDeclarations(object: CompanyObject) {
+function modelDeclarations(object: CompanyObject, linked: boolean) {
   if (!/^[a-z][a-z0-9_]{0,63}$/.test(object.source)) throw Error("Use a stable lowercase company object key.")
   checkModel(object)
   const namespace = modelNamespace(object)
@@ -137,8 +119,7 @@ function modelDeclarations(object: CompanyObject) {
   const stages = [...new Set([model.initial,...model.steps.map(step => step.to)])]
   const invariants = [
     `known_stage: row => ${any(stages.map(stage => `row.stage === ${quote(stage)}`))}`,
-    ...model.fields.filter(field => field.required && field.kind === "text")
-      .map(field => `require_${field.key}: row => ${present(field,"row")}`),
+    ...model.fields.flatMap(heldInvariants),
   ]
   const { entries, roles } = grants(prefix, object)
   const log = (key:string,label:string,to:string) => {
@@ -152,15 +133,16 @@ function modelDeclarations(object: CompanyObject) {
     }`
   }
   const events = object.history ? `\n  produces: { event: ${prefix}StepEvent },` : ""
-  const writes = (selected: AppField[]) => selected.map(field => `${field.key}: ctx.input.${field.key}`)
+  const writes = (selected: AppField[]) => selected.flatMap(field => columnWrites(field,linked))
+  const links = linked ? recordLinks(model.fields) : []
   const declarations = model.rules.map(rule => `export const ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule = Norn.refusal(${prefix}domain, { code: ${quote(rule.key)}, status: "precondition" })`)
-  const createRefusals = actionRules(prefix,model, "create", false)
+  const createRefusals = actionRules(prefix,model, "create")
   const editRefusals = [
     `Norn.refuseIf(ctx.record.revision !== ctx.input.previous, ${prefix}StaleRevision)`,
     `Norn.refuseIf(ctx.record.stage !== ${quote(model.initial)}, ${prefix}EditLocked)`,
     `Norn.refuseIf(ctx.record.revision >= 2000000000, ${prefix}RevisionExhausted)`,
     ...requiredChecks(prefix,model.fields),
-    ...actionRules(prefix,model, "edit", false),
+    ...actionRules(prefix,model, "edit"),
   ]
   const createDecisions = [
     `Norn.refuseIf(E.eq(E.len(E.trim(ctx.input.reference)), 0), ${prefix}MissingField)`,
@@ -173,8 +155,8 @@ function modelDeclarations(object: CompanyObject) {
       `Norn.refuseIf(ctx.record.stage !== ${quote(step.from)}, ${prefix}WrongStage)`,
       `Norn.refuseIf(ctx.record.revision >= 2000000000, ${prefix}RevisionExhausted)`,
       ...(step.independent ? [`Norn.refuseIf(E.or(ctx.actor.id === ctx.record.created_by, ctx.actor.id === ctx.record.updated_by), ${prefix}IndependentStep)`] : []),
-      ...(step.when?.length ? [`Norn.refuseIf(!(${all(step.when.map(comparison => checkedComparison(comparison, model.fields, "ctx.record")))}), ${prefix}RouteCondition)`] : []),
-      ...actionRules(prefix,model, step.key, true),
+      ...(step.when?.length ? [`Norn.refuseIf(!(${all(step.when.map(comparison => conditionText(comparison, model.fields, "ctx.record", "matches")))}), ${prefix}RouteCondition)`] : []),
+      ...actionRules(prefix,model, step.key),
     ]
     return `export const ${prefix}${step.key} = Norn.action(${prefix}domain, {
   id: ${quote(step.key)},
@@ -211,7 +193,7 @@ export const ${prefix}Record = Norn.object(${prefix}domain, {
   properties: {
     ${properties(model.fields)},
   },
-  unique: [["reference"]],
+  unique: [["reference"]],${links.length ? `\n  links: { ${links.join(", ")} },` : ""}
   invariants: { ${invariants.join(", ")} },
 })
 
@@ -219,7 +201,7 @@ ${object.history ? eventDefinition(prefix) : ""}export const ${prefix}create = N
   id: "create",
   access: ${quote(namespace + ".permissions")},
   produces: { record: ${prefix}Record${object.history ? `, event: ${prefix}StepEvent` : ""} },
-  input: { reference: T.text({ maxBytes: 120 }), ${model.fields.map(field => `${field.key}: ${modelFieldType(field)}`).join(", ")} },
+  input: { reference: T.text({ maxBytes: 120 }), ${inputs(model.fields)} },
   refusal: [${prefix}MissingField${model.rules.filter(rule => rule.on === "all" || rule.on === "create").map(rule => `, ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
   decide: ctx => ({
     refuse: [${createDecisions.join(",\n      ")}],
@@ -236,7 +218,7 @@ export const ${prefix}edit = Norn.action(${prefix}domain, {
   id: "edit",
   access: ${quote(namespace + ".permissions")},
   pins: { record: ${prefix}Record },${events}
-  input: { previous: T.int({ lo: 1, hi: 2000000000 }), ${model.fields.map(field => `${field.key}: ${modelFieldType(field)}`).join(", ")} },
+  input: { previous: T.int({ lo: 1, hi: 2000000000 }), ${inputs(model.fields)} },
   refusal: [${prefix}StaleRevision, ${prefix}EditLocked, ${prefix}RevisionExhausted, ${prefix}MissingField${model.rules.filter(rule => rule.on === "all" || rule.on === "edit").map(rule => `, ${prefix}${rule.key[0]!.toUpperCase() + rule.key.slice(1)}Rule`).join("")}],
   decide: ctx => ({
     refuse: [${editRefusals.join(",\n      ")}],

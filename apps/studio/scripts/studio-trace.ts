@@ -3,9 +3,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { AppDesign, ScenarioAction } from "../exact/blueprint.ts"
 import { modelNamespace, modelRole } from "../exact/blueprint.ts"
-import { modelFieldType, modelSource, checkModel } from "./model-source.ts"
+import { fieldParts } from "../exact/record-fields.ts"
+import { columnWrites, inputColumns } from "./field-source.ts"
+import { trialSource, checkModel } from "./model-source.ts"
 import { nativeCli } from "./native-cli.ts"
-import { nativeInput, type ScenarioPerson } from "./studio-scenario.ts"
+import { actorOf, nativeInput, type ScenarioPerson } from "./studio-scenario.ts"
 import type { Measure } from "../exact/formula.ts"
 
 export type PastTrial = { action: string; actor: string; creator: string; updater: string; values: Record<string, string> }
@@ -20,7 +22,7 @@ export function observeCases(design: AppDesign, cases: ScenarioAction[][], peopl
     const person = people.find(entry => entry.id === item.user)
     if (!person) throw Error("Choose a person for every step.")
     const record = "sample-" + (number + 1)
-    const actor = { userId: person.id, roles: person.roles.length ? person.roles.map(role => modelRole(app, role)) : ["studio_no_duty"] }
+    const actor = { userId: actorOf(person.id), roles: person.roles.length ? person.roles.map(role => modelRole(app, role)) : ["studio_no_duty"] }
     placed.push([number, index])
     const values = item.action === "create" ? { ...item.values, reference: record } : item.values
     return [{ op: "action", actionId: namespace + "." + item.action, idempotencyKey: record + "-" + index, actor,
@@ -28,7 +30,7 @@ export function observeCases(design: AppDesign, cases: ScenarioAction[][], peopl
   }))
   const staging = mkdtempSync(join(tmpdir(), "norn-trace-"))
   try {
-    writeFileSync(join(staging, "model.ts"), modelSource(app), { mode: 0o600, flag: "wx" })
+    writeFileSync(join(staging, "model.ts"), trialSource(app), { mode: 0o600, flag: "wx" })
     writeFileSync(join(staging, "trace.json"), JSON.stringify({ name: "trace", org: "org_demo", env: "dev", pack: { source: "./model.ts" }, steps }), { mode: 0o600, flag: "wx" })
     const run = Bun.spawnSync([nativeCli(), "test", "--foundation", "--json", join(staging, "trace.json")], { cwd: staging, timeout: 30_000 })
     const clean = (text: string) => text.replaceAll(staging, "draft").trim().slice(0, 600)
@@ -57,16 +59,16 @@ const places = 4
 function placeSource(app: AppDesign) {
   const namespace = modelNamespace(app), prefix = namespace + "__", { fields } = app.model
   const text = (bytes: number) => `T.text({ maxBytes: ${bytes} })`
-  return modelSource(app) + `
+  return trialSource(app) + `
 export const ${prefix}${placing} = Norn.action(${prefix}domain, {
   id: "${placing}",
   access: "${namespace}.${placing}_access",
   produces: { record: ${prefix}Record },
-  input: { reference: ${text(120)}, stage: ${text(24)}, creator: ${text(256)}, updater: ${text(256)}, ${fields.map(field => `field_${field.key}: ${modelFieldType(field)}`).join(", ")} },
+  input: { reference: ${text(120)}, stage: ${text(24)}, creator: ${text(256)}, updater: ${text(256)}, ${fields.flatMap(inputColumns).map(({ name, type }) => `field_${name}: ${type}`).join(", ")} },
   refusal: [],
   decide: ctx => ({ refuse: [], write: { record: {
     id: ctx.input.reference, code: ctx.input.reference, label: ctx.input.reference, reference: ctx.input.reference,
-    ${fields.map(field => `${field.key}: ctx.input.field_${field.key}`).join(", ")},
+    ${fields.flatMap(field => columnWrites(field, false, name => "ctx.input.field_" + name)).join(", ")},
     stage: ctx.input.stage, revision: 1, created_by: ctx.input.creator, updated_by: ctx.input.updater, updated_at: ctx.now,
   } } }),
 })
@@ -91,7 +93,7 @@ export async function observePast(design: AppDesign, trials: PastTrial[]): Promi
       const { input } = nativeInput(app, "edit", { ...trial.values, previous: "1" }, record, "decision")
       run(placing, placing, [placing], { ids: { record }, input: { reference: record, creator: trial.creator, updater: trial.updater,
         stage: trial.action === "edit" ? app.model.initial : app.model.steps.find(step => step.key === trial.action)!.from,
-        ...Object.fromEntries(app.model.fields.map(field => ["field_" + field.key, input[field.key]!])) } })
+        ...Object.fromEntries(app.model.fields.flatMap(fieldParts).map(({ name }) => ["field_" + name, input[name] ?? null])) } })
     }
     run(trial.action, trial.actor, roles, own)
   }

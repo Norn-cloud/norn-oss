@@ -1,4 +1,6 @@
 import type { AppDesign, AppField, AppRule, AppRole, AppStep, Comparison, RecordModel, CompanyObject } from "./blueprint.ts"
+import { amountOf, fieldGap, isTyped, storedKeys, storedValue, typedText, type FieldNames } from "./record-fields.ts"
+import { isCurrency } from "./work-items.ts"
 
 const titleKeys = ["display_name", "name", "title", "label", "customer", "reference", "code"]
 const opaqueId = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:sha256:)?[0-9a-f]{32,}|[0-9A-HJKMNP-TV-Z]{26})$/i
@@ -92,7 +94,7 @@ export function recordDisplayFields(app: AppDesign, fields = app.model.fields) {
   const text = fields.filter(field => field.kind === "text")
   const titleField = fields.find(field => field.key === app.titleField) ??
     titleKeys.map(key => text.find(field => field.key === key)).find(field => field !== undefined) ?? text[0] ?? fields[0]!
-  const summaryField = fields.find(field => field.key === app.summaryField) ?? fields.find(f => f.kind === "int" && f.key !== titleField.key)
+  const summaryField = fields.find(field => field.key === app.summaryField) ?? fields.find(f => f.kind === "money" && f.key !== titleField.key) ?? fields.find(f => f.kind === "int" && f.key !== titleField.key)
   return { titleField, summaryField: summaryField?.key === titleField.key ? undefined : summaryField }
 }
 
@@ -102,17 +104,26 @@ export function fieldValue(field: AppField, value: unknown): string {
   return typeof value === "string" ? value : ""
 }
 
-export function displayValue(field: AppField, value: unknown): string {
+export function displayValue(field: AppField, value: unknown, names?: FieldNames): string {
+  if (isTyped(field)) return typedText(field, value, names)
   if (field.kind === "bool") return typeof value === "boolean" ? formatBoolean(value) : ""
   if (field.kind === "int") return typeof value === "number" ? formatNumber(value) : ""
   if (typeof value !== "string") return ""
   return field.kind === "date" ? formatDate(value) : value
 }
 
-export function recordTitle(app: AppDesign, values: Record<string, unknown>, id: string, position: number, fields = app.model.fields): string {
+export function conditionValue(fields: readonly AppField[], test: Comparison, names?: FieldNames): string {
+  const field = fields.find(item => item.key === test.field)
+  if (test.operator === "present") return ""
+  if (test.other) return fields.find(item => item.key === test.value)?.label ?? test.value
+  if (field?.kind === "bool") return test.value === "true" ? "Yes" : "No"
+  return (field && isTyped(field) && typedText(field, test.value, names)) || test.value
+}
+
+export function recordTitle(app: AppDesign, values: Record<string, unknown>, id: string, position: number, fields = app.model.fields, names?: FieldNames): string {
   const { titleField } = recordDisplayFields(app, fields)
   if (titleField.key === app.titleField && titleField.kind !== "text") {
-    const chosen = displayValue(titleField, values[titleField.key])
+    const chosen = displayValue(titleField, storedValue(titleField, values), names)
     if (chosen) return chosen
   }
   const text = fields.filter(field => field.kind === "text")
@@ -125,10 +136,10 @@ export function recordTitle(app: AppDesign, values: Record<string, unknown>, id:
   return recordTypeLabel(app) + " · Row " + position
 }
 
-export function recordHighlights(app:AppDesign, values:Record<string,unknown>, stage:string) {
+export function recordHighlights(app:AppDesign, values:Record<string,unknown>, stage:string, names?:FieldNames) {
   const {titleField,summaryField}=recordDisplayFields(app)
   const featured=app.blocks?.filter(block=>block.kind==="field") ?? []
-  const highlight=(field:AppField,label:string)=>({id:field.key,label,value:displayValue(field,values[field.key]) || "—"})
+  const highlight=(field:AppField,label:string)=>({id:field.key,label,value:displayValue(field,storedValue(field,values),names) || "—"})
   if (featured.length) return featured.map(block=>highlight(app.model.fields.find(field=>field.key===block.field)!,block.label))
   const field=summaryField ?? app.model.fields.find(field=>field.key!==titleField.key)
   return [
@@ -208,6 +219,9 @@ function appField(value: AppField, path: string): AppField {
   if (fixedFields.has(key)) fail(`${path}.key`, "this field is provided by the record lifecycle")
   label(value.label, `${path}.label`)
   if (value.kind === "date" && value.required !== true) fail(`${path}.required`, "date fields must be required")
+  if (value.currency !== undefined && (value.kind !== "money" || !isCurrency(value.currency))) fail(`${path}.currency`, "choose a currency code for an amount of money")
+  if (value.kind === "link" ? !/^[a-z][a-z0-9_]{0,63}$/.test(value.target ?? "") : value.target !== undefined) fail(`${path}.target`, "choose the record type this field links to")
+  if (value.many !== undefined && value.kind !== "link") fail(`${path}.many`, "only a link can hold several records")
   return value
 }
 
@@ -220,28 +234,62 @@ function appRole(value: AppRole, path: string): AppRole {
 export const enforcedRules = (model: Pick<RecordModel,"rules">) => model.rules.filter(rule => !rule.off)
 
 export function supportsComparison(kind:string,operator:string) {
-  if (operator === "present") return kind === "text"
+  if (operator === "present") return ["text","money","person","link"].includes(kind)
+  if (kind === "link") return false
   if (operator === "eq" || operator === "ne") return true
-  return kind === "int" && ["gt","ge","lt","le"].includes(operator)
+  return (kind === "int" || kind === "money") && ["gt","ge","lt","le"].includes(operator)
 }
 
-export function conditionMatches(value: unknown,field:AppField,condition:Comparison) {
+const ordered = (operator:string,left:number | bigint,right:number | bigint) =>
+  operator === "eq" ? left === right : operator === "ne" ? left !== right : operator === "gt" ? left > right : operator === "ge" ? left >= right :
+    operator === "lt" ? left < right : operator === "le" && left <= right
+
+export function conditionMatches(value: unknown,field:AppField,condition:Comparison,against?:{field:AppField;value:unknown}) {
   if (value === undefined || value === null || !supportsComparison(field.kind,condition.operator)) return false
   if (condition.operator === "present") return typeof value === "string" && value.trim() !== ""
-  const expected=field.kind === "int" ? Number(condition.value) : field.kind === "bool" ? condition.value === "true" : condition.value
+  if (condition.other && !against) return false
+  if (field.kind === "money") {
+    const left=amountOf(field,value), right=against ? amountOf(against.field,against.value) : amountOf(field,condition.value)
+    return !!left && !!right && left.currency === right.currency && ordered(condition.operator,left.minor,right.minor)
+  }
+  const expected=against ? against.value : field.kind === "int" ? Number(condition.value) : field.kind === "bool" ? condition.value === "true" : condition.value
+  if (field.kind === "person" && (value === "" || expected === "")) return false
   if (condition.operator === "eq") return value === expected
   if (condition.operator === "ne") return value !== expected
-  if (typeof value !== "number" || typeof expected !== "number") return false
-  return condition.operator === "gt" ? value > expected : condition.operator === "ge" ? value >= expected : condition.operator === "lt" ? value < expected : condition.operator === "le" && value <= expected
+  return typeof value === "number" && typeof expected === "number" && ordered(condition.operator,value,expected)
 }
 
-function ruleValue(rule: AppRule, field: AppField, path: string) {
+type ReadField = (field:AppField,values:Record<string,unknown>) => unknown
+
+export function matchesRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison, read:ReadField = storedValue) {
+  const field = fields.find(f => f.key === test.field), other = test.other ? fields.find(f => f.key === test.value) : undefined
+  return !!field && conditionMatches(read(field,values),field,test,other && {field:other,value:read(other,values)})
+}
+
+export function holdsForRecord(fields: AppField[], values: Record<string,unknown>, test: Comparison, read:ReadField = storedValue) {
+  const missing = (key:string) => fields.some(field => field.key === key && isTyped(field) && !read(field,values))
+  return (test.operator !== "present" && (missing(test.field) || (!!test.other && missing(test.value)))) || matchesRecord(fields,values,test,read)
+}
+
+function ruleValue(rule: Comparison, field: AppField, path: string, fields: Map<string, AppField>) {
   const { operator, value } = rule
   if (!supportsComparison(field.kind,operator)) fail(`${path}.operator`,operator === "present"
-    ? "Has a value is for text. Compare numbers, dates and switches with a specific value."
-    : "ordered comparisons are supported for integer fields only")
+    ? "Has a value is for text, amounts, people and links. Compare numbers, dates and switches with a specific value."
+    : field.kind === "link" ? "a link can only be checked for having a value" : "ordered comparisons are supported for whole numbers and amounts only")
   if (operator === "present") {
     if (value !== "") fail(`${path}.value`, "leave value empty for the present rule")
+    return
+  }
+  if (rule.other) {
+    const other = fields.get(value)
+    if (!other || other.key === field.key || other.kind !== field.kind) fail(`${path}.value`, "choose another field of the same type")
+    if (field.currency && other.currency && field.currency !== other.currency) fail(`${path}.value`, "amounts in different currencies cannot be compared")
+    return
+  }
+  if (isTyped(field)) {
+    const gap = fieldGap({...field,required:true},value)
+    if (gap) fail(`${path}.value`, gap)
+    if (field.currency && value.includes(" ")) fail(`${path}.value`, "leave the currency out of a limit on a field with a fixed currency")
     return
   }
   if (field.kind === "text") {
@@ -262,21 +310,24 @@ function ruleValue(rule: AppRule, field: AppField, path: string) {
 
 function comparable(comparison: Pick<Comparison, "field" | "value">, path: string, fields: Map<string, AppField>, needsField = true) {
   if (needsField && !fields.has(comparison.field)) fail(`${path}.field`, "choose a field from this model")
-  if (controls.test(comparison.value) || !recordTextFits(comparison.value)) fail(`${path}.value`, "remove control characters and use at most 120 bytes")
+  if (controls.test(comparison.value) || (fields.get(comparison.field)?.kind !== "person" && !recordTextFits(comparison.value))) fail(`${path}.value`, "remove control characters and use at most 120 bytes")
 }
 
 export function appComparison(comparison: Comparison, path: string, fields: Map<string, AppField>) {
   comparable(comparison, path, fields)
-  ruleValue(comparison as unknown as AppRule, fields.get(comparison.field)!, path)
+  ruleValue(comparison, fields.get(comparison.field)!, path, fields)
 }
+
+export const namesPerson = (rule: Pick<AppRule,"kind">) => rule.kind === "different_person" || rule.kind === "only_person"
 
 function appRule(value: AppRule, path: string, fields: Map<string, AppField>): AppRule {
   const key = name(value.key, `${path}.key`)
   if (fixedRefusals.has(key)) fail(`${path}.key`, "this refusal name is reserved by the model runtime")
   label(value.label, `${path}.label`)
-  if (value.kind !== undefined && value.kind !== "condition" && (value.field !== "" || value.operator !== "present" || value.value !== "")) fail(path, "independent review rules use an empty primary comparison")
+  if (namesPerson(value) && fields.get(value.field)?.kind !== "person") fail(`${path}.field`, "choose a person field from this model")
+  if (value.kind !== undefined && value.kind !== "condition" && ((!namesPerson(value) && value.field !== "") || value.operator !== "present" || value.value !== "")) fail(path, "independent review rules use an empty primary comparison")
   comparable(value, path, fields, value.kind === undefined || value.kind === "condition")
-  if (value.kind === undefined || value.kind === "condition") ruleValue(value, fields.get(value.field)!, path)
+  if (value.kind === undefined || value.kind === "condition") ruleValue(value, fields.get(value.field)!, path, fields)
   if (value.kind && value.kind !== "condition" && (value.conditions?.length || value.combine !== undefined)) fail(path, "independent review rules cannot have a primary condition or combine mode")
   if (value.conditions !== undefined) {
     if (value.conditions.length > 7) fail(`${path}.conditions`, "add no more than 7 additional conditions")
@@ -315,6 +366,11 @@ export function checkModel(app: AppDesign | CompanyObject): void {
   for (const field of fields) {
     if (fieldKeys.has(field.key)) fail("model.fields", `field ${field.key} appears more than once`)
     fieldKeys.add(field.key)
+  }
+  const columns = new Map<string,string>()
+  for (const field of fields) for (const column of storedKeys(field).concat(field.kind === "link" ? [field.key] : [])) {
+    if (columns.has(column) || fixedFields.has(column)) fail("model.fields", `field ${field.key} stores ${column}, which another field already uses`)
+    columns.set(column,field.key)
   }
   if (modelValue.roles.length < 1 || modelValue.roles.length > 12)
     fail("model.roles", "add between 1 and 12 roles")
@@ -360,6 +416,6 @@ export function checkModel(app: AppDesign | CompanyObject): void {
     ruleKeys.add(rule.key)
     if (rule.on !== "all" && rule.on !== "create" && rule.on !== "edit" && !stepKeys.has(rule.on))
       fail(`model.rules.${rule.key}.on`, "choose all, create, edit or a workflow step in this model")
-    if (rule.kind && rule.kind !== "condition" && (rule.on === "create" || rule.on === "all")) fail(`model.rules.${rule.key}.on`, "independent review applies only to edits or named workflow steps")
+    if (rule.kind && rule.kind !== "condition" && !namesPerson(rule) && (rule.on === "create" || rule.on === "all")) fail(`model.rules.${rule.key}.on`, "independent review applies only to edits or named workflow steps")
   }
 }

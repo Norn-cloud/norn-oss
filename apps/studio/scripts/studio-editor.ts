@@ -262,7 +262,8 @@ export function studioEditor(host: StudioHost, selection: Selection) {
     const forms = {page,surfaces,feeds,blocks,views,vocabulary,model:modelFields,roles:modelRoles,groups,source:definitions}
     const show = forms[section as keyof typeof forms]
     const selected = {...ctx,app,objectOnly:!!selectedObject}
-    if (section === "access") access(f,selected,active.blueprint,store.previousAccess(editor.id,stamp))
+    if (section === "access") access(f,selected,active.blueprint,store.previousDraft(editor.id,stamp,section))
+    else if (section === "model") modelFields(f,selected,active.blueprint,store.previousDraft(editor.id,stamp,section))
     else if (section === "data") data(f,selected,test.import)
     else if (section === "scenarios") scenarios(f,selected,test.decision,(key,state)=>store.recordCase(editor,stamp,app.id,key,state))
     else if (!records && section === "rules") {
@@ -292,10 +293,11 @@ export function studioEditor(host: StudioHost, selection: Selection) {
   }
   async function apply(expected: string, input: unknown): Promise<Outcome> {
     if (expected !== stamp || !await host.current()) throw Error("This draft or your access changed. Reload before continuing.")
-    const before = section==="access" ? structuredClone(project) : undefined
+    const undoable = section==="access" || (section==="model" && !!app), undo = (input as {command?:unknown}).command==="undo"
+    const before = undoable ? structuredClone(project) : undefined
     const result = await f.submit(input)
     if (!result.readOnly) {
-      if (app && section!=="access" && section!=="declarations" && section!=="ontology" && section!=="apps" && section!=="transfer" && section!=="releases") {
+      if (app && !(undo && undoable) && section!=="access" && section!=="declarations" && section!=="ontology" && section!=="apps" && section!=="transfer" && section!=="releases") {
         const owner=project.objects.findIndex(object=>object.source===app.source)
         const index=project.apps.findIndex(page=>page.id===app.id)
         if (owner<0 || (!selectedObject && index<0)) throw Error("The selected object or page changed.")
@@ -306,7 +308,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
           return projectionOf(other)
         })
       }
-      if (before) store.saveAccess(editor,stamp,before,project,(input as {command:string}).command==="undo")
+      if (before) store.saveUndoable(editor,stamp,before,project,undo,section)
       else store.save(editor,stamp,project)
     }
     return {ok:true,outcome:result.outcome ?? "",stopped:result.stopped ?? "",observed:result.observed ?? "",checks:result.checks ?? [],message:result.message ?? (result.readOnly ? "" : "Saved to your draft."),app:result.app ?? panel.app,

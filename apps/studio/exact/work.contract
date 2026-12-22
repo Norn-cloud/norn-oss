@@ -281,7 +281,7 @@ fn missingFields(step: WorkStep, answers: WorkFormAnswer[]): WorkFormField[] = s
 fn missingText(labels: string[]): string = t("Still needed:") + " " + labels.slice(0, 3).join(t(", ")) + (labels.length > 3 ? " " + t("and {count} more", count=labels.length - 3) : "")
 fn answerText(kind: string, value: string): string = kind == "bool" ? value == "true" ? t("Yes") : value == "false" ? t("No") : t("Not answered") : value == "" ? t("Not entered") : value
 fn optionLabel(options: WorkFieldOption[], value: string): string = options.filter(o => o.id == value).length > 0 ? options.filter(o => o.id == value).map(o => o.label).join("") : value
-fn checkedText(field: WorkFormField, value: string): string = field.kind == "bool" or value == "" ? answerText(field.kind, value) : field.unit != "" ? optionLabel(field.options, value) + " " + field.unit : field.kind == "currency" ? value.toUpperCase() : optionLabel(field.options, value)
+fn checkedText(field: WorkFormField, value: string): string = field.kind == "references" and value != "" ? value.split(",").map(id => optionLabel(field.options, id)).join(", ") : field.kind == "bool" or value == "" ? answerText(field.kind, value) : field.unit != "" ? optionLabel(field.options, value) + " " + field.unit : field.kind == "currency" ? value.toUpperCase() : optionLabel(field.options, value)
 fn valueDirection(field: WorkFormField): string = field.value != "" and ["date", "instant", "int", "decimal", "money"].includes(field.kind) ? "ltr" : "auto"
 fn effectTone(effect: string): string = effect == "irreversible" or effect == "destructive" ? "rose" : "amber"
 fn effectText(effect: string, summary: string): string = effect == "irreversible" ? t("Can’t be undone") : effect == "destructive" ? t("Removes or replaces recorded data") : effect == "money" ? summary == "" ? t("Moves money") : t("Moves money") + " · " + summary : effect == "external" ? t("Sends to an outside system") : effect == "async" ? t("Finishes later. You’ll see Accepted, then the result.") : effect
@@ -2419,6 +2419,30 @@ component WorkLookup
     else
       OptionPicker(items=field.options.map(o => PickItem(id=o.id, label=o.label, note=(plain or o.label.includes(o.id) ? "" : o.id))), selected=value, label=(field.required ? field.label : field.label + " " + t("(optional)")), empty=(field.options.length == 0 and field.code != "known" ? t("Nothing to choose from") : t("Choose")), entry=true, optional=!field.required, typed=(field.code == "known"), busy=busy, hintId=hintId, pick=pick, tid=`step-${field.key}`)
 
+component WorkReferences
+  props
+    field: WorkFormField
+    value: string
+    busy: bool
+    hintId: string
+    pick: action
+  derive chosen = value.split(",").filter(id => id != "")
+  derive open = field.options.filter(o => !chosen.includes(o.id))
+  action add(id: string)
+    if id != "" and !chosen.includes(id)
+      pick(chosen.concat([id]).join(","))
+  action drop(id: string)
+    pick(chosen.filter(v => v != id).join(","))
+  view
+    column gap="space.sm" min-width=0
+      if chosen.length > 0
+        row gap="space.sm" flex-wrap="wrap" min-width=0 role="group" aria-label=field.label
+          for id in chosen key=id
+            button class=WorkButton press=drop(id) disabled=busy max-width="100%" aria-label=t("Remove {name}", name=optionLabel(field.options, id)) testId=`step-${field.key}-drop-${id}`
+              text optionLabel(field.options, id) min-width=0 overflow-wrap="anywhere"
+              image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
+      OptionPicker(items=open.map(o => PickItem(id=o.id, label=o.label, note=(o.label.includes(o.id) ? "" : o.id))), selected="", label=(field.required ? field.label : field.label + " " + t("(optional)")), empty=(field.options.length == 0 ? t("Nothing to choose from") : open.length == 0 ? t("Every record is chosen") : chosen.length > 0 ? t("Add another") : t("Choose")), entry=true, optional=false, typed=false, busy=(busy or open.length == 0), hintId=hintId, pick=add, tid=`step-${field.key}`)
+
 component WorkDay
   props
     field: WorkFormField
@@ -2467,6 +2491,8 @@ component WorkField
           PillSwitch(items=field.options.map(option => pill(option.id, option.label)), selected=value, label=name, tabs=false, panel="", fill=false, rail=false, busy=busy, hintId=hintId, pick=put, tid=`step-${field.key}`)
       else if field.kind == "enum" or field.kind == "reference"
         WorkLookup(field=field, value=value, busy=busy, hintId=hintId, pick=put)
+      else if field.kind == "references"
+        WorkReferences(field=field, value=value, busy=busy, hintId=hintId, pick=put)
       else if field.kind == "date" or field.kind == "instant"
         WorkDay(field=field, value=value, busy=busy, hintId=hintId, entry=entry, put=put)
       else if field.code == "source"

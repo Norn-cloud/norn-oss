@@ -7,6 +7,7 @@ import { recordAccess, recordsAdapter } from "../exact/records.ts"
 import type { CellRow, ImportRow, WorkContext } from "../exact/work-items.ts"
 import { bindCommand } from "../exact/work-pages.ts"
 import type { Send } from "../exact/work-session.ts"
+import { isTyped, storedValue } from "../exact/record-fields.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportIndex } from "./installed-reports.ts"
 import type { Compilation, DefinitionsPlan } from "./studio-compile.ts"
@@ -89,10 +90,14 @@ function jobs(live:LiveVersion, project:Blueprint, actor:string) {
 
 function visibleValues(row:CellRow | undefined,app:AppDesign) {
   if (!row || row.id!==row.values.reference || row.revealable?.length) throw Error("Incomplete record")
-  const values:Record<string,string|number|boolean>={reference:row.id}
+  return comparedValues(app,row.id,row.values)
+}
+
+function comparedValues(app:AppDesign,reference:string,source:Record<string,unknown>) {
+  const values:Record<string,string|number|boolean>={reference}
   for (const field of app.model.fields) {
-    const value=row.values[field.key]
-    if (typeof value!=="string" && typeof value!=="boolean" && typeof value!=="number") throw Error("Missing field")
+    const value=storedValue(field,source)
+    if ((isTyped(field) && field.required && value==="") || typeof value!=="string" && typeof value!=="boolean" && typeof value!=="number") throw Error("Missing field")
     values[field.key]=value
   }
   return values
@@ -124,7 +129,7 @@ async function observe(app:AppDesign, installation:Installation, roles:string[],
       const decision=await preflightAction(send,action,command.ids,command.input,"impact-"+hash([item,command]))
       if (decision.kind==="unknown" || (decision.kind==="ready" && decision.replay)) throw Error("Unobserved decision")
       observations.push(decision.kind==="refused" ? {...item,outcome:"refused",reason:decision.code}
-        : {...item,outcome:"allowed",values:command.input})
+        : {...item,outcome:"allowed",values:comparedValues(app,key,command.input)})
     }
   }
   return {observations,...(app.outbound && {projection:app.outbound})}

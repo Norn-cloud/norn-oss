@@ -1,5 +1,6 @@
 import type { AppDesign, AppField, AppStep, Comparison } from "./blueprint.ts"
-import { conditionMatches, stageLabel } from "./record-model.ts"
+import { isTyped, typedSamples, typedText } from "./record-fields.ts"
+import { matchesRecord, stageLabel } from "./record-model.ts"
 import { layoutFlow, type FlowStep } from "./flow-layout.ts"
 
 export type FlowNode = {
@@ -45,7 +46,12 @@ function placed(nodes: FlowNode[],steps: { step:FlowStep; card:FlowNode }[]) {
   return {nodes:all,edges:plan.edges,width:plan.width,height:plan.bottom+28}
 }
 
-function candidates(field:AppField,conditions:Comparison[]):unknown[] {
+const chosen=(field:AppField,values:Record<string,unknown>)=>values[field.key]
+const names=(condition:Comparison,key:string)=>condition.field===key || (!!condition.other && condition.value===key)
+
+function candidates(field:AppField,tests:Comparison[]):unknown[] {
+  const conditions=tests.filter(test=>!test.other)
+  if (isTyped(field)) return typedSamples(field,conditions.flatMap(test=>test.value || []))
   if (field.kind === "bool") return [false,true]
   if (field.kind === "int") {
     const values=new Set<number>([0,1,-1])
@@ -75,16 +81,17 @@ function sampleFor(fields:AppField[],conditions:Comparison[]):Record<string,unkn
   const values:Record<string,unknown>={}
   for (const field of fields) {
     const relevant=conditions.filter(condition=>condition.field===field.key)
-    const candidate=candidates(field,relevant).find(value=>relevant.every(condition=>conditionMatches(value,field,condition)))
+    const candidate=candidates(field,relevant).find(value=>relevant.every(condition=>condition.other || matchesRecord(fields,{[field.key]:value},condition,chosen)))
     if (candidate===undefined) return undefined
     values[field.key]=candidate
   }
+  if (conditions.some(condition=>condition.other && !matchesRecord(fields,values,condition,chosen))) return undefined
   return values
 }
 
 function exampleText(app:AppDesign,values:Record<string,unknown>) {
   return app.model.fields.filter(field=>Object.hasOwn(values,field.key)).slice(0,3)
-    .map(field=>`${field.label} = ${formatSampleValue(values[field.key])}`).join(", ") || "unconditional"
+    .map(field=>`${field.label} = ${formatSampleValue(isTyped(field) ? typedText(field,values[field.key]) : values[field.key])}`).join(", ") || "unconditional"
 }
 
 export function workflowDiagnostics(app:AppDesign,stage:string):string[] {
@@ -110,7 +117,7 @@ export function workflowDiagnostics(app:AppDesign,stage:string):string[] {
   if (pairs.length>6) notes.push("Additional branch pairs were not analyzed in this preview.")
   if (outgoing.length>1 && outgoing.every(step=>(step.when ?? []).length>0)) {
     const conditions=outgoing.flatMap(step=>step.when ?? [])
-    const used=app.model.fields.filter(field=>conditions.some(condition=>condition.field===field.key))
+    const used=app.model.fields.filter(field=>conditions.some(condition=>names(condition,field.key)))
     let checks=1
     for (const field of used) checks*=candidates(field,conditions.filter(condition=>condition.field===field.key)).length
     if (checks>4096) notes.push("Branch coverage is unclear: the candidate space exceeds this preview's analysis bound.")
@@ -118,7 +125,7 @@ export function workflowDiagnostics(app:AppDesign,stage:string):string[] {
       const options=used.map(field=>candidates(field,conditions.filter(condition=>condition.field===field.key)))
       let gap:Record<string,unknown>|undefined
       const explore=(index:number,values:Record<string,unknown>):boolean=>{
-        if (index===used.length) { if (!outgoing.some(step=>(step.when ?? []).every(condition=>conditionMatches(values[condition.field],app.model.fields.find(field=>field.key===condition.field)!,condition)))) { gap={...values}; return true } return false }
+        if (index===used.length) { if (!outgoing.some(step=>(step.when ?? []).every(condition=>matchesRecord(app.model.fields,values,condition,chosen)))) { gap={...values}; return true } return false }
         const field=used[index]!
         for (const value of options[index]!) { values[field.key]=value; if (explore(index+1,values)) return true }
         delete values[field.key]

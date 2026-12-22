@@ -1,5 +1,6 @@
 import type { AppField } from "./blueprint.ts"
 import { historyRows, displayText, valueKind } from "./record-surface.ts"
+import { isTyped, storedKeys, storedValue, typedText, type FieldNames } from "./record-fields.ts"
 import { stageLabel } from "./record-model.ts"
 import type { CellRow, RecordSteps, WorkItem, WorkList } from "./work-items.ts"
 import { modelNamespace } from "./blueprint.ts"
@@ -14,7 +15,7 @@ export type VersionStop = {
 export type VersionDay = { id: string; day: string; changed: string }
 export type RecordVersions = { stops: VersionStop[]; days: VersionDay[]; partial: boolean; truncated: boolean; named: boolean; complete: boolean }
 
-export type CurrentField = Omit<VersionField, "touched">
+export type CurrentField = Omit<VersionField, "touched"> & { columns?: readonly string[] }
 export type VersionStep = { version: number; at: number; by: string; label: string; from: string; to: string; stage: string; recorded: Readonly<Record<string, string>> }
 
 const stepLimit = 40
@@ -27,14 +28,14 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
   if (typeof truncated !== "boolean") throw Error("Invalid history")
   if (partial === true) {
     if (rows.length || !Array.isArray(days) || days.length > 32) throw Error("Invalid partial history")
-    const labels = new Map(current.map(field => [field.id, field.label]))
+    const labels = new Map(current.flatMap(field => (field.columns ?? [field.id]).map(key => [key, field.label] as const)))
     if (!days.every(entry => record(entry) && utcDay(entry.day)) || !descending(days.map(entry => entry.day))) throw Error("Invalid partial history")
     return { stops: [], partial: true, truncated, named: false, complete: false, days: days.map((entry): VersionDay => {
       if (!Array.isArray(entry.changedProperties) ||
           !entry.changedProperties.every((key: unknown) => typeof key === "string")) throw Error("Invalid partial history")
       const keys = entry.changedProperties as string[]
       return { id: entry.day, day: displayText("date", entry.day, [], locale),
-        changed: keys.flatMap(key => labels.get(key) ?? []).join(", ") }
+        changed: [...new Set(keys.flatMap(key => labels.get(key) ?? []))].join(", ") }
     }) }
   }
   if (partial !== undefined || days !== undefined || rows.length > 32 || rows.some(row => row.version > version) || !descending(rows.map(row => row.version))) throw Error("Record history changed")
@@ -47,10 +48,11 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
     const step = byVersion.get(row.version), before = Date.parse(rows[rows.length - index]?.recordedAt ?? "") || 0
     return { row, changed: changes[index]!, step: step && step.at <= Date.parse(row.recordedAt) && step.at > before ? step : undefined }
   })
+  const touches = (changed: ReadonlySet<string>, field: CurrentField) => (field.columns ?? [field.id]).some(key => changed.has(key))
   const edited = new Set(ascending.slice(1).flatMap(({ changed }) => [...changed]))
-  const ordered = [...current.filter(field => edited.has(field.id)), ...current.filter(field => !edited.has(field.id))]
+  const ordered = [...current.filter(field => touches(edited, field)), ...current.filter(field => !touches(edited, field))]
   const valued = ordered.map(field => {
-    const touched = ascending.flatMap(({ changed }, index) => changed.has(field.id) ? [index] : [])
+    const touched = ascending.flatMap(({ changed }, index) => touches(changed, field) ? [index] : [])
     return ascending.map((_, index): VersionField => {
       const last = touched.filter(at => at <= index).pop()
       const base = { id: field.id, label: field.label, kind: field.kind, touched: last === undefined ? 0 : last + 1 }
@@ -74,9 +76,13 @@ export function buildVersions(doc: unknown, type: string, id: string, version: n
 
 const shown = (field: AppField, value: unknown, locale: string) => displayText(valueKind(field.kind), value, [], locale)
 
-export function appFields(fields: readonly AppField[], values: Readonly<Record<string, unknown>>, staged: boolean, locale: string): CurrentField[] {
+export function appFields(fields: readonly AppField[], values: Readonly<Record<string, unknown>>, staged: boolean, locale: string, names?: FieldNames): CurrentField[] {
   return [
     ...fields.map((field): CurrentField => {
+      if (isTyped(field)) {
+        const value = typedText(field, storedValue(field, values), names)
+        return { id: field.key, label: field.label, kind: field.kind === "money" ? "money" : field.kind === "link" ? "reference" : "text", value, state: value ? "value" : "empty", columns: storedKeys(field) }
+      }
       const value = shown(field, values[field.key], locale)
       return { id: field.key, label: field.label, kind: valueKind(field.kind), value, state: value ? "value" : "empty" }
     }),
@@ -125,7 +131,7 @@ export async function recordVersions(work: Awaited<ReturnType<typeof openWork>>,
     const events = await work.timeline(own.reference).catch(() => undefined)
     steps = appSteps(events?.rows ?? [], own.reference, own.revision, selected.version, work.context.names ?? new Map(), own)
   }
-  const current = app ? appFields(app.fields, app.values, app.staged, locale) : generatedFields(selected).filter(field => !selected.steps || !bookkeeping.has(field.id))
+  const current = app ? appFields(app.fields, app.values, app.staged, locale, { person: id => work.context.names?.get(id) ?? "" }) : generatedFields(selected).filter(field => !selected.steps || !bookkeeping.has(field.id))
     .map(field => selected.steps && field.id === "stage" ? { ...field, label: "", kind: "stage", value: stageLabel(field.value) } : field)
   return [{ ...buildVersions(doc, type, id, selected.version, current, steps, locale), state: "ready" }]
 }

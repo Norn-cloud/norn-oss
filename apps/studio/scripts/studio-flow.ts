@@ -1,13 +1,14 @@
-import type { AppDesign, AppStep, DecisionCase, ScenarioAction } from "../exact/blueprint.ts"
+import type { AppDesign, AppField, AppStep, DecisionCase, ScenarioAction } from "../exact/blueprint.ts"
 import { workflowGraph } from "../exact/workflow-graph.ts"
 import { workflowDiagnostics } from "../exact/flow-graph.ts"
 import type { TraceStep } from "../exact/studio-view.ts"
+import { isTyped, sampleText, typedText } from "../exact/record-fields.ts"
 import { stageLabel } from "../exact/record-model.ts"
 import { hash } from "./screen-admission.ts"
 import { decisionRows } from "./studio-decisions.ts"
-import { pathTo, sampleValues } from "./studio-examples.ts"
+import { namedPeople, pathTo, sampleValues } from "./studio-examples.ts"
 import { objectGrants } from "./studio-permissions.ts"
-import { explainDecision, sampleScenario } from "./studio-scenario.ts"
+import { actorOf, explainDecision, sampleScenario } from "./studio-scenario.ts"
 import { stepConditions } from "./studio-rules.ts"
 import { observeCases, type Observed } from "./studio-trace.ts"
 import { bool, choice, directions, entry, fieldValue, keyFor, option, yesNo, type Active, type Form, type Result, type Values } from "./studio-form.ts"
@@ -56,20 +57,28 @@ export function startingPeople(ctx: Active, target: AppStep | undefined) {
   return (action: string, role?: string) => chosen.get(action) ?? able(role ? [role] : ctx.app.model.roles.filter(item => item.create).map(item => item.key))
 }
 
-export function startingValues(app: AppDesign, actions: string[]) {
-  try { return sampleValues(app, actions) }
-  catch { return Object.fromEntries(app.model.fields.map(field => [field.key, { int: "1", bool: "true", date: "2026-01-15", text: "Sample" }[field.kind]])) }
+export function startingValues(ctx: Active, actions: string[]) {
+  const { app } = ctx, { fields } = app.model
+  const members = participants(ctx).map(person => person.id), chosen: Record<string, string> = {}
+  if (namedPeople(app, app.model.steps.map(step => step.key).concat("create", "edit")).length) try { Object.assign(chosen, sampleScenario(app, participants(ctx), app.model.steps.find(step => step.key === actions.at(-1)))[0]!.values) } catch {}
+  const values = Object.fromEntries(fields.map(field => [field.key, chosen[field.key] ?? sampleText(field)]))
+  try { if (!Object.keys(chosen).length) Object.assign(values, sampleValues(app, actions)) } catch {}
+  for (const field of fields) if (field.kind === "person" && !members.includes(values[field.key]!.replace(/^user:/, ""))) values[field.key] = field.required && members.length ? actorOf(members[0]!) : ""
+  return values
+}
+
+export function sampleField(f: Form, people: readonly { id: string; name: string }[], key: string, field: AppField, value: string) {
+  if (field.kind === "bool") f.select(key, field.label, yesNo.map(({ id, label }) => choice(id === "yes" ? "true" : "false", label)), value)
+  else if (field.kind === "person") f.select(key, field.label, [choice("", "No one"), ...people.map(person => choice(actorOf(person.id), person.name))], value)
+  else f.field(key, field.label, value, [], field.kind === "date" ? "YYYY-MM-DD" : field.kind === "money" ? (field.currency || "500 USD") : field.kind === "link" ? "Record ID" : "")
 }
 
 export function traceFields(f: Form, ctx: Active, target: AppStep | undefined) {
   const { app } = ctx, { steps, fields } = app.model
   if (steps.length) f.select("try.through", "Run through", steps.map(option), target?.key ?? steps.at(-1)!.key)
   const path = target ? pathOr(app, target) : []
-  const values = startingValues(app, ["create", ...path.map(step => step.key)])
-  for (const field of fields) {
-    if (field.kind === "bool") f.select("try.value." + field.key, field.label, yesNo.map(({ id, label }) => choice(id === "yes" ? "true" : "false", label)), values[field.key])
-    else f.field("try.value." + field.key, field.label, values[field.key], [], field.kind === "date" ? "YYYY-MM-DD" : "")
-  }
+  const values = startingValues(ctx, ["create", ...path.map(step => step.key)])
+  for (const field of fields) sampleField(f, ctx.people, "try.value." + field.key, field, values[field.key]!)
   const who = startingPeople(ctx, target)
   const options = ctx.people.map(person => choice(person.id, person.name))
   if (!options.length) return
@@ -102,7 +111,7 @@ export function traceRows(ctx: Active, actions: ScenarioAction[], observed: Obse
       id: step?.key ?? "@", label: step?.label ?? "New record", person: ctx.people.find(person => person.id === item.user)?.name ?? item.user,
       role: step ? model.roles.find(role => role.key === step.role)?.label ?? "" : "", outcome, code: code.split(".").at(-1) ?? "", rule: rule?.key ?? "", reason: code ? explainDecision(app, code) : "",
       from: step ? stageLabel(step.from) : "", to: stageLabel(step?.to ?? model.initial), before: String(index), version: String(index + 1),
-      values: step ? [] : model.fields.map(field => ({ label: field.label, value: field.kind === "bool" ? (values[field.key] === "true" ? "Yes" : "No") : values[field.key] ?? "" })),
+      values: step ? [] : model.fields.map(field => ({ label: field.label, value: field.kind === "bool" ? (values[field.key] === "true" ? "Yes" : "No") : isTyped(field) ? typedText(field, values[field.key], { person: id => ctx.people.find(person => actorOf(person.id) === id)?.name ?? "" }) : values[field.key] ?? "" })),
     }
   })
 }

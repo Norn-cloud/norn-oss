@@ -3,7 +3,9 @@ import type { DecisionCase, ScenarioAction } from "../exact/blueprint.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { safeName } from "./studio-project.ts"
-import { explainDecision, sampleScenario, runScenario } from "./studio-scenario.ts"
+import { sampleText } from "../exact/record-fields.ts"
+import { sampleField } from "./studio-flow.ts"
+import { actorOf, explainDecision, sampleScenario, runScenario } from "./studio-scenario.ts"
 import { choice, entry, fieldValue, names, option, type Active, type Form } from "./studio-form.ts"
 
 function participants({app,project,people}: Active) {
@@ -123,8 +125,8 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
   if (action === "create") field("reference","Reference","EX-" + (cases.length+1))
   else field("previous","Expected record version",String(Math.max(1,cases.filter(c => c.expect === "ok").length)))
   if (action === "create" || action === "edit") for (const data of app.model.fields) {
-    const value = {text:"Example",int:"1",bool:"true",date:"2026-01-15"}[data.kind]
-    field(data.key,data.label,value)
+    if (data.kind==="person") sampleField(f,people,"in_"+data.key,data,before?.values[data.key] ?? (data.required&&people.length ? actorOf(people[0]!.id) : ""))
+    else field(data.key,data.label,sampleText(data))
   }
   f.action("save",before ? "Save test step" : "Add test step",v => {
     const values = Object.fromEntries(Object.entries(v).filter(([k]) => k.startsWith("in_")).map(([k,value]) => [k.slice(3),value]))

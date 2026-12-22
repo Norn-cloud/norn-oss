@@ -1,9 +1,12 @@
 import type { AppDesign, AppField, PageBlock } from "./blueprint.ts"
+import { amountOf, storedValue } from "./record-fields.ts"
+import { money } from "./work-items.ts"
 import { displayValue, formatBoolean, formatNumber, stageLabel } from "./record-model.ts"
 
 export type BlockValue = { id: string; kind: string; label: string; value: string; detail: string }
 export type BlockRow = { id: string; values: Record<string, unknown> }
 
+export const canTotal = (field: AppField | undefined) => field?.kind === "int" || field?.kind === "money"
 const control = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/
 const stages = (app: AppDesign) => [...new Set([app.model.initial, ...app.model.steps.flatMap(step => [step.from, step.to])])]
 const clean = (value: string, limit: number) => value.length <= limit && !control.test(value)
@@ -30,8 +33,8 @@ export function checkBlocks(app: AppDesign): void {
         (block.kind === "count" ? block.field !== "" && !fields.has(block.field) :
           block.kind !== "instruction" && !fields.has(block.field)))
       throw Error(`Choose a field for block ${block.label}.`)
-    if (block.kind === "total" && fields.get(block.field)?.kind !== "int")
-      throw Error(`Totals require a whole number field.`)
+    if (block.kind === "total" && !canTotal(fields.get(block.field)))
+      throw Error(`Totals require a whole number or money field.`)
     if (typeof block.stage !== "string" || (block.stage !== "" && !availableStages.has(block.stage)))
       throw Error(`Choose a stage from this app for block ${block.label}.`)
   }
@@ -42,6 +45,18 @@ function display(value: unknown, field: AppField | undefined): string {
   if (typeof value === "number" && Number.isSafeInteger(value)) return formatNumber(value)
   if (typeof value === "boolean") return formatBoolean(value)
   return "—"
+}
+
+const read = (row: BlockRow, field: AppField | undefined, key: string) => field ? storedValue(field, row.values) : row.values[key]
+
+function moneyTotals(field: AppField, rows: BlockRow[]): string | undefined {
+  const totals = new Map<string, bigint>()
+  for (const row of rows) {
+    const value = storedValue(field, row.values), amount = amountOf(field, value)
+    if (value && !amount) return undefined
+    if (amount) totals.set(amount.currency, (totals.get(amount.currency) ?? 0n) + amount.minor)
+  }
+  return [...totals].sort(([left], [right]) => left < right ? -1 : 1).map(([currency, minor]) => money(minor, currency)).join(" · ") || "—"
 }
 
 const listLimit = 25
@@ -68,13 +83,13 @@ export function recordBlocks(app: AppDesign, rows: BlockRow[], incomplete: boole
       continue
     }
     const matching = rows.filter(row => (!block.stage || row.values.stage === block.stage) &&
-      (block.kind !== "count" || !block.field || (row.values[block.field] !== undefined && row.values[block.field] !== null && row.values[block.field] !== "")))
+      (block.kind !== "count" || !block.field || ![undefined, null, ""].includes(read(row, fields.get(block.field), block.field) as string)))
     const filters = [block.stage ? "Stage · " + stageLabel(block.stage) : "All stages",
       block.kind === "count" && block.field ? "Has " + (fields.get(block.field)?.label ?? block.field) : ""]
       .filter(Boolean)
     const detail = filters.join(" · ")
     if (block.kind === "field") {
-      const value = selectedRow ? display(selectedRow.values[block.field], fields.get(block.field)) : "Select a record"
+      const value = selectedRow ? display(read(selectedRow, fields.get(block.field), block.field), fields.get(block.field)) : "Select a record"
       result.push({ id:block.key,kind:block.kind,label:block.label,value,detail:selectedRow ? "Selected record" : "Record details" })
     } else if (block.kind === "count") {
       const total = matching.length
@@ -83,6 +98,12 @@ export function recordBlocks(app: AppDesign, rows: BlockRow[], incomplete: boole
     } else if (block.kind === "total") {
       if (incomplete) {
         result.push({ id:block.key,kind:block.kind,label:block.label,value:"Unavailable",detail:"Load all matching records to calculate a total." })
+        continue
+      }
+      const counted = fields.get(block.field)!
+      if (counted.kind === "money") {
+        const sum = moneyTotals(counted, matching)
+        result.push({ id:block.key,kind:block.kind,label:block.label,value:sum ?? "Unavailable",detail:sum === undefined ? "Some amounts could not be read." : detail })
         continue
       }
       let total = 0
@@ -95,7 +116,7 @@ export function recordBlocks(app: AppDesign, rows: BlockRow[], incomplete: boole
       result.push({ id:block.key,kind:block.kind,label:block.label,value:valid ? formatNumber(total) : "Unavailable",
         detail:valid ? detail : "Values exceed the exact integer range." })
     } else {
-      const listed = matching.slice(0, listLimit).map(row => display(row.values[block.field], fields.get(block.field)))
+      const listed = matching.slice(0, listLimit).map(row => display(read(row, fields.get(block.field), block.field), fields.get(block.field)))
       const hidden = matching.length - listed.length
       result.push({ id:block.key,kind:block.kind,label:block.label,value:incomplete ? "Partial list" : plural(matching.length, "record"),
         detail:listed.length ? listed.join(" · ") + (hidden > 0 ? " · +" + formatNumber(hidden) + " more" : "") : incomplete ? "No matches among loaded records" : "No matching records" })

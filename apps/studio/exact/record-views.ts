@@ -1,7 +1,6 @@
 import type { AppDesign, AppField, RecordFeed, RecordView } from "./blueprint.ts"
 import type { CellRow, Fact, WorkItem, WorkList } from "./work-items.ts"
-import { appComparison, checkModel, formatNumber } from "./record-model.ts"
-import { matchesRecord } from "./records.ts"
+import { appComparison, checkModel, formatNumber, matchesRecord } from "./record-model.ts"
 
 const keyPattern = /^[a-z][a-z0-9_]{0,23}$/
 const controls = /[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/

@@ -108,7 +108,7 @@ export type WorkContext = {
 export type Command = WorkCommand
 
 export type WorkFieldKind = "text" | "int" | "decimal" | "bool" | "date" | "instant" | "duration" | "enum" |
-  "currency" | "quantity" | "reference" | "json" | "money"
+  "currency" | "quantity" | "reference" | "references" | "json" | "money"
 export type WorkFieldOption = { id: string; label: string; unit?: string; fills?: WorkFormAnswer[] }
 
 export type WorkFormField = {
@@ -232,6 +232,7 @@ export type RefusalStatus = "refused" | "denied" | "stale" | "invalid"
 export type WorkAdapter = {
   id: string
   namespace: string
+  reads?: readonly string[]
   roles: readonly string[]
   actions: readonly string[]
   stepNames?: readonly { id: string; label: string }[]

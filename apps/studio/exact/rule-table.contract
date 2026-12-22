@@ -82,6 +82,7 @@ shape RuleSheet
   rows: RuleRow[]
   fields: RuleColumn[]
   measures: RuleColumn[]
+  members: StudioChoice[]
   source: bool
   origins: RuleOrigin[]
   locked: RuleLocked[]
@@ -185,10 +186,10 @@ shape RuleGrid
 fn noPast(): PastReport = PastReport(stamp="", app="", place="", person="", compared=false, added=0, freed=0, checked=0, missing=0, broken=0, silent=0, skipped=0, refused=0, rows=[], records=[])
 fn noProof(): RuleProof = RuleProof(outcome="", stopped="", at="", past=noPast(), looking=false)
 fn ruleAction(id: string, label: string): string = id == "all" ? t("Any action") : id == "create" ? t("Create") : id == "edit" ? t("Edit") : label
-fn signText(id: string, kind: string): string = kind == "date" ? dateSign(id) : id == "present" ? t("has a value") : id == "empty" ? t("is empty") : id == "eq" ? t("is") : id == "ne" ? t("is not") : id == "gt" ? t("is above") : id == "ge" ? t("is at least") : id == "lt" ? t("is below") : t("is at most")
+fn signText(id: string, kind: string): string = kind == "date" ? dateSign(id) : id == "acting" ? t("is the person doing this") : id == "others" ? t("is not the person doing this") : id == "present" ? t("has a value") : id == "empty" ? t("is empty") : id == "eq" ? t("is") : id == "ne" ? t("is not") : id == "gt" ? t("is above") : id == "ge" ? t("is at least") : id == "lt" ? t("is below") : t("is at most")
 fn dateSign(id: string): string = id == "eq" ? t("is") : id == "ne" ? t("is not") : id == "gt" ? t("is after") : id == "ge" ? t("is on or after") : id == "lt" ? t("is before") : t("is on or before")
-fn signsFor(kind: string): string[] = kind == "text" ? ["eq", "ne", "empty", "present"] : kind == "bool" ? ["eq", "ne"] : ["gt", "ge", "lt", "le", "eq", "ne"]
-fn firstSign(kind: string): string = kind == "text" or kind == "bool" or kind == "" ? "eq" : "gt"
+fn signsFor(kind: string, blank: bool): string[] = kind == "text" ? ["eq", "ne", "empty", "present"] : kind == "person" ? ["acting", "others", "eq", "ne", "empty", "present"] : kind == "link" ? ["empty", "present"] : kind == "bool" ? ["eq", "ne"] : ["gt", "ge", "lt", "le", "eq", "ne"].concat(kind == "money" and blank ? ["empty", "present"] : [])
+fn firstSign(kind: string): string = kind == "person" ? "acting" : kind == "link" ? "empty" : kind == "text" or kind == "bool" or kind == "" ? "eq" : "gt"
 fn counted(kind: string): bool = kind == "int" or kind == "money" or kind == "decimal"
 fn workKind(left: string, right: string): string = left == "" or right == "" ? "" : left == "money" or right == "money" ? "money" : left == "int" and right == "int" ? "int" : "decimal"
 fn alike(left: string, right: string): bool = right == "" or left == right or (counted(left) and counted(right) and left != "money" and right != "money")
@@ -196,7 +197,8 @@ fn plainKind(list: RuleColumn[], key: string): string = match first(list.filter(
 fn partKind(list: RuleColumn[], key: string, at: number): string = match key.split(" ").at(at) { case some(one) => plainKind(list, one), case none => "" }
 fn kindOf(list: RuleColumn[], key: string): string = plainKind(list, key) != "" ? plainKind(list, key) : workKind(partKind(list, key, 0), partKind(list, key, 2))
 fn currencyOf(list: RuleColumn[], key: string): string = match first(list.filter(f => key.split(" ").includes(f.key) and f.kind == "money" and !f.currency.startsWith("@"))) { case some(f) => f.currency, case none => "" }
-fn wordless(sign: string): bool = sign == "present" or sign == "empty"
+fn wordless(sign: string): bool = ["present", "empty", "acting", "others"].includes(sign)
+fn optionalOf(items: RuleColumn[], key: string): bool = items.filter(f => f.key == key and !f.required).length > 0
 
 component RuleEditor
   props
@@ -386,7 +388,7 @@ component RuleEditor
             for field in inputs.filter(f => f.key == "try.action") key=field.key
               FlowField(field=field, label=t("Action"), choices=field.options.map(o => StudioChoice(o, label=ruleAction(o.id, o.label))), typed=false, empty="", changeValue=type, busy=busy)
             for field in inputs.filter(f => f.key.startsWith("try.value.")) key=field.key
-              FlowField(field=field, label=field.label, choices=field.options.map(o => StudioChoice(o, label=(o.id == "true" ? t("Yes") : t("No")))), typed=false, empty="", changeValue=type, busy=busy)
+              FlowField(field=field, label=field.label, choices=field.options.map(o => StudioChoice(o, label=(o.id == "true" ? t("Yes") : o.id == "false" ? t("No") : o.id == "" ? t("No one") : o.label))), typed=false, empty=field.hint, changeValue=type, busy=busy)
             for field in inputs.filter(f => f.key.startsWith("try.who.") and path.includes(f.key.slice(8))) key=field.key
               FlowField(field=field, label=(field.key == firstWho ? t("Created by") : ruleAction(field.key.slice(8), field.label)), choices=field.options, typed=false, empty="", changeValue=type, busy=busy)
           if current(drawn)
@@ -442,7 +444,7 @@ component RuleCard
       if !sheet.source and (column == "" or column == "+")
         column gap="space.xs" min-width=0
           text t("And the person is") font="type.row" color="ink.muted"
-          OptionPicker(items=[PickItem(id="", label=t("Anyone"), note=""), PickItem(id="creator", label=t("Who created it"), note=""), PickItem(id="updater", label=t("Who last changed it"), note=""), PickItem(id="both", label=t("Who created or changed it"), note="")], selected=rule.person, label=t("And the person is"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=be, tid="rule-person")
+          OptionPicker(items=[PickItem(id="", label=t("Anyone"), note=""), PickItem(id="creator", label=t("Who created it"), note=""), PickItem(id="updater", label=t("Who last changed it"), note=""), PickItem(id="both", label=t("Who created or changed it"), note="")].concat(sheet.fields.filter(f => f.kind == "person").map(f => PickItem(id="not:" + f.key, label=t("The person in {field}", field=f.label), note=""))).concat(sheet.fields.filter(f => f.kind == "person").map(f => PickItem(id="only:" + f.key, label=t("Not the person in {field}", field=f.label), note=""))), selected=rule.person, label=t("And the person is"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=be, tid="rule-person")
       if rule.person == "" and rule.parts.length > 1 and (rule.either or needs.length == rule.parts.length or rule.parts.filter(p => wordless(p.operator)).length == 0)
         row gap="space.md" align-items="center" min-height=44
           input type="checkbox" checked=rule.either change=flip disabled=busy aria-label=t("One of these is enough") width=18 height=18 testId="rule-either"
@@ -588,6 +590,7 @@ component RuleValueField
   props
     unit: string
     kind: string
+    members: StudioChoice[]
     value: string
     typing: action
     busy: bool
@@ -598,6 +601,8 @@ component RuleValueField
     column flex=1 min-width=0
       if kind == "bool"
         OptionPicker(items=[PickItem(id="true", label=t("Yes"), note=""), PickItem(id="false", label=t("No"), note="")], selected=value, label=t("Value"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId=hintId, pick=typing, tid=tid)
+      else if kind == "person"
+        OptionPicker(items=members.map(m => PickItem(id=m.id, label=m.label, note="")), selected=value, label=t("Person"), empty=t("Choose a person"), entry=true, optional=false, typed=false, busy=busy, hintId=hintId, pick=typing, tid=tid)
       else if kind == "date"
         input class=StudioText appearance="none" type="date" value=value id=tid input=typing aria-label=t("Value") aria-invalid=wrong aria-describedby=hintId testId=tid
       else
@@ -652,12 +657,12 @@ component RuleLine
       if field != ""
         row gap="space.sm" align-items="center" min-width=0
           column flex=1 min-width=0
-            OptionPicker(items=signsFor(kind).map(id => PickItem(id=id, label=signText(id, kind), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("rule-line-sign-" + part.id))
+            OptionPicker(items=signsFor(kind, optionalOf(sheet.measures, field)).map(id => PickItem(id=id, label=signText(id, kind), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("rule-line-sign-" + part.id))
           if !wordless(sign) and !other
-            RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), kind=kind, value=value, typing=typing, busy=busy, wrong=(fault != ""), hintId=(fault == "" ? "" : faultId), tid=("rule-line-value-" + part.id))
+            RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), kind=kind, members=sheet.members, value=value, typing=typing, busy=busy, wrong=(fault != ""), hintId=(fault == "" ? "" : faultId), tid=("rule-line-value-" + part.id))
         if !wordless(sign) and other
           RuleMeasure(sheet=sheet, selected=value, like=kind, skip=field, label=t("Compare with"), empty=t("Choose a field"), busy=busy, hintId=(fault == "" ? "" : faultId), pick=typing, tid=("rule-line-other-" + part.id))
-        if sheet.source and !wordless(sign) and kind != "bool"
+        if !wordless(sign) and kind != "bool"
           RuleTurn(other=other, busy=busy, turn=turn, tid=("rule-line-turn-" + part.id))
         if fault != ""
           text fault id=faultId role="alert" font="type.meta" color="ink.rose" overflow-wrap="anywhere" testId="rule-line-problem"
@@ -700,7 +705,7 @@ component RuleStart
   state tried = false
   derive kind = kindOf(sheet.measures, field)
   derive unvalued = field != "" and !wordless(sign) and value.trim() == ""
-  derive missing = field == "" ? "rule-start-field-trigger" : unvalued ? (other ? "rule-start-other-trigger" : kind == "bool" ? "rule-start-value-trigger" : "rule-start-value") : label.trim() == "" ? "rule-start-label" : ""
+  derive missing = field == "" ? "rule-start-field-trigger" : unvalued ? (other ? "rule-start-other-trigger" : kind == "bool" or kind == "person" ? "rule-start-value-trigger" : "rule-start-value") : label.trim() == "" ? "rule-start-label" : ""
   action chooseOn(id: string)
     on = id
   action chooseField(id: string)
@@ -740,12 +745,12 @@ component RuleStart
         if field != ""
           row gap="space.sm" align-items="center" min-width=0
             column flex=1 min-width=0
-              OptionPicker(items=signsFor(kind).filter(id => id != "present").map(id => PickItem(id=id, label=signText(id, kind), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid="rule-start-sign")
+              OptionPicker(items=signsFor(kind, optionalOf(sheet.measures, field)).filter(id => id != "present").map(id => PickItem(id=id, label=signText(id, kind), note="")), selected=sign, label=t("Comparison"), empty=t("Choose"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid="rule-start-sign")
             if !wordless(sign) and !other
-              RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), kind=kind, value=value, typing=typing, busy=busy, wrong=(tried and unvalued), hintId="", tid="rule-start-value")
+              RuleValueField(unit=(kind == "money" ? currencyOf(sheet.measures, field) : ""), kind=kind, members=sheet.members, value=value, typing=typing, busy=busy, wrong=(tried and unvalued), hintId="", tid="rule-start-value")
           if !wordless(sign) and other
             RuleMeasure(sheet=sheet, selected=value, like=kind, skip=field, label=t("Compare with"), empty=t("Choose a field"), busy=busy, hintId="", pick=typing, tid="rule-start-other")
-          if sheet.source and !wordless(sign) and kind != "bool"
+          if !wordless(sign) and kind != "bool"
             RuleTurn(other=other, busy=busy, turn=turn, tid="rule-start-turn")
         if tried and unvalued
           RuleMissing(text=t("Enter a value."), tid="rule-start-value")

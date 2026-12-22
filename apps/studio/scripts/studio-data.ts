@@ -6,6 +6,7 @@ import { resolveApps } from "./studio-ontology.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import type { DataStep, FieldMap } from "../exact/blueprint.ts"
 import { checkPipeline, clearTestInput, mappingPreview, saveTestInput} from "../exact/pipeline.ts"
+import { sampleText } from "../exact/record-fields.ts"
 import { choice, entry, fieldValue, stableKey, names, options, type Active, type Form, type Values } from "./studio-form.ts"
 
 const transforms = [choice("copy","As supplied"),choice("trim","Trim spaces"),choice("lower","Lowercase"),
@@ -21,7 +22,7 @@ function example({app}: Active) {
     if (app.kind === "receivables" && key) return receivableColumns.find(field => field.key === key)!.example
     if (column === csv.keyColumn) return "EX-001"
     const field = app.model.fields.find(f => f.key === key)
-    if (field) return ({int:"120",text:"Example",date:"2026-03-01",bool:"true"})[field.kind]
+    if (field) return sampleText(field)
     return "Sample"
   }
   const format = (values: string[]) => values.map(v => /[",]/.test(v) ? '"' + v.replaceAll('"','""') + '"' : v).join(",")

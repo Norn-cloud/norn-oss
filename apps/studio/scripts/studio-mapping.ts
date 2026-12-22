@@ -5,7 +5,7 @@ import { reviewSource, reviewSummary, type ReviewDataType, type ReviewReading, t
 import type { MappingSample } from "../exact/studio-view.ts"
 
 const palette: ReviewTone[] = ["indigo", "emerald", "violet", "amber", "sky", "rose"]
-const fieldTypes: Record<AppField["kind"],ReviewDataType | undefined> = { text: "Text", int: "Number", date: "Date", bool: undefined }
+const fieldTypes: Record<AppField["kind"],ReviewDataType | undefined> = { text: "Text", int: "Number", date: "Date", bool: undefined, money: "Money", person: "Reference", link: "Reference" }
 
 export function mappingSamples(app: AppDesign, preview: ReturnType<typeof mappingPreview>): MappingSample[] {
   const targets = app.kind === "receivables" ? receivableColumns : app.model.fields.map(field => ({

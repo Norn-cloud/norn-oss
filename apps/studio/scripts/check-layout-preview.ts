@@ -106,8 +106,8 @@ assert(instructionPanel.fields.find(field => field.key === "field")?.options.som
 assert(countPanel.rows.some(row => row.id === "+total"))
 const blockCountBeforeInvalidSave = app.blocks!.length
 const invalidTotal = instructionPanel.fields.map(field => field.key === "kind" ? "total" : field.key === "field" ? "name" : field.value)
-await assert.rejects(instructionForm.submit({command:"save",digest:"",values:invalidTotal}),/Choose a whole-number field for the total/)
+await assert.rejects(instructionForm.submit({command:"save",digest:"",values:invalidTotal}),/Choose a whole number or money field for the total/)
 assert.equal(app.blocks!.length,blockCountBeforeInvalidSave)
 const invalidTyping = studioLayout(layoutPreview(app,"+instruction"),edits({label:"\u0000",kind:"total",field:"name",stage:"",text:"\u0001"}),"")
-assert(invalidTyping.blocks.some(block => block.id === "+instruction" && block.label === "Untitled block" && block.value === "Unavailable" && block.detail.includes("whole-number")))
+assert(invalidTyping.blocks.some(block => block.id === "+instruction" && block.label === "Untitled block" && block.value === "Unavailable" && block.detail.includes("whole number")))
 process.stdout.write("Layout preview checks passed for typed sample rows, queue blocks, selected record values, totals, actions, and quick-add selections.\n")
