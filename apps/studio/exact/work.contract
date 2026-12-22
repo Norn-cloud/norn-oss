@@ -983,6 +983,7 @@ component WorkBoard
   state term = ""
   state start = 0
   state requestedFilter = ""
+  state landed = ""
   state last = ""
   state notice = ""
   state noticeStep = ""
@@ -1117,13 +1118,20 @@ component WorkBoard
       returnToList(app.id)
     if !compact and chosenView == "list-detail"
       mode = "overview"
-  action chooseFilter(name: string)
-    list()
-    last = ""
+  action showFilter(name: string)
     requestedFilter = name
     term = ""
     query = ""
     start = 0
+  action chooseFilter(name: string)
+    list()
+    last = ""
+    showFilter(name)
+  action showLanded
+    landed = ""
+    showFilter("all")
+  task keepLanded when landed.length > 0 and selected == landed and current(board) and filter == "attention" and !board.rows.map(r => r.id).includes(landed) key=landed
+    after(1, showLanded)
   action pageAt(position: number)
     list()
     last = ""
@@ -1196,6 +1204,8 @@ component WorkBoard
       clearMode()
       visit(place, ref)
     else if after == "record" and ref != ""
+      if mode == "create"
+        landed = ref
       openRecord(ref)
     else if after == "queue" or mode == "create"
       list()
