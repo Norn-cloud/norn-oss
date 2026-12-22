@@ -137,6 +137,7 @@ fn overWord(r: ScheduleRow): string = r.limit >= 0 and r.minutes > r.limit ? `${
 fn overInk(r: ScheduleRow): string = r.near ? "ink.amber" : "ink.rose"
 fn needWord(d: ScheduleSeat): string = d.counted ? `${formatNumber(d.have, "decimal")} ${t("of")} ${formatNumber(d.need, "decimal")}` : ""
 fn shortWord(d: ScheduleSeat): string = d.short > 0 ? `${t("Short by")} ${formatNumber(d.short, "decimal")}` : ""
+fn turned(words: string, rtl: bool): string = rtl and words != "" ? "\u2067" + words + "\u2069" : words
 fn seatOf(d: ScheduleDay): ScheduleSeat = ScheduleSeat(col=d.col, counted=d.counted, have=d.have, need=d.need, short=d.short)
 fn changeWord(change: string): string = change == "new" ? t("New") : change == "moved" ? t("Moved") : change == "was" ? t("Before") : ""
 fn changeIcon(change: string): string = change == "new" ? "plus" : change == "moved" ? "mapper" : "history"
@@ -525,7 +526,7 @@ component Schedule
               button class=PillAction press=showDay(phoneAt - 1) disabled=(phoneAt == 0) aria-label=t("Previous day") title=t("Previous day") testId=`${tid}-day-before`
                 image glyphDir("back", page.dir) class=IconControl aria-hidden=true
               column flex=1 min-width=0
-                OptionPicker(items=schedule.days.map(d => PickItem(id=`${d.col}`, label=d.plain, note=(d.short > 0 ? shortWord(seatOf(d)) : needWord(seatOf(d))))), selected=`${phoneAt}`, label=t("Day"), empty=t("Day"), entry=false, optional=false, typed=false, busy=false, hintId="", pick=pickDay, tid=`${tid}-day`)
+                OptionPicker(items=schedule.days.map(d => PickItem(id=`${d.col}`, label=d.plain, note=turned(d.short > 0 ? shortWord(seatOf(d)) : needWord(seatOf(d)), rtl))), selected=`${phoneAt}`, label=t("Day"), empty=t("Day"), entry=false, optional=false, typed=false, busy=false, hintId="", pick=pickDay, tid=`${tid}-day`)
               button class=PillAction press=showDay(phoneAt + 1) disabled=(phoneAt == schedule.span - 1) aria-label=t("Next day") title=t("Next day") testId=`${tid}-day-after`
                 image glyphDir("forward", page.dir) class=IconControl aria-hidden=true
           row gap="space.sm space.md" align-items="center" justify-content="space-between" flex-wrap="wrap" flex-shrink=0 min-width=0
