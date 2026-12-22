@@ -273,7 +273,7 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
     let subject = principal.subject.clone();
     let Some((permitted, mut cell)) = permitted_cell(host, || {
         message(action, verb, body.as_bytes())
-            .is_ok_and(|msg| hosted.permits(host, &subject, msg, now_ms))
+            .is_ok_and(|msg| hosted.permits(host, (actor, &subject), (&msg, body), now_ms))
     }) else {
         return Some(refused(&internal()));
     };
@@ -509,16 +509,17 @@ impl SharedV2Pack {
                 .filter(|model| model.has_type(object_type))
                 .map(|model| model.is_a(object_type, ancestor))
         });
-        let policies_json =
-            serde_json::to_string(&defs.authz.policies).map_err(|e| e.to_string())?;
-        let scoped_json = if defs.authz.scoped.is_empty() {
-            String::new()
-        } else {
-            let ids = serde_json::to_string(&defs.authz.scoped).map_err(|e| e.to_string())?;
-            format!("\"scoped\":{ids},")
-        };
+        let mut authz = serde_json::Map::new();
+        authz.insert("policies".to_owned(), json!(defs.authz.policies));
+        if !defs.authz.scoped.is_empty() {
+            authz.insert("scoped".to_owned(), json!(defs.authz.scoped));
+        }
+        let authz_json = serde_json::to_string(&authz).map_err(|e| e.to_string())?;
+        let authz_open = authz_json
+            .strip_suffix('}')
+            .ok_or("the access policies did not encode as an object")?;
         let prefix = format!(
-            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"checkerReceipt\":{receipt_json},\"authz\":{{\"policies\":{policies_json},{scoped_json}\"key\":"
+            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"checkerReceipt\":{receipt_json},\"authz\":{authz_open},\"key\":"
         );
         let template = DefinitionsTemplate {
             prefix: Arc::from(prefix),
@@ -905,15 +906,15 @@ impl HostedCell {
     fn permits<E: SqlEngine>(
         &self,
         host: &DevHost<E>,
-        subject: &str,
-        msg: ActionMsg,
+        (actor, subject): (Option<&str>, &str),
+        (msg, body): (&ActionMsg, &str),
         now_ms: u64,
     ) -> bool {
         if self.shared.defs.server_decides(&msg.action_id) {
-            return native::preflights(host, subject, msg, now_ms);
+            return native::run(host, actor, &msg.action_id, body, now_ms, true, None).is_ok();
         }
-        self.primary(&msg)
-            .and_then(|target| native::authorizes(host, subject, &msg, &target))
+        self.primary(msg)
+            .and_then(|target| native::authorizes(host, subject, msg, &target))
             .unwrap_or(false)
     }
 
