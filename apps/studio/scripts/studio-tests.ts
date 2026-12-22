@@ -74,7 +74,6 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
       const result=await replay(test)
       return {readOnly:true,lines:result.lines,checks:result.checks,stopped:result.stopped,outcome:result.passed?"matched":"changed",message:(result.passed?"Matched · ":"Changed · ")+result.detail}
     })
-    f.action("open","Open in decision table",()=>({readOnly:true,section:"decisions",item:key,message:""}),"quiet")
     f.action("rename","Rename",v=>{
       test.label=safeName(fieldValue(v,"label"),"test name",96)
       return {message:"Updated the test name."}

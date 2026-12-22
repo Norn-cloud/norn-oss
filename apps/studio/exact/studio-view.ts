@@ -1,3 +1,4 @@
+import type { RuleSheet } from "./rule-table.ts"
 import type { ReviewReading, ReviewSource } from "./review.ts"
 import type { AppTerm } from "./blueprint.ts"
 import type { AccessPage } from "./access-matrix.ts"
@@ -50,6 +51,7 @@ export type StudioPanel = Selection & {
   starters?: Entry[]
   actionOverview?: ActionOverview | null
   path?: GraphInput | null
+  sheet?: RuleSheet | null
   cases?: Entry[]
   stamp: string
   release: string
