@@ -15,7 +15,7 @@ export function sessionOwner(pin: string) {
 type SamplePerson = { id: string; name: string; note: string; mark: string; opens: boolean }
 const actor = /^[a-z][a-z0-9-]{0,47}$/
 export const ordinary = { owner: "", operations: false, workspacePin:"", browserTools:false, appPin: "", workPin: "", environment: "", practice: false, sample: false, accountUrl: "", people: [] as SamplePerson[],
-  designer:false,testing:"",workHome: "", workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
+  designer:false,testing:"",workHome: "", chatSpaces: [] as { space: string; source: string; canStart: boolean }[], workApps: [] as (Omit<AuthorizedApp,"icon"> & {group:string;initialFilter:string;view:string})[], ...workNavigation([],false) }
 export const sampleOrigin = "http://127.0.0.1:8791"
 
 function workPath(path: string) {
@@ -103,7 +103,12 @@ async function workEntry(send: Send, profile: Profile, data: Record<string,unkno
   const navigation = workNavigation(listed,designer)
   const workApps = listed.map(({icon: _,...app}) => ({...app,group:navigation.workspaces.find(g => g.id !== "inbox" &&
     g.pages.some(p => p.id === app.id))!.id}))
-  return { ...entry, ...navigation, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
+  const groups = navigation.workspaces.filter(group => group.id !== "inbox")
+  const chatSpaces = active.chats.flatMap(chats => {
+    const space = groups.find(group => group.id === chats.space) ?? groups[0]
+    return space ? [{ space: space.id, source: chats.chat, canStart: chats.canStart }] : []
+  })
+  return { ...entry, ...navigation, chatSpaces, designer, testing, operations: true, workPin: active.pin, practice: active.practice,
     environment: active.env, workHome: workApps.length ? "@inbox" : "", workApps }
 }
 

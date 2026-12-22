@@ -12,7 +12,7 @@ import type { WorkPage } from "./work-pages.ts"
 import { validatePage, validateViewPage } from "./work-pages.ts"
 import { completeDesk, generatedPages } from "./work-generated.ts"
 import type { GeneratedBudget } from "./budget-model.ts"
-import { hasLocale, localizeModel, withDesks, type GeneratedDecision, type MemberModel } from "./generated-model.ts"
+import { hasLocale, localizeModel, withDesks, type GeneratedChats, type GeneratedDecision, type MemberModel } from "./generated-model.ts"
 import { sameLanguage } from "./generated-labels.ts"
 import { speaker, spoken } from "./work-words.ts"
 
@@ -131,7 +131,7 @@ export function workSession(me: unknown, adapters: readonly WorkAdapter[]) {
   }
   return { pin, org, env, actor, roles, revision, session, versionedReveal, practice: me.practice, clock, pages,
     viewPages,viewPagesUnavailable:me.viewPagesUnavailable===true,assignees,designs,installed,
-    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], say:(text: string) => text }
+    memberModel:me.memberModel===true,generated:new Set<string>(),approvals:new Map<string,string>(),generatedApps:[] as ReturnType<typeof generatedPages>[number]["app"][], decisions:[] as GeneratedDecision[], budgets:[] as GeneratedBudget[], chats:[] as GeneratedChats[], say:(text: string) => text }
 }
 
 type Active = ReturnType<typeof workSession>
@@ -140,7 +140,7 @@ const labelTables = new Map<string, Promise<Record<string, string>>>()
 
 function memberModel(value: unknown, revision: string): MemberModel {
   if (!record(value) || value.format !== "norn-member-model/1" || value.revision !== revision || !Array.isArray(value.domains) ||
-      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || value.objects.length > 400 || value.actions.length > 2000)
+      !Array.isArray(value.objects) || !Array.isArray(value.actions) || !Array.isArray(value.decisions) || !Array.isArray(value.budgets) || !Array.isArray(value.chats) || value.objects.length > 400 || value.actions.length > 2000)
     throw Error("Invalid member model")
   return value as MemberModel
 }
@@ -201,15 +201,18 @@ export async function withGenerated(send: Send, active: Active, view: LabelView 
   return { ...active, installed: [...active.installed.map(adapter => filled.get(adapter.id) ?? adapter), ...built.map(entry => entry.adapter)],
     pages: [...complete.map(entry => entry.page), ...built.map(entry => entry.page)], generated: new Set(built.map(entry => entry.page.id)),
     approvals: new Map(built.filter(entry => entry.app.approves).map(entry => [entry.page.id, shown.budgets.find(plan => plan.versions.object === entry.page.source)?.id ?? ""])),
-    generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, say }
+    generatedApps: built.map(entry => entry.app), decisions: shown.decisions, budgets: shown.budgets, chats: shown.chats, say }
 }
 
-export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
+export type Newest = { property: string; value: string; sort: string }
+
+export async function readRows(get: (path: string) => Promise<string>, scope: string, type: string, timeline?:string | Newest, requireUnmasked=false, unreadable?:Record<string,unknown>[]) {
   if (!/^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/.test(type)) throw Error("Invalid object type")
   const seen = new Set<string>(), cursors = new Set<string>()
   const rows: CellRow[] = []
-  const where = timeline === undefined ? "" : "&sort=revision:desc&filter=" +
-    encodeURIComponent(JSON.stringify({all:[{property:"record_ref",op:"eq",value:timeline}]}))
+  const newest = typeof timeline === "string" ? { property: "record_ref", value: timeline, sort: "revision" } : timeline
+  const where = newest === undefined ? "" : "&sort=" + newest.sort + ":desc&filter=" +
+    encodeURIComponent(JSON.stringify({all:[{property:newest.property,op:"eq",value:newest.value}]}))
   let after = "", count = 0, approximate = false, incomplete = false
   for (let page = 0; page < maxPages; page++) {
     const path = "/v1/objects/" + type + "?limit=" + pageSize + where + (after ? "&after=" + encodeURIComponent(after) : "")
@@ -387,6 +390,42 @@ export async function workNames(pin: string, _shown: string) {
   return { ready: true }
 }
 
+const memberHeaders = (active: Active) => ({ "x-norn-session": active.session, "x-norn-revision": active.revision })
+
+export function hostRequest(send: Send, active: Active): Send {
+  const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env), headers = memberHeaders(active)
+  return (path, init) => send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
+}
+
+function askNames(send: Send, active: Active, memory: NameMemory, ids: Iterable<string>) {
+  const now = Date.now(), wanted = [...ids]
+  for (const id of wanted) if ((memory.known.get(id)?.until ?? 0) <= now) memory.known.delete(id)
+  const fresh = wanted.filter(id => !memory.known.has(id) && !memory.asked.has(id))
+  for (let start = 0; start < fresh.length; start += 40) {
+    const part = fresh.slice(start, start + 40)
+    const answer = (async () => {
+      const response = await send("/api/work/people?" + part.map(id => "id=" + encodeURIComponent(id)).join("&"), { ...readOptions, headers: memberHeaders(active) })
+      if (!response.ok) return {}
+      const value: unknown = await response.json()
+      return record(value) && value.format === "norn-member-names/1" && value.revision === active.revision && record(value.names) ? value.names : {}
+    })().catch((): Record<string, unknown> => ({})).then(found => {
+      for (const id of part) {
+        const name = Object.hasOwn(found, id) ? found[id] : ""
+        memory.known.set(id, typeof name === "string" && name ? { name, until: Date.now() + 300_000 } : { name: "", until: Date.now() + 60_000 })
+        memory.asked.delete(id)
+      }
+    })
+    for (const id of part) memory.asked.set(id, answer)
+  }
+  return wanted.flatMap(id => memory.asked.get(id) ?? [])
+}
+
+export async function memberNames(send: Send, active: Active, ids: Iterable<string>) {
+  const memory = nameMemory(active.pin), wanted = new Set(ids)
+  await Promise.all(askNames(send, active, memory, wanted))
+  return (id: string) => memory.known.get(id)?.name ?? ""
+}
+
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
   {snapshot,detail = "",locale = "en",settled = false,shared}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; settled?: boolean; shared?: ReadShare} = {}) {
   const confirm = () => currentWork(send,adapters,expected,{locale,page:id})
@@ -401,11 +440,10 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   const adapter = active.installed.find(a => a.id === id)
   const page = active.pages.find(p => p.id === id)
   if (!adapter || !page) throw Error("Application unavailable")
-  const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
-  const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
+  const hosted = hostRequest(send, active), headers = memberHeaders(active)
   const request: Send = (path, init) => {
     confirmed = undefined
-    return send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
+    return hosted(path, init)
   }
   async function read(path: string) {
     const response = await request(path, {})
@@ -426,27 +464,8 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     }
   }
   async function resolveNames(rows: readonly { values: Record<string, unknown> }[]) {
-    const now = Date.now()
     for (const row of rows) for (const value of Object.values(row.values)) if (typeof value === "string" && !names.has(value) && /^user:[^\s]{1,250}$/.test(value)) waiting.add(value)
-    for (const id of waiting) if ((memory.known.get(id)?.until ?? 0) <= now) memory.known.delete(id)
-    const fresh = [...waiting].filter(id => !memory.known.has(id) && !memory.asked.has(id))
-    for (let start = 0; start < fresh.length; start += 40) {
-      const part = fresh.slice(start, start + 40)
-      const answer = (async () => {
-        const response = await send("/api/work/people?" + part.map(id => "id=" + encodeURIComponent(id)).join("&"), { ...readOptions, headers })
-        if (!response.ok) return {}
-        const value: unknown = await response.json()
-        return record(value) && value.format === "norn-member-names/1" && value.revision === active.revision && record(value.names) ? value.names : {}
-      })().catch((): Record<string, unknown> => ({})).then(found => {
-        for (const id of part) {
-          const name = Object.hasOwn(found, id) ? found[id] : ""
-          memory.known.set(id, typeof name === "string" && name ? { name, until: Date.now() + 300_000 } : { name: "", until: Date.now() + 60_000 })
-          memory.asked.delete(id)
-        }
-      })
-      for (const id of part) memory.asked.set(id, answer)
-    }
-    const asked = [...waiting].flatMap(id => memory.asked.get(id) ?? [])
+    const asked = askNames(send, active, memory, waiting)
     if (!asked.length) return settleNames()
     if (reading && !settled) return
     if (!confirmed) {

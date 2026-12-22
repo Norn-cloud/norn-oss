@@ -6,6 +6,7 @@ use Island from "./app-frame.contract"
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
 use DecidePage from "./decide.contract"
+use ChatPage, NewChat, ChatsPage, ChatSpace, ChatLines, ChatFound, ChatPlace, Presence, chatUnread from "./chat.contract"
 use BudgetPage from "./budget.contract"
 use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
@@ -606,6 +607,11 @@ component WorkSpace
     toggleTheme: action
     visit: action
     switchSpace: action
+    chatSpaces: ChatSpace[]
+    chat: string
+    visitChat: action
+    seenChats: string
+    seeChat: action
     returnToList: action
     shelf: string
     shelve: action
@@ -623,6 +629,47 @@ component WorkSpace
       refresh tallies
   action manageTest
     switchSpace("studio")
+  resource presence = exactPage() as shape Presence
+  derive chatSource = chatSpaces.filter(c => c.space == spaceId).map(c => c.source).join("")
+  resource chats = chatList(pin, chatSource, "latest", writing.lang) when chatSource != "" as shape ChatLines else empty()
+  derive talks = apps.filter(a => chatSpaces.some(c => c.canStart and c.space == a.group)).map(a => a.id)
+  state lastPage = ""
+  state lastRecord = ""
+  state aboutPage = ""
+  state aboutRecord = ""
+  mutation found as shape ChatFound then goToChat
+  action updateChats
+    refresh chats
+  task followChats when chatSource != "" and presence.visibilityState != "hidden" and !pending(chats)
+    every(30000, updateChats)
+  action rememberPlace
+    lastPage = page
+    lastRecord = selected
+  task followPlace when chat == "" key=`${page}:${selected}`
+    change(rememberPlace)
+  action openChat(id: string)
+    aboutPage = ""
+    aboutRecord = ""
+    visitChat(spaceId, id)
+  action createChat
+    openChat("new")
+  action startedChat(id: string)
+    updateChats()
+    openChat(id)
+  action discuss(place: string, record: string)
+    aboutPage = place
+    aboutRecord = record
+    match first(apps.filter(a => a.id == place))
+      case some(app)
+        send found = chatAbout(pin, chatSpaces.filter(c => c.space == app.group).map(c => c.source).join(""), place, record)
+      case none
+        aboutPage = ""
+  action goToChat
+    match first(apps.filter(a => a.id == aboutPage))
+      case some(app)
+        visitChat(app.group, match found { case some(f) => (f.id == "" ? "new" : f.id), case none => "new" })
+      case none
+        aboutRecord = ""
   task tally when !counting key=pin
     after(600, count)
   derive resume = taken or !current(held) ? HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]) : held
@@ -655,8 +702,16 @@ component WorkSpace
         WorkspaceFrame(title=(group.id == "inbox" ? navTerm(group.title, "") : group.title), tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=(group.id == "inbox" ? [] : group.pins.map(p => Applet(p, badge=waitingFor(tallies, p.home)))), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
-              if page == "@inbox" and apps.length > 0
-                WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest)
+              if chat != "" and chatSource != ""
+                column class=Island flex=1
+                  if chat == "new"
+                    NewChat(pin=pin, source=chatSource, spaceTitle=group.title, about=ChatPlace(page=aboutPage, record=aboutRecord), visit=visit, opened=startedChat, testing=testing, manageTest=manageTest)
+                  else if chat == "all"
+                    ChatsPage(pin=pin, source=chatSource, spaceTitle=group.title, person=person, seen=seenChats, open=openChat, create=createChat, testing=testing, manageTest=manageTest)
+                  else
+                    ChatPage(pin=pin, source=chatSource, spaceTitle=group.title, chatId=chat, compact=compact, last=ChatPlace(page=lastPage, record=lastRecord), pages=group.pages, visit=visit, seen=seeChat, changed=updateChats, testing=testing, manageTest=manageTest)
+              else if page == "@inbox" and apps.length > 0
+                WorkInbox(talks=talks, discuss=discuss, pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -690,7 +745,7 @@ component WorkSpace
                       column class=Island flex=1
                         BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
                     else
-                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
+                      WorkBoard(talks=talks, discuss=discuss, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
 
 shape InboxGroup
   id: string
@@ -709,6 +764,8 @@ shape InboxGroup
 
 component WorkInbox
   props
+    talks: string[]
+    discuss: action
     pin: string
     compact: bool
     visit: action
@@ -821,7 +878,7 @@ component WorkInbox
                 if !compact
                   match first(inboxes.filter(i => i.id == active))
                     case some(group)
-                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
+                      WorkRecord(talks=talks, discuss=discuss, page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
                     case none
                       column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
                         if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
@@ -1000,6 +1057,8 @@ component WorkSearch
 
 component WorkBoard
   props
+    talks: string[]
+    discuss: action
     views: string
     person: string
     rememberView: action
@@ -1393,7 +1452,7 @@ component WorkBoard
                 image glyph("refresh") class=IconControl aria-hidden=true
                 text t("Refresh")
           if activeId != ""
-            WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
+            WorkRecord(talks=talks, discuss=discuss, page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
           else if !ready
             WorkLoadingRows(label=t("Loading records"), lead="")
           else
@@ -1724,6 +1783,8 @@ component WorkSummary
 
 component WorkRecord
   props
+    talks: string[]
+    discuss: action
     page: string
     title: string
     pin: string
@@ -1899,6 +1960,9 @@ component WorkRecord
                         RecordActions(steps=info.offers.filter(o => !o.reveal), onward=l.onward, choose=choose, visit=visit)
                       case none
                         WorkOffers(steps=info.offers, choose=choose)
+                    if talks.includes(page)
+                      button class=WorkButton press=discuss(page, recordId) testId="record-discuss"
+                        text t("Discuss")
                   if !compact
                     if inbox
                       button class=WorkLink press=back aria-label=(t("Open in") + " " + title) title=(t("Open in") + " " + title)
