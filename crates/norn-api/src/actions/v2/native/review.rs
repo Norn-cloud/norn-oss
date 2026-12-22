@@ -299,6 +299,9 @@ fn review<E: SqlEngine>(
     let msg = super::unmarked(super::request(action_id, r#"{"ids":{}}"#, true)?)?;
     let mut call = super::build_call(host, artifact, action, msg, subject, now);
     call.input.clear();
+    if step != Step::Show {
+        cell.advance_to(call.turn.now);
+    }
     let model = cell.owner().model().clone();
     let catalog = model.action_catalog();
     let authority = KernelAuthorizer(
@@ -458,7 +461,6 @@ fn review<E: SqlEngine>(
             (&proposal, &shown.versions),
         );
         let _kept = cell.owner().keep_sight(sight).map_err(Refusal::host)?;
-        cell.advance_to(call.turn.now);
         let outcome = cell
             .with_definitions_version(retained.version, |cell| {
                 accept_stored(

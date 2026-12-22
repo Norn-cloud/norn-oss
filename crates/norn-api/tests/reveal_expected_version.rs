@@ -146,6 +146,11 @@ impl VaultCell {
             .collect())
     }
 
+    fn last_commit_ms(&self) -> Test<Option<u64>> {
+        let receipts = self.reopen_store()?.read().receipts_after(0, 256)?;
+        Ok(receipts.last().map(|receipt| receipt.body.logical_time))
+    }
+
     fn reveal_entries(&self) -> Test<usize> {
         Ok(self.reveals()?.len())
     }
@@ -621,8 +626,10 @@ fn first_answer_is_kept(changes: &[i64], repeats: usize) -> Test {
             (INITIAL_BALANCE, 1, replayed),
         )
     };
+    let now = runtime.advance_clock_to(DEFAULT_LOCAL_CLOCK_MS.saturating_add(15));
     let first = ask(&runtime, false)?;
     drop(runtime);
+    assert_eq!(cell.last_commit_ms()?, Some(now));
     for (tick, change) in (20_u64..).zip(changes) {
         let (label, balance, note) = match change {
             0 => ("side", INITIAL_BALANCE.into(), "first"),
@@ -638,8 +645,10 @@ fn first_answer_is_kept(changes: &[i64], repeats: usize) -> Test {
     }
     for count in 1..=repeats {
         let runtime = cell.runtime(&[])?;
+        let now = runtime.advance_clock(100);
         assert_eq!(ask(&runtime, true)?, first);
         drop(runtime);
+        assert_eq!(cell.last_commit_ms()?, Some(now));
         assert_eq!(cell.reveal_entries()?, count.saturating_add(1));
     }
     let runtime = cell.runtime(&[])?;
@@ -842,6 +851,7 @@ fn opened_reviews_are_recorded(steps: &[ReviewStep], changed: Option<i64>) -> Te
                     "open-review"
                 };
                 let runtime = desk.cell.runtime(&[])?;
+                let now = runtime.advance_clock_to(DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick));
                 let answer = desk.send(&runtime, (marked, role(cleared)), (verb, None))?;
                 let shown = cleared || !marked;
                 assert_eq!(answer.status == 200, shown, "{}", answer.body);
@@ -849,7 +859,10 @@ fn opened_reviews_are_recorded(steps: &[ReviewStep], changed: Option<i64>) -> Te
                 if let Some(amount) = amount.filter(|_| desk.acceptable() || !shown) {
                     assert_eq!(answer.body.contains(&amount), shown, "{}", answer.body);
                 }
-                expected.extend((marked && cleared).then(|| desk.entry()));
+                if marked && cleared {
+                    expected.push(desk.entry());
+                    assert_eq!(desk.cell.last_commit_ms()?, Some(now));
+                }
             }
             ReviewStep::OpenUnrecorded => {
                 let faults = FaultSwitch::default();
@@ -870,6 +883,7 @@ fn opened_reviews_are_recorded(steps: &[ReviewStep], changed: Option<i64>) -> Te
     }
     let opened = expected.contains(&desk.entry());
     let runtime = desk.cell.runtime(&[])?;
+    let now = runtime.advance_clock_to(DEFAULT_LOCAL_CLOCK_MS.saturating_add(90));
     let code = desk.hidden(opened, &runtime)?;
     let accept = |desk: &ReviewDesk, code: &str| -> Test<Value> {
         let answer = desk.send(&runtime, (true, "reviewer"), ("accept-review", Some(code)))?;
@@ -890,11 +904,13 @@ fn opened_reviews_are_recorded(steps: &[ReviewStep], changed: Option<i64>) -> Te
             "message": "The evidence changed. Review it again.",
         });
         assert_eq!(answer, refused);
+        assert_eq!(desk.cell.last_commit_ms()?, Some(now));
         assert_eq!(accept(&desk, &code)?, refused);
         let fresh = desk.hidden(opened, &runtime)?;
         assert_eq!(accept(&desk, &fresh)?, refused);
         let before = desk.version;
         desk.put_evidence(None, 100)?;
+        let _now = runtime.advance_clock(100);
         assert_eq!(accept(&desk, &code)?, refused);
         assert_eq!(accept(&desk, &code)?, refused);
         let entry = |version| {

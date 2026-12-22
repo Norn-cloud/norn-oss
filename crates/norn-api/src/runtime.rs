@@ -750,6 +750,7 @@ impl<E: SqlEngine> CellRuntime<E> {
         let _epoch = self.definitions_epoch.read().map_err(Refusal::host)?;
         let actor_id = actor.map(|a| a.user_id.as_str());
         let access = PolicyObjectAccess;
+        self.host.cell()?.advance_to(self.clock.now());
         with_actor(actor, || {
             crate::privacy::settled(|| {
                 reveal(
