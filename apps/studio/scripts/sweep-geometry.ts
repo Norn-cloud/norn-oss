@@ -72,7 +72,7 @@ export function detectGeometry() {
         const clipsX = ["hidden","clip"].includes(css.overflowX)
         const clipsY = ["hidden","clip"].includes(css.overflowY)
         if (wider && clipsX && text) {
-          if (css.textOverflow !== "ellipsis" && !el.closest('[title]:not([title=""])'))
+          if (!el.closest('[title]:not([title=""])'))
             return report(el,"truncated-text",size + " in " + label(owner))
           x = false
         } else if (wider && clipsX) {
@@ -290,6 +290,7 @@ export async function testGeometry(page:Page) {
     ["clipped-element",'<div style="overflow:clip;height:10px"><canvas height="60"></canvas></div>'],
     ["clipped-text",'<div style="height:6px;overflow:hidden">Account</div>'],
     ["truncated-text",'<div style="width:20px;overflow:hidden">Account</div>'],
+    ["truncated-text",'<div style="width:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Account</div>'],
     ["overflowing-text",'<div style="position:relative;width:20px">Account</div>'],
     ["overflowing-text",'<div style="position:relative;width:40px;white-space:pre-wrap">An Account</div>'],
     ["overflowing-control",'<div style="width:20px"><button>Account</button></div>'],
@@ -311,7 +312,7 @@ export async function testGeometry(page:Page) {
     <div role="heading">العنوان</div><div role="heading" style="margin-top:110vh">العنوان</div>
   `,true), [])
   deepStrictEqual(await render(`
-    <div style="width:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Account</div>
+    <div style="width:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="Account">Account</div>
     <div style="width:20px;overflow:hidden" title="Account">Account</div>
     <div style="display:flex"><span>Row</span><span data-icon style="width:24px;height:24px"></span></div>
     <div style="width:80px;display:flex;overflow:auto"><button style="min-width:60px">One</button><button style="min-width:60px">Two</button></div>

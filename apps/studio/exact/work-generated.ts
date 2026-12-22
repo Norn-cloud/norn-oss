@@ -587,7 +587,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const emptyCode = rows.length ? "attention" as const : offers.length ? "first" as const : "none" as const
       return { rows: items, records: plain, metrics, offers, table, emptyCode,
         shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)),
-        empty: { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet." }[emptyCode] }
+        empty: { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet. They appear here when someone adds them." }[emptyCode] }
     },
   }
 }

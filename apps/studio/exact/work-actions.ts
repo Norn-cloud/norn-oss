@@ -138,7 +138,7 @@ function summary(row: WorkItem, work: Workspace, detail = false, metric?: string
   const initials = recordInitials(title)
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
   return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
-    owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference: row.coded ? "" : id, ...assignedStep(row,work) }
+    owner:work.context.names?.get(owner) ?? owner.replace(/^user:/,""), reason, attention, reference: row.coded || title.split(" · ").includes(id) ? "" : id, ...assignedStep(row,work) }
 }
 
 async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
