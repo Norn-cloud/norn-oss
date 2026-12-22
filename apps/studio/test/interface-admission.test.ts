@@ -18,7 +18,7 @@ const template = readAppTemplate(dir)
 
 test("the native pack rejects clipped and mismatched segments before a theme is applied", () => {
   const theme = readFileSync(join(dir,"app.forma"),"utf8")
-  expect(() => admitSegments(dir,theme + "\n  radius.segment: length = 11px")).toThrow("Duplicate length token")
+  expect(() => admitSegments(dir,theme + "\n  radius.segment: length = 22px")).toThrow("Duplicate length token")
   expect(() => admitSegments(dir,theme.replace("segment.inset: length = 3px",""))).toThrow("integer px token")
   const changes = [["radius.segment","999"],["radius.segmentTrack","20"],["segment.desktop","31"],["segment.compact","43"]]
   for (const [name,value] of changes) {
@@ -26,17 +26,20 @@ test("the native pack rejects clipped and mismatched segments before a theme is 
     const invalid = theme.replace(line,line.replace(/\d+px$/,value + "px"))
     expect(() => admitSegments(dir,invalid)).toThrow("Native admission refused")
   }
+  const squared = theme.replace("radius.segment: length = 22px","radius.segment: length = 11px").replace("radius.segmentTrack: length = 25px","radius.segmentTrack: length = 14px")
+  expect(squared).not.toBe(theme)
+  expect(() => admitSegments(dir,squared)).toThrow("Native admission refused")
 },15000)
 
 test("interaction evidence must match the request, content, subject and reachable targets", () => {
   const frame = {
     purpose:"panel" as const, role:"tab", requested:"Fields", selected:"Fields", displayed:"Fields",
     subject:"A", displayed_subject:"A", before:"Relationships", after:"2 fields",
-    selected_count:1, targets:4, reachable:4, rows:1, viewport:622, min_height:44, outer:14, inner:11, inset:3,
+    selected_count:1, targets:4, reachable:4, rows:1, viewport:622, min_height:44, outer:25, inner:22, inset:3,
   }
   expect(admitInteraction(dir,frame).facts.selected).toBe("Fields")
   expect(admitInteraction(dir,{...frame,purpose:"choice",role:"radio",viewport:640,min_height:32}).facts.selected).toBe("Fields")
-  for (const change of [{inner:999},{rows:2},{min_height:32},{reachable:3},{role:"radio"},{selected_count:2},
+  for (const change of [{inner:999},{outer:14,inner:11},{rows:2},{min_height:32},{reachable:3},{role:"radio"},{selected_count:2},
     {selected:"Records"},{displayed:"Records"},{displayed_subject:"B"},{after:frame.before}]) {
     expect(() => admitInteraction(dir,{...frame,...change})).toThrow("Native admission refused")
   }

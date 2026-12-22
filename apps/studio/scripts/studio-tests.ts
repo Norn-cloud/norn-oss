@@ -1,3 +1,4 @@
+import { enforcedRules } from "../exact/record-model.ts"
 import type { DecisionCase, ScenarioAction } from "../exact/blueprint.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 import { objectGrants } from "./studio-permissions.ts"
@@ -21,7 +22,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
   const tests = app.examples ?? []
   const last = (test:DecisionCase) => test.steps.at(-1)!
   const expected = (test:DecisionCase) => last(test).expect === "ok" ? "Allowed" :
-    last(test).expect === "action.permission_denied" ? "Missing duty" : "Refused · "+explainDecision(app,last(test).expect)
+    last(test).expect === "action.permission_denied" ? "Missing role" : "Refused · "+explainDecision(app,last(test).expect)
   async function replay(test:DecisionCase) {
     const result = await run(f.panel.stamp,app.id,test.steps).catch(error=>{
       observed(test.key,"unavailable")
@@ -74,7 +75,6 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
       const result=await replay(test)
       return {readOnly:true,lines:result.lines,checks:result.checks,stopped:result.stopped,outcome:result.passed?"matched":"changed",message:(result.passed?"Matched · ":"Changed · ")+result.detail}
     })
-    f.action("open","Open in decision table",()=>({readOnly:true,section:"decisions",item:key,message:""}),"quiet")
     f.action("rename","Rename",v=>{
       test.label=safeName(fieldValue(v,"label"),"test name",96)
       return {message:"Updated the test name."}
@@ -113,7 +113,7 @@ export function scenarios(f: Form, ctx: Active, run:TestDecision, observed:(key:
   const code = (key: string) => app.source + "." + key
   const outcomes = [
     choice("ok","Allowed"),choice("denied","Permission denied"),
-    ...app.model.rules.filter(r => r.on === "all" || r.on === action).map(r => choice(code(r.key),r.label)),
+    ...enforcedRules(app.model).filter(r => r.on === "all" || r.on === action).map(r => choice(code(r.key),r.label)),
     ...["route_condition","independent_step","stale_revision","wrong_stage","edit_locked","missing_field"].map(key => choice(code(key),names(key))),
   ]
   f.heading((before ? "Test " : "Add ") + title(action),"Choose who runs the action and what should happen.")

@@ -37,7 +37,7 @@ export async function testDecision(trial:Installation, people:Person[], appId:st
         message:(earlier ? "Stopped before the selected action. " : "")+detail}
     }
     const binding = page.bindings.find(binding=>binding.action===action)
-    if (!binding?.roles.some(role=>roles.includes(role))) return refuse("action.permission_denied","Missing duty")
+    if (!binding?.roles.some(role=>roles.includes(role))) return refuse("action.permission_denied","Missing role")
     const command = nativeInput(app,entry.action,entry.values,reference,"decision")
     bindCommand(page,entry.action==="create" ? "setup" : "record",{...command,action})
     const result = await installedAction(requestAs(person,roles),action,command.ids,command.input,"decision-step-"+index)

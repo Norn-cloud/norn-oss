@@ -87,12 +87,12 @@ export function checkSurfaces(project: Blueprint): void {
 
 export function surfaces(f: Form, {app,project,editor,dir}: Active) {
   const pages=app.surfaces ?? []
-  const selected=f.list("Shared pages","Create another page over this app’s same records and business rules. Company duties control access to the shared record.","Pages",[
+  const selected=f.list("Shared pages","Create another page over this app’s same records and business rules. Company roles control access to the shared record.","Pages",[
     ...pages.map(page=>entry(page.id,page.title,page.space,page.role || "All assigned people")),...(editor.assign?[entry("+","+ Add shared page")]:[]),
   ],editor.assign?"+":"")
   const target=pages.find(page=>page.id===selected)
   if (!editor.assign) {
-    f.note("Changing the audience or adding and removing pages requires permission to assign duties.")
+    f.note("Changing the audience or adding and removing pages requires permission to assign roles.")
     if (!target) return f.heading("No shared pages")
   }
   const existingRoles=rolesOf(app)
@@ -151,5 +151,5 @@ export function surfaces(f: Form, {app,project,editor,dir}: Active) {
   }
   const audience=assignedPeople(project,app,f.panel.fields.find(field=>field.key==="role")?.value ?? "")
   f.note("Current audience · "+audience.length+" assigned people")
-  f.note("This page creates no grants. Someone needs an existing duty on the source app before the page can show their records.")
+  f.note("This page creates no grants. Someone needs an existing role on the source app before the page can show their records.")
 }

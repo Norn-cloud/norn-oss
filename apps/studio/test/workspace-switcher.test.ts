@@ -20,13 +20,6 @@ const guest = { ...first, accessMode: "guest", context: "v1.private.guest", role
 const practice = { ...first, accessMode: "practice", environmentId: "trial", context: "v1.private.practice" }
 const entries = [first, second, guest, practice]
 
-function tabStorage() {
-  const values = new Map<string, string>()
-  return { getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value) },
-    removeItem: (key: string) => { values.delete(key) }, contents: () => [...values.values()].join("") }
-}
-
 function server(rows: unknown[] = entries) {
   const calls: { path: string; headers: Headers; method: string }[] = []
   const state = {
@@ -70,8 +63,7 @@ function server(rows: unknown[] = entries) {
     if (path === "/api/connectors/status") return Response.json({ gateway: "https://personal.example.test", linked: true })
     return Response.json({ id: selected.id })
   }
-  const storage = tabStorage()
-  return { calls, state, send, storage, tab: createWorkspaceTab(send, origin, storage) }
+  return { calls, state, send, tab: createWorkspaceTab(send, origin) }
 }
 
 test("discovery preserves distinct scopes, validates deployment and logos, and keeps missing cells visible", async () => {
@@ -104,9 +96,9 @@ test("discovery preserves distinct scopes, validates deployment and logos, and k
 })
 
 test("direct A to B to A confirms before exposing a profile, scopes all transports, restores this tab and signs out", async () => {
-  const { tab, calls, state, send, storage } = server()
+  const { tab, calls, state, send } = server()
   const directory = await tab.directory(pin("one"))
-  let current = pin("one")
+  let current = pin("one"), kept = ""
   for (const row of [first, second, first]) {
     const key = directory.items[entries.indexOf(row)]!.key
     calls.length = 0
@@ -139,20 +131,20 @@ test("direct A to B to A confirms before exposing a profile, scopes all transpor
       expect(call.headers.get(header)).toBe(row.context)
       expect(call.headers.get(projection)).toBe("1")
     }
-    expect(storage.contents()).toContain(row.context)
+    kept = switched.selection
     expect(state.active).toBe("one")
   }
-  const restored = createWorkspaceTab(send, origin, storage)
+  const restored = createWorkspaceTab(send, origin)
+  await restored.restore(kept)
   expect((await studioIdentity(restored.capture())).orgDirect).toBe(true)
   expect(calls.at(-1)!.headers.get(header)).toBe(first.context)
-  await restored.select(current, "")
+  expect((await restored.select(current, "")).selection).toBe("")
   expect(calls.at(-1)!.path).toBe("/api/auth/sign-out")
-  expect(storage.contents()).toBe("")
 })
 
 test("one login supports independent tabs, revisions, mode changes and in-flight request fencing", async () => {
   const { tab, send, state } = server()
-  const other = createWorkspaceTab(send, origin, tabStorage())
+  const other = createWorkspaceTab(send, origin)
   const { items } = await tab.directory(pin("one"))
   await Promise.all([tab.select(pin("one"), items[0]!.key), other.select(pin("one"), items[1]!.key)])
   const [a, b] = await Promise.all([workspace(tab.capture(), ""), workspace(other.capture(), "")])
@@ -175,14 +167,13 @@ test("failed confirmation never retries without a context, reveals destination d
   for (const change of [{ workspaceContext: undefined }, { workspaceContext: first.context }, { organization: first },
     { user: { id: "other" } }, { environmentId: "other" }, { accessMode: "guest" },
     { sessionBinding: undefined }, { sessionBinding: { revision: "bad", authMethod: "password" } }]) {
-    const { tab, calls, state, storage } = server()
+    const { tab, calls, state } = server()
     const { items } = await tab.directory(pin("one"))
     await tab.select(pin("one"), items[0]!.key)
     state.override = async () => Response.json({ user, organization: second, workspaceContext: second.context, environmentId: "dev",
       sessionBinding: { revision: "b".repeat(64), authMethod: "password" }, ...change })
     calls.length = 0
     await expect(tab.select(pin("one"), items[1]!.key)).rejects.toThrow()
-    expect(storage.contents()).not.toContain("v1.private.")
     await expect(studioIdentity(tab.capture())).rejects.toThrow()
     expect(calls.filter(c => c.path === "/api/me").map(c => c.headers.get(header))).toEqual([second.context])
     expect(await tab.directory(pin(null))).toMatchObject({ currentName: "", selectedKey: "" })
@@ -192,16 +183,18 @@ test("failed confirmation never retries without a context, reveals destination d
 test("account errors clear the tab, preserve a notice through reload and require explicit rediscovery", async () => {
   for (const [status, code] of [[400, "CONTEXT_INVALID"], [401, "UNAUTHORIZED"], [403, "WORKSPACE_ACCESS_DENIED"],
     [409, "WORKSPACE_CHANGED"], [409, "WORKSPACE_UNAVAILABLE"]] as const) {
-    const { tab, calls, send, state, storage } = server()
+    const { tab, calls, send, state } = server()
     const { items } = await tab.directory(pin("one"))
-    await tab.select(pin("one"), items[0]!.key)
+    const { selection } = await tab.select(pin("one"), items[0]!.key)
     calls.length = 0
     state.override = async () => Response.json({ code, message: "private" }, { status })
     await expect(studioIdentity(tab.capture())).rejects.toThrow()
     expect(calls.map(c => c.headers.get(header))).toEqual([first.context])
     expect(tab.recovery()?.reason).toBe(code)
-    expect(storage.contents()).not.toContain("v1.private.")
-    const next = createWorkspaceTab(send, origin, storage)
+    const next = createWorkspaceTab(send, origin)
+    await next.restore(selection)
+    expect(next.recovery()?.reason).toBe(code)
+    calls.length = 0
     await expect(next.capture()("/api/host/v1/objects", {})).rejects.toThrow()
     state.override = undefined
     const directory = await next.directory(pin(null))
@@ -209,7 +202,7 @@ test("account errors clear the tab, preserve a notice through reload and require
     expect(directory.notice).not.toContain("private")
     expect(directory.items.every(item => !item.active)).toBe(true)
     expect(directory.currentName).toBe("")
-    expect(calls.map(c => c.path)).toEqual(["/api/me", discovery])
+    expect(calls.map(c => c.path)).toEqual([discovery])
     await next.select(pin(null), items[1]!.key)
     expect(calls.slice(-2).map(c => c.path)).toEqual([discovery, "/api/me"])
     expect(next.recovery()).toBeUndefined()
@@ -380,7 +373,7 @@ test("window-persisted nonsecret selection marker restores B, fences on revoke o
     return new Response("Not found", { status: 404 })
   }
 
-  const firstTab = createWorkspaceTab(makeTransport(), origin, undefined)
+  const firstTab = createWorkspaceTab(makeTransport(), origin)
   const dir = await firstTab.directory(pin("one"))
   const bKey = dir.items.find(i => i.id === "two")!.key
   const switched = await firstTab.select(pin("one"), bKey)
@@ -389,20 +382,20 @@ test("window-persisted nonsecret selection marker restores B, fences on revoke o
   expect(switched.selection).not.toContain(second.context)
   expect(switched.selection).toContain(rev)
 
-  const reloaded = createWorkspaceTab(makeTransport(), origin, undefined)
+  const reloaded = createWorkspaceTab(makeTransport(), origin)
   await reloaded.restore(switched.selection)
   expect(reloaded.recovery()).toBeUndefined()
   expect((await studioIdentity(reloaded.capture(), "", origin)).org).toBe("Second")
 
   revoked = true
-  const afterRevoke = createWorkspaceTab(makeTransport(), origin, undefined)
+  const afterRevoke = createWorkspaceTab(makeTransport(), origin)
   await afterRevoke.restore(switched.selection)
   expect(afterRevoke.recovery()).toEqual({ actor: user.id, reason: "WORKSPACE_UNAVAILABLE" })
   await expect(studioIdentity(afterRevoke.capture(), "", origin)).rejects.toThrow()
 
   revoked = false
   rev = "e".repeat(64)
-  const afterReadd = createWorkspaceTab(makeTransport(), origin, undefined)
+  const afterReadd = createWorkspaceTab(makeTransport(), origin)
   await afterReadd.restore(switched.selection)
   expect(afterReadd.recovery()).toEqual({ actor: user.id, reason: "WORKSPACE_CHANGED" })
   await expect(studioIdentity(afterReadd.capture(), "", origin)).rejects.toThrow()
@@ -412,20 +405,20 @@ test("window-persisted nonsecret selection marker restores B, fences on revoke o
   expect((await studioIdentity(afterReadd.capture(), "", origin)).org).toBe("Second")
 
   actorId = "different-user"
-  const wrongUser = createWorkspaceTab(makeTransport(), origin, undefined)
+  const wrongUser = createWorkspaceTab(makeTransport(), origin)
   await wrongUser.restore(reselected.selection)
   expect(wrongUser.recovery()).toEqual({ actor: user.id, reason: "WORKSPACE_CHANGED" })
 
   actorId = user.id
   const returned = await afterReadd.select(pin("two"), dir.items.find(i => i.id === "one")!.key)
   expect(returned.selection).toContain("a".repeat(64))
-  const reloadedA = createWorkspaceTab(makeTransport(), origin, undefined)
+  const reloadedA = createWorkspaceTab(makeTransport(), origin)
   await reloadedA.restore(returned.selection)
   expect((await studioIdentity(reloadedA.capture(), "", origin)).org).toBe(first.name)
 
   const out = await reloadedA.select(pin("one"), "")
   expect(out.selection).toBe("")
-  const afterSignOut = createWorkspaceTab(makeTransport(), origin, undefined)
+  const afterSignOut = createWorkspaceTab(makeTransport(), origin)
   await afterSignOut.restore(reselected.selection)
   expect(afterSignOut.recovery()).toEqual({ actor: user.id, reason: "UNAUTHORIZED" })
 
@@ -444,19 +437,19 @@ test("window-persisted nonsecret selection marker restores B, fences on revoke o
     }
     return makeTransport()(path, init)
   }
-  const mountedTab = createWorkspaceTab(mountedWorkTransport, origin, undefined)
+  const mountedTab = createWorkspaceTab(mountedWorkTransport, origin)
   const mountedDir = await mountedTab.directory(pin("one"))
   const mountedSwitch = await mountedTab.select(pin("one"), mountedDir.items.find(i => i.id === "two")!.key)
   const mountedProfile = await studioIdentity(mountedTab.capture(), "", origin)
   expect(mountedProfile).toMatchObject({ org: "Second", designer: true, operations: false, workPin: expect.any(String) })
-  const mountedReloaded = createWorkspaceTab(mountedWorkTransport, origin, undefined)
+  const mountedReloaded = createWorkspaceTab(mountedWorkTransport, origin)
   await mountedReloaded.restore(mountedSwitch.selection)
   expect(mountedReloaded.recovery()).toBeUndefined()
   expect(await studioIdentity(mountedReloaded.capture(), "", origin)).toMatchObject({ org: "Second", designer: true })
 
   for (const broken of ["{not-json", JSON.stringify({ v: 1, k: bKey, u: user.id, r: "" }),
     JSON.stringify({ v: 1, k: bKey, u: user.id, r: "short" })]) {
-    const offlineBroken = createWorkspaceTab(async () => { throw Error("offline") }, origin, undefined)
+    const offlineBroken = createWorkspaceTab(async () => { throw Error("offline") }, origin)
     await offlineBroken.restore(broken)
     expect(offlineBroken.recovery()).toEqual({ actor: "session", reason: "CONTEXT_INVALID" })
     await expect(studioIdentity(offlineBroken.capture(), "", origin)).rejects.toThrow()
@@ -489,7 +482,7 @@ test("active-session discovery evicts on revocation or context change without ev
     return new Response("Not found", { status: 404 })
   }
 
-  const tab = createWorkspaceTab(send, origin, undefined)
+  const tab = createWorkspaceTab(send, origin)
   const initial = await tab.directory(pin("one"))
   const bKey = initial.items.find(i => i.id === "two")!.key
   await tab.select(pin("one"), bKey)
@@ -507,7 +500,7 @@ test("active-session discovery evicts on revocation or context change without ev
   expect(tab.recovery()).toEqual({ actor: user.id, reason: "WORKSPACE_CHANGED" })
 
   modeState = "ok"
-  const tabRevoke = createWorkspaceTab(send, origin, undefined)
+  const tabRevoke = createWorkspaceTab(send, origin)
   await tabRevoke.select(pin("one"), bKey)
   modeState = "revoked"
   const revoked = await tabRevoke.directory(pin("two"))

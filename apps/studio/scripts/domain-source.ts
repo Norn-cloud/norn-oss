@@ -1,6 +1,9 @@
 import { declarationSources } from "./studio-behavior.ts"
+import { actionSpec } from "./studio-actions.ts"
+import { installedSource, withInstalled } from "./studio-declarations.ts"
+import { stagedSource } from "./source-modules.ts"
 import { lawMembers } from "./studio-laws.ts"
-import type { Blueprint, DraftDomain, DraftField, DraftObject, DraftType } from "../exact/studio-schema.ts"
+import type { Blueprint, DraftDomain, DraftField, DraftObject, DraftType, InstalledModule } from "../exact/studio-schema.ts"
 
 const literal = (value:unknown) => JSON.stringify(value)
 const member = /^[a-z][a-z0-9_]*$/
@@ -36,6 +39,10 @@ function checkType(type:DraftType,path:string) {
 export function checkDomains(project:Blueprint,publishing:boolean) {
   const domains=project.domains ?? []
   distinct([...domains.map(d=>d.namespace),...project.objects.map(o=>o.source)],"Domain namespace")
+  const modules=(project.modules ?? []).map(module=>module.namespace)
+  distinct(modules,"Installed module")
+  for (const name of [...domains.map(d=>d.namespace),...project.objects.map(o=>o.source)]) if (modules.includes(name.split(".")[0]!))
+    throw Error("The name "+name.split(".")[0]+" belongs to an installed module. Choose another name.")
   const packs=new Set(domains.flatMap(d=>d.pack?[d.pack.id]:[]))
   const implemented=new Set(domains.flatMap(d=>d.objects.flatMap(o=>o.implements)))
   for (const domain of domains) {
@@ -62,7 +69,7 @@ export function checkDomains(project:Blueprint,publishing:boolean) {
     for (const setting of settings) checkType(setting.type,namespace+"."+setting.key)
     if (!publishing) continue
     for (const dependency of pack?.requires ?? []) if (!packs.has(dependency)) throw Error(namespace+" · Missing pack "+dependency+".")
-    declarationSources(domain)
+    declarationSources(withInstalled(project,domain))
   }
 }
 
@@ -106,9 +113,14 @@ function objectSource(domain:DraftDomain,object:DraftObject,reference:(id:string
   return "{\n  "+lines.join(",\n  ")+"\n}"
 }
 
-export function domainProgram(domains:DraftDomain[]) {
+export function domainProgram(domains:DraftDomain[],modules:InstalledModule[]=[]) {
   const result=['import { E, Norn, P, T } from "@norn/authoring/v2"']
-  const scoped=domains.map((d,i)=>({...d,binding:"domain"+i,objectBindings:new Map<string,string>()}))
+  const used=new Set(domains.flatMap(d=>d.declarations.flatMap(item=>item.kind==="action" ? actionSpec(item).bindings.map(b=>b.object) : [])))
+  for (const {namespace,objects} of modules) {
+    const names=objects.filter(o=>used.has(namespace+"."+o.name)).map(o=>o.binding+" as "+installedSource(namespace+"."+o.name))
+    if (names.length) result.push("import { "+names.join(", ")+" } from "+literal("./"+stagedSource(namespace)))
+  }
+  const scoped=domains.map((d,i)=>({...withInstalled({modules},d),binding:"domain"+i,objectBindings:new Map<string,string>()}))
   const types=new Map<string,{domain:string;object:DraftObject;binding:string}>()
   for (const [index,d] of scoped.entries()) {
     const {namespace,version,scope,access,timezone,readerRoles}=d

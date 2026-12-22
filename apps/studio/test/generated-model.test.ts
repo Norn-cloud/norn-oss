@@ -225,14 +225,14 @@ describe("generated record surfaces", () => {
     const draft = list.rows.find(row => row.id === "O-1")!
     const values = draft.groups!.flatMap(group => group.values)
     expect([draft.amount, draft.status]).toEqual(["$2,500.00", "Draft"])
-    expect(draft.groups!.map(group => group.id)).toEqual(["details"])
+    expect(draft.groups!.map(group => group.id)).toEqual(["amounts", "dates", "other"])
     expect(values.some(value => ["amount_minor", "status"].includes(value.id) || value.value === draft.id)).toBe(false)
     expect(values.every(value => value.state !== "empty")).toBe(true)
     expect(values.find(value => value.id === "note")).toMatchObject({ state: "withheld", value: "" })
     expect(values.find(value => value.id === "weight")).toMatchObject({ kind: "number", value: "1.5 kg" })
     expect(values.some(value => value.id === "customer")).toBe(false)
     expect(draft.lifecycle!.states.map(state => [state.id, state.state])).toEqual([["draft", "current"], ["open", "upcoming"], ["closed", "terminal"]])
-    expect(draft.lifecycle!.transitions).toEqual([{ id: "shop-submit", label: "Submit", from: "Draft", to: "Open", available: true, reason: "" }])
+    expect(draft.lifecycle!.transitions).toEqual([{ id: "shop-submit", label: "Submit", from: "Draft", fromId: "draft", to: "Open", toId: "open", available: true, reason: "" }])
     expect(draft.offers.map(offer => offer.id)).toContain("shop-submit")
     expect(draft.lifecycle!.timers).toEqual([])
     expect(draft.activity).toBe("shop.Order")
@@ -340,17 +340,30 @@ describe("default order", () => {
       expect(list.rows.map(row => row.id)).toEqual(descending ? ["S-3", "S-2", "S-1"] : ["S-2", "S-3", "S-1"])
     }
   })
+
+  test("each tile has its own icon, and adding a type leaves the others alone", () => {
+    const icons = (items: readonly unknown[]) => new Map(generatedPages(memberModel(items, ["auditor", "clerk"], "r1")).map(({ app, page }) => [page.source, app.icon]))
+    const extra = ["Aisle", "Basket", "Crate"].flatMap(name => [entity("shop." + name, { code: { type: text } }), action("shop.add_" + name.toLowerCase(), [["produce", "item", "shop." + name]], { code: text })])
+    const own = icons(artifacts), more = icons([...artifacts, ...extra])
+    expect(more.size).toBe(own.size + 3)
+    expect(new Set(more.values()).size).toBe(more.size)
+    expect(new Set(own.values()).size).toBe(own.size)
+    expect(own.size).toBeGreaterThan(1)
+    for (const [type, icon] of own) expect([type, more.get(type)]).toEqual([type, icon])
+    const beside = generatedPages(memberModel(artifacts, ["auditor", "clerk"], "r1"), [...own.values()]).map(({ app }) => app.icon)
+    expect(beside.filter(icon => [...own.values()].includes(icon))).toEqual([])
+  })
 })
 
 describe("the resettable demo company", () => {
   const studio = resolve(import.meta.dir, "..")
   const clock = { date: "2026-12-22", timezone: "UTC", asOf: "2026-12-22T08:00:00.000Z" }
-  const order = { id: "PO-1", version: 3, state: "", values: { id: "PO-1", code: "PO-1", label: "Olive oil", reference: "PO-1", supplier: "Cedar Oils", supplier_record_ref: "cedar-oils", product: "Olive oil", units: 7000, unit_cost_minor: 546,
-    unit_price_minor: 900, ordered_on: "2026-12-01", promised_on: "2026-12-09", currency: "USD", order_total_minor: 3_822_000, unit_margin_minor: 354, stage: "draft", revision: 3, created_by: "user:sam", updated_by: "user:sam", updated_at: "2026-12-01T09:00:00Z" } }
+  const order = { id: "PO-1", version: 3, state: "", values: { id: "PO-1", code: "PO-1", label: "Olive oil", reference: "PO-1", supplier: "Cedar Oils", supplier_record_ref: "cedar-oils", product: "Olive oil", units: 7000, unit_cost: "5.46",
+    unit_price: "9.00", ordered_on: "2026-12-01", promised_on: "2026-12-09", currency: "USD", order_total: "38220.00", unit_margin: "3.54", stage: "draft", revision: 3, created_by: "user:sam", updated_by: "user:sam", updated_at: "2026-12-01T09:00:00Z" } }
   const rows: CellRow[] = [order, { ...order, id: "PO-2", values: { ...order.values, id: "PO-2", code: "PO-2", reference: "PO-2", stage: "pending" } },
     ...["Cedar Oils", "Mill Lane"].map((supplier, at): CellRow => ({ ...order, id: "PO-" + (at + 3), values: { ...order.values, id: "PO-" + (at + 3), code: "PO-" + (at + 3), reference: "PO-" + (at + 3), supplier, stage: "received" } }))]
   const suppliers: CellRow[] = ["Cedar Oils", "Mill Lane"].map(display_name => ({ id: display_name.toLowerCase().replace(" ", "-"), version: 1, state: "",
-    values: { id: display_name.toLowerCase().replace(" ", "-"), display_name, reference: display_name, kind: "organization", currency: "USD", on_order_minor: 0 } }))
+    values: { id: display_name.toLowerCase().replace(" ", "-"), display_name, reference: display_name, kind: "organization", currency: "USD", on_order: "0.00" } }))
   let artifacts: unknown[] = []
   beforeAll(() => {
     const run = Bun.spawnSync([nativeCli(), "compile", "--no-cache", resolve(studio, "demo/supply.norn.ts"), "--org", "local", "--env", "dev"], { cwd: studio, timeout: 30_000 })
@@ -361,16 +374,16 @@ describe("the resettable demo company", () => {
     const plain = memberModel(artifacts, [role], "r1")
     const model = locale ? localizeModel(plain, memberLabels(artifacts, [role], "r1", "supply", locale).labels) : plain
     const pages = generatedPages(model)
-    const page = pages.find(entry => entry.page.source === "supply.Record")!
-    return { pages, list: await page.adapter.load({ actor, roles: [role], practice: true, clock, ...locale ? { locale } : {}, read: async type => type === "supply.Record" ? rows : type === "supply.Supplier" ? suppliers : [] }) }
+    const page = pages.find(entry => entry.page.source === "supply.PurchaseOrder")!
+    return { pages, list: await page.adapter.load({ actor, roles: [role], practice: true, clock, ...locale ? { locale } : {}, read: async type => type === "supply.PurchaseOrder" ? rows : type === "supply.Supplier" ? suppliers : [] }) }
   }
 
   test("the same step can be taken again once the record has changed, and a repeat on the same version stays one step", async () => {
     const eventOf = async (version: number) => {
       const plain = memberModel(artifacts, ["supply_buyer"], "r1")
-      const page = generatedPages(plain).find(entry => entry.page.source === "supply.Record")!
+      const page = generatedPages(plain).find(entry => entry.page.source === "supply.PurchaseOrder")!
       const row = { ...order, version, values: { ...order.values, revision: version } }
-      const list = await page.adapter.load({ actor: "user:sam", roles: ["supply_buyer"], practice: true, clock, read: async type => type === "supply.Record" ? [row] : [] })
+      const list = await page.adapter.load({ actor: "user:sam", roles: ["supply_buyer"], practice: true, clock, read: async type => type === "supply.PurchaseOrder" ? [row] : [] })
       const submit = list.rows[0]!.offers.find(offer => offer.action === "supply.submit")!
       return (await submit.commandFields!(await submit.supply!({}))).ids.event
     }
@@ -388,7 +401,7 @@ describe("the resettable demo company", () => {
     expect(edit.limit!("supply.wrong_stage", filled, command.input)).toBeUndefined()
     expect(edit.changes!(command.input)).toEqual({ changes: [{ key: "units", label: "Units", before: "7,000", after: "8,000" }], calculated: ["Order cost", "Margin per unit"] })
     expect(edit.fields!.some(field => field.key.includes("supplier"))).toBe(false)
-    expect(edit.fields!.filter(field => ["units", "unit_cost_minor", "ordered_on"].includes(field.key)).map(field => field.now).sort()).toEqual(["$5.46", "1 Dec 2026", "7,000"])
+    expect(edit.fields!.filter(field => ["units", "unit_cost", "ordered_on"].includes(field.key)).map(field => field.now).sort()).toEqual(["$5.46", "1 Dec 2026", "7,000"])
     const arabic = (await opened("supply_buyer", "user:sam", "ar")).list.rows.find(row => row.id === "PO-1")!.offers.find(offer => offer.action === "supply.edit")!
     expect(arabic.limit!("supply.over_limit", filled, command.input)).toMatchObject({ value: "\u2068$43,680.00\u2069", pass: "\u20687,326\u2069" })
   })
@@ -397,22 +410,22 @@ describe("the resettable demo company", () => {
     const { pages, list } = await opened("supply_buyer", "user:sam")
     expect(list.offers!.map(offer => offer.label).sort()).toEqual(["Bring in a past order", "New order"])
     const supplierOf = (offer: Offer) => offer.fields!.find(field => field.key === "x_ref_supplier")
-    const started = list.offers!.find(offer => offer.action === "supply.create")!
+    const started = list.offers!.find(offer => offer.action === "supply.new_order")!
     expect(supplierOf(started)).toMatchObject({ kind: "reference", required: true, value: "", options: [{ id: "cedar-oils" }, { id: "mill-lane" }] })
-    const typed = { reference: "PO-9", currency: "USD", product: "Oats", units: "5", unit_cost_minor: "1", unit_price_minor: "2", ordered_on: "2026-12-22", promised_on: "2026-12-29" }
+    const typed = { reference: "PO-9", currency: "USD", product: "Oats", units: "5", unit_cost: "1", unit_price: "2", ordered_on: "2026-12-22", promised_on: "2026-12-29" }
     expect(started.fields!.find(field => field.key === "reference")!.label).toBe("Order number")
     await expect(Promise.resolve().then(() => started.commandFields!(typed))).rejects.toThrow("Choose Supplier")
     expect((await started.commandFields!({ ...typed, x_ref_supplier: "mill-lane" })).ids.supplier).toBe("mill-lane")
     const { currency, ...entered } = { ...typed, x_ref_supplier: "mill-lane" }
     expect(started.fields!.some(field => field.key === "currency")).toBe(false)
-    expect(started.fields!.find(field => field.key === "unit_cost_minor")).toMatchObject({ kind: "money", unitFrom: "x_ref_supplier" })
+    expect(started.fields!.find(field => field.key === "unit_cost")).toMatchObject({ kind: "money", unitFrom: "x_ref_supplier" })
     expect(await started.supply!(entered)).toMatchObject({ currency })
     await expect(Promise.resolve().then(() => started.supply!({ ...entered, x_ref_supplier: "" }))).rejects.toThrow("Choose Supplier")
-    const heavy = { ...entered, units: "8000", unit_cost_minor: "5.46", currency }
+    const heavy = { ...entered, units: "8000", unit_cost: "5.46", currency }
     expect(started.limit!("supply.over_limit", heavy, (await started.commandFields!(heavy)).input)).toMatchObject({ value: "$43,680.00", field: "Units", pass: "7,326" })
     const own = pages.find(entry => entry.page.source === "supply.Supplier")!
     const from = (await own.adapter.load({ actor: "user:sam", roles: ["supply_buyer"], practice: true, clock, read: async type => type === "supply.Supplier" ? suppliers : rows })).rows[0]!
-    const offer = from.offers.find(item => item.action === "supply.create")!
+    const offer = from.offers.find(item => item.action === "supply.new_order")!
     expect(supplierOf(offer)).toBeUndefined()
     expect((await offer.commandFields!(typed)).ids.supplier).toBe(from.id)
   })
@@ -433,8 +446,9 @@ describe("the resettable demo company", () => {
     expect(said("PO-1", "submit").outcomes).toEqual([{ kind: "moves", value: "Pending", detail: "" }])
     expect(said("PO-1", "edit").outcomes).toEqual([{ kind: "updates", value: "", detail: "" }])
     expect([said("PO-2", "approve").blocked, said("PO-2", "withdraw").blocked]).toEqual([true, undefined])
-    const shown = own.find(row => row.id === "PO-2")!.groups!.flatMap(group => group.values).find(value => value.id === "stage")
-    expect(shown?.value).toBe("Pending")
+    const pending = own.find(row => row.id === "PO-2")!
+    expect(pending.status).toBe("Pending")
+    expect(pending.groups!.flatMap(group => group.values).map(value => value.id)).not.toContain("stage")
     const approve = (await opened("supply_approver", "user:kim")).list.rows.find(row => row.id === "PO-2")!.offers.find(offer => offer.action === "supply.approve")!
     expect(approve.blocked).toBeUndefined()
     const arabic = (await opened("supply_buyer", "user:sam", "ar")).list.rows.find(row => row.id === "PO-1")!
@@ -560,11 +574,24 @@ describe("bundled demo domains", () => {
     expect(speaker("fr", own, own)("Ready for a first shift")).toBe("Ready for a first shift")
   })
 
+  test("a desk with its own steps moves a record through the step it offers", async () => {
+    const { artifacts, specs } = demo.get("treasury")!
+    const model = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), desks)
+    const page = desks.find(item => item.id === "cash-count")!
+    const till: CellRow = { id: "till-3", version: 1, state: "closed", values: { resource_code: "TILL-03", status: "closed", currency: "USD", shift_number: 0, assigned_cashier_id: "user:lee", account_kind: "cash_till" } }
+    const row = (await completeDesk(model, { ...page, bindings: [] } as unknown as WorkPage, cashCount).adapter.load({ actor: "user:kim", roles: ["supervisor"], practice: false, clock,
+      read: async type => type === "treasury.CashAccount" ? [till] : [] })).rows[0]!
+    expect(row.lane).toBe("closed")
+    const moves = row.moves!.filter(move => move.available)
+    expect(moves.map(move => [move.id, move.toId])).toEqual([["open-shift", "open"]])
+    expect(row.offers.map(offer => offer.id)).toContain(moves[0]!.id)
+  })
+
   test("the cash count applet keeps its desk, groups the count records and hides variances", () => {
     const { artifacts, specs } = demo.get("treasury")!
     const supervisor = withDesks(memberModel(artifacts, ["supervisor"], "r1", specs), desks)
     expect(supervisor.domains[0]!.objects).not.toContain("treasury.CountVariance")
-    expect(generatedPages(supervisor).map(({ app }) => [app.space, app.title])).toEqual([["Finance", "Cash counts"], ["Finance", "Count reviews"]])
+    expect(generatedPages(supervisor).map(({ app }) => [app.space, app.title])).toEqual([["Finance", "Submitted counts"], ["Finance", "Count reviews"]])
     expect(entryPoints(supervisor).every(point => point.page === "cash-count")).toBe(true)
     expect(entryPoints(supervisor).filter(point => point.scope === "list").map(point => point.action)).toEqual(["treasury.register_account"])
     const counts = supervisor.objects.find(object => object.type === "treasury.CashCount")!
@@ -721,7 +748,9 @@ describe("bundled demo domains", () => {
     const groups = Object.fromEntries(list.rows[0]!.groups!.map(group => [group.code || group.id, group.values.map(value => value.id)]))
     expect(groups.technical!.sort()).toEqual(["credit_code", "digest", "source_version"])
     expect(groups.unset).toEqual(expect.arrayContaining(["allocated_at", "allocated_by"]))
-    expect(groups.details!.every(id => !groups.unset!.includes(id) && !groups.technical!.includes(id))).toBe(true)
+    const { unset, technical, ...main } = groups
+    expect(Object.values(main).flat().length).toBeGreaterThan(0)
+    expect(Object.values(main).flat().every(id => !unset!.includes(id) && !technical!.includes(id))).toBe(true)
     expect(list.table!.columns.map(column => column.id)).not.toContain("digest")
   })
 

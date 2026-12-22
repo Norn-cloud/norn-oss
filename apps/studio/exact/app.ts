@@ -3,6 +3,7 @@ import { overview as defaultOverview, shell, explorer, recordSupport, shellSuppo
 import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
 import { ruleValue, ruleView } from "./rule-sentence.ts"
+import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
@@ -27,7 +28,6 @@ import { type OntologyType, installedOntology, collection, evidence, fieldLineag
 import { formatMoney } from "./record-model.ts"
 import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
-import { provenanceWeave } from "./provenance-weave.ts"
 import { present, type MetricValues } from "./screens.ts"
 import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
 import type { Send } from "./work-session.ts"
@@ -97,7 +97,7 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
   const statusOf = (o: { received: number; amount: number }) => o.received === 0 ? { value: "Awaiting receipt", tone: "amber" }
     : o.received === o.amount ? { value: "Paid", tone: "emerald" } : { value: "Part paid", tone: "indigo" }
   const table: GridSource = {
-    columns: [{ id: "order", label: "Order", kind: "reference", width: 120 }, { id: "customer", label: "Customer", kind: "text", width: 180 },
+    columns: [{ id: "order", label: "Order", kind: "reference", width: 120 }, { id: "customer", label: "Customer", kind: "text", width: 200 },
       { id: "status", label: "Status", kind: "status", width: 156 }, { id: "day", label: "Date", kind: "date" },
       { id: "amount", label: "Order value", kind: "number", width: 124 }, { id: "due", label: "Balance", kind: "number", width: 124 }],
     rows: orders.map(o => ({ key: o.id, values: { order: o.id, customer: o.customer, status: statusOf(o), day: o.placed,
@@ -280,7 +280,7 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
 const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
-  undefined, path => studioPath(operationsOrigin, path))
+  path => studioPath(operationsOrigin, path))
 
 export async function session(persisted = "", locale = "en") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
@@ -375,6 +375,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
     if (name === "drawGraph") return layoutGraph(...args as Parameters<typeof layoutGraph>)
     if (name === "ruleView") return ruleView(...args as Parameters<typeof ruleView>)
+    if (name === "ruleSheet") return ruleSheet(...args as Parameters<typeof ruleSheet>)
     if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
@@ -389,8 +390,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
   if (name === "loadPlan") return loadPlan(workSend,adapters,...args as [string,string,string])
   if (name === "previewPlan") return previewPlan(...args as [string,unknown])
-  if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
   if (name === "previewBudget") return previewBudget(...args as [string,unknown])
+  if (name === "checkPlan") return checkPlan(workSend,adapters,...args as [string,string,string,unknown])
   if (name === "actBudget") return actBudget(workSend,adapters,...args as [string,string,string,unknown,string,string])
   if (name === "previewSchedule") return previewSchedule(...args as [string,unknown])
   if (name === "actSchedule") return actOnSchedule(workSend,adapters,...args as [string,string,string,unknown,string,string])
@@ -533,10 +534,6 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "checkSheet" && args.length === 3) {
     const draft = checkSheet(args[0], args[1], args[2])
     return { ...draft, sources:collectionOptions(draft.columns.map(col => choice(col.id, "layers", "indigo")), limits) }
-  }
-  if (name === "provenanceWeave" && args.length === 3 && typeof args[0] === "string" &&
-      typeof args[1] === "string" && typeof args[2] === "string") {
-    return provenanceWeave(args[0], args[1], args[2])
   }
   if (name === "setOrderFlag" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "number" && typeof args[2] === "boolean") {

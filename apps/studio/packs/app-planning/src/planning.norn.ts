@@ -12,8 +12,11 @@ export const planningReader = Norn.access(planning, { id: "planning_reader", rol
 
 const PlanningAmount = T.decimal({ scale: 2, lo: "0.00", hi: "1000000000.00", currencySource: { property: "currency" }, additivity: { kind: "additive" } })
 const Change = T.int({ lo: -10000, hi: 10000 })
+const PlanName = T.text({ maxBytes: 64 })
 const Key = T.text({ maxBytes: 48 })
 const Order = T.int({ lo: 0, hi: 1000 })
+const Steps = T.list(T.int({ lo: 0, hi: 1024 }), { maxLen: 11 })
+const epoch = E.date("1970-01-01")
 
 export const PlanLine = Norn.object(planning, {
   name: "PlanLine",
@@ -23,14 +26,18 @@ export const PlanLine = Norn.object(planning, {
     budget: PlanningAmount, closed: T.bool(), actual: PlanningAmount,
   },
   unique: [["line", "month"]],
-  invariants: { open_months_have_no_actual: row => row.closed || row.actual === E.dec("0.00") },
+  invariants: {
+    open_months_have_no_actual: row => row.closed || row.actual === E.dec("0.00"),
+    month_is_a_first_day: row => E.eq(E.dateAddMonths(epoch, E.fold(E.list(Steps, [1024, 512, 256, 128, 64, 32, 16, 8, 4, 2, 1]), E.int(0), (found, step) =>
+      E.if(E.le(E.dateAddMonths(epoch, found + step, "clamp"), row.month), found + step, found)), "clamp"), row.month),
+  },
 })
 
 export const PlanVersion = Norn.object(planning, {
   name: "PlanVersion",
   implements: ["core.Process"],
   properties: {
-    name: T.text({ maxBytes: 64 }), position: Order, stage: T.text({ maxBytes: 16 }), locked: T.bool(),
+    name: PlanName, position: Order, stage: T.text({ maxBytes: 16 }), locked: T.bool(),
     changed_by: T.text({ maxBytes: 256 }), changed_at: T.instant(),
   },
   unique: [["name"]],
@@ -44,7 +51,7 @@ export const PlanAssumption = Norn.object(planning, {
   name: "PlanAssumption",
   implements: ["core.Process"],
   properties: {
-    version: Key, line: Key, currency: T.currency(), base: PlanningAmount, change: Change, low: Change, high: Change, forecast: PlanningAmount,
+    version: PlanName, line: Key, currency: T.currency(), base: PlanningAmount, change: Change, low: Change, high: Change, forecast: PlanningAmount,
   },
   unique: [["version", "line"]],
   invariants: {
@@ -58,7 +65,7 @@ export const PlanAssumption = Norn.object(planning, {
 export const PlanNote = Norn.object(planning, {
   name: "PlanNote",
   implements: ["core.Process"],
-  properties: { version: Key, text: T.text({ maxBytes: 600 }), by: T.text({ maxBytes: 256 }), at: T.instant() },
+  properties: { version: PlanName, text: T.text({ maxBytes: 600 }), by: T.text({ maxBytes: 256 }), at: T.instant() },
 })
 
 export const PlanLocked = Norn.refusal(planning, { code: "plan_locked", status: "conflict" })
@@ -68,6 +75,8 @@ export const WrongForecast = Norn.refusal(planning, { code: "wrong_forecast", st
 export const SamePerson = Norn.refusal(planning, { code: "same_person", status: "permission" })
 export const EmptyNote = Norn.refusal(planning, { code: "empty_note", status: "invalid" })
 export const OtherPlan = Norn.refusal(planning, { code: "other_plan", status: "invalid" })
+export const NoName = Norn.refusal(planning, { code: "name_missing", status: "invalid" })
+export const MonthNotOver = Norn.refusal(planning, { code: "month_not_over", status: "precondition" })
 
 const planners = "planning.planning_operations"
 
@@ -79,10 +88,17 @@ export const openLine = Norn.action(planning, {
     line: PlanLine.properties.line, label: PlanLine.properties.label, position: PlanLine.properties.position, income: PlanLine.properties.income,
     month: PlanLine.properties.month, currency: PlanLine.properties.currency, budget: PlanLine.properties.budget, closed: PlanLine.properties.closed, actual: PlanLine.properties.actual,
   },
-  decide: ctx => ({ write: { row: {
-    line: ctx.input.line, label: ctx.input.label, position: ctx.input.position, income: ctx.input.income, month: ctx.input.month,
-    currency: ctx.input.currency, budget: ctx.input.budget, closed: ctx.input.closed, actual: ctx.input.actual,
-  } } }),
+  refusal: [NoName, MonthNotOver],
+  decide: ctx => ({
+    refuse: [
+      Norn.refuseIf(E.len(E.trim(ctx.input.line)) === 0 || E.len(E.trim(ctx.input.label)) === 0, NoName),
+      Norn.refuseIf(ctx.input.closed && E.gt(E.dateAddMonths(ctx.input.month, 1, "clamp"), ctx.today), MonthNotOver),
+    ],
+    write: { row: {
+      line: ctx.input.line, label: ctx.input.label, position: ctx.input.position, income: ctx.input.income, month: ctx.input.month,
+      currency: ctx.input.currency, budget: ctx.input.budget, closed: ctx.input.closed, actual: ctx.input.actual,
+    } },
+  }),
 })
 
 export const openVersion = Norn.action(planning, {
@@ -90,20 +106,29 @@ export const openVersion = Norn.action(planning, {
   access: planners,
   produces: { plan: PlanVersion },
   input: { name: PlanVersion.properties.name, position: PlanVersion.properties.position },
-  decide: ctx => ({ write: { plan: { name: ctx.input.name, position: ctx.input.position, stage: "draft", locked: false, changed_by: ctx.actor.id, changed_at: ctx.now } } }),
+  refusal: [NoName],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.name)) === 0, NoName)],
+    write: { plan: { name: ctx.input.name, position: ctx.input.position, stage: "draft", locked: false, changed_by: ctx.actor.id, changed_at: ctx.now } },
+  }),
 })
 
 export const openAssumption = Norn.action(planning, {
   id: "open_assumption",
   access: planners,
+  pins: { plan: PlanVersion },
   produces: { assumption: PlanAssumption },
   input: {
-    version: Key, line: Key, currency: T.currency(), base: PlanAssumption.properties.base, low: Change, high: Change, change: Change, forecast: PlanAssumption.properties.forecast,
+    line: Key, currency: T.currency(), base: PlanAssumption.properties.base, low: Change, high: Change, change: Change, forecast: PlanAssumption.properties.forecast,
   },
-  decide: ctx => ({ write: { assumption: {
-    version: ctx.input.version, line: ctx.input.line, currency: ctx.input.currency, base: ctx.input.base, low: ctx.input.low, high: ctx.input.high,
-    change: ctx.input.change, forecast: ctx.input.forecast,
-  } } }),
+  refusal: [NoName, PlanLocked],
+  decide: ctx => ({
+    refuse: [Norn.refuseIf(E.len(E.trim(ctx.input.line)) === 0, NoName), Norn.refuseIf(ctx.plan.locked, PlanLocked)],
+    write: { assumption: {
+      version: ctx.plan.name, line: ctx.input.line, currency: ctx.input.currency, base: ctx.input.base, low: ctx.input.low, high: ctx.input.high,
+      change: ctx.input.change, forecast: ctx.input.forecast,
+    } },
+  }),
 })
 
 export const setAssumption = Norn.action(planning, {

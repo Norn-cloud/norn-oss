@@ -220,7 +220,7 @@ component DashboardContent
                 if overview
                   row align-items="center" gap=12 flex-wrap="wrap"
                     text `${book.share}% ${t("received")}` font="type.meta" color="ink.muted" testId="collection-share" flex=1
-                    OptionControl(options=book.layouts, selected=layout, label=t("Dashboard view"), pick=changeLayout, tid="layout")
+                    OptionControl(options=book.layouts, selected=layout, label=t("Dashboard view"), pick=changeLayout, tid="layout", tabs=true)
               else if block.kind == "orders"
                 OrderRows(limit=book.previewRows, columns=book.columns, rows=(block.text == "all" ? book.rows : block.text == "flagged" ? book.rows.filter(o => o.flagged) : openOrders), inspect=inspect, pick=pick, destination=(block.text == "all" ? "@route.orders" : block.text == "flagged" ? "@route.flagged" : "@route.outstanding"), blank=(block.text == "flagged" ? t("No flagged orders") : t("No orders")))
 
@@ -261,7 +261,7 @@ component OrderRows
   derive place = columns.map(c => c.id).indexOf(sorted)
   derive ordered = sorted == "" ? found : falling ? sortBy(found, o => orderRank(o, place), "desc") : sortBy(found, o => orderRank(o, place))
   derive listed = ordered.slice(0, destination == "" ? reached : limit)
-  derive grid = gridTable(columns.map(c => GridColumn(c, label=orderColumn(c.id), sort=(c.id != sorted ? "" : falling ? "desc" : "asc"))), listed.map(o => orderRow(o.id, orderCells(o))), found.length, destination == "" and found.length > reached, sorted, falling ? "desc" : "asc", 828)
+  derive grid = gridTable(columns.map(c => GridColumn(c, label=orderColumn(c.id), sort=(c.id != sorted ? "" : falling ? "desc" : "asc"))), listed.map(o => orderRow(o.id, orderCells(o))), found.length, destination == "" and found.length > reached, sorted, falling ? "desc" : "asc", 848)
   derive title = destination == "@route.flagged" ? t("Flagged orders") : destination == "@route.outstanding" ? t("Outstanding orders") : t("Purchase orders")
   view
     column gap="space.md" min-width=0 testId=(found.length == 0 ? "empty-orders" : "orders-grid")

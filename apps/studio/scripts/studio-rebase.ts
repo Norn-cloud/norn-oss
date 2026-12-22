@@ -1,6 +1,7 @@
 import type { Assignment, Blueprint, Group } from "../exact/blueprint.ts"
 import { companyGrants } from "./studio-ontology.ts"
 import { objectActions, objectGrants, objectPolicy } from "./studio-permissions.ts"
+import { mergeSourceRules, sourceRuleChanges } from "./source-rules.ts"
 import type { FinancePolicyReader } from "./studio-finance.ts"
 
 export type RebaseResult = { project: Blueprint; conflicts: string[]; changes: string[] }
@@ -179,7 +180,7 @@ function mergeGroup(base:Group,live:Group,draft:Group,ctx:Context):Group {
   const sorted=(group:Group)=>[...group.duties].sort()
   const b=sorted(base),l=sorted(live),d=sorted(draft)
   if (!equal(l,b) && !equal(d,b) && !equal(l,d)) {
-    conflict(ctx,`groups.${base.key} duties`,"changed differently. Published duties are kept")
+    conflict(ctx,`groups.${base.key} roles`,"changed differently. Published roles are kept")
     result.duties=clone(live.duties)
   }
   return result
@@ -214,11 +215,14 @@ export function rebaseDraft(base:Blueprint,live:Blueprint,draft:Blueprint,readPo
   const assignments=mergeAssignments(base.assignments,live.assignments,draft.assignments,ctx)
   const groups=mergeGroups(base.groups??[],live.groups??[],draft.groups??[],ctx)
   const domains=mergeKeyed(base.domains ?? [],live.domains ?? [],draft.domains ?? [],item=>item.namespace,"domains",ctx)
-  const project:Blueprint={domains,objects,duties,apps,assignments,groups}
+  const rules=mergeSourceRules(base.sourceRules ?? [],live.sourceRules ?? [],draft.sourceRules ?? [])
+  ctx.conflicts.push(...rules.conflicts)
+  const project:Blueprint={...rules.rules.length ? {sourceRules:clone(rules.rules)} : {},...live.modules ? {modules:clone(live.modules)} : {},domains,objects,duties,apps,assignments,groups}
+  ctx.changes.push(...sourceRuleChanges(base.sourceRules ?? [],rules.rules))
   changed(ctx,"domains",base.domains ?? [],domains)
   const validDuties=new Set(duties.map(item=>item.id))
   const checkGrant=(duty:string,path:string)=>{
-    if (!validDuties.has(duty)) conflict(ctx,path,"refers to a duty that no longer exists")
+    if (!validDuties.has(duty)) conflict(ctx,path,"refers to a role that no longer exists")
   }
   for (const grant of assignments) checkGrant(grant.duty,`access.${grant.user}.${grant.duty}`)
   for (const group of groups) for (const duty of group.duties) checkGrant(duty,`groups.${group.key}.${duty}`)
@@ -244,7 +248,7 @@ export function rebaseDraft(base:Blueprint,live:Blueprint,draft:Blueprint,readPo
     changed(ctx,`object ${source}`,base.objects.find(item=>item.source===source),objects.find(item=>item.source===source))
   for (const app of new Set([...base.apps,...apps].map(item=>item.id)))
     changed(ctx,`app ${app}`,base.apps.find(item=>item.id===app),apps.find(item=>item.id===app))
-  changed(ctx,"company duties",base.duties,duties)
+  changed(ctx,"company roles",base.duties,duties)
   changed(ctx,"direct access",base.assignments,assignments)
   changed(ctx,"workspace groups",base.groups??[],groups)
   return {project,conflicts:ctx.conflicts,changes:[...new Set(ctx.changes)]}

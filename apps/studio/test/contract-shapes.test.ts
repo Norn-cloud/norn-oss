@@ -15,4 +15,5 @@ test("a result with a missing or wrong nested field is named", () => {
   expect(shapeProblems(shapes, "WorkQueue", { ...queue, views: { items: [{ id: "table", label: "Table" }], pills: true } }, "work.contract"))
     .toEqual(["owner", "short", "tone", "icon"].map(key => `WorkQueue.views.items[0].${key} is missing`))
   expect(shapeProblems(shapes, "WorkQueue", { ...queue, size: "8" }, "work.contract")).toEqual(["WorkQueue.size is not number"])
+  expect(shapeProblems(shapes, "WorkQueue", { ...queue, lane: "" }, "work.contract")).toEqual(["WorkQueue.lane is not declared"])
 })

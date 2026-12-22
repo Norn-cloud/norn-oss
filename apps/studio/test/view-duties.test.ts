@@ -87,7 +87,7 @@ function recordSession(...replies: unknown[]) {
   return { send, calls }
 }
 
-test("absent opt-in or missing session binding produces no writable duties", async () => {
+test("absent opt-in or missing session binding produces no writable roles", async () => {
   expect(memberDuties({ memberDuties: reportDuties }, [])).toEqual([])
   expect(memberDuties({ memberDuties: "malformed" }, [])).toEqual([])
   expect(memberDuties({}, reportDuties)).toEqual([])
@@ -156,7 +156,7 @@ test("absent opt-in or missing session binding produces no writable duties", asy
   ])
 })
 
-test("subset opt-in headers request exact duties and project only matching grants", async () => {
+test("subset opt-in headers request exact roles and project only matching grants", async () => {
   const pin = pinFor(boundMe())
   const openerOnly = ["report_reconciliation_opener"] as const
 
@@ -174,7 +174,7 @@ test("subset opt-in headers request exact duties and project only matching grant
 
   for (const outside of [["report_reconciliation_reviewer"], ["report_reconciliation_opener", "report_reconciliation_reviewer"]]) {
     const rejected = recordSession(boundMe(rev1, outside))
-    await expect(workspace(rejected.send, pin, openerOnly)).rejects.toThrow("Unexpected membership duties")
+    await expect(workspace(rejected.send, pin, openerOnly)).rejects.toThrow("Unexpected membership roles")
     expect(rejected.calls).toEqual([
       { path: "/api/me", headers: { "x-norn-session-projection": "1", "x-norn-session-duties": "report_reconciliation_opener" } },
     ])
@@ -217,12 +217,12 @@ test("unrelated, duplicate and malformed memberDuties fail closed before or afte
     [""],
     ["report_reconciliation_opener", "report_reconciliation_opener"],
   ]) {
-    expect(() => memberDuties({ memberDuties: unexpected }, reportDuties)).toThrow("Unexpected membership duties")
+    expect(() => memberDuties({ memberDuties: unexpected }, reportDuties)).toThrow("Unexpected membership roles")
     const before = recordSession(boundMe(rev1, unexpected))
-    await expect(viewPage(before.send, caseView, "", pin)).rejects.toThrow("Unexpected membership duties")
+    await expect(viewPage(before.send, caseView, "", pin)).rejects.toThrow("Unexpected membership roles")
     expect(before.calls.map(c => c.path)).toEqual(["/api/me"])
     const during = recordSession(boundMe(rev1, ["report_reconciliation_opener"]), catalog, caseAnswer, catalog, boundMe(rev1, unexpected))
-    await expect(viewPage(during.send, caseView, "", pin)).rejects.toThrow("Unexpected membership duties")
+    await expect(viewPage(during.send, caseView, "", pin)).rejects.toThrow("Unexpected membership roles")
     expect(during.calls.map(c => c.path)).toEqual(["/api/me", defsPath, casePath, defsPath, "/api/me"])
   }
 
@@ -241,7 +241,7 @@ test("unrelated, duplicate and malformed memberDuties fail closed before or afte
   }
 })
 
-test("same-user duty changes during a read fail closed with and without revision changes", async () => {
+test("same-user role changes during a read fail closed with and without revision changes", async () => {
   const pin = pinFor(boundMe())
   const catalog = reviewCatalog()
 

@@ -85,7 +85,7 @@ export function feeds(f: Form, {app,project,people,editor}: Active) {
   if (!source) return
   f.heading(existing?.app === source.id ? "Edit record source" : "Connect record source",source.title + " · " + source.space)
   f.note("Source records · " + source.title + " · " + quantity(source.model.fields.length,"field"))
-  f.note("The source app’s assigned duties control which records a person can read. The target app’s existing create duty controls who can import them.")
+  f.note("The source app’s assigned roles control which records a person can read. The target app’s existing create role controls who can import them.")
   f.select("view","Start with this saved view",[choice("","All readable source records"),...(source.views ?? []).map(view=>choice(view.key,view.label))],
     existing?.app === source.id ? existing.view : "")
   f.note("A saved view narrows the rows offered during import. It does not grant record or field access.")
@@ -104,7 +104,7 @@ export function feeds(f: Form, {app,project,people,editor}: Active) {
   if (missing.length) f.note("Map required target fields in Data before importing: " + missing.join(", ") + ".")
   const access = eligiblePeople(project,source,app,people)
   f.note("Existing access · " + access.readers + " can read from " + source.title + " · " + access.creators + " can create in " + app.title)
-  f.note("People with both duties · " + (access.together.join(", ") || "No one is currently assigned both duties"))
+  f.note("People with both roles · " + (access.together.join(", ") || "No one is currently assigned both roles"))
   if (existing?.app === source.id) f.note(existing.inbox
     ? "Review new records in My work. Open the full import in the app to compare existing references."
     : "Open the app in Work to review source records. It uses this app’s mappings and data steps.")

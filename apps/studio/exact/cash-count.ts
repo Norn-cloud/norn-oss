@@ -325,7 +325,7 @@ export const cashCount: WorkAdapter = {
     const offers = !visible.length && setup ? [registerOffer(context)] : []
     const setupMessage = !supervisor ? "A supervisor must assign a cashier to a till first."
       : !context.assignees ? "Cashier membership couldn’t be confirmed. Refresh before setting up a till."
-      : !setup ? "Assign the cashier duty to another current company member in Studio, then refresh."
+      : !setup ? "Assign the cashier role to another current company member in Studio, then refresh."
       : "Set up a cash till to start a shift."
     return {
       rows,

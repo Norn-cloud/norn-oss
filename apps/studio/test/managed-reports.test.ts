@@ -146,7 +146,7 @@ test("the installed Cash Count pack exposes a separate report from one checked m
     expect(unassigned.notes.join(" ")).toContain("has no role in Cash count yet")
     expect((await owner.get("test", "", "cash-count")).item).toBe("sam")
     expect(await owner.run("test", "jo", "assign", {}, "cash-count")).toMatchObject({ section: "access", item: "person:jo" })
-    expect((await owner.get("access", "person:jo", "cash-count")).access[0].person).toHaveLength(1)
+    expect((await owner.get("access", "person:jo", "treasury")).access).toMatchObject([{ view: "person", editable: true, person: [{ id: "jo" }] }])
 
     await owner.run("test", "kim", "test", {}, "cash-count")
     await check(owner, "trial")

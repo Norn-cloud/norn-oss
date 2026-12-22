@@ -47,7 +47,7 @@ roleLive.objects[0]!.model.roles.find(role => role.key === "reviewer")!.label = 
 roleDraft.apps[0]!.title = "Draft title"
 const changedRole = rebaseDraft(base,roleLive,roleDraft)
 assert(!changedRole.conflicts.length && changedRole.project.objects[0]!.model.roles.find(role => role.key === "reviewer")!.label === "Independent reviewer" &&
-  changedRole.project.apps[0]!.title === "Draft title","a published duty edit survives unrelated app edits")
+  changedRole.project.apps[0]!.title === "Draft title","a published role edit survives unrelated app edits")
 
 const renamedRoleLive = structuredClone(base)
 const renamedRoleDraft = structuredClone(base)
@@ -60,7 +60,7 @@ renamedRoleDraft.apps[0]!.title = "Requests with private copy edits"
 const renamed = rebaseDraft(base,renamedRoleLive,renamedRoleDraft)
 assert(!renamed.conflicts.length && renamed.project.objects[0]!.model.roles.some(item => item.key === "approver") &&
   renamed.project.assignments.some(grant => grant.duty === renamed.project.objects[0]!.bindings.approver) &&
-  !Object.hasOwn(renamed.project.objects[0]!.bindings,"reviewer"),"renaming a permission preserves the company duty and survives a stale title edit")
+  !Object.hasOwn(renamed.project.objects[0]!.bindings,"reviewer"),"renaming a permission preserves the company role and survives a stale title edit")
 checkBlueprint(renamed.project,directory)
 
 const accessLive = structuredClone(base)
@@ -102,7 +102,7 @@ const groupDutyDraft = structuredClone(base)
 groupDutyLive.groups![0]!.duties = [dutyOf(reviews,"editor")]
 groupDutyDraft.groups![0]!.duties = [dutyOf(requests,"editor")]
 const groupDutyConflict = rebaseDraft(base,groupDutyLive,groupDutyDraft)
-assert(groupDutyConflict.conflicts.some(item => item.includes("groups · service team") && item.includes("duties changed differently")) &&
+assert(groupDutyConflict.conflicts.some(item => item.includes("groups · service team") && item.includes("roles changed differently")) &&
   groupDutyConflict.project.groups![0]!.duties.includes(dutyOf(reviews,"editor")) && !groupDutyConflict.project.groups![0]!.duties.includes(dutyOf(requests,"editor")),
   "conflicting concurrent group-duty changes retain the published source")
 
@@ -124,7 +124,7 @@ member.groups![0]!.members = ["u1"]
 const extraDuty = structuredClone(member)
 extraDuty.groups![0]!.duties.push(dutyOf(requests,"editor"))
 const implicit = rebaseDraft(member,base,extraDuty)
-assert(implicit.conflicts.some(value => value.includes("create or restore access")),"two independent changes must not implicitly grant a new duty")
+assert(implicit.conflicts.some(value => value.includes("create or restore access")),"two independent changes must not implicitly grant a new role")
 const staleGrant = structuredClone(base)
 staleGrant.groups![0]!.members = ["u1"]
 staleGrant.groups![0]!.duties.push(dutyOf(requests,"reviewer"))
@@ -135,7 +135,7 @@ bind.objects[1]!.bindings.editor = dutyOf(requests,"editor")
 const grant = structuredClone(base)
 grant.assignments.push({user:"u2",duty:dutyOf(requests,"editor")})
 assert(rebaseDraft(base,bind,grant).conflicts.some(value=>value.includes("create or restore access")),
-  "granting a duty in one branch cannot expand it to a new object via a concurrent binding")
+  "granting a role in one branch cannot expand it to a new object via a concurrent binding")
 const widen = structuredClone(base)
 widen.objects[0]!.model.roles.find(item=>item.key==="reviewer")!.edit=true
 const invite = structuredClone(base)

@@ -1,9 +1,11 @@
 import type { Blueprint } from "../exact/studio-schema.ts"
+import { foundationValues } from "./foundation-values.ts"
 import { objectTitle, plainName } from "../exact/model-graph.ts"
 
 type Issue = { code?: string; message?: string; artifactId?: string | null; construct?: string; span?: { pointer?: string } }
+export type MissingField = { id: string; label: string; wrong: boolean; values: string[] }
 export class DraftRefusal extends Error {
-  constructor(message: string, readonly object: string, readonly construct: string, detail: string) { super(message, { cause: detail }) }
+  constructor(message: string, readonly object: string, readonly construct: string, detail: string, readonly missing: MissingField[] = []) { super(message, { cause: detail }) }
 }
 
 const reasons: Record<string, string> = {
@@ -40,13 +42,23 @@ export function draftRefusal(text: string, project: Blueprint) {
   const title = owner ? objectTitle(owner.object) : ""
   const refuse = (message: string) => new DraftRefusal(message, id, issue?.construct?.slice(0, 120) ?? "", text.slice(0, 2000))
   const missing = found.flatMap(item => {
-    const match = item.artifactId === issue?.artifactId ? /^interface '([^']+)' requires (?:property|link) '([^']+)'/.exec(item.message ?? "") : null
-    return match ? [{ kind: match[1]!, field: match[2]! }] : []
+    const match = item.artifactId === issue?.artifactId ? /^interface '([^']+)' requires (property|link) '([^']+)'([^]*)/.exec(item.message ?? "") : null
+    return match ? [{ kind: match[1]!, member: match[2] === "link" ? "link" : "field", field: match[3]!, wrong: item.code === "object_type.validation.interface_property_type_mismatch", type: /\(expected '([^']+)'\)/.exec(match[4]!)?.[1] ?? "" }] : []
   })
   if (title && missing[0]) {
-    const names = [...new Set(missing.map(item => plainName(item.field)))], shown = names.slice(0, 5)
-    if (names.length > shown.length) shown.push(names.length - shown.length + " more")
-    return refuse(`${title} is missing what the kind “${kindName(missing[0].kind)}” needs: ${listed(shown)}. Add ${names.length > 1 ? "them" : "it"}, or choose another kind.`)
+    const fields = missing.filter((item, i) => missing.findIndex(other => other.field === item.field) === i)
+    const kind = `“${kindName(missing[0].kind)}”`
+    const named = (wrong: boolean) => {
+      const names = fields.filter(item => item.wrong === wrong).map(item => plainName(item.field)), shown = names.slice(0, 5)
+      if (names.length > shown.length) shown.push(names.length - shown.length + " more")
+      return { count: names.length, text: listed(shown) }
+    }
+    const absent = named(false), wrong = named(true)
+    const said = [
+      absent.count ? `${title} is missing what the kind ${kind} needs: ${absent.text}. Add ${absent.count > 1 ? "them" : "it"}, or choose another kind.` : "",
+      wrong.count ? `${absent.count ? "The" : `${title}: the`} type of ${wrong.text} does not fit the kind ${kind}. Change ${wrong.count > 1 ? "them" : "it"}.` : "",
+    ].filter(Boolean).join(" ")
+    return new DraftRefusal(said, id, issue?.construct?.slice(0, 120) ?? "", text.slice(0, 2000), fields.map(item => ({ id: item.member + "/+" + item.field + (item.type ? ":" + item.type : ""), label: plainName(item.field), wrong: item.wrong, values: item.member === "field" ? foundationValues([item.kind], item.field) : [] })))
   }
   if (title && issue?.code === "anchoring.domain.unanchored_object") return refuse(`${title} needs a built-in kind, such as Process. Open its properties and choose one.`)
   const reason = reasons[/^NORN-V2-(.+)$/.exec(issue?.code ?? "")?.[1] ?? ""]

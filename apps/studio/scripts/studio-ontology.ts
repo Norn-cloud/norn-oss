@@ -32,13 +32,13 @@ export function resolveApps(project:Blueprint) {
 }
 
 export function projectionOf(app:AppDesign):AppProjection {
-  const {name,kind,model,nativeLabel,bindings,history,...page}=app
+  const {name,kind,model,nativeLabel,bindings,history,independentOf,...page}=app
   return page
 }
 
 export function objectOf(app:AppDesign):CompanyObject {
-  const {source,name,kind,model,nativeLabel,bindings,history}=app
-  return {source,name,kind,model,bindings,...(history===undefined?{}:{history}),...(nativeLabel?{nativeLabel}:{})}
+  const {source,name,kind,model,nativeLabel,bindings,history,independentOf}=app
+  return {source,name,kind,model,bindings,...(independentOf?{independentOf}:{}),...(history===undefined?{}:{history}),...(nativeLabel?{nativeLabel}:{})}
 }
 
 export function addObject(project:Blueprint,app:CompanyObject,reuse:ReadonlyMap<string,string>=new Map()) {
@@ -47,11 +47,11 @@ export function addObject(project:Blueprint,app:CompanyObject,reuse:ReadonlyMap<
   const roles=rolesOf(app)
   for (const [key,id] of reuse) {
     if (!roles.some(role=>role.key===key) || !project.duties.some(duty=>duty.id===id))
-      throw Error("Choose an existing company duty for this permission.")
+      throw Error("Choose an existing company role for this permission.")
   }
   const duties=roles.filter(role=>!reuse.has(role.key)).map(role=>({id:dutyOf(app,role.key),label:role.label}))
   if (duties.some(duty=>project.duties.some(existing=>existing.id===duty.id)))
-    throw Error("This object would reuse an existing duty. Choose a different object key and link duties explicitly.")
+    throw Error("This object would reuse an existing role. Choose a different object key and link roles explicitly.")
   for (const [key,id] of reuse) app.bindings[key]=id
   project.duties.push(...duties)
   project.objects.push(app)
@@ -72,7 +72,7 @@ export function companyGrants(project:Blueprint) {
   const unique = new Map<string,Assignment>()
   function add(grant:Assignment) {
     unique.set(JSON.stringify([grant.user,grant.duty]),grant)
-    if (unique.size>4096) throw Error("Reduce the number of effective company duties across direct assignments and groups.")
+    if (unique.size>4096) throw Error("Reduce the number of effective company roles across direct assignments and groups.")
   }
   for (const grant of project.assignments) add(grant)
   for (const group of project.groups ?? []) for (const user of group.members) for (const duty of group.duties) add({user,duty})

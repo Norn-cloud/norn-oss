@@ -105,5 +105,5 @@ export async function checkStudioSession(config: OperationsHostOptions) {
     const reopened = await runOperationsHost({ ...options,identity:{kind:"sample"} })
     await reopened.close()
   }, /identity provider/)
-  process.stdout.write("Shared session sample passed for sign-in handoff, scoped grants, stale or revoked membership, owner without duties and isolated sample storage.\n")
+  process.stdout.write("Shared session sample passed for sign-in handoff, scoped grants, stale or revoked membership, owner without roles and isolated sample storage.\n")
 }

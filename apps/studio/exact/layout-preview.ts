@@ -1,7 +1,7 @@
 import type { AppDesign, AppField, AppStep, Comparison, PageBlock } from "./blueprint.ts"
 import { appIcon, modelNamespace } from "./blueprint.ts"
 import { recordInitials, type WorkProgress } from "./work-items.ts"
-import { conditionMatches, progressForRecord, recordDisplayFields, recordHighlights, stageLabel } from "./record-model.ts"
+import { conditionMatches, enforcedRules, progressForRecord, recordDisplayFields, recordHighlights, stageLabel } from "./record-model.ts"
 import { recordBlocks, type BlockRow } from "./record-blocks.ts"
 import type { Input } from "./studio-view.ts"
 
@@ -38,7 +38,7 @@ function samples(field:AppField,app:AppDesign):unknown[] {
       values.add(first+2)
     }
     const candidates=[...values].filter(value => Number.isSafeInteger(value) && Math.abs(value) <= 1_000_000_000)
-    const universal=app.model.rules.filter(rule => rule.on === "all" && (!rule.kind || rule.kind === "condition"))
+    const universal=enforcedRules(app.model).filter(rule => rule.on === "all" && (!rule.kind || rule.kind === "condition"))
     return candidates.filter(candidate => universal.every(rule => {
       const tests=[rule,...rule.conditions ?? []]
       if (!tests.every(test => test.field === field.key)) return true

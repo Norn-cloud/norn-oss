@@ -1,4 +1,4 @@
-import type { DraftDeclaration, DraftDomain, DraftObject, DraftType } from "../exact/studio-schema.ts"
+import type { Blueprint, DraftDeclaration, DraftDomain, DraftObject, DraftType } from "../exact/studio-schema.ts"
 import {
   ExpressionError,
   expressionRange,
@@ -10,6 +10,7 @@ import {
 } from "../exact/expression.ts"
 import { fieldValue, names, type Form, type Values } from "./studio-form.ts"
 import type { RuleScope } from "../exact/rule-sentence.ts"
+import { plainName } from "../exact/model-graph.ts"
 import { DraftRefusal } from "./studio-refusal.ts"
 export { typeSource } from "./domain-source.ts"
 
@@ -105,12 +106,28 @@ export function expressionField(
   }
 }
 
-type SourceDomain = DraftDomain & { binding?: string; objectBindings?: Map<string, string> }
+export type SourceDomain = DraftDomain & { binding?: string; objectBindings?: Map<string, string>; installed?: DraftObject[] }
+export function installedObjects(project: Pick<Blueprint, "modules">): DraftObject[] {
+  return (project.modules ?? []).flatMap(({ namespace, objects }) =>
+    objects.map(({ name, fields, links }) => ({
+      name: namespace + "." + name, title: plainName(name), fields, links, unique: [], ownedRows: [], implements: [],
+    })),
+  )
+}
+export const withInstalled = (project: Pick<Blueprint, "modules">, domain: DraftDomain): SourceDomain => ({
+  ...domain,
+  installed: installedObjects({ modules: project.modules?.map((module) => ({ ...module, objects: module.objects.filter((o) => o.binding) })) }),
+})
+export function findObject(domain: SourceDomain, name: string) {
+  return domain.objects.find((o) => o.name === name || domain.namespace + "." + o.name === name) ?? domain.installed?.find((o) => o.name === name)
+}
+export const installedSource = (id: string) => "installed_" + id.replace(".", "_")
 export function domainSource(domain: SourceDomain) {
   return domain.binding ?? "domain0"
 }
 export function objectSource(domain: SourceDomain, name: string) {
   const index = domain.objects.findIndex((o) => o.name === name || domain.namespace + "." + o.name === name)
+  if (index < 0 && domain.installed?.some((o) => o.name === name)) return installedSource(name)
   if (index < 0) throw Error("Unknown object " + name)
   return domain.objectBindings?.get(domain.objects[index]!.name) ?? "object" + index
 }
@@ -123,10 +140,10 @@ export function fieldName(object: DraftObject, field: string, group: string) {
   return { label: stage ? "Stage" : shown?.label || names(field), group, values, ...(stage ? { system: true } : {}) }
 }
 
-export function objectScope(domain: DraftDomain, name: string, alias: string, source: string): ExpressionScope {
+export function objectScope(domain: SourceDomain, name: string, alias: string, source: string): ExpressionScope {
   const scope: ExpressionScope = Object.create(null)
   const text: DraftType = { kind: "text", maxBytes: 256 }
-  const object = domain.objects.find((o) => o.name === name || domain.namespace + "." + o.name === name)
+  const object = findObject(domain, name)
   if (source.startsWith("ctx.")) {
     scope.actor = { type: text, source: "ctx.actor.id", name: { label: "The person acting", group: "Person", system: true } }
     scope["actor.roles"] = {

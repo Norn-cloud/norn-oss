@@ -1,10 +1,16 @@
+import { installedObjects } from "./studio-declarations.ts"
 import type { DraftInterface, DraftObject, Blueprint } from "../exact/studio-schema.ts"
-import { choice, fieldValue, type Form } from "./studio-form.ts"
+import { choice, fieldValue, type Form, type Result } from "./studio-form.ts"
+import { FormRefusal } from "./studio-form-errors.ts"
 import { kindName } from "./studio-refusal.ts"
 
 type Owner = DraftObject | DraftInterface
 const text = (value: string) => value.trim()
 const validKey = (value: string) => /^[a-z][a-z0-9_]*$/.test(value)
+function checkName(value: string) {
+  if (!value) throw new FormRefusal("Write a name.", "name")
+  if (!validKey(value)) throw new FormRefusal("Start the name with a letter from a to z, then use only small letters, digits and underscores, such as site_visit.", "name")
+}
 const qualified = (value: string) => /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*\.[A-Z][A-Za-z0-9]*$/.test(value)
 export const simpleKinds = ["core.Process","core.Exchange","core.Conversion"]
 const foundationInterfaces = ["canon.Catalog","canon.ItemizedDocument","canon.LineItem","canon.Settlement","canon.StockValuation","core.Agent","core.AgentRole","core.BalancedConversion","core.Change","core.Claim","core.Commitment","core.Conversion","core.DualityExchange","core.EconomicEvent","core.Evidence","core.Exchange","core.Hold","core.HoldableResource","core.LedgerEffect","core.Measure","core.Observation","core.Occurrence","core.Principal","core.Process","core.Resource","core.ReversibleEvent","core.TimeInterval","core.ValuedEvent","core.ValuedLedgerEffect","core.analytics.RestatementEvidence","data.Activity","data.Dataset","data.DatasetSnapshot","data.Derivation","data.Observation","data.QualityFinding","identity.Directory","location.GeoLocated","norn.SourceDocument","norn.SourceEvidence","source.Synced"]
@@ -12,9 +18,9 @@ const foundationInterfaces = ["canon.Catalog","canon.ItemizedDocument","canon.Li
 export const kindOptions = (project: Blueprint, current: readonly string[] = []) =>
   [...new Set([...simpleKinds,...foundationInterfaces,...(project.domains ?? []).flatMap(domain => domain.interfaces.map(item => domain.namespace + "." + item.name)),...current])].map(id => choice(id, kindName(id)))
 
-export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: string, parts: string[], missing: () => string) {
+export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: string, parts: string[], missing: () => Result) {
   const [kind, rawIndex] = parts
-  const index = rawIndex === "+" ? -1 : Number(rawIndex)
+  const index = rawIndex!.startsWith("+") ? -1 : Number(rawIndex)
   const names = owner.fields.map((item) => item.name)
   const links = owner.links.map((item) => item.name)
   const declarations = [...(project.domains ?? [])].flatMap((domain) =>
@@ -142,8 +148,8 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       current ? "Relationship" : "Add relationship",
       "Links point to a qualified object type and set the permitted number of targets.",
     )
-    f.field("name", "Relationship name", current?.name ?? "")
-    const targets = [...new Set([...declarations, ...(current ? [current.target] : [])])]
+    f.field("name", "Relationship name", current?.name ?? rawIndex!.slice(1))
+    const targets = [...new Set([...declarations, ...installedObjects(project).map(object=>object.name), ...(current ? [current.target] : [])])]
     f.select("target", "Target object", targets.map(id=>({id,label:id})), current?.target, "Choose an object declared in any domain in this draft.")
     f.select(
       "cardinality",
@@ -155,7 +161,8 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
       const name = text(fieldValue(values, "name")),
         target = fieldValue(values, "target"),
         cardinality = fieldValue(values, "cardinality")
-      if (!validKey(name) || !qualified(target)) throw Error("Enter a valid relationship name and qualified target.")
+      checkName(name)
+      if (!qualified(target)) throw new FormRefusal("Choose what this links to.", "target")
       if (
         owner.links.some((item, i) => i !== index && item.name === name) ||
         (links.includes(name) && current?.name !== name)
@@ -220,8 +227,9 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
         max = rawMax ? Number(rawMax) : undefined
       if ([values.order,values.rowId].some(key=>key && !children.get(of)?.includes(key)))
         throw Error("Choose fields from the selected child object.")
-      if (!validKey(name) || !qualified(of) || (max !== undefined && (!Number.isInteger(max) || max < 1)))
-        throw Error("Enter valid collection details and a positive row limit.")
+      checkName(name)
+      if (!qualified(of)) throw new FormRefusal("Choose what this collection holds.", "of")
+      if (max !== undefined && (!Number.isInteger(max) || max < 1)) throw new FormRefusal("Enter a whole number of 1 or more, or leave it empty.", "max")
       if (owner.ownedRows.some((item, i) => i !== index && item.name === name))
         throw Error("Collection names must be unique.")
       const value = {
@@ -255,13 +263,12 @@ export function memberEditor(f: Form, project: Blueprint, owner: Owner, base: st
     f.select("interface", "Interface", [choice("", "Choose an interface"), ...kindOptions(project, current ? [current] : [])], current, "Foundation interfaces supply shared contracts. Draft interfaces supply contracts authored in this workspace.")
     f.action(current ? "save" : "create", current ? "Save interface" : "Implement interface", (values) => {
       const selected = fieldValue(values, "interface")
-      if (!qualified(selected)) throw Error("Enter a qualified interface name.")
+      if (!qualified(selected)) throw new FormRefusal("Choose an interface.", "interface")
       if (owner.implements.some((name, i) => name === selected && i !== index))
         throw Error("That interface is already implemented.")
       if (current) owner.implements[index] = selected
       else owner.implements.push(selected)
-      const message = missing()
-      return { item: base + "/implements/" + (current ? index : owner.implements.length - 1), ...(message ? { message } : {}) }
+      return { item: base + "/implements/" + (current ? index : owner.implements.length - 1), ...missing() }
     })
     if (current)
       f.action(
