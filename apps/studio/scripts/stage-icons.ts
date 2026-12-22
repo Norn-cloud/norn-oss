@@ -1,9 +1,13 @@
-import { copyFileSync, readFileSync, writeFileSync } from "node:fs"
+import { copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { appMarks } from "../exact/navigation.ts"
 
 const assets = process.argv[2]
 if (!assets) throw Error("Pass an Exact asset directory")
 const root = join(import.meta.dir, "..")
+const drawn = join(root, "exact/tile-marks")
+if (readdirSync(drawn).sort().join() !== appMarks.map(name => name + ".svg").sort().join()) throw Error("exact/tile-marks and the app icon names in navigation.ts differ")
+for (const name of appMarks) copyFileSync(join(drawn, name + ".svg"), join(assets, `app-${name}.svg`))
 const lucide = join(root, "node_modules/lucide-static")
 const theme = readFileSync(join(root, "exact/app.forma"), "utf8")
 const names = new Set(Array.from(theme.matchAll(/icon\(svg "lucide-([a-z0-9-]+)\.svg"\)/g), match => match[1]!))

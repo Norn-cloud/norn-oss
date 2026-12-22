@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="wall" x2=".3" y2="1"><stop stop-color="#fff3d2"/><stop offset="1" stop-color="#ffcf85"/></linearGradient>
+    <linearGradient id="awning" x2=".4" y2="1"><stop stop-color="#5fe8dc"/><stop offset="1" stop-color="#079a9f"/></linearGradient>
+    <linearGradient id="door" x2=".5" y2="1"><stop stop-color="#6fb6ff"/><stop offset="1" stop-color="#2f62e6"/></linearGradient>
+  </defs>
+  <path d="M4 12H28V26Q28 30 24 30H8Q4 30 4 26Z" fill="url(#wall)"/>
+  <rect x="17.6" y="18.4" width="7" height="11.6" rx="2" fill="url(#door)"/>
+  <rect x="7.4" y="18.4" width="7.4" height="6.4" rx="1.8" fill="#8fdcf7"/>
+  <path d="M6 2H26Q28 2 28.7 3.9L31 11.5Q31 16 27.2 16Q23.5 16 23.5 12.5Q23.5 16 19.7 16Q16 16 16 12.5Q16 16 12.3 16Q8.5 16 8.5 12.5Q8.5 16 4.8 16Q1 16 1 11.5L3.3 3.9Q4 2 6 2Z" fill="url(#awning)"/>
+  <path d="M10.6 2H16V12.5Q16 16 12.3 16Q8.5 16 8.5 12.5ZM21.4 2H26Q28 2 28.7 3.9L31 11.5Q31 16 27.2 16Q23.5 16 23.5 12.5Z" fill="#f2fffd"/>
+</svg>
