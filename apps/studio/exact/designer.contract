@@ -523,6 +523,7 @@ component Designer
   derive doubted = panel.section == "releases" and values.filter(v => v.key == "anyway" and v.value == "confirm").length > 0
   derive canSave = outcome == "allowed" or outcome == "blocked"
   derive warning = error or outcome == "blocked" or outcome == "earlier" or outcome == "changed"
+  derive nearby = panel.section == "releases" and error and notice != "" and !busy and !discarding and panel.controls.length > 0
   derive actions = panel.controls.filter(c => c.id != "try" and (panel.section != "declarations" or (c.id != "admit" and c.id != "validate")) and (!hasIntent or c.id != "check") and (c.id != "capture" or canSave))
   derive primaryId = discarding or doubted ? "" : match first(actions.filter(c => c.tone == "primary" and (panel.section != "releases" or c.id != "discard"))) { case some(c) => c.id, case none => "" }
   derive exporting = displayed.filter(v => v.key == "exportText").length > 0
@@ -865,7 +866,7 @@ component Designer
                       text t("Keep editing")
                     button class=StudioPress press=discardAndGo disabled=busy testId="studio-discard-edits"
                       text (reloading ? t("Discard edits and reload") : t("Discard and continue")) color="ink.rose"
-                if elsewhere or panel.stale or (notice != "" and !sheeted and !onField and panel.section != "access" and (!ontology or !error)) or (busy and !sheeted and panel.section != "access")
+                if elsewhere or panel.stale or (notice != "" and !sheeted and !onField and !nearby and panel.section != "access" and (!ontology or !error)) or (busy and !sheeted and panel.section != "access")
                   column padding=(compact ? "10px 14px" : "10px 22px") gap=5 background-color=(!busy and warning and notice != "" ? "viz.rose.soft" : warning or panel.stale or elsewhere ? "space.gold" : "space.credit")
                     if elsewhere
                       text t("This link opens a page that is not available. {name} is shown instead.", name=title) font="type.row" role="status" color="ink.amber" overflow-wrap="anywhere" testId="studio-elsewhere"
@@ -873,7 +874,7 @@ component Designer
                       text t("A newer release is live. Open Releases to compare your draft.") font="type.row" role="status" color="ink.amber"
                     if busy
                       text (command == "publish" ? t("Publishing…") : command == "discard" ? t("Discarding…") : command == "try" ? t("Running the real checks…") : command.startsWith("save") or command == "capture" or command == "create" ? t("Saving…") : t("Checking…")) font="type.row" role="status" color="ink.emerald"
-                    else if notice != "" and !onField
+                    else if notice != "" and !onField and !nearby
                       if warning
                         text notice font="type.row" role="alert" overflow-wrap="anywhere" color="ink.rose" testId="studio-notice"
                       else
@@ -1161,6 +1162,11 @@ component Designer
                                 RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=busy, locale=locale)
                             else
                               StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : field), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)))
+                          if nearby
+                            row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0 testId="release-problem"
+                              text notice font="type.row" role="alert" color="ink.rose" overflow-wrap="anywhere" min-width=0 testId="studio-notice"
+                              button class=StudioPress press=reloadDraft
+                                text t("Reload draft")
                           if doubted
                             ReleaseStop(reasons=(match first(panel.stories.filter(s => s.locale == locale)) { case some(told) => told.stops, case none => [] }), busy=busy, keep=keepDraft, publish=run("publish"))
                           row flex-wrap="wrap" gap=9 align-items="center"
