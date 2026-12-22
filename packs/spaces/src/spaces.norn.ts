@@ -95,3 +95,27 @@ export const operations = Norn.access(spaces, {
     space_setup: [openFixedSpace],
   },
 })
+
+export const labels = Norn.lexicon(spaces, {
+  id: "arabic",
+  title: "Arabic labels",
+  requiredLocales: ["ar"],
+  reviewStatus: "needs_review",
+  entries: [
+    { target: { kind: "objectType", objectType: "spaces.Space" }, label: { ar: "مساحة" }, plural: { ar: { other: "المساحات" } } },
+    { target: { kind: "property", objectType: "spaces.Space", property: "code" }, label: { ar: "الرمز" } },
+    { target: { kind: "property", objectType: "spaces.Space", property: "name" }, label: { ar: "الاسم" } },
+    { target: { kind: "property", objectType: "spaces.Space", property: "name_ar" }, label: { ar: "الاسم بالعربية" } },
+    { target: { kind: "property", objectType: "spaces.Space", property: "icon" }, label: { ar: "الرمز المرئي" } },
+    { target: { kind: "property", objectType: "spaces.Space", property: "fixed" }, label: { ar: "ثابتة" } },
+    { target: { kind: "property", objectType: "spaces.Space", property: "place" }, label: { ar: "الترتيب" } },
+    { target: { kind: "property", objectType: "spaces.Space", property: "roles" }, label: { ar: "الأدوار" } },
+    { target: { kind: "property", objectType: "spaces.Space", property: "pins" }, label: { ar: "العناصر المثبتة" } },
+    { target: { kind: "property", objectType: "spaces.Space", property: "arranged_by" }, label: { ar: "رتّبها" } },
+    { target: { kind: "property", objectType: "spaces.Space", property: "arranged_at" }, label: { ar: "وقت الترتيب" } },
+    { target: { kind: "action", actionId: "spaces.open_space" }, label: { ar: "إنشاء مساحة" } },
+    { target: { kind: "action", actionId: "spaces.open_fixed_space" }, label: { ar: "إنشاء مساحة ثابتة" } },
+    { target: { kind: "action", actionId: "spaces.arrange_space" }, label: { ar: "ترتيب المساحة" } },
+    { target: { kind: "action", actionId: "spaces.invite_to_space" }, label: { ar: "دعوة أدوار إلى المساحة" } },
+  ],
+})
