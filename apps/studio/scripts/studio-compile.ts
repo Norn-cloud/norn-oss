@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import * as Schema from "effect/Schema"
 import { draftRefusal } from "./studio-refusal.ts"
 import { projectFile, workModule } from "./work-sources.ts"
@@ -66,6 +67,9 @@ export function checkPackPages(dir:string,project:Blueprint,pages:readonly Pick<
   if (sources.size) throw Error("Unexpected admitted page in the app packs")
 }
 
+const inputsOf = (page: Pick<WorkPage,"bindings">) => new Map(page.bindings.map(({action,inputs}) =>
+  [action,new Map(inputs.map(({name,kind,optional}) => [name,kind + (optional ? "?" : "")]))]))
+
 function pagesFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load>["artifacts"], receipt: string) {
   const baseAdapter = app.kind === "records" ? recordsAdapter(app) : pack(app.kind)
   const adapter = app.kind === "records" ? baseAdapter : boundFinanceAdapter(baseAdapter,app)
@@ -77,8 +81,10 @@ function pagesFor(dir: string, app: AppDesign, artifacts: ReturnType<typeof load
   function project({id,title,accent,size}: AppDesign | SharedPage) {
     const page = Norn.page({ id,title,accent,source:{kind:"object",objectType:`${adapter.namespace}.${name}` as const},
       view:[workQueue(size),...(plan.widgets ?? []),...actions] })
-    return admitPage(dir,{...adapter,id},{ id:page.id, title:page.title, accent:page.accent, size, source:page.source, ...plan },
+    const admitted = admitPage(dir,{...adapter,id},{ id:page.id, title:page.title, accent:page.accent, size, source:page.source, ...plan },
       artifacts,receipt).projection
+    if (app.kind === "records" && !isDeepStrictEqual(inputsOf(admitted),inputsOf(recordPage(app,receipt)))) throw Error("The form of " + app.title + " does not match what its actions accept.")
+    return admitted
   }
   return [project(app),...(app.surfaces ?? []).map(project)]
 }

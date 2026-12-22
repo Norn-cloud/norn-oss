@@ -60,7 +60,7 @@ export function amountOf(field: AppField, value: unknown): { minor: bigint; curr
 
 export function storedValue(field: AppField, values: Record<string, unknown>): unknown {
   if (field.kind === "money") {
-    const amount = values[field.key], currency = field.currency || values[currencyKey(field)]
+    const saved = values[field.key], amount = typeof saved === "number" ? String(saved) : saved, currency = field.currency || values[currencyKey(field)]
     if (typeof amount !== "string" || !isCurrency(currency)) return ""
     return field.currency ? amount : amount + " " + currency
   }

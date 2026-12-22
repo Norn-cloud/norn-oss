@@ -64,7 +64,7 @@ function signature(artifacts: ReturnType<typeof load>["artifacts"], adapter: Wor
     return target.name
   })
   const inputs = Object.entries(action.inputSchema ?? {}).map(([name, schema]) =>
-    ({ name, kind: (schema.kind === "option" ? (schema as { inner?: { kind: string } }).inner?.kind : schema.kind) as WorkBinding["inputs"][number]["kind"] }))
+    ({ name, kind: (schema.kind === "option" ? (schema as { inner?: { kind: string } }).inner?.kind : schema.kind) as WorkBinding["inputs"][number]["kind"], ...(schema.kind === "option" ? { optional: true } : {}) }))
   return { action: plan.action, scope: plan.scope, after: plan.after, ids, inputs, roles }
 }
 

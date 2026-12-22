@@ -55,6 +55,9 @@ for (let turn = 0; turn < 4000; turn++) {
   assert.deepEqual(Object.keys(entry).sort(), parts.map(part => part.name).sort(), "every stored part is written")
   for (const part of parts) assert.ok(part.optional || entry[part.name] !== null, field.key + " wrote nothing into a required part")
   assert.equal(storedValue(field, entry), text, "what is stored reads back as it was entered")
+  const amount = entry[field.key]
+  if (field.kind === "money" && typeof amount === "string" && !amount.includes("."))
+    assert.deepEqual(amountOf(field, storedValue(field, { ...entry, [field.key]: Number(amount) })), amountOf(field, text), "a whole amount read back as a number keeps its value")
   if (field.kind === "money" && text) assert.equal(amountOf(field, text)?.currency, field.currency ?? text.slice(-3))
 }
 

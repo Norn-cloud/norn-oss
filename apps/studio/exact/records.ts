@@ -285,7 +285,7 @@ async function choicesFor(app: AppDesign, context: WorkContext): Promise<Choices
   const labels = new Map([...records].map(([target, options]) => [target, new Map(options.map(option => [option.id, option.label]))]))
   return {
     people: people.map(({ id, name }) => ({ id, label: name })), records, currencies: fields.some(field => field.kind === "money" && !field.currency) ? currencyChoices(context.locale ?? "en") : [],
-    names: { person: id => context.names?.get(id) ?? people.find(person => person.id === id)?.name ?? "", link: (target, id) => labels.get(target)?.get(id) ?? "" },
+    names: { person: id => people.find(person => person.id === id)?.name ?? context.names?.get(id) ?? "", link: (target, id) => labels.get(target)?.get(id) ?? "" },
   }
 }
 
