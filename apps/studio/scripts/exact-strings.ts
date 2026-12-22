@@ -1566,6 +1566,7 @@ export const messages = {
   "Workflow": "سير العمل",
   "Apps": "التطبيقات",
   "Page": "الصفحة",
+  "Pages": "الصفحات",
   "Home": "الرئيسية",
   "Due": "المستحق",
   "Lake": "البحيرة",

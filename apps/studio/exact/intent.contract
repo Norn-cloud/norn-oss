@@ -142,9 +142,8 @@ component StudioField
       column flex=(aligned ? "1" : "none") min-width=0 gap=6
         if field.key == "mark" and field.options.length == 1
           for held in field.options key=held.id
-            row align-items="center" gap="space.md" min-width=0 testId="studio-held-mark"
+            row align-items="center" testId="studio-held-mark" role="img" aria-label=held.label
               AppMark(icon=`app:${held.id}`, size="rail.tileIcon")
-              text held.label font="type.row" color="ink.primary" overflow-wrap="anywhere" min-width=0
         else if field.options.length > 0
           StudioOptions(field=field, value=field.value, changeValue=changeValue, busy=busy, direct=false, locale="", describedBy=hintId)
         else if field.multiline
