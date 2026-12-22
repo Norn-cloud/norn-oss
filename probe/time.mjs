@@ -35,6 +35,9 @@ sites["Exact 3 split into shared files"] = 4876
 servers.push(serve(here + "v3b", 4877, pages3, true))
 servers.push(serve(here + "v3k", 4879, pages3)); sites["Exact 3 with table in TypeScript, list kept"] = 4879
 if (existsSync(here + "v2k")) { sites["Exact 2 with table in TypeScript, list kept"] = 4880 }
+servers.push(serve(here + "v3g", 4881, pages3), serve(here + "v3g", 4882, pages3, true))
+sites["Exact 3 split, data in a package"] = 4881; sites["Exact 3 split, data in a package, list requested with the page"] = 4882
+for (const s of ["Exact 3", "Exact 3 with table in TypeScript, list kept", "Exact 2 with table in TypeScript, list kept"]) delete sites[s]
 for (const [site, port] of [...Object.entries(sites), ["Exact 2 early", 4878], ["Exact 3 early", 4877]]) {
   if (port === 4874) continue
   const context = await open(port), page = await context.newPage(), said = []
@@ -112,7 +115,7 @@ for (let run = 0; run < 26; run++) for (const [site, port] of turn(run)) {
   await context.close()
 }
 for (const [site, table] of Object.entries(seen)) { console.log(`${site}, 25 fresh loads, ms`); for (const [k, v] of Object.entries(table)) console.log(`  ${k}: ${mid(v)}`) }
-const slow = { "Exact 2": 4872, "Exact 2 with table in TypeScript": 4875, "Exact 2 with table in TypeScript, list requested with the page": 4878, "Exact 3 with table in TypeScript": 4873, "Exact 3 with table in TypeScript, list requested with the page": 4877, "Exact 3 split into shared files": 4876 }
+const slow = { "Exact 2": 4872, "Exact 2 with table in TypeScript": 4875, "Exact 2 with table in TypeScript, list requested with the page": 4878, "Exact 3 with table in TypeScript": 4873, "Exact 3 with table in TypeScript, list requested with the page": 4877, "Exact 3 split into shared files": 4876, "Exact 3 split, data in a package": 4881, "Exact 3 split, data in a package, list requested with the page": 4882 }
 for (const [site, port] of Object.entries(slow)) for (const again of [false, true]) try {
   const paint = [], shown = []
   for (let run = 0; run < 10; run++) {
@@ -131,7 +134,30 @@ for (const [site, port] of Object.entries(slow)) for (const again of [false, tru
   console.log(`SLOW ${site}, ${again ? "second document" : "first visit"}: first paint ${mid(paint)}, rows ${mid(shown)}`)
 } catch (e) { console.log("SLOW", site, e.message.slice(0, 200)); process.exitCode = 1 }
 const kinds = { FunctionCall: "script", EvaluateScript: "script", "v8.run": "script", EventDispatch: "script", FireAnimationFrame: "script", RunMicrotasks: "script", TimerFire: "script", MinorGC: "memory", MajorGC: "memory", "V8.GCScavenger": "memory", UpdateLayoutTree: "style", ParseHTML: "script", Layout: "layout", PrePaint: "paint", Paint: "paint", Layerize: "paint", Commit: "paint", UpdateLayer: "paint", CompositeLayers: "paint", HitTest: "layout" }
-const files = { "Exact 2 with table in TypeScript": 4875, "Exact 3 with table in TypeScript": 4873, "Exact 3 split into shared files": 4876 }
+const files = { "Exact 2": 4872, "Exact 3 with table in TypeScript": 4873, "Exact 3 split, data in a package": 4881 }
+for (const [site, port] of Object.entries(files)) {
+  const sums = {}
+  for (let run = 0; run < 12; run++) {
+    const context = await open(port), page = await context.newPage(), cdp = await context.newCDPSession(page), events = []
+    await page.addInitScript(want => { const f = () => { if (new Function("return " + want)()) { const n = new MessageChannel(); n.port1.onmessage = () => { performance.mark("s1"); globalThis.started = 1 }; n.port2.postMessage(0) } else requestAnimationFrame(f) }; requestAnimationFrame(f) }, rows)
+    cdp.on("Tracing.dataCollected", e => events.push(...e.value))
+    await cdp.send("Tracing.start", { transferMode: "ReportEvents", traceConfig: { includedCategories: ["devtools.timeline", "blink.user_timing", "v8", "disabled-by-default-devtools.timeline", "disabled-by-default-v8.compile"] } })
+    await page.goto(`${at(port)}/`); await page.waitForFunction(() => globalThis.started); await page.waitForTimeout(60)
+    const got = await page.evaluate(() => performance.getEntriesByType("resource").find(e => e.name.endsWith("/orders.json"))?.responseEnd ?? 0), s1At = await page.evaluate(() => performance.getEntriesByName("s1")[0].startTime)
+    const ended = new Promise(r => cdp.once("Tracing.tracingComplete", r)); await cdp.send("Tracing.end"); await ended
+    const s1 = events.find(e => e.name === "s1"), zero = s1.ts - s1At * 1000, names = { ...kinds, "v8.compile": "compile", "v8.compileModule": "compile", ParseHTML: "parse", ParseAuthorStyleSheet: "parse" }
+    for (const [part, a0, b0] of [["before list", zero, zero + got * 1000], ["after list", zero + got * 1000, s1.ts]]) {
+      const main = events.filter(e => e.ph === "X" && e.tid === s1.tid && e.pid === s1.pid && names[e.name] && e.ts + e.dur > a0 && e.ts < b0).sort((a, b) => a.ts - b.ts || b.dur - a.dur), total = {}, stack = []
+      const spend = (k, us) => { total[k] = (total[k] ?? 0) + us / 1000 }
+      for (const e of main) { const a = Math.max(e.ts, a0), b = Math.min(e.ts + e.dur, b0); while (stack.length && stack.at(-1).b <= a) stack.pop(); if (stack.length) spend(stack.at(-1).kind, a - Math.min(b, stack.at(-1).b)); spend(names[e.name], b - a); stack.push({ kind: names[e.name], b }) }
+      const all = (b0 - a0) / 1000; let busy = 0
+      for (const k of ["parse", "compile", "script", "style", "layout", "paint", "memory"]) { (sums[`${part}: ${k}`] ??= []).push(total[k] ?? 0); busy += total[k] ?? 0 }
+      ;(sums[`${part}: waiting`] ??= []).push(all - busy); (sums[`${part}: all`] ??= []).push(all)
+    }
+    await context.close()
+  }
+  console.log(`TRACE start ${site}`); for (const [k, v] of Object.entries(sums)) console.log(`  ${k}: ${mid(v)}`)
+}
 for (const [site, port] of Object.entries(files)) try {
   const sums = {}
   for (let run = 0; run < 12; run++) {
