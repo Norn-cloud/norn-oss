@@ -24,6 +24,10 @@ use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 const MAX_TREE_DEPTH: usize = 64;
 const MAX_TREE_FILES: usize = 10_000;
 const MAX_TREE_BYTES: u64 = 64 * 1024 * 1024;

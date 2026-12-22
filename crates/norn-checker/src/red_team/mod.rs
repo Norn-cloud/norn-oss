@@ -287,7 +287,9 @@ pub(crate) struct ExtractedSet {
     pub(crate) decode_errors: Vec<String>,
 }
 
-pub(crate) fn extract_set(artifacts: &[ArtifactEnvelope]) -> ExtractedSet {
+pub(crate) fn extract_set<'a>(
+    artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
+) -> ExtractedSet {
     let mut object_types = BTreeMap::new();
     let mut entity_v2_extensions = BTreeMap::new();
     let mut interfaces = BTreeMap::new();
@@ -692,7 +694,9 @@ pub(super) fn is_principal_identity_attr(name: &str) -> bool {
 }
 
 #[must_use]
-pub fn analyze_red_team(artifacts: &[ArtifactEnvelope]) -> RedTeamReport {
+pub fn analyze_red_team<'a>(
+    artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
+) -> RedTeamReport {
     let mut invalid_counts = Vec::new();
     let mut report = analyze_with_contracts(artifacts, &mut invalid_counts);
     report.evaluation_errors.extend(
@@ -703,8 +707,8 @@ pub fn analyze_red_team(artifacts: &[ArtifactEnvelope]) -> RedTeamReport {
     report
 }
 
-fn analyze_with_contracts(
-    artifacts: &[ArtifactEnvelope],
+fn analyze_with_contracts<'a>(
+    artifacts: impl IntoIterator<Item = &'a ArtifactEnvelope>,
     invalid_counts: &mut Vec<(String, String)>,
 ) -> RedTeamReport {
     let set = extract_set(artifacts);

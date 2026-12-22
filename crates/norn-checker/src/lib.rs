@@ -126,7 +126,7 @@ pub use object_types::check_object_type_defs;
 pub use property_types::{check_property_type_defs, resolved_property_type};
 pub use receipt::{
     ArtifactRef, ArtifactSetRef, CheckReceipt, CheckedArtifactSet, DiagnosticsDigest,
-    IDENTIFIER_ADMISSION_PROFILE, ReceiptError, ReceiptSources, ReceiptVersion, SetCheck,
+    IDENTIFIER_ADMISSION_PROFILE, ReceiptError, ReceiptSourceReader, ReceiptSources, ReceiptVersion, SetCheck,
     admission_receipt_sha256, check_artifact_set_for_install, check_artifact_set_with_receipt,
     check_artifact_set_with_verified_receipt, check_artifact_set_with_verified_receipt_by,
     recover_legacy_admission_receipt, verify_admission_receipt,

@@ -286,6 +286,9 @@ impl RegistryState {
         if let Some(existing) = self.get(&key) {
             return existing;
         }
+        self.weak.retain(|_, held| held.strong_count() > 0);
+        let live = &self.weak;
+        self.by_hashes.retain(|_, held| live.contains_key(held));
         self.weak.insert(key, Arc::downgrade(&pack));
         self.by_hashes.insert(key.hashes(), key);
         self.touch_lru(key, &pack);
@@ -293,15 +296,12 @@ impl RegistryState {
     }
 
     fn retire(&mut self, pack: &Arc<CompiledPack>) -> Option<Arc<CompiledPack>> {
-        const CALLER_AND_LRU: usize = 2;
-        let pos = self.lru.iter().position(|(_, held)| Arc::ptr_eq(held, pack))?;
-        if Arc::strong_count(pack) > CALLER_AND_LRU {
-            return None;
-        }
-        let (key, retired) = self.lru.remove(pos)?;
+        let pos = self
+            .lru
+            .iter()
+            .position(|(_, held)| Arc::ptr_eq(held, pack))?;
+        let (_, retired) = self.lru.remove(pos)?;
         self.lru_bytes = self.lru_bytes.saturating_sub(retired.estimated_bytes());
-        self.weak.remove(&key);
-        self.by_hashes.remove(&key.hashes());
         Some(retired)
     }
 }

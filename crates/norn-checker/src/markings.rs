@@ -299,7 +299,10 @@ fn finding(
     Diagnostic::error_at(code, message, Span::from_segments(path)).with_artifact(artifact)
 }
 
-pub(crate) fn dependency_markings(pool: &[ArtifactEnvelope]) -> serde_json::Value {
+pub(crate) fn dependency_markings<A: std::borrow::Borrow<ArtifactEnvelope>>(
+    pool: &[A],
+) -> serde_json::Value {
+    let pool: Vec<&ArtifactEnvelope> = pool.iter().map(std::borrow::Borrow::borrow).collect();
     let seeds: Vec<_> = pool
         .iter()
         .filter(|a| {

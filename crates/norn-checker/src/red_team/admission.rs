@@ -60,7 +60,7 @@ fn error_diag(
     }
 }
 
-fn index_pool(pool: &[ArtifactEnvelope]) -> ArtifactIndex {
+fn index_pool(pool: &[&ArtifactEnvelope]) -> ArtifactIndex {
     let mut index = ArtifactIndex::default();
     for artifact in pool {
         let payload = artifact.payload.to_json_value();
@@ -207,7 +207,7 @@ fn validate_waiver_entry(
     }
 }
 
-fn collect_waivers(pool: &[ArtifactEnvelope], diagnostics: &mut Vec<Diagnostic>) -> Waivers {
+fn collect_waivers(pool: &[&ArtifactEnvelope], diagnostics: &mut Vec<Diagnostic>) -> Waivers {
     let mut waivers = Waivers::default();
     for artifact in pool {
         let supports_waivers = matches!(
@@ -440,11 +440,11 @@ pub(crate) fn check_admission(
     let mut diagnostics = Vec::new();
     for artifact in representatives.into_values() {
         let view = views.known(artifact);
-        let pool: Vec<ArtifactEnvelope> = view.pool().iter().map(|env| (**env).clone()).collect();
-        let index = index_pool(&pool);
-        let waivers = collect_waivers(&pool, &mut diagnostics);
+        let pool = view.pool();
+        let index = index_pool(pool);
+        let waivers = collect_waivers(pool, &mut diagnostics);
         let mut invalid_counts = Vec::new();
-        let report = analyze_with_contracts(&pool, &mut invalid_counts);
+        let report = analyze_with_contracts(pool.iter().copied(), &mut invalid_counts);
         for (id, reason) in invalid_counts {
             diagnostics.push(error_diag(
                 crate::v2_ext::codes::CORE_ADMIT,

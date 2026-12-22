@@ -1,3 +1,4 @@
+mod access_schema;
 pub mod actions;
 pub mod authz;
 pub mod cell_definitions;
