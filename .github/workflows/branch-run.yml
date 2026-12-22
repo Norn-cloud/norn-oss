@@ -9,7 +9,7 @@ on:
         description: What to run
         type: choice
         required: true
-        options: [studio-build, studio-checks, bun-test, rust-check, norn-check, binaries]
+        options: [studio, studio-build, studio-checks, bun-test, rust-check, norn-check, binaries]
       branch:
         description: Pushed branch the commit belongs to
         type: string
@@ -93,7 +93,7 @@ jobs:
 
       - name: Find the CLI for this commit
         id: cli
-        if: ${{ contains(fromJSON('["studio-build","studio-checks","bun-test","norn-check"]'), inputs.task) }}
+        if: ${{ contains(fromJSON('["studio","studio-build","studio-checks","bun-test","norn-check"]'), inputs.task) }}
         run: |
           set -euo pipefail
           sources=(crates Cargo.toml Cargo.lock .cargo)
@@ -128,7 +128,7 @@ jobs:
           cp target/debug/norn "$RUNNER_TEMP/cli/norn"
 
       - name: Fetch pinned Exact web tools
-        if: ${{ startsWith(inputs.task, 'studio-') || inputs.task == 'bun-test' }}
+        if: ${{ startsWith(inputs.task, 'studio') || inputs.task == 'bun-test' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           github-token: ${{ github.token }}
@@ -136,7 +136,8 @@ jobs:
           name: exact-tools-linux-x86_64-bd65cc14
           path: ${{ runner.temp }}/exact-tools
       - name: Install packages and web tools
-        if: ${{ startsWith(inputs.task, 'studio-') || inputs.task == 'bun-test' }}
+        id: tools
+        if: ${{ startsWith(inputs.task, 'studio') || inputs.task == 'bun-test' }}
         run: |
           set -euo pipefail
           sdk="$RUNNER_TEMP/sdk"
@@ -159,7 +160,7 @@ jobs:
             --sha256 ed84ae5da583aa03aec18e6589843a068ebaf422ec1df341e0b7505f76846527 --checkout "$sdk"
 
       - name: Build Studio
-        if: ${{ inputs.task == 'studio-build' }}
+        if: ${{ inputs.task == 'studio' || inputs.task == 'studio-build' }}
         working-directory: apps/studio
         run: |
           set -euo pipefail
@@ -178,7 +179,7 @@ jobs:
           else cp -R "$EXACT_PREVIEW_HOME/." "$OUT/files/"; fi
 
       - name: Check Studio
-        if: ${{ inputs.task == 'studio-checks' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && (inputs.task == 'studio' || inputs.task == 'studio-checks') }}
         working-directory: apps/studio
         run: |
           exec > >(tee -a "$OUT/log.txt") 2>&1
@@ -201,7 +202,7 @@ jobs:
           if (( ${#failed[@]} )); then echo "Failed: ${failed[*]}"; exit 1; fi
 
       - name: Run bun tests
-        if: ${{ inputs.task == 'bun-test' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && (inputs.task == 'studio' || inputs.task == 'bun-test') }}
         run: |
           set -euo pipefail
           exec > >(tee -a "$OUT/log.txt") 2>&1
