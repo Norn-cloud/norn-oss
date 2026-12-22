@@ -5,11 +5,11 @@ use std::time::Duration;
 use norn_cell::engine::NativeEngine;
 use norn_cell::store::snapshots::{SnapshotSource, StoreVersion};
 use norn_cell::store::{JournalMode, StoreOptions};
-use norn_cell::test_door::TestCommit as _;
 use norn_cell::{CellError, CommitBatch, HostStore, MAIN_WORLD, Model};
 use norn_ir::RuntimeValue;
 use serde_json::json;
 
+use crate::governed::GovernedCommit as _;
 use crate::hegel_support::{TestCase, cases, draw};
 
 const NOTE: &str = "desk.Note";
