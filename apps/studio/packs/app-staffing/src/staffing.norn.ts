@@ -1,4 +1,4 @@
-import { Agg, type CalendarDate, E, Norn, type Operand, T } from "@norn/authoring/v2"
+import { Agg, E, Norn, T } from "@norn/authoring/v2"
 
 export const staffing = Norn.domain({
   namespace: "staffing",
