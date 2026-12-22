@@ -1012,10 +1012,8 @@ fn tills(revisions: &[Revision]) -> Contact {
             {"id": "label", "type": {"kind": "text"}}
         ]
     }));
-    let mut cell = Governed::new(store, "example/dev".into(), |command| {
-        command.payload.clone()
-    })
-    .expect("cell");
+    let mut cell =
+        Governed::new(store, "example/dev", |command| command.payload.clone()).expect("cell");
     for (index, (day, key, label, amount)) in (2_u64..).zip(revisions) {
         let row = crate::cell_fixture::put_row(
             "marking.Contact",
