@@ -210,6 +210,9 @@ export async function viewRow(send: Parameters<typeof installedViews>[0], id: st
 const isPart = (part: unknown): part is KeyPart => !!part && typeof part === "object" && "id" in part && "value" in part &&
   typeof part.id === "string" && typeof part.value === "string"
 
+const declaredField = ({id,type,label,value,display,missing,technical,markings,purposes,source}: PresentedRow["fields"][number]) =>
+  ({id,type,label,value,display,missing,technical,markings,purposes,source})
+
 export async function presentViews(pages: Page[], identity: string) {
   const [user, expectedOrg] = parseIdentity(identity)
   return Promise.all(pages.map(async page => {
@@ -268,7 +271,8 @@ export async function presentViews(pages: Page[], identity: string) {
     const surfaces = review || denied ? [] : viewSurfaces(rows,"widgets" in page ? page.widgets : [],atLimit)
     const canSubmit = review && "canSubmit" in page && page.canSubmit === true
     const canDecide = review && "canDecide" in page && page.canDecide === true
-    return { id,pin,version,denied,from,snapshot,limit,atLimit,incomplete,choices,domains,surfaces,heading,key:"key" in page && !denied ? page.key ?? [] : [],type:objectLabel(from),review,rows,
+    return { id,pin,version,denied,from,snapshot,limit,atLimit,incomplete,choices,domains,surfaces,heading,key:"key" in page && !denied ? page.key ?? [] : [],type:objectLabel(from),review,
+      rows:rows.map(row => ({...row,fields:row.fields.map(declaredField)})),
       canSubmit,canDecide,writable:(canSubmit || canDecide) && "bound" in page && page.bound === true }
   }))
 }
