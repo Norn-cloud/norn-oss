@@ -19,7 +19,7 @@ export const messages = {
   "1 place stays open. Say why before you send it.": "يبقى مكان واحد شاغرًا. اذكر السبب قبل الإرسال.",
   "Last week repeated": "تكرار جدول الأسبوع الماضي",
   "1 open place": "مكان واحد شاغر",
-  "{count} open places": "الأماكن الشاغرة: {count}",
+  "{count} open places": "{count} من الأماكن شاغرة",
   "1 shift breaks a rule now": "وردية واحدة تخالف قاعدة الآن",
   "A late shift has no transport home.": "لا توجد وسيلة نقل للعودة بعد وردية متأخرة.",
   "A rule does not allow this.": "هناك قاعدة لا تسمح بهذا.",
