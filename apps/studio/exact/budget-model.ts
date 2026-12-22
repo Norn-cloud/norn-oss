@@ -23,7 +23,7 @@ export type GeneratedBudget = Omit<BudgetSpec, "label"> & { label: string; domai
 
 const shapes = {
   lines: { line: "text", label: "text", position: "int", income: "bool", month: "date", currency: "currency", budget: "decimal", closed: "bool", actual: "decimal" },
-  versions: { name: "text", position: "int", stage: "text or enum", locked: "bool", by: "text", at: "instant" },
+  versions: { name: "text", position: "int", stage: "text|enum", locked: "bool", by: "text", at: "instant" },
   assumptions: { version: "text", line: "text", currency: "currency", base: "decimal", change: "int", low: "int", high: "int", forecast: "decimal" },
   notes: { version: "text", text: "text", by: "text", at: "instant" },
 } as const
@@ -34,7 +34,7 @@ export function projectBudget(spec: BudgetSpec, objects: ReadonlyMap<string, Gen
     const named: Readonly<Record<string, string>> = spec[part as keyof typeof shapes]
     for (const [key, kind] of Object.entries(shape)) {
       const field = objects.get(named.object!)?.fields.find(item => item.key === named[key])
-      if (!field || field.marking || !kind.split(" or ").includes(field.type.kind)) throw broken(part + "." + key + " as " + kind)
+      if (!field || field.marking || !kind.split("|").includes(field.type.kind)) throw broken(part + "." + key + " as " + kind.replace("|", " or "))
     }
   }
   let assumption = "", version = "", note = ""
