@@ -3,7 +3,7 @@ import { entryPoints, generatedPageId, type CoreType, type GeneratedAction, type
 import { formatNumber, humanize, localDate, localInstant } from "./record-model.ts"
 import { fieldError, formField, formInput, majorUnits, referenceField } from "./work-form.ts"
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
-  type SurfaceLink } from "./record-surface.ts"
+  type SurfaceLink, type RecordTransition } from "./record-surface.ts"
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
   type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
@@ -123,7 +123,8 @@ function toneOf(object: GeneratedObject, state: string, attention: boolean): Ton
 }
 
 const toneNames: Record<string, string> = { positive: "emerald", critical: "rose", warning: "amber", info: "indigo" }
-const offerId = (action: GeneratedAction) => action.id.replace(/\./g, "-")
+const stepId = (action: string) => action.replace(/\./g, "-")
+const offerId = (action: GeneratedAction) => stepId(action.id)
 
 function pageOf(model: MemberModel, type: string) {
   const target = model.objects.find(object => object.type === type)
@@ -614,7 +615,12 @@ function completed(own: readonly Offer[], generated: readonly Offer[], english: 
   return [...adopted, ...generated.filter(offer => !sameWork(own, offer.action).length).map(offer => ({ ...offer, primary: false, optional: true }))]
 }
 
-const laneOf = (row?: WorkItem) => row?.lane === undefined ? {} : { lane: row.lane, moves: row.moves ?? [], ...row.aside ? { aside: row.aside } : {} }
+const offeredMoves = (moves: readonly RecordTransition[], offers: readonly Offer[]) => moves.flatMap(move => {
+  const steps = offers.filter(offer => !offer.recovery && stepId(offer.action) === move.id)
+  return steps.length ? steps.map(({ id, label }) => ({ ...move, id, label })) : [move]
+})
+
+const laneOf = (row: WorkItem | undefined, offers: readonly Offer[]) => row?.lane === undefined ? {} : { lane: row.lane, moves: offeredMoves(row.moves ?? [], offers), ...row.aside ? { aside: row.aside } : {} }
 
 function sameStatus(lines: readonly TableRow[], rows: readonly WorkItem[]): TableRow[] {
   const known = new Map(rows.map(row => [row.id, row]))
@@ -649,7 +655,10 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
         const bound = (offers: readonly Offer[], scope: WorkScope) => offers.map(offer => ({ ...offer, bind: (command: Command) => generated.bind(command, scope) }))
         const known = new Set(list.rows.map(row => row.id)), rows = new Map(extra.rows.map(row => [row.id, row]))
         return { ...list, ...extra.shape && !list.shape ? { shape: extra.shape } : {}, ...extra.lanes && !list.lanes ? { lanes: extra.lanes } : {}, ...extra.table && !list.table ? { table: { columns: extra.table.columns, rows: sameStatus(extra.table.rows, list.rows) } } : {}, offers: completed(list.offers, bound(extra.offers, "setup"), english),
-          rows: [...list.rows.map(row => ({ ...row, ...laneOf(rows.get(row.id)), offers: completed(row.offers, bound(rows.get(row.id)?.offers ?? [], "record"), english) })),
+          rows: [...list.rows.map(row => {
+            const same = rows.get(row.id), offers = completed(row.offers, bound(same?.offers ?? [], "record"), english)
+            return { ...row, ...laneOf(same, offers), offers }
+          }),
             ...extra.rows.filter(row => !known.has(row.id) && row.offers.length).map(row => ({ ...row, attention: false, contributions: {},
               offers: completed([], bound(row.offers, "record"), english) }))] }
       } },

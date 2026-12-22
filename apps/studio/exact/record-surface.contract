@@ -52,14 +52,6 @@ shape WorkRow
   lane: string
   aside: string
 
-shape RowMoves
-  row: string
-  items: RecordTransition[]
-
-shape LaneCount
-  lane: string
-  count: number
-
 shape RecordTimer
   id: string
   label: string
