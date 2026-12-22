@@ -569,11 +569,12 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
   const keyFor = async (binding: string, except: string, answers: Readonly<Record<string, string>>, input: Readonly<Record<string, unknown>>) => {
     const target = model.objects.find(item => item.type === action.bindings.find(b => b.name === binding)?.objectType)
     const valueOf = (part: KeyPart) => part.from ? held(part.from.binding, answers)?.[part.from.property] : part.input === except ? undefined : input[part.input]
-    const parts = (target?.keys ?? []).map(keys => keys.map(key => action.parts.find(part => part.binding === binding && part.property === key)))
-      .filter(keys => keys.every(part => part && !blank(valueOf(part)))).map(keys => keys.map(part => String(valueOf(part!))))
+    const declared = (target?.keys ?? []).map(keys => keys.map(key => action.parts.find(part => part.binding === binding && part.property === key)))
+    const revised = row && declared.some(keys => keys.some(part => part) && keys.some(part => !part)) ? [row.version] : []
+    const parts = declared.filter(keys => keys.every(part => part && !blank(valueOf(part)))).map(keys => keys.map(part => String(valueOf(part!))))
     const day = scope.context.clock?.date ?? new Date().toISOString().slice(0, 10)
     const stable = Object.fromEntries(entered.map(item => [item.key, input[item.key] ?? null]))
-    return slug(binding) + "-" + (await digest(parts[0] ?? [action.id, row?.id ?? "", day, stable])).slice(0, 40)
+    return slug(binding) + "-" + (await digest(parts[0] ?? [action.id, row?.id ?? "", day, stable, ...revised])).slice(0, 40)
   }
   const supply = async (answers: Record<string, string>) => {
     checkRefs(answers)
