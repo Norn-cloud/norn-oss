@@ -1214,7 +1214,6 @@ export const messages = {
   "Partial history": "سجلّ جزئي",
   "Previous version": "الإصدار السابق",
   "Next version": "الإصدار التالي",
-  "Commit": "القيد",
   "Not available": "غير متاح",
   "Record versions": "إصدارات السجل",
   "Who made this change isn’t shown here": "لا يظهر هنا من أجرى هذا التغيير",

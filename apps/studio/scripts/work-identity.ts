@@ -18,7 +18,17 @@ export function businessClock(timezone:string, wallTime = Date.now()):WorkClock 
 
 type Person = {id:string; name:string}
 
-export function workToken(privateKey:string, claims:object) {
+export type WorkClaims = {
+  iss:string; aud:string; sub:string; iat:number; exp:number
+  norn:{ kind:string; org:string; env:string; role:"member" | "admin"; amr:string; domainRoles:string[] }
+}
+
+type SessionTicket = {
+  iss:string; aud:string; sub:string; iat:number; exp:number
+  organizationId:string; environmentId:string; revision:string; subjects:string[]
+}
+
+export function workToken(privateKey:string, claims:WorkClaims | SessionTicket) {
   const part = (value:object) => Buffer.from(JSON.stringify(value)).toString("base64url")
   const value = part({alg:"RS256",typ:"JWT",kid:"local-studio"}) + "." + part(claims)
   return value + "." + sign("RSA-SHA256",Buffer.from(value),privateKey).toString("base64url")
