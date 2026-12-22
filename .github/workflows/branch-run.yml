@@ -1,0 +1,40 @@
+name: Branch run
+run-name: nightly causes
+on:
+  workflow_dispatch:
+    inputs:
+      part:
+        type: string
+        required: true
+permissions: {}
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read # Check out the commit.
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+      NORN_TEST_PROFILE: nightly
+      PART: ${{ inputs.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          set -uo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          if [[ $PART == forks ]]; then
+            for seed in 1 2; do echo "== before, seed $seed"; cargo run --locked -q -p norn-cell --example protocol_trace -- "$seed" | tail -c 300; echo; done
+            sed -i 's/^            world: MAIN_WORLD.to_owned(),$/            world: self.store.fork_pin().map_or_else(|| MAIN_WORLD.to_owned(), |pin| pin.world.clone()),/' crates/norn-cell/src/host.rs
+            git diff --stat
+            for seed in 1 2; do echo "== with the fork's own world, seed $seed"; cargo run --locked -q -p norn-cell --example protocol_trace -- "$seed" | tail -c 300; echo; done
+          else
+            cargo test --locked -p norn-cell --test suites -- cell_host:: recovery:: 2>&1 | cut -c1-600 | tail -80
+            cargo test --locked -p norn-checker --test suites -- quantity_ledger_properties:: 2>&1 | tail -30
+          fi
