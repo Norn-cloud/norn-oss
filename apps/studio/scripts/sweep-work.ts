@@ -39,9 +39,10 @@ export async function workRoutes(browser:Browser,errors:string[]) {
       const generated = new Map(active?.generatedApps?.map(app => [app.id,app]))
       const menu = !active ? await builderMenu(probe) : workNavigation(active.pages.map(({id,title,accent}) =>
         ({id,title,accent,space:generated.get(id)?.space ?? "Finance",icon:generated.get(id)?.icon ?? "list"})),false).workspaces[0]!
+      const cold:Screen[] = []
       for (const item of menu.pages) {
         const inbox = item.id === "@inbox"
-        routes.push({
+        const screen:Screen = {
           role,route:(builder ? "designer/" : "work/")+item.id,state:"default",enter,
           async prepare(page) {
             return builder ? sectionTarget(page,item.id,menu) : queueTarget(page,item.id)
@@ -53,8 +54,11 @@ export async function workRoutes(browser:Browser,errors:string[]) {
             } else await visible(page,inbox ? "inbox-refresh" : "work-refresh").waitFor()
             await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
           },
-        })
+        }
+        routes.push(screen)
+        if (!builder && !inbox) cold.push({...screen,state:"cold",cold:true})
       }
+      routes.push(...cold)
     } catch (error) {
       console.error(role, "discovery failed",error, (await probe.locator("body").innerText()).slice(0,480))
       errors.push(role + " route discovery failed: " + error)
