@@ -15,7 +15,7 @@ test("a screen that draws its own table, choice, graph or player is found, and t
   expect(drawn("RuleTable", "Grid(rows=rows)")).toEqual([])
   expect(drawn("RuleTable", "Grid(rows=rows)", "row role=\"grid\"")).toEqual(["table"])
   expect(drawn("Orders", "row role=\"tablist\"")).toEqual(["choice"])
-  expect(drawn("Orders", "row class=SegmentTrack")).toEqual(["choice"])
+  expect(drawn("Orders", "row class=PillTrack")).toEqual(["choice"])
   expect(drawn("Orders", "svg width=10")).toEqual(["graph"])
   expect(drawn("Orders", "video source=url")).toEqual(["file"])
   expect(drawn("OrderHistory", "text \"x\"")).toEqual(["history"])

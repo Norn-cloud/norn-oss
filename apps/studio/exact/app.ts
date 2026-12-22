@@ -3,6 +3,7 @@ import { overview as defaultOverview, shell, explorer, recordSupport, shellSuppo
 import { studioLayout } from "./layout-preview.ts"
 import { phraseView, studioIntent } from "./intent.ts"
 import { ruleValue, ruleView } from "./rule-sentence.ts"
+import { ruleSheet } from "./rule-grid.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
@@ -279,7 +280,7 @@ async function startRun(send: Send, flow: string, id: string, pin: string) {
 
 const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
 const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
-  undefined, path => studioPath(operationsOrigin, path))
+  path => studioPath(operationsOrigin, path))
 
 export async function session(persisted = "", locale = "en") {
   const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
@@ -374,6 +375,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
     if (name === "drawGraph") return layoutGraph(...args as Parameters<typeof layoutGraph>)
     if (name === "ruleView") return ruleView(...args as Parameters<typeof ruleView>)
+    if (name === "ruleSheet") return ruleSheet(...args as Parameters<typeof ruleSheet>)
     if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])

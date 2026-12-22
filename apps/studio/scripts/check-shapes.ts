@@ -9,7 +9,7 @@ export type ShapeBudget = { parts: ShapeList; existing: ShapeList }
 export type OwnShape = { family: Family; component: string; file: string; line: number }
 
 const drawn: Record<Family, { markup?: RegExp; name?: RegExp }> = {
-  choice: { markup: /role=\(?"(?:tablist|radiogroup)"|class=(?:Segment|Weave)Track\b/ },
+  choice: { markup: /role=\(?"(?:tablist|radiogroup)"|class=PillTrack\b/ },
   table: { markup: /role=\(?"(?:table|grid|treegrid)"/, name: /(?:Table|TableEntry|Grid|Sheet|Matrix\w*)$/ },
   graph: { markup: /^\s+svg(?:\s|$)/, name: /(?:Graph|Diagram|OntologyMap)$/ },
   file: { markup: /^\s+(?:video|audio|iframe|embed)(?:\s|$)/, name: /(?:Viewer|EvidenceMap)$/ },

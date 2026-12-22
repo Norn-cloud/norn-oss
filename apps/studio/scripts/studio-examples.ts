@@ -1,3 +1,4 @@
+import { enforcedRules } from "../exact/record-model.ts"
 import type { AppDesign, AppField, AppRule, AppStep, Comparison } from "../exact/blueprint.ts"
 import { matchesRecord } from "../exact/records.ts"
 
@@ -37,7 +38,7 @@ export type ExampleGoal = { selectedWhen?: "match" | "miss" }
 
 export function sampleValues(app: AppDesign, actions: string[], selected?: AppRule, refuse = false, goal: ExampleGoal = {}) {
   const fields = app.model.fields
-  const rules = app.model.rules.filter(r => r.on === "all" || actions.includes(r.on))
+  const rules = enforcedRules(app.model).filter(r => r.on === "all" || actions.includes(r.on))
   if (selected && (selected.on === "all" || actions.includes(selected.on)) && !rules.some(rule => rule.key === selected.key)) rules.push(selected)
   const required = app.model.steps.filter(s => actions.includes(s.key)).flatMap(s => s.when ?? [])
   const comparisons = [...required,...rules.flatMap(rule => [...against(rule),...rule.when ?? []])]
@@ -111,7 +112,7 @@ export function exclusions(app: AppDesign, action: string, inputs: Record<string
     denied.add(author)
     denied.add(editor)
   }
-  for (const rule of app.model.rules) {
+  for (const rule of enforcedRules(app.model)) {
     if (rule.on !== action || rule.when?.some(c => !matchesRecord(app.model.fields,values,c))) continue
     if (rule.kind === "different_creator" || rule.kind === "different_both") denied.add(author)
     if (rule.kind === "different_updater" || rule.kind === "different_both") denied.add(editor)

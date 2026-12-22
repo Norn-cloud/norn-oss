@@ -199,6 +199,7 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
     if (!before) {
       add("Define " + title + " in the company ontology.")
       if (object.history) add("Record history will be saved for " + title + ".")
+      for (const rule of object.model.rules) if (rule.off) add("Rule " + text(rule.label,48) + " in " + title + " is off and left out of this release.")
       if (object.kind!=="records") for (const rule of object.model.rules)
         add("Add rule " + text(rule.label,48) + " (" + templateCondition(object,rule) + ").")
       continue
@@ -249,7 +250,9 @@ export function impact(live: Blueprint, draft: Blueprint): string[] {
     }
     for (const rule of app.model.rules) {
       const prior=rulesBefore.get(rule.key), label=text(rule.label,48), nextDescription=ruleDescription(app,rule)
-      if (!prior) add("Add rule " + label + " (" + nextDescription + ").")
+      if (rule.off && (!prior || !prior.off)) add((prior ? "Turn off rule " : "Add rule ") + label + (prior ? "" : ", turned off") + ". It stays in the table and is left out of this release.")
+      else if (!prior) add("Add rule " + label + " (" + nextDescription + ").")
+      else if (prior.off && !rule.off) add("Turn on rule " + label + " (" + nextDescription + ").")
       else if (hash(prior) !== hash(rule)) add("Change rule " + text(prior.label,48) + " to " + label + " · " + ruleDescription(before,prior) + " → " + nextDescription + ".")
     }
     for (const rule of before.model.rules) if (!rulesNext.has(rule.key)) add("Remove rule " + text(rule.label,48) + " (" + ruleDescription(before,rule) + ").")

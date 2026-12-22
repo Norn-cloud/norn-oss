@@ -295,7 +295,7 @@ component BudgetPage
             text title font="type.stat" role="heading" aria-level=1 min-width=0 overflow-wrap="anywhere"
             if open
               StatusPill(label=stageName(plan.stage, plan.locked), tone=stageTone(plan.stage), tid="budget-stage")
-              OptionControl(options=Options(items=plan.versions.map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon="")), pills=true), selected=plan.version, label=t("Plan to show"), pick=show, tid="budget-version")
+              OptionControl(options=Options(items=plan.versions.map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon="")), pills=true), selected=plan.version, label=t("Plan to show"), pick=show, tabs=false, tid="budget-version")
               row gap="space.sm" align-items="center" flex-wrap="wrap" margin-inline-start="auto" min-width=0
                 if plan.canLock
                   button class=PillAction press=perform("lock") disabled=(!steady or plan.dirty > 0) testId="budget-lock"
@@ -403,7 +403,7 @@ component BudgetPage
                   column flex="3 1 0" min-width=0 gap="space.sm"
                     row gap="space.sm" align-items="center" flex-wrap="wrap" min-width=0
                       text t("Compare with") font="type.meta" color="ink.muted"
-                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "@budget" : against), label=t("Compare with"), pick=compare, tid="budget-against")
+                      OptionControl(options=Options(items=[Choice(owner="", short="", tone="", id="@budget", label=t("Budget"), icon="")].concat(plan.versions.filter(v => !v.chosen).map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon=""))), pills=true), selected=(against == "" ? "@budget" : against), label=t("Compare with"), pick=compare, tabs=false, tid="budget-against")
                     Chart(chart=plan.steps, title=compareLine(plan), captions=[t("Better"), t("Worse"), t("Expected result")], across="", upward="", inspect=ask_step, tid="budget-steps")
                   column class=Panel flex="2 1 0" gap="space.md" testId="budget-notes"
                     text t("Notes on this plan") font="type.section" role="heading" aria-level=2

@@ -19,7 +19,7 @@ export const SegmentStyle = Norn.object(studio, {
   },
   invariants: {
     concentric_corners: s => E.eq(s.outer, E.add(s.inner, s.inset)),
-    uncompressed_corners: s => E.and(E.le(E.add(s.inner, s.inner), s.desktop), E.le(E.add(s.inner, s.inner), s.compact)),
+    full_round: s => E.and(E.ge(E.add(s.inner, s.inner), s.desktop), E.ge(E.add(s.inner, s.inner), s.compact)),
     desktop_target: s => E.ge(s.desktop, 32),
     compact_target: s => E.ge(s.compact, 44),
   },
@@ -88,7 +88,7 @@ export const ControlObservation = Norn.object(studio, {
       E.or(E.ge(s.viewport, 640), E.and(E.ge(s.min_height, 44), E.ge(E.orElse(s.min_width, 44), 44))),
     ),
     measured_corners: s => E.and(E.gt(s.inset, 0), E.eq(s.outer, E.add(s.inner, s.inset))),
-    unclamped_radius: s => E.le(E.add(s.inner, s.inner), s.min_height),
+    full_round: s => E.ge(E.add(s.inner, s.inner), s.min_height),
   },
 })
 
