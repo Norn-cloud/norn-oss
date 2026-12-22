@@ -4,7 +4,7 @@ import {
   DraftTypeSchema,
   type Blueprint,
   type DraftDeclaration,
-    type DraftType,
+  type DraftType,
 } from "../exact/studio-schema.ts"
 import { expressionSource, formatExpression, type Expression, type ExpressionScope } from "../exact/expression.ts"
 import { choice, entry, fieldValue, keyFor, names, type Context, type Form, type Values } from "./studio-form.ts"
