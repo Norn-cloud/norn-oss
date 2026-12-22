@@ -50,6 +50,16 @@ impl AccessRule {
         })
     }
 
+    #[must_use]
+    pub fn stays_within(&self, read: &Self) -> bool {
+        read.scope_matches().next().is_some()
+            && read
+                .all_of
+                .iter()
+                .filter(|condition| condition.reads_row())
+                .all(|condition| self.all_of.contains(condition))
+    }
+
     fn confines(&self, authored: bool) -> bool {
         self.scope_matches().next().is_some()
             || (authored
@@ -83,7 +93,7 @@ impl AccessRule {
         })
     }
 
-    fn roles(&self) -> impl Iterator<Item = &str> {
+    pub fn roles(&self) -> impl Iterator<Item = &str> {
         self.all_of
             .iter()
             .filter_map(|condition| match condition {

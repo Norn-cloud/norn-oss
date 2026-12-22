@@ -295,12 +295,17 @@ fn outside_read_scope(
     request: &ActionAuthzRequest<'_>,
 ) -> bool {
     let reads = |values| target_readable(snapshot, read_caller, scope, request, values);
-    snapshot
-        .declared_reads
-        .is_caller_scoped(request.target.object_type.as_str())
-        && reads(None)
+    let actions = &snapshot.declared_actions;
+    request.target_values.is_some()
+        && snapshot
+            .declared_reads
+            .is_caller_scoped(request.target.object_type.as_str())
         && !reads(request.target_values)
-        && request.target_values.is_some()
+        && if actions.creates(&request.action.action_id) {
+            reads(None)
+        } else {
+            !actions.permits_in_scope(read_caller, request)
+        }
 }
 
 fn permits_marking(rules: &[AccessRule], actor_id: &str, marking_id: &str) -> bool {

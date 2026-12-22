@@ -270,6 +270,105 @@ fn live_count_pins_scopes_and_records_once() {
     assert_eq!(run.exit_code, 0, "{run:?}");
 }
 
+fn installed_policy(name: &str, rules: &[Value]) -> String {
+    json!([{
+        "irVersion": "0.1", "artifactId": format!("floor.{name}.policy"), "kind": "policy",
+        "namespace": "floor", "name": name, "version": "1.0.0", "lifecycle": "active",
+        "scope": {"orgId": "org_demo", "environmentId": "dev"}, "provenance": {"source": "system"},
+        "dependencies": [{"artifactId": "floor.Expense.entity", "kind": "entity", "version": "1.0.0", "required": true}],
+        "payload": {"accessVersion": "0.1", "policyId": format!("floor.{name}"), "rules": rules}
+    }])
+    .to_string()
+}
+
+fn slice_policy() -> String {
+    let own = |name: &str| json!({"resource": {"name": name, "op": "eq", "value": {"principalAttribute": name}}});
+    let slice = |role: &str, conditions: &[Value]| {
+        let mut all_of = vec![json!({"role": {"anyOf": [role]}})];
+        all_of.extend_from_slice(conditions);
+        json!({"ruleId": role, "actions": ["norn.read.slice"], "resourceType": "floor.Expense",
+            "scope": {"dimensions": ["org", "environment"]}, "allOf": all_of})
+    };
+    installed_policy(
+        "slices",
+        &[
+            slice("teller", &[own("company"), own("branch")]),
+            slice("clerk", &[]),
+        ],
+    )
+}
+
+fn approval(
+    roles: &[&str],
+    attributes: &Value,
+    record: &str,
+    (key, preflight): (&str, bool),
+    expect: &Value,
+) -> Value {
+    json!({"op":"action","actionId":"floor.approve","preflight":preflight,"idempotencyKey":key,
+        "actor":{"userId":"probe","roles":roles,"attributes":attributes},
+        "input":{"ids":{"expense":record},"input":{}},"expect":expect})
+}
+
+fn approval_probes(
+    records: &[(&str, &str, &str)],
+    (company, branch): (Option<&str>, Option<&str>),
+    attributes: &serde_json::Map<String, Value>,
+) -> Vec<Value> {
+    let attributes = json!(attributes);
+    let (admitted, missing, denied) = (
+        json!({"ok":true}),
+        json!({"refusalCode":"action.target_not_found"}),
+        json!({"refusalCode":"action.permission_denied"}),
+    );
+    let mut steps = Vec::new();
+    for &(id, of, at) in records.iter().chain([&("e-absent", "", "")]) {
+        let granted = if of == "north" { &admitted } else { &denied };
+        let own = company == Some(of) && branch == Some(at);
+        let (manages, reads) = if own {
+            (&admitted, granted)
+        } else {
+            (&missing, &missing)
+        };
+        let every = if of.is_empty() { &missing } else { granted };
+        for (roles, expect) in [
+            (&["manager"][..], manages),
+            (&["courier"], manages),
+            (&["approver"], &missing),
+            (&["approver", "cashier"], reads),
+            (&["approver", "teller"], reads),
+            (&["approver", "clerk"], every),
+            (&["auditor"], &denied),
+        ] {
+            let key = format!("probe-{company:?}-{branch:?}-{id}-{}", roles.join("+"));
+            for preflight in [true, false] {
+                if preflight || expect != &admitted {
+                    steps.push(approval(roles, &attributes, id, (&key, preflight), expect));
+                }
+            }
+        }
+    }
+    steps
+}
+
+fn approval_retries() -> Vec<Value> {
+    let west = json!({"company":"north","branch":"west"});
+    [
+        (
+            &["approver", "cashier"][..],
+            json!({"assertReceipt":true,"replayed":false}),
+        ),
+        (
+            &["approver"],
+            json!({"refusalCode":"action.target_not_found"}),
+        ),
+        (&["approver", "cashier"], json!({"replayed":true})),
+    ]
+    .iter()
+    .map(|(roles, expect)| approval(roles, &west, "e-nw", ("retry", false), expect))
+    .collect()
+}
+
 #[test]
 fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), Box<dyn Error>> {
     let ws = TempWorkspace::new("scoped-access")?;
@@ -287,7 +386,10 @@ fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), B
         ("e-c1", "north", "east"),
         ("e-m1", "north", "east"),
     ];
+    ws.write("slices.artifacts.json", &slice_policy())?;
     let steps = doc["steps"].as_array_mut().ok_or("steps")?;
+    steps.push(json!({"op":"apply","artifacts":"slices.artifacts.json",
+        "actor":{"userId":"o1","roles":["owner"]},"expect":{"ok":true}}));
     for company in [Some("north"), Some("south"), None] {
         for branch in [Some("east"), Some("west"), None] {
             let attributes: serde_json::Map<String, Value> =
@@ -309,29 +411,7 @@ fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), B
                     "actor":actor,"expect":expect}),
                 );
             }
-            let absent = ("e-absent", "", "");
-            for record in records.iter().chain([&absent]) {
-                for preflight in [true, false] {
-                    let expect = match (in_scope(record), preflight) {
-                        (true, true) => json!({"ok":true}),
-                        (true, false) => continue,
-                        (false, _) => json!({"refusalCode":"action.target_not_found"}),
-                    };
-                    let key = format!("probe-{company:?}-{branch:?}-{}", record.0);
-                    for (role, expect) in [
-                        ("manager", expect),
-                        ("auditor", json!({"refusalCode":"action.permission_denied"})),
-                    ] {
-                        let actor =
-                            json!({"userId":"probe","roles":[role],"attributes":attributes});
-                        steps.push(
-                            json!({"op":"action","actionId":"floor.approve","preflight":preflight,
-                            "idempotencyKey":format!("{key}-{role}"),"actor":actor,
-                            "input":{"ids":{"expense":record.0},"input":{}},"expect":expect}),
-                        );
-                    }
-                }
-            }
+            steps.extend(approval_probes(&records, (company, branch), &attributes));
             let admitted = records.iter().filter(|record| in_scope(record)).count();
             steps.push(
                 json!({"op":"list_objects","type":"floor.Expense","actor":actor,
@@ -359,6 +439,7 @@ fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), B
             );
         }
     }
+    steps.extend(approval_retries());
     let path = ws.write("scoped.scenario.json", &doc.to_string())?;
     let mut args = args_for(vec![path]);
     args.pack.foundation.foundation = true;
@@ -383,18 +464,12 @@ fn an_installed_policy_cannot_widen_a_scoped_role() -> Result<(), Box<dyn Error>
             json!({"ok": false, "refusalCode": "defs.refused"}),
         ),
     ] {
-        let artifact = json!([{
-            "irVersion": "0.1", "artifactId": "floor.wide.policy", "kind": "policy",
-            "namespace": "floor", "name": "wide", "version": "1.0.0", "lifecycle": "active",
-            "scope": {"orgId": "org_demo", "environmentId": "dev"}, "provenance": {"source": "system"},
-            "dependencies": [{"artifactId": "floor.Expense.entity", "kind": "entity", "version": "1.0.0", "required": true}],
-            "payload": {"accessVersion": "0.1", "policyId": "floor.wide", "rules": [{
-                "ruleId": "read_all", "actions": ["norn.read"], "resourceType": "floor.Expense",
-                "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": [role]}}]
-            }]}
-        }]);
+        let rule = json!({
+            "ruleId": "read_all", "actions": ["norn.read"], "resourceType": "floor.Expense",
+            "scope": {"dimensions": ["org", "environment"]}, "allOf": [{"role": {"anyOf": [role]}}]
+        });
         let name = format!("{role}.artifacts.json");
-        ws.write(&name, &artifact.to_string())?;
+        ws.write(&name, &installed_policy("wide", &[rule]))?;
         steps.push(json!({"op": "plan", "artifacts": name, "actor": owner, "expect": expect}));
     }
     let path = ws.write(
