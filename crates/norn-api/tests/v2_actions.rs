@@ -1651,12 +1651,28 @@ mod confidential_outcome {
         assert_eq!(newest["actionId"], "treasury.disburse");
         assert_eq!(
             newest["fields"],
-            json!([{"property": "label", "before": 3, "after": 4}])
+            json!([{"property": "label", "masked": false, "before": 3, "after": 4}])
         );
         assert_eq!(
             (&newest["kind"], &newest["attribution"]),
             (&json!("changed"), &json!("recorded"))
         );
+        assert_eq!(entries[1]["change"]["version"], 3);
+        assert_eq!(
+            entries[1]["change"]["fields"],
+            json!([
+                {"property": "balance", "masked": true},
+                {"property": "label", "masked": false, "before": 2, "after": 3}
+            ])
+        );
+        let sent = full["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|entry| entry["change"]["fields"].as_array().unwrap())
+            .flat_map(|field| [&field["before"], &field["after"]])
+            .collect::<Vec<_>>();
+        assert!(!sent.contains(&&json!(70)) && !sent.contains(&&json!(71)));
         assert_eq!(entries[3]["change"]["kind"], "created");
         assert_eq!(entries[3]["change"]["attribution"], "none");
         assert!(entries[3]["change"].get("actor").is_none());

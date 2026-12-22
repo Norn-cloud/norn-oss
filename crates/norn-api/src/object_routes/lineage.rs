@@ -99,12 +99,17 @@ pub(super) fn recorded_call<E: SqlEngine>(
     Ok(proven.then_some(call))
 }
 
+pub(super) struct Protection {
+    pub(super) withheld: BTreeSet<String>,
+    pub(super) marked: BTreeSet<String>,
+}
+
 pub(super) fn read_version<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     current: &ObjectRecord,
     version: u64,
     revealed: &BTreeSet<String>,
-) -> Result<(ObjectRecord, norn_cell::Receipt, BTreeSet<String>), Refusal> {
+) -> Result<(ObjectRecord, norn_cell::Receipt, Protection), Refusal> {
     let (object_type, id) = (current.object_type.as_str(), current.id.as_str());
     let row = reader
         .object_at_version(MAIN_WORLD, object_type, id, version)
@@ -117,11 +122,11 @@ pub(super) fn read_version<E: SqlEngine>(
     {
         return Err(not_found());
     }
-    let hidden = withheld_fields(reader, &row, Some(version), revealed)?.ok_or_else(not_found)?;
+    let protection = protection(reader, &row, Some(version), revealed)?.ok_or_else(not_found)?;
     let receipt = reader
         .receipt_for_fact_version(MAIN_WORLD, object_type, id, version)
         .map_err(|_error| not_found())?;
-    Ok((row, receipt, hidden))
+    Ok((row, receipt, protection))
 }
 
 fn reported_source<E: SqlEngine>(
@@ -183,12 +188,12 @@ pub(super) fn revealed_markings<E: SqlEngine>(
         .collect()
 }
 
-pub(super) fn withheld_fields<E: SqlEngine>(
+pub(super) fn protection<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     row: &ObjectRecord,
     version: Option<u64>,
     revealed: &BTreeSet<String>,
-) -> Result<Option<BTreeSet<String>>, Refusal> {
+) -> Result<Option<Protection>, Refusal> {
     let (ty, id) = (&row.object_type, &row.id);
     let Some(fields) = reader
         .effective_markings(MAIN_WORLD, ty, id, version)
@@ -213,6 +218,14 @@ pub(super) fn withheld_fields<E: SqlEngine>(
             .filter(|field| !fields.contains_key(*field))
             .cloned(),
     );
+    let marked = row
+        .values
+        .keys()
+        .filter(|field| {
+            !occurrence.is_empty() || fields.get(*field).is_none_or(|ids| !ids.is_empty())
+        })
+        .cloned()
+        .collect();
     let identity = reader
         .identity_properties(ty)
         .map_err(|_error| not_found())?;
@@ -222,7 +235,7 @@ pub(super) fn withheld_fields<E: SqlEngine>(
         || reader
             .observation_is_quarantined(MAIN_WORLD, row)
             .map_err(|_error| not_found())?;
-    Ok((!hidden).then_some(withheld))
+    Ok((!hidden).then_some(Protection { withheld, marked }))
 }
 
 fn is_clear<E: SqlEngine>(
@@ -231,7 +244,7 @@ fn is_clear<E: SqlEngine>(
     version: Option<u64>,
     revealed: &BTreeSet<String>,
 ) -> Result<bool, Refusal> {
-    Ok(withheld_fields(reader, row, version, revealed)?.is_some_and(|fields| fields.is_empty()))
+    Ok(protection(reader, row, version, revealed)?.is_some_and(|found| found.withheld.is_empty()))
 }
 
 fn too_long() -> Refusal {
@@ -316,13 +329,13 @@ impl<E: SqlEngine> History<'_, E> {
         let mut versions = Vec::new();
         for version in baseline.max(1)..=current.version {
             let (row, body, source, hidden) = locked(self.host, self.access, start, |reader| {
-                let (row, receipt, hidden) = read_version(reader, current, version, self.revealed)?;
+                let (row, receipt, found) = read_version(reader, current, version, self.revealed)?;
                 let source = if sources {
                     reported_source(reader, &row, &receipt, self.revealed)?
                 } else {
                     None
                 };
-                Ok((row, receipt.body, source, hidden))
+                Ok((row, receipt.body, source, found.withheld))
             })?;
             if !self.readable(&row) {
                 return Err(not_found());
@@ -397,7 +410,9 @@ pub fn get_object_lineage<E: SqlEngine>(
             return Err(not_found());
         }
         let revealed = revealed_markings(host, &actor, &host.marking_catalog(reader)?);
-        let protected = withheld_fields(reader, &row, None, &revealed)?.ok_or_else(not_found)?;
+        let protected = protection(reader, &row, None, &revealed)?
+            .ok_or_else(not_found)?
+            .withheld;
         Ok((row, revealed, protected))
     })?;
     let history = History {
