@@ -18,10 +18,16 @@ import { openDrawer, type purchasingRead } from "./installed.ts"
 import { fixedOptions, declaredOptions, collectionOptions } from "./cardinality.ts"
 import { exploreOntology, objectTone, explorerColors } from "./ontology.ts"
 import { type OntologyType, installedOntology, collection, evidence, fieldLineage, requireRecordRead, installedMaps, objectLinks, objectTimeline, proposeDashboard, recordReply, reply } from "./objects.ts"
-import { automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
+import { formatMoney } from "./record-model.ts"
+import { AutomationStartError, automationCatalog, readAutomationRun, startAutomationRun } from "./automation.ts"
 import { sampleOrders as orders, examples, checkSheet } from "./samples.ts"
+import { provenanceWeave } from "./provenance-weave.ts"
+import { pipelineShowcase } from "./pipeline-showcase.ts"
 import { present, type MetricValues } from "./screens.ts"
-import { accountProfile, changeSession, memberships, requireShellRead, savedDashboard } from "./dashboard.ts"
+import { createWorkspaceTab, organizationProfile, sessionResult, type OrganizationDirectory } from "./workspace-context.ts"
+import type { Send } from "./work-session.ts"
+export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
+import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
 import type { Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
@@ -68,6 +74,8 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
     })).filter(app => app.pages.some(page => page.audience !== "preview")),
   }))
   const { rows: orders, total, received, unpaid } = snapshot ?? { rows: [], total: 0, received: 0, unpaid: 0 }
+  const currency = snapshot?.currency ?? ""
+  const money = (amount: number) => currency === "USD" ? usd(amount) : formatMoney(String(amount), currency)
   const open = orders.filter(o => o.amount > o.received)
   const newest = orders[0]?.placed
   const oldest = orders[orders.length - 1]?.placed
@@ -75,19 +83,20 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
     : (oldest.slice(0, 7) === newest.slice(0, 7) ? Number(oldest.slice(8)) : dateLabel(oldest)) + "–" + dateLabel(newest)
   const peak = Math.max(1, ...orders.map(o => o.amount))
   const metrics = {
-    total: { label: "Order value", value: usd(total), tone: "indigo", share: 100 },
-    received: { label: "Received", value: usd(received), tone: "emerald", share: Math.round(received / Math.max(1, total) * 100) },
-    due: { label: "Outstanding", value: usd(total - received), tone: "amber", share: 100 - Math.round(received / Math.max(1, total) * 100) },
+    total: { label: "Order value", value: money(total), tone: "indigo", share: 100 },
+    received: { label: "Received", value: money(received), tone: "emerald", share: Math.round(received / Math.max(1, total) * 100) },
+    due: { label: "Outstanding", value: money(total - received), tone: "amber", share: 100 - Math.round(received / Math.max(1, total) * 100) },
     unpaid: { label: "Open orders", value: String(unpaid), tone: "violet", share: Math.round(unpaid / Math.max(1, orders.length) * 100) },
   } satisfies MetricValues
   return {
-    pin, details, connected: !!snapshot, local: preview, range,
+    pin, details, currency, connected: !!snapshot, local: preview, range,
     overview, metrics: snapshot ? Object.entries(metrics).map(([id, metric]) => ({ id, ...metric })) : [],
     ...workspaceNavigation(spaces,"operations",preview,{
-      purchases:{preview:{caption:snapshot ? usd(total) + " ordered" : "",values:[...orders].reverse().map(o => o.amount)}},
-      balance:{badge:snapshot ? String(unpaid) : "",preview:{caption:snapshot ? usd(total - received) + " due" : "",values:open.map(o => o.amount-o.received)}},
+      purchases:{preview:{caption:snapshot ? money(total) + " ordered" : "",values:[...orders].reverse().map(o => o.amount)}},
+      balance:{badge:snapshot ? String(unpaid) : "",preview:{caption:snapshot ? money(total - received) + " due" : "",values:open.map(o => o.amount-o.received)}},
     }),
-    bars: [...orders].reverse().map(o => ({ id: o.id, label: dateLabel(o.placed).slice(0, -5), amount: usd(o.amount),
+    bars: [...orders].reverse().map(o => ({ id: o.id, label: dateLabel(o.placed).slice(0, -5), amount: money(o.amount),
+      received: money(o.received), due: money(o.amount - o.received),
       height: Math.round(o.amount / peak * 110), share: Math.round(o.received / o.amount * 100) })),
     share: metrics.received.share,
     previewRows: limits.preview,
@@ -96,10 +105,10 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
     open: String(unpaid),
     rows: orders.map(o => ({
       id: o.id, version: o.version, flagged: o.flagged, customer: o.customer, day: dateLabel(o.placed),
-      reported: o.reported > o.received ? usd(o.reported) : "", reference: o.reference, canReview: preview, amount: usd(o.amount),
+      reported: o.reported > o.received ? money(o.reported) : "", reference: o.reference, canReview: preview, amount: money(o.amount),
       initials: o.customer.split(" ").map(part => part[0]).join(""),
       receivedShare: Math.round(o.received / o.amount * 100),
-      received: usd(o.received), due: usd(o.amount - o.received), open: o.amount > o.received,
+      received: money(o.received), due: money(o.amount - o.received), open: o.amount > o.received,
       status: o.received === 0 ? "Awaiting receipt" : o.received === o.amount ? "Paid" : "Part paid",
       tone: o.received === 0 ? "amber" : o.received === o.amount ? "emerald" : "indigo",
     })),
@@ -215,12 +224,78 @@ function exampleOrders(after: string, size: number, limit: number, eager: boolea
   }))
   return collection("Order", data, stages, ["Order"], "", next, after, size ? String(size - limit) : "", size, eager, shell.recordSections)
 }
-function send(path: string, init: RequestInit) {
-  const endpoint = studioPath(operationsOrigin, path)
-  return fetch((preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid") + endpoint, init)
+
+function studioEntry<T extends { id: string }>(entry: T, fallback = "neutral") {
+  return { ...entry, tone: "tone" in entry && typeof entry.tone === "string" ? entry.tone : fallback }
 }
 
-const workSend = operationsOrigin || preview ? send : mountedWork(send)
+async function startRun(send: Send, flow: string, id: string, pin: string) {
+  let requested = false
+  let sent = false
+  let refusal: {code?: unknown; message?: unknown} | undefined
+  try {
+    const started = await startAutomationRun(async (path, init) => {
+      requested = true
+      if (init.method === "POST") sent = true
+      const response = await send(path, init)
+      if (init.method === "POST" && !response.ok && response.status < 500) {
+        const body = await response.clone().json().catch(() => undefined)
+        refusal = body?.refusal ?? body?.error ?? body
+      }
+      return response
+    }, flow, id, pin)
+    return { pin: started.pin, sent, runs: [started.run], code: "", message: "" }
+  } catch (error) {
+    if (!sent) return { pin, sent, runs: [], code: requested ? "client.workspace" : "client.invalid_run_id",
+      message: requested ? "Couldn’t confirm the workspace. Check your connection and try again."
+        : "Use up to 128 letters, digits, dots, underscores, colons or hyphens for the run ID." }
+    if (!(error instanceof AutomationStartError) || error.reason === "unavailable") throw error
+    await workspace(send, pin)
+    const readable = (value: unknown) => typeof value === "string" && value.trim() && value.length <= 400 &&
+      !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value) ? value.trim() : ""
+    const code = readable(refusal?.code) || "HTTP " + error.status
+    const message = readable(refusal?.message) || error.message
+    return { pin, sent, runs: [], code, message }
+  }
+}
+
+const studioOrigin = preview ? "http://127.0.0.1:8765" : "https://studio.example.invalid"
+const tab = createWorkspaceTab((path, init) => fetch(studioOrigin + path, init), studioOrigin,
+  undefined, path => studioPath(operationsOrigin, path))
+
+export async function session(persisted = "") {
+  const empty = { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary, ...organizationProfile(null) }
+  if (preview) return empty
+  try {
+    if (persisted) await tab.restore(persisted)
+    if (!tab.recovery()) {
+      const profile = await studioIdentity(tab.capture(), operationsOrigin, studioOrigin)
+      if (!tab.recovery()) return profile
+    }
+  } catch (error) {
+    if (!tab.recovery()) throw error
+  }
+  const recovery = tab.recovery()!
+  const signedOut = recovery.reason === "UNAUTHORIZED"
+  return { ...empty, signedOut, accountUrl: studioOrigin + "/", orgDirect: true,
+    pin: signedOut ? "" : JSON.stringify([recovery.actor, null]) }
+}
+
+export function accounts(pin: string) {
+  return tab.accounts(pin)
+}
+
+export function organizationDirectory(pin: string): Promise<OrganizationDirectory> {
+  return tab.directory(pin)
+}
+
+export function selectOrganization(pin: string, key: string) {
+  return tab.select(pin, key)
+}
+
+export function switchAccount(pin: string, destination: string) {
+  return tab.select(pin, destination, true).then(sessionResult)
+}
 
 async function pickedText(storage: Storage, path: string, limit: number, kind: string) {
   if (!/^app:\/tmp\/picked\/[A-Za-z0-9._-]+$/.test(path) || path.endsWith("/..") || path.endsWith("/."))
@@ -233,7 +308,7 @@ async function pickedText(storage: Storage, path: string, limit: number, kind: s
   return new TextDecoder("utf-8", {fatal:true}).decode(bytes)
 }
 
-async function importRecords(storage: Storage, page: string, pin: string, path: string, contents: string, kind: string, approval: string) {
+async function importRecords(workSend: Send, storage: Storage, page: string, pin: string, path: string, contents: string, kind: string, approval: string) {
   if (kind !== "file" && (path || contents)) throw Error("Choose one import source")
   if (kind === "records" || kind === "incoming") return transferRecords(workSend,adapters,page,pin,approval,kind === "incoming")
   if (kind !== "file" && kind !== "sample") throw Error("Unknown import source")
@@ -249,6 +324,8 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   assertHostBinding(hostBindings,name,args,preview,exactHost() === "web" ? "web" : "native")
   requireRecordRead(recordSupport, name, args[3])
   if (!preview) requireShellRead(shellSupport, name)
+  const send = tab.capture()
+  const workSend = operationsOrigin || preview ? send : mountedWork(send)
   if (name === "reviewLookup") return reviewLookup(args[0],args[1])
   if (name === "ontology" && typeof args[0] === "string") {
     if (preview) {
@@ -279,25 +356,33 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "studioLayout") return studioLayout(...args as Parameters<typeof studioLayout>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
     if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
+      .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
+        apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),
+        starters: panel.starters.map(entry => studioEntry(entry)) }))
     if (name === "studioEdit") return studioEdit(workSend,...args as [string,string,string,string,string,unknown])
+      .then(result => ({ ...result, checks: result.checks.map((entry, index) => studioEntry(entry,
+        result.outcome === "allowed" ? "emerald" : result.stopped && index === result.checks.length - 1 ? "rose" : "neutral")) }))
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0])
   if (name === "workQueue") return loadQueue(workSend,adapters,...args as QueueInput).catch(unavailableQueue)
   if (name === "checkStep") return prepareStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "submitStep") return submitStep(workSend,adapters,...args as [string,string,string,string,unknown,string])
   if (name === "showProtected") return showProtected(workSend,adapters,...args as [string,string,string,string,string])
-  if (name === "inspectImport") return importRecords(storage,...args as [string,string,string,string,string],"")
-  if (name === "recordImport" && args[5]) return importRecords(storage,...args as [string,string,string,string,string,string])
+  if (name === "inspectImport") return importRecords(workSend,storage,...args as [string,string,string,string,string],"")
+  if (name === "recordImport" && args[5]) return importRecords(workSend,storage,...args as [string,string,string,string,string,string])
   if (name === "trySample" && operationsOrigin === sampleOrigin && !preview && exactHost() === "web") return trySample(send,args[0])
-  if (name === "profile" && args.length === 0) {
-    if (preview) return { name: "", email: "", org: "", pin: "", signedOut: false, ...ordinary }
-    if (exactHost() !== "web") throw Error("A Studio web session is required")
-    return studioIdentity(send,operationsOrigin,"https://studio.example.invalid")
+  if (name === "profile" && (args.length === 0 || (args.length === 1 && typeof args[0] === "string"))) {
+    if (!preview && exactHost() !== "web") throw Error("A Studio web session is required")
+    return session(typeof args[0] === "string" ? args[0] : "")
   }
   if (!preview && name === "accounts" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
-    return memberships(send, args[0])
+    return accounts(args[0])
+  if (!preview && name === "organizationDirectory" && args.length === 1 && typeof args[0] === "string" && exactHost() === "web")
+    return organizationDirectory(args[0])
+  if (!preview && name === "selectOrganization" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
+    return selectOrganization(args[0], args[1])
   if (!preview && name === "sessionChange" && args.length === 2 && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
-    return changeSession(send, args[0], args[1])
+    return switchAccount(args[0], args[1])
   if (name === "keepPage" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "string" && typeof args[2] === "boolean") {
     return send("/__norn/page", {method:"POST",redirect:"error",credentials:"same-origin",
@@ -352,7 +437,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     return automationCatalog(send, args[0], args[1]).then(result => [result])
   if (name === "startAutomationRun" && !preview && typeof args[0] === "string" && typeof args[1] === "string" &&
       typeof args[2] === "string" && exactHost() === "web")
-    return startAutomationRun(send, args[0], args[1], args[2])
+    return startRun(send, args[0], args[1], args[2])
   if (name === "readAutomationRun" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
     return readAutomationRun(send, args[0], args[1])
   if (name === "proposeDashboard" && !preview && typeof args[0] === "string" && typeof args[1] === "string" && exactHost() === "web")
@@ -416,6 +501,14 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   if (name === "checkSheet" && args.length === 3) {
     const draft = checkSheet(args[0], args[1], args[2])
     return { ...draft, sources:collectionOptions(draft.columns.map(col => choice(col.id, "layers", "indigo")), limits) }
+  }
+  if (name === "provenanceWeave" && args.length === 3 && typeof args[0] === "string" &&
+      typeof args[1] === "string" && typeof args[2] === "string") {
+    return provenanceWeave(args[0], args[1], args[2])
+  }
+  if (name === "pipelineShowcase" && args.length === 3 && typeof args[0] === "string" &&
+      typeof args[1] === "string" && typeof args[2] === "string") {
+    return pipelineShowcase(args[0], args[1], args[2])
   }
   if (name === "setOrderFlag" && preview && args.length === 3 && typeof args[0] === "string" &&
       typeof args[1] === "number" && typeof args[2] === "boolean") {

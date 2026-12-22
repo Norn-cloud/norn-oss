@@ -1,5 +1,9 @@
 fn glyph(name: string): string = `symbol:icon.${name}`
-fn iconSource(source: string): string = ["symbol:activity", "symbol:adjust", "symbol:book", "symbol:bookmark", "symbol:calendar", "symbol:chart", "symbol:checkmark", "symbol:compose", "symbol:document", "symbol:globe", "symbol:help", "symbol:image", "symbol:inbox", "symbol:layers", "symbol:link", "symbol:list", "symbol:lock", "symbol:mail", "symbol:package", "symbol:people", "symbol:person", "symbol:refresh", "symbol:review", "symbol:timer"].includes(source) ? glyph(source.slice(7)) : source
+fn iconSource(source: string): string = source.startsWith("symbol:") and !source.startsWith("symbol:icon.") ? glyph(source.slice(7)) : source
+fn glyphDir(name: string, dir: string): string = glyph(dir == "rtl" ? (name == "back" ? "chevronRight" : name == "forward" ? "chevronLeft" : name == "previous" ? "arrowRight" : name == "next" ? "arrowLeft" : name == "first" ? "chevronsRight" : name == "last" ? "chevronsLeft" : name == "sidebar" ? "panelRight" : name) : (name == "back" ? "chevronLeft" : name == "forward" ? "chevronRight" : name == "previous" ? "arrowLeft" : name == "next" ? "arrowRight" : name == "first" ? "chevronsLeft" : name == "last" ? "chevronsRight" : name == "sidebar" ? "panelLeft" : name))
+
+shape Writing
+  dir: string
 
 style IconMicro
   width=10 height=10 font-size=10 flex-shrink=0
@@ -19,26 +23,53 @@ style IconLarge
 style PrimaryAction
   box-shadow="shadow.action"
   display="flex" flex-direction="row" align-items="center" justify-content="center"
-  align-self="flex-end" min-height=28 padding="0 13px" border-radius="radius.pill" cursor="pointer"
-  font="type.strong" color="action.text" background-color="action.fill" border-width=0
+  align-self="flex-end" min-width=32 min-height=32 padding="0 14px" border-radius="radius.pill" cursor="pointer"
+  font="type.strong" color="action.text" background-color="action.fill"
+  border-width=1 border-style="solid" border-color="action.fill"
+  transition="opacity 120ms ease, translate 160ms ease"
   :hover
-    opacity=0.88
+    opacity=0.9
+  :active
+    translate="0px 1px"
+    transition="translate 60ms ease-out"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  :disabled
+    background-color="action.inactive" border-color="action.inactive" color="ink.muted"
+  @media (max-width: 819px)
+    min-width=44 min-height=44
 
 style PillAction
   box-shadow="shadow.control"
   display="flex" flex-direction="row" align-items="center" justify-content="center"
-  align-self="center" min-height=26 padding="0 10px" border-radius="radius.pill" cursor="pointer"
+  align-self="center" min-width=32 min-height=32 padding="0 12px" border-radius="radius.pill" cursor="pointer"
   font="type.row" color="ink.primary" background-color="surface.island"
   border-width=1 border-style="solid" border-color="line.border"
+  transition="background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, translate 160ms ease"
   :hover
-    background-color="surface.well"
+    background-color="surface.subtle" border-color="line.input" box-shadow="shadow.panel"
+  :active
+    translate="0px 1px"
+    transition="translate 60ms ease-out"
+  :focus-visible
+    outline="2px solid rail.focus" outline-offset=2
+  :disabled
+    background-color="action.inactive" color="ink.muted" box-shadow="none"
+  @media (max-width: 819px)
+    min-width=44 min-height=44
 
 style TextField
-  box-shadow="shadow.control"
   font="type.row" color="ink.primary" background-color="surface.well"
-  min-width=0 height=28 box-sizing="border-box" padding="0 10px" border-radius="radius.search"
-  border-width=1 border-style="solid" border-color="transparent"
+  min-width=32 height=32 box-sizing="border-box" padding="0 10px" border-radius="radius.search"
+  border-width=1 border-style="solid" border-color="line.border"
+  transition="background-color 120ms ease, border-color 120ms ease"
   ::placeholder
     color="ink.muted"
+  :hover
+    border-color="line.input"
   :focus-visible
-    outline="none" border-color="rail.focus" background-color="surface.island"
+    outline="2px solid rail.focus" outline-offset=-1 background-color="surface.island"
+  :disabled
+    background-color="action.inactive" color="ink.muted"
+  @media (max-width: 819px)
+    min-width=44 min-height=44 font-size=16

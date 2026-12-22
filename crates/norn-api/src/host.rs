@@ -262,6 +262,9 @@ impl<E: SqlEngine> DevHost<E> {
     pub(crate) const fn pseudonym_key(&self) -> Option<&crate::privacy::PseudonymKey> {
         self.pseudonyms.as_ref()
     }
+    pub(crate) fn audits(&self, actor: &str) -> bool {
+        self.authorizer.audits(actor)
+    }
     pub(crate) fn reveals(&self, actor: &str, marking_id: &str) -> bool {
         self.authorizer.reveal(actor, marking_id)
     }

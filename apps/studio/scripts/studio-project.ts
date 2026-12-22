@@ -8,6 +8,7 @@ import { adapters } from "../exact/operations.ts"
 import { checkFeeds } from "./studio-feeds.ts"
 import { checkSurfaces } from "./studio-surfaces.ts"
 import { checkTemplateRules } from "./studio-template-limits.ts"
+import { checkDomains } from "./domain-source.ts"
 import { checkModel, starterModel } from "./model-source.ts"
 import { checkViews } from "../exact/record-views.ts"
 import { checkVocabulary } from "./studio-vocabulary.ts"
@@ -30,7 +31,7 @@ import type { LiveVersion } from "../exact/studio-boundary.ts"
 export type { LiveVersion } from "../exact/studio-boundary.ts"
 
 export const appIcons = ["list","chart","layers","timer","bookmark","activity","checkmark","adjust","link"]
-export const blank = (): Blueprint => ({ objects:[], duties:[], apps:[], assignments:[], groups:[] })
+export const blank = (): Blueprint => ({ domains:[], objects:[], duties:[], apps:[], assignments:[], groups:[] })
 export const initial = (): LiveVersion => ({
   revision:0, digest:"", nativeVersion:1, receipt:"", author:"", at:"", blueprint:blank(), pages:[],
 })
@@ -124,7 +125,7 @@ export function makeDesign(kind:string,title:string,space:string,address:string,
 }
 
 function accessSignature(blueprint: Blueprint) {
-  return JSON.stringify([blueprint.assignments,blueprint.groups ?? [],blueprint.duties,blueprint.objects.map(object=>[objectPolicy(object),object.independentOf]),blueprint.apps.map(a => [a.id,a.source,a.feed,
+  return JSON.stringify([(blueprint.domains ?? []).map(d=>[d.namespace,d.access,d.readerRoles,d.scope,d.objects.map(o=>[o.name,o.markings,o.fields.filter(p=>p.marking).map(p=>[p.name,p.marking])])]),blueprint.assignments,blueprint.groups ?? [],blueprint.duties,blueprint.objects.map(object=>[objectPolicy(object),object.independentOf]),blueprint.apps.map(a => [a.id,a.source,a.feed,
     (a.surfaces ?? []).map(page=>[page.id,page.role] as const).sort(([a],[b])=>a.localeCompare(b)),
     a.feed ? a.pipeline : null,blueprint.apps.some(other=>other.feed?.app===a.id) ? a.views : null])])
 }
@@ -136,8 +137,9 @@ export function checkAccessChange(from: Blueprint, to: Blueprint, editor: Editor
 
 export function checkBlueprint(blueprint: Blueprint, people: Person[], publishing = false) {
   decodeBlueprint(blueprint)
+  checkDomains(blueprint,publishing)
   const { assignments, objects, duties, groups=[] } = blueprint
-  if (blueprint.apps.length>12 || assignments.length>512 || groups.length>128 || (publishing && !objects.length))
+  if (blueprint.apps.length>12 || assignments.length>512 || groups.length>128 || (publishing && !objects.length && !blueprint.domains?.length))
     throw Error("Each workspace supports up to 12 apps, 512 direct assignments and 128 groups. Add a company object before publishing.")
   const sources=new Set<string>()
   const dutyIds=new Set<string>()

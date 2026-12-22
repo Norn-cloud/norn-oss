@@ -3,6 +3,7 @@ import { Schema } from "effect"
 const pattern = (source: string) => Schema.isPattern(new RegExp(source))
 
 const $ApplyOutcome = Schema.Literals(["installed", "unchanged"])
+const $DayChanges = Schema.Struct({ changedProperties: Schema.mutable(Schema.Array(Schema.String)), day: Schema.String, withheldProperties: Schema.mutable(Schema.Array(Schema.String)) })
 const $PlannedArtifact = Schema.Struct({ artifactId: Schema.String, fromVersion: Schema.optionalKey(Schema.NullOr(Schema.String)), kind: Schema.String, toVersion: Schema.String })
 const $RefusalSpan = Schema.Struct({ pointer: Schema.String })
 const $RefusalDiagnostic = Schema.Struct({ code: Schema.String, law: Schema.optionalKey(Schema.NullOr(Schema.String)), message: Schema.String, severity: Schema.String, span: Schema.NullOr($RefusalSpan), witness: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)) })
@@ -72,7 +73,7 @@ const $NornRevealRequest = Schema.Struct({ expectedVersion: Schema.optionalKey(S
 const $NornRevealed = Schema.Struct({ receipt: $NornRevealReceipt, value: Schema.Unknown })
 const $NornViewLookup = Schema.Struct({ key: Schema.Record(Schema.String, Schema.String) })
 const $NornViewRows = Schema.Struct({ fieldMarkings: Schema.optionalKey(Schema.Record(Schema.String, Schema.mutable(Schema.Array(Schema.String)))), limit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), revealPurposes: Schema.optionalKey(Schema.Record(Schema.String, Schema.mutable(Schema.Array(Schema.String)))), rows: Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))), snapshotVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), viewId: Schema.String })
-const $ObjectLineage = Schema.Struct({ id: Schema.String, objectType: Schema.String, truncated: Schema.Boolean, versions: Schema.mutable(Schema.Array($FieldChanges)) })
+const $ObjectLineage = Schema.Struct({ days: Schema.mutable(Schema.Array($DayChanges)), id: Schema.String, objectType: Schema.String, partial: Schema.Boolean, truncated: Schema.Boolean, versions: Schema.mutable(Schema.Array($FieldChanges)) })
 const $ProvisionOutcome = Schema.Literals(["provisioned", "replayed"])
 const $ProvisionReceipt = Schema.Struct({ baseSha256: Schema.String, cellId: Schema.String, definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), outcome: $ProvisionOutcome, receiptSha256: Schema.String })
 const $ProvisionRequest = Schema.Struct({ artifacts: Schema.mutable(Schema.Array($NornArtifactEnvelope)), baseSha256: Schema.String })
@@ -110,6 +111,7 @@ const $lookup_view$path = Schema.Struct({ viewId: Schema.String })
 
 export const schemas = {
   ApplyOutcome: $ApplyOutcome,
+  DayChanges: $DayChanges,
   DefinitionsApplied: $DefinitionsApplied,
   DefinitionsChangeRequest: $DefinitionsChangeRequest,
   DefinitionsPlan: $DefinitionsPlan,
@@ -422,6 +424,7 @@ export type webhooks = Record<string, never>
 export interface components {
   schemas: {
     ApplyOutcome: typeof $ApplyOutcome.Type
+    DayChanges: typeof $DayChanges.Type
     DefinitionsApplied: typeof $DefinitionsApplied.Type
     DefinitionsChangeRequest: typeof $DefinitionsChangeRequest.Type
     DefinitionsPlan: typeof $DefinitionsPlan.Type
@@ -792,6 +795,7 @@ export interface operations {
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   reveal_object_property: {

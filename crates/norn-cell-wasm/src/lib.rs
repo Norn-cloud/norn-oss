@@ -28,7 +28,7 @@ pub use authz::{
 pub use conformance::conformance_json;
 pub use decide::{
     ActionMsg, Change, Commit, Ctx, Decided, MaskedField, Preflight, Preview, Principal,
-    REFUSAL_FORMAT, RefusalV2, RevealPrompt, decide, decide_with_catalog,
+    REFUSAL_FORMAT, RefusalV2, RevealPrompt, commit_refusal, decide, decide_with_catalog,
 };
 pub use defs::{Definitions, DefsError, FUEL_BUDGET};
 #[cfg(not(target_arch = "wasm32"))]
@@ -67,6 +67,7 @@ pub struct LocalCell {
     now_ms: u64,
     scope_key: String,
     version: u64,
+    unpredictable: bool,
     host: SnapshotHost,
 }
 
@@ -91,6 +92,7 @@ impl LocalCell {
             now_ms: snapshot.now_ms,
             scope_key: snapshot.scope_key,
             version: snapshot.version,
+            unpredictable: snapshot.unpredictable,
             host: SnapshotHost::from_rows(snapshot.rows),
         })
     }
@@ -191,6 +193,7 @@ impl LocalCell {
             now_ms: overlay.now_ms.unwrap_or(self.now_ms),
             scope_key: self.scope_key.clone(),
             version: self.version,
+            unpredictable: self.unpredictable,
             host,
         }
     }
@@ -214,6 +217,9 @@ impl LocalCell {
         token: Option<&CapabilityToken>,
         now_ms: u64,
     ) -> Decided {
+        if self.unpredictable {
+            return decide::unpredictable(&msg.action_id);
+        }
         let now_ms = now_ms.max(self.now_ms);
         let decided = {
             let nonces = self.nonces.borrow();
@@ -243,6 +249,9 @@ impl LocalCell {
         token: Option<&CapabilityToken>,
         now_ms: u64,
     ) -> Preflight {
+        if self.unpredictable {
+            return decide::unpredictable(&msg.action_id).preflight;
+        }
         let now_ms = now_ms.max(self.now_ms);
         let preflight = {
             let nonces = self.nonces.borrow();
