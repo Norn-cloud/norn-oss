@@ -448,7 +448,9 @@ function landed(work: Workspace, list: WorkList | null, offer: Offer, command: C
   const elsewhere = !row && !made && offer.lands ? { page: offer.lands.page, record: command.ids[offer.lands.binding] ?? "" } : undefined
   const near = row ?? made ?? (elsewhere?.record ? undefined : list?.rows.find(item => named.includes(item.id)))
   const shown = row ?? made ?? near
-  const about = offer.told?.(answers, command.input) ?? (shown ? [shown.amountDetailOnly ? "" : shown.amount, shown.coded || shown.id === shown.title ? "" : shown.id, shown.title] : [])
+  const current = shown && (list?.rows.find(item => item.id === shown.id) ?? shown), amount = current && !current.amountDetailOnly ? current.amount : ""
+  const told = offer.told?.(answers, command.input)
+  const about = told ? [told[0] || amount, ...told.slice(1)] : (shown ? [amount, shown.coded || shown.id === shown.title ? "" : shown.id, shown.title] : [])
   return { ...elsewhere?.record ? elsewhere : near ? { page: work.page.id, record: near.id } : { page: "", record: "" }, about: about.filter(Boolean).join(" · ") }
 }
 
