@@ -303,6 +303,10 @@ component Designer
   state askedStamp = ""
   state probes = 0
   mutation verdict as shape StudioResult then applyVerdict
+  task settleHold when sending and failed(answer) and !busy
+    after(1, clearHold)
+  action clearHold
+    sending = false
   task probePublish when lost key=`${probes}/${pending(verdict) ? "asked" : "idle"}`
     after(pending(verdict) ? 20000 : probes == 0 ? 500 : 2000, checkPublished)
   action checkPublished
