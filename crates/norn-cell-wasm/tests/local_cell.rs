@@ -110,14 +110,15 @@ fn reconcile(change: impl FnOnce(&mut Value)) -> Res<(LocalCell, wasm::Capabilit
     let signer = SigningKey::from_bytes(&[7; 32]);
     let (definitions, policies) = fixture(&signer);
     let mut bundle: Value = from_str(&definitions)?;
-    change(
-        &mut bundle["authoring"]["definitions"]
-            .as_array_mut()
-            .ok_or("definitions")?
-            .iter_mut()
-            .find(|def| def["binding"] == "reconcileCount")
-            .ok_or("action")?["payload"]["contract"],
-    );
+    let contract = bundle
+        .pointer_mut("/authoring/definitions")
+        .and_then(Value::as_array_mut)
+        .ok_or("definitions")?
+        .iter_mut()
+        .find(|def| def.get("binding") == Some(&json!("reconcileCount")))
+        .and_then(|def| def.pointer_mut("/payload/contract"))
+        .ok_or("contract")?;
+    change(contract);
     let definitions = bundle.to_string();
     let defs = Definitions::from_json(&definitions)?;
     let [sup, ..]: [Principal; 4] = from_str(PRINCIPALS)?;
