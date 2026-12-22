@@ -1,12 +1,14 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use RailView, tagInk, OptionControl, StatusPill, amountLabel, pageTitle, PillSwitch, pill from "./registry.contract"
+use Options, Choice, RailView, tagInk, OptionControl, StatusPill, amountLabel, pageTitle, PillSwitch, pill from "./registry.contract"
 use Title, Island, RecordButton, RecordLabel from "./app-frame.contract"
 use PageNotice from "./shell.contract"
 use ActionReceipt, ActionRefusal from "./action.contract"
-use Order, Book from "./app-dashboards.contract"
+use Order, Book, orderStatus from "./app-dashboards.contract"
 
 shape ActionResult
   status: string
+
+fn scopeTerm(option: Choice): string = option.id == "All" ? t("All") : option.id == "Open" ? option.label.replaceAll("Open", t("Open")) : option.label
 
 fn drawerStatus(status: string): string = status == "invalid" ? "invalid" : status == "denied" ? "denied" : "refused"
 
@@ -71,15 +73,15 @@ component OrderInbox
         @media (max-width: 1099px)
           width=260
         row padding="18px 0 14px" padding-inline-start=20 padding-inline-end=16 align-items="center" gap=6 flex-wrap="wrap"
-          text page role="heading" aria-level=1 font="type.strong" flex=1 testId="work-title"
+          text pageTitle(page) role="heading" aria-level=1 font="type.strong" flex=1 testId="work-title"
           if page == "@route.orders"
-            OptionControl(options=book.scopes, selected=filter, label="Order filter", pick=scope, tid="order-filter", tabs=false)
+            OptionControl(options=Options(book.scopes, items=book.scopes.items.map(o => Choice(o, label=scopeTerm(o)))), selected=filter, label=t("Order filter"), pick=scope, tid="order-filter", tabs=false)
         row align-items="center" padding="10px 18px" gap=10 border-top-width=1 border-top-style="solid" border-top-color="line.hairline" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hairline"
           image glyph("search") font-size="size.iconAction" color="ink.muted" aria-hidden=true
-          input class=TextField value=query input=search placeholder="Order or customer" aria-label="Order or customer" flex=1 min-width=0
+          input class=TextField value=query input=search placeholder=t("Order or customer") aria-label=t("Order or customer") flex=1 min-width=0
           text `${rows.length}` color="ink.muted" font="type.meta" testId="order-count"
         if rows.length == 0
-          text "No matching orders" font="type.row" color="ink.muted" padding=18 testId="empty-orders"
+          text t("No matching orders") font="type.row" color="ink.muted" padding=18 testId="empty-orders"
         else
           list appearance="none" virtualized=true estimated-item-height=74 initial-item-count=16 flex=1 min-height=0
             for o in rows key=o.id
@@ -91,13 +93,13 @@ component OrderInbox
                     text o.amount font="type.row" font-variant-numeric="tabular-nums" direction="ltr"
                   row align-items="center" gap=6
                     view width=6 height=6 border-radius="radius.chip" background-color=(o.open ? (o.receivedShare == 0 ? "viz.amber" : "viz.indigo") : "viz.emerald")
-                    text o.status class=RecordLabel font="type.meta" color="ink.muted" flex=1
+                    text orderStatus(o.status) class=RecordLabel font="type.meta" color="ink.muted" flex=1
                     text o.id font="type.meta" color="ink.muted" direction="ltr"
       scroll flex=1 class=Island
         if active == ""
           column padding=32 gap=10
-            text (page == "@route.flagged" and query == "" ? "No flagged orders" : "No order selected") font="type.stat"
-            text (query != "" ? "Try a different order number or customer." : page == "@route.flagged" ? "Orders you flag for review appear here." : "There are no orders in this view.") font="type.row" color="ink.muted"
+            text (page == "@route.flagged" and query == "" ? t("No flagged orders") : t("No order selected")) font="type.stat"
+            text (query != "" ? t("Try a different order number or customer.") : page == "@route.flagged" ? t("Orders you flag for review appear here.") : t("There are no orders in this view.")) font="type.row" color="ink.muted"
         else
           for order in rows.filter(o => o.id == active) key=order.id
             column padding=32 min-width=0
@@ -127,26 +129,26 @@ component OrderSummary
         if o.canReview
           button class=PillAction press=flag(o.id, o.version, !o.flagged) disabled=(status == "saving") testId="flag" gap=7
             image glyph("bookmark") font-size="size.iconAction" color=(o.flagged ? "ink.rose" : "ink.muted") aria-hidden=true
-            text (reviewing == o.id and status == "saving" ? "Saving…" : o.flagged ? "Undo flag" : "Flag for review") testId="flag-label" direction="ltr"
+            text (reviewing == o.id and status == "saving" ? t("Saving…") : o.flagged ? t("Undo flag") : t("Flag for review")) testId="flag-label"
         else
           text t("Read only") font="type.meta" color="ink.muted"
       if reviewing == o.id and status == "unknown"
-        ActionRefusal(status="unknown", reason="Couldn’t confirm the change.", code="", busy=false, again=recheck, tid="flag-unknown")
+        ActionRefusal(status="unknown", reason=t("Couldn’t confirm the change."), code="", busy=false, again=recheck, tid="flag-unknown")
       else if reviewing == o.id and status == "refused"
-        ActionRefusal(status="refused", reason="Change refused. Check the latest order before retrying.", code="", busy=false, again=recheck, tid="flag-refused")
+        ActionRefusal(status="refused", reason=t("Change refused. Check the latest order before retrying."), code="", busy=false, again=recheck, tid="flag-refused")
       column gap=16
         row gap=8 align-items="center"
-          text `${o.receivedShare}% received` font="type.strong" flex=1 direction="ltr"
-          StatusPill(label=o.status, tone=o.tone, tid=`payment-${o.id}`)
+          text t("{share} received", share=formatNumber(o.receivedShare / 100, "percent")) font="type.strong" flex=1
+          StatusPill(label=orderStatus(o.status), tone=o.tone, tid=`payment-${o.id}`)
         row height=7 border-radius="radius.chip" overflow="hidden" background-color="line.input"
           view width=`${o.receivedShare}%` background-color="viz.indigo" border-radius="radius.chip"
         TraceAmount(label="Order value", value=o.amount, tid="detail-total", select=trace)
         TraceAmount(label="Received", value=o.received, tid="detail-received", select=trace)
         TraceAmount(label="Outstanding", value=o.due, tid="detail-due", select=trace)
       if o.reported != ""
-        text `The buyer reported a ${o.reported} transfer. Check the bank receipt before changing the recorded amount.` font="type.row"
+        text t("The buyer reported a {amount} transfer. Check the bank receipt before changing the recorded amount.", amount=o.reported) font="type.row"
       button class=PillAction press=trace(explain == "" ? "Outstanding" : explain) testId="lineage" align-self="flex-start"
-        text (explain == "" ? "View lineage" : "Hide lineage")
+        text (explain == "" ? t("View lineage") : t("Hide lineage"))
       if explain != ""
         DepositHistory(order=o, focus=explain)
 
@@ -189,14 +191,14 @@ component DepositHistory
   view
     column gap=16 padding=18 border-radius="radius.panel" background-color="surface.well"
       row align-items="center" gap=12
-        text (order.reported != "" and focus != "Order value" ? "Deposit history" : "Order history") role="heading" aria-level=2 font="type.strong" testId="history" flex=1
+        text (order.reported != "" and focus != "Order value" ? t("Deposit history") : t("Order history")) role="heading" aria-level=2 font="type.strong" testId="history" flex=1
         text order.id font="type.meta" color="ink.muted" direction="ltr"
       column gap=0
         row gap=12 align-items="center"
           row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius="radius.well"
             image glyph("purchasing") class=IconAction color=tagInk("violet") aria-hidden=true
           column gap=4 flex=1
-            text "Order placed" font="type.strong"
+            text t("Order placed") font="type.strong"
             text order.day font="type.meta" color="ink.muted"
           text order.amount font="type.strong" direction="ltr"
         if focus != "Order value"
@@ -206,7 +208,7 @@ component DepositHistory
               row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius="radius.well"
                 image glyph("mail") font-size="size.iconAction" color=tagInk("amber") aria-hidden=true
               column gap=4 flex=1
-                text "Transfer reported" font="type.strong"
+                text t("Transfer reported") font="type.strong"
                 text order.reference font="type.meta" color="ink.muted" direction="ltr"
               text order.reported font="type.strong" color=tagInk("amber") direction="ltr"
           view width=2 height=18 margin-inline-start=16 background-color="line.border"
@@ -214,10 +216,10 @@ component DepositHistory
             row width=34 height=34 align-items="center" justify-content="center" background-color="surface.island" border-radius="radius.well"
               image glyph("lake") class=IconAction color=tagInk("indigo") aria-hidden=true
             column gap=4 flex=1
-              text "Receipt total" font="type.strong"
-              text "Order ledger" font="type.meta" color="ink.muted"
+              text t("Receipt total") font="type.strong"
+              text t("Order ledger") font="type.meta" color="ink.muted"
             text order.received font="type.strong" direction="ltr"
       if focus == "Outstanding"
         row padding=14 border-radius="radius.well" align-items="center" gap=10 background-color="surface.island"
-          text "Outstanding" font="type.strong" flex=1
+          text t("Outstanding") font="type.strong" flex=1
           text `${order.amount} − ${order.received} = ${order.due}` font="type.strong" font-variant-numeric="tabular-nums" direction="ltr"

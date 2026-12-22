@@ -37,7 +37,7 @@ export function sumShown(texts: readonly string[]): string | undefined {
 const plain = (text: string): Known => text === "" || text === "—" ? known("empty") : shown(text)
 
 const named = (object: GeneratedObject | undefined, field: string) => object?.fields.find(entry => entry.key === field)?.label ?? humanize(field)
-const listed = (items: readonly string[]) => items.join(", ")
+const listed = (items: readonly string[]) => items.join(items.some(item => /[\u0600-\u06ff]/.test(item)) ? "، " : ", ")
 
 const clockTime = (iso: string, locale: string) => localInstant(wallTime(iso).replace(/(?:Z|\+00:00)$/, ""), locale)
 

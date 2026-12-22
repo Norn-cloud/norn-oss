@@ -1,4 +1,4 @@
-use glyph, PillAction, PrimaryAction, TextField from "./controls.contract"
+use glyph, PillAction, PrimaryAction, TextField, Writing from "./controls.contract"
 use RailView, softColor, tagInk from "./registry.contract"
 use ReviewAlert from "./review.contract"
 use Viewport from "./app-frame.contract"
@@ -48,14 +48,15 @@ component AccountCard
 component Connectors
   props
     expected: string
+  resource writing = exactPage() as shape Writing
   resource viewport = exactViewport() as shape Viewport
   state query = ""
   state selected = ""
   state confirming = ""
-  resource hub = connectorCatalog(expected) as shape Gateway else empty()
+  resource hub = connectorCatalog(expected, writing.lang) as shape Gateway else empty()
   state submitted = false
   derive current = hub.enabled and hub.pin != "" and hub.pin == expected and !pending(hub) and !failed(hub)
-  resource needs = connectorRequirements(hub.pin, selected) when current and hub.linked and selected != "" as shape ConnectionRequirement[] else empty()
+  resource needs = connectorRequirements(hub.pin, selected, writing.lang) when current and hub.linked and selected != "" as shape ConnectionRequirement[] else empty()
   mutation change as shape ConnectionResult
   derive url = match change { case some(result) => result.url, case none => "" }
   derive removed = match change { case some(result) => result.removed, case none => false }
@@ -93,10 +94,10 @@ component Connectors
     column gap=22
       PageHeader(title=t("Connectors"), subtitle="", ltr=false, level=1, tid="connectors-title")
         button class=PillAction press=refreshHub disabled=pending(change)
-          text "Refresh"
+          text t("Refresh")
       row background-color="surface.well" border-radius="radius.island" padding="0 14px" gap=10 align-items="center"
         image glyph("search") font-size="size.iconAction" color="ink.muted" aria-hidden=true
-        input class=TextField value=query input=search aria-label="Search connectors" placeholder="Search by app or account" height=44 flex=1 min-width=0 background-color="transparent"
+        input class=TextField value=query input=search aria-label=t("Search connectors") placeholder=t("Search by app or account") height=44 flex=1 min-width=0 background-color="transparent"
       if !current(hub) and !failed(hub)
         Skeleton(still=viewport.prefersReducedMotion, tid="connectors-loading")
           column gap=6 min-width=0
@@ -113,20 +114,20 @@ component Connectors
         if hub.scope != ""
           text hub.scope font="type.meta" color="ink.muted"
         if !hub.enabled
-          text "Sign in to a workspace with a connector gateway to manage accounts." font="type.row" color="ink.muted"
+          text t("Sign in to a workspace with a connector gateway to manage accounts.") font="type.row" color="ink.muted"
         else if !hub.linked and (!submitted or failed(change) or url == "")
           button class=PrimaryAction press=request("link", "", "") disabled=pending(change) align-self="flex-start"
-            text "Sign in to the gateway"
+            text t("Sign in to the gateway")
         if current and submitted
           if failed(change)
             ActionRefusal(status="unknown", reason=t("Refresh to check account permissions."), code="", busy=pending(hub), again=refreshHub, tid="connector-change-error")
           else if !pending(change) and url != ""
             button class=PrimaryAction press=authorize align-self="flex-start"
-              text "Continue to secure sign-in"
+              text t("Continue to secure sign-in")
           else if !pending(change) and removed
-            ActionReceipt(status="confirmed", message="Disconnected. Refresh to see the latest accounts.", who="", at="", version="", receipt="", receiptTid="connector-receipt", linkLabel=t("Refresh"), open=refreshHub, dismiss=dismissChange, tid="connector-removed")
+            ActionReceipt(status="confirmed", message=t("Disconnected. Refresh to see the latest accounts."), who="", at="", version="", receipt="", receiptTid="connector-receipt", linkLabel=t("Refresh"), open=refreshHub, dismiss=dismissChange, tid="connector-removed")
         if matches.length == 0 and hub.linked
-          text (query == "" ? "No apps are installed." : "No matching connectors.") font="type.row" color="ink.muted"
+          text (query == "" ? t("No apps are installed.") : t("No matching connectors.")) font="type.row" color="ink.muted"
         row gap=18 align-items="flex-start" flex-wrap="wrap"
           column flex="1 1 270px" min-width=0 gap=6
             for app in matches key=app.id
@@ -135,8 +136,8 @@ component Connectors
                   text app.initial width=38 height=38 line-height="38px" text-align="center" background-color=softColor(app.tone) color=tagInk(app.tone) border-radius="radius.well" font="type.strong"
                   column flex=1 min-width=0 gap=3
                     text app.title font="type.strong"
-                    text (app.linked ? app.account : "No linked account") color="ink.muted" font="type.meta"
-                  text (app.linked ? "Manage" : "Set up") font="type.meta" color="ink.muted"
+                    text (app.linked ? app.account : t("No linked account")) color="ink.muted" font="type.meta"
+                  text (app.linked ? t("Manage") : t("Set up")) font="type.meta" color="ink.muted"
           for app in hub.apps.filter(a => a.id == selected) key=app.id
             column flex="2 1 360px" min-width=0 gap=14 padding=22 border-radius="radius.panel" background-color="surface.well"
               text app.title font="type.stat"
@@ -151,20 +152,20 @@ component Connectors
               else if failed(needs)
                 ReviewAlert(title=t("Account review unavailable."), message=t("Check your permissions."), code="", actionLabel=t("Try again"), act=retryAccounts, tid="accounts-error", actionTid="accounts-retry")
               else if needs.length == 0
-                text "This app doesn’t require a personal account." font="type.row"
+                text t("This app doesn’t require a personal account.") font="type.row"
               else
                 for item in needs key=item.key
                   AccountCard()
                     text item.name font="type.strong"
                     text item.status font="type.row" color=(item.ready ? tagInk("emerald") : "ink.muted")
-                    text `Permissions · ${item.permissions}` font="type.meta" color="ink.muted"
-                    text `Last successful sync · ${item.sync}` font="type.meta" color="ink.muted"
+                    text t("Permissions: {names}", names=item.permissions) font="type.meta" color="ink.muted"
+                    text t("Last successful sync: {time}", time=item.sync) font="type.meta" color="ink.muted"
                     if confirming == item.key
-                      ActionConfirm(title="Disconnect", effect=`${item.name} · ${item.account}`, policy="", allowed=true, confirmLabel="Confirm disconnect", busyLabel="", busy=pending(change), confirm=request("disconnect", item.name, item.account), cancel=confirm(""), tid="disconnect-confirm")
+                      ActionConfirm(title=t("Disconnect"), effect=`${item.name} · ${item.account}`, policy="", allowed=true, confirmLabel=t("Confirm disconnect"), busyLabel="", busy=pending(change), confirm=request("disconnect", item.name, item.account), cancel=confirm(""), tid="disconnect-confirm")
                     else
                       row gap=10 flex-wrap="wrap"
                         button class=PillAction press=request("connect", item.name, item.account) disabled=pending(change)
-                          text (item.account == "" ? "Connect" : "Reconnect")
+                          text (item.account == "" ? t("Connect") : t("Reconnect"))
                         if item.account != ""
                           button class=PillAction press=confirm(item.key) disabled=pending(change)
-                            text "Disconnect"
+                            text t("Disconnect")

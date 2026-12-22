@@ -42,8 +42,8 @@ const generic: [RegExp, string, string][] = [
   [/^the request is invalid/i, "Check the values and try again.", "invalid"],
 ]
 
-function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter) {
-  const domain = adapter?.refusalMessage?.(code)
+async function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter, locale?: string) {
+  const domain = await adapter?.refusalMessage?.(code, locale)
   if (domain) return response(adapter?.refusalStatus?.(code) ?? "refused", domain)
   if (code.startsWith("authz.") || code.endsWith("permission_denied"))
     return response("denied", "This step needs a different authorized person. The record shows who can act.")
@@ -57,8 +57,8 @@ function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter)
   return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
 
-function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command) {
-  const answer = refused(result, adapter)
+async function stopped(result: Refused, adapter: WorkAdapter, offer: Offer, answers: Record<string, string>, command: Command, locale?: string) {
+  const answer = await refused(result, adapter, locale)
   const limit = answer.status === "refused" ? offer.limit?.(result.code, answers, command.input) : undefined
   return limit ? { ...answer, limit } : answer
 }
@@ -436,7 +436,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return unchecked()
-    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
+    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command, locale)
     if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof, "", noProblem, review)
     return response("ready", offer.consequence, "", proof, "", noProblem, review)
   } catch (error) { return interrupted(error) }
@@ -469,7 +469,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     const result = await installedAction(submit, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
-    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
+    if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command, locale)
     const list = await work.adapter.load(work.context).catch(() => null)
     const place = landed(work, list, offer, command, row, answers), after = place.record ? "record" : binding.after
     if (result.replayed && !offer.recovery) return { ...response("replayed", offer.label, result.receipt, "", after), ...place }
