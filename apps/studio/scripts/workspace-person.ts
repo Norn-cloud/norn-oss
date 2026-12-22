@@ -56,8 +56,11 @@ export async function openPerson(url: string, id: string, workspace: string) {
       do {
         const response = await engine(`/v1/objects/${type}?limit=200${after ? "&after=" + encodeURIComponent(after) : ""}`, {})
         if (!response.ok) throw Error(`${id} cannot read ${type}`)
-        const page = await response.json() as { records: { values: Record<string, unknown> }[]; next?: string | null }
-        rows.push(...page.records.map(record => record.values))
+        const page = await response.json() as { records: { id: string; values: Record<string, unknown> }[]; next?: string | null }
+        rows.push(...page.records.map(record => {
+          if (Object.hasOwn(record.values, "id")) throw Error(`${type} has its own field called id, so its records cannot also carry the record id`)
+          return { ...record.values, id: record.id }
+        }))
         after = page.next
       } while (after)
       return rows
