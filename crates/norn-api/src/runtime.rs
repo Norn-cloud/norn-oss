@@ -2,6 +2,7 @@
 pub mod drive;
 #[cfg(all(feature = "scenario-harness", not(target_arch = "wasm32")))]
 pub(crate) mod scenario;
+mod startup;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
@@ -440,16 +441,6 @@ impl<E: SqlEngine> CellRuntime<E> {
                 environment_id: Some(self.scope().environment_id.clone()),
             },
         )
-    }
-
-    fn apply_startup_pack(self, artifacts: &[Box<RawValue>]) -> Result<Self, Refusal> {
-        if !artifacts.is_empty() {
-            let expected = self.active_definitions_version()?.unwrap_or(1);
-            let body = encode_apply_body(artifacts, expected);
-            let (owner, sq) = self.startup_owner();
-            let _applied = self.apply_definitions(&sq, Some(&owner), &body)?;
-        }
-        Ok(self)
     }
 
     #[must_use]

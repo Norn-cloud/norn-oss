@@ -249,7 +249,9 @@ fn action_slice_read(
     if snapshot.fail_closed {
         return Err(ActionDenial::Invisible);
     }
-    if !snapshot.declared_reads.governs(object_type) {
+    if norn_cell::is_reserved_kernel_name(object_type)
+        || !snapshot.declared_reads.governs(object_type)
+    {
         return Err(ActionDenial::Invisible);
     }
     let row_attrs = values.map(row_attributes);
