@@ -60,13 +60,13 @@ enum Firing {
 
 enum Unfired {
     NotPermitted,
-    Refused { code: String, refusal: Refusal },
-    Unavailable(Refusal),
+    Refused { code: String, refusal: Box<Refusal> },
+    Unavailable(Box<Refusal>),
 }
 
 impl From<Refusal> for Unfired {
     fn from(refusal: Refusal) -> Self {
-        Self::Unavailable(refusal)
+        Self::Unavailable(Box::new(refusal))
     }
 }
 
@@ -547,12 +547,12 @@ fn dispatch<E: SqlEngine>(
     };
     let (code, refusal) = match fired {
         Ok(()) => return Ok(Firing::Delivered),
-        Err(Unfired::Unavailable(refusal)) => return Err(refusal),
+        Err(Unfired::Unavailable(refusal)) => return Err(*refusal),
         Err(Unfired::NotPermitted) => (
             crate::refusal::codes::AUTHZ_DENIED.to_owned(),
             not_permitted(),
         ),
-        Err(Unfired::Refused { code, refusal }) => (code, refusal),
+        Err(Unfired::Refused { code, refusal }) => (code, *refusal),
     };
     let held = hold_timer(cell, &retained, (delivery, due), &contract, (&code, now))?;
     Ok(Firing::Held { held, refusal })
@@ -824,7 +824,7 @@ fn pin_unfired(refusal: Refusal) -> Unfired {
     ) {
         Unfired::NotPermitted
     } else {
-        Unfired::Unavailable(refusal)
+        refusal.into()
     }
 }
 
@@ -836,20 +836,18 @@ fn unfired(error: ActionRefusal<norn_cell::CellError>) -> Unfired {
             category: RefusalCategory::Permission | RefusalCategory::Visibility,
             ..
         } => return Unfired::NotPermitted,
+        ActionRefusal::Decision(DecisionRefusal::Host(
+            norn_cell::CellError::UniqueConflict
+            | norn_cell::CellError::Quantity(QuantityError::InsufficientAvailable { .. }),
+        )) => None,
         ActionRefusal::V2Domain {
             category: RefusalCategory::Internal | RefusalCategory::Limit,
             ..
         }
         | ActionRefusal::StalePreconditionRead { .. }
-        | ActionRefusal::IdempotencyConflict { .. } => {
-            return Unfired::Unavailable(action_refusal_to_host(error));
-        }
-        ActionRefusal::Decision(DecisionRefusal::Host(
-            norn_cell::CellError::UniqueConflict
-            | norn_cell::CellError::Quantity(QuantityError::InsufficientAvailable { .. }),
-        )) => None,
-        ActionRefusal::Decision(_) => {
-            return Unfired::Unavailable(action_refusal_to_host(error));
+        | ActionRefusal::IdempotencyConflict { .. }
+        | ActionRefusal::Decision(_) => {
+            return action_refusal_to_host(error).into();
         }
         ActionRefusal::V2Domain { refusal, .. } => Some(refusal.code.clone()),
         ActionRefusal::MissingScope { .. }
@@ -863,7 +861,7 @@ fn unfired(error: ActionRefusal<norn_cell::CellError>) -> Unfired {
     let refusal = action_refusal_to_host(error);
     Unfired::Refused {
         code: code.unwrap_or_else(|| refusal.code.clone()),
-        refusal,
+        refusal: Box::new(refusal),
     }
 }
 

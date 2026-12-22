@@ -132,6 +132,11 @@ fn expired(host: &Host, pass: &str) -> Outcome<bool> {
         == Some("expired"))
 }
 
+fn count(seen: &mut BTreeMap<String, usize>, timer: String) {
+    let times = seen.entry(timer).or_insert(0);
+    *times = times.saturating_add(1);
+}
+
 fn receipts(host: &Host) -> Outcome<(BTreeMap<String, usize>, BTreeMap<String, usize>)> {
     let cell = host.cell().map_err(refused)?;
     let (mut refusals, mut firings) = (BTreeMap::new(), BTreeMap::new());
@@ -142,14 +147,12 @@ fn receipts(host: &Host) -> Outcome<(BTreeMap<String, usize>, BTreeMap<String, u
                 Some("authz.denied")
             );
             let timer = entry.event.get("timer").and_then(RuntimeValue::as_str);
-            *refusals
-                .entry(timer.ok_or("no timer")?.to_owned())
-                .or_insert(0) += 1;
+            count(&mut refusals, timer.ok_or("no timer")?.to_owned());
         }
     }
     for record in cell.commits()? {
         if let Some(Consumed::Timer { id, .. }) = record.consumed {
-            *firings.entry(id.0).or_insert(0) += 1;
+            count(&mut firings, id.0);
         }
     }
     Ok((refusals, firings))
@@ -164,7 +167,7 @@ fn turn(host: &Host, now: u64) -> Outcome<super::super::DueWork> {
             "nothing was tried and the next turn is already due"
         );
     }
-    assert!(work.timers + work.failed.len() <= 1);
+    assert!(work.timers.saturating_add(work.failed.len()) <= 1);
     Ok(work)
 }
 
@@ -198,8 +201,8 @@ fn a_due_action_runs_once(steps: &[u8], days: &[u64]) -> Checked {
     let mut now = ISSUED;
     for (index, step) in steps.iter().enumerate() {
         match step {
-            0 => now += 3_600_000,
-            1 => now += DAY,
+            0 => now = now.saturating_add(3_600_000),
+            1 => now = now.saturating_add(DAY),
             2 => {
                 drop(host);
                 host = desk.open()?;
@@ -210,7 +213,7 @@ fn a_due_action_runs_once(steps: &[u8], days: &[u64]) -> Checked {
             4 => {
                 let _was = desk.deny.fetch_xor(true, Ordering::AcqRel);
             }
-            5 => touch(&host, &passes[index % passes.len()].0)?,
+            5 => touch(&host, &passes.iter().cycle().nth(index).ok_or("no pass")?.0)?,
             6 => {
                 let _work = turn(&host, now.saturating_sub(DAY))?;
             }
@@ -221,7 +224,8 @@ fn a_due_action_runs_once(steps: &[u8], days: &[u64]) -> Checked {
         let (refusals, firings) = receipts(&host)?;
         assert!(refusals.values().chain(firings.values()).all(|n| *n == 1));
         for (pass, day) in &passes {
-            assert!(!expired(&host, pass)? || now >= FIRST_DUE + day * DAY);
+            let due = FIRST_DUE.saturating_add(day.saturating_mul(DAY));
+            assert!(!expired(&host, pass)? || now >= due);
         }
     }
     desk.deny.store(false, Ordering::Release);
@@ -229,7 +233,7 @@ fn a_due_action_runs_once(steps: &[u8], days: &[u64]) -> Checked {
     for (pass, _) in &passes {
         touch(&host, pass)?;
     }
-    settle(&host, now, passes.len() + 1)?;
+    settle(&host, now, passes.len().saturating_add(1))?;
     let (_, firings) = receipts(&host)?;
     assert_eq!(firings.len(), passes.len());
     for (pass, _) in &passes {
@@ -252,7 +256,8 @@ fn refusal_pauses(late: u64, changes: u64) -> Checked {
     let (desk, mut host) = Desk::new()?;
     issue(&host, "p0", 0)?;
     desk.deny.store(true, Ordering::Release);
-    let start = FIRST_DUE + late;
+    let start = FIRST_DUE.saturating_add(late);
+    let end = start.saturating_add(HOLD_PAUSES.window_ms);
     let (mut now, mut tries, mut pause) = (start, 0_usize, 0);
     loop {
         let work = turn(&host, now)?;
@@ -262,21 +267,21 @@ fn refusal_pauses(late: u64, changes: u64) -> Checked {
                 .contains(&("passes.expire".to_owned(), TimerNotice::Refused)),
             tries == 0
         );
-        tries += 1;
+        tries = tries.saturating_add(1);
         let Some(next) = work.next else { break };
-        let step = next - now;
-        assert!(step >= pause || next == start + HOLD_PAUSES.window_ms);
+        let step = next.checked_sub(now).ok_or("the next try is in the past")?;
+        assert!(step >= pause || next == end);
         assert!(step <= HOLD_PAUSES.longest_ms);
         (pause, now) = (step, next);
     }
-    assert_eq!(now, start + HOLD_PAUSES.window_ms);
+    assert_eq!(now, end);
     assert!(tries < 64, "{tries}");
     host = {
         drop(host);
         desk.open()?
     };
     for _ in 0..changes {
-        now += DAY;
+        now = now.saturating_add(DAY);
         assert_eq!(turn(&host, now)?.failed.len(), 0);
         touch(&host, "p0")?;
         assert_eq!(next_due(&host).map_err(refused)?, Some(FIRST_DUE));
@@ -289,14 +294,12 @@ fn refusal_pauses(late: u64, changes: u64) -> Checked {
         .owner()
         .read()
         .overdue_action_timers(now)?;
-    assert_eq!(overdue.len(), 1);
     assert_eq!(
-        (
-            overdue[0].overdue,
-            overdue[0].oldest_due,
-            overdue[0].stopped
-        ),
-        (1, FIRST_DUE, 1)
+        overdue
+            .iter()
+            .map(|action| (action.overdue, action.oldest_due, action.stopped))
+            .collect::<Vec<_>>(),
+        [(1, FIRST_DUE, 1)]
     );
     assert_eq!(receipts(&host)?.0.values().sum::<usize>(), 1);
     desk.deny.store(false, Ordering::Release);
@@ -329,7 +332,7 @@ fn unreadable_authority(tries: usize) -> Checked {
     let mut now = FIRST_DUE;
     for _ in 0..tries {
         let next = turn(&host, now)?.next.ok_or("the timer was given up")?;
-        assert!(next > now && next <= now + super::super::MAX_STUCK_RETRY_MS);
+        assert!(next > now && next <= now.saturating_add(super::super::MAX_STUCK_RETRY_MS));
         now = next;
     }
     assert!(receipts(&host)?.0.is_empty());
@@ -406,7 +409,11 @@ fn overdue_visibility(roles: &[usize], pending: u64) -> Checked {
     };
     let caller = LocalActor::new(
         "casey",
-        roles.iter().map(|role| ROLES[*role].to_owned()).collect(),
+        roles
+            .iter()
+            .filter_map(|role| ROLES.get(*role))
+            .map(|role| (*role).to_owned())
+            .collect(),
     );
     let quiet = (get("/readyz", None), get("/v1/cell/timers", Some(&caller)));
     for index in 0..pending {
@@ -416,13 +423,15 @@ fn overdue_visibility(roles: &[usize], pending: u64) -> Checked {
     let late = (get("/readyz", None), get("/v1/cell/timers", Some(&caller)));
     assert_eq!(quiet.0, late.0);
     if roles.contains(&4) {
-        let actions = serde_json::from_str::<Value>(&late.1.1)?["actions"].clone();
+        let actions = serde_json::from_str::<Value>(&late.1.1)?
+            .get("actions")
+            .cloned();
         let want = if pending == 0 {
             json!([])
         } else {
             json!([{"action": "passes.expire", "overdue": pending, "oldestDueMs": FIRST_DUE, "stopped": 0}])
         };
-        assert_eq!((late.1.0, actions), (200, want));
+        assert_eq!((late.1.0, actions), (200, Some(want)));
     } else {
         assert_eq!(late.1.0, 403);
         assert_eq!(quiet.1, late.1);
@@ -477,7 +486,7 @@ fn running_host(count: usize) -> Checked {
                 assert!(expired(runtime.host(), &format!("p{index}"))?);
             }
             std::thread::sleep(Duration::from_millis(100));
-            assert!(turns.load(Ordering::Acquire) <= count + 2);
+            assert!(turns.load(Ordering::Acquire) <= count.saturating_add(2));
             assert_eq!(
                 runtime.next_timer_wake().map_err(refused)?,
                 Some(FIRST_DUE + SAFETY_CHECK_MS)
