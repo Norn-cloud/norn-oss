@@ -140,6 +140,17 @@ export function detectGeometry() {
     if (style(el).backgroundImage === "none" && style(el).maskImage === "none")
       report(el,"unnamed-control",el.localName+" has no icon or accessible name")
   }
+  function textBox(node:Text) {
+    range.selectNodeContents(node)
+    if (style(node.parentElement!).whiteSpace !== "pre-wrap") return range.getBoundingClientRect()
+    const words = [...node.data.matchAll(/\S+/g)].map(({index,0:word}) => {
+      range.setStart(node,index)
+      range.setEnd(node,index+word.length)
+      return range.getBoundingClientRect()
+    })
+    const x = Math.min(...words.map(box => box.left)), y = Math.min(...words.map(box => box.top))
+    return new DOMRect(x,y,Math.max(...words.map(box => box.right))-x,Math.max(...words.map(box => box.bottom))-y)
+  }
   function checkWords(el:HTMLElement,node:Text) {
     const text = node.data
     range.selectNodeContents(node)
@@ -160,7 +171,8 @@ export function detectGeometry() {
         detail:kind+" line "+line+" · "+text.trim().slice(0,80)})
       else report(el,"untranslated-chrome",text.trim().slice(0,80))
     }
-    const font = parseFloat(style(el).fontSize)
+    const scale = el.offsetWidth ? el.getBoundingClientRect().width/el.offsetWidth : 1
+    const font = parseFloat(style(el).fontSize)*scale
     for (const match of text.matchAll(/(?<=[\p{L}\p{N}]) (?=[\p{L}\p{N}])/gu)) {
       const i = match.index
       range.setStart(node,i)
@@ -253,8 +265,7 @@ export function detectGeometry() {
     if (findings.length !== start || el.matches("textarea,select")) continue
     for (const child of el.childNodes) {
       if (child.nodeType !== Node.TEXT_NODE || !child.textContent?.trim()) continue
-      range.selectNodeContents(child)
-      inspect(el,range.getBoundingClientRect(),true)
+      inspect(el,textBox(child as Text),true)
       if (findings.length !== start) break
     }
   }
@@ -264,6 +275,7 @@ export function detectGeometry() {
 export async function testGeometry(page:Page) {
   const cases = [
     ["collapsed-space",'<div style="font:20px/32px monospace;word-spacing:-11px">Test app</div>'],
+    ["collapsed-space",'<div style="zoom:.4;font:20px/32px monospace;word-spacing:-11px">Test app</div>'],
     ["duplicate-title",'<div data-screen-title>My work</div><div role="heading">My work</div>'],
     ["unnamed-control",'<nav><button style="width:40px;height:40px"></button></nav>'],
     ["untranslated-chrome",'<div role="toolbar"><button data-sweep-text="key:fixture.contract:Menu:12">Review changes</button></div>'],
@@ -279,6 +291,7 @@ export async function testGeometry(page:Page) {
     ["clipped-text",'<div style="height:6px;overflow:hidden">Account</div>'],
     ["truncated-text",'<div style="width:20px;overflow:hidden">Account</div>'],
     ["overflowing-text",'<div style="position:relative;width:20px">Account</div>'],
+    ["overflowing-text",'<div style="position:relative;width:40px;white-space:pre-wrap">An Account</div>'],
     ["overflowing-control",'<div style="width:20px"><button>Account</button></div>'],
   ] as const
   const render = async (html:string,arabic=false) => {
@@ -293,6 +306,8 @@ export async function testGeometry(page:Page) {
     <div role="toolbar"><button aria-label="حفظ"></button><button><svg width="12" height="12"><circle r="4"/></svg></button></div>
     <button data-identifier>Order</button><button data-user-data>Example Customer</button><button data-sweep-text="data">Sample name</button><button data-sweep-text="identifier">EN</button><button data-sweep-text="mixed:fixture.contract:Menu:14" data-sweep-literals="Open|s">Openings</button>
     <div style="width:40px">Test app</div><div>Source and key</div>
+    <div style="zoom:.4;font:13px sans-serif">Submit for review</div>
+    <div style="transform:scale(.4);font:13px sans-serif">Submit for approval</div>
     <div role="heading">العنوان</div><div role="heading" style="margin-top:110vh">العنوان</div>
   `,true), [])
   deepStrictEqual(await render(`
@@ -304,6 +319,7 @@ export async function testGeometry(page:Page) {
     <div style="width:50px;height:40px;overflow:auto"><span data-scroll-indicator>→</span><div style="width:200vw;height:200vh"><button>Account</button></div></div>
     <div style="position:relative;display:flex"><svg aria-hidden="true" style="position:absolute;width:420px;height:80px"></svg><span>Diagram</span></div>
     <div style="display:flex"><div><h1 style="line-height:1.4">Overview</h1><div><div>Owner</div><div>Manager</div></div></div><button>Review</button></div>
+    <div style="position:relative;width:86px;white-space:pre-wrap">Accounts Payable</div>
     <div style="display:none;width:200vw">Hidden</div>
     <div style="width:0;height:0;overflow:hidden"><div style="width:10000em;height:1em"></div></div>
     <div style="height:110vh"></div><button>Below fold</button>

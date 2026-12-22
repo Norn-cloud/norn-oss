@@ -33,7 +33,12 @@ export async function queueTarget(page:Page,id:string):Promise<Locator> {
   const visible = (key:string) => page.getByTestId(key).filter({visible:true})
   const inbox = visible("inbox-refresh")
   if (await inbox.isVisible()) {
-    if (id === "@inbox") return inbox
+    if (id === "@inbox") {
+      await (await queueTarget(page,"receivables")).click()
+      await visible("work-refresh").waitFor()
+      await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
+      return queueTarget(page,id)
+    }
     await page.getByTestId("work-loading").first().waitFor({state:"hidden"})
     const queue = visible("inbox-open-"+id)
     if (await queue.isVisible()) return queue

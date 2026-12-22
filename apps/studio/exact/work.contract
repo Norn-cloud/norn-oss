@@ -1511,7 +1511,7 @@ component WorkRecord
                       text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
                       button class=WorkButton press=cancel
                         text t("Close")
-              row gap=24 align-items="center" flex-wrap="wrap" role="tablist" aria-label=t("Record sections")
+              row gap=24 align-items="center" flex-wrap="wrap" background-color="transparent" border-top-width=0 role="tablist" aria-label=t("Record sections")
                 @media (max-width: 819px)
                   gap=16
                 button class=TabAction role="tab" id="work-tab-overview" aria-controls="work-panel" press=nextTab("overview") aria-selected=(tab == "overview") color=(tab == "overview" ? "ink.primary" : "ink.muted") border-bottom-color=(tab == "overview" ? "ink.primary" : "transparent") testId="work-overview"
