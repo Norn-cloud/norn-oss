@@ -811,7 +811,7 @@ component FrameRail
           SpaceRail(orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, settings=settings, accountName=account, narrow=narrow, tint=tint, toggleRail=foldRail, dark=dark, toggleTheme=toggleTheme, workspaceLabel=workspaceLabel, readOnly=readOnly, sample=sample, items=items, pins=pins, counts=counts, artifacts=artifacts, chats=chats, beside=aside, showBeside=showBeside, title=title, spaces=spaces, selected=selected, destination=destination, space=space, pick=openView, switchSpace=openSpace, query=query, search=search, parts=railParts, brand=brand, panels=panels)
             children
           if aside
-            column position="absolute" inset-inline-start="rail.slim" top="space.md" width="rail.wide" max-height="90%" box-sizing="border-box" padding="space.md" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.overlay" testId=`beside-${space}`
+            column position="absolute" inset-inline-start="rail.slim" top="space.md" width="rail.wide" max-height="90%" box-sizing="border-box" padding="space.md" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color=tint box-shadow="shadow.overlay" testId=`beside-${space}`
               scroll flex="0 1 auto" min-height=0
                 SpaceContents(scope=space, pins=pins, open=openApp(pins, destination), counts=counts, artifacts=artifacts, chats=chats, selected=selected, pick=openRow)
 
@@ -1171,12 +1171,10 @@ component SpaceRail
   action openTile(id: string, home: string)
     search("")
     choosing = false
-    if open != id
+    if open != id or (!narrow and selected != home)
       pick(home)
     if narrow
       showBeside(open != id or !beside)
-    else if open == id and selected != home
-      pick(home)
   action browseSpaces
     search("")
     if narrow
