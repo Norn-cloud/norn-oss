@@ -123,13 +123,15 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const flagged = new Map(sheet.findings.map(item => [item.key, item.kind]))
   const personal = sheet.rows.some(row => row.person)
   const outcome: GridColumnInput = { id: "label", label: say("Refuse and say"), kind: "text", width: narrow ? 210 : 158, editor: "text" }
+  const acting: GridColumnInput = { id: "on", label: say("Action"), kind: "text", width: choices.some(choice => choice.label.length > 24) ? 176 : choices.some(choice => choice.label.length > 12) ? 140 : 108, editor: "choice", options: choices }
   const columns: GridColumnInput[] = [
     { id: "order", label: "#", kind: "text", width: 92, editor: "custom" },
     ...((tried || looking) && !narrow ? [{ id: "past", label: say("Would refuse"), kind: "text" as const, width: 104, editor: "custom" as const }] : []),
     ...(narrow ? [outcome] : []),
-    { id: "on", label: say("Action"), kind: "text", width: choices.some(choice => choice.label.length > 24) ? 176 : choices.some(choice => choice.label.length > 12) ? 140 : 108, editor: "choice", options: choices },
-    ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: field.formula || field.kind === "money" ? 152 : 112, editor: "custom" })),
+    ...(narrow ? [] : [acting]),
+    ...used.map((field): GridColumnInput => ({ id: "field/" + field.key, label: field.label, kind: "text", width: field.formula ? Math.min(260, Math.max(152, 32 + 7 * field.label.length)) : field.kind === "money" ? 152 : 112, editor: "custom" })),
     ...(personal ? [{ id: "person", label: say("And the person is"), kind: "text" as const, width: 196, editor: "choice" as const, options: people }] : []),
+    ...(narrow ? [acting] : []),
     { id: "add", label: say("More"), kind: "text", width: 92, editor: "custom" },
     ...(narrow ? [] : [outcome]),
   ]
