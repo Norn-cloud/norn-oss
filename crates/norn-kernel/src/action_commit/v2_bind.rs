@@ -135,6 +135,16 @@ impl<'a> Gate<'a> {
             .try_for_each(|row| self.admit(&row.name, &row.key, row.state.values.as_ref()))
     }
 
+    pub(super) fn admit_creator<X>(&self, target: &FactKey) -> Result<(), Refused<X>> {
+        let request = self.request(target, None);
+        if self.authorizer.refuses_caller(&request)
+            && let Err(ActionDenial::Forbidden { reason }) = self.authorizer.authorize(&request)
+        {
+            return Err(ActionRefusal::PermissionDenied { reason });
+        }
+        Ok(())
+    }
+
     pub(super) fn unused_ids<X>(
         &self,
         bound: &[Bound],
@@ -143,13 +153,6 @@ impl<'a> Gate<'a> {
         for (row, read) in bound.iter().zip(reads) {
             if !self.conceals(row) {
                 continue;
-            }
-            let request = self.request(&row.key, None);
-            if self.primary == Some(row.name.as_str())
-                && self.authorizer.refuses_caller(&request)
-                && let Err(ActionDenial::Forbidden { reason }) = self.authorizer.authorize(&request)
-            {
-                return Err(ActionRefusal::PermissionDenied { reason });
             }
             if read.state != ClaimSnapshotState::Absent || read.version != 0 {
                 return Err(typed(
@@ -529,6 +532,13 @@ fn bind_with_series<H: CellHost + ?Sized>(
         .get(trigger_index)
         .and_then(Option::as_ref)
         .map(|row| &row.key);
+    if trigger_binding.mode == BindingMode::Produce {
+        let unnamed = || {
+            let name = trigger_binding.object_type.as_str();
+            FactKey::new(name, name)
+        };
+        gate.admit_creator(&fixed_trigger.cloned().unwrap_or_else(unnamed))?;
+    }
     let recorded = host.load(record_key).map_err(super::super::host_failure)?;
     if let Some(existing) =
         recorded_v2_generated_call(&recorded, call, &trigger_binding.object_type, fixed_trigger)?

@@ -531,6 +531,9 @@ where
     let recorded = if let Some(recorded) = preloaded_record {
         recorded
     } else {
+        if trigger_row.mode == BindingMode::Produce {
+            gate.admit_creator(&trigger_row.key)?;
+        }
         let recorded = host.load(record_key).map_err(super::host_failure)?;
         if let Some(outcome) = super::replay(&recorded, &record, &call.idempotency_key)? {
             gate.admit_created(&bound)?;
