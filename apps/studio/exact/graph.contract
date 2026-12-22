@@ -1,5 +1,6 @@
 use vizColor, tagInk from "./registry.contract"
 use glyph, glyphDir, IconSmall, IconControl, Writing from "./controls.contract"
+use Identity, IdentityMark, identityFill from "./identity-mark.contract"
 
 shape GraphFact
   label: string
@@ -52,6 +53,7 @@ shape GraphNode
   form: string
   tone: string
   icon: string
+  look: IdentityMark[]
   title: string
   lead: string
   tag: string
@@ -121,6 +123,7 @@ fn faded(marks: GraphMark[], id: string): number = marks.length > 0 and !marked(
 fn nodeName(node: GraphNode): string = [node.lead, node.title, node.tag].filter(part => part != "").concat(node.facts.map(f => f.label + " " + f.value + (f.next == "" ? "" : " → " + f.next))).join(" · ")
 fn edgeLine(tone: string): string = tone == "sky" ? "line.sky" : tone == "indigo" ? "line.indigo" : tone == "violet" ? "line.violet" : tone == "emerald" ? "line.emerald" : tone == "amber" ? "line.amber" : tone == "gold" ? "line.gold" : tone == "rose" ? "line.rose" : "line.input"
 fn lineWidth(marks: GraphMark[], edge: GraphEdge): number = max(marked(marks, edge.id) ? 2.5 : 1.5, 1.5 + max(0, min(1, edge.weight)) * 6)
+fn nodeLine(node: GraphNode): string = match first(node.look) { case some(m) => identityFill(m.tone), case none => edgeLine(node.tone) }
 fn edgeInk(marks: GraphMark[], edge: GraphEdge): string = marked(marks, edge.id) ? vizColor(markTone(marks, edge.id, "neutral")) : edge.tone == "neutral" ? "ink.faint" : vizColor(edge.tone)
 
 component Graph
@@ -240,12 +243,15 @@ component GraphBox
   derive listed = node.facts.filter(f => f.press != "").length > 0
   view
     if node.facts.length > 0
-      column width="100%" height=(stacked ? "auto" : node.height) box-sizing="border-box" min-width=0 border-radius="radius.well" background-color="surface.island" border-width=(chosen or marked(marks, node.id) ? 2 : 1) border-style=(node.form == "open" ? "dashed" : "solid") border-color=(marked(marks, node.id) or chosen ? vizColor(tint == "neutral" ? "indigo" : tint) : edgeLine(node.tone)) box-shadow="shadow.island"
+      column width="100%" height=(stacked ? "auto" : node.height) box-sizing="border-box" min-width=0 border-radius="radius.well" background-color="surface.island" border-width=(chosen or marked(marks, node.id) ? 2 : 1) border-style=(node.form == "open" ? "dashed" : "solid") border-color=(marked(marks, node.id) or chosen ? vizColor(tint == "neutral" ? "indigo" : tint) : nodeLine(node)) box-shadow="shadow.island"
         button press=pick(node.press) aria-pressed=chosen aria-label=(listed ? node.title + (node.tag == "" ? "" : " · " + node.tag) : nodeName(node)) width="100%" flex=(listed ? "none" : 1) min-height=0 box-sizing="border-box" display="flex" flex-direction="column" align-items="stretch" justify-content="flex-start" text-align="start" padding=0 border-width=0 border-radius="radius.well" background-color="transparent" cursor="pointer" testId=("graph-node-" + node.id)
           :focus-visible
             outline="2px solid rail.focus" outline-offset=2
           row align-items="center" gap="space.md" height=(stacked ? "auto" : 42) min-height=42 padding-inline="space.lg" box-sizing="border-box" min-width=0
-            if markIcon(marks, node.id) == ""
+            if markIcon(marks, node.id) == "" and node.look.length > 0
+              for look in node.look key=look.icon
+                Identity(mark=look, size="small")
+            else if markIcon(marks, node.id) == ""
               view width=8 height=8 flex-shrink=0 border-radius="radius.pill" background-color=vizColor(node.tone) aria-hidden=true
             else
               image glyph(markIcon(marks, node.id)) class=IconControl color=tagInk(tint) aria-hidden=true
@@ -268,11 +274,13 @@ component GraphBox
             text (node.foot + (node.footValue == "" ? "" : " " + node.footValue)) font="type.meta" color=(stopped ? "ink.rose" : "ink.muted") flex=1 min-width=0 text-align="start" overflow="hidden" text-overflow="ellipsis" white-space=(stacked ? "normal" : "nowrap")
             image glyphDir("forward", dir) class=IconSmall color=(stopped ? "ink.rose" : "ink.muted") aria-hidden=true
     else
-      button press=pick(node.press) aria-label=nodeName(node) title=(node.title == "" and node.lead == "" ? node.tag : "") height=(stacked ? "auto" : node.height) min-height=36 width=(stacked ? "auto" : "100%") max-width="100%" box-sizing="border-box" display="flex" flex-direction="row" align-items="center" justify-content=(stacked ? "flex-start" : "center") align-self="flex-start" gap="space.sm" padding="4px 12px" border-radius="radius.pill" background-color="surface.island" cursor="pointer" border-width=(marked(marks, node.id) ? 2 : 1) border-style=(node.form == "open" ? "dashed" : "solid") border-color=(marked(marks, node.id) ? vizColor(tint) : edgeLine(node.tone)) testId=("graph-node-" + node.id)
+      button press=pick(node.press) aria-label=nodeName(node) title=(node.title == "" and node.lead == "" ? node.tag : "") height=(stacked ? "auto" : node.height) min-height=36 width=(stacked ? "auto" : "100%") max-width="100%" box-sizing="border-box" display="flex" flex-direction="row" align-items="center" justify-content=(stacked ? "flex-start" : "center") align-self="flex-start" gap="space.sm" padding="4px 12px" border-radius="radius.pill" background-color="surface.island" cursor="pointer" border-width=(marked(marks, node.id) ? 2 : 1) border-style=(node.form == "open" ? "dashed" : "solid") border-color=(marked(marks, node.id) ? vizColor(tint) : nodeLine(node)) testId=("graph-node-" + node.id)
         :focus-visible
           outline="2px solid rail.focus" outline-offset=2
         @media (max-width: 819px)
           min-height=44
+        for look in node.look key=look.icon
+          Identity(mark=look, size="small")
         if node.icon != ""
           image glyph(node.icon) class=IconControl color=(node.tone == "neutral" ? "ink.muted" : tagInk(node.tone)) aria-hidden=true
         if node.lead != ""

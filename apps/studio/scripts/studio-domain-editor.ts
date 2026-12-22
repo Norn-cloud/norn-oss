@@ -4,7 +4,7 @@ import type { Compilation } from "./studio-compile.ts"
 import { choice, entry, fieldValue, quantity, type Context, type Form } from "./studio-form.ts"
 import { kindOptions, memberEditor, simpleKinds } from "./studio-member-editor.ts"
 import { objectType } from "../exact/blueprint.ts"
-import { identityFields } from "./studio-identity.ts"
+import { identityFields, projectIdentities } from "./studio-identity.ts"
 import { DraftRefusal, kindName } from "./studio-refusal.ts"
 import { typeEditor } from "./studio-type-editor.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
@@ -187,7 +187,7 @@ export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Co
     ...project.objects.map(o=>entry("+app/"+o.source,o.name,"","App object"))]
   f.list("Model","Select a domain, object or interface to inspect its declarations.","Outline",outline)
   f.panel.item=selected
-  const drawn=modelGraph(project)
+  const drawn=modelGraph(project,projectIdentities(project))
   if (drawn.cards.length) f.panel.path=drawn
   if (ns==="+packs") {
     const packs=studioPacks(ctx.dir).filter(pack=>!project.objects.some(o=>o.source===pack.object.source))

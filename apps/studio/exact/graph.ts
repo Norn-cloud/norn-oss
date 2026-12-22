@@ -1,12 +1,14 @@
+import type { IdentityMark } from "./identity.ts"
+
 export type GraphFact = { label: string; value: string; next: string; note: string; press: string }
-export type GraphCard = { id: string; form: "card" | "pill" | "open"; tone: string; icon: string; title: string; lead: string; tag: string; facts: GraphFact[]; press: string; foot: string; footValue: string; footPress: string }
+export type GraphCard = { id: string; form: "card" | "pill" | "open"; tone: string; icon: string; look: IdentityMark[]; title: string; lead: string; tag: string; facts: GraphFact[]; press: string; foot: string; footValue: string; footPress: string }
 export type GraphLink = { id: string; from: string; to: string; label: string; insert: string; insertLabel: string; tone: string; dashed: boolean; back: boolean; weight: number; press: string }
 export type GraphFork = { from: string; label: string; press: string; insert: string; insertLabel: string }
 export type GraphInput = { cards: GraphCard[]; links: GraphLink[]; forks: GraphFork[] }
 
 export const fact = (label: string, value: string, rest: Partial<GraphFact> = {}): GraphFact => ({ label, value, next: "", note: "", press: "", ...rest })
 export const link = (id: string, from: string, to: string, rest: Partial<GraphLink> = {}): GraphLink => ({ id, from, to, label: "", insert: "", insertLabel: "", tone: "", dashed: false, back: false, weight: 0, press: "", ...rest })
-export const pill = (id: string, rest: Partial<GraphCard>): GraphCard => ({ id, form: "pill", tone: "neutral", icon: "", title: "", lead: "", tag: "", facts: [], press: "", foot: "", footValue: "", footPress: "", ...rest })
+export const pill = (id: string, rest: Partial<GraphCard>): GraphCard => ({ id, form: "pill", tone: "neutral", icon: "", look: [], title: "", lead: "", tag: "", facts: [], press: "", foot: "", footValue: "", footPress: "", ...rest })
 
 export type GraphNode = GraphCard & { x: number; y: number; width: number; height: number; depth: number; above: string; abovePress: string; insert: string; insertLabel: string }
 export type GraphEdge = { id: string; from: string; to: string; tone: string; dashed: boolean; weight: number; arrow: string; d: string; startX: number; startY: number; endX: number; endY: number }
@@ -19,7 +21,7 @@ const measure = (value: string, size = 7.4) => Math.ceil([...value].length * siz
 const factHeight = ({ label, value, next, note }: GraphFact) => 11 + (note ? 17 : 0) + 19 * Math.min(2, Math.max(1, Math.ceil(measure(value + (next ? " → " + next : ""), 6.9) / (cardWidth - 48 - measure(label, 6.9)))))
 const size = (card: GraphCard) => card.form !== "pill" && (card.facts.length || card.foot)
   ? { width: cardWidth, height: header + (card.facts.length ? 10 : 0) + card.facts.reduce((sum, fact) => sum + factHeight(fact), 0) + (card.foot ? footHeight : 0) }
-  : { width: !card.lead && !card.title ? pillHeight : Math.min(cardWidth, measure([card.lead, card.title].filter(Boolean).join(" ")) + (card.icon ? 48 : 30)), height: pillHeight }
+  : { width: !card.lead && !card.title ? pillHeight : Math.min(cardWidth, measure([card.lead, card.title].filter(Boolean).join(" ")) + (card.icon || card.look.length ? 48 : 30)), height: pillHeight }
 
 type Point = [x: number, y: number]
 function bend(points: Point[]) {

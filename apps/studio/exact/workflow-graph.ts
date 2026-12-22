@@ -34,7 +34,7 @@ export function workflowGraph(app: AppDesign, editable: boolean, draft?: { step:
   function visit(id: string, stage: string, name: string, trail: string[], step?: AppStep) {
     const fresh = step !== undefined && step === draft?.step
     cards.push({
-      id, form: fresh ? "open" : "card", tone: !step ? "sky" : fresh ? "neutral" : step.independent ? "violet" : "indigo", icon: "", title: name, lead: "",
+      id, form: fresh ? "open" : "card", tone: !step ? "sky" : fresh ? "neutral" : step.independent ? "violet" : "indigo", icon: "", look: [], title: name, lead: "",
       tag: !step ? "Start" : fresh ? "" : step.independent ? "Approval" : "Step", facts: facts(app, step), press: id,
       foot: step ? "If refused, stays in" : "If refused, nothing is saved", footValue: step ? stageLabel(step.from) : "", footPress: "refused/" + id,
     })

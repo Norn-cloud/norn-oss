@@ -94,7 +94,7 @@ assert(gated["Only if"] === "Active = Yes" && gated["Skipped rows"] === "1" && g
 const field = (name: string) => ({name,type:{kind:"date" as const}})
 const object = (name: string, links: [string, string][] = []) => ({name,fields:[field("site_name")],links:links.map(([name,target]) => ({name,target,cardinality:"one" as const})),unique:[],ownedRows:[],implements:[]})
 const drawnModel = modelGraph({objects:[],apps:[],domains:[{namespace:"quality",version:"1.0.0",scope:["org"],access:"quality.reader",interfaces:[],settings:[],declarations:[],
-  objects:[object("Site",[["last_inspection","Inspection"]]),object("Inspection",[["site","quality.Site"],["follow_up","Inspection"]]),object("CorrectiveAction",[["inspection","Inspection"],["owner","people.Person"]]),object("Calendar")]}]})
+  objects:[object("Site",[["last_inspection","Inspection"]]),object("Inspection",[["site","quality.Site"],["follow_up","Inspection"]]),object("CorrectiveAction",[["inspection","Inspection"],["owner","people.Person"]]),object("Calendar")]}]},new Map())
 assert(drawnModel.cards.map(card => card.title).join() === "Site,Inspection,Corrective action,Calendar","objects show plain names")
 assert(drawnModel.links.length === 4 && drawnModel.links[0]!.label === "Last inspection · One","each link between two drawn objects is one labelled line")
 assert(rowsOf(drawnModel,"quality/object/CorrectiveAction").some(row => row.label === "Owner" && row.value === "Person"),"a link to an object outside the draft stays visible as a row")
