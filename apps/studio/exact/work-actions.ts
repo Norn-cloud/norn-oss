@@ -4,8 +4,8 @@ import { sourceSelection } from "./record-views.ts"
 import { recordBlocks } from "./record-blocks.ts"
 import { activityFrom, historyRows, type ActivityEntry } from "./record-surface.ts"
 import { installedAction, preflightAction } from "./installed.ts"
-import { FieldError, type FieldProblem } from "./work-form.ts"
-import type { Command, Fact, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
+import { dayEntry, FieldError, type FieldProblem } from "./work-form.ts"
+import type { Command, Fact, FilledValue, WorkFormAnswer, Offer, WorkAdapter, WorkEvent, WorkItem, WorkList } from "./work-items.ts"
 import { bindCommand, type WorkScope } from "./work-pages.ts"
 import { digest, recordInitials, timestamp } from "./work-items.ts"
 import { currentWork, hideProtected, openWork, revealField, StaleSelection, type Send } from "./work-session.ts"
@@ -16,18 +16,22 @@ export type QueueInput = [page: string, pin: string, id: string, term: string, o
 
 const noProblem: FieldProblem = { code: "enter", field: "", rule: "", low: "", high: "" }
 
-function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem) {
-  return { status, message, receipt, proof, after, problem }
+type Review = { checked: WorkFormAnswer[]; filled: FilledValue[] }
+const noReview: Review = { checked: [], filled: [] }
+
+function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
+  return { status, message, receipt, proof, after, problem, ...review }
 }
 
 type Refused = { code: string; message: string; explanation: string }
 
 const sentence = (text: string) => { const trimmed = text.trim(); return trimmed.charAt(0).toUpperCase() + trimmed.slice(1) + (/[.!?]$/.test(trimmed) ? "" : ".") }
 
-const generic: [RegExp, string][] = [
-  [/^a declared precondition does not hold/i, "This change breaks one of the record’s rules. Your access doesn’t show which one."],
-  [/^the request conflicts with current state/i, "The current record does not permit that change. Refresh and check the evidence."],
-  [/^the request is invalid/i, "Check the values and try again."],
+const generic: [RegExp, string, string][] = [
+  [/^a declared precondition does not hold/i, "This change breaks one of the record’s rules. Your access doesn’t show which one.", "withheld"],
+  [/^the request conflicts with current state/i, "The current record does not permit that change. Refresh and check the evidence.", "withheld"],
+  [/^not found/i, "One of the records you chose can’t be used here. Choose another one.", "invalid"],
+  [/^the request is invalid/i, "Check the values and try again.", "invalid"],
 ]
 
 function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter) {
@@ -38,8 +42,8 @@ function refused({ code, message, explanation }: Refused, adapter?: WorkAdapter)
   if (code === "action.idempotency_conflict" || code === "commit.v2.replay_mismatch")
     return response("stale", "The record changed. Refresh and review the current details.")
   const hidden = /^diagnostic detail is unavailable/i.test(explanation.trim())
-  const plain = hidden ? generic.find(([pattern]) => pattern.test(message.trim())) : undefined
-  if (plain) return response("refused", plain[1])
+  const plain = hidden || !explanation.trim() ? generic.find(([pattern]) => pattern.test(message.trim())) : undefined
+  if (plain) return response(plain[2], plain[1])
   const server = [message, hidden ? "" : explanation].filter(Boolean).map(sentence).join(" ")
   return response("refused", server || "The current record does not permit that change. Refresh and check the evidence.")
 }
@@ -95,7 +99,8 @@ function people(choices: Offer["choices"]) {
 }
 
 const formInputs = (fields: Offer["fields"]) => (fields ?? []).map(field =>
-  ({ ...field, unit: field.unit ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "", options: field.options ?? [] }))
+  ({ ...field, unit: field.unit ?? "", unitFrom: field.unitFrom ?? "", hint: field.hint ?? "", code: field.code ?? "", detail: field.detail ?? "",
+    options: (field.options ?? []).map(option => ({ id: option.id, label: option.label, unit: option.unit ?? "", fills: option.fills ?? [] })) }))
 
 function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   const allowed = offers.filter(o => permit(work, o.action, scope))
@@ -104,7 +109,7 @@ function presented(offers: Offer[], work: Workspace, scope: WorkScope) {
   return allowed.map(o => ({
     id: o.id, label: o.label, consequence: o.consequence, field: o.field ?? "", inputs: formInputs(o.fields), choices: people(o.choices),
     recovery: !!o.recovery, reveal: false, primary: o.id === primary, effects: [...o.effects ?? []], effectSummary: o.effectSummary ?? "",
-    outcomes: o.outcomes ?? [], subject: "",
+    outcomes: o.outcomes ?? [], subject: "", supplied: (o.supplied ?? []).join(", "),
   }))
 }
 
@@ -112,13 +117,16 @@ const facts = (values: Fact[]) => values.map(({ id, label, value }, i) => ({ id:
 const events = (values: WorkEvent[]) => values.map(({ label, value, amount, by, at }, i) =>
   ({ id: String(i), label, value, amount: amount ?? "", by: by ?? "", at: at ?? "" }))
 
+const step = (next = "", nextForm = "") => ({ next, nextForm: next && nextForm })
+
 function assignedStep(row: WorkItem, work: Workspace) {
-  if (work.incomplete) return ""
+  if (work.incomplete) return step()
   const actions = row.offers.filter(o => !o.recovery && !o.optional && permit(work, o.action, "record"))
-  if (actions.length > 2) return actions.length + " actions available"
-  if (actions.length) return actions.map(action => action.label).join(" · ")
-  if (row.intake && permit(work,row.intake.action,"import")) return row.intake.label
-  return work.active.versionedReveal ? row.reveals?.[0]?.label ?? "" : ""
+  if (actions.length > 2) return step(String(actions.length), "count")
+  if (actions.length) return step(actions.map(action => action.label).join(" · "))
+  if (row.intake && permit(work,row.intake.action,"import")) return step(row.intake.label)
+  const hidden = work.active.versionedReveal ? row.reveals?.[0] : undefined
+  return hidden?.subject ? step(hidden.subject, "reveal") : step(hidden?.label)
 }
 
 function summary(row: WorkItem, work: Workspace, detail = false, metric?: string) {
@@ -128,7 +136,7 @@ function summary(row: WorkItem, work: Workspace, detail = false, metric?: string
   const initials = recordInitials(title)
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
   return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
-    owner:owner.replace(/^user:/,""), reason, attention, next:assignedStep(row,work) }
+    owner:owner.replace(/^user:/,""), reason, attention, reference: row.coded ? "" : id, ...assignedStep(row,work) }
 }
 
 async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
@@ -156,10 +164,10 @@ async function recordHistory(work:Workspace,list:WorkList,selected:WorkItem) {
   } catch { return [unavailable] }
 }
 
-async function objectActivity(work: Workspace, type: string, id: string, names: WorkItem["fieldNames"]): Promise<{ activity: ActivityEntry[]; activityState: string }> {
+async function objectActivity(work: Workspace, type: string, id: string, names: WorkItem["fieldNames"], locale: string): Promise<{ activity: ActivityEntry[]; activityState: string }> {
   try {
     const response = await work.request("/v1/objects/" + encodeURIComponent(type) + "/" + encodeURIComponent(id) + "/lineage", {})
-    if (response.ok) return { activity: activityFrom(historyRows(JSON.parse(await response.text()), type, id), [], names), activityState: "ready" }
+    if (response.ok) return { activity: activityFrom(historyRows(JSON.parse(await response.text()), type, id), [], names, locale), activityState: "ready" }
   } catch {}
   return { activity: [], activityState: "unavailable" }
 }
@@ -203,7 +211,7 @@ export async function loadInbox(send: Send, adapters: readonly WorkAdapter[], pi
       if (!own) return failed
       const {work,list} = own
       const records = !work.incomplete && design?.kind === "records" && !!list.records
-      const waiting = list.rows.filter(row => row.attention && assignedStep(row,work))
+      const waiting = list.rows.filter(row => row.attention && assignedStep(row,work).next)
       const rows = work.incomplete ? [] : waiting.slice(0,Math.min(4,size)).map(row => summary(row,work))
       return {id,...(records ? {list} : {}),
         destination:records && !!design?.feed?.inbox && permit(work,work.adapter.namespace + ".create","import"),
@@ -244,7 +252,7 @@ export function queueInput(page: string, pin: string, id: string, raw: unknown):
 
 export function unavailableQueue() {
   return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
-    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "" }
+    count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry("en") }
 }
 
 export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ...args: QueueInput) {
@@ -268,7 +276,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   if (selected && !incomplete && work.active.versionedReveal) {
     for (const [i, field] of (selected.reveals ?? []).entries())
       offers.push({ id: "reveal-" + i, label: field.label, field: "", inputs: [], recovery: false, choices: people([]), reveal: true, effects: [], effectSummary: "",
-        outcomes: [], subject: field.subject ?? "",
+        outcomes: [], subject: field.subject ?? "", supplied: "",
         consequence: "This opens the protected value for this review. Access is recorded.", primary: false })
   }
   const position = matching.findIndex(r => r.id === id)
@@ -284,13 +292,14 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
   const history = selected && design?.history && design.kind === "records" ?
     await recordHistory(work,list,selected) : selected?.history ?? []
   const activity = !selected?.activity ? { activity: [], activityState: "" } : incomplete ? { activity: [], activityState: "unavailable" } :
-    await objectActivity(work,selected.activity,selected.id,selected.fieldNames)
+    await objectActivity(work,selected.activity,selected.id,selected.fieldNames,locale)
   const opened = new Set(offers.map(offer => offer.id))
   const lifecycle = selected?.lifecycle
   const transitions = (lifecycle?.transitions ?? []).map(move => !move.available || opened.has(move.id) ? move :
     { ...move, available: false, reason: incomplete ? "paused" : "unavailable" })
   const reveals = (selected?.reveals ?? []).flatMap((field, i) => opened.has("reveal-" + i) ? [{ id: field.property, label: field.label, value: "reveal-" + i }] : [])
   const result = {
+    days: dayEntry(locale),
     blocks:design?.kind === "records" ? recordBlocks(design,list.records ?? [],incomplete,id) : [],
     sampleImport:work.active.practice && (design?.sourceId ?? page) === "receivables",
     title, accent, incomplete, size, start, end: start + rows.length, count: matching.length, rows,
@@ -334,8 +343,8 @@ function formValue(raw: unknown) {
   return { value: form.value, answers }
 }
 
-async function candidate(work: Workspace, id: string, key: string, rawValue: unknown) {
-  const { value, answers } = formValue(rawValue)
+async function candidate(work: Workspace, id: string, key: string, rawValue: unknown, checking = false) {
+  const { value, answers: entered } = formValue(rawValue)
   const list = await work.adapter.load(work.context)
   const row = id ? list.rows.find(item => item.id === id) : undefined
   if ((id && !row) || work.incomplete) throw Error("Unavailable selection")
@@ -345,13 +354,14 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
       (offer.choices && !offer.choices.some(item => item.id === value))) throw Error("Unavailable input")
   const scope = row ? "record" : "setup"
   if (!permit(work, offer.action, scope)) throw Error("Unavailable action")
-  const command = offer.commandFields ? offer.commandFields(answers) : offer.command(value)
+  const answers = checking && offer.supply ? { ...entered, ...await offer.supply(entered) } : entered
+  const command = offer.commandFields ? await offer.commandFields(answers) : offer.command(value)
   if (command.action !== offer.action) throw Error("Wrong action")
   const binding = work.adapter.bind ? work.adapter.bind(command, scope) : bindCommand(work.page, scope, command)
   const token = await identity(work, command)
   const proof = await digest([current, id, key, token])
   await work.check()
-  return { current, proof, offer, command, token, binding, row }
+  return { current, proof, offer, command, token, binding, row, review: offer.review?.(answers) ?? noReview }
 }
 
 export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
@@ -359,14 +369,14 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
   const locale = formLocale(value)
   try {
     const work = await openWork(send,adapters,page,pin,{detail:id,locale})
-    const { current, proof, offer, command, token } = await candidate(work,id,key,value)
+    const { current, proof, offer, command, token, review } = await candidate(work,id,key,value,true)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
     await work.check()
     if (result.kind === "unknown") return unchecked()
     if (result.kind === "refused") return refused(result, work.adapter)
-    if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof)
-    return response("ready", offer.consequence, "", proof)
+    if (result.replay && !offer.recovery) return response("replay", "Already recorded. Get the original receipt instead of recording it again.", "", proof, "", noProblem, review)
+    return response("ready", offer.consequence, "", proof, "", noProblem, review)
   } catch (error) { return interrupted(error) }
 }
 

@@ -10,6 +10,7 @@ export const receivables = Norn.domain({
 })
 
 const Reference = T.text({ maxBytes: 120 })
+const EventTime = T.option(T.instant())
 const Principal = T.text({ maxBytes: 256 })
 const AmountMinor = T.int({ lo: 0, hi: 10000000000 })
 const PositiveMinor = T.int({ lo: 1, hi: 10000000000 })
@@ -37,7 +38,7 @@ export const Receivable = Norn.object(receivables, {
     selection: Selection,
     selected_credit_code: Reference,
     selected_credit_by: Principal,
-    selected_credit_at: T.instant(),
+    selected_credit_at: EventTime,
   },
   unique: [["order_ref"]],
   invariants: {
@@ -85,7 +86,7 @@ export const BankCredit = Norn.object(receivables, {
     allocated_by: Principal,
     allocated_proposal: Reference,
     allocated_amount_minor: AmountMinor,
-    allocated_at: T.instant(),
+    allocated_at: EventTime,
   },
   unique: [["credit_code"], ["source_system", "source_ref", "source_version"]],
 })
@@ -118,7 +119,7 @@ export const EvidenceRequest = Norn.object(receivables, {
     currency: Currency,
     status: T.enum(["open", "resolved"]),
     resolved_by: Principal,
-    resolved_at: T.instant(),
+    resolved_at: EventTime,
     resolved_reference: Reference,
     resolved_credit_code: Reference,
   },
@@ -143,7 +144,7 @@ export const AllocationProposal = Norn.object(receivables, {
     expires_on: T.date(),
     status: T.enum(["pending", "approved", "declined", "applied"]),
     reviewer: Principal,
-    decided_at: T.instant(),
+    decided_at: EventTime,
     decision_reason: Reference,
     order_amount_minor: PositiveMinor,
     order_received_minor: AmountMinor,
@@ -199,7 +200,7 @@ export const openReceivable = Norn.action(receivables, {
       selection: 0,
       selected_credit_code: "",
       selected_credit_by: "",
-      selected_credit_at: ctx.now,
+      selected_credit_at: null,
     } },
   }),
 })
@@ -246,7 +247,7 @@ export const requestEvidence = Norn.action(receivables, {
       requested_at: ctx.now,
       reason: ctx.input.reason,
       resolved_by: "",
-      resolved_at: ctx.now,
+      resolved_at: null,
       resolved_reference: "",
       resolved_credit_code: "",
       customer: ctx.receivable.customer,
@@ -325,7 +326,7 @@ export const recordCredit = Norn.action(receivables, {
         allocated_by: "",
         allocated_proposal: "",
         allocated_amount_minor: 0,
-        allocated_at: ctx.now,
+        allocated_at: null,
       },
       source: {
         id: ctx.input.source_ref,
@@ -390,7 +391,7 @@ export const correctCredit = Norn.action(receivables, {
         allocated_by: "",
         allocated_proposal: "",
         allocated_amount_minor: 0,
-        allocated_at: ctx.now,
+        allocated_at: null,
       },
     },
   }),
@@ -459,7 +460,7 @@ export const proposeAllocation = Norn.action(receivables, {
       expires_on: ctx.input.expires_on,
       status: "pending",
       reviewer: "",
-      decided_at: ctx.now,
+      decided_at: null,
       decision_reason: "",
       order_amount_minor: ctx.receivable.amount_minor,
       order_received_minor: ctx.receivable.received_minor,

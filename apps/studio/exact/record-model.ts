@@ -19,6 +19,28 @@ export function formatMoney(value: string, currency: string): string {
 
 export const formatBoolean = (value: boolean) => value ? "Yes" : "No"
 
+const english = (locale: string) => /^en(-|$)/i.test(locale)
+const turned = (text: string, locale: string) => /^(ar|fa|he|ur)(-|$)/i.test(locale) ? "\u2067" + text + "\u2069" : text
+
+function localDay(value: string, locale: string): string {
+  if (english(locale)) return formatDate(value)
+  const day = new Date(value + "T00:00:00Z")
+  return formatDate(value) === value || !Number.isFinite(day.getTime()) ? value
+    : new Intl.DateTimeFormat(locale + "-u-ca-gregory-nu-latn", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }).format(day)
+}
+
+export const localDate = (value: string, locale = "en") => {
+  const text = localDay(value, locale)
+  return text === value ? value : turned(text, locale)
+}
+
+export function localInstant(value: string, locale = "en") {
+  const text = formatInstant(value)
+  if (english(locale) || text === value) return text
+  const day = localDay(value.slice(0, 10), locale)
+  return turned(day + " · " + text.slice(text.indexOf(", ") + 2), locale)
+}
+
 export function formatDate(value: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   const month = match ? months[Number(match[2]) - 1] : undefined

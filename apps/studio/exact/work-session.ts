@@ -326,7 +326,7 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   }
   let incomplete = false, hideAt = 0
   const context: WorkContext = {
-    actor: active.actor, roles: active.roles, practice: active.practice,
+    actor: active.actor, roles: active.roles, practice: active.practice, locale,
     ...(active.assignees ? {assignees:active.assignees} : {}),
     ...(active.clock ? {clock:active.clock} : {}),
     people: async action => {
