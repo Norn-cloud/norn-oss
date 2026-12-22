@@ -141,7 +141,7 @@ fn turned(words: string, rtl: bool): string = rtl and words != "" ? "\u2067" + w
 fn seatOf(d: ScheduleDay): ScheduleSeat = ScheduleSeat(col=d.col, counted=d.counted, have=d.have, need=d.need, short=d.short)
 fn changeWord(change: string): string = change == "new" ? t("New") : change == "moved" ? t("Moved") : change == "was" ? t("Before") : ""
 fn changeIcon(change: string): string = change == "new" ? "plus" : change == "moved" ? "mapper" : "history"
-fn blockWord(b: ScheduleBlock): string = [b.label, b.hours, lengthWord(b.minutes), changeWord(b.change), b.locked ? t("Locked") : "", b.problem].filter(part => part != "").join(", ")
+fn blockWord(b: ScheduleBlock): string = [b.label, b.hours, lengthWord(b.minutes), changeWord(b.change), b.locked ? t("Locked") : "", b.problem].filter(part => part != "").join(t(", "))
 fn stuckWord(b: ScheduleBlock): string = match first(b.move) { case some(m) => (m.available ? "" : moveReason(m.reason)), case none => (b.locked ? t("Locked, so it can’t be moved.") : t("This can’t be moved.")) }
 fn stuckNote(b: ScheduleBlock, moves: bool): string = !moves or b.change == "was" ? "" : stuckWord(b)
 fn movable(b: ScheduleBlock): bool = b.move.filter(m => m.available).length > 0
@@ -202,7 +202,7 @@ component Schedule
   derive stopTitle = said != "" ? said : match first(sent) { case some(s) => moveSaid(s, schedule), case none => "" }
   derive stopWhy = said != "" ? why : answer.text
   derive aimed = refused ? `${tid}-refusal` : match first(landing) { case some(s) => `${tid}-cell-${s.row}-${single ? 0 : floor((s.start - schedule.low) / 86400000)}`, case none => spot }
-  derive aimWord = match first(landing) { case some(s) => (isStart(s) ? (keyed ? `${s.block.label}. ${t("Picked up. Arrows choose the place, Space drops, Escape cancels.")}` : "") : [`${rowName(schedule.rows, s.row)}, ${dayName(schedule.days, (single ? 0 : floor((s.start - schedule.low) / 86400000)))}`, s.other != "" ? `${t("Swap with")} ${s.otherLabel}` : "", cellsAt(schedule.rows, s.row, (single ? 0 : floor((s.start - schedule.low) / 86400000))).map(c => c.stop).join("")].filter(part => part != "").join(". ")), case none => "" }
+  derive aimWord = match first(landing) { case some(s) => (isStart(s) ? (keyed ? `${s.block.label}. ${t("Picked up. Arrows choose the place, Space drops, Escape cancels.")}` : "") : [rowName(schedule.rows, s.row), dayName(schedule.days, (single ? 0 : floor((s.start - schedule.low) / 86400000))), s.other != "" ? `${t("Swap with")} ${s.otherLabel}` : "", cellsAt(schedule.rows, s.row, (single ? 0 : floor((s.start - schedule.low) / 86400000))).map(c => c.stop).join("")].filter(part => part != "").join(". ")), case none => "" }
   derive counts = schedule.days.filter(d => d.counted).length > 0
   derive head = single ? 48 : counts ? 80 : 48
   derive band = floor(offset / 200) * 200
@@ -216,6 +216,7 @@ component Schedule
   derive phoneAt = phoneCol >= 0 and phoneCol < schedule.span ? phoneCol : max(0, schedule.todayCol)
   derive ghost = refused ? "" : match first(ghosts) { case some(g) => g.block.id, case none => "" }
   derive askedBlock = placed.filter(b => b.id == asked)
+  derive arrived = !compact or sentId == "" or checking or refused ? [] : placed.filter(b => b.id == sentId and sent.filter(s => s.row == b.row and s.start == b.start).length > 0)
   action send(kind: string, id: string, row: string, start: string, end: string, step: string)
     act(ScheduleEvent(kind=kind, id=id, row=row, start=start, end=end, from=schedule.from, days=schedule.span, step=step, other=""))
   action range(from: string, days: number)
@@ -223,6 +224,7 @@ component Schedule
     seen = true
     asked = ""
     at = ""
+    sentId = ""
     phoneCol = -1
     act(ScheduleEvent(kind="range", id="", row="", start="", end="", from=from, days=days, step="", other=""))
   action spanned(id: string)
@@ -249,6 +251,14 @@ component Schedule
     change(choose)
   task shows when refused and compact key=notice
     change(settle)
+  action arrive
+    match first(arrived.filter(b => b.col == phoneAt))
+      case some(b)
+        focus(`${tid}-ask-${b.id}`)
+      case none
+        focus(`${tid}-day-trigger`)
+  task arrives when arrived.length > 0 key=sentId
+    change(arrive)
   action open(b: ScheduleBlock)
     at = b.id
     said = ""
@@ -545,11 +555,11 @@ component Schedule
                     row gap="space.xs" align-items="center" flex-shrink=0 max-width="100%"
                       text f.label font="type.meta" color="ink.primary" overflow-wrap="anywhere"
                       ScheduleNeedLine(seat=c, brief=false, tid=`${tid}-shift-${f.id}`)
-          column role="list" aria-label=`${label}, ${dayName(schedule.days, phoneAt)}` flex="1 1 auto" min-height=0 min-width=0 overflow-y="auto" border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" testId=`${tid}-list`
+          column role="list" aria-label=[label, dayName(schedule.days, phoneAt)].join(t(", ")) flex="1 1 auto" min-height=0 min-width=0 overflow-y="auto" border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" testId=`${tid}-list`
             for r in schedule.rows key=r.id
               ScheduleDayRow(person=r, blocks=r.cells.slice(phoneAt, phoneAt + 1).map(c => c.blocks).flat(), closed=r.cells.slice(phoneAt, phoneAt + 1).map(c => c.closed).join(""), selected=selected, ghost=ghost, stopped=(match first(stops) { case some(s) => s.block.id, case none => "" }), title=stopTitle, reason=stopWhy, dismiss=dismiss, moves=schedule.moves, adds=schedule.adds, locks=schedule.locks, lock=lock, col=phoneAt, open=open, ask=ask, add=add, tid=tid)
         else
-          view id=`${tid}-port` role="listbox" tabindex=0 aria-label=`${label}, ${schedule.title}` aria-activedescendant=(schedule.rows.length > 0 ? spot : "") aria-busy=checking key=pressed scroll=moved focusin=entered focusout=exited position="relative" flex="0 1 auto" min-height=0 min-width=0 overflow="auto" scroll-padding-top=`${head}px` scroll-padding-bottom=`${schedule.shifts.length * 36}px` scroll-padding-left=(rtl ? "0px" : "schedule.name") scroll-padding-right=(rtl ? "schedule.name" : "0px") border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" testId=`${tid}-port`
+          view id=`${tid}-port` role="listbox" tabindex=0 aria-label=[label, schedule.title].join(t(", ")) aria-activedescendant=(schedule.rows.length > 0 ? spot : "") aria-busy=checking key=pressed scroll=moved focusin=entered focusout=exited position="relative" flex="0 1 auto" min-height=0 min-width=0 overflow="auto" scroll-padding-top=`${head}px` scroll-padding-bottom=`${schedule.shifts.length * 36}px` scroll-padding-left=(rtl ? "0px" : "schedule.name") scroll-padding-right=(rtl ? "schedule.name" : "0px") border-radius="radius.panel" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" testId=`${tid}-port`
             :focus-visible
               outline="focus.ring solid rail.focus" outline-offset=0
             column min-width=`${176 + (single ? 720 : schedule.span * 104)}px`
@@ -569,7 +579,7 @@ component Schedule
                       text k.label position="absolute" bottom="space.sm" inset-inline-start=`${k.x}%` padding-inline-start="space.xs" font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
                 else
                   for d in schedule.days key=d.day
-                    column flex="1 1 0px" min-width=0 box-sizing="border-box" padding="space.sm space.md" gap="focus.ring" border-left-width=(rtl ? "0px" : "space.hair") border-left-style="solid" border-left-color="line.hairline" border-right-width=(rtl ? "space.hair" : "0px") border-right-style="solid" border-right-color="line.hairline" aria-label=[d.full, d.counted ? `${filledWord(schedule)} ${needWord(seatOf(d))}` : "", shortWord(seatOf(d))].filter(part => part != "").join(", ") testId=`${tid}-day-${d.day}`
+                    column flex="1 1 0px" min-width=0 box-sizing="border-box" padding="space.sm space.md" gap="focus.ring" border-left-width=(rtl ? "0px" : "space.hair") border-left-style="solid" border-left-color="line.hairline" border-right-width=(rtl ? "space.hair" : "0px") border-right-style="solid" border-right-color="line.hairline" aria-label=[d.full, d.counted ? `${filledWord(schedule)} ${needWord(seatOf(d))}` : "", shortWord(seatOf(d))].filter(part => part != "").join(t(", ")) testId=`${tid}-day-${d.day}`
                       row gap="space.xs" align-items="center" min-width=0 min-height="size.line"
                         text d.name font="type.meta" color="ink.muted" white-space="nowrap"
                         row min-width="size.line" height="size.line" align-items="center" justify-content="center" border-radius="radius.pill" background-color=(d.today ? "action.fill" : "transparent")
@@ -577,11 +587,11 @@ component Schedule
                       ScheduleNeedLine(seat=seatOf(d), brief=false, tid=`${tid}-need-${d.day}`)
               column id=`${tid}-body` position="relative" min-width=0 box-sizing="border-box" min-height=`${max(schedule.height, floorAt)}px` padding-top=`${lead}px` testId=`${tid}-body`
                 for r in shown key=r.id
-                  row role="group" aria-label=[r.label, totalWord(r), overWord(r)].filter(part => part != "").join(", ") height=`${r.h}px` flex-shrink=0 box-sizing="border-box" min-width=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" testId=`${tid}-row-${r.id}`
+                  row role="group" aria-label=[r.label, totalWord(r), overWord(r)].filter(part => part != "").join(t(", ")) height=`${r.h}px` flex-shrink=0 box-sizing="border-box" min-width=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" testId=`${tid}-row-${r.id}`
                     ScheduleName(person=r, tid=tid)
                     if single
                       for c in r.cells key=c.col
-                        view id=`${tid}-cell-${r.at}-0` role="option" aria-selected=false aria-label=[r.label, (c.closed != "" ? c.closed : c.blocks.length == 0 ? t("Nothing here") : "")].filter(part => part != "").join(", ") press=touch(r.at, 0) tabindex=-1 position="relative" flex=1 min-width=0 background-color=(c.closed != "" or lifted and c.stop != "" ? "surface.well" : c.weekend ? "surface.subtle" : "transparent") box-shadow=(inside and spot == `${tid}-cell-${r.at}-0` ? "shadow.focus" : "none") testId=`${tid}-cell-${r.id}-0`
+                        view id=`${tid}-cell-${r.at}-0` role="option" aria-selected=false aria-label=[r.label, (c.closed != "" ? c.closed : c.blocks.length == 0 ? t("Nothing here") : "")].filter(part => part != "").join(t(", ")) press=touch(r.at, 0) tabindex=-1 position="relative" flex=1 min-width=0 background-color=(c.closed != "" or lifted and c.stop != "" ? "surface.well" : c.weekend ? "surface.subtle" : "transparent") box-shadow=(inside and spot == `${tid}-cell-${r.at}-0` ? "shadow.focus" : "none") testId=`${tid}-cell-${r.id}-0`
                           for k in schedule.ticks key=k.label
                             view position="absolute" top=0 bottom=0 inset-inline-start=`${k.x}%` width="space.hair" background-color="line.hairline" aria-hidden=true
                           if c.closed != ""
@@ -590,7 +600,7 @@ component Schedule
                             ScheduleChip(block=b, single=true, moves=schedule.moves, person=r.label, chosen=(selected == b.id), marked=(inside and at == b.id), lifted=(ghost == b.id), open=press, grab=grab, carry=carry, release=release, tid=tid)
                     else
                       for c in r.cells key=c.col
-                        column id=`${tid}-cell-${r.at}-${c.col}` role=(c.blocks.length == 0 ? "option" : "presentation") aria-selected=false aria-label=[r.label, dayName(schedule.days, c.col), (c.closed != "" ? c.closed : t("Nothing here"))].join(", ") press=touch(r.at, c.col) tabindex=-1 flex="1 1 0px" min-width=0 box-sizing="border-box" padding="space.xs" gap="space.xs" border-left-width=(rtl ? "0px" : "space.hair") border-left-style="solid" border-left-color="line.hairline" border-right-width=(rtl ? "space.hair" : "0px") border-right-style="solid" border-right-color="line.hairline" background-color=(c.closed != "" or lifted and c.stop != "" ? "surface.well" : c.weekend ? "surface.subtle" : "transparent") box-shadow=(inside and spot == `${tid}-cell-${r.at}-${c.col}` ? "shadow.focus" : "none") testId=`${tid}-cell-${r.id}-${c.col}`
+                        column id=`${tid}-cell-${r.at}-${c.col}` role=(c.blocks.length == 0 ? "option" : "presentation") aria-selected=false aria-label=[r.label, dayName(schedule.days, c.col), (c.closed != "" ? c.closed : t("Nothing here"))].join(t(", ")) press=touch(r.at, c.col) tabindex=-1 flex="1 1 0px" min-width=0 box-sizing="border-box" padding="space.xs" gap="space.xs" border-left-width=(rtl ? "0px" : "space.hair") border-left-style="solid" border-left-color="line.hairline" border-right-width=(rtl ? "space.hair" : "0px") border-right-style="solid" border-right-color="line.hairline" background-color=(c.closed != "" or lifted and c.stop != "" ? "surface.well" : c.weekend ? "surface.subtle" : "transparent") box-shadow=(inside and spot == `${tid}-cell-${r.at}-${c.col}` ? "shadow.focus" : "none") testId=`${tid}-cell-${r.id}-${c.col}`
                           for b in c.blocks key=b.id
                             ScheduleChip(block=b, single=false, moves=schedule.moves, person=r.label, chosen=(selected == b.id), marked=(inside and at == b.id), lifted=(ghost == b.id), open=press, grab=grab, carry=carry, release=release, tid=tid)
                           if c.closed != "" and c.blocks.length == 0
@@ -648,7 +658,7 @@ component ScheduleNeedLine
     tid: string
   view
     if seat.counted
-      row gap="space.xs" align-items="center" flex-wrap="wrap" min-width=0 flex-shrink=0 role="group" aria-label=[needWord(seat), shortWord(seat)].filter(part => part != "").join(", ") title=(brief ? shortWord(seat) : "") testId=tid
+      row gap="space.xs" align-items="center" flex-wrap="wrap" min-width=0 flex-shrink=0 role="group" aria-label=[needWord(seat), shortWord(seat)].filter(part => part != "").join(t(", ")) title=(brief ? shortWord(seat) : "") testId=tid
         text needWord(seat) font=(brief and seat.short > 0 ? "type.label" : "type.meta") color=(brief and seat.short > 0 ? "ink.rose" : "ink.muted") font-variant-numeric="tabular-nums" white-space="nowrap"
         if seat.short > 0
           row gap="focus.ring" align-items="center" flex-shrink=0
@@ -664,7 +674,7 @@ component ScheduleName
     row position="sticky" inset-inline-start=0 z-index=2 width="schedule.name" flex-shrink=0 box-sizing="border-box" gap="space.md" align-items="center" padding="0 space.lg" min-width=0 background-color="surface.island"
       Identity(mark=person.mark)
       column flex=1 min-width=0
-        text person.label font="type.row" color="ink.primary" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=[person.label, person.detail].filter(part => part != "").join(", ")
+        text person.label font="type.row" color="ink.primary" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=[person.label, person.detail].filter(part => part != "").join(t(", "))
         text totalWord(person) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" testId=`${tid}-total-${person.id}`
         if overWord(person) != ""
           text overWord(person) font="type.label" color=overInk(person) font-variant-numeric="tabular-nums" white-space="nowrap"
@@ -684,7 +694,7 @@ component ScheduleChip
     release: action
     tid: string
   view
-    row id=`${tid}-block-${block.id}` role="option" aria-selected=chosen aria-label=[person, blockWord(block), stuckNote(block, moves)].filter(part => part != "").join(", ") title=[blockWord(block), stuckNote(block, moves)].filter(part => part != "").join(", ") press=open(block) pointerdown=grab(block) pointermove=carry pointerup=release(true) pointercancel=release(false) tabindex=-1 position=(single ? "absolute" : "relative") top=(single ? `${4 + 48 * block.line}px` : "auto") inset-inline-start=(single ? `${block.x}%` : "auto") width=(single ? `${block.width}%` : "100%") height="schedule.shift" flex-shrink=0 box-sizing="border-box" min-width=0 overflow="hidden" border-radius="radius.row" border-width="space.hair" border-style=(block.change != "" ? "dashed" : "solid") border-color=(block.problem != "" ? "viz.rose" : chosen ? "ink.primary" : block.change != "" ? identityFill(block.tone) : "transparent") background-color=(block.change == "was" ? "transparent" : identitySoft(block.tone)) box-shadow=(marked ? "shadow.focus" : "none") opacity=(lifted ? 0.4 : 1) cursor=(movable(block) ? "grab" : "pointer") user-select="none" testId=`${tid}-block-${block.id}`
+    row id=`${tid}-block-${block.id}` role="option" aria-selected=chosen aria-label=[person, blockWord(block), stuckNote(block, moves)].filter(part => part != "").join(t(", ")) title=[blockWord(block), stuckNote(block, moves)].filter(part => part != "").join(t(", ")) press=open(block) pointerdown=grab(block) pointermove=carry pointerup=release(true) pointercancel=release(false) tabindex=-1 position=(single ? "absolute" : "relative") top=(single ? `${4 + 48 * block.line}px` : "auto") inset-inline-start=(single ? `${block.x}%` : "auto") width=(single ? `${block.width}%` : "100%") height="schedule.shift" flex-shrink=0 box-sizing="border-box" min-width=0 overflow="hidden" border-radius="radius.row" border-width="space.hair" border-style=(block.change != "" ? "dashed" : "solid") border-color=(block.problem != "" ? "viz.rose" : chosen ? "ink.primary" : block.change != "" ? identityFill(block.tone) : "transparent") background-color=(block.change == "was" ? "transparent" : identitySoft(block.tone)) box-shadow=(marked ? "shadow.focus" : "none") opacity=(lifted ? 0.4 : 1) cursor=(movable(block) ? "grab" : "pointer") user-select="none" testId=`${tid}-block-${block.id}`
       view width="space.xs" flex-shrink=0 background-color=identityFill(block.tone) aria-hidden=true
       column flex=1 min-width=0 justify-content="center" padding="0 space.sm"
         row gap="space.xs" align-items="center" min-width=0
@@ -793,7 +803,7 @@ component ScheduleDayRow
             image glyph("plus") class=IconControl aria-hidden=true
       for b in blocks key=b.id
         row gap="space.sm" align-items="center" min-width=0
-          button press=open(b) aria-label=[person.label, blockWord(b), stuckNote(b, moves)].filter(part => part != "").join(", ") aria-current=(selected == b.id ? "true" : "false") display="flex" align-items="stretch" flex=1 min-width=0 min-height="segment.compact" box-sizing="border-box" padding=0 overflow="hidden" border-radius="radius.row" border-width="space.hair" border-style=(b.change != "" ? "dashed" : "solid") border-color=(b.problem != "" ? "viz.rose" : selected == b.id ? "ink.primary" : b.change != "" ? identityFill(b.tone) : "transparent") background-color=(b.change == "was" ? "transparent" : identitySoft(b.tone)) opacity=(ghost == b.id ? 0.4 : 1) cursor="pointer" text-align="start" testId=`${tid}-open-${b.id}`
+          button press=open(b) aria-label=[person.label, blockWord(b), stuckNote(b, moves)].filter(part => part != "").join(t(", ")) aria-current=(selected == b.id ? "true" : "false") display="flex" align-items="stretch" flex=1 min-width=0 min-height="segment.compact" box-sizing="border-box" padding=0 overflow="hidden" border-radius="radius.row" border-width="space.hair" border-style=(b.change != "" ? "dashed" : "solid") border-color=(b.problem != "" ? "viz.rose" : selected == b.id ? "ink.primary" : b.change != "" ? identityFill(b.tone) : "transparent") background-color=(b.change == "was" ? "transparent" : identitySoft(b.tone)) opacity=(ghost == b.id ? 0.4 : 1) cursor="pointer" text-align="start" testId=`${tid}-open-${b.id}`
             :focus-visible
               outline="focus.ring solid rail.focus" outline-offset=0
             view width="space.xs" flex-shrink=0 background-color=identityFill(b.tone) aria-hidden=true
@@ -805,10 +815,10 @@ component ScheduleDayRow
               if stuckNote(b, moves) != ""
                 text stuckNote(b, moves) font="type.meta" color="ink.muted" overflow-wrap="anywhere" testId=`${tid}-stuck-${b.id}`
           if movable(b)
-            button id=`${tid}-ask-${b.id}` class=PillAction press=ask(b) aria-label=`${t("Move")} ${b.label}, ${person.label}` testId=`${tid}-ask-${b.id}`
+            button id=`${tid}-ask-${b.id}` class=PillAction press=ask(b) aria-label=`${t("Move")} ${b.label}${t(", ")}${person.label}` testId=`${tid}-ask-${b.id}`
               text t("Move")
           if locks and b.change != "was"
-            button class=PillAction press=lock(b) aria-label=`${b.locked ? t("Unlock") : t("Lock")} ${b.label}, ${person.label}` title=(b.locked ? t("Unlock") : t("Lock")) testId=`${tid}-lock-${b.id}`
+            button class=PillAction press=lock(b) aria-label=`${b.locked ? t("Unlock") : t("Lock")} ${b.label}${t(", ")}${person.label}` title=(b.locked ? t("Unlock") : t("Lock")) testId=`${tid}-lock-${b.id}`
               image glyph("lock") class=IconControl color=(b.locked ? "ink.primary" : "ink.faint") aria-hidden=true
         if stopped == b.id
           ScheduleRefusal(title=title, reason=reason, dismiss=dismiss, tid=tid)
