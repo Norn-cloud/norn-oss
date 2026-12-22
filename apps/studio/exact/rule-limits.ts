@@ -4,7 +4,7 @@ type Dict = Record<string, unknown>
 export type Leaf = { input: string } | { binding: string; property: string } | { value: number | string }
 export type Sum = Leaf | { op: "add" | "sub" | "mul"; left: Sum; right: Sum }
 export type RuleLimit = { code: string; value: Sum; bound: Sum; shift: -1 | 0 | 1; most: boolean; held?: true; field: { type: string; property: string } | null }
-export type SavedValue = { binding: string; property: string; input: string; value: string | number | boolean | null; calculated: boolean }
+export type SavedValue = { binding: string; property: string; input: string; value: string | number | boolean | null; calculated: boolean; sum?: Sum }
 export type LimitText = { kind: string; name: string; value: string; bound: string; field: string; pass: string }
 export type ChangeText = { key: string; label: string; before: string; after: string }
 export type Values = (binding: string) => Readonly<Dict> | undefined
@@ -65,6 +65,65 @@ export function limitsOf(code: string, rule: unknown, types: ReadonlyMap<string,
   }
   visit(program.result, true, 0)
   return found
+}
+
+export type FieldRule = { op: "add" | "sub" | "mul"; left: string; right: string }
+export type SavingAction = { id: string; saved: readonly SavedValue[]; makes: readonly SavedValue[]; bindings: readonly { name: string; objectType: string }[] }
+
+const terms = (rule: Pick<FieldRule, "op" | "left" | "right">) => rule.op + ":" + (rule.op === "sub" ? [rule.left, rule.right] : [rule.left, rule.right].sort()).join("|")
+
+export const unchanged = ({ binding, property, sum }: SavedValue) => !!sum && "binding" in sum && sum.binding === binding && sum.property === property
+
+export function fieldRule(actions: readonly SavingAction[], type: string, field: string): FieldRule | undefined {
+  const saves = actions.flatMap(action => action.bindings.filter(binding => binding.objectType === type).map(({ name }) => ({ name,
+    saved: [...action.saved, ...action.makes].filter(item => item.binding === name && !unchanged(item)) })))
+  const rules = saves.flatMap(({ name, saved }) => {
+    const own = saved.find(item => item.property === field)
+    if (!own) return []
+    if (!own.sum || !("op" in own.sum)) return [undefined]
+    const [left, right] = [own.sum.left, own.sum.right].map(leaf => "input" in leaf ? saved.find(item => item.input === leaf.input)?.property
+      : "binding" in leaf && leaf.binding === name && !saved.some(item => item.property === leaf.property) ? leaf.property : undefined)
+    return [left && right && left !== field && right !== field ? { op: own.sum.op, left, right } : undefined]
+  })
+  const [first] = rules
+  if (!first || rules.some(rule => !rule || terms(rule) !== terms(first))) return undefined
+  if (saves.some(({ saved }) => saved.some(item => item.property === first.left || item.property === first.right) && !saved.some(item => item.property === field))) return undefined
+  return first
+}
+
+const zero: Exact = { steps: 0n, scale: 0 }
+const same = (a: Exact | undefined, b: Exact | undefined) => !!a && !!b && at(a, Math.max(a.scale, b.scale)) === at(b, Math.max(a.scale, b.scale))
+
+function worked(op: FieldRule["op"], left: Exact, right: Exact): Exact {
+  if (op === "mul") return { steps: left.steps * right.steps, scale: left.scale + right.scale }
+  const scale = Math.max(left.scale, right.scale), [a, b] = [at(left, scale), at(right, scale)]
+  return { steps: op === "add" ? a + b : a - b, scale }
+}
+
+export type AddedRule = { action: string; type: string; property: string; when: { property: string; is: string } | null }
+type AddingAction = SavingAction & { moves: readonly { binding: string; property: string; to: string }[] }
+
+export function addedRule(actions: readonly AddingAction[], type: string, field: string): AddedRule | undefined {
+  const rules = actions.flatMap(action => action.bindings.filter(binding => binding.objectType === type).flatMap(({ name }): (AddedRule | undefined)[] => {
+    const own = [...action.saved, ...action.makes].find(item => item.binding === name && item.property === field)
+    if (!own || unchanged(own) || (action.makes.includes(own) && same(exactOf(own.value), zero))) return []
+    if (!own.sum || !("op" in own.sum) || own.sum.op !== "add") return [undefined]
+    const { left, right } = own.sum, kept = (leaf: Sum) => "binding" in leaf && leaf.binding === name && leaf.property === field
+    const added = kept(left) ? right : kept(right) ? left : undefined
+    const from = added && "binding" in added && added.binding !== name ? action.bindings.find(binding => binding.name === added.binding) : undefined
+    const move = from && action.moves.find(item => item.binding === from.name)
+    return [from && added && "property" in added ? { action: action.id, type: from.objectType, property: added.property, when: move ? { property: move.property, is: move.to } : null } : undefined]
+  }))
+  return rules.length === 1 ? rules[0] : undefined
+}
+
+export function addsUp(value: unknown, parts: readonly unknown[]): boolean {
+  return same(exactOf(value), parts.map(exactOf).reduce((sum, part) => sum && part && worked("add", sum, part), zero))
+}
+
+export function followsRule(rule: FieldRule, field: string, values: Readonly<Dict>): boolean {
+  const [left, right] = [exactOf(values[rule.left]), exactOf(values[rule.right])]
+  return same(exactOf(values[field]), left && right && worked(rule.op, left, right))
 }
 
 export function savedValue(binding: string, property: string, rule: unknown, types: ReadonlyMap<string, string>): { saved: SavedValue; sum: Sum | null } {

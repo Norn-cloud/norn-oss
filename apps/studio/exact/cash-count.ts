@@ -191,11 +191,11 @@ function item(account: Row, counts: Row[], reviews: Row[], variances: Row[], con
     : review?.values.outcome === "passed" ? "Count matches opening float" : "Recorded"
   const varianceTone = difference === undefined ? undefined : difference === 0n ? "emerald" as const : "rose" as const
   const differenceLabel = recorded !== undefined ? "Recorded variance" : "Calculated difference"
-  const shiftFact = shift > 0 ? [{ id: "shift", label: "Shift", value: String(shift) }] : []
+  const shiftFact = shift > 0 ? [{ id: "shift", label: "Shift", value: String(shift), from: { how: "same" as const, fields: ["shift_number"] } }] : []
   const facts: Fact[] = [
-    { id: "currency", label: "Currency", value: currency },
+    { id: "currency", label: "Currency", value: currency, from: { how: "same", fields: ["currency"] } },
     ...shiftFact,
-    { id: "cashier", label: "Assigned cashier", value: person(cashier, context) || "Unassigned" },
+    { id: "cashier", label: "Assigned cashier", value: person(cashier, context) || "Unassigned", from: { how: "same", fields: ["assigned_cashier_id"] } },
     ...(expected !== undefined ? [{ id: "expected", label: "Opening float", value: money(expected, currency), reading: "Till · shift " + shift }] : []),
     ...(observed !== undefined ? [{ id: "counted", label: "Count submitted", value: money(observed, currency), reading: "Cash count · shift " + shift }] : []),
     ...(difference !== undefined ? [{ id: "variance", label: differenceLabel, value: money(difference, currency, true),

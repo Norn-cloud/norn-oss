@@ -8,7 +8,7 @@ import { apart, formatNumber, happened, localDate, localDayOf, took } from "./re
 export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, others: 3, notable: 10, events: 3, lines: 5, more: 45 } as const
 
 export type DetailStep = { id: string; label: string; state: "done" | "current" | "upcoming" | "stopped"; by: string; initials: string; at: string }
-export type DetailFact = { id: string; label: string; value: string; icon: string; initials: string; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
+export type DetailFact = { id: string; explained: boolean; label: string; value: string; icon: string; initials: string; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
   linkType: string; linkId: string; trend: TrendData; rise: string; from: string; notable: boolean; late: number }
 export type DetailOnward = { id: string; label: string; page: string; record: string }
 export type DetailLine = { id: string; title: string; code: string; status: string; tone: string; note: string; late: number; amount: string }
@@ -17,7 +17,7 @@ export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailVisual = "" | "limit" | "part" | "pair" | "locked" | "dates" | "steps"
 export type DetailTurn = "" | "decide" | "mine" | "other" | "done" | "told"
 export type DetailLayers = {
-  icon: string; kind: string; turn: DetailTurn; step: string; lead: string; leadLabel: string; visual: DetailVisual; label: string; other: string
+  icon: string; kind: string; turn: DetailTurn; step: string; lead: string; leadLabel: string; leadField: string; figureField: string; visual: DetailVisual; label: string; other: string
   limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines; others: DetailLines
 }
 
@@ -121,11 +121,9 @@ export function traceEvents(row: CellRow, traces: readonly Trace[], rows: (type:
   }).sort((a, b) => Date.parse(b.at || "1970-01-01") - Date.parse(a.at || "1970-01-01"))
 }
 
-export function detailSteps(object: GeneratedObject, state: string, events: readonly TraceEvent[], word: (state: string) => string, locale: string): DetailStep[] {
+export function detailSteps(object: GeneratedObject, state: string, events: readonly TraceEvent[], word: (state: string) => string, locale: string, stopped: boolean): DetailStep[] {
   const route = walked(object.path, state), at = route.indexOf(state)
   if (at < 0) return []
-  const tones = object.fields.find(field => field.key === object.path?.property)?.tones ?? {}
-  const stopped = tones[state] === "critical"
   return route.map((id, i) => {
     const event = i <= at ? events.find(item => item.to === id) : undefined
     return { id, label: word(id), state: i < at ? "done" : i > at ? "upcoming" : stopped ? "stopped" : i === route.length - 1 ? "done" : "current",

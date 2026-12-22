@@ -163,10 +163,10 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
   const { titleField, summaryField } = recordDisplayFields(app,fields)
   const detailFields = [titleField, ...(summaryField ? [summaryField] : []),
     ...fields.filter(field => field.key !== titleField.key && field.key !== summaryField?.key)]
-  const facts: Fact[] = detailFields.map(field => ({ label: field.label, value: displayValue(field, row.values[field.key]) || "—" }))
-  facts.push({ label: "Created by", value: actor(row.values.created_by) || "Unknown" },
-    { label: "Last updated by", value: actor(row.values.updated_by) || "Unknown" },
-    { label: "Revision", value: typeof row.values.revision === "number" ? formatNumber(row.values.revision) : "—" })
+  const facts: Fact[] = detailFields.map(field => ({ label: field.label, value: displayValue(field, row.values[field.key]) || "—", from: { how: "same", fields: [field.key] } }))
+  facts.push({ label: "Created by", value: actor(row.values.created_by) || "Unknown", from: { how: "same", fields: ["created_by"] } },
+    { label: "Last updated by", value: actor(row.values.updated_by) || "Unknown", from: { how: "same", fields: ["updated_by"] } },
+    { label: "Revision", value: typeof row.values.revision === "number" ? formatNumber(row.values.revision) : "—", from: { how: "same", fields: ["revision"] } })
   const offers: Offer[] = []
   const editing = app.model.roles.some(role => role.edit && context.roles.includes(modelRole(app, role.key)))
   const edit = editing && stage === app.model.initial ? editOffer(app, row, context) : undefined
@@ -198,7 +198,7 @@ function recordItem(app: AppDesign, fields: AppField[], row: { id: string; versi
     (optionalOffers.length ? "Optional actions are available." : taskSteps.length ? "Waiting for the next person." :
       stageSteps.length ? "Optional actions may be available to another person." : "Workflow complete.")
   return {
-    id: row.id, version: row.version, title, amount, amountLabel: amount && summaryField ? summaryField.label : "", status: stageLabel(stage),
+    id: row.id, version: row.version, title, amount, amountLabel: amount && summaryField ? summaryField.label : "", ...amount && summaryField ? { amountField: summaryField.key } : {}, stateField: "stage", status: stageLabel(stage),
     tone: taskAvailable ? "amber" : app.model.steps.length && !stageSteps.length ? "emerald" : "indigo",
     owner,
     reason,
