@@ -639,7 +639,11 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         model,
         disclosure_catalog,
     } = candidate;
-    input.diff[changes::KEY] = changes::recorded(actor, reason, &plan)?;
+    let mut diff = serde_json::Map::new();
+    diff.insert(
+        changes::KEY.to_owned(),
+        changes::recorded(actor, reason, &plan)?,
+    );
     let mut snapshot = guard
         .snapshot
         .as_ref()
@@ -650,9 +654,12 @@ pub(crate) fn apply_definitions_internal<E: SqlEngine>(
         }
         let (review, event) = publication.attach(snapshot.ok_or_else(stale_snapshot)?);
         snapshot = Some(review);
-        input.diff["guestPublication"] =
-            serde_json::json!({"scope": host.scope().key(), "data": event});
+        diff.insert(
+            "guestPublication".to_owned(),
+            serde_json::json!({"scope": host.scope().key(), "data": event}),
+        );
     }
+    input.diff = serde_json::Value::Object(diff);
     let change = DefinitionInstall {
         model: &model,
         input,
