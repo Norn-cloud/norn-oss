@@ -59,7 +59,7 @@ fn choices(values: &[&str]) -> Value {
 }
 
 fn put_property(properties: &mut Vec<Value>, property: Value) {
-    properties.retain(|held| held["id"] != property["id"]);
+    properties.retain(|held| held.get("id") != property.get("id"));
     properties.push(property);
 }
 
@@ -122,13 +122,18 @@ impl Declared {
                     json!({"id": "place", "type": {"kind": "text"}, "constraints": {"maxLength": 2}}),
                 ),
                 Edit::ChildRenamed => {
-                    next.child.retain(|property| property["id"] != "grade");
+                    next.child
+                        .retain(|property| property.get("id") != Some(&json!("grade")));
                     next.child.push(
                         json!({"id": "level", "type": {"kind": "integer"}, "constraints": optional}),
                     );
                 }
                 Edit::InterfaceReworded => {
-                    next.interface["description"] = json!("Where a thing stands.");
+                    next.interface = json!({
+                        "name": "yard.Located",
+                        "properties": [{"id": "place", "type": {"kind": "text"}}],
+                        "description": "Where a thing stands.",
+                    });
                 }
             }
         }
@@ -147,32 +152,41 @@ impl Declared {
         for property in &self.child {
             put_property(&mut effective, property.clone());
         }
-        record
-            .keys()
-            .all(|id| effective.iter().any(|property| property["id"] == json!(id)))
-            && effective.iter().all(|property| {
-                let held = property["id"].as_str().and_then(|id| record.get(id));
-                held.map_or_else(
-                    || {
-                        property["constraints"]["nullable"] == true
-                            || property.get("default").is_some()
-                    },
-                    |value| value_fits(property, value),
-                )
-            })
+        record.keys().all(|id| {
+            effective
+                .iter()
+                .any(|property| property.get("id") == Some(&json!(id)))
+        }) && effective.iter().all(|property| {
+            let held = property
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| record.get(id));
+            held.map_or_else(
+                || {
+                    property.pointer("/constraints/nullable") == Some(&json!(true))
+                        || property.get("default").is_some()
+                },
+                |value| value_fits(property, value),
+            )
+        })
     }
 }
 
 fn value_fits(property: &Value, value: &Value) -> bool {
-    let kind = &property["type"];
-    match kind["kind"].as_str() {
+    match property.pointer("/type/kind").and_then(Value::as_str) {
         Some("integer") => value.is_i64(),
-        Some("enum") => kind["values"]
-            .as_array()
-            .is_some_and(|known| known.iter().any(|choice| choice["value"] == *value)),
+        Some("enum") => property
+            .pointer("/type/values")
+            .and_then(Value::as_array)
+            .is_some_and(|known| {
+                known
+                    .iter()
+                    .any(|choice| choice.get("value") == Some(value))
+            }),
         Some("text") => value.as_str().is_some_and(|text| {
-            property["constraints"]["maxLength"]
-                .as_u64()
+            property
+                .pointer("/constraints/maxLength")
+                .and_then(Value::as_u64)
                 .is_none_or(|most| u64::try_from(text.chars().count()).is_ok_and(|n| n <= most))
         }),
         _ => false,
@@ -186,8 +200,8 @@ fn definitions(
 ) -> Outcome<(Model, InstalledDefinitionInput)> {
     let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
     let mut set = Vec::new();
-    let envelope = |name: &Value, payload: Value| {
-        let name = name.as_str().unwrap_or_default();
+    let envelope = |def: &Value, payload: Value| {
+        let name = def.get("name").and_then(Value::as_str).unwrap_or_default();
         json!({
             "irVersion": "0.1", "artifactId": format!("{name}.entity"), "kind": "entity",
             "namespace": "yard", "name": name, "version": "1.0.0", "lifecycle": "draft",
@@ -197,12 +211,12 @@ fn definitions(
     for def in types {
         defs.push(from_value(def.clone())?);
         set.push(envelope(
-            &def["name"],
+            def,
             json!({"entityVersion": "2.0", "objectType": def, "extensions": {"norn.v2/1.0.0": {"laws": []}}}),
         ));
     }
     set.push(envelope(
-        &interface["name"],
+        interface,
         json!({"entityVersion": "2.0", "interface": interface}),
     ));
     let model =
