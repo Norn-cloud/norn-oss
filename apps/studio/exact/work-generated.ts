@@ -181,7 +181,7 @@ function stepped(model: MemberModel, object: GeneratedObject, row: CellRow, loca
   const kept = object.fields.filter(field => !stepFields.includes(field.key) && events.fields.some(held => held.key === field.key))
   return { steps: { reference, revision, recorded: event => Object.fromEntries(kept.flatMap(field => event[field.key] === undefined || event[field.key] === null ? []
       : [[field.key, placeText(object, model.actions, field, event[field.key], event, locale)]])),
-    stages: object.fields.find(field => field.key === "stage")?.values ?? {},
+    stages: object.fields.find(field => field.key === statusKey(object))?.values ?? {},
     ...locale && !/^en(-|$)/i.test(locale) ? { labels: { ...Object.fromEntries(model.actions.filter(action => action.id.startsWith(prefix)).map(action => [action.id.slice(prefix.length), action.label])),
       ...events.fields.find(field => field.key === "step_key")?.values } } : {} } }
 }
