@@ -367,6 +367,9 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
       if (copy) copies.set(copy.key, field)
       return { ...base, label: target.desk || object.links.filter(other => other.target === link.target).length > 1 ? link.label : target.label, text, kind: "record", linkType: page, linkId: raw, icon: iconOf(model, target) }
     }
+    const several = object.desk && link?.many && target ? linkedIds(row, link.name).map(id => { const there = held(link.target).find(item => item.id === id); return { id, text: there ? titleOf(target, there) : id } }) : []
+    if (several.length) return { ...base, label: link!.label, text: new Intl.ListFormat(locale, { type: "conjunction" }).format(several.map(item => item.text)), icon: iconOf(model, target!),
+      ...several.length === 1 ? { kind: "record", linkType: page, linkId: several[0]!.id } : { kind: "text" } }
     const text = object.desk && link?.many ? "" : placeText(object, model.actions, field, raw, row.values, locale)
     if (!text || coded(text)) return null
     const kind = inner(field.type).kind
@@ -380,7 +383,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const visual: DetailVisual = locked ? "locked" : figured ? shown.visual : dates.ready ? "dates" : incoming.lines.count ? "" : steps.length > 1 ? "steps" : ""
   const onward = onwardOf(model, object, row, held, context)
   const acts: { kind: DetailTurn; step: string } = turn.kind === "mine" || turn.kind === "decide" || !onward.length ? turn : { kind: "mine", step: onward[0]!.label }
-  const last = settled && !acts.kind ? events.find(event => event.to === state && event.by) : undefined
+  const last = state && settled && !acts.kind ? events.find(event => event.to === state && event.by) : undefined
   const outcome = last ? stateWord(object, state) + (/^en(-|$)/i.test(locale) ? " by " : " · ") + last.by : ""
   return { icon: iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || acts.step, lead: leadText, leadLabel: lead?.label ?? "",
     ...figured && !locked ? shown : detailFigure(undefined, label, read, () => null), visual, secrets: pair, steps: visual === "steps" ? steps : [],
