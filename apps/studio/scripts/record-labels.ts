@@ -11,14 +11,14 @@ function labelled(artifacts: readonly unknown[]) {
   }))
 }
 
-export type LabelChange = { type: string; name: string; field: string }
+export type LabelChange = { type: string; name: string; field: string; removed: boolean }
 
 export function labelChanges(before: readonly unknown[], after: readonly unknown[]): LabelChange[] {
-  const next = labelled(after), added = (was: string, now: string) => !!now && was !== now
+  const next = labelled(after)
+  const change = (type: string, name: string, field: string, was: string, now: string): LabelChange[] => was === now ? [] : [{ type, name, field, removed: !now }]
   return [...labelled(before)].flatMap(([type, { name, own, fields }]) => {
     const now = next.get(type)
     if (!now) return []
-    return [...added(own, now.own) ? [{ type, name, field: "" }] : [],
-      ...[...fields].flatMap(([field, was]) => added(was, now.fields.get(field) ?? "") ? [{ type, name, field }] : [])]
+    return [...change(type, name, "", own, now.own), ...[...fields].flatMap(([field, was]) => now.fields.has(field) ? change(type, name, field, was, now.fields.get(field)!) : [])]
   })
 }
