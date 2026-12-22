@@ -1,3 +1,4 @@
+import { goodsIcon } from "./goods.ts"
 import { objectShape } from "./cardinality.ts"
 import { entryPoints, fieldLabel, stateField, generatedPageId, type CoreType, type GeneratedAction, type GeneratedBinding, type GeneratedField, type GeneratedInput, type GeneratedObject, type KeyPart, type MemberModel } from "./generated-model.ts"
 import { formatNumber, humanize, localDate, localInstant, stageLabel } from "./record-model.ts"
@@ -748,6 +749,13 @@ function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefin
   return ""
 }
 
+const goodsKeys = new Set(["product", "product_name", "item", "item_name"])
+
+function goodsOf(object: GeneratedObject, row: CellRow) {
+  const field = object.fields.find(entry => goodsKeys.has(entry.key) && !entry.marking), value = field ? row.values[field.key] : ""
+  return typeof value === "string" && value && field && !linkOf(object, field.key) ? goodsIcon(value) : ""
+}
+
 function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
   context: WorkContext, people: People, shared: Pick<OfferScope, "rows" | "currencies"> & { own: readonly CellRow[] }): WorkItem {
   const object = worded(given, row)
@@ -802,7 +810,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
-    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale),
+    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale), icon: goodsOf(object, row),
     layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks[0] ?? offers[0])?.action), state, context, rowsOf),
     activity: object.type, ...steps, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
