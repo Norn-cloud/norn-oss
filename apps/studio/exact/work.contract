@@ -1878,7 +1878,7 @@ component WorkRecord
                       text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
                       button class=WorkButton press=cancel
                         text t("Close")
-              PillSwitch(items=[pillAs("work-overview", "overview", t("Overview"))].concat(record.evidence.length > 0 ? [pillAs("work-evidence", "evidence", t("Evidence"))] : []).concat(record.activityState == "" ? [pillAs("work-history", "history", t("History"))] : ["protected", "denied"].includes(record.activityState) ? [] : [pillAs("work-activity", "activity", t("Activity"))]).concat(tryable.length > 0 ? [pillAs("work-whatif", "whatif", t("Try a change"))] : []), selected=tab, label=t("Record sections"), tabs=true, panel="work-panel", fill=false, rail=false, busy=false, hintId="", pick=nextTab, tid="work-sections")
+              PillSwitch(items=[pillAs("work-overview", "overview", t("Overview"))].concat(record.evidence.length > 0 ? [pillAs("work-evidence", "evidence", t("Evidence"))] : []).concat(record.activityState == "" ? [pillAs("work-history", "history", t("History"))] : [pillAs("work-activity", "activity", t("Activity"))]).concat(tryable.length > 0 ? [pillAs("work-whatif", "whatif", t("Try a change"))] : []), selected=tab, label=t("Record sections"), tabs=true, panel="work-panel", fill=false, rail=false, busy=false, hintId="", pick=nextTab, tid="work-sections")
               column role="tabpanel" id="work-panel" aria-label=(tab == "evidence" and record.evidence.length > 0 ? t("Evidence") : tab == "history" ? t("History") : tab == "activity" ? t("Activity") : tab == "whatif" and tryable.length > 0 ? t("Try a change") : t("Overview")) gap=22 min-width=0
                 @media (max-width: 819px)
                   gap=18
@@ -1899,7 +1899,7 @@ component WorkRecord
                     RecordActivity(entries=record.activity, more=record.activityMore)
                 else if tab == "activity"
                   RecordVersions(sets=(current(past) and !failed(past) ? past.detail.map(d => d.versions).flat() : []), loading=(!current(past) and !failed(past)))
-                    text t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.") font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
+                    text (["protected", "denied"].includes(record.activityState) ? t("No history to show for this record.") : t("Couldn’t load this record’s history. Refresh to try again. The current values are on the Overview tab.")) font="type.row" color="ink.muted" role="status" testId="record-activity-unavailable"
                 else
                   match first(record.layers)
                     case some(l)
