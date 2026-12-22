@@ -9,6 +9,7 @@ function messageId(source: string) {
 }
 
 export const messages = {
+  "OK": "حسنًا",
   "The payment was not recorded. You can confirm it again.": "لم يُسجَّل الدفع. يمكنك تأكيده مرة أخرى.",
   "{money} more is needed to cover the total.": "ينقص {money} لتغطية الإجمالي.",
   "Checking the total…": "جارٍ التحقق من الإجمالي…",

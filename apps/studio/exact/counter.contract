@@ -418,9 +418,14 @@ component CounterPage
       search = ""
     else if view.goods.length == 0
       place = page
-      outcome = "refused"
+      outcome = "notice"
       said = t("No item has the code {code}.", code=search)
       search = ""
+  action keep
+    if view.unsaved > 0
+      save()
+    else
+      again()
   action check
     refresh base
   action seek(value: string)
@@ -451,8 +456,10 @@ component CounterPage
     match saved
       case some(r)
         wants = wants.filter(w => w.version > 0 or !r.undone.includes(w.item)).map(w => match first(r.kept.filter(k => k.item == w.item and k.quantity == w.quantity)) { case some(k) => k, case none => w })
-        refresh base
         if r.status == "confirmed" or r.undone.length > 0
+          refresh base
+          if outcome == "unsaved"
+            outcome = ""
           if r.undone.length > 0
             later = ""
             outcome = r.status
@@ -526,7 +533,7 @@ component CounterPage
             text doubt font="type.meta" color="ink.muted" direction="ltr" text-align="start"
             button class=PrimaryAction press=check align-self="stretch" min-height="segment.compact" testId="counter-check"
               text t("Check the sale")
-      else if failed(base) or failed(answered)
+      else if (failed(base) and !ready) or failed(answered)
         column padding="page.side"
           ActionRefusal(status="failed", reason=t("This screen couldn’t be loaded."), code="", busy=false, again=again, tid="counter-failed")
       else if !ready
@@ -609,11 +616,17 @@ component CounterPage
               CounterList(view=view, still=still, label=title, empty=t("You have no paid sales today."), verb="", choose=openReturn)
             if view.full and view.part != "held"
               text t("Only the latest 200 sales are shown.") font="type.meta" color="ink.muted"
-      if outcome == "unsaved" and place == page
+      if outcome == "notice" and place == page
+        row position="absolute" bottom="space.xl" inset-inline="space.xl" z-index=1 justify-content="center" pointer-events="none"
+          row class=Panel align-items="center" gap="space.lg" pointer-events="auto" max-width="page.aside" width="100%" min-width=0 role="status" testId="counter-notice"
+            text said font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
+            button class=PillAction min-height="segment.compact" press=clearOutcome testId="counter-notice-close"
+              text t("OK")
+      else if view.unsaved > 0 and !pending(saved) and !due or (failed(base) and ready)
         row position="absolute" bottom="space.xl" inset-inline="space.xl" z-index=1 justify-content="center" pointer-events="none"
           row class=Panel align-items="center" gap="space.lg" pointer-events="auto" max-width="page.aside" width="100%" min-width=0 role="alert" testId="counter-unsaved"
             text t("The last change is not saved yet. It stays here. Payment waits until it is saved.") font="type.row" flex=1 min-width=0 overflow-wrap="anywhere"
-            button class=PillAction min-height="segment.compact" press=save disabled=pending(saved) testId="counter-save"
+            button class=PillAction min-height="segment.compact" press=keep disabled=(pending(saved) or pending(base)) testId="counter-save"
               text (pending(saved) ? t("Saving…") : t("Try again"))
-      else if outcome != "" and place == page
+      else if outcome != "" and outcome != "unsaved" and place == page
         ActionToast(status=outcome, message=said, code=code, receipt=receipt, busy=pending(acted), closable=true, again=again, dismiss=clearOutcome, tid="counter-result")

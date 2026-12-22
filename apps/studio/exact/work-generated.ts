@@ -379,7 +379,7 @@ function onwardOf(model: MemberModel, object: GeneratedObject, row: CellRow, hel
       const far = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === type), near = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
       return !!far && points.some(point => point.action === action.id && point.object === type && point.scope === "record")
         && action.needs.some(need => need.binding === far.name && need.property === statusKey(target) && !need.not)
-        && fits(action, { [far.name]: item.values, ...near ? { [near.name]: row.values } : {} })
+        && fits(action, { [far.name]: item.values, ...near ? { [near.name]: row.values } : {} }, context.actor)
         && !separated(action, item, context) && !action.apart.some(place => place.binding === far.name && samePerson(item.values[place.property], context.actor))
     }).map(action => ({ id: action.id, label: action.label, page, record: item.id }))
   }).slice(0, detailLimits.primary)
@@ -435,7 +435,7 @@ export function approves(object: GeneratedObject, action: GeneratedAction) {
     (!!transitionFor(object, action)?.from.length || action.needs.some(need => own.includes(need.binding) && !need.other))
 }
 
-export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "clock" | "locale"> }
+export type OfferScope = { lookup: Lookup; rows: Rows; people: Readonly<Record<string, readonly { id: string; name: string }[]>>; currencies: readonly WorkFieldOption[]; context: Pick<WorkContext, "actor" | "clock" | "locale"> }
 
 export function currencyOptions(codes: readonly string[], rows: readonly CellRow[], locale = "en"): WorkFieldOption[] {
   const count = new Map<string, number>()
@@ -510,7 +510,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const fields: WorkFormField[] = []
   const bound = action.bindings.filter(binding => binding !== own && binding.mode !== "produce")
   const settled: Record<string, Readonly<Record<string, unknown>>> = own ? { [own.name]: row!.values } : {}
-  const usableFor = (binding: GeneratedBinding) => (lookup.get(binding.objectType) ?? []).filter(option => fits(action, { ...settled, [binding.name]: option.values }))
+  const usableFor = (binding: GeneratedBinding) => (lookup.get(binding.objectType) ?? []).filter(option => fits(action, { ...settled, [binding.name]: option.values }, scope.context.actor))
   if (row) for (let round = 0; round < bound.length; round++) for (const binding of bound) {
     const left = settled[binding.name] ? [] : usableFor(binding)
     if (left.length === 1) settled[binding.name] = left[0]!.values
@@ -719,9 +719,11 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   }
 }
 
-function fits(action: GeneratedAction, held: Readonly<Record<string, Readonly<Record<string, unknown>>>>) {
-  return action.needs.every(({ binding, property, other, value, not }) => {
-    const left = held[binding]?.[property], right = other ? held[other.binding]?.[other.property] : value
+function fits(action: GeneratedAction, held: Readonly<Record<string, Readonly<Record<string, unknown>>>>, actor: string) {
+  return action.needs.every(({ binding, property, other, value, not, you }) => {
+    const left = held[binding]?.[property]
+    if (you) return left === undefined || samePerson(left, actor)
+    const right = other ? held[other.binding]?.[other.property] : value
     return left === undefined || right === undefined || (left === right) !== not
   })
 }
@@ -752,7 +754,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     const transition = transitionFor(object, action)
     if (transition && transition.from.length && !transition.from.includes(state)) continue
     const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
-    if (own && !fits(action, { [own.name]: row.values })) continue
+    if (own && !fits(action, { [own.name]: row.values }, context.actor)) continue
     if (separated(action, row, context)) {
       waiting.push(action.label)
       continue

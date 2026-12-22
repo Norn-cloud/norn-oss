@@ -3,7 +3,6 @@ import { counterOf, type CounterPart, type CounterStep, type GeneratedCounter } 
 import { apart, localeText, Missing, openWork, readsRight, type OpenWork } from "./decide.ts"
 import type { IdentityMark } from "./identity.ts"
 import { installedAction } from "./installed.ts"
-import { localInstant } from "./record-model.ts"
 import { decodeStrict } from "./studio-schema.ts"
 import { currencyDigits, digest, minorUnits, money, type CellRow, type WorkAdapter } from "./work-items.ts"
 import { readRows, type Send } from "./work-session.ts"
@@ -117,6 +116,7 @@ export const isCounterPage = (open: OpenWork, page: string) => counterOf(open.ac
 
 const plain = (text: string) => text.normalize("NFKD").replace(/[\u0300-\u036f\u064b-\u0652]/g, "").toLowerCase().trim()
 const percentOf = (text: string) => /^(100|[1-9]?\d)$/.test(text.trim()) ? Number(text.trim()) : null
+const atStore = (instant: string, locale: string) => instant ? new Intl.DateTimeFormat(locale + "-u-ca-gregory-nu-latn", { dateStyle: "medium", timeStyle: "short" }).format(new Date(instant)) : ""
 const day = (instant: string) => { const at = new Date(instant); return at.getFullYear() + "-" + at.getMonth() + "-" + at.getDate() }
 
 const looks = new Set(["mug", "bowl", "kitchen", "pot", "towel", "lamp", "floorLamp", "bulb", "candle", "sofa", "chair", "basket", "frame", "notebook", "pen", "gift", "shirt", "shoes", "watch", "jewel", "flower", "toy", "bed"])
@@ -151,7 +151,7 @@ export function previewCounter(text: string, raw: unknown): CounterView {
   const book = bookAhead(saved, live), arabic = readsRight(ask.locale), cash = (minor: number) => apart(money(minor, book.currency), ask.locale), name = (en: string, ar: string) => arabic && ar ? ar : en
   const today = day(new Date().toISOString())
   const say = (sale: Sale): CounterSale => ({ id: sale.id, ref: sale.ref, stage: sale.stage, units: sale.units, subtotal: cash(sale.subtotal), discount: sale.discount, discountAmount: cash(sale.discountAmount), total: cash(sale.total), asked: sale.asked, approval: sale.approval,
-    method: sale.method, received: cash(sale.received), change: cash(sale.change), refunded: sale.refunded ? cash(sale.refunded) : "", when: localInstant(sale.paid || sale.opened, ask.locale), mine: sale.mine })
+    method: sale.method, received: cash(sale.received), change: cash(sale.change), refunded: sale.refunded ? cash(sale.refunded) : "", when: atStore(sale.paid || sale.opened, ask.locale), mine: sale.mine })
   const chosen = book.sales.find(sale => sale.ref === book.shown), total = chosen?.total ?? 0, words = plain(ask.search).split(/\s+/).filter(Boolean)
   const inBasket = new Map(chosen?.stage === "open" ? book.lines.map(line => [line.item, line.quantity] as const) : [])
   const shown = book.goods.filter(good => (!ask.category || good.category === ask.category) && words.every(word => plain([good.name, good.nameAr, good.barcode, good.code, good.category, good.categoryAr].join(" ")).includes(word)))

@@ -7,7 +7,7 @@ const list = (value: unknown) => (Array.isArray(value) ? value : []).filter(dict
 
 export type Place = { binding: string; property: string }
 export type Written = Place & { type: string; slot: Slot }
-export type Need = Place & { other: Place | null; value: string | number | boolean | null; not: boolean }
+export type Need = Place & { other: Place | null; value: string | number | boolean | null; not: boolean; you?: true }
 export type ActionEvidence = { needs: Need[]; writes: Written[]; limits: RuleLimit[]; saved: SavedValue[]; apart: Place[]; differences: { left: Place; right: Place }[]; exact: Map<string, Place>; floor: Map<string, Place & { above: boolean }> }
 export type InputEvidence = { actions: Map<string, ActionEvidence>; same: Map<string, Set<string>> }
 
@@ -52,6 +52,7 @@ export function inputEvidence(artifacts: readonly Record<string, unknown>[]): In
         const place = (slot: Slot) => slot?.kind === "field" ? { binding: slot.binding, property: slot.property } : null
         const actor = left?.kind === "actor" ? place(right) : right?.kind === "actor" ? place(left) : null
         if (op.fun === "eq" && actor) found.apart.push(actor)
+        if (op.fun === "ne" && actor) found.needs.push({ ...actor, other: null, value: null, not: false, you: true })
         const at = place(left) ?? place(right), other = place(left) && place(right), value = literal(program.ops.get(op.lhs as number)) ?? literal(program.ops.get(op.rhs as number))
         if (at && ((op.fun === "ne" && other) || (["ne", "eq"].includes(text(op.fun)) && value !== undefined)))
           found.needs.push({ ...at, other: other || null, value: other ? null : value ?? null, not: op.fun === "eq" })
