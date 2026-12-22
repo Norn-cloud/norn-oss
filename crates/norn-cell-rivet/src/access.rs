@@ -75,7 +75,6 @@ pub async fn authorize(
         }
         "/v2/analytics/manifest"
         | "/v2/analytics/segments"
-        | "/v2/analytics/range"
         | "/v2/analytics/gc"
         | "/v2/search/index"
         | "/v2/search/compact"

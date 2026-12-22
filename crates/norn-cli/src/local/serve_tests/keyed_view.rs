@@ -14,7 +14,7 @@ type Test<T = ()> = Result<T, Box<dyn std::error::Error>>;
 fn signed(issuer: &TestHostIssuer, role: &str) -> Test<String> {
     let mut claims = jwt_claims(ISSUER, HOST_AUDIENCE, "org_demo", Some("dev"), 240);
     let (host_role, domain_roles) = match role {
-        "viewer" | "admin" | "owner" => (role, json!([])),
+        "viewer" | "member" | "admin" | "owner" => (role, json!([])),
         _ => ("member", json!([role])),
     };
     *claims.pointer_mut("/norn/role").ok_or("no role")? = json!(host_role);
@@ -281,7 +281,7 @@ fn signed_snapshots_consider_the_object_marking_even_without_property_marks() ->
 }
 
 #[test]
-fn built_in_records_without_a_declared_rule_are_refused_on_every_public_read() -> Test {
+fn built_in_records_are_refused_on_every_public_read() -> Test {
     run(|call| {
         let recorded = "archive.insert%2Finsert-1";
         for role in ["viewer", "member", "clerk", "auditor", "admin", "owner"] {

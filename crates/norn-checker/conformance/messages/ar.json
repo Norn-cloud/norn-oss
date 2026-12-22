@@ -313,6 +313,10 @@
       "message": "مرجع الوسم {$id} ليس له إعلان في القاعدة ولا في المجموعة المرشحة",
       "review": "needs_review"
     },
+    "artifact_set.policy.built_in_target": {
+      "message": "قاعدة القراءة {$rule} تسمّي {$resource}، وهو نوع سجل مدمج؛ لا يمكن لأي قاعدة أن تفتح السجلات المدمجة",
+      "review": "needs_review"
+    },
     "artifact_set.policy.principal_catalog_conflict": {
       "message": "{$detail}",
       "review": "needs_review"

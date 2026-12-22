@@ -45,6 +45,7 @@ pub mod object_types;
 pub mod obligations;
 pub mod parameter;
 pub mod partition_analysis;
+mod policy_targets;
 pub mod posting;
 pub mod principal_inputs;
 pub mod property_codec;

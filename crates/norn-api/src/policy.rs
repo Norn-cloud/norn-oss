@@ -495,6 +495,9 @@ impl PolicyEngine {
             return false;
         }
         let object_type = request.access.resource().object_type.as_str();
+        if object_type.starts_with("norn.") {
+            return false;
+        }
         if snapshot.declared_reads.governs(object_type) {
             let caller = ReadCaller {
                 subject_id: &actor.user_id,
@@ -515,9 +518,6 @@ impl PolicyEngine {
                     .declared_reads
                     .permits_request(&caller, request.access)
             };
-        }
-        if object_type.starts_with("norn.") {
-            return false;
         }
         match request.capability {
             ReadCapability::Population | ReadCapability::Values => {
