@@ -5,7 +5,7 @@ import { fieldError, formField, formInput, majorUnits, referenceField } from "./
 import { fieldGroups, lifecycleStates, tableColumns, tableRows, type RecordGroup, type RecordLifecycle, type RelatedGroup, type SurfaceField, type TableRow,
   type SurfaceLink } from "./record-surface.ts"
 import { digest, isCurrency, minorUnits, money, type CellRow, type Command, type Fact, type Offer, type Tone, type WorkAdapter,
-  type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome } from "./work-items.ts"
+  type WorkContext, type WorkFieldOption, type WorkFormField, type WorkItem, type WorkOutcome, pendingName } from "./work-items.ts"
 import type { WorkBinding, WorkPage, WorkScope } from "./work-pages.ts"
 import { brokenLimit, type ChangeText, type LimitText } from "./rule-limits.ts"
 
@@ -23,7 +23,7 @@ const personName = (value: string, values: Readonly<Record<string, unknown>> = {
 function named(object: GeneratedObject | undefined, rows: readonly CellRow[], names: ReadonlyMap<string, string> | undefined): CellRow[] {
   const people = object?.fields.filter(field => field.person) ?? []
   if (!names?.size || !people.length) return [...rows]
-  const shared = new Set([...names.values()].filter((name, at, all) => all.indexOf(name) !== at))
+  const shared = new Set([...names.values()].filter((name, at, all) => name !== pendingName && all.indexOf(name) !== at))
   return rows.map(row => ({ ...row, values: { ...row.values, ...Object.fromEntries(people.flatMap(field => {
     const id = row.values[field.key], name = typeof id === "string" ? names.get(id) : undefined
     return name ? [["person." + id, shared.has(name) ? name + " · " + personName(String(id)) : name]] : []

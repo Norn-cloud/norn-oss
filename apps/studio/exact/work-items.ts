@@ -90,6 +90,8 @@ export type CellRow = {
   revealable?: string[]
 }
 
+export const pendingName = "…"
+
 export type WorkContext = {
   actor: string
   roles: readonly string[]

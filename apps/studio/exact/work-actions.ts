@@ -300,7 +300,7 @@ const permitted = (moves: readonly RecordTransition[], opened: ReadonlySet<strin
   !move.available || opened.has(move.id) ? move : { ...move, available: false, reason: incomplete ? "paused" : "unavailable" })
 
 export function unavailableQueue() {
-  return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
+  return { available: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), filters: queueFilters(), lanes: [], moves: [], counts: [], columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
@@ -374,7 +374,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
   await work.check()
-  return { ...result, available: true, hideAfter: work.hideAfter }
+  return { ...result, available: true, naming: work.naming, hideAfter: work.hideAfter }
 }
 
 const localeOf = (value: unknown) => typeof value === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : "en"
@@ -423,7 +423,7 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
   const [page, pin, id, key, value, expected] = args
   const locale = formLocale(value)
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
     const { current, proof, offer, command, token, review, answers } = await candidate(work,id,key,value,true)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
@@ -450,7 +450,7 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
   const locale = formLocale(value)
   let started = false
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
     const { proof, offer, command, token, binding, row, answers } = await candidate(work,id,key,value)
     if (proof !== expected) return stale()
     const submit: Send = (path, init) => {
@@ -480,7 +480,7 @@ export async function showProtected(send: Send, adapters: readonly WorkAdapter[]
   id: string, key: string, expected: string, locale = "en") {
   let answered = 0
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
     const list = await work.adapter.load(work.context)
     const row = list.rows.find(item => item.id === id)
     const field = row?.reveals?.find((_, i) => "reveal-" + i === key)

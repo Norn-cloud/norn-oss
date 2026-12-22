@@ -11,9 +11,10 @@ import { isDeepStrictEqual } from "node:util"
 import { StoredReleaseSchema } from "../exact/studio-boundary.ts"
 import { decodeBlueprint, decodeStrict } from "../exact/studio-schema.ts"
 import { readBlueprint } from "./studio-ontology.ts"
-import { objectGrants, type ObjectGrant } from "./studio-permissions.ts"
+import { objectGrants } from "./studio-permissions.ts"
 import { createFinancePolicyReader, installedFinance } from "./studio-finance.ts"
 import { rebaseDraft } from "./studio-rebase.ts"
+import { accessChanges } from "./studio-access-map.ts"
 import { advisorySummary, findings } from "./studio-findings.ts"
 import { hash } from "./screen-admission.ts"
 import type { ReportCatalog,ReportIndex } from "./installed-reports.ts"
@@ -33,27 +34,6 @@ function keepPublishedObjects(before:Blueprint,next:Blueprint) {
     throw Error("Keep the published company object "+object.name+" even when no app uses it.")
 }
 
-function directChanges(before:Blueprint,next:Blueprint,people:Person[]) {
-  const names=new Map(people.map(person=>[person.id,person.name]))
-  const changed=(project:Blueprint,other:Blueprint,verb:string)=>{
-    const prior=new Set(other.assignments.map(grant=>JSON.stringify([grant.user,grant.duty])))
-    const duties=new Map(project.duties.map(duty=>[duty.id,duty.label]))
-    return project.assignments.filter(grant=>!prior.has(JSON.stringify([grant.user,grant.duty]))).map(({user,duty})=>
-      [verb,names.get(user) ?? "Former member",duties.get(duty),duty].join(" · "))
-  }
-  return [...changed(next,before,"Assign"),...changed(before,next,"Revoke")]
-}
-
-function different(project:Blueprint,people:Person[],left:ObjectGrant[],right:ObjectGrant[]) {
-  const key = (grant:ObjectGrant) => JSON.stringify([grant.source,grant.role,grant.user,grant.duty])
-  const prior = new Set(right.map(key))
-  const names = new Map(people.map(person=>[person.id,person.name]))
-  const objects = new Map(project.objects.map(object=>[object.source,object.name]))
-  const duties = new Map(project.duties.map(duty=>[duty.id,duty.label]))
-  return left.filter(grant => !prior.has(key(grant))).map(({source,user,duty})=>
-    [names.get(user) ?? "Former member",objects.get(source),duties.get(duty),duty].join(" · "))
-}
-
 export function openStudioStore(home: string, dir: string, target: Target, people: Person[], catalog: () => Promise<InstalledCatalog>,reports?:ReportCatalog) {
   const path = join(home,"studio.sqlite")
   if (existsSync(path) && (!lstatSync(path).isFile() || realpathSync(path) !== path))
@@ -68,6 +48,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   const saved = db.query<DraftRow,[string]>("SELECT base,stamp,content FROM draft WHERE actor=?")
   const previews = new Map<string,Preview>()
   const results = new Map<string,Map<string,"matched"|"changed"|"unavailable">>()
+  const accessHistory = new Map<string,{stamp:string;project:Blueprint}[]>()
   const directory = hash(people)
   const financePolicy=createFinancePolicyReader(dir)
   let publishedFinance=installedFinance(blank(),[])
@@ -183,6 +164,21 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     results.delete(editor.id)
     return draft(editor.id)
   })
+  function previousAccess(actor:string,stamp:string) {
+    const last = accessHistory.get(actor)?.at(-1)
+    return last?.stamp===stamp ? last.project : undefined
+  }
+  function saveAccess(editor:Editor,stamp:string,before:Blueprint,project:Blueprint,undo:boolean) {
+    const steps = previousAccess(editor.id,stamp) ? accessHistory.get(editor.id)! : []
+    const next = save.immediate(editor,stamp,isDeepStrictEqual(project,live.blueprint) ? null : project)
+    if (undo) {
+      steps.pop()
+      const last = steps.at(-1)
+      if (last) last.stamp = next.stamp
+    } else steps.push({stamp:next.stamp,project:before})
+    accessHistory.set(editor.id,steps.slice(-20))
+    return next
+  }
   function compareDraft(editor: Editor, stamp: string) {
     const current = assertCurrent(editor,stamp,true)
     if (!current.saved || current.base >= live.revision) throw Error("There is no newer release to compare.")
@@ -273,7 +269,11 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   }
   function draftGroups(actor:string,project:Blueprint) {
     const model=domainImpact(live.blueprint,project)
+    const access=accessChanges(live.blueprint,project,people,publishedFinance,financePolicy)
+    const listed=(change:"gains"|"loses")=>access.flatMap(item=>item[change].length ? [item.person+" · "+item[change].map(gain=>gain.action+" ("+gain.object+")").join(", ")] : [])
     return [
+      releaseGroup("People who gain access",listed("gains"),"grant"),
+      releaseGroup("People who lose access",listed("loses"),"remove"),
       releaseGroup("Removed declarations",model.removals,"remove"),
       releaseGroup("Model changes",model.changes),
       releaseGroup("Changes",impact(live.blueprint,project)),caseSummary(actor,project),
@@ -307,7 +307,6 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     assertCurrent(editor,stamp)
     const capabilities=dutyChanges(live.blueprint,project,publishedFinance,compiled,live.pages,{before:publishedReports,after:nextReports})
     const assignments = objectGrants(project)
-    const before = objectGrants(live.blueprint)
     const coverage = project.objects.flatMap(object => {
       const grants = assignments.filter(a => a.source === object.source)
       const missing = rolesOf(object).filter(r => !grants.some(g => g.role === r.key))
@@ -322,9 +321,6 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     const groups = [
       ...draftGroups(editor.id,project),
       releaseGroup("Existing records in affected types",records,"caution"),
-      releaseGroup("Direct duty changes",directChanges(live.blueprint,project,people)),
-      releaseGroup("Access granted",different(project,people,assignments,before),"grant"),
-      releaseGroup("Access removed",different(live.blueprint,people,before,assignments),"remove"),
       ...impactGroups(target,live,editor.id,plan,capabilities,evidence),
       releaseGroup("Advisories",[...coverage,...plan.diagnostics.map(advisorySummary)],"warning"),
     ].filter(group=>group.rows.length)
@@ -396,7 +392,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
   return { active, financePolicy, publishedFinance:()=>publishedFinance, reportPages, draft, history, checkAddresses, compareDraft, recordCase, draftGroups,
     restore:(editor:Editor,stamp:string,revision:number) => save.immediate(editor,stamp,revision),
     rebase:(editor:Editor,stamp:string) => rebase.immediate(editor,stamp), assertCurrent, compilation, review, publish, recover, beginWrite,
-    reviewed:activeReview,revalidate,
+    previousAccess,saveAccess,reviewed:activeReview,revalidate,
     blocked:() => busy || !!pending.get(), save:(actor: Editor,stamp:string,project:Blueprint|null) => save.immediate(actor,stamp,project),
     close:() => db.close() }
 }

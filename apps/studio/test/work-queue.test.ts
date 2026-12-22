@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { loadQueue, prepareStep, submitStep, unavailableQueue } from "../exact/work-actions.ts"
-import { openWork, readRows, workReturn, workSession, type Send } from "../exact/work-session.ts"
+import { openWork, readRows, workNames, workReturn, workSession, type Send } from "../exact/work-session.ts"
 import { receivables } from "../exact/receivables.ts"
 import { sessionOwner, studioIdentity } from "../exact/operations.ts"
 import { cashCount } from "../exact/cash-count.ts"
@@ -217,25 +217,38 @@ test("hand-composed records add no generated record surfaces", async () => {
     activity: [], activityState: "" })
 })
 
-test("names and the last session check are asked for together, and a later request asks for a new check", async () => {
-  const { send } = transport()
-  const calls: string[] = []
+function naming(answer: (path: string) => Promise<Response>) {
+  const { send } = transport(), calls: string[] = []
   const named: Send = async (path, init) => {
     calls.push(path.split("?")[0]!)
-    if (path.startsWith("/api/work/people?")) return Response.json({ format: "norn-member-names/1", revision: me.revision, names: { "user:lee": "Lee" } })
-    const answer = await send(path, init)
-    if (!path.includes("/objects/" + objectType)) return answer
-    const body = await answer.json() as { records: { values: Record<string, unknown> }[] }
+    if (path.startsWith("/api/work/people?")) return answer(path)
+    const response = await send(path, init)
+    if (!path.includes("/objects/" + objectType)) return response
+    const body = await response.json() as { records: { values: Record<string, unknown> }[] }
     body.records[0]!.values.last_applied_by = "user:lee"
     return Response.json(body)
   }
-  const work = await openWork(named, programs, page.id, pin)
-  await work.context.read(objectType)
-  expect(work.context.names!.get("user:lee")).toBe("Lee")
+  return { send: named, calls }
+}
+const lee = () => Response.json({ format: "norn-member-names/1", revision: me.revision, names: { "user:lee": "Lee" } })
+
+test("records never wait for a name, and a known name is not asked for again", async () => {
+  let arrive = (_: Response) => {}
+  const { send, calls } = naming(() => new Promise(done => { arrive = done }))
+  const early = await openWork(send, programs, page.id, pin)
+  await early.context.read(objectType)
+  expect([early.context.names!.get("user:lee"), early.naming]).toEqual(["…", true])
   expect(calls.slice(-2)).toEqual(["/api/work/people", "/api/me"])
   const before = calls.length
-  await work.check()
+  await early.check()
   expect(calls.length).toBe(before)
-  await work.check()
+  await early.check()
   expect(calls.length).toBe(before + 1)
+  const waiting = workNames(pin, "")
+  arrive(lee())
+  expect(await waiting).toEqual({ ready: true })
+  const later = await openWork(send, programs, page.id, pin)
+  await later.context.read(objectType)
+  expect([later.context.names!.get("user:lee"), later.naming]).toEqual(["Lee", false])
+  expect(calls.filter(path => path === "/api/work/people")).toHaveLength(1)
 })
