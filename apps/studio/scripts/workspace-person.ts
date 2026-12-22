@@ -1,7 +1,7 @@
 import { installedAction } from "../exact/installed.ts"
 import { adapters, studioIdentity } from "../exact/operations.ts"
 import { loadQueue, prepareStep, submitStep } from "../exact/work-actions.ts"
-import type { Send } from "../exact/work-session.ts"
+import { readAgain, type Send } from "../exact/work-session.ts"
 
 type Values = Parameters<typeof installedAction>[3]
 type Step = { page: string; record: string; offer: string }
@@ -54,7 +54,7 @@ export async function openPerson(url: string, id: string, workspace: string) {
       const rows: Record<string, unknown>[] = []
       let after: string | null | undefined = ""
       do {
-        const response = await engine(`/v1/objects/${type}?limit=200${after ? "&after=" + encodeURIComponent(after) : ""}`, {})
+        const response = await readAgain(() => engine(`/v1/objects/${type}?limit=200${after ? "&after=" + encodeURIComponent(after) : ""}`, {}))
         if (!response.ok) throw Error(`${id} cannot read ${type}`)
         const page = await response.json() as { records: { id: string; values: Record<string, unknown> }[]; next?: string | null }
         rows.push(...page.records.map(record => {
