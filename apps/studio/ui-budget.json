@@ -1,5 +1,5 @@
 {
-  "total": {"px":2218,"styles":54,"text":426,"missingArabic":0,"identicalArabic":0,"tsText":555},
+  "total": {"px":2218,"styles":54,"text":426,"missingArabic":0,"identicalArabic":0,"tsText":559},
   "files": {
     "access.contract": {"px":0,"styles":1,"text":3,"missingArabic":0,"identicalArabic":0,"tsText":0},
     "action.contract": {"px":5,"styles":1,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":0},
@@ -50,6 +50,7 @@
     "exact/app.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":28},
     "exact/automation.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":6},
     "exact/cash-count.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":58},
+    "exact/cash-desk.screen.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":4},
     "exact/collections.screen.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":1},
     "exact/connectors.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":12},
     "exact/dashboard.ts": {"px":0,"styles":0,"text":0,"missingArabic":0,"identicalArabic":0,"tsText":8},
