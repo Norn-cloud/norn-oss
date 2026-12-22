@@ -159,7 +159,7 @@ function headline(row: WorkItem, work: Workspace, detail = false, metric?: strin
   const { id, title, amount, status, tone, owner, attention } = row
   const reason = !work.active.versionedReveal && row.reveals?.length
     ? "Protected values are unavailable until this workspace supports version checks." : row.reason
-  const initials = recordInitials(title)
+  const initials = row.initials ?? recordInitials(title)
   const reference = row.coded || title.split(" · ").includes(id) ? "" : id
   const displayAmount = !detail && row.amountDetailOnly ? "" : metric ? row.contributions[metric]! : amount
   return { id, title, initials, amount:displayAmount, amountLabel:row.amountLabel ?? "", status, tone,
