@@ -1,4 +1,4 @@
-export type Trait = "status" | "dates" | "files"
+export type Trait = "status" | "date" | "period" | "files" | "place"
 export type Cardinality =
   | { kind: "scalar" }
   | { kind: "fixed"; size: number }
@@ -13,7 +13,7 @@ export type Cardinality =
   | { kind: "history" }
 export type Shape = Cardinality["kind"]
 export type Presentation = "metric" | "chart" | "pills" | "cards" | "picker" | "grouped-list" | "table" | "list-detail" | "board" |
-  "calendar" | "timeline" | "gallery" | "tree-table" | "graph" | "rule-table" | "grid" | "form" | "steps" | "viewer" | "versions"
+  "calendar" | "timeline" | "gallery" | "map" | "tree-table" | "graph" | "rule-table" | "grid" | "form" | "steps" | "viewer" | "versions"
 export type Limits = Readonly<{ pills: number; cards: number; preview: number; graph: number }>
 
 const limitBounds = { pills: 6, cards: 6, preview: 24, graph: 200 } as const
@@ -55,11 +55,14 @@ export function uiLimits(env: Readonly<Record<string, string | undefined>> = {})
   })
 }
 
-const traits: readonly Trait[] = ["status", "dates", "files"]
+const traits: readonly Trait[] = ["status", "date", "period", "files", "place"]
+const traitViews: readonly (readonly [Trait, Presentation])[] = [["status", "board"], ["date", "calendar"], ["period", "timeline"], ["files", "gallery"], ["place", "map"]]
+const collectionViews: readonly Presentation[] = ["list-detail", "table", ...traitViews.map(([, view]) => view)]
+export const builtCollectionViews: readonly Presentation[] = ["list-detail", "table"]
 const plainShapes: readonly string[] = ["scalar", "collection", "series", "tree", "graph", "rules", "cross", "history"]
 const flags: Readonly<Record<string, string>> = { form: "staged", file: "many" }
 const views: readonly Presentation[] = ["metric", "chart", "pills", "cards", "picker", "grouped-list", "table", "list-detail", "board",
-  "calendar", "timeline", "gallery", "tree-table", "graph", "rule-table", "grid", "form", "steps", "viewer", "versions"]
+  "calendar", "timeline", "gallery", "map", "tree-table", "graph", "rule-table", "grid", "form", "steps", "viewer", "versions"]
 
 function validTraits(value: unknown) {
   return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype &&
@@ -92,11 +95,10 @@ export function presentations(source: Cardinality, limits: Limits = uiLimits()):
     }
     case "collection": {
       const has = new Set(shape.has)
-      return ["table", "list-detail", "picker", ...has.has("status") ? ["board" as const] : [],
-        ...has.has("dates") ? ["calendar" as const, "timeline" as const] : [], ...has.has("files") ? ["gallery" as const] : []]
+      return ["list-detail", "table", ...traitViews.flatMap(([trait, view]) => has.has(trait) ? [view] : []), "picker"]
     }
     case "series": return ["chart", "table"]
-    case "tree": return ["tree-table", "graph"]
+    case "tree": return ["tree-table", "graph", "list-detail", "table"]
     case "graph": return ["graph", "table"]
     case "rules": return ["rule-table"]
     case "cross": return ["grid", "table"]
@@ -117,9 +119,14 @@ export function chosenPresentation(source: Cardinality, chosen: string | undefin
   return allowed.find(view => view === chosen) ?? allowed[0]
 }
 
+export function collectionSwitch<V>(source: Cardinality, limits: Limits, project: (view: Presentation) => V, built: readonly Presentation[] = builtCollectionViews) {
+  const offered = presentations(source, limits).filter(view => collectionViews.includes(view) && built.includes(view))
+  return optionSet({ kind: "fixed", size: offered.length }, offered.map(project), limits)
+}
+
 type ShapedType = { kind: string; inner?: ShapedType; values?: readonly string[] }
 type ShapedFields = { fields: readonly { key: string; type: ShapedType; marking: string }[] }
-type ShapedObject = ShapedFields & { type: string; links: readonly { target: string; many: boolean }[]; lifecycle: object | null }
+type ShapedObject = ShapedFields & { type: string; links: readonly { target: string; many: boolean }[]; lifecycle: { property: string; transitions: readonly { action: string }[] } | null }
 export type RelationShape = { through: string; target: string; shape: Extract<Cardinality, { kind: "tree" | "graph" }> }
 
 const inner = (type: ShapedType): ShapedType => type.kind === "option" && type.inner ? inner(type.inner) : type
@@ -137,12 +144,36 @@ export function isFile(object: ShapedFields) {
   return text(/^(media|content|mime)_type$/) && text(/(^|_)(uri|url|digest)$/)
 }
 
-export function objectShape(object: ShapedObject): Extract<Cardinality, { kind: "collection" | "tree" }> {
+const starts = /(^|_)(start|starts|started|from|begin|begins|opens|opened|check_in)(_|$)/
+const ends: Readonly<Record<string, readonly string[]>> = { start: ["end"], starts: ["ends"], started: ["ended", "finished"], from: ["to", "until"],
+  begin: ["end"], begins: ["ends"], opens: ["closes"], opened: ["closed"], check_in: ["check_out"] }
+
+export function periodOf(object: ShapedFields): { start: string; end: string } | null {
+  const dates = object.fields.filter(field => !field.marking && ["date", "instant"].includes(inner(field.type).kind))
+  for (const { key, type } of dates) {
+    const word = starts.exec(key)?.[2]
+    const wanted = word ? ends[word]!.map(end => key.replace(starts, (_, before, __, after) => before + end + after)) : []
+    const end = dates.find(field => wanted.includes(field.key) && inner(field.type).kind === inner(type).kind)
+    if (end) return { start: key, end: end.key }
+  }
+  return null
+}
+
+export function hasPlace(object: ShapedFields) {
+  const numbers = object.fields.filter(field => !field.marking && ["decimal", "quantity"].includes(inner(field.type).kind)).map(field => field.key)
+  return numbers.some(key => /(^|_)(latitude|lat)$/.test(key) &&
+    [key.replace(/latitude$/, "longitude"), key.replace(/lat$/, "lng"), key.replace(/lat$/, "lon")].some(other => other !== key && numbers.includes(other)))
+}
+
+export function objectShape(object: ShapedObject, may: (action: string) => boolean = () => true): Extract<Cardinality, { kind: "collection" | "tree" }> {
   if (object.links.some(link => link.target === object.type && !link.many)) return { kind: "tree" }
   const has: Trait[] = []
-  if (object.lifecycle || object.fields.some(field => field.key === "status" && inner(field.type).kind === "enum" && !field.marking)) has.push("status")
-  if (object.fields.some(field => (inner(field.type).kind === "date" || inner(field.type).kind === "instant") && !field.marking)) has.push("dates")
+  const moves = object.lifecycle
+  if (moves?.transitions.some(move => may(move.action)) && object.fields.some(field => field.key === moves.property && !field.marking)) has.push("status")
+  if (object.fields.some(field => (inner(field.type).kind === "date" || inner(field.type).kind === "instant") && !field.marking)) has.push("date")
+  if (periodOf(object)) has.push("period")
   if (isFile(object)) has.push("files")
+  if (hasPlace(object)) has.push("place")
   return has.length ? { kind: "collection", has } : { kind: "collection" }
 }
 
