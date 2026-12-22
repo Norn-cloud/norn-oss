@@ -1,9 +1,10 @@
-use glyph, IconMicro, PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
+use PrimaryAction, PillAction, TextField, Panel, Rule, Writing from "./controls.contract"
 use OptionControl, Options, Choice, StatusPill from "./registry.contract"
 use ActionToast, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData from "./chart.contract"
 use PlanBase, PlanSlider from "./decide.contract"
+use PageHead from "./page-head.contract"
 use Explanation, ExplainPanel, Figure from "./explain.contract"
 
 shape BudgetChange
@@ -179,6 +180,8 @@ component BudgetPage
     compact: bool
     record: string
     visit: action
+    testing: string
+    manageTest: action
   resource writing = exactPage() as shape Writing
   state version = ""
   state against = ""
@@ -287,13 +290,13 @@ component BudgetPage
     after(1, arrive)
   view
     column position="relative" flex=1 min-height=0 min-width=0 overflow="hidden"
+      PageHead(title=title, note="", level=1, testing=testing, manageTest=manageTest)
       scroll flex=1 min-height=0 min-width=0 background-color="surface.ground" testId="budget"
         column gap="space.lg" padding="size.line page.side page.foot" min-width=0 width="100%" max-width="96rem" margin-inline="auto" box-sizing="border-box"
           @media (max-width: 819px)
             padding="space.xl space.xl page.foot"
-          row align-items="center" gap="space.md" min-width=0 flex-wrap="wrap"
-            text title font="type.stat" role="heading" aria-level=1 min-width=0 overflow-wrap="anywhere"
-            if open
+          if open
+            row align-items="center" gap="space.md" min-width=0 flex-wrap="wrap"
               StatusPill(label=stageName(plan.stage, plan.locked), tone=stageTone(plan.stage), tid="budget-stage")
               OptionControl(options=Options(items=plan.versions.map(v => Choice(owner="", short="", tone="", id=v.id, label=v.name, icon="")), pills=true), selected=plan.version, label=t("Plan to show"), pick=show, tabs=false, tid="budget-version")
               row gap="space.sm" align-items="center" flex-wrap="wrap" margin-inline-start="auto" min-width=0
