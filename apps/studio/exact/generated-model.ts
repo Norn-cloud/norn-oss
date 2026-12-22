@@ -426,11 +426,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
     })
   }
-  for (const log of objects.values()) {
-    const told = local(log.type) === "StepEvent" ? objects.get(log.links.find(link => link.name === "record")?.target ?? "") : undefined
-    const stages = told?.fields.find(field => field.key === (told.lifecycle?.property ?? "stage"))?.values
-    if (stages) for (const field of log.fields) if (field.type.kind === "text" && (field.key === "from_stage" || field.key === "to_stage")) field.values = { ...stages, ...field.values }
-  }
+  nameStages([...objects.values()])
   for (const object of objects.values()) for (const field of object.fields)
     field.money = moneyOf(objects, evidence, object, field, declaredCurrency.get(object.type + "." + field.key) ?? "")
   const actionAccess = new Map<string, string>()
@@ -754,7 +750,7 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
     domains: model.domains.map(domain => ({ ...domain, label: word("domain:" + domain.id, domain.label) })),
     decisions: model.decisions.map(decision => ({ ...decision, label: word("decision:" + decision.id, decision.label) })),
     budgets: model.budgets.map(budget => ({ ...budget, label: word("budget:" + budget.id, budget.label) })),
-    objects: model.objects.map(object => ({ ...object,
+    objects: nameStages(model.objects.map(object => ({ ...object,
       label: word("objectType:" + object.type, object.label),
       plural: word("plural:" + object.type, word("objectType:" + object.type, object.plural)),
       group: word("group:" + object.type, object.group),
@@ -763,12 +759,21 @@ export function localizeModel(model: MemberModel, labels: Readonly<Record<string
       traces: object.traces.map(trace => ({ ...trace, label: word("action:" + trace.action, trace.label) })),
       links: object.links.map(link => ({ ...link, label: word("property:" + object.type + "." + link.name, link.label) })),
       lifecycle: object.lifecycle && { ...object.lifecycle,
-        labels: values("enumValue:" + object.type + "." + object.lifecycle.property, object.lifecycle.states, object.lifecycle.labels) } })),
+        labels: values("enumValue:" + object.type + "." + object.lifecycle.property, object.lifecycle.states, object.lifecycle.labels) } }))),
     actions: model.actions.map(action => ({ ...action, label: word("action:" + action.id, action.label),
       input: action.input.map(input => ({ ...input, label: word("input:" + action.id + "." + input.key, input.label),
         values: values("input:" + action.id + "." + input.key, enumValues(input.type), input.values) })),
       refusals: action.refusals.map(refusal => ({ ...refusal, message: word("refusal:" + refusal.code, refusal.message) })) })),
   }
+}
+
+function nameStages(objects: GeneratedObject[]) {
+  for (const log of objects) {
+    const told = local(log.type) === "StepEvent" ? objects.find(object => object.type === log.links.find(link => link.name === "record")?.target) : undefined
+    const stages = told?.fields.find(field => field.key === (told.lifecycle?.property ?? "stage"))?.values
+    if (stages) for (const field of log.fields) if (field.type.kind === "text" && (field.key === "from_stage" || field.key === "to_stage")) field.values = stages
+  }
+  return objects
 }
 
 export const hasLocale = (model: MemberModel, locale: string) => model.locales.some(tag => sameLanguage(tag, locale))
