@@ -75,6 +75,42 @@ impl<'a> Gate<'a> {
         }
     }
 
+    fn request<'r>(
+        &'r self,
+        target: &'r FactKey,
+        target_values: Option<&'r JsonObject>,
+    ) -> ActionAuthzRequest<'r> {
+        ActionAuthzRequest {
+            action: self.call.action,
+            scope: &self.call.scope,
+            actor: &self.call.actor,
+            input: &self.call.input,
+            target,
+            target_values,
+        }
+    }
+
+    fn admit<X>(
+        &self,
+        name: &str,
+        key: &FactKey,
+        values: Option<&JsonObject>,
+    ) -> Result<(), Refused<X>> {
+        if self.primary != Some(name) {
+            return self.check(name, key, values);
+        }
+        let request = self.request(key, values);
+        let refused = self.authorizer.refuses_caller(&request);
+        let hidden = self.authorizer.hides_target(&request);
+        match (self.authorizer.authorize(&request), values.is_some()) {
+            (Ok(()), true) => Ok(()),
+            (Err(ActionDenial::Forbidden { reason }), exists) if refused || (exists && !hidden) => {
+                Err(ActionRefusal::PermissionDenied { reason })
+            }
+            (Ok(()) | Err(_), _) => Err(ActionRefusal::TargetNotFound),
+        }
+    }
+
     pub(super) fn check<X>(
         &self,
         name: &str,
@@ -83,14 +119,7 @@ impl<'a> Gate<'a> {
     ) -> Result<(), Refused<X>> {
         let call = self.call;
         if self.primary == Some(name) {
-            let verdict = self.authorizer.authorize(&ActionAuthzRequest {
-                action: call.action,
-                scope: &call.scope,
-                actor: &call.actor,
-                input: &call.input,
-                target: key,
-                target_values: values,
-            });
+            let verdict = self.authorizer.authorize(&self.request(key, values));
             return match (verdict, values.is_some()) {
                 (Ok(()), true) => Ok(()),
                 (Err(ActionDenial::Forbidden { reason }), true) => {
@@ -175,7 +204,7 @@ fn bind<H: CellHost + ?Sized>(
         })?;
         let state = host.load(&key).map_err(super::super::host_failure)?;
         if binding.mode != BindingMode::Produce || state.exists() {
-            gate.check(&binding.name, &key, state.values.as_ref())?;
+            gate.admit(&binding.name, &key, state.values.as_ref())?;
         }
         by_name.insert(binding.name.as_str(), bound.len());
         bound.push(Bound {
@@ -600,7 +629,7 @@ fn bind_one<H: CellHost + ?Sized>(
     })?;
     let state = host.load(&key).map_err(super::super::host_failure)?;
     if binding.mode != BindingMode::Produce || state.exists() {
-        gate.check(&binding.name, &key, state.values.as_ref())?;
+        gate.admit(&binding.name, &key, state.values.as_ref())?;
     }
     Ok(Bound {
         name: binding.name.clone(),

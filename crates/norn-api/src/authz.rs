@@ -109,6 +109,12 @@ pub trait Authorizer: Send + Sync {
             reason: codes::AUTHZ_DENIED.into(),
         })
     }
+    fn refuses_caller(&self, _request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        false
+    }
+    fn hides_target(&self, _request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        false
+    }
     fn action_read(
         &self,
         _request: &norn_kernel::ActionReadAuthzRequest<'_>,
@@ -221,6 +227,12 @@ impl norn_kernel::ActionAuthorizer for KernelAuthorizer<'_> {
         request: &norn_kernel::ActionAuthzRequest<'_>,
     ) -> Result<(), norn_kernel::ActionDenial> {
         self.0.action(request)
+    }
+    fn refuses_caller(&self, request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        self.0.refuses_caller(request)
+    }
+    fn hides_target(&self, request: &norn_kernel::ActionAuthzRequest<'_>) -> bool {
+        self.0.hides_target(request)
     }
     fn authorize_read(
         &self,

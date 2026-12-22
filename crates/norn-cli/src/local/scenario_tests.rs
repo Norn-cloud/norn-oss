@@ -309,6 +309,29 @@ fn scoped_access_admits_exactly_the_callers_company_and_branch() -> Result<(), B
                     "actor":actor,"expect":expect}),
                 );
             }
+            let absent = ("e-absent", "", "");
+            for record in records.iter().chain([&absent]) {
+                for preflight in [true, false] {
+                    let expect = match (in_scope(record), preflight) {
+                        (true, true) => json!({"ok":true}),
+                        (true, false) => continue,
+                        (false, _) => json!({"refusalCode":"action.target_not_found"}),
+                    };
+                    let key = format!("probe-{company:?}-{branch:?}-{}", record.0);
+                    for (role, expect) in [
+                        ("manager", expect),
+                        ("auditor", json!({"refusalCode":"action.permission_denied"})),
+                    ] {
+                        let actor =
+                            json!({"userId":"probe","roles":[role],"attributes":attributes});
+                        steps.push(
+                            json!({"op":"action","actionId":"floor.approve","preflight":preflight,
+                            "idempotencyKey":format!("{key}-{role}"),"actor":actor,
+                            "input":{"ids":{"expense":record.0},"input":{}},"expect":expect}),
+                        );
+                    }
+                }
+            }
             let admitted = records.iter().filter(|record| in_scope(record)).count();
             steps.push(
                 json!({"op":"list_objects","type":"floor.Expense","actor":actor,
