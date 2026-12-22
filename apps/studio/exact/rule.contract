@@ -303,13 +303,13 @@ component RuleBoard
         text overview.label font="type.stat" role="heading" aria-level=2 flex=1 min-width=0 overflow-wrap="anywhere"
         row min-width=0 flex-shrink=0 border-radius="rail.radius" background-color="surface.well"
           OptionPicker(items=ordered.map(id => PickItem(id=id, label=partGroup(id), note="")), selected="", label=t("Add"), empty=t("Add"), entry=true, optional=false, typed=false, busy=busy, hintId="", pick=add, tid="action-add")
-      column min-width=0 role="table" aria-label=t("Checks")
-        row padding-top="space.md" padding-bottom="space.md" padding-inline="space.xl" gap="space.xl" background-color="surface.well" role="row"
+      column min-width=0 role="group" aria-label=t("Checks")
+        row padding-top="space.md" padding-bottom="space.md" padding-inline="space.xl" gap="space.xl" background-color="surface.well"
           @media (max-width: 819px)
             display="none"
-          text t("Check") font="type.meta" color="ink.muted" width="24%" role="columnheader"
-          text t("Requirement") font="type.meta" color="ink.muted" flex=3 min-width=0 role="columnheader"
-          text t("If refused") font="type.meta" color="ink.muted" flex=2 min-width=0 role="columnheader"
+          text t("Check") font="type.meta" color="ink.muted" width="24%"
+          text t("Requirement") font="type.meta" color="ink.muted" flex=3 min-width=0
+          text t("If refused") font="type.meta" color="ink.muted" flex=2 min-width=0
         for check in overview.checks.filter(c => c.kind != "always") key=check.id
           if editing and selected == check.item
             RuleEdit(label=overview.label, fields=fields, rules=rules, problem=problem, typeWord=typeWord, failure=failure, busy=busy, canSave=canSave, modified=modified, creating=false, shut=cancel, run=run, changeValue=changeValue, locale=locale)
@@ -343,14 +343,14 @@ component CheckRow
     visit: action
     locale: string
   view
-    button class=StudioLink role="row" press=visit(check.app, check.section, check.item) disabled=busy testId=("studio-member-" + check.item) aria-label=(spoken(check.name, locale) + " · " + spoken(check.requirement, locale) + " · " + spoken(check.reason, locale) + " · " + t("Edit"))
+    button class=StudioLink press=visit(check.app, check.section, check.item) disabled=busy testId=("studio-member-" + check.item) aria-label=(spoken(check.name, locale) + " · " + spoken(check.requirement, locale) + " · " + spoken(check.reason, locale) + " · " + t("Edit"))
       padding-top="space.lg" padding-bottom="space.lg" padding-inline="space.xl" gap="space.xl" border-radius=0 align-items="flex-start" flex-shrink=0 border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline"
       background-color=(mark == "stopped" ? "viz.amber.soft" : "transparent")
       :hover
         background-color="fill.hover"
       @media (max-width: 819px)
         flex-direction="column" gap="space.xs"
-      column width="24%" gap="space.xs" min-width=0 role="cell"
+      column width="24%" gap="space.xs" min-width=0
         @media (max-width: 819px)
           width="100%"
         text spoken(check.name, locale) font="type.strong" color="ink.primary" overflow-wrap="anywhere"
@@ -358,10 +358,10 @@ component CheckRow
           row gap="space.sm" align-items="center"
             image glyph(mark == "passed" ? "checkmark" : mark == "stopped" ? "close" : "dropdown") class=IconSmall color=(mark == "passed" ? "viz.emerald" : mark == "stopped" ? "viz.amber" : "ink.muted") aria-hidden=true
             text (mark == "passed" ? t("Passed") : mark == "stopped" ? t("Refused here") : t("Not reached")) font="type.meta" color=(mark == "stopped" ? "ink.amber" : "ink.muted")
-      text spoken(check.requirement, locale) font="type.row" color="ink.primary" flex=3 min-width=0 overflow-wrap="anywhere" role="cell"
+      text spoken(check.requirement, locale) font="type.row" color="ink.primary" flex=3 min-width=0 overflow-wrap="anywhere"
         @media (max-width: 819px)
           flex="none"
-      text spoken(check.reason, locale) font="type.row" color="ink.muted" flex=2 min-width=0 overflow-wrap="anywhere" role="cell"
+      text spoken(check.reason, locale) font="type.row" color="ink.muted" flex=2 min-width=0 overflow-wrap="anywhere"
         @media (max-width: 819px)
           flex="none"
 
