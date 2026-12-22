@@ -315,7 +315,7 @@ export async function studioRuntime({root,dir,target,authority,users,origin,laun
       cashObjects.some(object=>assignedRoles(blueprint,candidate.id).includes(dutyOf(object,"cashier")))) : []
     const policy=test?.financePolicy ?? store.publishedFinance()
     const receivables=blueprint.objects.find(object=>object.kind==="receivables")
-    const timezone=receivables ? policy(receivables).timezone : "UTC"
+    const timezone=receivables ? policy(receivables).timezone : undefined
     const allowed=allowedEndpoints(blueprint,roles,policy,assigned.pages)
     const visible=assigned.pages.map(page=>projectWidgets(page,view=>allowed("/v1/views/"+view)))
     const viewPages=test ? [] : store.reportPages(roles)

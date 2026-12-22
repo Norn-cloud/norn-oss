@@ -378,7 +378,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
     if (name === "ruleSheet") return ruleSheet(...args as Parameters<typeof ruleSheet>)
     if (name === "ruleValue") return ruleValue(...args as Parameters<typeof ruleValue>)
     if (name === "studioIntent") return phraseView(studioIntent(...args as Parameters<typeof studioIntent>))
-    if (name === "studioView") return studioView(workSend,...args as [string,string,string,string])
+    if (name === "studioView") return studioView(workSend,...args as [string,string,string,string,string])
       .then(panel => ({ ...panel, stateTone: "stateTone" in panel && typeof panel.stateTone === "string" ? panel.stateTone : "neutral",
         apps: panel.apps.map(entry => studioEntry(entry)), rows: panel.rows.map(entry => studioEntry(entry)),
         starters: panel.starters.map(entry => studioEntry(entry)), cases: panel.cases.map(entry => studioEntry(entry)) }))

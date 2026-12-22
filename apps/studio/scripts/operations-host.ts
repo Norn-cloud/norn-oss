@@ -58,6 +58,7 @@ export type OperationsWorkspace = {
   name: string
   environmentId: string
   practice: boolean
+  timezone?: string
   sourcePaths: Record<string, string>
   studio?: StudioAccess
   firstRoles?: FirstRoles
@@ -448,7 +449,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
           sessionPin: session.pin,
           ...(activeUser && workspace && userRoles.length ? {
             principal:userSubject(managed?.person.id ?? activeUser.id).principal,
-            clock:businessClock(managed?.timezone ?? "UTC"),
+            clock:businessClock(workspace.timezone ?? managed?.timezone ?? "UTC"),
             ...(managed && !managed.modules.length ? {} : {memberModel:true}),
           } : {}),
           assignees:assignees?.map(({id,name}) => ({principal:userSubject(id).principal,name})),

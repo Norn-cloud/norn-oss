@@ -139,7 +139,7 @@ component TestBar
     page: string
     leave: action
     manage: action
-  resource panel = studioView(pin, page, "test", "") as shape StudioPanel else empty()
+  resource panel = studioView(pin, page, "test", "", "en") as shape StudioPanel else empty()
   mutation stopped as shape StudioResult then settle
   derive failing = failed(panel) or failed(stopped) or (match stopped { case some(r) => !r.ok, case none => false })
   action stop
@@ -262,7 +262,7 @@ component Designer
   derive item = holding ? heldItem : atItem
   derive strayed = holding and (atApp != heldApp or atSection != heldSection or atItem != heldItem)
   derive tool = section != "" ? section : testing != "" ? "test" : ""
-  resource panel = studioView(pin, app, tool, item) as shape StudioPanel else empty()
+  resource panel = studioView(pin, app, tool, item, writing.lang) as shape StudioPanel else empty()
   derive elsewhere = !holding and current(panel) and atSection != "" and (panel.section != atSection or (atApp != "" and panel.app != atApp))
   mutation answer as shape StudioResult then applyAnswer
   derive busy = pending(answer)

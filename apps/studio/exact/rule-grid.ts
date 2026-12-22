@@ -1,6 +1,7 @@
 import { behaviorText } from "./behavior-locale.ts"
 import { gridData, type GridColumnInput, type GridData, type GridInputValue, type GridOption, type GridSourceRow, type GridValueInput } from "./grid.ts"
 import { amountText, recordCurrency } from "./formula.ts"
+import { localInstant } from "./record-model.ts"
 import { ruleBench, trialRow, typedRecord, usedMeasures, type CellOperator, type RuleField, type PastRecord, type RuleFinding, type RuleInput, type RulePart, type RuleProof, type RuleRow, type RuleSheet } from "./rule-table.ts"
 
 export type RulePlace = { row: string; column: string }
@@ -109,7 +110,7 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
   const origins = new Map(sheet.origins.map(item => [item.row, item]))
   const words = sheet.rows.map((row): RuleWords => {
     const origin = origins.get(row.key), [only] = row.parts, sole = row.parts.length === 1 && !row.person && only
-    const who = origin && { name: origin.person, date: origin.at }
+    const who = origin && { name: origin.person, date: localInstant(origin.at, locale) }
     const source = origin?.source.length ? spoken(origin.source, row.either) : "", before = origin?.before.length ? spoken(origin.before, row.either) : ""
     return {
       row: row.key, state: origin?.state ?? "", needs: sole ? say((measured(only.field).kind === "date" && dateAllows[only.operator]) || allows[only.operator], { name: measured(only.field).label, value: against(measured(only.field), only) }) : "",
