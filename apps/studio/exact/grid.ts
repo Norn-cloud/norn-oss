@@ -15,13 +15,15 @@ export type GridValueInput = {
 export type GridInputValue = string | number | null | GridValueInput
 export type GridSourceRow = {
   key: string; values: Readonly<Record<string, GridInputValue>>
-  parent?: string; heading?: string; note?: string; tag?: string; lit?: boolean; fixed?: boolean
+  parent?: string; unloaded?: boolean; heading?: string; note?: string; tag?: string; lit?: boolean; fixed?: boolean
 }
 export type GridSource = { columns: readonly GridColumnInput[]; rows: readonly GridSourceRow[]; foot?: readonly GridSourceRow[] }
 export type SortDir = "asc" | "desc"
+export type GridPart = { kind: "ready" | "loading" } | { kind: "empty" | "refused" | "no-access"; text: string } | { kind: "error"; text: string; retry: boolean }
 export type GridOptions = {
   sortBy?: string; sortDir?: SortDir; limit: number; start?: number; loading?: boolean; folded?: readonly string[]
   fit?: "row" | "content"; pin?: boolean; movable?: boolean; total?: string; row?: string; column?: string
+  part?: GridPart
 }
 export type GridColumn = {
   id: string; label: string; note: string; kind: GridKind; width: number; numeric: boolean; sortable: boolean; sort: "" | SortDir; press: boolean
@@ -35,11 +37,11 @@ export type GridRow = {
   level: number; fold: "" | "open" | "closed"; lit: boolean; movable: boolean
 }
 export type GridData = {
-  state: "ready" | "loading" | "empty"; columns: GridColumn[]; rows: GridRow[]; foot: GridRow[]
+  state: GridPart["kind"]; text: string; retry: boolean; columns: GridColumn[]; rows: GridRow[]; foot: GridRow[]
   total: number; shown: number; start: number; extent: number; hasMore: boolean
   sortBy: string; sortDir: SortDir; width: number; fit: "row" | "content"; pin: boolean; tree: boolean; movable: boolean; row: string; column: string
 }
-export type GridEvent = { kind: "sort" | "rows" | "open" | "press" | "change" | "move" | "fold"; row: string; column: string; value: string; at: number }
+export type GridEvent = { kind: "sort" | "rows" | "open" | "press" | "change" | "move" | "fold" | "retry"; row: string; column: string; value: string; at: number }
 
 const kinds: readonly GridKind[] = ["text", "number", "quantity", "currency", "date", "status", "reference", "action"]
 const widths: Record<GridKind, number> = { text: 200, number: 120, quantity: 132, currency: 148, date: 124, status: 140, reference: 168, action: 168 }
@@ -217,7 +219,7 @@ const families = new WeakMap<GridSource, Map<string, number[]> | null>()
 function family(source: GridSource) {
   const hit = families.get(source)
   if (hit !== undefined) return hit
-  if (!source.rows.some(r => r.parent !== undefined || r.heading !== undefined)) {
+  if (!source.rows.some(r => r.parent !== undefined || r.heading !== undefined || r.unloaded)) {
     families.set(source, null)
     return null
   }
@@ -248,7 +250,7 @@ function flatten(source: GridSource, children: Map<string, number[]>, sortBy: st
     const at = frame.rows[frame.next++]!
     const row = source.rows[at]!
     const parent = children.has(row.key)
-    const fold = !parent ? "" : closed.has(row.key) ? "closed" : "open"
+    const fold = !parent ? row.unloaded ? "closed" : "" : closed.has(row.key) ? "closed" : "open"
     places.push({ at, level: frame.level, fold })
     if (fold === "open") stack.push({ rows: arranged(row.key), next: 0, level: row.heading === undefined ? frame.level + 1 : frame.level })
   }
@@ -328,7 +330,10 @@ export function gridData(source: GridSource, options: GridOptions): GridData {
   const order = sortBy && !flat ? sortOrder(source, sortBy, sortDir) : undefined
   const count = flat ? flat.places.length : source.rows.length
   if (fit === "content" && count > contentRows) throw RangeError("Rows that fit their content stop at " + contentRows)
-  const state = options.loading ? "loading" : count === 0 ? "empty" : "ready"
+  const part = options.part ?? { kind: options.loading ? "loading" : "ready" }
+  if (options.part && options.loading) throw TypeError("Give a grid one state")
+  if ("text" in part && !part.text.trim()) throw TypeError("A grid that shows no rows says why")
+  const state = part.kind === "ready" && count === 0 ? "empty" : part.kind
   const start = Math.min(from, Math.max(0, count - options.limit))
   const end = state === "ready" ? Math.min(count, start + options.limit) : start
   const totals = rollUp(source)
@@ -352,12 +357,12 @@ export function gridData(source: GridSource, options: GridOptions): GridData {
     const label = source.columns[0]!
     const sum = totals.get("")
     if (!sum || label.total) throw TypeError("A total row needs a label column and a column with totals")
-    foot.push(line({ key: "@total", values: { ...sum, [label.id]: { value: options.total, text: options.total, ref: "", editor: "" as const } } }, 0, "", false))
+    foot.push(line({ key: "@total", values: { ...Object.fromEntries(source.columns.map(c => [c.id, { value: null, text: "", editor: "" as const }])), ...sum, [label.id]: { value: options.total, text: options.total, ref: "", editor: "" as const } } }, 0, "", false))
   }
-  return { state, columns, rows, foot, total: flat ? flat.count : count, shown: rows.reduce((n, r) => n + (r.kind === "data" ? 1 : 0), 0),
+  return { state, text: "text" in part ? part.text : "", retry: part.kind === "error" && part.retry, columns, rows, foot, total: flat ? flat.count : count, shown: rows.reduce((n, r) => n + (r.kind === "data" ? 1 : 0), 0),
     start, extent: options.start === undefined ? rows.length : count, hasMore: state === "ready" && end < count, sortBy, sortDir,
     width: columns.reduce((a, c) => a + c.width, 0), fit, pin: options.pin ?? columns[0]!.width <= 260, 
-    tree: !!children && source.rows.some(r => r.heading === undefined && children.has(r.key)),
+    tree: !!children && source.rows.some(r => r.heading === undefined && (children.has(r.key) || r.unloaded)),
     movable, row: options.row ?? "", column: options.column ?? "" }
 }
 
