@@ -1,0 +1,114 @@
+use glyph, glyphDir, Writing, IconAction, IconControl, IconSmall from "./controls.contract"
+use WorkLink from "./registry.contract"
+
+shape FileItem
+  id: string
+  name: string
+  kind: string
+  size: string
+  preview: string
+  original: string
+
+fn fileIcon(kind: string): string = kind == "image" ? "image" : "document"
+fn fileWord(kind: string): string = kind == "image" ? t("Image") : kind == "pdf" ? "PDF" : t("File")
+fn fileAt(files: FileItem[], id: string): FileItem[] = files.filter(f => f.id == id)
+
+component RecordPicture
+  props
+    picture: string
+    initials: string
+    icon: string
+    large: bool
+  state broken = ""
+  action failed
+    broken = picture
+  view
+    row width=(large ? 46 : 32) height=(large ? 46 : 32) flex-shrink=0 box-sizing="border-box" align-items="center" justify-content="center" overflow="hidden" border-radius=(picture != "" and broken != picture ? "radius.row" : "radius.pill") background-color=(large ? "surface.well" : "surface.island") border-color=(large ? "transparent" : "line.hairline") border-width=1 border-style="solid" aria-hidden=true
+      if picture != "" and broken != picture
+        image picture width="100%" height="100%" object-fit="cover" error=failed alt="" testId="record-picture"
+      else if initials != ""
+        text initials color="ink.muted" font=(large ? "type.strong" : "type.meta")
+      else
+        image glyph(icon == "" ? "document" : icon) class=(large ? IconAction : IconControl) color="ink.muted" aria-hidden=true
+
+component FileImage
+  props
+    file: FileItem
+    whole: bool
+  state near = false
+  state ready = false
+  state broken = false
+  action seen(e: IntersectionObserverEntry)
+    if e.isIntersecting
+      near = true
+  action loaded
+    ready = true
+  action failed
+    broken = true
+  view
+    row position="relative" width="100%" height=(whole ? "100%" : "6rem") min-height=0 align-items="center" justify-content="center" overflow="hidden" border-radius="radius.well" background-color=(whole and ready and !broken ? "transparent" : "surface.well") intersect=seen intersect-margin="200px"
+      if file.preview != "" and near and !broken
+        image file.preview width="100%" height="100%" object-fit=(whole ? "contain" : "cover") object-position=(file.kind == "pdf" ? "top" : "center") opacity=(ready ? 1 : 0) load=loaded error=failed alt=(whole ? file.name : "") testId=(whole ? "file-viewer-image" : "file-thumbnail")
+      else if file.preview == "" or broken
+        column align-items="center" gap="space.md" padding="space.lg"
+          image glyph(fileIcon(file.kind)) class=IconAction color="ink.muted" aria-hidden=true
+          if whole
+            text (broken ? t("Preview unavailable") : t("No preview for this file.")) font="type.row" color="ink.muted" text-align="center"
+
+component FilePreviews
+  props
+    files: FileItem[]
+    label: string
+    tid: string
+  resource writing = exactPage() as shape Writing
+  state current = ""
+  derive at = files.map(f => f.id).indexOf(current)
+  action show(id: string)
+    current = id
+    showModal(`${tid}-viewer`)
+  action choose(position: number)
+    match first(files.slice(position, position + 1))
+      case some(f)
+        current = f.id
+      case none
+        current = current
+  action dismiss
+    close(`${tid}-viewer`)
+  action closed
+    current = ""
+  view
+    if files.length > 0
+      row gap="space.xl" flex-wrap="wrap" min-width=0 role="list" aria-label=label testId=tid
+        for file in files key=file.id
+          view role="listitem" min-width=0 max-width="100%"
+            button display="flex" flex-direction="column" gap="space.sm" width="9rem" max-width="100%" min-width=0 padding=0 border-width=0 border-radius="radius.well" background-color="transparent" color="ink.primary" text-align="start" cursor="pointer" press=show(file.id) aria-haspopup="dialog" aria-label=(file.name + ". " + fileWord(file.kind)) title=file.name testId=`file-${file.id}`
+              :hover
+                opacity=0.85
+              :focus-visible
+                outline="2px solid rail.focus" outline-offset=2
+              FileImage(file=file, whole=false)
+              column width="100%" min-width=0
+                text file.name font="type.row" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                text (file.size == "" ? fileWord(file.kind) : fileWord(file.kind) + " · " + file.size) font="type.meta" color="ink.muted"
+      dialog id=`${tid}-viewer` close=closed closedby="any" aria-label=label width="60rem" max-width="calc(100% - 2rem)" height="calc(100% - 4rem)" max-height="56rem" box-sizing="border-box" padding=0 border-width=0 border-radius="radius.island" overflow="hidden" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel" testId="file-viewer"
+        @media (max-width: 819px)
+          width="100%" max-width="100%" height="100%" max-height="100%" margin=0 border-radius=0 padding-bottom="env(safe-area-inset-bottom)"
+        for file in fileAt(files, current) key=file.id
+          column width="100%" height="100%" min-height=0
+            row align-items="center" gap="space.md" padding="space.md space.lg" flex-shrink=0 min-width=0 border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline"
+              column flex=1 min-width=0
+                text file.name font="type.section" role="heading" aria-level=2 min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" title=file.name
+                text (files.length > 1 ? `${at + 1} / ${files.length}` : file.size == "" ? fileWord(file.kind) : fileWord(file.kind) + " · " + file.size) font="type.meta" color="ink.muted"
+              if files.length > 1
+                button class=WorkLink press=choose(at - 1) disabled=(at <= 0) aria-label=t("Previous file") title=t("Previous file") testId="file-previous"
+                  image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
+                button class=WorkLink press=choose(at + 1) disabled=(at >= files.length - 1) aria-label=t("Next file") title=t("Next file") testId="file-next"
+                  image glyphDir("forward", writing.dir) class=IconControl aria-hidden=true
+              if file.original != ""
+                link href=file.original target="_blank" rel="noopener" title=t("Open original") aria-label=t("Open original") testId="file-original"
+                  row width="2.75rem" height="2.75rem" align-items="center" justify-content="center"
+                    image glyph("external") class=IconControl color="ink.muted" aria-hidden=true
+              button class=WorkLink press=dismiss aria-label=t("Close") title=t("Close") testId="file-close"
+                image glyph("close") class=IconControl aria-hidden=true
+            view flex=1 min-height=0 padding="space.lg"
+              FileImage(file=file, whole=true)

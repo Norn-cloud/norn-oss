@@ -50,7 +50,7 @@ function checkField(id: string, tone: ReviewTone, seen: { has(id: string): boole
     throw Error("Invalid or duplicate field ID")
   if (!tones.includes(tone)) throw Error("Unknown field color")
 }
-function localPath(path: string | undefined) {
+export function localPath(path: string | undefined) {
   if (path === undefined || path === "") return ""
   if (typeof path !== "string" || !/^\/(?!\/)/.test(path) || /[\\\u0000-\u0020\u007f]/.test(path))
     throw Error("Invalid source path")

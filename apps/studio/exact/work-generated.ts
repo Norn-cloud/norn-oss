@@ -213,7 +213,7 @@ function lifecycleOf(model: MemberModel, object: GeneratedObject, state: string,
   const transitions = !cycle || cycle.terminal.includes(state) ? [] : cycle.transitions.filter(t => !t.from.length || t.from.includes(state)).map(t => {
     const action = actions.find(item => transitionFor(object, item) === t)
     const open = !!action && offered.includes(action)
-    return { id: action ? offerId(action) : "transition-" + t.action, label: action?.label ?? humanize(t.action), from: stateWord(object, state), to: stateWord(object, t.to),
+    return { id: action ? offerId(action) : "transition-" + t.action, label: action?.label ?? humanize(t.action), from: stateWord(object, state), fromId: state, to: stateWord(object, t.to), toId: t.to,
       available: open, reason: open ? "" : action ? "separation" : "role" }
   })
   const timers = offered.flatMap(action => action.timers.map(timer => ({ id: offerId(action) + "-" + timer.id, label: humanize(timer.id),
@@ -455,6 +455,16 @@ function separated(action: GeneratedAction, row: CellRow, context: WorkContext) 
   return action.separation.some(property => row.values[property] === context.actor || row.values[property] === context.actor.replace(/^user:/, ""))
 }
 
+function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefined, locale?: string) {
+  const status = object.lifecycle?.property ?? "status"
+  for (const key of object.columns) {
+    const field = object.fields.find(entry => entry.key === key)
+    const text = [object.title, status, amount].includes(key) ? "" : cellText(field, row.values[key], row.values, locale)
+    if (text && text !== row.id && !coded(text)) return text
+  }
+  return ""
+}
+
 function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions: GeneratedAction[], lookup: Lookup,
   context: WorkContext, people: People, shared: Pick<OfferScope, "rows" | "currencies">): WorkItem {
   const object = worded(given, row)
@@ -494,6 +504,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     reason: tasks.length ? tasks.map(offer => offer.label).join(" · ") : "", ...!tasks.length && waiting.length ? { waiting: waiting[0] } : {},
     attention, contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
+    lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, context.locale),
     activity: object.type, ...amount ? { amountField: amountField!.key } : {}, ...state ? { stateField: object.lifecycle?.property ?? "status" } : {}, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
 }
@@ -566,6 +577,8 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       }), "", false, object.lifecycle?.property ?? "status", context.locale) }
       const emptyCode = rows.length ? "attention" as const : offers.length ? "first" as const : "none" as const
       return { rows: items, records: plain, metrics, offers, table, emptyCode,
+        ...object.lifecycle?.states.length ? { lanes: lifecycleStates(object.lifecycle.states.map(id => ({ id, label: stateWord(object, id) })),
+          object.lifecycle.initial[0] ?? "", object.lifecycle.terminal, "") } : {},
         shape: objectShape(object, action => used.some(item => item.id === object.domain + "." + action)),
         empty: { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet." }[emptyCode] }
     },
@@ -601,6 +614,8 @@ function completed(own: readonly Offer[], generated: readonly Offer[], english: 
   return [...adopted, ...generated.filter(offer => !sameWork(own, offer.action).length).map(offer => ({ ...offer, primary: false, optional: true }))]
 }
 
+const laneOf = (row?: WorkItem) => row?.lane === undefined ? {} : { lane: row.lane, moves: row.moves ?? [], ...row.aside ? { aside: row.aside } : {} }
+
 function sameStatus(lines: readonly TableRow[], rows: readonly WorkItem[]): TableRow[] {
   const known = new Map(rows.map(row => [row.id, row]))
   const order = [...new Set(rows.map(row => row.status))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
@@ -633,8 +648,8 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
         const english = /^en(-|$)/i.test(context.locale ?? "en")
         const bound = (offers: readonly Offer[], scope: WorkScope) => offers.map(offer => ({ ...offer, bind: (command: Command) => generated.bind(command, scope) }))
         const known = new Set(list.rows.map(row => row.id)), rows = new Map(extra.rows.map(row => [row.id, row]))
-        return { ...list, ...extra.shape && !list.shape ? { shape: extra.shape } : {}, ...extra.table && !list.table ? { table: { columns: extra.table.columns, rows: sameStatus(extra.table.rows, list.rows) } } : {}, offers: completed(list.offers, bound(extra.offers, "setup"), english),
-          rows: [...list.rows.map(row => ({ ...row, offers: completed(row.offers, bound(rows.get(row.id)?.offers ?? [], "record"), english) })),
+        return { ...list, ...extra.shape && !list.shape ? { shape: extra.shape } : {}, ...extra.lanes && !list.lanes ? { lanes: extra.lanes } : {}, ...extra.table && !list.table ? { table: { columns: extra.table.columns, rows: sameStatus(extra.table.rows, list.rows) } } : {}, offers: completed(list.offers, bound(extra.offers, "setup"), english),
+          rows: [...list.rows.map(row => ({ ...row, ...laneOf(rows.get(row.id)), offers: completed(row.offers, bound(rows.get(row.id)?.offers ?? [], "record"), english) })),
             ...extra.rows.filter(row => !known.has(row.id) && row.offers.length).map(row => ({ ...row, attention: false, contributions: {},
               offers: completed([], bound(row.offers, "record"), english) }))] }
       } },

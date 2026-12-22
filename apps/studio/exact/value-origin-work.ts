@@ -35,6 +35,15 @@ const plain = (text: string): Known => text === "" || text === "—" ? known("em
 const named = (object: GeneratedObject | undefined, field: string) => object?.fields.find(entry => entry.key === field)?.label ?? humanize(field)
 const listed = (items: readonly string[]) => items.join(", ")
 
+export function dayChanges(history: History, fields: readonly string[] | undefined, object: GeneratedObject | undefined, onDay: (day: string) => string, until = ""): OriginChange[] {
+  return (history.days ?? []).flatMap((entry): OriginChange[] => {
+    const own = entry.fields.filter(key => !fields || fields.includes(key))
+    if (!own.length || (until && entry.day > until)) return []
+    return [{ id: entry.day, version: 0, commit: 0, at: onDay(entry.day), first: false, fields: fields?.length === 1 ? "" : listed(own.map(key => named(object, key))),
+      who: known("unavailable"), act: known("unavailable"), why: known("unavailable"), before: known("unavailable"), after: known("unavailable") }]
+  })
+}
+
 export function fieldChanges(history: History, version: number, fields: readonly string[] | undefined, value: Known, object: GeneratedObject | undefined,
   at: (ms: number) => string, limit = Infinity): OriginChange[] {
   const own = history.versions.filter(row => row.commit <= limit && (!fields || row.version === 1 || row.fields.some(key => fields.includes(key))))
@@ -140,7 +149,8 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const settled = !!history && history.versions[0]?.version === item.version
   const later = !!history?.versions.some(entry => entry.commit > limit && touches(entry))
   const value = ref.asOf && !hidden && (!settled || later) ? known("unavailable") : held.value
-  const changes = history ? fieldChanges(history, later ? -1 : item.version, watched, value, object, at, limit) : []
+  const days = history ? dayChanges(history, watched, object, day => displayText("date", day, [], locale), ref.asOf?.at.slice(0, 10)) : []
+  const changes = history ? [...fieldChanges(history, later ? -1 : item.version, watched, value, object, at, limit), ...days] : []
   const sources = history && watched ? sourcesOf({ ...history, versions: history.versions.filter(entry => entry.commit <= limit) }, watched, object, at) : []
   const from = stored === undefined ? undefined : sources[0]
   const steps: OriginStep[] = from ? [...from.fields ? [{ id: "fields" as const, label: "", text: from.fields }] : [], ...from.rule ? [{ id: "rule" as const, label: "", text: from.rule }] : []] : []
@@ -154,7 +164,7 @@ async function fieldOrigin({ work, list, object, locale }: Scope, ref: FieldRef)
   const latest = watched && history?.versions.find(entry => entry.commit <= limit && touches(entry))
   return {
     available: true, label: held.label, subject: item.title, value, trueAt: known(hidden ? "hidden" : "not-recorded"),
-    learnedAt: latest ? shown(at(latest.logicalTime)) : known(hidden ? "hidden" : history ? "unavailable" : state),
+    learnedAt: latest ? shown(at(latest.logicalTime)) : days[0] ? shown(days[0].at) : known(hidden ? "hidden" : history ? "unavailable" : state),
     method: hidden ? { state: "hidden", kind: "stored", name: "", version: "", steps: [] }
       : { state: watched ? "shown" : "not-recorded", kind: from ? "copied" : terms ? "difference" : stored === undefined ? "calculated" : "stored", name: "", version: "", steps },
     inputs: section(hidden ? "hidden" : inputs.length ? "shown" : watched && !terms ? "empty" : "not-recorded", inputs),

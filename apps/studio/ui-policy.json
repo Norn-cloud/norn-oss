@@ -38,7 +38,9 @@
   ],
   "content": [
     "OrgMark",
-    "EvidenceMap"
+    "EvidenceMap",
+    "RecordPicture",
+    "FileImage"
   ],
   "brandMarks": [
     "assets/erpnext.svg",
