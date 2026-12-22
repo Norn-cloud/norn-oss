@@ -30,7 +30,7 @@ function tidy(graph: Graph) {
   }
   for (const edge of graph.edges) {
     const from = placed.find(node => node.id === edge.from)!, to = placed.find(node => node.id === edge.to)!
-    assert((edge.arrow ? edge.startY === from.bottom : edge.startX === from.right) && edge.endX === to.x,"a line leaves on the right, a return line leaves below, and both arrive on the left")
+    assert(edge.arrow ? edge.startY === from.bottom && [to.y,to.bottom].includes(edge.endY) && edge.endX > to.x && edge.endX < to.right : edge.startX === from.right && edge.endX === to.x,"a line leaves on the right and arrives on the left, and a return line leaves below and arrives on its own side")
   }
 }
 const drawn = workflowGraph(app,true)
@@ -102,6 +102,7 @@ for (const room of [Infinity,837,560]) {
   const laid = layoutGraph(drawnModel,room)
   tidy(laid)
   assert(laid.edges.length === 4 && laid.edges.filter(line => line.arrow).length === 2,"loops are drawn as return lines")
+  for (const a of laid.edges.filter(line => line.arrow)) assert(!laid.edges.some(b => b !== a && b.endX === a.endX && b.endY === a.endY),"a return line does not arrive where another line does")
   for (const [index, a] of laid.labels.entries()) for (const b of laid.labels.slice(index + 1))
     assert(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y,`${a.text} and ${b.text} do not overlap`)
   for (const label of laid.labels) for (const box of boxes(laid)) assert(label.x + label.width <= box.x || box.right <= label.x || label.y + label.height <= box.y || box.bottom <= label.y,`${label.text} does not cover ${box.title}`)

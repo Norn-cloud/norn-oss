@@ -2,7 +2,8 @@ import type { DraftDomain, DraftObject, DraftInterface, Blueprint } from "../exa
 import { domainTitle, modelGraph, objectTitle, plainName } from "../exact/model-graph.ts"
 import type { Compilation } from "./studio-compile.ts"
 import { choice, entry, fieldValue, quantity, type Context, type Form } from "./studio-form.ts"
-import { memberEditor } from "./studio-member-editor.ts"
+import { kindOptions, memberEditor, simpleKinds } from "./studio-member-editor.ts"
+import { DraftRefusal, kindName } from "./studio-refusal.ts"
 import { typeEditor } from "./studio-type-editor.ts"
 import { packSetup, studioPacks } from "./studio-packs.ts"
 
@@ -74,7 +75,7 @@ function domainForm(f:Form,ctx:Context,domain?:DraftDomain) {
   },"danger")
 }
 
-function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,owner?:DraftObject|DraftInterface) {
+function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,missing:(object:string)=>string,owner?:DraftObject|DraftInterface) {
   const isObject=kind==="object"
   const object=owner && "unique" in owner ? owner : undefined
   f.heading(!owner ? (isObject?"New object":"New interface") : isObject ? objectTitle(owner as DraftObject) : plainName(owner.name),isObject ? domainTitle(domain) : "An interface name is published through the objects that implement it.")
@@ -82,6 +83,8 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,owner
   if (isObject) {
     f.field("title","Display name",object?.title)
     f.field("description","Description",object?.description)
+    if (!object || object.implements.length<2) f.select("anchor","Kind of object",kindOptions(project,object?.implements).filter(item=>object || simpleKinds.includes(item.id)),
+      object ? object.implements[0] ?? "core.Process" : "core.Process","Tells the engine how to treat these records. Process suits anything that moves through stages.")
     const types=(project.domains ?? []).flatMap(d=>d.objects.filter(o=>o!==object).map(o=>d.namespace+"."+o.name))
     const marks=(project.domains ?? []).flatMap(d=>[
       ...d.declarations.filter(item=>item.kind==="marking").map(item=>item.id),
@@ -107,7 +110,7 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,owner
       owner.name=name
     }
     if (isObject) {
-      const next:DraftObject=object ?? {name,fields:[],links:[],unique:[],ownedRows:[],implements:[]}
+      const next:DraftObject=object ?? {name,fields:[],links:[],unique:[],ownedRows:[],implements:["core.Process"]}
       for (const key of ["title","description","extends","titleProperty"] as const) {
         if (values[key]) next[key]=values[key]
         else if (values[key]!==undefined) delete next[key]
@@ -118,7 +121,11 @@ function ownerForm(f:Form,project:Blueprint,domain:DraftDomain,kind:string,owner
       else delete next.consumption
       if (values.summaryColumns) next.summaryColumns=list(values.summaryColumns)
       else if (values.summaryColumns!==undefined) delete next.summaryColumns
+      const before=next.implements[0]
+      if (values.anchor) next.implements[0]=values.anchor
       if (!object) domain.objects.push(next)
+      const message=next.implements[0]===before ? "" : missing(domain.namespace+"."+name)
+      if (message) return {item:domain.namespace+"/"+kind+"/"+name,message}
     } else if (!owner) domain.interfaces.push({name,fields:[],links:[]})
     return {item:domain.namespace+"/"+kind+"/"+name}
   })
@@ -155,12 +162,12 @@ function members(domain:DraftDomain,owner?:DraftObject|DraftInterface) {
       entry(base+"/owned/+","Add owned collection"),
       ...owner.ownedRows.map((row,i)=>entry(base+"/owned/"+i,plainName(row.name),plainName(row.of),"Owned")),
       entry(base+"/implements/+","Implement interface"),
-      ...owner.implements.map((item,i)=>entry(base+"/implements/"+i,plainName(item),"","Implements")))
+      ...owner.implements.map((item,i)=>entry(base+"/implements/"+i,kindName(item),"","Implements")))
   }
   return rows
 }
 
-export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
+export function ontologyEditor(f:Form,ctx:Context,compile:(draft?:Blueprint)=>Compilation) {
   const {project}=ctx
   const domains=project.domains ?? []
   const selected=f.panel.item || domains[0]?.namespace || "+"
@@ -200,6 +207,13 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
   }
   f.panel.starters=members(domain,owner)
   const base=ns+"/"+kind+"/"+name
+  const missing=(object:string)=>{
+    const {pack:_,...home}=domain
+    const objects=home.objects.filter(item=>home.namespace+"."+item.name===object || item.extends)
+    const alone={...project,objects:[],apps:[],domains:[{...home,interfaces:[],settings:[],declarations:[],objects:objects.some(item=>item.extends) ? home.objects : objects}]}
+    try { compile(alone) } catch (error) { if (error instanceof DraftRefusal && error.object===object) return "Saved. "+error.message }
+    return ""
+  }
   if (kind==="setting" && name) typeEditor(f,domain,undefined,domain.namespace,[kind,name,...parts],project)
   else if (kind==="declaration") {
     const declaration=domain.declarations[Number(name)]
@@ -210,9 +224,9 @@ export function ontologyEditor(f:Form,ctx:Context,compile:()=>Compilation) {
     if (!member || !index || !f.panel.starters.some(row=>row.id===base+"/"+member+"/"+index) ||
         (sub!==undefined && (member!=="field" || index==="+" || sub!=="type"))) throw Error("This declaration changed. Reload the model.")
     if (parts[0]==="field") typeEditor(f,domain,owner,base,parts,project)
-    else memberEditor(f,project,owner,base,parts)
+    else memberEditor(f,project,owner,base,parts,()=>missing(ns+"."+owner.name))
   } else if ((kind==="object" || kind==="interface") && (owner || name==="+")) {
-    ownerForm(f,project,domain,kind,owner)
+    ownerForm(f,project,domain,kind,missing,owner)
     if (owner && kind==="interface") {
       const id=domain.namespace+"."+owner.name
       f.panel.starters=domains.flatMap(d=>d.objects.filter(o=>o.implements.includes(id)).map(o=>entry(d.namespace+"/object/"+o.name,objectTitle(o),domainTitle(d),"Implements")))

@@ -165,6 +165,7 @@ export function layoutGraph({ cards, links, forks }: GraphInput, room = Infinity
     spot.set(id, node)
     nodes.push(node)
   }
+  const far = (link: GraphLink, x: number, y: number): GraphLabel => ({ id: "label/" + link.id + "/far", text: link.label, press: "", reads: false, x: Math.round(x), y, width: measure(link.label) + 18, height: shelf })
   const level = (node: GraphNode) => node.y + (node.height > pillHeight ? port : pillHeight / 2)
   for (const id of order) {
     const node = spot.get(id)!, leaving = flows.filter(link => link.from === id)
@@ -189,16 +190,20 @@ export function layoutGraph({ cards, links, forks }: GraphInput, room = Infinity
         id: "label/" + link.id, text: link.label, press: link.press, reads: true, width: measure(link.label) + 18, height: shelf,
         ...(shelfAt === undefined ? { x: Math.round((split ? bus : right) + 8), y: end - 32 } : { x: Math.round(Math.min(bus, turn) + 8), y: gutter - shelf }),
       })
+      if (link.label && over && known.filter(entry => entry.to === link.to).length > 1 && Math.abs(bus - turn) > 2 * measure(link.label) + 80)
+        labels.push(far(link, Math.max(bus, turn) - measure(link.label) - 26, gutter - shelf))
     }
   }
   for (const link of returns) {
-    const node = spot.get(link.from)!, target = spot.get(link.to)!, at = shelves.get(link.id)!, end = level(target)
-    const right = node.x + node.width - 24 - (at % 4) * 12, under = rowEnd.get(rowOf(link.from))! + shelf + at * shelf + 2, turn = target.x - 14
-    const over = crosses(link), head = rowY.get(rowOf(link.to))! - 10
-    const way: Point[] = over ? [[right, node.y + node.height], [right, under], [10, under], [10, head], [turn, head], [turn, end], [target.x, end]]
-      : [[right, node.y + node.height], [right, under], [turn, under], [turn, end], [target.x, end]]
-    edges.push({ id: link.id, from: link.from, to: link.to, tone: link.tone || (link.back ? "amber" : node.tone), dashed: link.back || link.dashed, weight: link.weight, arrow: `M${target.x} ${end}l-9 -5v10Z`, d: bend(way), startX: right, startY: node.y + node.height, endX: target.x, endY: end })
+    const node = spot.get(link.from)!, target = spot.get(link.to)!, at = shelves.get(link.id)!
+    const right = node.x + node.width - 24 - (at % 4) * 12, under = rowEnd.get(rowOf(link.from))! + shelf + at * shelf + 2
+    const over = rowOf(link.to) !== rowOf(link.from), head = target.y - 14
+    const into = target.x + 24 + (returns.filter(entry => entry.to === link.to).indexOf(link) % 4) * 12, end = over ? target.y : target.y + target.height
+    const way: Point[] = over ? [[right, node.y + node.height], [right, under], [10, under], [10, head], [into, head], [into, end]]
+      : [[right, node.y + node.height], [right, under], [into, under], [into, end]]
+    edges.push({ id: link.id, from: link.from, to: link.to, tone: link.tone || (link.back ? "amber" : node.tone), dashed: link.back || link.dashed, weight: link.weight, arrow: `M${into} ${end}l-5 ${over ? -9 : 9}h10Z`, d: bend(way), startX: right, startY: node.y + node.height, endX: into, endY: end })
     if (link.label) labels.push({ id: "label/" + link.id, text: link.label, press: link.press, reads: true, x: Math.round(right - measure(link.label) - 26), y: under - shelf, width: measure(link.label) + 18, height: shelf })
+    if (link.label && !over && right - into > 2 * measure(link.label) + 80) labels.push(far(link, into + 8, under - shelf))
   }
   const across = Number.isFinite(room) ? room : 4 * (cardWidth + rowGap) + edge
   let left = edge, tall = 0
