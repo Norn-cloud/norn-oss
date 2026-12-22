@@ -27,6 +27,7 @@ const J=JSON.parse(defs.s); const all=(J.artifacts??J.definitions??J) as any[]
 const mine=process.env.ARTIFACTS?JSON.parse(readFileSync(process.env.ARTIFACTS,"utf8")):all.filter((x:any)=>new RegExp(process.env.NS??'^(planning|staffing|supply)\\.').test(x.artifactId))
 let v=J.version??J.definitionsVersion
 if(process.env.CPUPUB)await ctl('r')
+const perf=process.env.PERF?Bun.spawn(["sudo","perf","record","-q","-F","197","--call-graph","dwarf,32768","-m","64M","-p",String(c.pid),"-o",`${S}/perf.data`],{stdout:"inherit",stderr:"inherit"}):null; if(perf)await Bun.sleep(1500)
 for(let i=0;i<N;i++){
   const set=structuredClone(mine); const x=set.find((q:any)=>q.kind=="entity"&&q.payload.objectType)!; x.payload.objectType.description=`Edited in run ${i} ${label}`
   const p=await req("/v1/cell/definitions:plan",{artifacts:set}); if(p.status!=200){console.log("plan",p.status,p.s.slice(0,1500));process.exit(1)}
@@ -34,6 +35,7 @@ for(let i=0;i<N;i++){
   const a=await req("/v1/cell/definitions:apply",{artifacts:set,expectedVersion:JSON.parse(p.s).baseVersion}); if(a.status!=200){console.log("apply",a.status,a.s.slice(0,900));process.exit(1)}
   await st("publish "+(i+1),p.ms+a.ms)
 }
+if(perf){spawnSync("sudo",["kill","-INT",String(perf.pid)]);await perf.exited;console.table(rows);c.kill(9);process.exit(0)}
 const med=(a:number[])=>{a.sort((x,y)=>x-y);return [a[a.length>>1],a[Math.floor(a.length*.95)]].map(x=>Math.round(x*100)/100)}
 if(process.env.CPUPUB){await ctl('d');copyFileSync(`${d}/ctl.prof`,`${S}/${label}.prof`);console.table(rows);c.kill(9);process.exit(0)}
 await Bun.sleep(10000); await st("10 s later")

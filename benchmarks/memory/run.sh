@@ -30,6 +30,16 @@ large)
     b=$exe; [[ $e == old ]] && b=$old
     echo "=== $e run $r"; NOSHIM=1 bun probe.ts "$b" "$e-$r" none 2>&1 | tee "$e-$r.log"
   done; done ;;
+publish)
+  bun gen2.ts 20 7 big
+  "$exe" compile big --org practice --env local --no-cache --out big.json
+  export SOURCE=$PWD/big ARTIFACTS=$PWD/big.json ROLES=member,owner,admin,clerk,keeper,checker NOSHIM=1
+  PUBLISH=4 bun probe.ts "$exe" times none 2>&1 | tee times.log
+  sudo apt-get update -q > /dev/null; sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" > /dev/null
+  PERF=1 PUBLISH=2 bun probe.ts "$exe" perf none 2>&1 | tee perf-run.log
+  ls -la perf.data
+  sudo perf script -i perf.data --no-inline -F comm,tid,time,ip,sym 2>/dev/null | python3 -I fold.py > stacks.log
+  wc stacks.log ;;
 arenas)
   for r in 1 2 3; do for a in unset 2 1; do
     echo "=== arenas $a run $r"
