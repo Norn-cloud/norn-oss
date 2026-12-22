@@ -26,14 +26,14 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          set -uo pipefail
+          set +e -uo pipefail
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           if [[ $PART == forks ]]; then
-            for seed in 1 2; do echo "== before, seed $seed"; cargo run --locked -q -p norn-cell --example protocol_trace -- "$seed" | tail -c 300; echo; done
+            for seed in 1 2; do echo "== before, seed $seed"; cargo run --locked -q -p norn-cell --example protocol_trace -- "$seed" 2>&1 | tail -c 400; echo " exit ${PIPESTATUS[0]}"; done
             sed -i 's/^            world: MAIN_WORLD.to_owned(),$/            world: self.store.fork_pin().map_or_else(|| MAIN_WORLD.to_owned(), |pin| pin.world.clone()),/' crates/norn-cell/src/host.rs
             git diff --stat
-            for seed in 1 2; do echo "== with the fork's own world, seed $seed"; cargo run --locked -q -p norn-cell --example protocol_trace -- "$seed" | tail -c 300; echo; done
+            for seed in 1 2; do echo "== with the fork's own world, seed $seed"; cargo run --locked -q -p norn-cell --example protocol_trace -- "$seed" 2>&1 | tail -c 400; echo " exit ${PIPESTATUS[0]}"; done
           else
             cargo test --locked -p norn-cell --test suites -- cell_host:: recovery:: 2>&1 | cut -c1-600 | tail -80
             cargo test --locked -p norn-checker --test suites -- quantity_ledger_properties:: 2>&1 | tail -30
