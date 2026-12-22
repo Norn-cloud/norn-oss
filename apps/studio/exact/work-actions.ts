@@ -22,7 +22,7 @@ type Review = { checked: WorkFormAnswer[]; filled: FilledValue[] }
 const noReview: Review = { checked: [], filled: [] }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
-  return { status, message, receipt, proof, after, problem, ...review }
+  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", ...review }
 }
 
 type Refused = { code: string; message: string; explanation: string }
@@ -269,7 +269,7 @@ function viewChoices(list?: WorkList) {
 }
 
 export function unavailableQueue() {
-  return { available: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
+  return { available: false, naming: false, hideAfter: 0, title: "", accent: "", incomplete: true, size: 0, start: 0, end: 0,
     count: 0, all: 0, waiting: 0, rows: [], metrics: [], blocks:[], views: viewChoices(), columns: [], table: [], sampleImport:false, empty: "", emptyCode: "", detail: [], offers: [], stamp: "", basis: "", next: "", nextStart:0, imports: false, linkedSource:"", importHint: "", days: dayEntry(), stepNames: [] }
 }
 
@@ -338,7 +338,7 @@ export async function loadQueue(send: Send, adapters: readonly WorkAdapter[], ..
     imports: !id && !incomplete && work.page.bindings.some(b => permit(work,b.action,"import")),
   }
   await work.check()
-  return { ...result, available: true, hideAfter: work.hideAfter }
+  return { ...result, available: true, naming: work.naming, hideAfter: work.hideAfter }
 }
 
 const localeOf = (value: unknown) => typeof value === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(value) ? value : "en"
@@ -380,14 +380,14 @@ async function candidate(work: Workspace, id: string, key: string, rawValue: unk
   const token = await identity(work, command)
   const proof = await digest([current, id, key, token])
   await work.check()
-  return { current, proof, offer, command, token, binding, row, review: offer.review?.(answers) ?? noReview }
+  return { current, proof, offer, command, token, binding, row, answers, review: offer.review?.(answers) ?? noReview }
 }
 
 export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
   const [page, pin, id, key, value, expected] = args
   const locale = formLocale(value)
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
     const { current, proof, offer, command, token, review } = await candidate(work,id,key,value,true)
     if (expected !== current) return stale()
     const result = await preflightAction(work.request, command.action, command.ids, command.input, token)
@@ -399,13 +399,23 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
   } catch (error) { return interrupted(error) }
 }
 
+function landed(work: Workspace, list: WorkList | null, offer: Offer, command: Command, row: WorkItem | undefined, answers: Record<string, string>) {
+  const named = [...Object.values(command.ids), ...Object.values(command.input).filter(value => typeof value === "string")]
+  const made = row ? undefined : list?.rows.find(item => Object.values(command.ids).includes(item.id))
+  const elsewhere = !row && !made && offer.lands ? { page: offer.lands.page, record: command.ids[offer.lands.binding] ?? "" } : undefined
+  const near = row ?? made ?? (elsewhere?.record ? undefined : list?.rows.find(item => named.includes(item.id)))
+  const shown = row ?? made ?? near
+  const about = offer.told?.(answers, command.input) ?? (shown ? [shown.amountDetailOnly ? "" : shown.amount, shown.coded || shown.id === shown.title ? "" : shown.id, shown.title] : [])
+  return { ...elsewhere?.record ? elsewhere : near ? { page: work.page.id, record: near.id } : { page: "", record: "" }, about: about.filter(Boolean).join(" · ") }
+}
+
 export async function submitStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
   const [page, pin, id, key, value, expected] = args
   const locale = formLocale(value)
   let started = false
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
-    const { proof, offer, command, token, binding, row } = await candidate(work,id,key,value)
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
+    const { proof, offer, command, token, binding, row, answers } = await candidate(work,id,key,value)
     if (proof !== expected) return stale()
     const submit: Send = (path, init) => {
       if (!path.endsWith("/preflight")) started = true
@@ -415,18 +425,18 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
     if (result.kind === "refused") return refused(result, work.adapter)
-    if (result.replayed && !offer.recovery) return response("replayed", offer.label, result.receipt, "", binding.after)
     const list = await work.adapter.load(work.context).catch(() => null)
+    const place = landed(work, list, offer, command, row, answers), after = place.record ? "record" : binding.after
+    if (result.replayed && !offer.recovery) return { ...response("replayed", offer.label, result.receipt, "", after), ...place }
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)
-    const made = row ? undefined : list?.rows.find(item => Object.values(command.ids).includes(item.id))
     const created = !row && offer.id === "create-record" && list?.rows.some(item => item.id === command.ids.record)
     if (!list || work.incomplete || (offer.id === "create-record" && !created) ||
         (row && !offer.elsewhere && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
-      return response("updating", row ? "A receipt arrived. Refresh to confirm the change." :
-        "A receipt arrived. Refresh to confirm the new record.", result.receipt)
-    return response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
-      result.receipt, "", made?.id ?? binding.after)
+      return { ...response("updating", row ? "A receipt arrived. Refresh to confirm the change." :
+        "A receipt arrived. Refresh to confirm the new record.", result.receipt, "", after), ...place }
+    return { ...response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
+      result.receipt, "", after), ...place }
   } catch (error) { return started ? uncertain() : interrupted(error) }
 }
 
@@ -434,7 +444,7 @@ export async function showProtected(send: Send, adapters: readonly WorkAdapter[]
   id: string, key: string, expected: string, locale = "en") {
   let answered = 0
   try {
-    const work = await openWork(send,adapters,page,pin,{detail:id,locale})
+    const work = await openWork(send,adapters,page,pin,{detail:id,locale,settled:true})
     const list = await work.adapter.load(work.context)
     const row = list.rows.find(item => item.id === id)
     const field = row?.reveals?.find((_, i) => "reveal-" + i === key)
