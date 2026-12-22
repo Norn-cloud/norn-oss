@@ -873,7 +873,7 @@ function apartRank(object: GeneratedObject, field: GeneratedField) {
 
 export function toldApart(object: GeneratedObject, items: readonly WorkItem[], rows: readonly CellRow[], known: ReadonlyMap<string, readonly CellRow[]>, typed: (type: string) => GeneratedObject | undefined, today: string, locale = "en"): WorkItem[] {
   const held = new Map(rows.map(row => [row.id, row])), alike = new Map<string, WorkItem[]>()
-  for (const entry of items) alike.set(entry.title, [...alike.get(entry.title) ?? [], entry])
+  for (const entry of items) { const same = JSON.stringify([entry.title, entry.status, entry.amount]); alike.set(same, [...alike.get(same) ?? [], entry]) }
   const groups = [...alike.values()].filter(group => group.length > 1)
   if (!groups.length) return [...items]
   const lead = money_(object)?.key, skip = new Set([object.title, statusKey(object), lead, ...object.detail.stamped])

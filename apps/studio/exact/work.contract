@@ -321,7 +321,7 @@ fn choiceText(l: LimitText): string = l.field == "" ? "" : l.kind == "most-held"
 fn limitText(l: LimitText): string = l.kind.endsWith("-held") ? t("{name} is {value}.", name=l.name, value=l.value) + " " + boundText(l) + choiceText(l) : t("{name} would be {value}.", name=l.name, value=l.value) + " " + boundText(l) + passText(l)
 fn problemStatus(r: WorkResult): string = r.limit.kind.endsWith("-held") ? "held" : r.status
 fn resultText(r: WorkResult): string = r.limit.kind != "" ? limitText(r.limit) : r.problem.field != "" or r.problem.rule != "" ? problemText(r.problem) : settledText(r.message)
-fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("No records yet. Record the first one.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
+fn emptyText(code: string, fallback: string): string = code == "search" ? t("No records match this search.") : code == "view" ? t("No records match this view.") : code == "attention" ? t("Nothing needs your attention here.") : code == "first" ? t("Nothing here yet.") : code == "none" ? t("No records yet. They appear here when someone adds them.") : fallback
 fn finalStep(effects: string[]): bool = effects.includes("irreversible") or effects.includes("destructive")
 fn eventEntries(events: WorkEvent[]): ActivityEntry[] = events.map(e => ActivityEntry(id=e.id, kind="", title=e.label, detail=(e.amount == "" ? e.value : e.value + " · " + e.amount), changed="", version=0, by=e.by, at=e.at, near="", time="", receipt=""))
 
@@ -1364,16 +1364,16 @@ component WorkBoard
                 if query.trim().length > 200
                   text t("Use up to 200 characters to search.") role="alert" color="ink.rose" font="type.meta" padding="9px 17px"
                 if vacant
-                  column gap="space.xl" align-items="flex-start" min-width=0 max-width=520 padding="space.xl"
+                  column gap="space.xl" align-items="center" min-width=0 padding="72px 20px" testId="work-empty"
                     row width=42 height=42 border-radius="radius.island" align-items="center" justify-content="center" background-color="surface.well"
                       image glyph("list") class=IconLarge aria-hidden=true color="ink.muted"
-                    text emptyText(board.emptyCode, board.empty) font="type.row" color="ink.muted" overflow-wrap="anywhere" role="status"
+                    text emptyText(board.emptyCode, board.empty) font="type.strong" color="ink.primary" text-align="center" max-width=360 overflow-wrap="anywhere" role="status"
                     if startHere
-                      row gap=9 align-items="center" flex-wrap="wrap"
+                      row gap=9 align-items="center" justify-content="center" flex-wrap="wrap"
                         for offer in board.offers key=offer.id
                           button class=WorkPrimary press=create(offer.id) testId=`offer-${offer.id}`
                             image glyph("plus") class=IconControl aria-hidden=true
-                            text offer.label overflow-wrap="anywhere"
+                            text stepLabel(offer) overflow-wrap="anywhere"
                         if board.imports
                           button class=WorkButton press=pane("import")
                             image glyph("document") class=IconControl aria-hidden=true

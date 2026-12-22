@@ -215,7 +215,7 @@ export type WorkItem = {
   offers: Offer[]
 }
 
-const emptyWords = { attention: "Nothing needs your attention here.", first: "No records yet. Record the first one.", none: "No records yet. They appear here when someone adds them." } as const
+const emptyWords = { attention: "Nothing needs your attention here.", first: "Nothing here yet.", none: "No records yet. They appear here when someone adds them." } as const
 
 export function emptyList(held: boolean, addable: boolean) {
   const emptyCode: keyof typeof emptyWords = held ? "attention" : addable ? "first" : "none"

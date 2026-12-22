@@ -381,7 +381,7 @@ component RecordSteps
               StepRow(step=step, last=(index == steps.length - 1))
                 view height=0
 
-fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? t("Waiting for someone else:") + " " + step + ". " + t("Needs a different person.") : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
+fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? t("Waiting for someone else:") + " " + step + "." : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
 
 component RecordFigure
   props

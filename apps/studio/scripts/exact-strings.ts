@@ -1966,7 +1966,7 @@ export const messages = {
   "No records match this search.": "لا توجد سجلات تطابق هذا البحث.",
   "No records match this view.": "لا توجد سجلات تطابق هذا العرض.",
   "Nothing needs your attention here.": "لا شيء يحتاج إلى انتباهك هنا.",
-  "No records yet. Record the first one.": "لا توجد سجلات بعد. سجّل أول سجل.",
+  "Nothing here yet.": "لا يوجد شيء هنا بعد.",
   "No records yet.": "لا توجد سجلات بعد.",
   "No records yet. They appear here when someone adds them.": "لا توجد سجلات بعد. ستظهر هنا عندما يضيفها أحد.",
   "Dismiss message": "إخفاء الرسالة",
