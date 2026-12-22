@@ -959,7 +959,7 @@ component PageMark
     page: Choice
   view
     if page.icon.startsWith("app:")
-      AppMark(icon=page.icon, size="size.iconLarge")
+      AppMark(icon=page.icon, size="rail.icon")
     else
       image iconSource(page.icon) class=IconRail color="space.caption" aria-hidden=true
 
