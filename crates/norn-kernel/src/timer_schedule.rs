@@ -265,7 +265,11 @@ pub const fn alarm_after_firing(
     r == u64::MAX || r as int >= anchor as int + elapsed as int / 2,
 ))]
 pub const fn steady_now(wall: u64, anchor: u64, elapsed: u64) -> u64 {
-    let slow = match anchor.checked_add(elapsed / 2) {
+    let half = match elapsed.checked_div(2) {
+        Some(half) => half,
+        None => 0,
+    };
+    let slow = match anchor.checked_add(half) {
         Some(at) => at,
         None => u64::MAX,
     };

@@ -204,7 +204,7 @@
   "timerRetryCorrespondence": {
     "scope": "Checked arithmetic steps, bounded kernel scheduling and sampled hosted retries. Hosted progress and fairness remain separate obligations.",
     "sha256": {
-      "crates/norn-kernel/src/timer_schedule.rs": "e292b29d2f6f0529d80e2401c2d05f6267b40830ceb4eb6a74cce6dfdabf0cc0",
+      "crates/norn-kernel/src/timer_schedule.rs": "3d532c361090121fe9e186ee11d537c0fffcfc62786db49334a96f980061ba0c",
       "crates/norn-cell/src/due_retry.rs": "ebc3b8e292c88f7529fe4abcfb1606f6b063ca4b71b955dd0ad7b73d80afe5be",
       "crates/norn-cell/src/timer_hold.rs": "eb8b539147f945fda6902879944cb1e1bc35ebec65b3f96e4ba07f81e45d03b7",
       "crates/norn-api/src/timer_service.rs": "50628fde9d0bde6ae35b72d65b12eb6dc63492b27ae662941c15de1f2289c1fe",
