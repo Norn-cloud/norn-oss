@@ -45,7 +45,11 @@ export function placeName({ company = alone }: { company?: CompanyPlaces | undef
 const unread = (ctx: Places, page?: Placed) => !ctx.company && (page?.place !== undefined || page?.app !== undefined)
 
 export function placeFields(f: Form, ctx: Places, page?: Placed, own?: AppDesign, editing = false) {
-  if (unread(ctx, page)) return
+  whereFields(f, ctx, page, own, editing)()
+}
+
+export function whereFields(f: Form, ctx: Places, page?: Placed, own?: AppDesign, editing = false) {
+  if (unread(ctx, page)) return () => {}
   const { spaces } = ctx.company ?? alone, tiles = tilesOf(ctx, own), at = page && tileOf(page, ctx.company ?? alone), current = at && tiles.get(at.id)
   const moves = (tile: Tile) => editing && !tile.company && tile === current
   for (const tile of tiles.values()) {
@@ -54,8 +58,10 @@ export function placeFields(f: Form, ctx: Places, page?: Placed, own?: AppDesign
   }
   if (spaces.length > 1) f.select("place", "Space", spaces.map(space => choice(space.id, space.label)), at?.space ?? spaces[0]!.id, editing && current && !current.company ? "Another space moves the app with all its pages." : "")
   if (tiles.size) f.select("app", "App", [...[...tiles.values()].map(tile => choice(tile.id, tile.name)), choice(fresh, "New app")], current?.id ?? fresh)
-  f.field("space", "App name", current && moves(current) ? current.name : page && !current ? page.space : "", [], "Optional. Leave it empty to use the page’s name.")
-  f.select("mark", "App icon", shown.map(mark => choice(mark, markLabels[mark])), current?.mark ?? (page ? markOf(ctx.project, page) : "app"), "Shown on the app’s tile, for all its pages.")
+  return () => {
+    f.field("space", "App name", current && moves(current) ? current.name : page && !current ? page.space : "", [], "Optional. Leave it empty to use the page’s name.")
+    f.select("mark", "App icon", shown.map(mark => choice(mark, markLabels[mark])), current?.mark ?? (page ? markOf(ctx.project, page) : "app"), "Shown on the app’s tile, for all its pages.")
+  }
 }
 
 export function savePlace(ctx: Places, page: Placed, values: Values, own?: AppDesign) {

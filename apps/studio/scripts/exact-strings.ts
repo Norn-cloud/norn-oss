@@ -1562,6 +1562,8 @@ export const messages = {
   "New page": "صفحة جديدة",
   "Work": "العمل",
   "New record": "سجل جديد",
+  "More options": "خيارات إضافية",
+  "How it works": "طريقة العمل",
   "Reference": "المرجع",
   "Unique ID": "معرّف فريد",
   "First field": "الحقل الأول",
