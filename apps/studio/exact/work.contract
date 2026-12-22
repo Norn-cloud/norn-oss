@@ -1437,7 +1437,9 @@ component RecordHeading
     lead: string
     leadLabel: string
   view
-    row gap="space.lg" align-items="center" flex=1 min-width=212
+    row gap="space.lg" align-items="center" flex=1 min-width=300
+      @media (max-width: 819px)
+        min-width=212
       row width="segment.compact" height="segment.compact" flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.card" background-color="surface.well" aria-hidden=true
         image glyph(icon) class=IconLarge color="ink.muted"
       column gap="space.xs" flex=1 min-width=0
@@ -1804,7 +1806,7 @@ component WorkRecord
             view flex=1
             if current(info) and info.next != ""
               button class=WorkLink press=openRecord(info.next, info.nextStart)
-                text t("Next case")
+                text t("Next record")
                 image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
         if offline
           WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
@@ -1840,7 +1842,7 @@ component WorkRecord
                         image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
                     else
                       if info.next != ""
-                        button class=WorkIcon press=openRecord(info.next, info.nextStart) aria-label=t("Next case") title=t("Next case") background-color="surface.well"
+                        button class=WorkIcon press=openRecord(info.next, info.nextStart) aria-label=t("Next record") title=t("Next record") background-color="surface.well"
                           image glyphDir("forward", writing.dir) class=IconSmall aria-hidden=true
                       button id="work-back" class=WorkIcon press=back aria-label=(t("Back to") + " " + title) title=t("Back to queue overview") testId="back-to-list" background-color="surface.well"
                         image glyph("close") class=IconControl aria-hidden=true
@@ -2015,10 +2017,13 @@ component WorkSteps
   state answers: WorkFormAnswer[] = []
   state showFilled = false
   state ended = false
+  state renewing = false
+  mutation asked as shape HeldDraft then renew
   mutation kept as shape HeldDraft then store
   mutation prepared as shape WorkResult then land
   mutation applied as shape WorkResult then settle
-  derive checking = pending(prepared)
+  derive checking = pending(prepared) or pending(asked) or renewing
+  derive renewed = answerOf(draft, "@rules", "") != ""
   derive submitting = pending(applied)
   derive busy = checking or submitting
   derive unsent = match applied { case some(r) => r.status == "unchecked" or r.status == "offline", case none => false }
@@ -2042,6 +2047,7 @@ component WorkSteps
     prepared = none
     applied = none
     ended = false
+    renewing = false
   task currentRecord when true key=(stamp + ":" + step.id)
     change(resetStep)
   action edit(value: string)
@@ -2064,9 +2070,21 @@ component WorkSteps
   action store
     match kept
       case some(r)
+        renewing = renewing and r.saved != ""
         shelve(r.saved)
       case none
+        renewing = false
         shelve("")
+  action renew
+    if match asked { case some(r) => r.gate == "updated", case none => false }
+      renewing = true
+      send kept = workReturn(pin, "", page, recordId, step.id, WorkFormValue(value=entry, answers=answers.concat([WorkFormAnswer(key="@rules", value="changed")]), locale=writing.lang))
+    else
+      focus("work-check")
+  action restart
+    reload()
+  task renewal when renewing and shelf != "" key=shelf
+    after(50, restart)
   action pauseForSignIn
     ended = true
     prepared = none
@@ -2078,6 +2096,8 @@ component WorkSteps
   action land
     if match prepared { case some(r) => r.status == "expired", case none => false }
       pauseForSignIn()
+    else if match prepared { case some(r) => r.status == "stale", case none => false }
+      send asked = workReturn(pin, "", "", "", "", WorkFormValue(value="", answers=[], locale=writing.lang))
     else if match prepared { case some(r) => r.proof != "", case none => false }
       focus("work-form")
       scrollIntoView("work-form", block="nearest")
@@ -2202,6 +2222,10 @@ component WorkSteps
                   WorkProblem(status=r.status, message=resultText(r), busy=busy, again=again)
                 case none
                   view height=0
+            else if renewed
+              row gap="space.md" align-items="center" role="status" testId="work-rules-changed"
+                view class=Dot background-color="viz.amber" aria-hidden=true
+                text t("The rules changed. Check again.") font="type.row" color="ink.primary" overflow-wrap="anywhere"
             else
               view height=0
       if !confirming
