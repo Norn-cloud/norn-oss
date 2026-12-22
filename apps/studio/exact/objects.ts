@@ -370,11 +370,13 @@ export function projectOntology(artifacts: unknown[]): OntologyCatalog {
   return { types }
 }
 
+export function describedOntology(artifacts: unknown[]): OntologyCatalog {
+  const facts = typeFacts(artifacts)
+  return { types: projectOntology(artifacts).types.map(type => ({ ...type, facts: facts.get(type.id) ?? noFacts })) }
+}
+
 export function installedOntology(send:Send, expected:string) {
-  return installedProjection(send,expected,artifacts => {
-    const facts = typeFacts(artifacts)
-    return { types: projectOntology(artifacts).types.map(type => ({ ...type, facts: facts.get(type.id) ?? noFacts })) }
-  })
+  return installedProjection(send,expected,describedOntology)
 }
 
 function display(value: unknown) {

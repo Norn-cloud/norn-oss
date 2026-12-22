@@ -12,6 +12,7 @@ const dict = (value: unknown): value is Record<string, unknown> => !!value && ty
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : []
 const strings = (value: unknown) => list(value).filter((item): item is string => typeof item === "string")
 const text = (value: unknown) => typeof value === "string" ? value : ""
+const roleName = (role: string) => role === "norn.timer" ? "Timers" : fieldLabel(role)
 const local = (id: string) => id.slice(id.indexOf(".") + 1)
 const payloads = (artifacts: readonly unknown[], kind: string) => artifacts.flatMap(raw => {
   const artifact = dict(raw) && dict(raw.artifact) ? raw.artifact : raw
@@ -35,12 +36,13 @@ export function typeFacts(artifacts: readonly unknown[]): ReadonlyMap<string, Ty
     ? [[text(payload.objectType.name), strings(list(payload.objectType.invariants).map(item => dict(item) ? item.id : null))] as const] : []))
   const model = projectModel(artifacts)
   const named = new Map(model.actions.map(action => [action.id, action.label]))
-  const holders = (action: string) => [...new Set(rules.filter(rule => rule.actions.includes(action)).flatMap(rule => rule.roles))].sort().map(fieldLabel).join(", ")
+  const holders = (action: string) => [...new Set(rules.filter(rule => rule.actions.includes(action)).flatMap(rule => rule.roles))].sort().map(roleName).join(", ")
   return new Map(model.objects.map((object): [string, TypeFacts] => {
     const { type, lifecycle } = object
     const acting = model.actions.filter(action => action.bindings.some(binding => binding.objectType === type &&
       (binding.mode !== "pin" || action.writes.includes(binding.name))))
     const ids = new Set(acting.map(action => action.id))
+    const moved = (id: string) => ids.has(id) ? id : type.slice(0, type.indexOf(".") + 1) + id
     const readers = rules.filter(rule => rule.type === type && rule.actions.includes("norn.read"))
     const roles = [...new Set([...readers, ...rules.filter(rule => rule.actions.some(action => ids.has(action)))].flatMap(rule => rule.roles))].sort()
     const names = (role: string, limited: boolean) => acting.filter(action => {
@@ -52,13 +54,13 @@ export function typeFacts(artifacts: readonly unknown[]): ReadonlyMap<string, Ty
     return [type, {
       roles: roles.map(role => {
         const own = readers.filter(rule => rule.roles.includes(role))
-        return { id: role, label: fieldLabel(role), reads: !own.length ? "" : own.every(rule => rule.limited) ? "some" : "all",
+        return { id: role, label: roleName(role), reads: !own.length ? "" : own.every(rule => rule.limited) ? "some" : "all",
           actions: names(role, false), limited: names(role, true) }
       }),
       stages: (lifecycle?.states ?? []).map(id => ({ id, label: stage(id),
         step: lifecycle!.initial.includes(id) ? "first" : lifecycle!.terminal.includes(id) ? "last" : "" })),
-      moves: (lifecycle?.transitions ?? []).map((move, index) => ({ id: index + ":" + move.action, label: named.get(move.action) ?? fieldLabel(local(move.action)),
-        from: move.from.map(stage).join(", "), to: stage(move.to), roles: holders(move.action) })),
+      moves: (lifecycle?.transitions ?? []).map((move, index) => ({ id: index + ":" + move.action, label: named.get(moved(move.action)) ?? fieldLabel(local(move.action)),
+        from: move.from.map(stage).join(", "), to: stage(move.to), roles: ids.has(moved(move.action)) ? holders(moved(move.action)) : "" })),
       rules: [
         ...(invariants.get(type) ?? []).map(id => ({ id, action: "", label: fieldLabel(id), person: "" })),
         ...acting.flatMap(action => [

@@ -13,7 +13,8 @@ const actor = {
 const pin = JSON.stringify(workspaceScope(actor))
 const entityArtifact = {
   kind: "entity",
-  payload: { objectType: { name: "ops.Order", properties: [{ id: "id", type: { kind: "text" } }] } },
+  payload: { objectType: { name: "ops.Order", properties: [{ id: "id", type: { kind: "text" } }] },
+    extensions: { "norn.v2/1.0.0": { object: { name: "ops.Order", properties: { id: { type: { kind: "text", maxBytes: 64 } } } } } } },
 }
 const mappingArtifact = {
   kind: "mapping",
@@ -24,11 +25,14 @@ const mappingArtifact = {
     maps: [{ id: "orders", source: { dataset: "orders.csv" }, target: { entity: "ops.Order.entity" } }],
   },
 }
+const policyArtifact = { kind: "policy", artifactId: "ops.policy", payload: { rules: [
+  { id: "ops.read", actions: ["norn.read"], resourceType: "ops.Order", allOf: [{ role: { anyOf: ["ops_reader"] } }] },
+] } }
 const catalog = {
   version: 1,
   admitted: true,
   receiptSha256: "b".repeat(64),
-  artifacts: [entityArtifact, mappingArtifact],
+  artifacts: [entityArtifact, mappingArtifact, policyArtifact],
 }
 
 test("connector pages, direct reads and changes require the same configured gateway",async () => {
@@ -99,6 +103,7 @@ test("installedStudio lists Automations with the catalog and never calls the ret
   expect(ontology.pages.map(page => page.id)).toEqual(["Data lake", "Ontology", "Mappings", "Lineage", "Automations", "Connectors"])
   expect(ontology.types.map(type => type.id)).toEqual(["ops.Order"])
   expect(ontology.datasets).toEqual([])
+  expect(ontology.types[0]?.facts?.roles).toEqual([{ id: "ops_reader", label: "Ops reader", reads: "all", actions: "", limited: "" }])
   const mappings = await installedStudio(send, pin, "Mappings", spaces)
   expect(mappings.datasets).toHaveLength(1)
   expect(mappings.types).toEqual([])

@@ -1738,7 +1738,7 @@
     {
      "capability": "route:GET /v1/objects/{}/{}/links",
      "mode": "see",
-     "site": "exact/objects.ts:496",
+     "site": "exact/objects.ts:498",
      "blocked": true
     }
    ]
@@ -1798,12 +1798,12 @@
     {
      "capability": "route:GET /v1/objects/{type}",
      "mode": "see",
-     "site": "exact/objects.ts:435"
+     "site": "exact/objects.ts:437"
     },
     {
      "capability": "route:GET /v1/objects/{type}/{id}",
      "mode": "see",
-     "site": "exact/objects.ts:436"
+     "site": "exact/objects.ts:438"
     }
    ]
   },
@@ -1818,12 +1818,12 @@
     {
      "capability": "route:GET /v1/objects/{type}",
      "mode": "see",
-     "site": "exact/objects.ts:435"
+     "site": "exact/objects.ts:437"
     },
     {
      "capability": "route:GET /v1/objects/{type}/{id}",
      "mode": "see",
-     "site": "exact/objects.ts:436"
+     "site": "exact/objects.ts:438"
     }
    ]
   },
@@ -1838,12 +1838,12 @@
     {
      "capability": "route:GET /v1/objects/{type}",
      "mode": "see",
-     "site": "exact/objects.ts:435"
+     "site": "exact/objects.ts:437"
     },
     {
      "capability": "route:GET /v1/objects/{type}/{id}",
      "mode": "see",
-     "site": "exact/objects.ts:436"
+     "site": "exact/objects.ts:438"
     }
    ]
   },
@@ -2813,7 +2813,7 @@
   "exact/lookup.ts": "878f1c82a9b94a10ae0b009a2340c74003567c4775f32b2bcf93652258557944",
   "exact/model-graph.ts": "92ede238dd817401d844456d7ee177005f0ef4c5b62981e507ac2a6efe460fcd",
   "exact/navigation.ts": "e74a882901de96a6ec7747bd5874732a1280ea7f0fb482f387384b51d10d1848",
-  "exact/objects.ts": "0bb217dbb5a376488d25596fd4c6387564986be4bff9bbf1bd2f1727596448af",
+  "exact/objects.ts": "c08737a303a0e42e7e496e3ff82ac2be13d0a7b18287f06cc4804967988c559b",
   "exact/ontology.ts": "bb842913f5b7a8845a460d6cdf9798bbe6a23c8ae01e18f6f55997a59525d6a8",
   "exact/operations.ts": "0d778ad926b9680bc827b5d31e5d27822b49098ef22c459ae08325945ae7e1a5",
   "exact/orders.screen.ts": "45138af06c24358f3f1f531d8e6b0036a99b37c6e3b0a02acae18527877677f7",
@@ -2839,14 +2839,14 @@
   "exact/screens.ts": "f3bea9cc137a25467cb76bd48b31efa60f1a3c650a5e7aa3c7038f71952ff297",
   "exact/shape-props.ts": "cda74e8fd0426e103f86edf5d9de483c9cbefbb17a09474eb5955b4f32e42dff",
   "exact/shell.contract": "6734a451e739497e058c121f9bc39d6ce9dcdd4507d35df074e8de33e05f4f0a",
-  "exact/studio-access.ts": "698fe214c6ce24b38469af1dd55cf363f893d238efebe092d486e23b8368c725",
+  "exact/studio-access.ts": "ab3cf5b11878af9eb965a76ccca0c0ffebc20b116ede1c1a6cc936e6b589055f",
   "exact/studio-boundary.ts": "86ed48d96b4500f5f7384957b423843bf1775004b473086dd3c0a0b475d3acb3",
   "exact/studio-client.ts": "475a974ff9bb847ab27d8c7842fa072e5b538e925c039ba51e1184cb09698cd9",
   "exact/studio-navigation.ts": "f1bc6096df5500b27cff65d00244fc2b841d74a6e58e52b3874a855c5cc47169",
   "exact/studio-schema.ts": "9ea031bb5dec5270f00d3fbd470a83483aa7690892f8e84646c6bb471794a2b7",
   "exact/studio-view.ts": "eb814e83f800aaec4a4f8e9f2cc4719a647152d398dca8e266ff4fc80ca4ffd5",
   "exact/type-facts.contract": "da78c1256662b4b1675afd29792792def12ec6f508fde4d00e134bd12991f32e",
-  "exact/type-facts.ts": "d88639899fb5d0084cfd488ad064c3dde1257b38744cd0148b3b03777cfb228a",
+  "exact/type-facts.ts": "0ab2178e2e97a6db45fc8a1879b151f9ae7d7a98968d02435da235b20cdee805",
   "exact/view-chart.contract": "cb46679f03cd6d219cb77dc47d7c50315fe69756865e26ae23718575c1757f94",
   "exact/view-coverage.ts": "b7895fd0dca7f131efd0d80a9e4603d783013266e548a622aa0995f37a9dedb2",
   "exact/view-present.ts": "1f7820ef9e9fee1438999d2d9eb6cc425ece523c5fd087ef16a260eb1e99e33a",

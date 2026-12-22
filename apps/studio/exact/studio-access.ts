@@ -1,7 +1,7 @@
 import { choice, sessionSources, studioModule, type Applet, type ShellSpace } from "./navigation.ts"
 import { connectorGateway } from "./connectors.ts"
 import { workspace } from "./dashboard.ts"
-import { admittedCatalog, collection, installedObjects, projectMaps, projectOntology } from "./objects.ts"
+import { admittedCatalog, collection, describedOntology, installedObjects, projectMaps } from "./objects.ts"
 
 type Send = Parameters<typeof workspace>[0]
 
@@ -83,7 +83,7 @@ export async function installedStudio(
   return {
     pin:scope.pin,requested,home,pins:menu.pins,pages:menu.pages,
     spaces:menu.space ? [choice(definition.label,definition.icon,definition.tone,definition.short,definition.id)] : [],
-    types:source === "ontology" ? projectOntology(artifacts).types : [],
+    types:source === "ontology" ? describedOntology(artifacts).types : [],
     datasets:source === "workspaceMaps" ? projectMaps(artifacts) : [],
   }
 }

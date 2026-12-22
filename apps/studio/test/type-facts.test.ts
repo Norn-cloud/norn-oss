@@ -44,6 +44,14 @@ test("a type shows the roles, stages, moves and rules its installed definitions 
   })
 })
 
+test("a stage change named by its short action id finds the action and the people who may do it", () => {
+  const short = structuredClone(entity)
+  short.payload.objectType.lifecycles[0]!.transitions[0]!.id = "approve_refund"
+  const facts = typeFacts([short, ...actions, { kind: "policy", payload: { policyId: "shop.access", rules: [...rules, rule(["shop.approve_refund"], role("norn.timer"))] } }]).get(type)
+  expect(facts?.moves).toEqual([{ id: "0:approve_refund", label: "Approve refund", from: "Requested", to: "Approved", roles: "Manager, Timers" }])
+  expect(facts?.roles.map(item => item.label)).toEqual(["Cashier", "Manager", "Timers"])
+})
+
 test("a policy that cannot be told in full shows no roles instead of a partial list", () => {
   for (const policy of [{ rules, genericRules: [{ ruleId: "all" }] }, { rules: [...rules, rule(["norn.read"])] }, { rules: [...rules, rule(["norn.read"], role("a"), role("b"))] }])
     expect(typeFacts(installed(policy)).get(type)).toMatchObject({ roles: [], moves: [{ roles: "" }], stages: [{ id: "requested" }, { id: "approved" }] })
