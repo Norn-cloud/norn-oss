@@ -271,7 +271,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const storedPublic = createPublicKey(privateKey).export({ format: "jwk" })
   const jwks = { keys: [{ ...storedPublic, kid: "local-studio", alg: "RS256", use: "sig" }] }
 
-  const sample = options.identity.kind === "sample" ? sampleSessions(userById, workspaceById, mount) : null
+  const sample = options.identity.kind === "sample" ? sampleSessions(userById, workspaceById, mount, join(root, "sample-sessions.json")) : null
   const readSession = async (request: Request, readPin?: string | null) =>
     shared ? shared(request, readPin) : sample!.read(request)
   const reserve = cellWrites()

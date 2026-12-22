@@ -1,9 +1,11 @@
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import type { OperationsHostUser, OperationsWorkspace } from "./operations-host.ts"
 import type { StudioSession } from "./studio-session.ts"
 
 const cookieFor = (request: Request) => "norn_sample_" + (new URL(request.url).port || "default")
 const token = () => randomBytes(32).toString("base64url")
+const stored = (id: string) => createHash("sha256").update(id).digest("hex")
 const lifetime = 8 * 60 * 60
 const reply = (value: unknown, status = 200, id?: string, cookie = "", secure = false, root = "/") => Response.json(value, {
   status, headers: {
@@ -12,12 +14,18 @@ const reply = (value: unknown, status = 200, id?: string, cookie = "", secure = 
   },
 })
 
-export function sampleSessions(users: Map<string, OperationsHostUser>, workspaces: Map<string, OperationsWorkspace>, root = "/") {
-  const sessions = new Map<string, StudioSession & { expires: number }>()
+export function sampleSessions(users: Map<string, OperationsHostUser>, workspaces: Map<string, OperationsWorkspace>, root = "/", file = "") {
+  const kept = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as [string, StudioSession & { expires: number }][] : []
+  const sessions = new Map(kept.filter(([, session]) => session.expires > Date.now() && users.has(session.user.id) && (!session.organization || workspaces.has(session.organization.id))))
+  const keep = () => {
+    if (!file) return
+    writeFileSync(file + ".next", JSON.stringify([...sessions]), { mode: 0o600 })
+    renameSync(file + ".next", file)
+  }
   const key = (request: Request) => {
     const cookie = cookieFor(request)
-    return request.headers.get("cookie")?.split(";").map(item => item.trim())
-      .find(item => item.startsWith(cookie + "="))?.slice(cookie.length + 1) ?? ""
+    return stored(request.headers.get("cookie")?.split(";").map(item => item.trim())
+      .find(item => item.startsWith(cookie + "="))?.slice(cookie.length + 1) ?? "")
   }
   const read = (request: Request) => {
     const session = sessions.get(key(request))
@@ -35,10 +43,11 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
       for (const [id, session] of sessions) if (session.expires <= Date.now()) sessions.delete(id)
       if (sessions.size >= 128) return reply({}, 429)
       const id = token()
-      sessions.set(id, {
+      sessions.set(stored(id), {
         user: { id: person.id, name: person.name, email: person.id + "@example.org" },
         organization: null, environmentId: null, pin: token(), amr: "password", expires: Date.now() + lifetime * 1000,
       })
+      keep()
       return reply({ success: true }, 200, id, cookieFor(request), secure, root)
     }
     const session = read(request)
@@ -53,6 +62,7 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
     if (request.headers.get("x-norn-session") !== session.pin) return reply({ status: "stale" }, 409)
     if (!activate) {
       sessions.delete(key(request))
+      keep()
       return reply({ success: true }, 200, "", cookieFor(request), secure, root)
     }
     const next = workspaces.get(activate[1]!)
@@ -60,6 +70,7 @@ export function sampleSessions(users: Map<string, OperationsHostUser>, workspace
     session.organization = { id: next.id, name: next.name, role: "member" }
     session.environmentId = next.environmentId
     session.pin = token()
+    keep()
     return reply({ activeOrganizationId: next.id })
   }
   return { handle, read, clear: () => sessions.clear() }
