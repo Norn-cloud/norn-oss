@@ -9,6 +9,8 @@ import { messages } from "./exact-strings.ts"
 import { stageLabel } from "../exact/record-model.ts"
 import { names } from "./studio-form.ts"
 import { projectFile, workModule } from "./work-sources.ts"
+import type { SourceModule } from "./source-modules.ts"
+import { sourceLabels } from "./source-rules.ts"
 import { messages as pageMessages } from "../exact/page-text-ar.ts"
 import { messages as pipelineMessages } from "../exact/pipeline-ar.ts"
 import { messages as panelMessages } from "./studio-text-ar.ts"
@@ -85,6 +87,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
     ...(panel.cases ? { cases: entries(panel.cases, visit) } : {}),
     ...(panel.sheet ? { sheet: { ...panel.sheet,
       fields: panel.sheet.fields.map(field => ({ ...field, label: visit(field.label, "named") })),
+      measures: panel.sheet.measures.map(field => ({ ...field, label: field.formula ? field.label.split(/( [+−×] |[()])/).map(part => /[A-Za-z]/.test(part) ? visit(part, "named") : part).join("") : visit(field.label, "named") })),
       actions: panel.sheet.actions.map(action => ({ ...action, label: visit(action.label, "named") })) } } : {}),
     ...(panel.path ? { path: graphs(panel.path, visit) } : {}),
     ...(panel.releaseGroups ? { releaseGroups: panel.releaseGroups.map(group => ({
@@ -121,9 +124,9 @@ function packLabels(dir: string, kind: string) {
   return labels
 }
 
-export const panelWords = (project: Blueprint, dir: string): Words => ({
+export const panelWords = (project: Blueprint, dir: string, modules: readonly SourceModule[] = [], object = ""): Words => ({
   names: authored(project),
-  labels: Object.assign({}, ...new Set(project.objects.map(object => object.kind).filter(kind => kind !== "records").map(kind => packLabels(dir, kind)))),
+  labels: Object.assign({}, ...new Set(project.objects.map(object => object.kind).filter(kind => kind !== "records").map(kind => packLabels(dir, kind))), sourceLabels(modules, object)),
 })
 
 const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...messages, ...panelMessages }

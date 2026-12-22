@@ -6,6 +6,7 @@ import { messages as pipelineMessages } from "../exact/pipeline-ar.ts"
 import { messages as workMessages } from "../exact/work-ar.ts"
 import { sampleStudio, walkPanels } from "../test/studio-walk.ts"
 import { messages } from "./exact-strings.ts"
+import { sourceLabels } from "./source-rules.ts"
 import { impact } from "./studio-compile.ts"
 import { messages as panelMessages } from "./studio-text-ar.ts"
 import { arabicText, panelText, panelWords, refusalText, visitPanel } from "./studio-text.ts"
@@ -24,6 +25,10 @@ const kept = (panel: StudioPanel) => JSON.stringify([panel.stamp, panel.review, 
 none("Arabic interface text is forced to read from the left.", forced)
 none("An Arabic message is empty or does not keep the slots of its English text.", [panelMessages, pageMessages, pipelineMessages, workMessages, messages].flatMap(table =>
   Object.entries(table).filter(([key, text]) => !text.trim() || slots(text).join() !== slots(key).join()).map(([key]) => key)))
+
+const pack = readFileSync(join(import.meta.dir, "../packs/app-receivables/src/receivables.norn.ts"), "utf8")
+const labels = [pack, pack.replace(/Norn\.lexicon\(\w+, /, "Norn.lexicon(")].map((source, at) => sourceLabels([{ path: at + ".norn.ts", source }]))
+none("A pack's Arabic names are not read from both ways to write its word list.", Object.keys(labels[0]!).length < 20 ? ["No names"] : Object.keys({ ...labels[0], ...labels[1] }).filter(name => labels[0]![name] !== labels[1]![name]))
 
 const studio = await sampleStudio()
 try {
