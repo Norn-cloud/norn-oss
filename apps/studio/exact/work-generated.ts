@@ -515,7 +515,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, declare
   const fields: WorkFormField[] = []
   const bound = action.bindings.filter(binding => binding !== own && binding.mode !== "produce")
   const settled: Record<string, Readonly<Record<string, unknown>>> = own ? { [own.name]: row!.values } : {}
-  const usableFor = (binding: GeneratedBinding) => (lookup.get(binding.objectType) ?? []).filter(option => fits(action, { ...settled, [binding.name]: option.values }))
+  const usableFor = (binding: GeneratedBinding) => (lookup.get(binding.objectType) ?? []).filter(option => fits(action, { ...settled, [binding.name]: option.values }) && owned(action, binding.name, option.values, scope.context.actor))
   if (row) for (let round = 0; round < bound.length; round++) for (const binding of bound) {
     const left = settled[binding.name] ? [] : usableFor(binding)
     if (left.length === 1) settled[binding.name] = left[0]!.values
@@ -735,6 +735,9 @@ function fits(action: GeneratedAction, held: Readonly<Record<string, Readonly<Re
 
 const samePerson = (value: unknown, actor: string) => value === actor || value === actor.replace(/^user:/, "")
 
+const owned = (action: GeneratedAction, binding: string, values: Readonly<Record<string, unknown>>, actor: string) =>
+  action.mine.every(place => place.binding !== binding || values[place.property] === undefined || samePerson(values[place.property], actor))
+
 function separated(action: GeneratedAction, row: CellRow, context: WorkContext) {
   return action.separation.some(property => samePerson(row.values[property], context.actor))
 }
@@ -766,7 +769,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     const transition = transitionFor(object, action)
     if (transition && transition.from.length && !transition.from.includes(state)) continue
     const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
-    if (own && !fits(action, { [own.name]: row.values })) continue
+    if (own && !(fits(action, { [own.name]: row.values }) && owned(action, own.name, row.values, context.actor))) continue
     if (separated(action, row, context)) {
       waiting.push(action.label)
       continue
@@ -833,7 +836,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
   }
   return {
     id: generatedPageId(object.type), namespace: object.domain, roles: [...new Set(used.flatMap(action => action.roles))],
-    actions: used.map(action => action.id), stepNames: used.map(action => ({ id: offerId(action), label: action.label })),
+    reads: referenced, actions: used.map(action => action.id), stepNames: used.map(action => ({ id: offerId(action), label: action.label })),
     refusalMessage: code => {
       const refusal = used.flatMap(action => action.refusals).find(item => item.code === code)
       if (!refusal || refusal.message) return refusal?.message
@@ -950,7 +953,7 @@ export function completeDesk(model: MemberModel, page: WorkPage, adapter: WorkAd
   const bindings = bindingsFor(model, generated, object.type)
   return {
     page: { ...page, bindings: [...page.bindings, ...bindings] },
-    adapter: { ...adapter, actions: [...new Set([...adapter.actions, ...generated.actions])],
+    adapter: { ...adapter, reads: [...adapter.reads ?? [], ...generated.reads ?? []], actions: [...new Set([...adapter.actions, ...generated.actions])],
       stepNames: [...adapter.stepNames ?? [], ...generated.stepNames ?? []],
       refusalMessage: code => adapter.refusalMessage?.(code) ?? generated.refusalMessage?.(code),
       async load(context) {

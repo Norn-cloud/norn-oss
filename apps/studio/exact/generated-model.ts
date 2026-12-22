@@ -86,6 +86,7 @@ export type GeneratedAction = {
   timers: GeneratedTimer[]
   separation: string[]
   apart: Place[]
+  mine: Place[]
   roles: string[]
   desk: string
 }
@@ -457,7 +458,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       return typeof from === "string" && typeof value === "string" && from !== value ? [{ binding, property, from, to: value, back: false }] : []
     })
     return { id, domain: id.split(".")[0]!, label: word("action:" + id) ?? fieldLabel(local(id)), bindings, input, parts: keyParts(objects, bindings, evidence.actions.get(id)),
-      needs, limits, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)),
+      needs, limits, saved, moves, apart: (known?.apart ?? []).filter(place => shownPlace(objects, bindings, place)), mine: (known?.mine ?? []).filter(place => shownPlace(objects, bindings, place)),
       writes: [...new Set((evidence.actions.get(id)?.writes ?? []).map(write => write.binding))], refusals,
       ...effectsOf(payload, action), timers: timersOf(action),
       separation: access.separation.get(id) ?? [], roles: [...access.grants.get(id) ?? []].sort(), desk: "" }
@@ -856,8 +857,8 @@ export function entryPoints(model: MemberModel): EntryPoint[] {
   const started = (action: GeneratedAction, parent: string) => {
     const held = action.bindings.filter(binding => binding.mode !== "produce")
     const made = action.bindings.find(binding => binding.mode === "produce" && shown.has(binding.objectType))?.objectType
-    return made && made !== parent && made.split(".")[0] === action.domain && held.every(binding => binding.mode === "pin" && !action.writes.includes(binding.name) &&
-      binding.objectType.split(".")[0] === action.domain) ? [point(action, made, "list")] : []
+    return made && made !== parent && made.split(".")[0] === action.domain && held.every(binding => binding.mode === "pin" && !action.writes.includes(binding.name)) &&
+      (!held.length || held.some(binding => binding.objectType.split(".")[0] === action.domain)) ? [point(action, made, "list")] : []
   }
   return model.actions.flatMap((action): EntryPoint[] => {
     const way = natural(action), source = sources.get(action.desk)
