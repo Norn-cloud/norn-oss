@@ -13,7 +13,7 @@ test("the shell exports the names other apps compose", () => {
   expect(declared("shell.contract", "component")).toEqual(["Skeleton", "SkeletonLine", "SkeletonBlock", "SkeletonHeader", "SkeletonRows",
     "SkeletonTiles", "SkeletonTable", "SkeletonChart", "SkeletonPage", "PageHeader", "PageNotice", "ShellState", "ShellBoot", "Identifier"])
   expect(declared("shell.contract", "style")).toEqual(["NoticeCard", "PageCanvas"])
-  expect(declared("action.contract", "component")).toEqual(["ActionStatus", "ActionConfirm", "ReceiptLine", "ActionToast", "ActionReceipt", "ActionRefusal"])
+  expect(declared("action.contract", "component")).toEqual(["ActionStatus", "RefusalCard", "ActionConfirm", "ReceiptLine", "ActionToast", "ActionReceipt", "ActionRefusal"])
   expect(declared("action.contract", "fn")).toEqual(["shortHash", "actionTone", "actionTitle", "actionNext", "actionRetry"])
   for (const name of ["WorkspaceFrame", "FrameMain", "FrameRail", "FrameOverview", "RailDock", "SpaceRail", "MobileBar", "MobileApplets", "OrgTrigger",
     "RailSwitcher", "RailFind", "RailSection", "FrameSpaces", "EntryOption"])
