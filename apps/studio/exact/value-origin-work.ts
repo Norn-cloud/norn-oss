@@ -326,7 +326,7 @@ function countOrigin({ work, list, object }: Scope, ref: CountRef): ValueOrigin 
   const added = !counted && sumShown(parts) === metric.value
   const proven = !partial && !ref.asOf && (counted || added)
   const state = ref.metric.startsWith("state:")
-  const property = object?.lifecycle?.property ?? "status"
+  const property = object?.lifecycle?.property ?? list.rows.find(row => row.stateField)?.stateField ?? "status"
   const steps: OriginStep[] = !proven ? [] : [{ id: added ? "add" : "from", label: "", text: object?.plural ?? work.page.title },
     { id: added ? "amount" : "is", label: state ? named(object, property) : "", text: metric.label }]
   const inputs = proven ? rows.slice(0, originLimit).map((row, index): OriginInput => {
