@@ -391,7 +391,8 @@ component BudgetPage
                           td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             text r.ahead direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
                           td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
-                            Figure(value=r.year, label=t("Explain {figure}", figure=(r.kind == "result" ? t("Result") : r.label)), strong="type.strong", hint=r.exact, tone="", tid=`budget-figure-${r.kind == "result" ? "result" : r.line}`, about=r.line, open=ask_about)
+                            row justify-content="flex-end"
+                              Figure(value=r.year, label=t("Explain {figure}", figure=(r.kind == "result" ? t("Result") : r.label)), strong="type.strong", hint=r.exact, tone="", tid=`budget-figure-${r.kind == "result" ? "result" : r.line}`, about=r.line, open=ask_about)
                           td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"
                             text r.budget direction="ltr" font=(r.kind == "result" ? "type.strong" : "type.row") color="ink.muted"
                           td padding="space.md space.lg" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums"

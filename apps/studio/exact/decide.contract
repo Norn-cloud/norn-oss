@@ -483,7 +483,8 @@ component DecidePage
                             for d in plan.days key=d.id
                               td font="type.row" padding="space.sm space.md" text-align="end" white-space="nowrap" font-variant-numeric="tabular-nums" border-top-width="space.hair" border-top-style="solid" border-top-color="line.hairline" direction="ltr"
                                 if line == "expected"
-                                  Figure(value=`${d.low}–${d.high}`, label=t("Explain {figure}", figure=t("Expected visits, {day}", day=d.date)), strong="type.row", hint="", tone="", tid=`decide-day-${d.id}`, about=d.id, open=ask_about)
+                                  row justify-content="flex-end"
+                                    Figure(value=`${d.low}–${d.high}`, label=t("Explain {figure}", figure=t("Expected visits, {day}", day=d.date)), strong="type.row", hint="", tone="", tid=`decide-day-${d.id}`, about=d.id, open=ask_about)
                                 else
                                   text (line == "current" ? `${d.current}` : line == "most" ? `${d.most}` : d.units == d.current ? `${d.units}` : `${d.units} (${signed(d.units - d.current)})`) font=(line == "units" ? "type.strong" : "type.row") color=(line == "units" ? "ink.primary" : "ink.muted")
                         tr
