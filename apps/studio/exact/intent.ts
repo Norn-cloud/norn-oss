@@ -32,7 +32,7 @@ const english = {
   both:(_title:string) => "the record they created or last edited",
   when:"only when",and:"and",or:"or",positive:"true",negative:"false",
   
-  condition:"Add condition",guard:"Only when",remove:"Remove",comparison:"choose a comparison",value:"value",editing:"edit",
+  condition:"Add condition",guard:"Only when",remove:"Remove",comparison:"choose a comparison",value:"value",person:"choose a person",editing:"edit",
   from:"from",to:"to",step:"name this action",
   incomplete:"Complete this sentence by choosing a field, operator, value and action, or remove the unfinished condition.",
   invalid:"Choose Edit or a workflow action. A new record has no previous creator or editor.",
@@ -53,7 +53,7 @@ const french: Wording = {
   both:() => "un dossier créé ou modifié en dernier par la personne qui agit",
   when:"uniquement si",and:"et",or:"ou",positive:"vrai",negative:"faux",
   
-  condition:"Ajouter une condition",guard:"Uniquement si",remove:"Retirer",comparison:"choisir une comparaison",value:"valeur",editing:"modifier",
+  condition:"Ajouter une condition",guard:"Uniquement si",remove:"Retirer",comparison:"choisir une comparaison",value:"valeur",person:"choisir une personne",editing:"modifier",
   from:"de l’étape",to:"à l’étape",step:"nommer cette action",
   incomplete:"Complétez la phrase : choisissez chaque champ, opérateur, valeur et action requis, ou retirez la condition inachevée.",
   invalid:"Choisissez Modifier ou une action du processus. Un nouveau dossier n’a pas encore d’auteur ni de dernier éditeur.",
@@ -74,7 +74,7 @@ const spanish: Wording = {
   both:() => "un registro creado o modificado por última vez por quien realiza esta acción",
   when:"solo si",and:"y",or:"o",positive:"verdadero",negative:"falso",
   
-  condition:"Añadir condición",guard:"Solo si",remove:"Quitar",comparison:"elige una comparación",value:"valor",editing:"editar",
+  condition:"Añadir condición",guard:"Solo si",remove:"Quitar",comparison:"elige una comparación",value:"valor",person:"elige una persona",editing:"editar",
   from:"desde la etapa",to:"hasta la etapa",step:"nombra esta acción",
   incomplete:"Completa la frase: elige cada campo, operador, valor y acción necesarios, o quita la condición incompleta.",
   invalid:"Elige Editar o una acción del flujo. Un registro nuevo todavía no tiene creador ni último editor.",
@@ -95,7 +95,7 @@ const arabic: Wording = {
   both:() => "سجل أنشأه منفّذ الإجراء أو كان آخر من عدّله",
   when:"فقط عندما",and:"و",or:"أو",positive:"نعم",negative:"لا",
   
-  condition:"إضافة شرط",guard:"فقط عندما",remove:"إزالة",comparison:"اختر المقارنة",value:"قيمة",editing:"التعديل",
+  condition:"إضافة شرط",guard:"فقط عندما",remove:"إزالة",comparison:"اختر المقارنة",value:"قيمة",person:"اختر شخصًا",editing:"التعديل",
   from:"من المرحلة",to:"إلى المرحلة",step:"سمّ هذا الإجراء",
   incomplete:"أكمل العبارة: اختر كل حقل وعامل وقيمة وإجراء مطلوب، أو أزل الشرط غير المكتمل.",
   invalid:"اختر التعديل أو إجراءً في سير العمل. لا يملك السجل الجديد منشئًا أو محررًا سابقًا.",
@@ -199,6 +199,15 @@ export function studioIntent(section: string, locale: string, title: string, ter
       if (!get(value)) warn(t.incomplete)
       else if (!flags.some(o => o.id === get(value))) warn(t.unsupported)
       choose(value,flags)
+    } else if (term?.kind === "person") {
+      const people = [...terms.filter(item => item.kind.startsWith("member/")).map(item => option(item.id,item.kind.slice(7))),
+        ...fieldOptions.filter(item => item.id && item.id === get(value))]
+      visible.set(value,{...field(value),options:people})
+      if (!people.some(item => item.id === get(value))) warn(t.incomplete)
+      choose(value,people,t.person)
+    } else if (term?.kind === "money") {
+      if (!get(value)) warn(t.incomplete)
+      choose(value,undefined,undefined,fieldOptions.find(item => item.id && item.id === get(value))?.label)
     } else {
       if (!get(value)) warn(t.incomplete)
       choose(value)

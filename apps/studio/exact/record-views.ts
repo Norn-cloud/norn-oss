@@ -1,5 +1,6 @@
 import type { AppDesign, AppField, RecordFeed, RecordView } from "./blueprint.ts"
 import type { CellRow, Fact, WorkItem, WorkList } from "./work-items.ts"
+import { fieldParts } from "./record-fields.ts"
 import { appComparison, checkModel, formatNumber, matchesRecord } from "./record-model.ts"
 
 const keyPattern = /^[a-z][a-z0-9_]{0,23}$/
@@ -55,7 +56,7 @@ export function sourceSelection(source:AppDesign, feed:RecordFeed, list:WorkList
   const view=feed.view ? source.views?.find(v=>v.key===feed.view) : undefined
   if (source.kind !== "records" || source.id !== feed.app || (feed.view && !view)) throw Error("Missing record source")
   if (!list.records || list.records.some(row => row.revealable?.length || row.id !== row.values.reference ||
-      !Object.hasOwn(row.values,"stage") || source.model.fields.some(field => !Object.hasOwn(row.values,field.key))))
+      !Object.hasOwn(row.values,"stage") || source.model.fields.some(field => fieldParts(field).some(part => !part.optional && !Object.hasOwn(row.values,part.name)))))
     throw Error("Incomplete record source")
   const visible = new Set(list.rows.map(row=>row.id))
   const candidates=list.records.filter(row=>visible.has(row.id))

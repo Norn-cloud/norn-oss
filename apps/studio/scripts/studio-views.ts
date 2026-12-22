@@ -1,11 +1,8 @@
 import type { Comparison, RecordView } from "../exact/blueprint.ts"
 import { checkViews } from "../exact/record-views.ts"
+import { operators, typedComparison } from "./studio-rules.ts"
 import { choice, entry, fieldValue, stableKey, names, option, type Active, type Form, type Values } from "./studio-form.ts"
 
-const operators = [
-  choice("present","Has a value"),choice("eq","Equals"),choice("ne","Differs from"),
-  choice("gt","Above"),choice("ge","At least"),choice("lt","Below"),choice("le","At most"),
-]
 const describe = (view: RecordView) => `${view.stage ? names(view.stage) : "All stages"} · ${view.conditions.length ? `${view.conditions.length} condition${view.conditions.length === 1 ? "" : "s"}` : "all records"}`
 
 export function views(f: Form, {app}: Active) {
@@ -37,10 +34,8 @@ export function views(f: Form, {app}: Active) {
     const key = target?.key ?? (fieldValue(values,"key") || stableKey(fieldValue(values,"label")))
     const nextConditions:Comparison[] = []
     for (let index=0; index<8; index++) {
-      const field = values[`condition${index+1}_field`]
-      if (!field) continue
-      const operator = fieldValue(values,`condition${index+1}_operator`) as Comparison["operator"]
-      nextConditions.push({field,operator,value:operator === "present" ? "" : fieldValue(values,`condition${index+1}_value`)})
+      const prefix = `condition${index+1}_`
+      if (values[prefix+"field"]) nextConditions.push(typedComparison(values,prefix,fields,conditions[index]))
     }
     const next:RecordView = {key,label:fieldValue(values,"label"),stage:fieldValue(values,"stage"),combine:fieldValue(values,"combine") as RecordView["combine"],conditions:nextConditions}
     const candidate = [...views]

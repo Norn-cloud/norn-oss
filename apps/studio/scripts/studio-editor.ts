@@ -16,6 +16,7 @@ import { groups } from "./studio-groups.ts"
 import type { TestDecision } from "./studio-decision-run.ts"
 import { objectGrants } from "./studio-permissions.ts"
 import { modelRoles } from "./studio-access.ts"
+import { actorOf } from "./studio-scenario.ts"
 import { access } from "./studio-access-page.ts"
 import { templateRules } from "./studio-template-rules.ts"
 import { templateWorkflow } from "./studio-template-flow.ts"
@@ -283,6 +284,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       ...app.model.fields.map(field => ({id:field.key,kind:field.kind,flag:field.required})),
       ...app.model.steps.map(step => ({id:step.key,kind:"step",flag:step.independent})),
       ...(section === "workflow" ? [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => ({id:stage,kind:"stage",flag:false})) : []),
+      ...(app.model.fields.some(field => field.kind === "person") ? members.map(person => ({id:actorOf(person.id),kind:"member/"+person.name,flag:false})) : []),
       {id:panel.item,kind:"current",flag:false},
     ]
   } else apps(f,ctx,store.recordMatches(editor.id,stamp))

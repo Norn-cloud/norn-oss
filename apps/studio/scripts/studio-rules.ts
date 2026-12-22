@@ -2,11 +2,11 @@ import type { AppField, Comparison } from "../exact/blueprint.ts"
 import { fieldMeasures, typedAmount } from "../exact/formula.ts"
 import { choice, fieldValue, option, type Form, type Values } from "./studio-form.ts"
 
-const operators = [
+export const operators = [
   choice("present","Has a value"),choice("eq","Equals"),choice("ne","Differs from"),
   choice("gt","Above"),choice("ge","At least"),choice("lt","Below"),choice("le","At most"),
 ]
-const comparison = (v: Values, prefix: string, fields: AppField[], saved?: Comparison): Comparison => {
+export const typedComparison = (v: Values, prefix: string, fields: AppField[], saved?: Comparison): Comparison => {
   const operator = fieldValue(v,prefix + "operator") as Comparison["operator"], key = fieldValue(v,prefix + "field")
   if (operator === "present") return {field:key,operator,value:""}
   const value = fieldValue(v,prefix + "value"), measure = fieldMeasures(fields.filter(field => field.key === key && field.kind === "money"))[0]
@@ -21,5 +21,5 @@ export function stepConditions(f: Form, fields: AppField[], items: Comparison[] 
     f.select(prefix + "operator", title + " operator", operators, item?.operator)
     f.field(prefix + "value", title + " value", item?.value)
   })
-  return (v: Values) => prefixes.filter(prefix => v[prefix + "field"]).map(prefix => comparison(v, prefix, fields, items[prefixes.indexOf(prefix)]))
+  return (v: Values) => prefixes.filter(prefix => v[prefix + "field"]).map(prefix => typedComparison(v, prefix, fields, items[prefixes.indexOf(prefix)]))
 }
