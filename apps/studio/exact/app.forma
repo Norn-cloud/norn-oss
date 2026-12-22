@@ -141,6 +141,8 @@ theme
   size.line: length = 20px
   size.head: length = 36px
   size.bar: length = 48px
+  size.list: length = 320px
+  size.listSlim: length = 300px
   size.row: length = 40px
   focus.ring: length = 2px
   size.stroke: length = 1.5px

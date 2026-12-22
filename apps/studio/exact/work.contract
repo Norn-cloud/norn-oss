@@ -1,6 +1,7 @@
 use glyph, Writing, glyphDir, IconSmall, IconMicro, IconControl, IconAction, IconLarge, RowChevron, Dot, Rule, counted from "./controls.contract"
-use OptionControl, OptionPicker, Options, PickItem, PickerScreen, Workspace, WorkspaceFrame, PublishedSpace, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
+use OptionControl, OptionPicker, Options, PickItem, PickerScreen, WorkspaceFrame, PublishedSpace, Choice, Well, vizColor, tagInk, EntryList, EntryItem, WorkApp, WorkLink, navTerm, PillSwitch, PillItem, pill, pillAs, Applet from "./registry.contract"
 use PageHead, HeadButton, HeadMenu, HeadOption from "./page-head.contract"
+use Island from "./app-frame.contract"
 
 use ReviewDecision, ReviewChoices, EvidenceMap, ReviewSource from "./review.contract"
 use ActionConfirm, ActionReceipt, ActionRefusal, ActionStatus, shortHash from "./action.contract"
@@ -366,19 +367,12 @@ style WorkSection
   @media (max-width: 819px)
     padding=14
 
-style WorkDirectory
-  width=332 flex-shrink=0 min-width=0 min-height=0 box-sizing="border-box"
-  @media (max-width: 1189px)
-    width=294
-  @media (max-width: 949px)
-    width=270
-  @media (max-width: 819px)
-    width="100%"
+fn listWidth(width: number): string = width < 1190 ? "size.listSlim" : "size.list"
 
-style WorkDivider
-  width=1 flex-shrink=0 align-self="stretch" background-color="line.hairline"
+style WorkFloor
+  flex=1 min-width=0 min-height=0 margin-top="space.md" margin-bottom="space.md" margin-inline-end="space.md"
   @media (max-width: 819px)
-    display="none"
+    margin-top=0 margin-bottom=0 margin-inline-end=0 padding-top="env(safe-area-inset-top)" background-color="surface.island"
 
 style WorkListEntry
   display="flex" flex-direction="row" gap=11 align-items="center" position="relative" cursor="pointer" text-align="start"
@@ -659,41 +653,42 @@ component WorkSpace
                 text t("Switch organization")
       case some(group)
         WorkspaceFrame(title=(group.id == "inbox" ? navTerm(group.title, "") : group.title), tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=(group.id == "inbox" ? [] : group.pins.map(p => Applet(p, badge=waitingFor(tallies, p.home)))), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
-          column class=Workspace flex=1 min-height=0 min-width=0 overflow="hidden"
-            @media (max-width: 819px)
-              padding-top="env(safe-area-inset-top)"
-            column flex=1 min-height=0 min-width=0 overflow="hidden"
+          column class=WorkFloor
+            column flex=1 min-height=0 min-width=0
               if page == "@inbox" and apps.length > 0
                 WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
-                    PageHead(title=(group.id == "inbox" ? navTerm(group.title, "") : group.title), note="", level=2, testing=testing, manageTest=manageTest)
-                    column class=WorkCanvas align-items="center" justify-content="center"
-                      if apps.length == 0
-                        image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true
-                        text t("No apps assigned") font="type.stat" role="heading" aria-level=1
-                        text t("An app will appear here when someone assigns you a role in it.") font="type.row" color="ink.muted" text-align="center"
-                        if spaces.map(s => s.id).includes("studio")
-                          button class=WorkPrimary press=switchSpace("studio")
-                            text t("Open Studio")
-                        if orgCanSwitch
-                          button class=WorkButton press=openOrganizations
-                            text t("Switch organization")
-                      else
-                        text t("Page unavailable") font="type.stat" role="heading" aria-level=1
-                        text t("Choose an available app or check your workspace permissions.") font="type.row" color="ink.muted" text-align="center"
-                        row gap=9 flex-wrap="wrap" justify-content="center"
-                          button class=WorkPrimary press=pick("@inbox")
-                            text t("Open My work")
+                    column class=Island flex=1
+                      PageHead(title=(group.id == "inbox" ? navTerm(group.title, "") : group.title), note="", level=2, testing=testing, manageTest=manageTest)
+                      column class=WorkCanvas align-items="center" justify-content="center"
+                        if apps.length == 0
+                          image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true
+                          text t("No apps assigned") font="type.stat" role="heading" aria-level=1
+                          text t("An app will appear here when someone assigns you a role in it.") font="type.row" color="ink.muted" text-align="center"
+                          if spaces.map(s => s.id).includes("studio")
+                            button class=WorkPrimary press=switchSpace("studio")
+                              text t("Open Studio")
                           if orgCanSwitch
                             button class=WorkButton press=openOrganizations
                               text t("Switch organization")
+                        else
+                          text t("Page unavailable") font="type.stat" role="heading" aria-level=1
+                          text t("Choose an available app or check your workspace permissions.") font="type.row" color="ink.muted" text-align="center"
+                          row gap=9 flex-wrap="wrap" justify-content="center"
+                            button class=WorkPrimary press=pick("@inbox")
+                              text t("Open My work")
+                            if orgCanSwitch
+                              button class=WorkButton press=openOrganizations
+                                text t("Switch organization")
                   case some(app)
                     if app.view == "plan"
-                      DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, testing=testing, manageTest=manageTest)
+                      column class=Island flex=1
+                        DecidePage(page=app.id, title=app.title, pin=pin, compact=compact, visit=visit, testing=testing, manageTest=manageTest)
                     else if app.view == "budget"
-                      BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
+                      column class=Island flex=1
+                        BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
                     else
                       WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
 
@@ -722,6 +717,7 @@ component WorkInbox
     testing: string
     manageTest: action
   resource writing = exactPage() as shape Writing
+  resource viewport = exactViewport() as shape PickerScreen
   resource inboxes = workInbox(pin, writing.lang) as shape InboxGroup[] else empty()
   state inspecting = ""
   state selected = ""
@@ -735,6 +731,7 @@ component WorkInbox
   derive active = inspecting != "" ? inspecting : firstGroup
   derive firstRow = match first(inboxes.filter(g => g.rows.length > 0 and g.plan == "")) { case some(g) => match first(g.rows) { case some(r) => r.id, case none => "" }, case none => "" }
   derive currentRow = selected != "" ? selected : firstRow
+  derive split = !compact and !failed(inboxes)
   action selectDefault
     if inspecting == ""
       inspecting = firstGroup
@@ -787,17 +784,18 @@ component WorkInbox
   action openPage
     visit(active, currentRow)
   view
-    PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1), testing=testing, manageTest=manageTest)
-      view flex=1
-      HeadButton(icon="refresh", label=t("Refresh"), on=false, busy=pending(inboxes), press=retry, tid="inbox-refresh")
-    if message != ""
-      WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
-    if failed(inboxes)
-      WorkOffline(pin=pin, kept=false, reloadApp=refreshInbox)
-    else
-      row flex=1 min-width=0 min-height=0
-        if !compact or reviewing == ""
-          column class=WorkDirectory
+    row flex=1 min-width=0 min-height=0 gap="space.md"
+      if !compact or reviewing == ""
+        column class=Island flex=(split ? "none" : 1) width=(split ? listWidth(viewport.width) : "auto")
+          PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1), testing=testing, manageTest=manageTest)
+            view flex=1
+            HeadButton(icon="refresh", label=t("Refresh"), on=false, busy=pending(inboxes), press=retry, tid="inbox-refresh")
+          if !split
+            if message != ""
+              WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
+          if failed(inboxes)
+            WorkOffline(pin=pin, kept=false, reloadApp=refreshInbox)
+          else
             scroll flex=1 min-height=0 aria-busy=(!current(inboxes))
               if !current(inboxes)
                 WorkLoadingRows(label=t("Checking your work"), lead="groups")
@@ -805,39 +803,45 @@ component WorkInbox
                 column padding="0 0 16px"
                   for inbox in inboxes key=inbox.id
                     AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
-        if !compact
-          view class=WorkDivider aria-hidden=true
-        if current(inboxes)
-          match first(inboxes.filter(i => i.id == reviewing and i.incoming > 0))
-            case some(target)
-              scroll flex=1 min-width=0 min-height=0
-                column class=WorkCanvas
-                  SourceReview(inbox=target, pin=pin, retry=retry)
-            case none
-              if !compact
-                match first(inboxes.filter(i => i.id == active))
-                  case some(group)
-                    WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
-                  case none
-                    column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
-                      if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
-                        image glyph("refresh") font-size="size.iconHero" color="ink.muted" aria-hidden=true
-                        text t("Some apps are unavailable") font="type.stat" role="status" text-align="center"
-                        button class=WorkButton press=retry
-                          text t("Check again")
-                      else if inboxes.filter(g => g.incoming > 0).length > 0
-                        image glyph("link") font-size="size.iconHero" color="ink.muted" aria-hidden=true
-                        text t("New source records") font="type.stat" role="status" text-align="center"
-                        text t("Choose a source to review the records before importing them.") font="type.row" color="ink.muted" text-align="center"
-                      else if inboxes.filter(g => g.waiting > 0).length > 0
-                        image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true
-                        text t("Waiting for you") font="type.stat" role="status" text-align="center"
-                        text t("Choose an item to open it.") font="type.row" color="ink.muted" text-align="center"
-                      else
-                        row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.pill"
-                          image glyph("checkmark") class=IconLarge color="ink.emerald" aria-hidden=true
-                        text t("You’re caught up") font="type.stat" role="status" text-align="center"
-                        text t("Open an app to create a record or check previous work.") font="type.row" color="ink.muted" text-align="center"
+      if split or (compact and reviewing != "")
+        column class=Island flex=1
+          if compact
+            PageHead(title=t("My work"), note="", level=(!compact and reviewing == "" and active != "" ? 2 : 1), testing=testing, manageTest=manageTest)
+              view flex=1
+              HeadButton(icon="refresh", label=t("Refresh"), on=false, busy=pending(inboxes), press=retry, tid="inbox-refresh")
+          if message != ""
+            WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
+          if current(inboxes)
+            match first(inboxes.filter(i => i.id == reviewing and i.incoming > 0))
+              case some(target)
+                scroll flex=1 min-width=0 min-height=0
+                  column class=WorkCanvas
+                    SourceReview(inbox=target, pin=pin, retry=retry)
+              case none
+                if !compact
+                  match first(inboxes.filter(i => i.id == active))
+                    case some(group)
+                      WorkRecord(page=group.id, title=group.title, pin=pin, recordId=currentRow, term="", start=0, filter="attention", compact=false, inbox=true, openRecord=openRecord, back=openPage, done=done, visit=visit, resume=HeldDraft(gate="", saved="", page="", record="", step="", value="", answers=[]), resumed=clearNotice, shelf=shelf, shelve=shelve)
+                    case none
+                      column flex=1 align-items="center" justify-content="center" padding=28 gap="space.lg"
+                        if inboxes.filter(g => !g.available or g.incomplete or g.sourceUnavailable).length > 0
+                          image glyph("refresh") font-size="size.iconHero" color="ink.muted" aria-hidden=true
+                          text t("Some apps are unavailable") font="type.stat" role="status" text-align="center"
+                          button class=WorkButton press=retry
+                            text t("Check again")
+                        else if inboxes.filter(g => g.incoming > 0).length > 0
+                          image glyph("link") font-size="size.iconHero" color="ink.muted" aria-hidden=true
+                          text t("New source records") font="type.stat" role="status" text-align="center"
+                          text t("Choose a source to review the records before importing them.") font="type.row" color="ink.muted" text-align="center"
+                        else if inboxes.filter(g => g.waiting > 0).length > 0
+                          image glyph("layers") font-size="size.iconHero" color="ink.muted" aria-hidden=true
+                          text t("Waiting for you") font="type.stat" role="status" text-align="center"
+                          text t("Choose an item to open it.") font="type.row" color="ink.muted" text-align="center"
+                        else
+                          row width=54 height=54 align-items="center" justify-content="center" background-color="surface.well" border-radius="radius.pill"
+                            image glyph("checkmark") class=IconLarge color="ink.emerald" aria-hidden=true
+                          text t("You’re caught up") font="type.stat" role="status" text-align="center"
+                          text t("Open an app to create a record or check previous work.") font="type.row" color="ink.muted" text-align="center"
 
 component InboxNotice
   props
@@ -956,6 +960,43 @@ component SourceReview
                     text t("Close review")
               case none
                 view height=0
+
+component WorkFilters
+  props
+    board: WorkQueue
+    filter: string
+    sorted: bool
+    asked: bool
+    title: string
+    pick: action
+  view
+    HeadMenu(icon=(title == "" ? "filter" : ""), title=title, note="", label=(title == "" ? t("Filter records") : t("Filter records") + ": " + title), on=(filter != "all" and filter != "attention"), tid="work-views")
+      if sorted and !asked
+        for option in board.filters.items key=option.id
+          HeadOption(menu="work-views", id=option.id, icon="", label=(option.id == "attention" ? t("Needs attention") : t("All records")), note=(board.incomplete ? "" : `${option.id == "attention" ? board.waiting : board.all}`), chosen=(filter == option.id), busy=false, pick=pick, tid=`work-filter-${option.id}`)
+      else if !asked
+        HeadOption(menu="work-views", id="all", icon="", label=t("All records"), note=`${board.all}`, chosen=(filter == "all"), busy=false, pick=pick, tid="work-filter-all")
+      for metric in board.metrics key=metric.id
+        HeadOption(menu="work-views", id=metric.id, icon="", label=metric.label, note=metric.value, chosen=(filter == metric.id), busy=false, pick=pick, tid=((metric.id.startsWith("view:") ? "saved-" : "metric-") + metric.id))
+
+component WorkSearch
+  props
+    query: string
+    open: bool
+    typed: action
+    submit: action
+    pressed: action
+    close: action
+  view
+    row flex=1 min-width=0 height="segment.desktop" align-items="center" gap="space.sm" padding-inline="space.lg space.xs" border-radius="radius.pill" background-color="surface.well"
+      @media (max-width: 819px)
+        height="segment.compact"
+      image glyph("search") class=IconControl color="ink.muted" aria-hidden=true
+      input id="work-query" value=query input=typed submit=submit key=pressed flex=1 min-width=0 padding=0 color="ink.primary" font="type.row" border-width=0 outline="none" placeholder=t("Search") background-color="transparent" aria-label=t("Search records") testId="work-search"
+        @media (max-width: 819px)
+          font-size=16
+      if open
+        HeadButton(icon="close", label=t("Close search"), on=false, busy=false, press=close, tid="work-search-close")
 
 component WorkBoard
   props
@@ -1159,7 +1200,7 @@ component WorkBoard
       clearSearch()
     else
       query = ""
-    focus("work-find")
+    focus(split ? "work-query" : "work-find")
   action searchKey(k: string, e: KeyboardEvent)
     if k == "Escape" and !e.isComposing
       preventDefault()
@@ -1218,7 +1259,11 @@ component WorkBoard
     focus("work-result")
     refresh board
     recount()
-  derive searching = finding or term != ""
+  derive paned = !offline and shownView == "list-detail" and (!compact or showPane)
+  derive split = paned and !compact
+  derive roomy = wide and !split
+  derive stocked = ready and board.available and (board.all > 0 or board.incomplete)
+  derive searching = !split and (finding or term != "")
   derive switchable = ready and board.available and board.rows.length > 0 and board.views.items.length > 1
   derive viewChoices = Options(board.views, items=board.views.items.map(o => Choice(o, label=viewTerm(o.id))), pills=(board.views.items.length <= 4))
   derive sorted = app.initialFilter == "attention" or board.waiting > 0 or filter == "attention" or board.incomplete
@@ -1226,81 +1271,74 @@ component WorkBoard
   derive filterChoices = Options(board.filters, items=board.filters.items.map(o => Choice(o, label=filterTerm(o.id, board.incomplete, board.waiting, board.all))), pills=true)
   derive note = !ready or !board.available or (board.all == 0 and !board.incomplete) ? "" : term != "" ? countText(board.count, writing.lang) : activeMetric != "" ? activeMetric + " · " + countText(board.count, writing.lang) : asked ? "" : sorted ? filterTerm(filter, board.incomplete, board.waiting, board.all) : countText(board.all, writing.lang)
   view
-    if !compact or !showPane
-      PageHead(title=app.title, note=(compact and searching ? "" : note), level=(!compact and activeId != "" ? 2 : 1), testing=(searching and compact ? "" : testing), manageTest=manageTest)
-        if searching
-          row flex=1 min-width=0 height="segment.desktop" align-items="center" gap="space.sm" margin-inline-start="space.lg" padding-inline="space.lg space.xs" border-radius="radius.pill" background-color="surface.well"
-            @media (max-width: 819px)
-              height="segment.compact" margin-inline-start="space.sm"
-            image glyph("search") class=IconControl color="ink.muted" aria-hidden=true
-            input id="work-query" value=query input=typeSearch submit=search key=searchKey flex=1 min-width=0 padding=0 color="ink.primary" font="type.row" border-width=0 outline="none" placeholder=t("Search") background-color="transparent" aria-label=t("Search records") testId="work-search"
-              @media (max-width: 819px)
-                font-size=16
-            HeadButton(icon="close", label=t("Close search"), on=false, busy=false, press=closeSearch, tid="work-search-close")
+    row flex=1 min-width=0 min-height=0 gap="space.md"
+      column class=Island flex=(split ? "none" : 1) width=(split ? listWidth(viewport.width) : "auto") display=(paned and !split ? "none" : "flex")
+        if !compact or !showPane
+          PageHead(title=app.title, note=(compact and searching ? "" : split and term == "" ? "" : note), level=(!compact and activeId != "" ? 2 : 1), testing=(searching and compact ? "" : testing), manageTest=manageTest)
+            if searching
+              WorkSearch(query=query, typed=typeSearch, submit=search, pressed=searchKey, close=closeSearch, open=true)
+            else
+              if asked and roomy
+                OptionControl(options=filterChoices, selected=filter, label=t("Filter records"), pick=chooseFilter, tabs=false, tid="work-filter")
+              view flex=1
+              if switchable and !compact and !split
+                OptionControl(options=viewChoices, selected=shownView, label=t("View"), pick=chooseView, tabs=true, tid="work-view")
+              if switchable and (compact or split)
+                HeadMenu(icon=(split ? "list" : ""), title=(split ? "" : viewTerm(shownView == "list-detail" ? "list" : shownView)), note="", label=(t("View") + ": " + viewTerm(shownView)), on=false, tid="work-view")
+                  for option in viewChoices.items key=option.id
+                    HeadOption(menu="work-view", id=option.id, icon="", label=option.label, note="", chosen=(shownView == option.id), busy=false, pick=chooseView, tid=`work-view-${option.id}`)
+              if stocked and !split
+                button id="work-find" class=WorkIcon press=openSearch aria-label=t("Search records") title=t("Search records") testId="work-find"
+                  image glyph("search") class=IconAction aria-hidden=true
+            if !split and stocked and ((sorted and !asked) or board.metrics.length > 0)
+              WorkFilters(board=board, filter=filter, sorted=sorted, asked=asked, title="", pick=chooseFilter)
+            if ready and board.available and !startHere
+              if roomy
+                for offer in board.offers.slice(0, 1) key=offer.id
+                  button class=WorkButton press=create(offer.id) flex-shrink=0 margin-inline="space.xs" testId=`offer-${offer.id}`
+                    image glyph("plus") class=IconControl aria-hidden=true
+                    text stepLabel(offer) white-space="nowrap"
+              else if board.offers.length == 1
+                for offer in board.offers key=offer.id
+                  button class=WorkIcon press=create(offer.id) aria-label=offer.label title=offer.label testId=`offer-${offer.id}`
+                    image glyph("plus") class=IconAction aria-hidden=true
+              else if board.offers.length > 1
+                HeadMenu(icon="plus", title="", note="", label=t("Add"), on=false, tid="work-add")
+                  for offer in board.offers key=offer.id
+                    HeadOption(menu="work-add", id=offer.id, icon="", label=stepLabel(offer), note="", chosen=false, busy=false, pick=create, tid=`offer-${offer.id}`)
+            HeadMenu(icon="more", title="", note="", label=t("More"), on=false, tid="work-more")
+              if ready and board.available and !startHere and roomy
+                for offer in board.offers.slice(1) key=offer.id
+                  HeadOption(menu="work-more", id=offer.id, icon="plus", label=stepLabel(offer), note="", chosen=false, busy=false, pick=create, tid=`offer-${offer.id}`)
+              if ready and board.available and (board.all > 0 or board.incomplete)
+                HeadOption(menu="work-more", id="overview", icon="chart", label=t("Queue overview"), note="", chosen=(mode == "overview"), busy=false, pick=pane, tid="queue-overview")
+              if ready and board.available and board.imports and !autoImport
+                HeadOption(menu="work-more", id="import", icon="document", label=t("Import records"), note="", chosen=(mode == "import"), busy=false, pick=pane, tid="show-import")
+              HeadOption(menu="work-more", id="", icon="refresh", label=t("Refresh"), note="", chosen=false, busy=pending(board), pick=refreshList, tid="work-refresh")
+        if split and stocked
+          row align-items="center" gap="space.xs" padding="space.md space.lg" min-width=0 flex-shrink=0 testId="work-search-row"
+            WorkSearch(query=query, typed=typeSearch, submit=search, pressed=searchKey, close=closeSearch, open=(query != "" or term != ""))
+            if sorted or board.metrics.length > 0
+              WorkFilters(board=board, filter=filter, sorted=sorted, asked=false, title=(activeMetric != "" ? activeMetric : filterTerm(filter == "attention" ? "attention" : "all", board.incomplete, board.waiting, board.all)), pick=chooseFilter)
+          view class=Rule
+        if !paned
+          if notice != ""
+            WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
+          if ready and board.incomplete
+            row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
+              text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160
+              button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
+                image glyph("refresh") class=IconControl aria-hidden=true
+                text t("Refresh")
+        if offline
+          WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
         else
-          if asked and wide
-            OptionControl(options=filterChoices, selected=filter, label=t("Filter records"), pick=chooseFilter, tabs=false, tid="work-filter")
-          view flex=1
-          if switchable and !compact
-            OptionControl(options=viewChoices, selected=shownView, label=t("View"), pick=chooseView, tabs=true, tid="work-view")
-          if switchable and compact
-            HeadMenu(icon="", title=viewTerm(shownView == "list-detail" ? "list" : shownView), note="", label=(t("View") + ": " + viewTerm(shownView)), on=false, tid="work-view")
-              for option in viewChoices.items key=option.id
-                HeadOption(menu="work-view", id=option.id, icon="", label=option.label, note="", chosen=(shownView == option.id), busy=false, pick=chooseView, tid=`work-view-${option.id}`)
-          if ready and board.available and (board.all > 0 or board.incomplete)
-            button id="work-find" class=WorkIcon press=openSearch aria-label=t("Search records") title=t("Search records") testId="work-find"
-              image glyph("search") class=IconAction aria-hidden=true
-        if ready and board.available and (board.all > 0 or board.incomplete) and ((sorted and !asked) or board.metrics.length > 0)
-          HeadMenu(icon="filter", title="", note="", label=t("Filter records"), on=(filter != "all" and filter != "attention"), tid="work-views")
-            if sorted and !asked
-              for option in board.filters.items key=option.id
-                HeadOption(menu="work-views", id=option.id, icon="", label=(option.id == "attention" ? t("Needs attention") : t("All records")), note=(board.incomplete ? "" : `${option.id == "attention" ? board.waiting : board.all}`), chosen=(filter == option.id), busy=false, pick=chooseFilter, tid=`work-filter-${option.id}`)
-            else if !asked
-              HeadOption(menu="work-views", id="all", icon="", label=t("All records"), note=`${board.all}`, chosen=(filter == "all"), busy=false, pick=chooseFilter, tid="work-filter-all")
-            for metric in board.metrics key=metric.id
-              HeadOption(menu="work-views", id=metric.id, icon="", label=metric.label, note=metric.value, chosen=(filter == metric.id), busy=false, pick=chooseFilter, tid=((metric.id.startsWith("view:") ? "saved-" : "metric-") + metric.id))
-        if ready and board.available and !startHere
-          if wide
-            for offer in board.offers.slice(0, 1) key=offer.id
-              button class=WorkButton press=create(offer.id) flex-shrink=0 margin-inline="space.xs" testId=`offer-${offer.id}`
-                image glyph("plus") class=IconControl aria-hidden=true
-                text stepLabel(offer) white-space="nowrap"
-          else if board.offers.length == 1
-            for offer in board.offers key=offer.id
-              button class=WorkIcon press=create(offer.id) aria-label=offer.label title=offer.label testId=`offer-${offer.id}`
-                image glyph("plus") class=IconAction aria-hidden=true
-          else if board.offers.length > 1
-            HeadMenu(icon="plus", title="", note="", label=t("Add"), on=false, tid="work-add")
-              for offer in board.offers key=offer.id
-                HeadOption(menu="work-add", id=offer.id, icon="", label=stepLabel(offer), note="", chosen=false, busy=false, pick=create, tid=`offer-${offer.id}`)
-        HeadMenu(icon="more", title="", note="", label=t("More"), on=false, tid="work-more")
-          if ready and board.available and !startHere and wide
-            for offer in board.offers.slice(1) key=offer.id
-              HeadOption(menu="work-more", id=offer.id, icon="plus", label=stepLabel(offer), note="", chosen=false, busy=false, pick=create, tid=`offer-${offer.id}`)
-          if ready and board.available and (board.all > 0 or board.incomplete)
-            HeadOption(menu="work-more", id="overview", icon="chart", label=t("Queue overview"), note="", chosen=(mode == "overview"), busy=false, pick=pane, tid="queue-overview")
-          if ready and board.available and board.imports and !autoImport
-            HeadOption(menu="work-more", id="import", icon="document", label=t("Import records"), note="", chosen=(mode == "import"), busy=false, pick=pane, tid="show-import")
-          HeadOption(menu="work-more", id="", icon="refresh", label=t("Refresh"), note="", chosen=false, busy=pending(board), pick=refreshList, tid="work-refresh")
-    if notice != ""
-      WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
-    if offline
-      WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
-    else
-      if ready and board.incomplete
-        row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
-          text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160
-          button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
-            image glyph("refresh") class=IconControl aria-hidden=true
-            text t("Refresh")
-      row flex=1 min-width=0 min-height=0
-        column class=WorkDirectory flex=(shownView == "list-detail" ? "none" : 1) display=(compact and showPane ? "none" : "flex")
           scroll flex=1 min-height=0 min-width=0 testId="work-list" aria-busy=(!current(board))
             if !ready
               WorkLoadingRows(label=t("Loading records"), lead="")
             else if board.available
               column min-width=0
-                if asked and !wide
+                if asked and !wide and !split
                   row padding="space.md space.lg" min-width=0
                     OptionControl(options=filterChoices, selected=filter, label=t("Filter records"), pick=chooseFilter, tabs=false, tid="work-filter")
                   view class=Rule
@@ -1344,16 +1382,21 @@ component WorkBoard
                 image glyphDir("back", writing.dir) class=IconControl aria-hidden=true
               button class=WorkIcon press=pageAt(board.end) disabled=(board.end >= board.count) aria-label=t("Next page") title=t("Next page")
                 image glyphDir("forward", writing.dir) class=IconControl aria-hidden=true
-        if shownView == "list-detail"
-          if !compact
-            view class=WorkDivider aria-hidden=true
+      if paned
+        column class=Island flex=1
+          if notice != ""
+            WorkNotice(message=aboutText(noticeAbout, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
+          if ready and board.incomplete
+            row gap=10 align-items="center" flex-wrap="wrap" padding="10px 20px" background-color="space.gold" role="alert" testId="work-incomplete"
+              text t("Some records are unavailable. Totals and changes are paused until the workspace can be read in full.") font="type.row" color="ink.amber" flex=1 min-width=160
+              button class=WorkButton press=reread disabled=pending(board) testId="work-incomplete-refresh"
+                image glyph("refresh") class=IconControl aria-hidden=true
+                text t("Refresh")
           if activeId != ""
             WorkRecord(page=app.id, title=app.title, pin=pin, recordId=activeId, term=term, start=start, filter=filter, compact=compact, inbox=false, openRecord=moveRecord, back=back, done=done, visit=visit, resume=opening, resumed=opened, shelf=shelf, shelve=shelve)
           else if !ready
-            if compact and showPane
-              column flex=1 min-width=0 min-height=0
-                WorkLoadingRows(label=t("Loading records"), lead="")
-          else if board.available and (!compact or showPane)
+            WorkLoadingRows(label=t("Loading records"), lead="")
+          else
             scroll flex=1 min-height=0 min-width=0 testId="work-scroll"
               column class=WorkCanvas
                 if mode != "create" and !vacant
@@ -1457,6 +1500,8 @@ component RecordHeading
     leadLabel: string
   view
     row gap="space.lg" align-items="center" flex=1 min-width=(lead == "" ? 300 : 340)
+      @media (max-width: 819px)
+        min-width=212
       row width="segment.compact" height="segment.compact" flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.card" background-color="surface.well" aria-hidden=true
         image glyph(icon) class=IconLarge color="ink.muted"
       column gap="space.xs" flex=1 min-width=0
