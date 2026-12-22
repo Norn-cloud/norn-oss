@@ -463,6 +463,15 @@ component App
     scope = pin
   action reloadPage
     refresh pages
+  action askAgain
+    if scoped and nav.tab == "studio" and !usingApps
+      refresh access
+    if showingViews and !pending(readings) and !failed(readings)
+      refresh readings
+    if showingSaved and !pending(pages) and !failed(pages)
+      refresh pages
+  task repeatWithoutLive when accessReady and !following
+    every(30000, askAgain)
   derive compact = viewport.width < 820
   state showSpaces = false
   derive switching = compact and showSpaces and top(nav).name != "order"

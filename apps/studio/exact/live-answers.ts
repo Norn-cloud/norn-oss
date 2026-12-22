@@ -15,6 +15,7 @@ const maxPath = 512
 const maxLines = 60
 const firstWait = 500
 const longestWait = 15_000
+const longestUnmetWait = 300_000
 const sessionEnded = 4401
 const unfollowedFor = 30_000
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
@@ -148,7 +149,7 @@ export function liveAnswers() {
       delay(failures) {
         retrying = true
         attempt++
-        wait = Math.min(longestWait, firstWait * 2 ** (failures - 1))
+        wait = Math.min(at ? longestWait : longestUnmetWait, firstWait * 2 ** (failures - 1))
         return wait
       },
       schedule(callback) {
