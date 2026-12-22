@@ -1,6 +1,8 @@
 import { readDocument, member } from "../src/lib/exact.ts"
 import type { CoreType, GeneratedAction, NamedAction, GeneratedField, GeneratedObject } from "./generated-model.ts"
+import { behaviorText } from "./behavior-locale.ts"
 import { humanize, localDate } from "./record-model.ts"
+import { stripData, timelineData, type StripData, type TimelineData, type TimelineInput } from "./timeline.ts"
 import { currentWork, dutyKey, hostRequest, labelledModel, missingDuties, nameBook, record, type Active, type Send } from "./work-session.ts"
 import { cellText } from "./work-generated.ts"
 import { isCurrency, recordInitials, type WorkAdapter } from "./work-items.ts"
@@ -16,13 +18,14 @@ export type ActivityEntry = { type: string; id: string; day: string; partial: bo
 export type RefusedAttempt = { type: string; id: string; action: string; actor: string; reason: string; first: number; last: number; count: number }
 export type ActivityLine = { id: string; label: string; before: string; after: string; state: "set" | "changed" | "opaque" | "protected" }
 export type ActivityRow = {
-  id: string; kind: string; sentence: string; subject: string; by: string; action: string; initials: string; doubt: string; time: string
-  partial: boolean; reason: string; needs: string; count: number; outcome: string; names: string; label: string; before: string; after: string; fields: number
+  id: string; kind: string; title: string; note: string; at: number; date: string; step: string; group: string; icon: string; tone: string
+  by: string; action: string; initials: string; doubt: string; time: string
+  partial: boolean; reason: string; needs: string; count: number
 }
 export type ActivityDay = { id: string; near: string; label: string; rows: ActivityRow[] }
 export type ActivityChoice = { id: string; label: string; note: string }
 export type ActivityFeed = {
-  state: string; days: ActivityDay[]; more: boolean; stopped: string; type: string; whole: boolean; refusals: boolean
+  state: string; days: ActivityDay[]; more: boolean; stopped: string; type: string; whole: boolean; refusals: boolean; from: number; to: number
   objects: ActivityChoice[]; actions: ActivityChoice[]; people: ActivityChoice[]
 }
 export type ActivityRecord = { id: string; object: string; record: string; page: string; kind: string; partial: boolean; names: string; lines: ActivityLine[] }
@@ -31,11 +34,13 @@ export type ActivityDetail = {
   calls: { id: string; by: string; action: string; initials: string }[]; records: ActivityRecord[]
 }
 
-const pageLimit = 50
-const pageMaximum = 10
+const pageLimit = 100
+const pageMaximum = 100
+const listedRows = 500
+const drawnRows = 1000
 const currencyReads = 40
 const dayMs = 86400000
-const refusedPages = 10
+const refusedPages = 5
 const periods: Readonly<Record<string, number>> = { today: 0, week: 6, month: 29 }
 const typeName = /^[a-z][a-z0-9_]*\.[A-Z][A-Za-z0-9_]*$/
 const names = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string" && !!item)
@@ -174,11 +179,15 @@ function remembered(pin: string, found: readonly string[]) {
 
 const failures: Readonly<Record<number, string>> = { 403: "denied", 409: "moved", 413: "wide" }
 
-async function collect(request: Send, query: Pick<ActivityQuery, "type" | "id" | "person" | "action" | "pages">, from?: number, to?: number, size = pageLimit) {
-  const entries: ActivityEntry[] = [], cursors = new Set<string>()
+type Held = Map<string, Record<string, unknown> | null>
+type Walk = { entries: ActivityEntry[]; cursors: Set<string>; cursor: string; pages: number; held: Held }
+const walks = new Map<string, Walk>()
+
+async function collect(request: Send, query: Pick<ActivityQuery, "type" | "id" | "person" | "action" | "pages">, from?: number, to?: number, size = pageLimit, walk?: Walk) {
+  const entries = [...walk?.entries ?? []], cursors = new Set(walk?.cursors)
   const wanted = Math.min(pageMaximum, Math.max(1, Math.trunc(query.pages)))
-  let cursor = ""
-  for (let page = 0; page < wanted; page++) {
+  let cursor = walk?.cursor ?? ""
+  for (let page = walk?.pages ?? 0; page < wanted; page++) {
     const params = new URLSearchParams({ limit: String(size) })
     for (const [key, value] of [["objectType", query.type], ["id", query.id], ["actor", query.person], ["actionId", query.action], ["cursor", cursor]] as const)
       if (value) params.set(key, value)
@@ -187,27 +196,27 @@ async function collect(request: Send, query: Pick<ActivityQuery, "type" | "id" |
     const path = "/v1/activity?" + params
     let response = await request(path, {})
     if (response.status === 409) response = await request(path, {})
-    if (!response.ok) return { entries, more: false, stopped: failures[response.status] ?? "unavailable" }
+    if (!response.ok) return { entries, cursors, cursor: "", more: false, stopped: failures[response.status] ?? "unavailable" }
     const read = readActivity(await response.text(), query)
     entries.push(...read.entries)
-    if (!read.next) return { entries, more: false, stopped: "" }
+    if (!read.next) return { entries, cursors, cursor: "", more: false, stopped: "" }
     if (cursors.has(read.next)) throw Error("Repeated activity page")
     cursors.add(read.next)
     cursor = read.next
   }
-  return { entries, more: wanted < pageMaximum, stopped: wanted < pageMaximum ? "" : "pages" }
+  return { entries, cursors, cursor, more: wanted < pageMaximum, stopped: wanted < pageMaximum ? "" : "pages" }
 }
 
-async function heldValues(request: Send, entries: readonly ActivityEntry[], objects: ReadonlyMap<string, GeneratedObject>) {
+async function heldValues(request: Send, entries: readonly ActivityEntry[], objects: ReadonlyMap<string, GeneratedObject>, held: Held = new Map()) {
   const wanted = new Map<string, ActivityEntry>()
   for (const entry of entries) for (const changed of entry.change?.fields ?? []) {
     const cost = moneyField(objects.get(entry.type)?.fields.find(field => field.key === changed.property))
     const key = entry.type + "/" + entry.id
-    if (cost && !changed.masked && !cost.via && !wanted.has(key) && !entry.change!.fields.some(field => field.property === cost.currency))
+    if (cost && !changed.masked && !cost.via && !wanted.has(key) && !held.has(key) && !entry.change!.fields.some(field => field.property === cost.currency))
       wanted.set(key, entries.find(other => other.type === entry.type && other.id === entry.id && !!other.change)!)
   }
-  const held = new Map<string, Record<string, unknown>>()
   await Promise.all([...wanted].slice(0, currencyReads).map(async ([key, entry]) => {
+    held.set(key, null)
     const response = await request("/v1/objects/" + encodeURIComponent(entry.type) + "/" + encodeURIComponent(entry.id), {}).catch(() => null)
     if (!response?.ok) return
     const row: unknown = await response.json().catch(() => null)
@@ -270,11 +279,25 @@ export function pastAction(label: string): string {
   return past ? [past, ...rest].join(" ") : ""
 }
 
+const say = (locale: string, text: string, parts: Readonly<Record<string, string>> = {}) =>
+  Object.entries(parts).reduce((line, [name, part]) => line.replace("{" + name + "}", () => part), behaviorText(text, locale))
+
+function reasonWords(locale: string, reason: string, needs: string) {
+  if (needs) return say(locale, "This action needs the {name} role", { name: needs })
+  return say(locale, reason === "not_allowed" ? "This person is not allowed to do this" : reason === "rule_not_met" ? "A rule was not met" : reason === "limit_exceeded" ? "A limit was exceeded"
+    : reason === "invalid_request" ? "The request was not valid" : "The reason is not shown")
+}
+
+const timerActor = "service:norn.timer"
+const granted = new Set(["approve", "accept"])
+const decided = new Set(["reject", "decline", "decide"])
+const verbOf = (id: string) => id.slice(id.lastIndexOf(".") + 1).split("_")[0]!
+
 type Known = { objects: ReadonlyMap<string, GeneratedObject>; actions: ReadonlyMap<string, GeneratedAction>; named: ReadonlyMap<string, NamedAction>; duties: ReadonlyMap<string, string>; names: ReadonlyMap<string, string>
   pages: ReadonlyMap<string, string>; kept: readonly ActivityChoice[]; locale: string; now: number }
 
 const plainName = (id: string) => id.replace(/^user:/, "")
-const personName = (known: Known, id: string) => known.names.get(id) ?? plainName(id)
+const personName = (known: Known, id: string) => id === timerActor ? say(known.locale, "Timer") : known.names.get(id) ?? plainName(id)
 const actionName = (known: Known, id: string) => known.named.get(id)?.label ?? known.actions.get(id)?.label ?? humanize(id.slice(id.indexOf(".") + 1))
 const objectName = (known: Known, type: string) => known.objects.get(type)?.label ?? known.kept.find(item => item.id === type)?.label ?? humanize(type.slice(type.indexOf(".") + 1).replace(/([a-z0-9])(?=[A-Z])/g, "$1_").toLowerCase())
 const joined = (names: readonly string[]) => names.length < 3 ? names.join(" and ") : names.slice(0, -1).join(", ") + " and " + names.at(-1)
@@ -309,26 +332,36 @@ function leading(known: Known, written: readonly Written[]): Written {
   return written.map(item => ({ item, rank: rank(item) })).sort((a, b) => a.rank[0]! - b.rank[0]! || a.rank[1]! - b.rank[1]! || a.rank[2]! - b.rank[2]!)[0]!.item
 }
 
-const blank: ActivityRow = { id: "", kind: "", sentence: "", subject: "", by: "", action: "", initials: "", doubt: "", time: "", partial: false, reason: "", needs: "", count: 0, outcome: "", names: "", label: "", before: "", after: "", fields: 0 }
+const blank: ActivityRow = { id: "", kind: "", title: "", note: "", at: -1, date: "", step: "", group: "", icon: "", tone: "neutral", by: "", action: "", initials: "", doubt: "", time: "",
+  partial: false, reason: "", needs: "", count: 0 }
+const doubts: Readonly<Record<string, string>> = { none: "No action or person was recorded for this change.", unclear: "More than one action wrote this change, so no person is shown." }
 
 function changeRow(known: Known, written: readonly Written[]): ActivityRow {
-  const { entry, lines } = leading(known, written), change = entry.change
-  const subject = change?.calls.length ? entry.id : objectName(known, entry.type) + " " + entry.id
-  if (!change) return { ...blank, id: hiddenKey(entry), kind: "changed", subject, partial: true, names: changedNames(known, entry) }
-  const people = [...new Set(change.calls.map(call => personName(known, call.actor)))], calls = change.calls.length
-  const by = english(known) ? joined(people) : people.join(" · "), action = calls === 1 ? actionName(known, change.calls[0]!.action) : ""
-  const past = calls === 1 && english(known) ? pastAction(action) : "", line = change.kind === "changed" ? leadingLine(lines, known.objects.get(entry.type), by) : undefined
+  const { entry, lines } = leading(known, written), change = entry.change, words = (text: string) => say(known.locale, text)
+  const subject = change?.calls.length ? entry.id : objectName(known, entry.type) + " " + entry.id, group = entry.type + "/" + entry.id
+  if (!change) return { ...blank, id: hiddenKey(entry), kind: "changed", title: words("Changed") + " · " + subject, note: changedNames(known, entry), date: entry.day, step: words("Changed"), group, icon: "lock", partial: true }
+  const actors = [...new Set(change.calls.map(call => call.actor))], people = [...new Set(actors.map(id => personName(known, id)))], calls = change.calls.length
+  const by = english(known) ? joined(people) : people.join(" · "), only = calls === 1 ? change.calls[0]!.action : "", action = only ? actionName(known, only) : ""
+  const past = only && english(known) ? pastAction(action) : "", line = change.kind === "changed" ? leadingLine(lines, known.objects.get(entry.type), by) : undefined
   const ended = [{ entry, lines }, ...written].flatMap(item => { const found = outcomeLine(item.lines, known.objects.get(item.entry.type)); return found ? [{ type: item.entry.type, found }] : [] })[0]
-  return { ...blank, id: changeKey(change), kind: change.kind, sentence: past ? by + " " + past + " " + subject : "", subject, by, action, count: calls,
-    initials: people.length === 1 ? recordInitials(people[0]!) : "", doubt: change.attribution === "recorded" ? "" : change.attribution, time: clock(change.at),
-    outcome: ended ? objectName(known, ended.type) + ": " + ended.found.after : "",
-    label: line && line !== ended?.found ? line.label : "", before: line?.before ?? "", after: line?.after ?? "", fields: lines.length }
+  const kind = words(change.kind === "created" ? "Created" : "Changed"), step = calls > 1 ? calls + " " + words("actions") : action || kind
+  const value = (text: string) => !text ? words("Not set") : text === "Yes" || text === "No" ? words(text) : text
+  const moved = line && line !== ended?.found ? line.label + ": " + value(line.before) + (/^ar(-|$)/i.test(known.locale) ? " ← " : " → ") + value(line.after) : ""
+  const note = [ended ? objectName(known, ended.type) + ": " + ended.found.after : "", moved].filter(Boolean).join(" · ")
+  const timer = actors.length === 1 && actors[0] === timerActor, verb = only && verbOf(only), stands = granted.has(verb) || decided.has(verb) || !!ended
+  return { ...blank, id: changeKey(change), kind: change.kind, title: past ? by + " " + past + " " + subject : [by, step, subject].filter(Boolean).join(" · "),
+    note: note || (change.attribution !== "recorded" ? words(doubts[change.attribution]!) : change.kind === "created" && lines.length ? kind + " · " + (lines.length === 1 ? words("1 field") : lines.length + " " + words("fields")) : ""),
+    at: change.at, step: past || step, group: stands ? "" : group, by, action, count: calls, doubt: change.attribution === "recorded" ? "" : change.attribution, time: clock(change.at),
+    icon: timer ? "timer" : verb === "import" ? "down" : calls > 1 ? "people" : stands ? "checkmark" : change.kind === "created" ? "plus" : "document",
+    initials: people.length === 1 && !timer && verb !== "import" ? recordInitials(people[0]!) : "", tone: granted.has(verb) ? "emerald" : stands ? "indigo" : "neutral" }
 }
 
 function refusedRow(known: Known, item: RefusedAttempt): ActivityRow {
-  const by = personName(known, item.actor), action = actionName(known, item.action)
-  return { ...blank, id: refusedKey(item), kind: "refused", sentence: (english(known) ? action[0]!.toLowerCase() + action.slice(1) : action) + " " + item.id,
-    subject: item.id, by, action, initials: recordInitials(by), time: clock(item.last), reason: item.reason, needs: known.duties.get(dutyKey(item.action, item.actor)) ?? "", count: item.count }
+  const by = personName(known, item.actor), action = actionName(known, item.action), needs = known.duties.get(dutyKey(item.action, item.actor)) ?? ""
+  const tried = (english(known) ? action[0]!.toLowerCase() + action.slice(1) : action) + " " + item.id
+  return { ...blank, id: refusedKey(item), kind: "refused", title: say(known.locale, "{name} tried to {action}", { name: by, action: tried }),
+    note: reasonWords(known.locale, item.reason, needs) + (item.count > 1 ? " · " + item.count + " " + say(known.locale, "times") : ""), at: item.last, step: action, icon: "close", tone: "rose",
+    by, action, initials: item.actor === timerActor ? "" : recordInitials(by), time: clock(item.last), reason: item.reason, needs, count: item.count }
 }
 
 async function context(send: Send, active: Active, entries: readonly ActivityEntry[], refused: readonly RefusedAttempt[], more: { type: string; action: string; people: readonly string[]; duties?: readonly [string, string[]][] }, locale: string) {
@@ -345,8 +378,8 @@ async function context(send: Send, active: Active, entries: readonly ActivityEnt
   return { model, known }
 }
 
-const empty = { days: [], more: false, stopped: "", refusals: false, objects: [], actions: [], people: [] }
-const none = { entries: [], duties: [], more: false, stopped: "" }
+const empty = { days: [], more: false, stopped: "", refusals: false, from: 0, to: 0, objects: [], actions: [], people: [] }
+const none = { entries: [], cursors: new Set<string>(), cursor: "", duties: [], more: false, stopped: "" }
 
 export async function loadActivity(send: Send, adapters: readonly WorkAdapter[], pin: string, query: ActivityQuery): Promise<ActivityFeed> {
   const active = await currentWork(send, adapters, pin, { locale: query.locale })
@@ -357,7 +390,9 @@ export async function loadActivity(send: Send, adapters: readonly WorkAdapter[],
   if (!whole && !type) return { ...empty, state: "ready", type, whole }
   const request = hostRequest(send, active), asked = active.refusals && whole && query.result !== "done"
   const opened = query.period ? daysBefore(active.clock ? Date.parse(active.clock.asOf) : Date.now(), periods[query.period]!) : undefined
-  const read = query.result === "refused" ? none : await collect(request, { ...query, type }, opened === undefined ? undefined : Math.floor(opened / dayMs) * dayMs)
+  const start = opened === undefined ? undefined : Math.floor(opened / dayMs) * dayMs
+  const place = JSON.stringify([pin, type, query.id, query.person, query.action, start]), before = walks.get(place), walk = before && before.pages < query.pages ? before : undefined
+  const read = query.result === "refused" ? none : await collect(request, { ...query, type }, start, undefined, pageLimit, walk), values: Held = new Map(walk?.held)
   const entries = read.entries.filter(entry => opened === undefined || (entry.change ? entry.change.at >= opened : entry.day >= localDay(opened)))
   const oldest = read.more || read.stopped ? entries.at(-1) : undefined
   const reach = oldest ? oldest.change?.at ?? Date.parse(oldest.day) : opened
@@ -368,12 +403,15 @@ export async function loadActivity(send: Send, adapters: readonly WorkAdapter[],
   const people = remembered(pin, [...entries.flatMap(entry => entry.change?.calls.map(call => call.actor) ?? []), ...refused.map(item => item.actor), ...query.person ? [query.person] : []])
   const { model, known } = await context(send, active, entries, refused, { type, action: query.action, people, duties: tried.duties }, query.locale)
   const complete = !query.person && !query.action
-  const held = complete ? await heldValues(request, entries, known.objects) : new Map<string, Record<string, unknown>>()
+  if (complete) await heldValues(request, entries, known.objects, values)
   await currentWork(send, adapters, pin)
+  walks.clear()
+  if (read.cursor) walks.set(place, { entries: read.entries, cursors: read.cursors, cursor: read.cursor, pages: query.pages, held: values })
+  const chains = Map.groupBy(entries, entry => entry.type + "/" + entry.id)
   const groups = new Map<string, { day: string; at: number; written: Written[] }>()
   for (const entry of entries) {
-    const id = entry.change ? changeKey(entry.change) : hiddenKey(entry), values = held.get(entry.type + "/" + entry.id)
-    const lines = changeLines(entry, known.objects.get(entry.type), property => complete ? currencyAt(entries, entry, property, values?.[property])
+    const id = entry.change ? changeKey(entry.change) : hiddenKey(entry), own = entry.type + "/" + entry.id
+    const lines = changeLines(entry, known.objects.get(entry.type), property => complete ? currencyAt(chains.get(own)!, entry, property, values.get(own)?.[property])
       : currencyAt([], entry, property, undefined), known.names, query.locale)
     const group = groups.get(id) ?? { day: entry.change ? localDay(entry.change.at) : entry.day, at: entry.change?.at ?? -1, written: [] }
     group.written.push({ entry, lines })
@@ -391,6 +429,7 @@ export async function loadActivity(send: Send, adapters: readonly WorkAdapter[],
   const offered = model && whole ? model.objects.map(object => ({ id: object.type, label: object.label, note: "" })) : kept
   const scoped = (model?.named ?? []).filter(action => type ? action.objects.includes(type) : action.objects.length > 0)
   return { state: rows.length || !stopped ? "ready" : stopped, days, more, stopped: rows.length ? stopped : "", type, whole, refusals: asked ? !tried.stopped : active.refusals && whole,
+    from: (more || stopped ? reach : opened) ?? rows.findLast(({ at }) => at >= 0)?.at ?? 0, to: known.now + 1,
     objects: [...offered].sort(byLabel), actions: scoped.map(action => ({ id: action.id, label: action.label, note: "" })).sort(byLabel),
     people: people.map(id => ({ id, label: personName(known, id), note: "" })).sort(byLabel) }
 }
@@ -433,4 +472,39 @@ export async function loadActivityChange(send: Send, adapters: readonly WorkAdap
     names: entry.change ? "" : changedNames(known, entry) } })
   return { ...missing("ready"), row, ...change ? { ...dated(known, change.at), receipt: String(change.commit), commit: change.commit } : { near: "", day: localDate(lead.entry.day, locale) },
     calls: change?.calls.map((call, at) => person(known, call, at)) ?? [], records }
+}
+
+export type ActivityLook = { open: string[]; top: number; from: number; to: number; sure: boolean; grouped: boolean; locale: string }
+export type ActivityShown = { line: TimelineData; strip: StripData; days: ActivityDay[]; cut: boolean; count: number }
+
+const span = (row: ActivityRow): [number, number] => row.date ? [Date.parse(row.date), Date.parse(row.date) + dayMs] : [row.at, row.at + 1]
+
+export function foldTitle(rows: readonly ActivityRow[], locale: string): string {
+  const steps = [...new Set(rows.toReversed().map(row => row.step))], comma = /^ar(-|$)/i.test(locale) ? "، " : ", "
+  return rows[0]!.group.slice(rows[0]!.group.indexOf("/") + 1) + ": " + steps.slice(0, 4).join(comma) + (steps.length > 4 ? comma + "…" : "") + " · " + rows.length + " " + say(locale, "steps")
+}
+
+const laid = new WeakMap<readonly ActivityDay[], { key: string; rows: ReadonlyMap<string, ActivityRow>; events: TimelineInput[]; days: ActivityDay[]; cut: boolean }>()
+
+function lay(feed: ActivityFeed, look: ActivityLook) {
+  const key = look.from + "-" + look.to, held = laid.get(feed.days)
+  if (held?.key === key) return held
+  const within = (row: ActivityRow) => { const [start, end] = span(row); return look.to <= look.from || (start >= look.from && end <= look.to) }
+  const kept = feed.days.map(day => ({ ...day, rows: day.rows.filter(within) })).filter(day => day.rows.length), days: ActivityDay[] = []
+  let left = listedRows
+  for (const day of kept) if (left > 0) { days.push({ ...day, rows: day.rows.slice(0, left) }); left -= day.rows.length }
+  const rows = kept.flatMap(day => day.rows)
+  const made = { key, days, cut: left < 0, rows: new Map(rows.map(row => [row.id, row])), events: rows.map((row): TimelineInput => ({ id: row.id, at: row.date || row.at, title: row.title, detail: row.note, initials: row.initials,
+    icon: row.icon, tone: row.tone, refused: row.kind === "refused", fold: row.group })) }
+  laid.set(feed.days, made)
+  return made
+}
+
+export function activityView(feed: ActivityFeed, look: ActivityLook): ActivityShown {
+  const { rows, events, days, cut } = lay(feed, look), wide = feed.to - feed.from > 2 * dayMs
+  const line = timelineData(events, { now: feed.to - 1, open: look.open, locale: look.locale, grouped: look.grouped, foldTitle: list => foldTitle(list.map(item => rows.get(item.id)!), look.locale),
+    quiet: look.sure && !feed.stopped && !events.some(event => typeof event.at === "string"), ...events.length > drawnRows ? { top: look.top } : {} })
+  const counted = feed.days.flatMap(day => day.rows).flatMap(row => row.date && !wide ? [] : [{ at: row.date ? Date.parse(row.date) + dayMs / 2 : row.at, refused: row.kind === "refused" }])
+  const strip = feed.from > 0 && feed.from < feed.to ? stripData({ events: counted, from: feed.from, to: feed.to, locale: look.locale }) : { ready: false, from: 0, to: 0, first: "", last: "", bars: [] }
+  return { line, strip, days, cut, count: events.length }
 }

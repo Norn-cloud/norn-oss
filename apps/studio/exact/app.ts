@@ -6,7 +6,7 @@ import { ruleValue, ruleView } from "./rule-sentence.ts"
 import { layoutGraph } from "./graph.ts"
 import { studioEdit, studioView } from "./studio-client.ts"
 import { adapters, ordinary, mountedWork, studioIdentity, studioPath, sampleOrigin, trySample } from "./operations.ts"
-import { loadActivity, loadActivityChange, type ActivityQuery } from "./activity.ts"
+import { activityView, loadActivity, loadActivityChange, type ActivityQuery } from "./activity.ts"
 import { loadInbox, loadQueue, prepareStep, submitStep, showProtected, unavailableQueue, queueInput } from "./work-actions.ts"
 import { importData, transferRecords } from "./work-import.ts"
 import { workReturn } from "./work-session.ts"
@@ -385,6 +385,7 @@ export function answer(name: string, args: readonly unknown[], _store: unknown, 
   }
   if (name === "workInbox" && typeof args[0] === "string") return loadInbox(workSend,adapters,args[0],typeof args[1] === "string" ? args[1] : "en")
   if (name === "workActivityChange") return loadActivityChange(workSend,adapters,...args as [string,string,string])
+  if (name === "activityView") return activityView(...args as Parameters<typeof activityView>)
   if (name === "workActivity") return loadActivity(workSend,adapters,...args as [string,ActivityQuery])
   if (name === "workQueue") return loadQueue(workSend,adapters,...queueInput(...args as [string,string,string,unknown])).catch(unavailableQueue)
   if (name === "valueOrigin" && typeof args[0] === "string" && typeof args[2] === "string")

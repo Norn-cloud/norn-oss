@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { changeLines, currencyAt, leadingLine, outcomeLine, loadActivity, loadActivityChange, pastAction, readActivity, readKey, readRefused, recordedType, type ActivityEntry, type ActivityQuery } from "../exact/activity.ts"
+import { activityView, changeLines, currencyAt, leadingLine, foldTitle, outcomeLine, loadActivity, loadActivityChange, pastAction, readActivity, readKey, readRefused, recordedType, type ActivityEntry, type ActivityFeed, type ActivityLook, type ActivityQuery, type ActivityRow } from "../exact/activity.ts"
 import type { GeneratedObject } from "../exact/generated-model.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
 import { workSession, type Send } from "../exact/work-session.ts"
@@ -91,8 +91,8 @@ test("pages follow the cursor and hidden details leave out who and when", async 
   const feed = await load({ pages: 2 })
   expect(asked.map(item => item.get("cursor"))).toEqual([null, "c1"])
   expect(feed).toMatchObject({ state: "ready", more: false, people: [{ id: "user:kim", label: "Kim" }] })
-  expect(feed.days.map(item => item.rows[0])).toMatchObject([{ sentence: "Kim approved O-1", initials: "K", by: "Kim", partial: false },
-    { sentence: "", by: "", time: "", subject: "Order O-1", partial: true }])
+  expect(feed.days.map(item => item.rows[0])).toMatchObject([{ title: "Kim approved O-1", initials: "K", by: "Kim", partial: false },
+    { title: "Changed · Order O-1", by: "", time: "", at: -1, date: "1970-01-03", partial: true }])
   expect(feed.days[0]!.rows[0]!.time).toMatch(/^\d\d:\d\d$/)
 })
 
@@ -101,7 +101,7 @@ test("one step is one row that names everyone who took part", async () => {
   const { load } = cell([new Response(page([row(change(3, [], { commit: 40, ...both })), row(change(1, [{ property: "amount", masked: false, after: 1 }], { commit: 40, ...both, at: 5 * day + 3 }), { objectType: "shop.Item", id: "I-1" }),
     row(change(2, []))]))])
   const [first, ...rest] = (await load()).days.flatMap(item => item.rows)
-  expect(first).toMatchObject({ by: "Kim and Sam", count: 2, initials: "", sentence: "" })
+  expect(first).toMatchObject({ by: "Kim and Sam", count: 2, initials: "", title: "Kim and Sam · 2 actions · O-1" })
   expect(rest).toHaveLength(1)
 })
 
@@ -113,7 +113,7 @@ test("refused attempts appear in order for an auditor only", async () => {
   const shown = cell([new Response(page([row(change(2, []))]))], auditor, [body()])
   const feed = await shown.load()
   expect(feed.refusals).toBe(true)
-  expect(feed.days[0]!.rows.map(item => [item.kind, item.sentence, item.count])).toEqual([["refused", "close O-1", 2], ["changed", "Kim approved O-1", 1]])
+  expect(feed.days[0]!.rows.map(item => [item.kind, item.title, item.count])).toEqual([["refused", "Sam tried to close O-1", 2], ["changed", "Kim approved O-1", 1]])
   const opened = await cell([], auditor, [body()]).open(feed.days[0]!.rows[0]!.id)
   expect(opened).toMatchObject({ state: "ready", exact: "1970-01-06 00:00:00 UTC", calls: [{ by: "Sam", action: "Close" }], records: [{ record: "O-1", lines: [] }] })
   const other = cell([new Response(page([]))], auditor)
@@ -144,11 +144,12 @@ test("a hidden field that changed looks the same as one that did not", async () 
   const shown = async (fields: unknown[], partial: boolean, kind = 2) => {
     const body = () => new Response(page([row(change(kind, [{ property: "state", masked: false, after: "paid" }, ...fields]), { partial })]))
     const feed = await cell([body()]).load()
-    return [feed, await cell([body()]).open(feed.days[0]!.rows[0]!.id)]
+    return [{ ...feed, to: 0 }, await cell([body()]).open(feed.days[0]!.rows[0]!.id)]
   }
   for (const partial of [true, false]) for (const kind of [1, 2])
     expect(await shown([{ property: "amount", masked: true }], partial, kind)).toEqual(await shown([], partial, kind))
-  expect(await cell([new Response(page([row(change(2, []), { partial: true })]))]).load()).toEqual(await cell([new Response(page([row(change(2, []))]))]).load())
+  const plain = async (partial: boolean) => ({ ...await cell([new Response(page([row(change(2, []), { partial })]))]).load(), to: 0 })
+  expect(await plain(true)).toEqual(await plain(false))
 })
 
 test("a record with an outcome shows it", () => {
@@ -202,4 +203,50 @@ test("without the runtime read nothing is asked and no page is offered", async (
   expect(listsActivity(null)).toBe(false)
   expect(listsRefusals({ paths: { "/v1/activity/refused": { get: { parameters: ["actor", "from", "to", "limit", "cursor"].map(name => ({ name })) } } } })).toBe(true)
   expect(listsRefusals({ paths: { "/v1/activity": { get: { parameters } } } })).toBe(false)
+})
+
+const look: ActivityLook = { open: [], top: 0, from: 0, to: 0, sure: true, grouped: true, locale: "en" }
+const at = (id: string, time: number, more: Partial<ActivityRow> = {}): ActivityRow => ({ id, kind: "changed", title: id, note: "", at: time, date: "", step: id, group: "shop.Order/O-1", icon: "document", tone: "neutral",
+  by: "Kim", action: "", initials: "K", doubt: "", time: "", partial: false, reason: "", needs: "", count: 1, ...more })
+const feedOf = (rows: ActivityRow[], more: Partial<ActivityFeed> = {}): ActivityFeed => ({ state: "ready", days: [{ id: "d", near: "", label: "", rows }], more: false, stopped: "", type: "", whole: true, refusals: true,
+  from: 100 * day, to: 101 * day, objects: [], actions: [], people: [], ...more })
+
+test("later pages continue from the last one and a refresh starts over", async () => {
+  const { asked, load } = cell([new Response(page([row(change(2, []))], "c1")), new Response(page([hidden], "c2")), new Response(page([])), new Response(page([]))])
+  expect((await load()).more).toBe(true)
+  expect((await load({ pages: 2 })).days).toHaveLength(2)
+  expect((await load({ pages: 3 })).days).toHaveLength(2)
+  expect((await load({ pages: 3 })).days).toHaveLength(0)
+  expect(asked.map(item => item.get("cursor"))).toEqual([null, "c1", "c2", null])
+})
+
+test("the strip counts what is listed and a chosen period filters both views", () => {
+  const rows = [at("c", 100.8 * day), at("b", 100.5 * day, { kind: "refused" }), at("a", 100.1 * day)]
+  const all = activityView(feedOf(rows), look), some = activityView(feedOf(rows), { ...look, from: 100.4 * day, to: 100.6 * day })
+  expect(all.strip.bars.reduce((sum, bar) => sum + bar.count, 0)).toBe(3)
+  expect(all.strip.bars.reduce((sum, bar) => sum + bar.refused, 0)).toBe(1)
+  expect(some.strip).toEqual(all.strip)
+  expect([some.count, some.line.rows.filter(item => item.kind === "event").map(item => item.id), some.days[0]!.rows.map(item => item.id)]).toEqual([1, ["b"], ["b"]])
+})
+
+test("a time without entries is called quiet only when nothing can be missing", () => {
+  const rows = [at("b", 100.9 * day), at("a", 100.1 * day)], quiet = (feed: ActivityFeed, sure = true) => activityView(feed, { ...look, sure }).line.rows.some(item => item.kind === "quiet")
+  expect(quiet(feedOf(rows))).toBe(true)
+  expect(quiet(feedOf(rows), false)).toBe(false)
+  expect(quiet(feedOf(rows, { stopped: "unavailable" }))).toBe(false)
+  expect(quiet(feedOf([...rows, at("h", -1, { date: "1970-04-11" })]))).toBe(false)
+})
+
+test("the steps on one record are named oldest first and counted", () => {
+  const rows = ["closed", "counted", "counted", "opened"].map((step, place) => at("s" + place, 1000 - place, { step }))
+  expect(foldTitle(rows, "en")).toBe("O-1: opened, counted, closed · 4 steps")
+  expect(foldTitle(rows, "ar")).toContain("O-1: opened، counted، closed")
+})
+
+test("ten thousand entries draw only what is near", () => {
+  const rows = Array.from({ length: 10000 }, (_, place) => at("e" + place, 100.9 * day - place * 5000, { group: "" })), feed = feedOf(rows)
+  const first = activityView(feed, look), later = activityView(feed, { ...look, top: 300000 })
+  expect([first.count, first.cut, first.days[0]!.rows.length]).toEqual([10000, true, 500])
+  expect(Math.max(first.line.rows.length, later.line.rows.length)).toBeLessThan(150)
+  expect(later.line.from).toBeGreaterThan(290000)
 })
