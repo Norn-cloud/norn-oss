@@ -358,7 +358,7 @@ export interface ReceiptSpec<B = unknown> {
   readonly resultBindings?: Readonly<Record<string, string>>
 }
 
-/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `review`, `global`, `preflightOnly`. */
+/** Required fields: `kind`, `actionId`, `consumes`, `pins`, `produces`, `input`, `refusal`, `access`, `decide`, `commands`, `timers`, `acceptReceipt`, `ownedRows`, `confidentialOutcome`. Optional fields: `decisionBasis`, `authority`, `review`, `global`, `preflightOnly`. */
 export interface ActionDef<Id extends string = string, In = unknown, C = unknown, Pi = unknown, Pr = unknown, Rows = RowWrites<C & Pi & Pr>> {
   readonly kind: "action"
   readonly actionId: Id
@@ -374,6 +374,7 @@ export interface ActionDef<Id extends string = string, In = unknown, C = unknown
   readonly acceptReceipt: ReceiptSpec<C & Pi & Pr> | null
   readonly ownedRows: Rows
   readonly decisionBasis?: DecisionBasis<C, Pi, Pr>
+  readonly authority?: string
   readonly review?: ReviewSpec<In, C & Pi & Pr>
   readonly confidentialOutcome: ReadonlyArray<string>
   readonly global?: true
@@ -648,6 +649,7 @@ export const Define = {
       readonly ownedRows?: Rows
       readonly distinctFrom?: ReadonlyArray<{ readonly target: string; readonly reason: string }>
       readonly decisionBasis?: NoInfer<DecisionBasis<C, Pi, Pr>>
+      readonly authority?: NoInfer<BindingName<C & Pi>>
       readonly review?: ReviewSpec<NoInfer<In>, NoInfer<C & Pi & Pr>>
       readonly confidentialOutcome?: ReadonlyArray<string>
       readonly global?: true
@@ -668,6 +670,7 @@ export const Define = {
     acceptReceipt: spec.acceptReceipt ?? null,
     ownedRows: spec.ownedRows ?? none<Rows>(),
     ...(spec.decisionBasis === undefined ? {} : { decisionBasis: spec.decisionBasis }),
+    ...(spec.authority === undefined ? {} : { authority: spec.authority }),
     ...(spec.review === undefined ? {} : { review: spec.review }),
     confidentialOutcome: spec.confidentialOutcome ?? [],
     ...(spec.global === undefined ? {} : { global: spec.global }),

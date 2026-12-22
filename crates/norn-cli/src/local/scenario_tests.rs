@@ -420,6 +420,54 @@ fn an_active_grant_issued_by_the_counter_does_not_authorize_a_count() -> Result<
 }
 
 #[test]
+fn a_repeat_returns_the_recorded_result_only_while_its_authority_holds()
+-> Result<(), Box<dyn Error>> {
+    let declared = crate::test_support::authorized_visit()?;
+    let undeclared = declared.replace("  authority: \"auth\",\n", "");
+    assert_ne!(declared, undeclared);
+    let ended = json!({"refusalCode":"action.recorded_access_ended"});
+    for (source, after) in [(declared, ended), (undeclared, json!({"replayed":true}))] {
+        let ws = TempWorkspace::new("ended-authority")?;
+        ws.write("survey.ts", &source)?;
+        let action = |id: &str, key: &str, user: &str, ids: Value, input: Value, expect: Value| {
+            json!({"op":"action","actionId":format!("survey.{id}"),"idempotencyKey":key,
+                "actor":{"userId":user,"roles":["owner"]},
+                "input":{"ids":ids,"input":input},"expect":expect})
+        };
+        let open = |key: &str, user: &str, visit: &str, expect: Value| {
+            action(
+                "open_visit",
+                key,
+                user,
+                json!({"site":"north","auth":"one","visit":visit}),
+                json!({"visit_ref":visit}),
+                expect,
+            )
+        };
+        let doc = json!({
+            "name":"ended authority","org":"org_demo","env":"dev",
+            "pack":{"source":"survey.ts"},"basePacks":["foundation"],
+            "steps":[
+                action("register_site", "site", "admin", json!({"site":"north"}), json!({"code":"north","label":"North","company":"one"}), json!({"assertReceipt":true})),
+                action("grant_authority", "grant", "admin", json!({"auth":"one"}), json!({"principal":"lead","site":"north","company":"one"}), json!({"assertReceipt":true})),
+                open("first", "lead", "v", json!({"assertReceipt":true})),
+                open("first", "lead", "v", json!({"replayed":true})),
+                open("first", "other", "v", json!({"refusalCode":"action.idempotency_conflict"})),
+                action("suspend_authority", "suspend", "admin", json!({"auth":"one"}), json!({}), json!({"assertReceipt":true})),
+                open("first", "lead", "v", after),
+                open("first", "other", "v", json!({"refusalCode":"action.idempotency_conflict"})),
+                open("second", "lead", "w", json!({"refusalCode":"survey.invalid"})),
+                {"op":"get_object","type":"survey.Visit","id":"v","actor":{"userId":"lead","roles":["owner"]},"expect":{"version":1,"fields":{"status":"open"}}}
+            ]
+        });
+        let path = ws.write("ended.json", &doc.to_string())?;
+        let run = execute_test(&args_for(vec![path]));
+        assert_eq!(run.exit_code, 0, "{run:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn oracle_batched_scenarios_match_isolated_cells() {
     crate::test_support::assert_hegel(2, |tc| {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");

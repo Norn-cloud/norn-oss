@@ -208,6 +208,8 @@ pub struct ActionDef {
     decision_basis: Option<norn_ir::v2::decision::DecisionBasis>,
     #[serde(default)]
     count_binding: Option<norn_ir::v2::decision::CountBinding>,
+    #[serde(default)]
+    authority: Option<String>,
 }
 
 impl ActionDef {
@@ -250,6 +252,7 @@ impl ActionDef {
         [
             (self.count_binding.is_some(), "countBinding"),
             (self.decision_basis.is_some(), "decisionBasis"),
+            (self.authority.is_some(), "authority"),
             (self.review.is_some(), "review"),
             (!self.owned_rows.is_empty(), "ownedRows"),
             (!self.timers.is_empty(), "timers"),
@@ -477,13 +480,12 @@ impl Definitions {
     #[must_use]
     pub fn server_decides(&self, action_id: &str) -> bool {
         self.authz.scoped.contains(action_id)
-            || self
-                .actions
-                .get(action_id)
-                .and_then(|action| action.def.decision_basis)
-                .is_some_and(|basis| {
-                    basis != norn_ir::v2::decision::DecisionBasis::RecordObservation
-                })
+            || self.actions.get(action_id).is_some_and(|action| {
+                action.def.authority.is_some()
+                    || action.def.decision_basis.is_some_and(|basis| {
+                        basis != norn_ir::v2::decision::DecisionBasis::RecordObservation
+                    })
+            })
     }
 
     pub(crate) fn release_authority(

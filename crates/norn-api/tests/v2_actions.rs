@@ -663,6 +663,42 @@ mod confidential_outcome {
         }
     }
 
+    #[test]
+    fn a_pinned_repeat_returns_only_what_the_caller_may_still_read() {
+        use norn_api::actions::v2::{Caller, HostedCell};
+        let mut f = count_fixture(true, true);
+        let set = f
+            .cell
+            .owner()
+            .read()
+            .installed_definitions(None)
+            .unwrap()
+            .unwrap();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let hosted = HostedCell::from_installed(&set, &demo_scope(), key, 60_000)
+            .unwrap()
+            .unwrap();
+        let msg = serde_json::from_value(json!({"actionId":"treasury.begin_count",
+            "ids":{"shift":"shift-1"},"input":{},"idempotencyKey":"pinned-begin"}))
+        .unwrap();
+        for (readable, status) in [
+            (true, RuntimeValue::from("counting")),
+            (true, RuntimeValue::from("counting")),
+            (false, RuntimeValue::Null),
+        ] {
+            let caller = Caller {
+                principal: serde_json::from_value(json!({"subject":"cashier","kind":"user",
+                    "roles":["cashier"],"clearance":[]}))
+                .unwrap(),
+                now_ms: 10_000,
+                permitted: true,
+                readable: &|_, _| readable,
+            };
+            let done = hosted.commit(&mut f.cell, &caller, &msg).unwrap();
+            assert_eq!(done.output["shift"]["status"], status);
+        }
+    }
+
     fn served_count_host() -> DevHost<NativeEngine> {
         let (store, _, _) = count_store(true);
         dev_host(store, demo_scope(), ServedCountAuthz).unwrap()
