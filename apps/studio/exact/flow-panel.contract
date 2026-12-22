@@ -144,6 +144,7 @@ fn stageWord(key: string): string = key.slice(0, 1).toUpperCase() + key.slice(1)
 fn checkText(check: DecisionRow): string = check.id == "duty" ? t("The person has the role: {name}", name=check.requirement) : check.id == "independent" ? t("The person did not create or last change the record") : check.requirement
 fn signWord(id: string): string = id == "present" ? t("has a value") : id == "eq" ? t("is") : id == "ne" ? t("is not") : id == "gt" ? t("is above") : id == "ge" ? t("is at least") : id == "lt" ? t("is below") : t("is at most")
 fn kindOf(terms: StudioTerm[], key: string): string = match first(terms.filter(term => term.id == key and term.kind != "step" and term.kind != "stage")) { case some(term) => term.kind, case none => "text" }
+fn moneyExample(terms: StudioTerm[], key: string): string = match first(terms.filter(term => term.id == key and term.kind.startsWith("in/"))) { case some(term) => "500 " + term.kind.slice(3), case none => "500 USD" }
 fn signFits(kind: string, id: string): bool = kind == "link" ? id == "present" : kind == "money" or (kind == "int" and id != "present") or id == "eq" or id == "ne" or ((kind == "text" or kind == "person") and id == "present")
 
 component StepCondition
@@ -167,22 +168,26 @@ component StepCondition
       case none
         drop()
   view
-    row gap="space.xs" align-items="center" min-width=0
-      column flex=1.2 min-width=0
-        OptionPicker(items=guard.options.filter(o => o.id != "").map(o => PickItem(id=o.id, label=o.label, note="")), selected=guard.value, label=t("Field"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseField, tid=("step-" + base + "field"))
-      for field in fields.filter(f => f.key == base + "operator") key=field.key
+    column gap="space.xs" min-width=0 padding="0 0 space.sm" testId=("step-" + base + "row")
+      row gap="space.xs" align-items="center" min-width=0
         column flex=1 min-width=0
-          OptionPicker(items=field.options.filter(o => signFits(kind, o.id)).map(o => PickItem(id=o.id, label=signWord(o.id), note="")), selected=field.value, label=t("Comparison"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("step-" + base + "operator"))
-      if sign != "present"
-        for field in fields.filter(f => f.key == base + "value") key=field.key
-          ConditionValue(field=field, kind=kind, people=(match first(fields.filter(f => f.key == "try.who.create")) { case some(f) => f.options, case none => [] }), changeValue=changeValue, busy=busy)
-      button class=StudioLink press=drop disabled=busy aria-label=t("Remove condition") width=32 min-height=32 padding=0 justify-content="center" flex-shrink=0 testId=("step-" + base + "remove")
-        image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
+          OptionPicker(items=guard.options.filter(o => o.id != "").map(o => PickItem(id=o.id, label=o.label, note="")), selected=guard.value, label=t("Field"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseField, tid=("step-" + base + "field"))
+        button class=StudioLink press=drop disabled=busy aria-label=t("Remove condition") width=32 min-height=32 padding=0 justify-content="center" flex-shrink=0 testId=("step-" + base + "remove")
+          image glyph("close") class=IconSmall color="ink.muted" aria-hidden=true
+      row gap="space.xs" align-items="center" min-width=0
+        for field in fields.filter(f => f.key == base + "operator") key=field.key
+          column flex=1 min-width=0
+            OptionPicker(items=field.options.filter(o => signFits(kind, o.id)).map(o => PickItem(id=o.id, label=signWord(o.id), note="")), selected=field.value, label=t("Comparison"), empty="", entry=true, optional=false, typed=false, busy=busy, hintId="", pick=chooseSign, tid=("step-" + base + "operator"))
+        if sign != "present"
+          for field in fields.filter(f => f.key == base + "value") key=field.key
+            ConditionValue(field=field, kind=kind, example=(kind == "money" ? moneyExample(terms, guard.value) : ""), people=(match first(fields.filter(f => f.key == "try.who.create")) { case some(f) => f.options, case none => [] }), changeValue=changeValue, busy=busy)
+        view width=32 flex-shrink=0
 
 component ConditionValue
   props
     field: StudioInput
     kind: string
+    example: string
     people: StudioChoice[]
     changeValue: action
     busy: bool
@@ -197,7 +202,7 @@ component ConditionValue
       else if kind == "date"
         input class=StudioText appearance="none" type="date" value=field.value input=changeValue(field.index) aria-label=t("Value") disabled=busy testId=("studio-field-" + field.key)
       else
-        input class=StudioText inputmode=(kind == "int" ? "numeric" : "text") placeholder=(kind == "money" ? t("Amount") : "") value=field.value input=changeValue(field.index) aria-label=t("Value") disabled=busy testId=("studio-field-" + field.key)
+        input class=StudioText inputmode=(kind == "int" ? "numeric" : "text") placeholder=example value=field.value input=changeValue(field.index) aria-label=t("Value") disabled=busy testId=("studio-field-" + field.key)
 
 component RunPanel
   props

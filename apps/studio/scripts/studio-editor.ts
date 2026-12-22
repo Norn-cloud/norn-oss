@@ -285,6 +285,7 @@ export function studioEditor(host: StudioHost, selection: Selection) {
       ...app.model.steps.map(step => ({id:step.key,kind:"step",flag:step.independent})),
       ...(section === "workflow" ? [...new Set([app.model.initial,...app.model.steps.flatMap(step => [step.from,step.to])])].map(stage => ({id:stage,kind:"stage",flag:false})) : []),
       ...(app.model.fields.some(field => field.kind === "person") ? members.map(person => ({id:actorOf(person.id),kind:"member/"+person.name,flag:false})) : []),
+      ...app.model.fields.flatMap(field => field.currency ? [{id:field.key,kind:"in/"+field.currency,flag:false}] : []),
       {id:panel.item,kind:"current",flag:false},
     ]
   } else apps(f,ctx,store.recordMatches(editor.id,stamp))

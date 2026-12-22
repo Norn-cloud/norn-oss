@@ -1,5 +1,6 @@
 import { parseExpression, ExpressionError } from "./expression.ts"
 import type { DraftType } from "./studio-schema.ts"
+import { typedText } from "./record-fields.ts"
 import { stageLabel, supportsComparison } from "./record-model.ts"
 import type { Input, Pick, Term } from "./studio-view.ts"
 import { amountInMinorUnits, maximumInMinorUnits, type AppTerm } from "./blueprint.ts"
@@ -207,7 +208,9 @@ export function studioIntent(section: string, locale: string, title: string, ter
       choose(value,people,t.person)
     } else if (term?.kind === "money") {
       if (!get(value)) warn(t.incomplete)
-      choose(value,undefined,undefined,fieldOptions.find(item => item.id && item.id === get(value))?.label)
+      const currency = terms.find(item => item.id === get(key) && item.kind.startsWith("in/"))?.kind.slice(3)
+      choose(value,undefined,undefined,fieldOptions.find(item => item.id && item.id === get(value))?.label ??
+        (typedText({key:"",label:"",required:true,kind:"money",...currency ? {currency} : {}},get(value)) || undefined))
     } else {
       if (!get(value)) warn(t.incomplete)
       choose(value)
