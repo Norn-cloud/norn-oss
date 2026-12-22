@@ -11,6 +11,7 @@ use SkeletonBlock, SkeletonLine, Skeleton from "./shell.contract"
 use RecordVersions, VersionSet, WorkWindow from "./record-versions.contract"
 use RecordOverview, DetailLayers, DetailOnward, RecordLifecycle, RecordActivity, RelatedRecords, RecordTable, RecordGroup, RecordState, RecordTransition, RecordTimer, RecordClaim, WorkRow, ActivityEntry, RelatedGroup, TableColumn, TableLine from "./record-surface.contract"
 use Board, BoardView, BoardEvent from "./board.contract"
+use Artifact, ArtifactNews, ArtifactShelf, ArtifactSource, ArtifactNotice, ArtifactPage, ArtifactSave, ArtifactsPage, artifactLinks, blankArtifact, noNews from "./artifacts.contract"
 
 shape Membership
   id: string
@@ -609,7 +610,19 @@ component WorkSpace
     returnToList: action
     shelf: string
     shelve: action
-  derive spaceId = match first(apps.filter(a => a.id == page)) { case some(app) => app.space, case none => match first(groups) { case some(group) => group.id, case none => "" } }
+  state lastPage = ""
+  derive aside = page.startsWith("@artifact")
+  derive firstPage = match first(apps) { case some(app) => app.id, case none => "" }
+  derive place = !aside ? page : apps.map(a => a.id).includes(lastPage) ? lastPage : firstPage
+  derive spaceId = match first(apps.filter(a => a.id == place)) { case some(app) => app.space, case none => match first(groups) { case some(group) => group.id, case none => "" } }
+  derive homes = spaces.filter(s => s.id != "studio")
+  resource stored = artifacts(pin, ArtifactSource(page="", filter="", term=""), writing.lang) when apps.length > 0 as shape ArtifactShelf else empty()
+  action keepPage
+    lastPage = page
+  task holdPage when !aside and apps.map(a => a.id).includes(page) key=page
+    change(keepPage)
+  action refreshShelf
+    refresh stored
   state opened = shelf
   resource held = workReturn(pin, opened, "", "", "", WorkFormValue(value="", answers=[], locale="")) as shape HeldDraft else empty()
   state taken = false
@@ -652,11 +665,13 @@ component WorkSpace
               button class=WorkButton press=openOrganizations
                 text t("Switch organization")
       case some(group)
-        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, counts=group.pages.map(p => PageCount(id=p.id, count=waitingFor(tallies, p.id))), artifacts=SpaceArtifacts(items=[], total=0), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=page, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
+        WorkspaceFrame(title=group.title, tint=tint, space=group.id, spaces=spaces, selected=page, items=group.pages, pins=group.pins, counts=group.pages.map(p => PageCount(id=p.id, count=waitingFor(tallies, p.id))), artifacts=artifactLinks(stored.items.filter(i => i.space == group.id)), chats=SpaceChats(canStart=false, rows=[], more=0), pick=pick, switchSpace=switchSpace, account=account, sample=sample, orgName=orgName, orgInitials=orgInitials, orgLogo=orgLogo, orgTone=orgTone, orgContext=orgContext, orgCanSwitch=orgCanSwitch, orgOpen=orgOpen, openOrganizations=openOrganizations, compact=compact, narrow=narrow, floating=floating, dark=dark, pillLimit=pillLimit, settings=settings, toggleRail=toggleRail, toggleTheme=toggleTheme, destination=place, readOnly=false, workspaceLabel="", ready=true, bare=false, route=page, composed=false, railParts=[], brand="", panels="")
           column class=WorkFloor
             column flex=1 min-height=0 min-width=0
               if page == "@inbox" and apps.length > 0
                 WorkInbox(pin=pin, compact=compact, visit=visit, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest)
+              else if page.startsWith("@artifact") and apps.length > 0
+                WorkArtifacts(list=stored.items, loading=(!current(stored) and !failed(stored)), unavailable=failed(stored), again=refreshShelf, views=views, person=person, rememberView=rememberView, apps=apps, pin=pin, page=page, space=spaceId, spaces=homes, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
               else
                 match first(apps.filter(a => a.id == page))
                   case none
@@ -690,7 +705,72 @@ component WorkSpace
                       column class=Island flex=1
                         BudgetPage(page=app.id, title=app.title, pin=pin, compact=compact, record=selected, visit=visit, testing=testing, manageTest=manageTest)
                     else
-                      WorkBoard(views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
+                      WorkBoard(saved=blankArtifact(), space=spaceId, spaces=homes, keptArtifact=refreshShelf, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected=selected, compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
+
+component WorkArtifacts
+  props
+    list: Artifact[]
+    loading: bool
+    unavailable: bool
+    again: action
+    views: string
+    person: string
+    rememberView: action
+    apps: WorkApp[]
+    pin: string
+    page: string
+    space: string
+    spaces: Choice[]
+    compact: bool
+    visit: action
+    returnToList: action
+    resume: HeldDraft
+    resumed: action
+    shelf: string
+    shelve: action
+    testing: string
+    manageTest: action
+    recount: action
+  state said = noNews()
+  derive open = page == "@artifacts" ? "" : page.slice(10)
+  action finish(news: ArtifactNews)
+    said = news
+    again()
+    if news.op == "delete" and open != ""
+      visit("@artifacts", "")
+  action dismiss
+    said = noNews()
+  action openArtifact(id: string)
+    visit("@artifact:" + id, "")
+  action openList(id: string)
+    visit(id, "")
+  action showAll
+    visit("@artifacts", "")
+  view
+    if open == ""
+      column class=Island flex=1
+        ArtifactsPage(pin=pin, items=list.filter(i => i.space == space), loading=loading, unavailable=unavailable, space=space, spaces=spaces, compact=compact, open=openArtifact, done=finish, again=again, testing=testing, manageTest=manageTest)
+    else
+      match first(list.filter(i => i.id == open))
+        case some(item)
+          match first(apps.filter(a => a.id == item.page and item.kind == "view"))
+            case some(app)
+              WorkBoard(saved=item, space=item.space, spaces=spaces, keptArtifact=again, views=views, person=person, rememberView=rememberView, app=app, pin=pin, selected="", compact=compact, visit=visit, returnToList=returnToList, resume=resume, resumed=resumed, shelf=shelf, shelve=shelve, testing=testing, manageTest=manageTest, recount=recount)
+            case none
+              column class=Island flex=1
+                ArtifactPage(pin=pin, item=item, spaces=spaces, open=openList, done=finish, again=again, testing=testing, manageTest=manageTest)
+        case none
+          column class=Island flex=1
+            if loading
+              WorkLoadingRows(label=t("Loading saved items"), lead="")
+            else
+              PageHead(title=t("Artifacts"), note="", level=1, testing=testing, manageTest=manageTest)
+              column class=WorkCanvas align-items="flex-start" gap="space.lg"
+                text (unavailable ? t("Saved items are unavailable") : t("This is no longer available.")) font="type.row" color="ink.muted" role="status"
+                button class=WorkButton press=(unavailable ? again : showAll) testId="artifact-all"
+                  text (unavailable ? t("Try again") : t("Show all"))
+    if said.op != ""
+      ArtifactNotice(pin=pin, news=said, done=finish, open=openArtifact, dismiss=dismiss)
 
 shape InboxGroup
   id: string
@@ -1000,6 +1080,10 @@ component WorkSearch
 
 component WorkBoard
   props
+    saved: Artifact
+    space: string
+    spaces: Choice[]
+    keptArtifact: action
     views: string
     person: string
     rememberView: action
@@ -1040,17 +1124,20 @@ component WorkBoard
   state finding = false
   state sortColumn = ""
   state sortDown = false
+  state layout = ""
+  state saving = false
+  state said = noNews()
   derive filter = requestedFilter != "" ? requestedFilter : app.initialFilter
   resource board = workQueue(app.id, pin, "", WorkWindow(term=term, start=start, filter=filter, locale=writing.lang, versions=false)) as shape WorkQueue else empty()
   derive firstId = match first(board.rows) { case some(row) => row.id, case none => "" }
-  derive activeId = mode != "" ? "" : selected != "" ? selected : compact or viewFor(views, person + "/" + app.id, board.views.items) != "list-detail" ? "" : firstId
+  derive chosenView = layout != "" and board.views.items.map(o => o.id).includes(layout) ? layout : viewFor(views, person + "/" + app.id, board.views.items)
+  derive activeId = mode != "" ? "" : selected != "" ? selected : compact or chosenView != "list-detail" ? "" : firstId
   state seen = ""
   derive offline = failed(board) or (current(board) and !board.available)
   derive ready = current(board) or (seen == app.id and !failed(board))
   derive autoImport = ready and board.available and board.all == 0 and board.imports and board.offers.filter(o => o.primary).length == 0
   derive startHere = ready and board.available and board.all == 0 and !board.incomplete and board.offers.length == 1 and !autoImport
   derive vacant = ready and board.available and board.all == 0 and !board.incomplete and !autoImport and mode == "" and activeId == "" and (startHere or board.blocks.length == 0)
-  derive chosenView = viewFor(views, person + "/" + app.id, board.views.items)
   derive shownView = selected == "" and mode == "" and (!ready or board.rows.length > 0) ? chosenView : "list-detail"
   derive showPane = activeId != "" or mode != "" or autoImport
   derive activeMetric = match first(board.metrics.filter(m => m.id == filter)) { case some(m) => m.label, case none => "" }
@@ -1101,11 +1188,14 @@ component WorkBoard
     chooseFilter(board.waiting > 0 ? "attention" : "all")
   action switchPage
     finding = false
-    query = ""
-    term = ""
+    query = saved.term
+    term = saved.term
     last = ""
     start = 0
-    requestedFilter = ""
+    requestedFilter = saved.filter
+    layout = saved.layout
+    sortColumn = saved.sort
+    sortDown = saved.down
     if arriving != app.id
       dismiss()
     arriving = ""
@@ -1115,7 +1205,7 @@ component WorkBoard
     refresh board
   task fillNames when board.naming and current(names) and names.ready key=board.stamp
     after(1, showNames)
-  task followPage when true key=app.id
+  task followPage when true key=`${app.id}:${saved.id}`
     change(switchPage)
   action markSeen
     seen = app.id
@@ -1206,7 +1296,10 @@ component WorkBoard
       preventDefault()
       closeSearch()
   action chooseView(view: string)
-    rememberView(app.id, view)
+    if saved.id != ""
+      layout = view
+    else
+      rememberView(app.id, view)
     dismiss()
     if view != "list-detail"
       list()
@@ -1259,6 +1352,25 @@ component WorkBoard
     focus("work-result")
     refresh board
     recount()
+  derive picked = activeMetric != "" ? activeMetric : filter == "attention" ? filterTerm("attention", board.incomplete, board.waiting, board.all) : ""
+  derive draftArtifact = Artifact(blankArtifact(), space=space, title=[(saved.id != "" ? saved.title : app.title), (saved.id != "" ? "" : picked), (saved.id != "" ? "" : term)].filter(p => p != "").join(" · ").slice(0, 80), page=app.id, filter=filter, term=term, layout=shownView, sort=sortColumn, down=sortDown)
+  action startSave(id: string)
+    dismiss()
+    saving = true
+    showModal("save-artifact")
+    focus("artifact-name")
+  action stopSave
+    close("save-artifact")
+  action closedSave
+    saving = false
+  action savedArtifact(news: ArtifactNews)
+    close("save-artifact")
+    said = news
+    keptArtifact()
+  action clearNews
+    said = noNews()
+  action openSaved(id: string)
+    visit("@artifact:" + id, "")
   derive paned = !offline and shownView == "list-detail" and (!compact or showPane)
   derive split = paned and !compact
   derive roomy = wide and !split
@@ -1271,10 +1383,15 @@ component WorkBoard
   derive filterChoices = Options(board.filters, items=board.filters.items.map(o => Choice(o, label=filterTerm(o.id, board.incomplete, board.waiting, board.all))), pills=true)
   derive note = !ready or !board.available or (board.all == 0 and !board.incomplete) ? "" : term != "" ? countText(board.count, writing.lang) : activeMetric != "" ? activeMetric + " · " + countText(board.count, writing.lang) : asked ? "" : sorted ? filterTerm(filter, board.incomplete, board.waiting, board.all) : countText(board.all, writing.lang)
   view
+    dialog id="save-artifact" close=closedSave closedby="any" aria-label=t("Save to space") width=420 max-width="92vw" box-sizing="border-box" padding=0 max-height="88vh" overflow-y="auto" border-radius="radius.island" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.island" color="ink.primary" box-shadow="shadow.panel" testId="save-artifact"
+      if saving
+        ArtifactSave(pin=pin, kinds=(board.all > 0 and !board.incomplete ? ["view", "chart"] : ["view"]), draft=draftArtifact, spaces=spaces, done=savedArtifact, cancel=stopSave)
+    if said.op != ""
+      ArtifactNotice(pin=pin, news=said, done=savedArtifact, open=openSaved, dismiss=clearNews)
     row flex=1 min-width=0 min-height=0 gap="space.md"
       column class=Island flex=(split ? "none" : 1) width=(split ? listWidth(viewport.width) : "auto") display=(paned and !split ? "none" : "flex")
         if !compact or !showPane
-          PageHead(title=app.title, note=(compact and searching ? "" : split and term == "" ? "" : note), level=(!compact and activeId != "" ? 2 : 1), testing=(searching and compact ? "" : testing), manageTest=manageTest)
+          PageHead(title=(saved.id != "" ? saved.title : app.title), note=(compact and searching ? "" : split and term == "" ? "" : note), level=(!compact and activeId != "" ? 2 : 1), testing=(searching and compact ? "" : testing), manageTest=manageTest)
             if searching
               WorkSearch(query=query, typed=typeSearch, submit=search, pressed=searchKey, close=closeSearch, open=true)
             else
@@ -1314,6 +1431,8 @@ component WorkBoard
                 HeadOption(menu="work-more", id="overview", icon="chart", label=t("Queue overview"), note="", chosen=(mode == "overview"), busy=false, pick=pane, tid="queue-overview")
               if ready and board.available and board.imports and !autoImport
                 HeadOption(menu="work-more", id="import", icon="document", label=t("Import records"), note="", chosen=(mode == "import"), busy=false, pick=pane, tid="show-import")
+              if ready and board.available and testing == "" and spaces.length > 0
+                HeadOption(menu="work-more", id="save", icon="bookmark", label=t("Save to space"), note="", chosen=false, busy=false, pick=startSave, tid="work-save")
               HeadOption(menu="work-more", id="", icon="refresh", label=t("Refresh"), note="", chosen=false, busy=pending(board), pick=refreshList, tid="work-refresh")
         if split and stocked
           row align-items="center" gap="space.xs" padding="space.md space.lg" min-width=0 flex-shrink=0 testId="work-search-row"

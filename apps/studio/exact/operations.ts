@@ -20,7 +20,7 @@ export const ordinary = { owner: "", operations: false, workspacePin:"", browser
 export const sampleOrigin = "http://127.0.0.1:8791"
 
 function workPath(path: string) {
-  return path === "/api/me" || path === "/api/work/model" || path.startsWith("/api/host/") || path === "/api/studio" || path.startsWith("/api/studio?")
+  return path === "/api/me" || path === "/api/work/model" || path === "/api/work/artifacts" || path.startsWith("/api/host/") || path === "/api/studio" || path.startsWith("/api/studio?")
 }
 
 export function studioPath(origin: string, path: string) {

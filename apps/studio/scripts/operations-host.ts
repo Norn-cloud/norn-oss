@@ -6,6 +6,9 @@ import { FormRefusal } from "./studio-form-errors.ts"
 import { readCatalog, studioRuntime, type StudioRuntime } from "./studio-runtime.ts"
 import { installedReports, type ReportIndex } from "./installed-reports.ts"
 import { validKey } from "../exact/pipeline.ts"
+import { generatedPages } from "../exact/work-generated.ts"
+import { readCommand } from "../exact/artifact-model.ts"
+import { openArtifacts } from "./work-artifacts.ts"
 import type { WorkPage } from "../exact/work-pages.ts"
 import { hostedProject } from "./hosted-project.ts"
 import { appletSpec, eligiblePeople, memberLabels, memberModel, ownedModel, unknownIcons, type AppletSpec } from "../exact/generated-model.ts"
@@ -281,6 +284,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
   const versionedReveal = canRevealVersion(binary)
   let reports:ReturnType<typeof installedReports>
   const samples=new Map<string,{key:string;index:ReportIndex}>()
+  const artifacts=openArtifacts(root)
   const installedModels=new Map<string,Promise<{artifacts:unknown[];applets:AppletSpec[]}>>()
   const applets=async (workspace:OperationsWorkspace,artifacts:unknown[]) => {
     const found=new Set(Object.values(workspace.sourcePaths).flatMap(source => [join(dirname(source),"applet.json"),join(dirname(source),"..","applet.json")]))
@@ -348,9 +352,10 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       const profile = path === "/api/me" && request.method === "GET"
       const gateway = path.startsWith("/api/host/")
       const authoring = path === "/api/studio"
-      const modelRead = ["/api/work/model","/api/work/labels","/api/work/people"].includes(path) && request.method === "GET"
+      const keeping = path === "/api/work/artifacts"
+      const modelRead = (["/api/work/model","/api/work/labels","/api/work/people"].includes(path) && request.method === "GET") || (keeping && ["GET","POST"].includes(request.method))
       if (path.startsWith("/api/") && !profile && !gateway && !authoring && !modelRead) return denied(404)
-      const bodyBytes = (gateway || authoring) && request.method === "POST" ? await boundedBytes(request, 1_048_576) : undefined
+      const bodyBytes = (gateway || authoring || keeping) && request.method === "POST" ? await boundedBytes(request, keeping ? 16_384 : 1_048_576) : undefined
       if (bodyBytes === null) return denied(413)
       const readPin = gateway && request.method === "GET" ? request.headers.get("x-norn-session") : null
       let session: StudioSession | null = null
@@ -468,6 +473,19 @@ export async function runOperationsHost(options: OperationsHostOptions) {
         const installed=await installedModel(workspace,session,currentRevision,origin)
         if (!installed) return denied(503)
         if (!await sameAccount() || !releaseCurrent()) return json({status:"stale"},409)
+        if (keeping) {
+          const model=member(installed), people=managed?.members ?? options.users.filter(user => Object.hasOwn(user.workspaceRoles,workspace.id))
+          const reader={workspace:workspace.id,person:managed?.person.id ?? activeUser.id,names:new Map(people.map(user => [user.id,user.name])),
+            pages:new Set([...currentPages(),...generatedPages(model).map(entry => entry.page),...model.decisions,...model.budgets].map(page => page.id))}
+          if (request.method === "GET") return json({format:"norn-artifacts/1",revision:currentRevision,items:artifacts.list(reader)})
+          if (managed?.testing) return denied(403)
+          if (request.headers.get("content-type") !== "application/json" || !bodyBytes) return denied(415)
+          let command
+          try { command=readCommand(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bodyBytes))) }
+          catch { return denied(400) }
+          const changed=artifacts.change(reader,command)
+          return "refused" in changed ? json(changed,409) : json({format:"norn-artifact-change/1",...changed})
+        }
         if (path === "/api/work/labels") {
           const area=url.searchParams.get("area") ?? "", locale=url.searchParams.get("locale") ?? ""
           if (!/^(?:[a-z][a-z0-9_]{0,63})?$/.test(area) || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/.test(locale)) return denied(400)
@@ -619,7 +637,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       if (!assets) return denied(404)
       const found = await fileBody(path, assets)
       const extension = /(?:^|\/)[^/]+\.[A-Za-z0-9]{2,8}$/.test(path)
-      const fallback = path === "/" || path === "/my-work" || (found === null && (studioAddress.test(path) || (!extension && /^\/apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?$/.test(path))))
+      const fallback = path === "/" || path === "/my-work" || (found === null && (studioAddress.test(path) || (!extension && /^\/(?:apps(?:\/[a-z][a-z0-9-]*(?:\/records\/[A-Za-z0-9_-]+)?)?|artifacts(?:\/[a-f0-9-]{36})?)$/.test(path))))
       const body = found ?? (fallback ? await fileBody("/", assets) : null)
       if (!body) return denied(404)
       const ext = fallback ? "html" : path.slice(path.lastIndexOf(".") + 1).toLowerCase()
@@ -661,6 +679,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
     for (const cell of cells.values()) cell.child.kill()
     server.stop(true)
     await Promise.all([...cells.values()].map(cell => cell.child.exited))
+    artifacts.close()
     project?.close()
     throw error
   }
@@ -675,6 +694,7 @@ export async function runOperationsHost(options: OperationsHostOptions) {
       for (const cell of cells.values()) cell.child.kill()
       await Promise.all([...cells.values()].map(cell => cell.child.exited))
       cells.clear()
+      artifacts.close()
       project?.close()
       sample?.clear()
     },
