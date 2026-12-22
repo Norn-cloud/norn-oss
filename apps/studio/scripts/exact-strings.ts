@@ -37,7 +37,7 @@ export const messages = {
   "The source says: {rule}.": "نص المصدر: {rule}.",
   "Before this change: {rule}.": "قبل هذا التغيير: {rule}.",
   "Each record keeps its own currency, so this amount is in whichever currency the record uses. Add a rule that refuses other currencies to fix it to one.": "لكل سجل عملته، لذلك يُحسب هذا المبلغ بعملة السجل نفسه. أضف قاعدة ترفض العملات الأخرى لتثبيته على عملة واحدة.",
-  "Also checked, but not editable here: {rules}.": "تُفحص أيضًا ولا يمكن تعديلها هنا: {rules}.",
+  "Also checked, but not editable here:": "تُفحص أيضًا ولا يمكن تعديلها هنا:",
   "Added": "مضافة",
   "Calculation…": "عملية حسابية…",
   "First part": "الجزء الأول",
