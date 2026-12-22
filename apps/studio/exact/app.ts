@@ -28,9 +28,12 @@ import { createWorkspaceTab, organizationProfile, sessionResult, type Organizati
 import type { Send } from "./work-session.ts"
 export type { OrganizationDirectory, OrganizationOption } from "./workspace-context.ts"
 import { workspace, requireShellRead, savedDashboard } from "./dashboard.ts"
-import type { Result, Storage } from "./app.contract.d.ts"
+import { chartData, chartSurfaces, drawChart } from "./chart.ts"
+import type { Draw, Result, Storage } from "./app.contract.d.ts"
 
 export const grants = "net.fetch https://studio.example.invalid"
+export const surfaces = chartSurfaces
+export const draw: Draw = (surface, args, ctx, frame) => drawChart(surface, args, ctx, frame)
 
 const operationsOrigin: string = ""
 const preview = grants.includes("http://127.0.0.1:8765")
@@ -81,7 +84,6 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
   const oldest = orders[orders.length - 1]?.placed
   const range = !oldest || !newest ? "" : oldest === newest ? dateLabel(oldest)
     : (oldest.slice(0, 7) === newest.slice(0, 7) ? Number(oldest.slice(8)) : dateLabel(oldest)) + "–" + dateLabel(newest)
-  const peak = Math.max(1, ...orders.map(o => o.amount))
   const metrics = {
     total: { label: "Order value", value: money(total), tone: "indigo", share: 100 },
     received: { label: "Received", value: money(received), tone: "emerald", share: Math.round(received / Math.max(1, total) * 100) },
@@ -95,9 +97,10 @@ function operations(snapshot?: Snapshot, active:{catalog:boolean;saved:boolean;p
       purchases:{preview:{caption:snapshot ? money(total) + " ordered" : "",values:[...orders].reverse().map(o => o.amount)}},
       balance:{badge:snapshot ? String(unpaid) : "",preview:{caption:snapshot ? money(total - received) + " due" : "",values:open.map(o => o.amount-o.received)}},
     }),
-    bars: [...orders].reverse().map(o => ({ id: o.id, label: dateLabel(o.placed).slice(0, -5), amount: money(o.amount),
-      received: money(o.received), due: money(o.amount - o.received),
-      height: Math.round(o.amount / peak * 110), share: Math.round(o.received / o.amount * 100) })),
+    chart: chartData({ kind: "stacked", format: /^[A-Z]{3}$/.test(currency) ? { style: "currency", currency } : { style: "number" },
+      formatter: money,
+      series: [{ id: "received", label: "Received", tone: metrics.received.tone }, { id: "due", label: "Outstanding", tone: metrics.due.tone, hollow: true }],
+      points: [...orders].reverse().map(o => ({ id: o.id, label: dateLabel(o.placed).slice(0, -5), values: [o.received, o.amount - o.received] })) }),
     share: metrics.received.share,
     previewRows: limits.preview,
     layouts: declaredOptions(limits, defaultOverview, plan => choice(plan.title, "chart", "indigo", plan.title, plan.id)),
