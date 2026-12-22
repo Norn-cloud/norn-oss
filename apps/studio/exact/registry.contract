@@ -168,16 +168,6 @@ component ShellCard
         text meta font="type.meta" color="ink.faint" font-variant-numeric="tabular-nums"
       children
 
-component StatWell
-  props
-    pad: number
-    gap: number
-    tid: string
-  slot
-  view
-    column class=Well flex=1 min-width=0 gap=gap padding=pad testId=tid
-      children
-
 component StatusPill
   props
     label: string
