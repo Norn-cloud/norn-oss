@@ -7,6 +7,7 @@ import { resolve } from "node:path"
 const exe = resolve(process.argv[2])
 const sizes = (process.argv[3] ?? "2000,30000").split(",").map(Number)
 const profile = process.argv[4]
+const profiled = Number(process.argv[5] ?? sizes.at(-1))
 const BATCH = 25
 const REGIONS = ["north", "south", "east", "west", "centre"]
 const query = "?orgId=org_demo&environmentId=dev"
@@ -122,7 +123,12 @@ async function boot(scratch, extra) {
     base
   while (!base) {
     const { done, value } = await reader.read()
-    if (done) throw new Error("No listener: " + banner.slice(-1500))
+    if (done) {
+      await child.exited
+      const used = child.resourceUsage()
+      const ending = { exit: child.exitCode, signal: child.signalCode, peakBytes: used?.maxRSS }
+      throw new Error("No listener: " + JSON.stringify(ending) + " " + banner.slice(-1500))
+    }
     banner += new TextDecoder().decode(value)
     base = banner.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)?.[1]
   }
@@ -186,6 +192,7 @@ async function stop(child) {
 
 async function measure(count) {
   const scratch = mkdtempSync(resolve(tmpdir(), "norn-reads-"))
+  const out = { count, seedMs: 0, fresh: {}, revised: {} }
   let running
   try {
     running = await boot(scratch, "")
@@ -193,10 +200,9 @@ async function measure(count) {
     const seedStart = now()
     const commits = count / BATCH
     for (let at = 0; at < commits; at++) assert.equal((await write("add_many", slots, at)).value.ok, true)
-    const seedMs = round(now() - seedStart)
+    out.seedMs = round(now() - seedStart)
     let extra = 1000000
     const add = () => write("add", ["entry"], extra++)
-    const out = { count, seedMs, fresh: {}, revised: {} }
     const list = "/v1/objects/ledger.Entry" + query + "&limit=50"
     const reads = {
       region: "/v1/views/ledger.by_region" + query,
@@ -208,10 +214,11 @@ async function measure(count) {
       filtered:
         list +
         "&filter=" +
-        encodeURIComponent(JSON.stringify([{ property: "region", op: "eq", value: "east" }])),
-      sorted: list + "&sort=party",
+        encodeURIComponent(JSON.stringify({ all: [{ property: "region", op: "eq", value: "east" }] })),
+      sorted: list + "&sort=party:asc",
     }
-    const phase = async (kept, traced) => {
+    const phase = async (label) => {
+      const kept = out[label]
       for (const [name, path] of Object.entries(reads)) {
         const probe = await request(path)
         if (probe.status !== 200) {
@@ -220,9 +227,9 @@ async function measure(count) {
         }
         const repeats = Math.max(5, Math.min(100, Math.ceil(3000 / probe.wall)))
         let trace
-        if (profile && traced && count === sizes.at(-1)) {
+        if (profile && count === profiled) {
           trace = Bun.spawn(
-            ["perf", "record", "-F", "499", "-g", "-o", `${profile}/${name}.data`, "-p", String(child.pid)],
+            ["perf", "record", "-F", "499", "-g", "-o", `${profile}/${label}-${name}.data`, "-p", String(child.pid)],
             {
               stdout: "ignore",
               stderr: "ignore",
@@ -252,7 +259,7 @@ async function measure(count) {
         }
       }
     }
-    await phase(out.fresh, false)
+    await phase("fresh")
     await stop(child)
     const reopened = now()
     running = await boot(scratch, "\n    memo: T.option(T.text({ maxBytes: 64 })),")
@@ -260,11 +267,13 @@ async function measure(count) {
     ;({ child, request, good, write } = running)
     out.reopenedReadMs = round((await good(reads.page)).wall)
     out.settled = await settle(child.pid)
-    await phase(out.revised, true)
+    await phase("revised")
     const writes = []
     for (let turn = 0; turn < 200; turn++) writes.push((await add()).wall)
     out.writeMs = summary(writes)
     return out
+  } catch (error) {
+    return { ...out, stopped: String(error) }
   } finally {
     if (running) await stop(running.child)
     rmSync(scratch, { recursive: true, force: true })
@@ -278,3 +287,4 @@ for (const count of sizes) {
   results.push(found)
 }
 console.log(JSON.stringify({ schema: "norn.reads/1", evidence: "sampled", sizes: results }))
+if (results.some((found) => found.stopped)) process.exit(1)
