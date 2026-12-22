@@ -123,7 +123,7 @@ style OriginLink
   :focus-visible
     text-decoration-color="ink.primary" outline="2px solid rail.focus"
   @media (max-width: 819px)
-    padding="space.lg 0"
+    padding="space.lg 0" margin-block=-12
 
 style OriginRow
   display="flex" align-items="center" gap="space.lg" width="100%" min-width=0 padding="space.lg 0" border-width=0 background-color="transparent" color="ink.primary" text-align="start" cursor="pointer"
@@ -148,7 +148,7 @@ component OriginLinkAction
     press: action
     tid: string
   view
-    button class=WorkLink margin="-5px -7px" align-self="flex-start" max-width="100%" color="ink.muted" press=press aria-label=(label + ". " + t("Where did this come from?")) aria-haspopup="dialog" testId=tid
+    button class=WorkLink margin-inline=-7 align-self="flex-start" max-width="100%" color="ink.muted" press=press aria-label=(label + ". " + t("Where did this come from?")) aria-haspopup="dialog" testId=tid
       @media (max-width: 819px)
         margin="-9px -7px"
       image glyph("help") class=IconSmall aria-hidden=true
