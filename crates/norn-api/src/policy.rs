@@ -308,6 +308,57 @@ fn outside_read_scope(
         }
 }
 
+pub(crate) fn scopes_reads(artifacts: &[norn_ir::ArtifactEnvelope]) -> bool {
+    !actions::scoped_reads(artifacts).is_empty()
+}
+
+pub(crate) fn unusable_grants(
+    model: &norn_cell::Model,
+    artifacts: &[norn_ir::ArtifactEnvelope],
+) -> Result<Vec<String>, String> {
+    let reads = DeclaredReads::compile_model(model, artifacts)?;
+    let name = || "check".to_owned();
+    let scope = norn_kernel::authz::ScopeKey {
+        org: name(),
+        tenant: Some(name()),
+        workspace: Some(name()),
+        environment: Some(name()),
+        business_unit: Some(name()),
+    };
+    let attributes = BTreeMap::new();
+    let mut found = Vec::new();
+    for (policy_id, rule) in actions::unconfined_rules(model, artifacts) {
+        let object_type = rule.resource_type.as_str();
+        if !reads.is_caller_scoped(object_type) {
+            continue;
+        }
+        for role in rule.roles() {
+            let roles = [role.to_owned()];
+            let caller = ReadCaller {
+                subject_id: "check",
+                roles: &roles,
+                actor_kind: "user",
+                attributes: &attributes,
+                verified: true,
+            };
+            if !reads.permits_slice(
+                &caller,
+                Some(&scope),
+                (object_type, object_type, &scope),
+                read_capability_name(ReadCapability::Values),
+                ReadStage::Collection,
+            ) {
+                found.push(format!(
+                    "rule {} of {policy_id} lets role {role:?} run {} on {object_type}, and role {role:?} can read none of its records, so it can change none of them unless the person also holds a role that reads them",
+                    rule.rule_id,
+                    rule.actions.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(found)
+}
+
 fn permits_marking(rules: &[AccessRule], actor_id: &str, marking_id: &str) -> bool {
     let Some(actor) = current_actor(actor_id) else {
         return false;

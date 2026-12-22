@@ -218,32 +218,60 @@ fn admit_with(
     })
 }
 
+fn project_views<'a>(
+    artifacts: &'a [ArtifactEnvelope],
+    base: &'a [ArtifactEnvelope],
+    kinds: &'static [ArtifactKind],
+) -> impl Iterator<Item = Vec<ArtifactEnvelope>> + 'a {
+    let named: BTreeSet<_> = artifacts.iter().map(|own| &own.artifact_id).collect();
+    let held: Vec<_> = base
+        .iter()
+        .filter(|held| !named.contains(&held.artifact_id))
+        .chain(artifacts)
+        .filter(|artifact| kinds.contains(&artifact.kind()))
+        .collect();
+    let mut scopes: Vec<&norn_ir::ScopeRef> = Vec::new();
+    for policy in &held {
+        if policy.kind() == ArtifactKind::Policy && !scopes.contains(&&policy.scope) {
+            scopes.push(&policy.scope);
+        }
+    }
+    scopes.into_iter().map(move |scope| {
+        held.iter()
+            .filter(|artifact| norn_checker::scope_conflict(scope, &artifact.scope).is_none())
+            .map(|artifact| (*artifact).clone())
+            .collect()
+    })
+}
+
 #[must_use]
 pub fn project_scope_conflict(
     artifacts: &[ArtifactEnvelope],
     base: &[ArtifactEnvelope],
 ) -> Option<String> {
-    let named: BTreeSet<_> = artifacts.iter().map(|own| &own.artifact_id).collect();
-    let policies: Vec<_> = base
-        .iter()
-        .filter(|held| !named.contains(&held.artifact_id))
-        .chain(artifacts)
-        .filter(|artifact| artifact.kind() == ArtifactKind::Policy)
-        .collect();
-    let mut scopes: Vec<&norn_ir::ScopeRef> = Vec::new();
-    for policy in &policies {
-        if !scopes.contains(&&policy.scope) {
-            scopes.push(&policy.scope);
+    project_views(artifacts, base, &[ArtifactKind::Policy]).find_map(|view| scope_conflict(&view))
+}
+
+pub fn project_unusable_grants(
+    artifacts: &[ArtifactEnvelope],
+    base: &[ArtifactEnvelope],
+) -> Result<BTreeSet<String>, String> {
+    const KINDS: &[ArtifactKind] = &[
+        ArtifactKind::Policy,
+        ArtifactKind::Entity,
+        ArtifactKind::Action,
+        ArtifactKind::Law,
+        ArtifactKind::Setting,
+    ];
+    let mut found = BTreeSet::new();
+    for view in project_views(artifacts, base, KINDS) {
+        if !crate::policy::scopes_reads(&view) {
+            continue;
         }
+        let model = kernel_model(&view).map_err(|error| format!("{error:?}"))?;
+        found.extend(crate::policy::unusable_grants(&model, &view)?);
     }
-    scopes.into_iter().find_map(|scope| {
-        let view: Vec<_> = policies
-            .iter()
-            .filter(|policy| norn_checker::scope_conflict(scope, &policy.scope).is_none())
-            .map(|policy| (*policy).clone())
-            .collect();
-        scope_conflict(&view)
-    })
+    Ok(found)
 }
 
 pub(crate) fn scope_conflict(artifacts: &[ArtifactEnvelope]) -> Option<String> {

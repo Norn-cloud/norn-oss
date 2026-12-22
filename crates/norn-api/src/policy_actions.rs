@@ -17,7 +17,7 @@ use norn_kernel::authz::{
 use crate::actions::timers::primary_binding;
 use crate::declared_reads::{ReadCaller, has_read_or_slice_action, row_attributes};
 
-type ScopedReads = BTreeMap<String, Vec<AccessRule>>;
+pub(super) type ScopedReads = BTreeMap<String, Vec<AccessRule>>;
 
 struct CompiledActionPolicy {
     base: Pdp,
@@ -50,7 +50,7 @@ fn access_policies(artifacts: &[ArtifactEnvelope]) -> impl Iterator<Item = (&str
         })
 }
 
-fn scoped_reads(artifacts: &[ArtifactEnvelope]) -> ScopedReads {
+pub(super) fn scoped_reads(artifacts: &[ArtifactEnvelope]) -> ScopedReads {
     let mut reads = ScopedReads::new();
     for (_, access) in access_policies(artifacts) {
         for rule in access
@@ -72,6 +72,45 @@ fn stays_in_scope(model: &Model, reads: &ScopedReads, rule: &AccessRule) -> bool
         .iter()
         .filter(|(governor, _)| model.is_a(target, governor) || model.is_a(governor, target))
         .all(|(_, reads)| reads.iter().any(|read| rule.stays_within(read)))
+}
+
+pub(super) fn unconfined_rules(
+    model: &Model,
+    artifacts: &[ArtifactEnvelope],
+) -> Vec<(String, AccessRule)> {
+    let reads = scoped_reads(artifacts);
+    let changed: BTreeMap<String, String> = artifacts
+        .iter()
+        .filter(|artifact| artifact.kind() == ArtifactKind::Action)
+        .filter_map(|artifact| {
+            let action = artifact
+                .payload
+                .to_json_value()
+                .decode::<ActionRoot>()
+                .ok()?;
+            let target = primary_binding(&action)?;
+            (target.mode != BindingMode::Produce)
+                .then_some((action.action_id, target.object_type.0))
+        })
+        .collect();
+    access_policies(artifacts)
+        .flat_map(|(_, access)| {
+            let policy_id = access.policy_id;
+            access
+                .rules
+                .into_iter()
+                .map(move |rule| (policy_id.clone(), rule))
+        })
+        .filter_map(|(policy_id, mut rule)| {
+            rule.actions.retain(|action| {
+                changed
+                    .get(action)
+                    .is_some_and(|target| target == rule.resource_type.as_str())
+            });
+            (!rule.actions.is_empty() && !stays_in_scope(model, &reads, &rule))
+                .then_some((policy_id, rule))
+        })
+        .collect()
 }
 
 impl DeclaredActions {
