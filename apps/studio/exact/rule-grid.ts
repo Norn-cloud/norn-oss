@@ -9,7 +9,7 @@ export type RuleVerdict = { outcome: string; row: string; title: string; detail:
 export type RulePastItem = { id: string; title: string; detail: string; values: string[] }
 export type RulePast = { title: string; change: string; left: string[]; shown: RulePastItem[]; more: string; source: string }
 export type RuleWords = { row: string; needs: string; state: string; story: string; money: string }
-export type RuleGrid = { words: RuleWords[]; locked: string; grid: GridData; verdict: RuleVerdict; notices: RuleNotice[]; past: RulePast; own: RulePast }
+export type RuleGrid = { words: RuleWords[]; locked: string[]; grid: GridData; verdict: RuleVerdict; notices: RuleNotice[]; past: RulePast; own: RulePast }
 
 const signs: Record<CellOperator, string> = {
   eq: "Is {value}", ne: "Is not {value}", gt: "Above {value}", ge: "At least {value}", lt: "Below {value}", le: "At most {value}", present: "Has a value", empty: "Is empty",
@@ -181,5 +181,5 @@ export function ruleSheet(locale: string, sheet: RuleSheet, inputs: RuleInput[],
     key: "@otherwise", fixed: true, lit: verdict.row === "@otherwise",
     values: { order: { ...fixed(say("Otherwise")), note: say("Allows") }, on: fixed(say("Anything else")), person: fixed(say("Anyone")), ...Object.fromEntries(used.map(field => ["field/" + field.key, { ...fixed(say("Any")), mark: "quiet" as const }])), past: fixed(" "), add: fixed(" ") },
   }
-  return { grid: gridData({ columns: columns.filter(column => !(sheet.source && column.id === "person")), rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: !sheet.source, ...at }), words, locked: sheet.locked.length ? say("Also checked, but not editable here: {rules}.", { rules: [...new Set(sheet.locked.map(item => item.label.replace(/[.!?؟]+$/, "")))].join("; ") }) : "", verdict, notices, past: summary, own }
+  return { grid: gridData({ columns: columns.filter(column => !(sheet.source && column.id === "person")), rows, foot: [foot] }, { limit: Math.max(1, rows.length), fit: "content", movable: !sheet.source, ...at }), words, locked: [...new Set(sheet.locked.map(item => "\u2068" + item.label.replace(/[^.!?؟]$/, "$&.") + "\u2069"))], verdict, notices, past: summary, own }
 }
