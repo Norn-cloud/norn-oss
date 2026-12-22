@@ -9,12 +9,20 @@ import type { Browser, Page } from "playwright-core"
 import type { Screen } from "./sweep.ts"
 import { builderMenu, currentSection, sectionTarget } from "./sweep-builder.ts"
 import { workNavigation } from "../exact/workspace-navigation.ts"
-import { enterBuilder, enterWork, leaveSample, queueTarget } from "./sweep-journeys.ts"
+import { checkPersonSwitch, enterBuilder, enterWork, leaveSample, queueTarget } from "./sweep-journeys.ts"
 
 const visible = (page:Page,id:string) => page.getByTestId(id).filter({visible:true})
 
 export async function workRoutes(browser:Browser,errors:string[]) {
   const routes:Screen[] = []
+  const people = await browser.newPage()
+  people.setDefaultTimeout(12000)
+  try { await checkPersonSwitch(people) }
+  catch (error) { errors.push("Switching person failed: " + error) }
+  finally {
+    try { await leaveSample(people) }
+    finally { await people.close() }
+  }
   for (const role of ["collector","reviewer","builder"]) {
     const builder = role === "builder"
     const enter = builder ? enterBuilder : (page:Page) => enterWork(page,role === "collector" ? "sam" : "kim")

@@ -30,6 +30,7 @@ shape Profile
   orgMode: string
   orgDirect: bool
   pin: string
+  owner: string
 
 shape MembershipOption
   id: string

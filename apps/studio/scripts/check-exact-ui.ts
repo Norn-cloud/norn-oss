@@ -17,6 +17,7 @@ routes(browser) returning role, route, state, prepare(page) returning a click ta
 Use enter(page) for role setup, configure(page,locale,theme) for app preferences and journeys for videos.
 Set PROOF_DIR to an empty output directory and SWEEP_BASE to the branch or commit to compare.
 The sweep runs three times. setup(pass) may seed an isolated host and return its async cleanup function.
+Set SWEEP_ONLY to screen names separated by semicolons for a partial run. It reports the rest as missing and never passes.
 Use bun scripts/sweep-markdown.ts RUN_ID to print the pull request summary.
 Set budget, noise and findingsBudget to paths relative to the project root.
 Generate noise with bun scripts/sweep-noise.ts SHA RUN FIRST_TIMINGS SECOND_TIMINGS from two runs of the same commit. Use chromeBudget and localeBudget for separate chrome and translation baselines.
