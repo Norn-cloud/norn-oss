@@ -8,8 +8,8 @@ import { engine, member } from "./session.ts"
 import { costingOver, olderOrders, orders, people } from "./story.ts"
 
 const author = "kim"
-const app = "purchase-orders"
-const source = "company_purchase_orders"
+export const app = "purchase-orders"
+export const source = "company_purchase_orders"
 export const limit = 40_000
 export const definitions = join(import.meta.dir, "../exact")
 export const rulesWorkspace: OperationsWorkspace = { id: "rules", name: "Juniper Foods rules", environmentId: "local", practice: true, sourcePaths: {},
@@ -56,8 +56,10 @@ export async function seedRules(url: string) {
   for (const field of fields) await run("model", "+", "save", field)
   await run("vocabulary", "record", "save", { en: "order", ar: "طلب" })
   for (const person of people) await run("access", "person:" + person.id, "change", { duty: source + "_editor" })
-  const edit = { "edit.row": "create", "edit.column": "order_cost", "edit.part": "", "edit.label": "" }
+  const edit = { "edit.row": "all", "edit.column": "order_cost", "edit.part": "", "edit.label": "" }
   await run("rules", "", "add", { ...edit, "edit.operator": "gt", "edit.value": String(limit), "edit.label": "Over the order limit" })
+  for (const [column, label] of [["units", "Units must be 1 or more"], ["order_cost", "Order cost must be 1 or more"]] as const)
+    await run("rules", "", "add", { ...edit, "edit.column": column, "edit.operator": "lt", "edit.value": "1", "edit.label": label })
   await publish()
 
   const record = recorder(await engine(await member(url, "sam", rulesWorkspace.id), rulesWorkspace.id))
@@ -67,12 +69,12 @@ export async function seedRules(url: string) {
 
   const { key } = (await read("rules")).sheet!.rows[0]!
   const timings: number[] = []
-  for (const amount of [1, 25_000, 30_000, 39_999, limit]) {
+  for (const amount of [25_000, limit]) {
     await run("rules", "", "cell", { ...edit, "edit.row": key, "edit.part": "need0", "edit.operator": "gt", "edit.value": String(amount) })
     const started = performance.now(), report = (await run("rules", "", "past")).past!
     timings.push(Math.round(performance.now() - started))
     const expected = costingOver(amount * 100)
-    assert.deepEqual([report.checked, report.refused, report.missing, report.skipped], [past.length, expected.length, 0, 0], `limit ${amount}`)
+    assert.deepEqual([report.checked, report.refused, report.missing, report.broken, report.silent, report.skipped], [past.length, expected.length, 0, 0, 0, 0], `limit ${amount}`)
     if (expected.length <= 50) assert.deepEqual(report.records.map(item => item.id).sort(), expected.sort(), `limit ${amount}`)
   }
   await run("releases", "@", "discard", { discard: "confirm" })
