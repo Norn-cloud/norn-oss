@@ -465,6 +465,19 @@ impl<'a, E: SqlEngine> RowVisibilityCache<'a, E> {
         }
     }
 
+    fn whole_type(&mut self, object_type: &str, scope: &str) -> Option<(bool, bool)> {
+        let every = ObjectRecord {
+            object_type: object_type.to_owned(),
+            id: norn_cell::compute::ALL_MEMBERS.to_owned(),
+            scope: scope.to_owned(),
+            version: 0,
+            values: BTreeMap::new(),
+        };
+        let independent =
+            self.uniform_mapping && self.host.authorizer.read_is_row_independent(object_type);
+        independent.then(|| self.decide(&every))
+    }
+
     pub(crate) fn decide(&mut self, row: &ObjectRecord) -> (bool, bool) {
         if row.scope != self.host.scope().key() {
             return (false, false);
@@ -536,6 +549,28 @@ struct QuarantineSummary {
     all_held: bool,
 }
 
+fn kept_total_within<E: SqlEngine>(
+    host: &DevHost<E>,
+    access: &dyn ObjectAccess,
+    (actor, object_type): (&str, &str),
+    start: &mut Option<(u64, Option<(u64, u64)>)>,
+    visibility_cache: &mut RowVisibilityCache<'_, E>,
+) -> Result<Option<norn_cell::disclosure::KeptTotal>, Refusal> {
+    locked_store(host, access, start, |store, reader| {
+        if !reader.model().has_type(object_type) {
+            return Err(not_found());
+        }
+        let catalog = host.marking_catalog(reader)?;
+        privacy::cell_disclosure::kept_total(
+            host,
+            store,
+            (actor, object_type),
+            &catalog,
+            |name, scope| visibility_cache.whole_type(name, scope),
+        )
+    })
+}
+
 fn quarantine_count_within<E: SqlEngine>(
     host: &DevHost<E>,
     access: &dyn ObjectAccess,
@@ -568,6 +603,15 @@ fn quarantine_count_within<E: SqlEngine>(
             .collect::<Vec<_>>();
         Ok((roots, all_held))
     })?;
+    if !roots.is_empty()
+        && let Some(kept) =
+            kept_total_within(host, access, (actor, object_type), start, visibility_cache)?
+    {
+        return Ok(QuarantineSummary {
+            count: kept.held,
+            all_held,
+        });
+    }
     let mut count = 0_u64;
     for held_type in roots {
         let mut after = None;
@@ -637,8 +681,8 @@ fn scan_listed_where<E: SqlEngine>(
         return Ok(scan);
     }
     let mut cursor = after.map(str::to_owned);
+    let mut take = want.min(SCAN_BATCH);
     loop {
-        let take = SCAN_BATCH;
         let batch = locked(host, access, start, |reader| {
             if !reader.model().has_type(object_type) {
                 return Err(not_found());
@@ -663,6 +707,7 @@ fn scan_listed_where<E: SqlEngine>(
         if let Some((last, _)) = batch.last() {
             cursor = Some(last.id.clone());
         }
+        take = take.saturating_mul(2).min(SCAN_BATCH);
         let seen = grid_visibility_cached(visibility_cache, batch);
         let checked = held_marked_disclosed(host, access, actor, None, seen, start)?;
         for observed in checked.rows {
@@ -772,8 +817,21 @@ pub fn get_object_query_within<E: SqlEngine>(
     {
         return Ok(page);
     }
+    let kept = if full || cursor.is_some() {
+        None
+    } else {
+        kept_total_within(
+            host,
+            access,
+            (&actor, object_type),
+            &mut start,
+            &mut visibility_cache,
+        )?
+    };
+    let page = query.limit.saturating_add(1);
     let (from, want) = match (&cursor, full) {
-        (Some(cursor), false) => (Some(cursor.p.as_str()), query.limit.saturating_add(1)),
+        (Some(cursor), false) => (Some(cursor.p.as_str()), page),
+        (None, false) if kept.is_some() => (None, page),
         _ => (None, usize::MAX),
     };
     let bounds = (from, want, max_scan);
@@ -797,7 +855,7 @@ pub fn get_object_query_within<E: SqlEngine>(
         host,
         (&actor, object_type),
         (&query, digest, cursor.as_ref()),
-        &scan,
+        (&scan, kept),
         full,
     )
 }
@@ -806,7 +864,7 @@ fn finish_scan_page<E: SqlEngine>(
     host: &DevHost<E>,
     (actor, object_type): (&str, &str),
     (query, digest, cursor): (&object_query::ObjectQuery, String, Option<&Cursor>),
-    scan: &Scan,
+    (scan, kept): (&Scan, Option<norn_cell::disclosure::KeptTotal>),
     full: bool,
 ) -> Result<DisclosedObjectQueryPage, Refusal> {
     let mut matched: Vec<&DisclosedListed> = scan.listed.iter().collect();
@@ -849,9 +907,17 @@ fn finish_scan_page<E: SqlEngine>(
         }
         .encode()
     });
-    let total = (cursor.is_none() || full).then(|| NornQueryTotal {
-        count: u64::try_from(matched.len()).unwrap_or(u64::MAX),
-        approximate: !scan.exhausted,
+    let total = (cursor.is_none() || full).then(|| {
+        kept.map_or_else(
+            || NornQueryTotal {
+                count: u64::try_from(matched.len()).unwrap_or(u64::MAX),
+                approximate: !scan.exhausted,
+            },
+            |kept| NornQueryTotal {
+                count: kept.listed,
+                approximate: false,
+            },
+        )
     });
     Ok(project_object_query_page(
         object_type.to_owned(),

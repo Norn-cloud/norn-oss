@@ -98,6 +98,16 @@
     "at_open": "result => ensures\n    reported(opening, rule@, match result { Some(line) => Some(line@), None => None }),",
     "proof:report_adds_nothing_to_the_rule": "proof fn report_adds_nothing_to_the_rule(opening: bool, rule: Seq<char>, a: Option<Seq<char>>, b: Option<Seq<char>>)\n        requires reported(opening, rule, a), reported(opening, rule, b),\n        ensures a == b, a.is_some() ==> a == Some(rule),"
   },
+  "crates/norn-cell/src/count_groups.rs": {
+    "@specification": "c21d5e7172663de776dad70062604721ecdc5fad84292b10cd3eda278471a4a7",
+    "count_after_write": "r => ensures\n    (r is Some) == (0 <= moved_count(count as int, was_here, is_here) <= u64::MAX && (!was_here || count > 0)),\n    r matches Some(next) ==> next as int == moved_count(count as int, was_here, is_here),",
+    "counted_after_commit": "r => ensures\n    r matches Some(next) ==> next == (CountedAt { commit: next.commit, ..kept }) && next.commit == kept.commit + 1,\n    (r is None) == (kept.commit == u64::MAX),",
+    "counted_now": "r => ensures\n    r == (kept == now),",
+    "permitted_total": "r => ensures\n    r matches Some(total) ==> total as int == permitted_sum(groups@),",
+    "proof:a_hidden_write_changes_no_count": "proof fn a_hidden_write_changes_no_count<K, G>(\n        records: Map<K, G>, permitted: spec_fn(G) -> bool, id: K, next: Option<G>,\n    )\n        requires\n            !records.contains_key(id) || !permitted(records[id]),\n            next matches Some(group) ==> !permitted(group),\n        ensures visible(after_write(records, id, next), permitted) == visible(records, permitted),",
+    "proof:a_write_moves_one_record": "proof fn a_write_moves_one_record<K, G>(records: Map<K, G>, id: K, next: Option<G>, group: G)\n        ensures\n            members(after_write(records, id, next), group).len() == moved_count(\n                members(records, group).len() as int, in_group(records, id, group), next == Some(group)),",
+    "proof:permitted_sum_is_the_full_count": "proof fn permitted_sum_is_the_full_count<K, G>(\n        records: Map<K, G>, permitted: spec_fn(G) -> bool, groups: Seq<G>, kept: Seq<Counted>,\n    )\n        requires\n            groups.no_duplicates(), kept_for(records, permitted, groups, kept),\n            forall |id: K| records.contains_key(id) ==> groups.contains(#[trigger] records[id]),\n        ensures permitted_sum(kept) == visible(records, permitted).len(),"
+  },
   "crates/norn-cell/src/history_selection.rs": {
     "@specification": "3040d7a24b070b29ebb5e927eb6b725c3634eb66c834f4fdeaa2645e3d05f4ec",
     "decode_high_water": "r => ensures\n    r == match raw {\n        None => Some(0u64),\n        Some(stored) => if 0 <= stored <= limit { Some(stored as u64) } else { None },\n    },",

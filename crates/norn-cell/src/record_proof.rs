@@ -291,11 +291,15 @@ impl<E: SqlEngine> HostStore<E> {
     #[must_use]
     pub fn has_unproven_records(&self) -> bool {
         let proofs = self.record_proofs.borrow();
-        !proofs.serves(self.model.model_hash())
+        self.has_uncounted_records()
+            || !proofs.serves(self.model.model_hash())
             || (!proofs.again && !matches!(proofs.walk, Walk::Rested { .. }))
     }
 
     pub fn prove_next_records(&self, now_ms: u64) -> Result<ProofStep, CellError> {
+        if self.count_next_records(now_ms)? {
+            return Ok(ProofStep::More);
+        }
         let receipts = RefCell::default();
         let reader = self
             .served_reader()

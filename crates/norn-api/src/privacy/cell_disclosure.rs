@@ -55,6 +55,24 @@ fn disclosure_refusal(error: norn_cell::CellError) -> Refusal {
     Refusal::host(error)
 }
 
+pub(crate) fn kept_total<E: SqlEngine>(
+    host: &DevHost<E>,
+    store: &HostStore<E>,
+    (actor, object_type): (&str, &str),
+    catalog: &MarkingCatalog,
+    reads: impl FnMut(&str, &str) -> Option<(bool, bool)>,
+) -> Result<Option<norn_cell::disclosure::KeptTotal>, Refusal> {
+    let scope_key = host.scope().key();
+    if actor.trim().is_empty() || scope_key.trim().is_empty() {
+        return Err(crate::authz::read_denied());
+    }
+    let (clearance, reveals) = actor_clearance(host, actor, catalog, None);
+    let authority = issue_authority(store, &scope_key, actor, DisclosureRole::Read, clearance);
+    store
+        .kept_total(&authority, &reveals, object_type, reads)
+        .map_err(disclosure_refusal)
+}
+
 type Evidence = super::row_visibility::RowEvidence<BTreeMap<String, Vec<String>>>;
 
 pub(crate) fn disclosed_batch<E: SqlEngine>(
