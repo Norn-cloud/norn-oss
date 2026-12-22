@@ -5,7 +5,7 @@ import { clientRefusal, decodeRefusal, field } from "./wire.ts"
 
 const Fact = Schema.Struct({ objectType: Schema.String, key: Schema.String, version: Schema.Natural })
 const Finding = Schema.Union([
-  Schema.Literals(["invalidMapping", "invalidEvidence", "contradictoryEvidence", "unavailable", "invalidInput", "insufficientEvidence", "approvalRequired", "staleEvidence", "replay"]),
+  Schema.Literals(["invalidMapping", "invalidEvidence", "contradictoryEvidence", "unavailable", "invalidInput", "insufficientEvidence", "approvalRequired", "staleEvidence", "unopened", "replay"]),
   Schema.Struct({ missing: Schema.String }),
   Schema.Struct({ ambiguous: Schema.String }),
   Schema.Struct({ contradiction: Schema.Struct({ code: Schema.String }) }),
@@ -40,10 +40,21 @@ const Proposal = Schema.Struct({
   acceptance: Schema.NullOr(Schema.String),
 })
 const Answer = Schema.Struct({ ok: Schema.Literal(true), definitionsVersion: Schema.Natural, evidence: Fact, proposal: Proposal })
-export type ReviewAnswer = typeof Answer.Type | { readonly ok: false; readonly finding: typeof Finding.Type } | { readonly ok: false; readonly refusal: Refusal }
+const Protected = Schema.Struct({
+  ok: Schema.Literal(true),
+  definitionsVersion: Schema.Natural,
+  evidence: Fact,
+  protected: Schema.Struct({ property: Schema.String, opened: Schema.Boolean }),
+  finding: Schema.NullOr(Schema.Literal("replay")),
+  acceptance: Schema.NullOr(Schema.String),
+})
+type Blocked = { readonly ok: false; readonly finding: typeof Finding.Type } | { readonly ok: false; readonly refusal: Refusal }
+type Reviewed = typeof Answer.Type
+export type ProtectedReview = typeof Protected.Type & { readonly actionId: string }
+export type OpenedReview = Reviewed | Blocked
+export type ReviewAnswer = OpenedReview | ProtectedReview
 
 export type ReviewedClaim = typeof Claim.Type
-type Reviewed = Extract<ReviewAnswer, { readonly ok: true }>
 
 export function historyFor(answer: Reviewed, predicate: string): readonly ReviewedClaim[] {
   return (answer.proposal.history.claims ?? []).filter(claim => claim.predicate === predicate)
@@ -68,7 +79,8 @@ export function confirmedFacts(answers: readonly Reviewed[], predicate: string):
   return { ok: true, facts: [...events.values()].filter(row => row !== undefined) }
 }
 
-export function reviewEvidence(
+function requested(
+  verb: "review" | "open-review",
   transport: NornTransport,
   action: { readonly actionId: string; readonly reviewSubject?: string },
   key: string,
@@ -81,13 +93,19 @@ export function reviewEvidence(
       return { ok: false, refusal: clientRefusal("review.invalid", "A review action, evidence key and positive version pins are required.", "invalid", false) }
     }
     const request = transport.review
-    const response = yield* Effect.result(Effect.tryPromise(() => request(action.actionId, { definitionsVersion, evidence: { objectType, key, version } })))
+    const response = yield* Effect.result(Effect.tryPromise(() => request(action.actionId, { definitionsVersion, evidence: { objectType, key, version } }, verb)))
     if (Result.isFailure(response)) return { ok: false, refusal: clientRefusal("transport.unreachable", "Evidence review failed.", "internal", true) }
     const raw = response.success
     if (field(raw, "ok") === false) {
       const finding = Schema.decodeUnknownOption(Finding)(field(raw, "finding"))
       if (Option.isSome(finding)) return { ok: false, finding: finding.value }
       return { ok: false, refusal: decodeRefusal(field(raw, "refusal")) }
+    }
+    const hidden = verb === "review" ? Schema.decodeUnknownOption(Protected)(raw) : Option.none()
+    if (Option.isSome(hidden)) {
+      const { evidence } = hidden.value
+      if (hidden.value.definitionsVersion === definitionsVersion && evidence.objectType === objectType &&
+        evidence.key === key && evidence.version === version) return { ...hidden.value, actionId: action.actionId }
     }
     const decoded = Schema.decodeUnknownOption(Answer)(raw)
     if (Option.isSome(decoded)) {
@@ -105,18 +123,42 @@ export function reviewEvidence(
   }))
 }
 
-export type ReviewCommit = { readonly ok: true; readonly receiptHash: string } | Extract<ReviewAnswer, { readonly ok: false }>
+export function reviewEvidence(
+  transport: NornTransport,
+  action: { readonly actionId: string; readonly reviewSubject?: string },
+  key: string,
+  version: number,
+  definitionsVersion: number,
+): Promise<ReviewAnswer> {
+  return requested("review", transport, action, key, version, definitionsVersion)
+}
+
+export async function openReview(
+  transport: NornTransport,
+  action: { readonly actionId: string; readonly reviewSubject?: string },
+  key: string,
+  version: number,
+  definitionsVersion: number,
+): Promise<OpenedReview> {
+  const answer = await requested("open-review", transport, action, key, version, definitionsVersion)
+  return "protected" in answer
+    ? { ok: false, refusal: clientRefusal("review.mismatch", "The review does not match the requested action and evidence.", "internal", false) }
+    : answer
+}
+
+export type ReviewCommit = { readonly ok: true; readonly receiptHash: string } | Blocked
 
 export function acceptReview(transport: NornTransport, answer: ReviewAnswer): Promise<ReviewCommit> {
   return Effect.runPromise(Effect.gen(function* (): Effect.fn.Return<ReviewCommit> {
     if (!answer.ok) return answer
-    const { definitionsVersion, evidence, proposal } = answer
+    const { definitionsVersion, evidence } = answer
+    const { actionId, finding: found, acceptance } = "protected" in answer ? answer : answer.proposal
     const request = transport.review
-    if (!request || proposal.finding !== null || !proposal.acceptance) {
+    if (!request || found !== null || !acceptance) {
       return { ok: false, refusal: clientRefusal("review.blocked", "Only a current passing proposal can be accepted.", "precondition", false) }
     }
-    const result = yield* Effect.result(Effect.tryPromise(() => request(proposal.actionId,
-      { definitionsVersion, evidence, acceptance: proposal.acceptance }, "accept-review")))
+    const result = yield* Effect.result(Effect.tryPromise(() => request(actionId,
+      { definitionsVersion, evidence, acceptance }, "accept-review")))
     if (Result.isFailure(result)) return { ok: false, refusal: clientRefusal("transport.unreachable", "Check the review status before retrying.", "internal", true) }
     const raw = result.success
     const receiptHash = field(raw, "receiptHash")

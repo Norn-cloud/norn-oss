@@ -6,7 +6,8 @@ use norn_cell::{ActionSight, MAIN_WORLD, SealBinding, SealPurpose, ShownSeal, en
 use norn_ir::ActionRoot;
 use norn_ir::provenance::FactRef;
 use norn_kernel::action_commit::v2_exec::review::{
-    Accepted as AcceptedContent, Finding, Proposal, accept_stored, propose_current, propose_stored,
+    Accepted as AcceptedContent, Finding, Proposal, accept_stored, evidence_state, propose_current,
+    propose_stored,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -20,6 +21,7 @@ use crate::object_routes::{
     ObjectAccess, not_found, permitted, question_sources_permitted, row_and_sources_readable,
     rows_with_sources, snapshot_moved, version_of,
 };
+use crate::privacy::Opening;
 use crate::refusal::Refusal;
 
 #[derive(Deserialize)]
@@ -39,6 +41,24 @@ struct Reviewed {
     proposal: Proposal,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::actions::v2) enum Step {
+    Show,
+    Open,
+    Accept,
+}
+
+impl Step {
+    pub(in crate::actions::v2) fn named(verb: &str) -> Option<Self> {
+        match verb {
+            "review" => Some(Self::Show),
+            "open-review" => Some(Self::Open),
+            "accept-review" => Some(Self::Accept),
+            _ => None,
+        }
+    }
+}
+
 const ACCEPTABLE_FOR_MS: u64 = 8 * 60 * 60 * 1_000;
 const DIGEST_BYTES: usize = 64;
 const EVIDENCE: &str = "$review";
@@ -46,6 +66,7 @@ const EVIDENCE: &str = "$review";
 struct Accepted {
     digest: String,
     until: u64,
+    opened: bool,
     versions: Vec<u64>,
 }
 
@@ -57,6 +78,7 @@ impl Accepted {
     fn encode(&self) -> Vec<u8> {
         let mut content = self.digest.as_bytes().to_vec();
         content.extend(self.until.to_be_bytes());
+        content.push(u8::from(self.opened));
         content.extend(
             self.versions
                 .iter()
@@ -68,11 +90,13 @@ impl Accepted {
     fn decode(content: &[u8]) -> Option<Self> {
         let (digest, rest) = content.split_first_chunk::<DIGEST_BYTES>()?;
         let (until, rest) = rest.split_first_chunk::<8>()?;
+        let (opened, rest) = rest.split_first()?;
         let (versions, rest) = rest.as_chunks::<8>();
-        rest.is_empty().then_some(())?;
+        (rest.is_empty() && *opened <= 1).then_some(())?;
         Some(Self {
             digest: std::str::from_utf8(digest).ok()?.to_owned(),
             until: u64::from_be_bytes(*until),
+            opened: *opened == 1,
             versions: versions.iter().copied().map(u64::from_be_bytes).collect(),
         })
     }
@@ -83,7 +107,7 @@ fn sight<E: SqlEngine>(
     cell: &ActionCell<E>,
     reader: &str,
     action: &ActionRoot,
-    evidence: &FactRef,
+    (evidence, opened): (&FactRef, BTreeMap<String, bool>),
     (proposal, versions): (&Proposal, &[u64]),
 ) -> ActionSight {
     let ids: BTreeMap<String, String> = proposal
@@ -104,7 +128,12 @@ fn sight<E: SqlEngine>(
                 id: evidence.key.clone(),
                 written: Vec::new(),
             });
-            crate::seen::ShownNow::new(host, cell.owner(), reader).sights(subjects, &given)
+            let mut sights =
+                crate::seen::ShownNow::new(host, cell.owner(), reader).sights(subjects, &given)?;
+            if let Some(sight) = sights.get_mut(EVIDENCE) {
+                sight.opened = opened;
+            }
+            Ok(sights)
         })
         .map_err(|refusal| refusal.code);
     ActionSight {
@@ -124,9 +153,9 @@ pub(in crate::actions::v2) fn http<E: SqlEngine>(
     action: &str,
     body: &str,
     now: u64,
-    accept: bool,
+    step: Step,
 ) -> (StatusCode, String) {
-    match review(host, actor, access, action, body, now, accept) {
+    match review(host, actor, access, action, body, now, step) {
         Ok(value) => (StatusCode::OK, value),
         Err(error) => super::wire::denied(
             StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
@@ -172,7 +201,7 @@ fn review<E: SqlEngine>(
     action_id: &str,
     body: &str,
     now: u64,
-    accept: bool,
+    step: Step,
 ) -> Result<String, Refusal> {
     let subject = super::verified_subject(host, actor)?;
     if body.len() > MAX_ACTION_BODY_BYTES {
@@ -181,7 +210,7 @@ fn review<E: SqlEngine>(
     let request: Request = serde_json::from_str(body).map_err(|_error| {
         Refusal::invalid("expected definitionsVersion and a versioned evidence reference")
     })?;
-    if accept != request.acceptance.is_some()
+    if (step == Step::Accept) != request.acceptance.is_some()
         || request
             .acceptance
             .as_ref()
@@ -197,7 +226,7 @@ fn review<E: SqlEngine>(
         return Err(not_found());
     }
     let mut cell = host.cell()?;
-    let snapshot = version_of(&cell.owner().read())?;
+    let mut snapshot = version_of(&cell.owner().read())?;
     if access.read_version().is_some_and(|pin| pin != snapshot) {
         return Err(snapshot_moved());
     }
@@ -247,6 +276,46 @@ fn review<E: SqlEngine>(
         host.scope(),
         Some(&retained.policy),
     );
+    let state = match evidence_state(&*cell, &catalog, &call, &authority, &request.evidence) {
+        Err(Finding::Unavailable | Finding::InvalidMapping) => return Err(not_found()),
+        Err(finding) => return Ok(rejected(&finding)),
+        Ok(state) => state,
+    };
+    if step != Step::Accept && state.version != request.evidence.version {
+        return Ok(rejected(&Finding::StaleEvidence));
+    }
+    let protected = !state.markings.is_empty();
+    let shown_evidence = FactRef::new(
+        request.evidence.object_type.as_str(),
+        &request.evidence.key,
+        shown
+            .as_ref()
+            .and_then(|shown| shown.versions.first().copied())
+            .unwrap_or(request.evidence.version),
+    );
+    let opening = Opening {
+        actor: &reader,
+        evidence: &shown_evidence,
+        property: state.property.as_str(),
+    };
+    if protected && step == Step::Open {
+        opening.record(
+            host,
+            &mut cell,
+            state.markings.clone(),
+            format!("Opened the review of {action_id}"),
+        )?;
+        snapshot = version_of(&cell.owner().read())?;
+    }
+    let opened = !protected
+        || step == Step::Open
+        || shown.as_ref().is_some_and(|shown| shown.opened)
+        || opening.recorded(&cell.owner().read())?;
+    let changed = match (opened, state.decided) {
+        (_, true) if protected => Finding::Replay,
+        (false, _) => Finding::Unopened,
+        (true, _) => Finding::StaleEvidence,
+    };
     let result = cell
         .with_definitions_version(retained.version, |cell| {
             if shown.is_some() {
@@ -256,11 +325,12 @@ fn review<E: SqlEngine>(
             }
         })
         .map_err(Refusal::host)?;
-    if let Ok(proposal) = &result {
-        for fact in proposal.facts.values() {
-            readable(host, &cell, access, &call.actor, fact, false)?;
-        }
-    }
+    let readable_facts = result.as_ref().map_or(Ok(()), |proposal| {
+        proposal
+            .facts
+            .values()
+            .try_for_each(|fact| readable(host, &cell, access, &call.actor, fact, false))
+    });
     if version_of(&cell.owner().read())? != snapshot {
         return Err(snapshot_moved());
     }
@@ -272,6 +342,44 @@ fn review<E: SqlEngine>(
             actor: &call.actor,
             action_id,
         });
+    let sealed = |digest: String, versions: Vec<u64>| {
+        let content = Accepted {
+            digest,
+            until: now.saturating_add(ACCEPTABLE_FOR_MS),
+            opened,
+            versions,
+        };
+        seal.seal(&binding, &content.encode(), |nonce| {
+            crate::actions::v2::entropy(nonce)
+        })
+        .map_err(Refusal::host)
+    };
+    if protected && step == Step::Show {
+        let (digest, mut versions) = match (result, readable_facts) {
+            (Ok(mut proposal), Ok(())) => {
+                (proposal.acceptance.take(), proposal.versions().collect())
+            }
+            (Ok(_) | Err(_), _) => (None, vec![request.evidence.version]),
+        };
+        versions.resize(state.compared_records, 0);
+        let acceptance = (!state.decided)
+            .then(|| sealed(digest.unwrap_or_else(|| "0".repeat(DIGEST_BYTES)), versions))
+            .transpose()?;
+        return Ok(json!({
+            "ok": true,
+            "definitionsVersion": retained.version,
+            "evidence": request.evidence,
+            "protected": {"property": state.property, "opened": opened},
+            "finding": state.decided.then_some(Finding::Replay),
+            "acceptance": acceptance,
+        })
+        .to_string());
+    }
+    let blocked = readable_facts.is_err() || result.is_err();
+    if protected && step == Step::Accept && blocked {
+        return Ok(rejected(&changed));
+    }
+    readable_facts?;
     let mut proposal = match result {
         Err(Finding::Unavailable | Finding::InvalidMapping) => return Err(not_found()),
         Err(finding) => return Ok(json!({"ok":false, "finding":finding}).to_string()),
@@ -298,14 +406,20 @@ fn review<E: SqlEngine>(
             return Ok(rejected(&Finding::Replay));
         }
         let Some(digest) = digest.filter(|digest| shown.stands(digest, now)) else {
-            return Ok(rejected(&Finding::StaleEvidence));
+            return Ok(rejected(&changed));
         };
         let sight = sight(
             host,
             &cell,
             &reader,
             action,
-            &request.evidence,
+            (
+                &request.evidence,
+                protected
+                    .then(|| (state.property.as_str().to_owned(), opened))
+                    .into_iter()
+                    .collect(),
+            ),
             (&proposal, &shown.versions),
         );
         let _kept = cell.owner().keep_sight(sight).map_err(Refusal::host)?;
@@ -338,8 +452,8 @@ fn review<E: SqlEngine>(
             Ok(norn_kernel::ActionOutcome::Replayed { .. }) | Err(Finding::Replay) => {
                 Ok(rejected(&Finding::Replay))
             }
-            Err(Finding::Unavailable | Finding::InvalidMapping) => Err(not_found()),
-            Err(_) => Ok(rejected(&Finding::StaleEvidence)),
+            Err(Finding::Unavailable | Finding::InvalidMapping) if !protected => Err(not_found()),
+            Err(_) => Ok(rejected(&changed)),
         };
     }
     let mut shown_now = crate::seen::ShownNow::new(host, cell.owner(), &reader);
@@ -355,18 +469,8 @@ fn review<E: SqlEngine>(
         }
     }
     proposal.acceptance = digest
-        .map(|digest| {
-            let content = Accepted {
-                digest,
-                until: now.saturating_add(ACCEPTABLE_FOR_MS),
-                versions: proposal.versions().collect(),
-            };
-            seal.seal(&binding, &content.encode(), |nonce| {
-                crate::actions::v2::entropy(nonce)
-            })
-        })
-        .transpose()
-        .map_err(Refusal::host)?;
+        .map(|digest| sealed(digest, proposal.versions().collect()))
+        .transpose()?;
     if !detail && let Some(Finding::Contradiction { code }) = &mut proposal.finding {
         *code = "action.precondition".into();
     }
@@ -391,15 +495,18 @@ mod tests {
         let digest = char::from(digit).to_string().repeat(DIGEST_BYTES);
         let until = tc.draw(gs::integers::<u64>());
         let versions = tc.draw(gs::vecs(gs::integers::<u64>()).max_size(6));
+        let opened = tc.draw(gs::booleans());
         let cut = tc.draw(gs::integers::<usize>().min_value(1).max_value(7));
         let content = Accepted {
             digest: digest.clone(),
             until,
+            opened,
             versions: versions.clone(),
         }
         .encode();
         let read = |content: &[u8]| {
-            Accepted::decode(content).map(|code| (code.digest, code.until, code.versions))
+            Accepted::decode(content)
+                .map(|code| (code.digest, code.until, code.opened, code.versions))
         };
         let [same, close, early] = std::array::from_fn(|_| tc.draw(gs::booleans()));
         let now = if close {
@@ -416,7 +523,7 @@ mod tests {
             Accepted::decode(&content).map(|code| code.stands(&asked, now)),
             Some(same && now < until)
         );
-        assert_eq!(read(&content), Some((digest, until, versions)));
+        assert_eq!(read(&content), Some((digest, until, opened, versions)));
         assert_eq!(read(&[content.as_slice(), &vec![0; cut]].concat()), None);
     }
 }

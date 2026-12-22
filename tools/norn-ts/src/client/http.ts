@@ -30,7 +30,7 @@ export interface NornTransport {
   readonly decision?: (viewId: string, goal: unknown) => Promise<unknown>
   readonly watchView?: (viewId: string, changed: () => void, unavailable: () => void) => () => void
   readonly watch?: (objectType: string, id: string, receive: (body: unknown) => void, unavailable: () => void) => () => void
-  readonly review?: (actionId: string, body: unknown, verb?: "review" | "accept-review") => Promise<unknown>
+  readonly review?: (actionId: string, body: unknown, verb?: "review" | "open-review" | "accept-review") => Promise<unknown>
   readonly authorize?: (actionId: string, body: unknown) => Promise<CapabilityToken>
   readonly preflight: (actionId: string, body: unknown) => Promise<{ readonly ok: true } | { readonly ok: false; readonly refusal: Refusal }>
   readonly submit: (actionId: string, body: unknown, options?: SubmitOptions) => Promise<SubmitResult<unknown>>

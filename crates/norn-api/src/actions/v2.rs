@@ -230,15 +230,9 @@ pub(crate) fn serve_http_json<E: SqlEngine>(
             host, actor, access, action, body, now_ms,
         ));
     }
-    if matches!(verb, "review" | "accept-review") {
+    if let Some(step) = native::review::Step::named(verb) {
         return Some(native::review::http(
-            host,
-            actor,
-            access,
-            action,
-            body,
-            now_ms,
-            verb == "accept-review",
+            host, actor, access, action, body, now_ms, step,
         ));
     }
     let hosted = if matches!(verb, "" | "preflight") {

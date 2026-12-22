@@ -10,7 +10,9 @@ use norn_api::runtime::{
     CellRuntime, DEFAULT_LOCAL_CLOCK_MS, HttpRequest, HttpResponse, LocalCellPacks,
 };
 use norn_api::scope::CellScope;
-use norn_cell::engine::NativeEngine;
+use norn_cell::engine::{
+    EngineFault, EngineFaultKind, FaultEngine, FaultSwitch, NativeEngine, SqlEngine, SqlValue,
+};
 use norn_cell::{HostStore, MAIN_WORLD, MarkingDeclassification, MarkingReveal, StoreOptions};
 use norn_ir::RuntimeValue;
 use serde_json::value::RawValue;
@@ -132,14 +134,18 @@ impl VaultCell {
         Ok(())
     }
 
-    fn reveal_entries(&self) -> Test<usize> {
+    fn reveals(&self) -> Test<Vec<MarkingReveal>> {
         Ok(self
             .reopen_store()?
             .read()
             .ledger(1)?
             .iter()
-            .filter(|entry| MarkingReveal::from_ledger_event(&entry.event).is_some())
-            .count())
+            .filter_map(|entry| MarkingReveal::from_ledger_event(&entry.event))
+            .collect())
+    }
+
+    fn reveal_entries(&self) -> Test<usize> {
+        Ok(self.reveals()?.len())
     }
 
     fn provisioned(documents: &str) -> Test<Self> {
@@ -179,7 +185,16 @@ impl VaultCell {
         values: [(&'static str, RuntimeValue); N],
         tick: u64,
     ) -> Test {
-        let rows = vec![put_row("treasury.Vault", "v1", values)];
+        self.put_record(("treasury.Vault", "v1"), values, tick)
+    }
+
+    fn put_record<const N: usize>(
+        &self,
+        (object_type, key): (&str, &str),
+        values: [(&'static str, RuntimeValue); N],
+        tick: u64,
+    ) -> Test {
+        let rows = vec![put_row(object_type, key, values)];
         let time = DEFAULT_LOCAL_CLOCK_MS.saturating_add(tick);
         drop(commit_owned(
             self.reopen_store()?,
@@ -189,8 +204,16 @@ impl VaultCell {
     }
 
     fn runtime(&self, app_artifacts: &[Box<RawValue>]) -> Test<CellRuntime<NativeEngine>> {
+        self.runtime_on(self.engine()?, app_artifacts)
+    }
+
+    fn runtime_on<E: SqlEngine>(
+        &self,
+        engine: E,
+        app_artifacts: &[Box<RawValue>],
+    ) -> Test<CellRuntime<E>> {
         CellRuntime::open_engine(
-            self.engine()?,
+            engine,
             self.scope.clone(),
             DEFAULT_LOCAL_CLOCK_MS,
             &LocalCellPacks {
@@ -231,8 +254,8 @@ fn make_headers(raw: Headers<'_>) -> BTreeMap<String, Vec<String>> {
     headers
 }
 
-fn dispatch(
-    runtime: &CellRuntime<NativeEngine>,
+fn dispatch<E: SqlEngine>(
+    runtime: &CellRuntime<E>,
     method: &str,
     path: &str,
     actor: Option<&LocalActor>,
@@ -643,5 +666,245 @@ fn a_repeated_reveal_gives_the_first_answer_after_any_later_change(tc: hegel::Te
     assert_eq!(
         first_answer_is_kept(&changes, repeats).map_err(|error| error.to_string()),
         Ok(())
+    );
+}
+
+const REVIEWER: &str = "rita@demo";
+const LARGEST_AMOUNT: i64 = 1_000;
+
+fn scanned(object_type: &str, amount: Option<i64>) -> RuntimeValue {
+    let claim = |id: &str, predicate: &str, value: Value| {
+        json!({
+            "subjectType": object_type, "subjectId": "e1", "claimId": id,
+            "predicate": predicate, "value": value,
+            "sourceRef": {"system": "scanner", "record": "page-1"},
+            "confidenceBps": 7800, "evidenceDigest": "page",
+            "occurredOn": "2026-03-01T10:00:00Z", "recordedAt": "2026-03-01T10:02:00Z"
+        })
+    };
+    let mut claims = vec![claim("ref", "reference", json!("p"))];
+    claims.extend(amount.map(|amount| claim("amount", "amount_minor", json!(amount))));
+    json!({ "claims": claims }).to_string().into()
+}
+
+struct ReviewDesk {
+    cell: VaultCell,
+    amount: Option<i64>,
+    version: u64,
+}
+
+impl ReviewDesk {
+    fn new() -> Test<Self> {
+        let cell = VaultCell::provisioned(include_str!("fixtures/review_opened.json"))?;
+        cell.put_record(("sample.Payment", "p"), [("allocated", 0_i64.into())], 10)?;
+        let mut desk = Self {
+            cell,
+            amount: None,
+            version: 0,
+        };
+        desk.put_evidence(Some(700), 11)?;
+        Ok(desk)
+    }
+
+    fn put_evidence(&mut self, amount: Option<i64>, tick: u64) -> Test {
+        for object_type in ["sample.Scan", "sample.Page"] {
+            let graph = scanned(object_type, amount);
+            self.cell
+                .put_record((object_type, "e1"), [("graph", graph)], tick)?;
+        }
+        self.amount = amount;
+        self.version = self
+            .cell
+            .reopen_store()?
+            .read()
+            .version(MAIN_WORLD, "sample.Scan", "e1")?;
+        Ok(())
+    }
+
+    fn acceptable(&self) -> bool {
+        self.amount.is_some_and(|amount| amount <= LARGEST_AMOUNT)
+    }
+
+    fn send<E: SqlEngine>(
+        &self,
+        runtime: &CellRuntime<E>,
+        (marked, role): (bool, &str),
+        (verb, acceptance): (&str, Option<&str>),
+    ) -> Test<HttpResponse> {
+        let (action, evidence) = if marked {
+            ("sample.from_scan", "sample.Scan")
+        } else {
+            ("sample.from_page", "sample.Page")
+        };
+        let mut body = json!({
+            "definitionsVersion": runtime
+                .active_definitions_version()
+                .map_err(|refusal| refusal.message)?,
+            "evidence": {"objectType": evidence, "key": "e1", "version": self.version},
+        });
+        if let (Some(code), Some(fields)) = (acceptance, body.as_object_mut()) {
+            fields.insert("acceptance".to_owned(), json!(code));
+        }
+        Ok(dispatch(
+            runtime,
+            "POST",
+            &format!("/v2/actions/{action}/{verb}"),
+            Some(&LocalActor::new(REVIEWER, vec![role.to_owned()])),
+            NO_HEADERS,
+            &body.to_string(),
+        ))
+    }
+
+    fn entry(&self) -> MarkingReveal {
+        MarkingReveal {
+            object_type: "sample.Scan".to_owned(),
+            key: "e1".to_owned(),
+            property: "graph".to_owned(),
+            version: self.version,
+            markings: vec!["sample.restricted".to_owned()],
+            actor: REVIEWER.to_owned(),
+            purpose: "Opened the review of sample.from_scan".to_owned(),
+        }
+    }
+
+    fn hidden(&self, opened: bool, runtime: &CellRuntime<NativeEngine>) -> Test<String> {
+        let answer = self.send(runtime, (true, "reviewer"), ("review", None))?;
+        let mut answer = expect_json(&answer, 200)?;
+        let code = answer
+            .as_object_mut()
+            .and_then(|fields| fields.remove("acceptance"))
+            .and_then(|code| code.as_str().map(str::to_owned))
+            .ok_or("no acceptance")?;
+        let definitions = runtime
+            .active_definitions_version()
+            .map_err(|refusal| refusal.message)?;
+        assert_eq!(
+            answer,
+            json!({
+                "ok": true,
+                "definitionsVersion": definitions,
+                "evidence": {"objectType": "sample.Scan", "key": "e1", "version": self.version},
+                "protected": {"property": "graph", "opened": opened},
+                "finding": null,
+            })
+        );
+        Ok(code)
+    }
+
+    fn recorded_opened(&self) -> Test<Value> {
+        let rows = self
+            .cell
+            .engine()?
+            .query(r#"SELECT "body" FROM "_norn_action_sight""#, &[])?;
+        let [row] = rows.as_slice() else {
+            return Err("one acceptance is recorded".into());
+        };
+        let [SqlValue::Text(body)] = row.as_slice() else {
+            return Err("the record has no body".into());
+        };
+        let body: Value = serde_json::from_str(body)?;
+        body.pointer("/$review/opened/graph")
+            .cloned()
+            .ok_or_else(|| "the record doesn't say what was opened".into())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ReviewStep {
+    Change(Option<i64>),
+    Show { marked: bool, cleared: bool },
+    Open { marked: bool, cleared: bool },
+    OpenUnrecorded,
+}
+
+fn opened_reviews_are_recorded(steps: &[ReviewStep]) -> Test {
+    let mut desk = ReviewDesk::new()?;
+    let mut expected: Vec<MarkingReveal> = Vec::new();
+    let mut code_bytes = None;
+    let role = |cleared| if cleared { "reviewer" } else { "clerk" };
+    for (tick, step) in (20_u64..).zip(steps) {
+        let opened = expected.contains(&desk.entry());
+        match *step {
+            ReviewStep::Change(amount) => desk.put_evidence(amount, tick)?,
+            ReviewStep::Show {
+                marked: true,
+                cleared: true,
+            } => {
+                let code = desk.hidden(opened, &desk.cell.runtime(&[])?)?;
+                assert_eq!(*code_bytes.get_or_insert(code.len()), code.len());
+            }
+            ReviewStep::Show { marked, cleared } | ReviewStep::Open { marked, cleared } => {
+                let verb = if matches!(step, ReviewStep::Show { .. }) {
+                    "review"
+                } else {
+                    "open-review"
+                };
+                let runtime = desk.cell.runtime(&[])?;
+                let answer = desk.send(&runtime, (marked, role(cleared)), (verb, None))?;
+                let shown = cleared || !marked;
+                assert_eq!(answer.status == 200, shown, "{}", answer.body);
+                let amount = desk.amount.map(|amount| amount.to_string());
+                if let Some(amount) = amount.filter(|_| desk.acceptable() || !shown) {
+                    assert_eq!(answer.body.contains(&amount), shown, "{}", answer.body);
+                }
+                expected.extend((marked && cleared).then(|| desk.entry()));
+            }
+            ReviewStep::OpenUnrecorded => {
+                let faults = FaultSwitch::default();
+                let engine = FaultEngine::new(desk.cell.engine()?, faults.clone());
+                let runtime = desk.cell.runtime_on(engine, &[])?;
+                faults.arm(EngineFault {
+                    kind: EngineFaultKind::Io,
+                    transaction: 0,
+                    at_statement: 0,
+                });
+                let answer = desk.send(&runtime, (true, "reviewer"), ("open-review", None))?;
+                assert!(faults.disarm());
+                assert_eq!(answer.status, 500, "{}", answer.body);
+                assert!(!answer.body.contains("claims"));
+            }
+        }
+        assert_eq!(desk.cell.reveals()?, expected);
+    }
+    let opened = expected.contains(&desk.entry());
+    let runtime = desk.cell.runtime(&[])?;
+    let code = desk.hidden(opened, &runtime)?;
+    let accept = |code: &str| -> Test<Value> {
+        let answer = desk.send(&runtime, (true, "reviewer"), ("accept-review", Some(code)))?;
+        expect_json(&answer, 200)
+    };
+    let answer = accept(&code)?;
+    if desk.acceptable() {
+        assert_eq!(answer.get("ok"), Some(&json!(true)), "{answer}");
+        assert_eq!(desk.recorded_opened()?, json!(u8::from(opened)));
+        assert_eq!(accept(&code)?, answer);
+    } else {
+        let finding = if opened { "staleEvidence" } else { "unopened" };
+        assert_eq!(answer, json!({"ok": false, "finding": finding}));
+    }
+    assert_eq!(desk.cell.reveals()?, expected);
+    Ok(())
+}
+
+#[hegel::test(crate::hegel_cases(24))]
+fn review_evidence_is_shown_only_with_a_recorded_opening(tc: hegel::TestCase) {
+    let steps: Vec<_> = (0..tc.draw(gs::integers::<u8>().max_value(6)))
+        .map(|_| {
+            let (marked, cleared) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
+            match tc.draw(gs::integers::<u8>().max_value(3)) {
+                0 => ReviewStep::Change(
+                    tc.draw(gs::booleans())
+                        .then(|| tc.draw(gs::integers::<i64>().min_value(701).max_value(1_400))),
+                ),
+                1 => ReviewStep::Show { marked, cleared },
+                2 => ReviewStep::Open { marked, cleared },
+                _ => ReviewStep::OpenUnrecorded,
+            }
+        })
+        .collect();
+    assert_eq!(
+        opened_reviews_are_recorded(&steps).map_err(|error| error.to_string()),
+        Ok(()),
+        "{steps:?}"
     );
 }

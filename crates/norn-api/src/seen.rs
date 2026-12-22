@@ -269,6 +269,7 @@ impl<'a, E: SqlEngine> ShownNow<'a, E> {
                     given,
                     acted_on,
                     written,
+                    opened: BTreeMap::new(),
                 };
                 Ok((subject.binding, sight))
             })

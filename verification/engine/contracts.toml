@@ -560,6 +560,7 @@ layers = ["delivery", "external", "derived"]
 entries = [
   "POST /v2/actions/{actionId}/capability CellAuthz Reads",
   "POST /v2/actions/{actionId}/accept-review CellAuthz Commits", "POST /v2/actions/{actionId}/review CellAuthz Reads",
+  "POST /v2/actions/{actionId}/open-review CellAuthz Commits",
   "POST /v2/actions/{actionId}/preflight CellAuthz Reads", "POST /v2/actions/{actionId}/definitions CellAuthz Reads",
   "POST /v2/actions/{actionId}/snapshot CellAuthz Reads", "POST /v2/actions/{actionId} CellAuthz Commits",
 ]

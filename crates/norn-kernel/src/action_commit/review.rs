@@ -39,6 +39,7 @@ pub enum Finding {
     InsufficientEvidence,
     ApprovalRequired,
     StaleEvidence,
+    Unopened,
     Replay,
 }
 
@@ -434,6 +435,72 @@ fn validate_mapping(
         }))
     }).map_err(|_error| Finding::InvalidMapping)?;
     Ok(compiled)
+}
+
+pub struct EvidenceState {
+    pub version: u64,
+    pub property: PropertyId,
+    pub markings: Vec<String>,
+    pub decided: bool,
+    pub compared_records: usize,
+}
+
+pub fn evidence_state<H: CellHost + ?Sized>(
+    host: &H,
+    catalog: &TypeCatalog<'_>,
+    template: &ActionCall<'_>,
+    auth: &dyn ActionAuthorizer,
+    source: &FactRef,
+) -> Result<EvidenceState, Finding> {
+    let compiled = validate_mapping(catalog, template)?;
+    let decl = &compiled.ext.action;
+    let mapping = decl.review.as_ref().ok_or(Finding::InvalidMapping)?;
+    if mapping.subject_type != source.object_type {
+        return Err(Finding::Unavailable);
+    }
+    let key = FactKey::new(source.object_type.as_str(), &source.key);
+    let row = read_fact(host, catalog, template, auth, &key, false)?;
+    let property = &mapping.graph_property;
+    let mut markings = host
+        .fact_property_markings(
+            &key,
+            crate::FactVersion(row.reference.version),
+            Some(&[property.as_str()]),
+        )
+        .ok()
+        .flatten()
+        .ok_or(Finding::Unavailable)?;
+    let policy = auth.v2_policy().ok_or(Finding::Unavailable)?;
+    for ty in catalog.lineage(&key.object_type) {
+        let whole = policy.objects.get(&ty);
+        let field = policy.properties.get(&(ty, property.as_str().to_owned()));
+        markings.extend(
+            whole
+                .into_iter()
+                .chain(field)
+                .flatten()
+                .map(|marking| marking.0.clone()),
+        );
+    }
+    let call = stored_call(template, source)?;
+    let decided = host
+        .load(&FactKey::new(super::ACTION_CALL_TYPE, &call.turn.id))
+        .map_err(|_error| Finding::Unavailable)?
+        .exists();
+    let compared_records = decl
+        .contract
+        .bindings
+        .iter()
+        .filter(|binding| binding.mode != BindingMode::Produce)
+        .count()
+        .saturating_add(1);
+    Ok(EvidenceState {
+        version: row.reference.version,
+        property: property.clone(),
+        markings: markings.into_iter().collect(),
+        decided,
+        compared_records,
+    })
 }
 
 pub fn propose_stored<H>(

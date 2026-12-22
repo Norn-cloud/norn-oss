@@ -16,11 +16,15 @@ use std::sync::Arc;
 use norn_cell::{
     CommitOutcome, HostReader, MAIN_WORLD, MarkingReveal, ObjectRecord, Receipt, engine::SqlEngine,
 };
-use norn_ir::{MarkingIr, MaskPolicy, RuntimeValue};
+use norn_ir::{MarkingIr, MaskPolicy, RuntimeValue, provenance::FactRef};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{host::DevHost, refusal::Refusal, scope::CellScope};
+use crate::{
+    host::{ActionCell, DevHost},
+    refusal::Refusal,
+    scope::CellScope,
+};
 
 pub const REDACTED_TEXT: &str = "•••";
 
@@ -682,6 +686,89 @@ fn repeat_reveal<E: SqlEngine>(
         value,
         receipt: reveal_receipt(receipt, first, true),
     })
+}
+
+pub(crate) struct Opening<'a> {
+    pub(crate) actor: &'a str,
+    pub(crate) evidence: &'a FactRef,
+    pub(crate) property: &'a str,
+}
+
+impl Opening<'_> {
+    fn key(&self) -> Result<String, Refusal> {
+        norn_ir::canonical::domain_hash_hex(
+            b"norn.review.opened.v1\0",
+            &(
+                self.actor,
+                &self.evidence.object_type,
+                &self.evidence.key,
+                self.property,
+                self.evidence.version,
+            ),
+        )
+        .map(|hash| format!("review-opened:{hash}"))
+        .map_err(Refusal::host)
+    }
+
+    fn taken<E: SqlEngine>(&self, reader: &HostReader<'_, E>) -> Result<bool, Refusal> {
+        reader
+            .receipt_by_idempotency_key(MAIN_WORLD, &self.key()?)
+            .map(|receipt| receipt.is_some())
+            .map_err(Refusal::host)
+    }
+
+    fn matches(&self, reveal: &MarkingReveal) -> bool {
+        reveal.actor == self.actor
+            && reveal.object_type == self.evidence.object_type.as_str()
+            && reveal.key == self.evidence.key
+            && reveal.property == self.property
+            && reveal.version == self.evidence.version
+    }
+
+    pub(crate) fn recorded<E: SqlEngine>(
+        &self,
+        reader: &HostReader<'_, E>,
+    ) -> Result<bool, Refusal> {
+        Ok(self.taken(reader)?
+            && saved_reveal(reader, &self.key()?)
+                .ok()
+                .flatten()
+                .is_some_and(|(_, reveal)| self.matches(&reveal)))
+    }
+
+    pub(crate) fn record<E: SqlEngine>(
+        &self,
+        host: &DevHost<E>,
+        cell: &mut ActionCell<E>,
+        markings: Vec<String>,
+        purpose: String,
+    ) -> Result<(), Refusal> {
+        let (catalog, first) = {
+            let read = cell.owner().read();
+            (host.marking_catalog(&read)?, !self.taken(&read)?)
+        };
+        let (_resolved, entries) = resolve_markings(&catalog, &markings, |marking| {
+            host.reveals(self.actor, marking)
+        });
+        if !projection_core::reveal_permitted(&entries) {
+            return Err(reveal_denied());
+        }
+        let reveal = MarkingReveal {
+            object_type: self.evidence.object_type.as_str().to_owned(),
+            key: self.evidence.key.clone(),
+            property: self.property.to_owned(),
+            version: self.evidence.version,
+            markings,
+            actor: self.actor.to_owned(),
+            purpose,
+        };
+        let outcome = if first {
+            cell.record_reveal(&self.key()?, &reveal)
+        } else {
+            cell.record_repeated_reveal(&reveal)
+        };
+        recorded(outcome.map_err(Refusal::host)?).map(drop)
+    }
 }
 
 fn moved<E: SqlEngine>(reader: &HostReader<'_, E>, row: &ObjectRecord) -> Result<bool, Refusal> {

@@ -30,6 +30,7 @@ pub struct RecordSight {
     pub given: GivenVersion,
     pub acted_on: u64,
     pub written: BTreeMap<String, bool>,
+    pub opened: BTreeMap<String, bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +49,15 @@ struct StoredRecord<'a> {
     given: String,
     acted_on: String,
     written: BTreeMap<&'a str, u8>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    opened: BTreeMap<&'a str, u8>,
+}
+
+fn flags(fields: &BTreeMap<String, bool>) -> BTreeMap<&str, u8> {
+    fields
+        .iter()
+        .map(|(property, set)| (property.as_str(), u8::from(*set)))
+        .collect()
 }
 
 fn stored(sight: &RecordSight) -> StoredRecord<'_> {
@@ -59,11 +69,8 @@ fn stored(sight: &RecordSight) -> StoredRecord<'_> {
             GivenVersion::Version(version) => format!("{version:0VERSION_DIGITS$}"),
         },
         acted_on: format!("{:0VERSION_DIGITS$}", sight.acted_on),
-        written: sight
-            .written
-            .iter()
-            .map(|(property, in_the_clear)| (property.as_str(), u8::from(*in_the_clear)))
-            .collect(),
+        written: flags(&sight.written),
+        opened: flags(&sight.opened),
     }
 }
 

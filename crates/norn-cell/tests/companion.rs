@@ -69,6 +69,7 @@ fn append(path: &Path, steps: &[Step], from: u64) -> Checked {
                         given: given.map_or(GivenVersion::NotGiven, GivenVersion::Version),
                         acted_on: seq,
                         written: BTreeMap::from([("name".to_owned(), true)]),
+                        opened: BTreeMap::new(),
                     },
                 )])),
             })?),
