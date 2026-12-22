@@ -576,7 +576,7 @@ where
     {
         return Err(denied(String::new()));
     }
-    if call.seen != seen::SeenRecords::NotGiven {
+    if call.seen != seen::SeenRecords::NotGiven || review.is_some() {
         authorize(&record).map_err(denied)?;
         let action_rules = writes
             .iter()
@@ -595,6 +595,9 @@ where
                 .flat_map(|rule| rule.reads.keys())
                 .chain(&effect_paths),
         );
+        if let Some(admission) = review {
+            admission.relied_on.replace(counted.values(&bound));
+        }
         seen::unchanged(&call.seen, ids, &bound, &counted)?;
     }
     let named: BTreeMap<&str, &Bound> = bound.iter().map(|row| (row.name.as_str(), row)).collect();

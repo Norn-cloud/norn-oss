@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use norn_ir::v2::core::ReadPath;
 pub(crate) use norn_ir::v2::refusal::SEEN_CHANGED;
 
-use super::{ActionRefusal, BindingMode, Bound, Refused};
+use super::{ActionRefusal, BindingMode, Bound, JsonObject, Refused};
 
 pub(crate) const SEEN_CHANGED_MESSAGE: &str =
     "What you see here has changed since you opened it. Reload and try again.";
@@ -47,6 +47,24 @@ impl Counted {
         self.0
             .get(binding)
             .map_or_default(|counted| counted.intersection(changed).cloned().collect())
+    }
+
+    pub(super) fn values(&self, bound: &[Bound]) -> BTreeMap<String, JsonObject> {
+        bound
+            .iter()
+            .map(|row| {
+                let values = self.0.get(&row.name).map_or_default(|counted| {
+                    row.state
+                        .values
+                        .iter()
+                        .flatten()
+                        .filter(|(property, _)| counted.contains(*property))
+                        .map(|(property, value)| (property.clone(), value.clone()))
+                        .collect()
+                });
+                (row.name.clone(), values)
+            })
+            .collect()
     }
 }
 

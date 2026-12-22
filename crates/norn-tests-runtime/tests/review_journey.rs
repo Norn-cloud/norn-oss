@@ -19,9 +19,9 @@ use norn_kernel::{
 };
 use serde_json::{Value, from_value, json};
 
-type Cell = SqliteCell<FactEvent, RuntimeObject, RuntimeObject>;
-type ResultOf<T> = Result<T, Box<dyn Error>>;
-struct Reviewer(V2Policy);
+pub(super) type Cell = SqliteCell<FactEvent, RuntimeObject, RuntimeObject>;
+pub(super) type ResultOf<T> = Result<T, Box<dyn Error>>;
+pub(super) struct Reviewer(pub(super) V2Policy);
 
 impl ActionAuthorizer for Reviewer {
     fn v2_policy(&self) -> Option<&V2Policy> {
@@ -41,8 +41,9 @@ impl ActionAuthorizer for Reviewer {
     }
 }
 
-fn definitions() -> ResultOf<(Model, Vec<ArtifactEnvelope>, InstalledDefinitionInput)> {
-    let source = include_str!("../../norn-authoring/tests/fixtures/v2/dx/review.ts");
+pub(super) fn definitions(
+    source: &str,
+) -> ResultOf<(Model, Vec<ArtifactEnvelope>, InstalledDefinitionInput)> {
     let v2::Outcome::Ok(output) = v2::compile_source("/review.ts", source, &v2::Options::default())
         .map_err(|e| format!("{e:?}"))?
     else {
@@ -81,7 +82,7 @@ fn definitions() -> ResultOf<(Model, Vec<ArtifactEnvelope>, InstalledDefinitionI
     Ok((model, artifacts, input))
 }
 
-fn action(artifacts: &[ArtifactEnvelope], name: &str) -> ResultOf<ActionRoot> {
+pub(super) fn action(artifacts: &[ArtifactEnvelope], name: &str) -> ResultOf<ActionRoot> {
     let doc = artifacts
         .iter()
         .find(|doc| doc.artifact_id == format!("sample.{name}.action"))
@@ -89,7 +90,7 @@ fn action(artifacts: &[ArtifactEnvelope], name: &str) -> ResultOf<ActionRoot> {
     Ok(doc.payload.to_json_value().decode()?)
 }
 
-fn call<'a>(action: &'a ActionRoot, artifact: &'a str, key: &str) -> ActionCall<'a> {
+pub(super) fn call<'a>(action: &'a ActionRoot, artifact: &'a str, key: &str) -> ActionCall<'a> {
     ActionCall {
         action,
         action_artifact_id: artifact,
@@ -114,7 +115,7 @@ fn call<'a>(action: &'a ActionRoot, artifact: &'a str, key: &str) -> ActionCall<
     }
 }
 
-fn claim(id: &str, predicate: &str, value: &Value) -> Value {
+pub(super) fn claim(id: &str, predicate: &str, value: &Value) -> Value {
     json!({"subjectType":"sample.Scan","subjectId":"scan","claimId":id,"predicate":predicate,"value":value,
         "sourceRef":{"system":"scanner","record":"page-1"},"confidenceBps":7800,"evidenceDigest":"page",
         "occurredOn":"2026-03-01T10:00:00Z","recordedAt":"2026-03-01T10:02:00Z"})
@@ -122,7 +123,9 @@ fn claim(id: &str, predicate: &str, value: &Value) -> Value {
 
 #[test]
 fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
-    let (model, artifacts, install) = definitions()?;
+    let (model, artifacts, install) = definitions(include_str!(
+        "../../norn-authoring/tests/fixtures/v2/dx/review.ts"
+    ))?;
     let auth = Reviewer(V2Policy::from_artifacts(&artifacts)?);
     let catalog = model
         .type_catalog()
@@ -252,7 +255,10 @@ fn compiled_review_survives_correction_commit_and_reopen() -> ResultOf<()> {
     pin.version = 3;
     let revised = propose_stored(&mut reopened, &catalog, &template, &auth, &pin)
         .map_err(|e| format!("{e:?}"))?;
-    assert_eq!(revised.replay_binding(), None);
+    assert_eq!(
+        revised.replay_binding().map(|(_, digest)| digest),
+        Some(token.as_str())
+    );
     assert!(matches!(
         accept_stored(&mut reopened, &catalog, &template, &auth, &pin, &token),
         Err(Finding::Replay)

@@ -4,6 +4,7 @@ use norn_cell::engine::SqlEngine;
 use norn_cell::{
     GivenVersion, HostStore, MAIN_WORLD, RecordSight, SealBinding, SealPurpose, ShownSeal,
 };
+use norn_ir::RuntimeObject;
 use norn_ir::canonical::canonical_json_exact_of;
 use norn_kernel::{SeenRecord, SeenRecords};
 use zeroize::Zeroizing;
@@ -272,6 +273,31 @@ impl<'a, E: SqlEngine> ShownNow<'a, E> {
                 Ok((subject.binding, sight))
             })
             .collect()
+    }
+}
+
+impl<E: SqlEngine> ShownNow<'_, E> {
+    pub(crate) fn withhold(
+        &mut self,
+        (object_type, id): (&str, &str),
+        values: &mut RuntimeObject,
+    ) -> Result<Vec<String>, Refusal> {
+        let declared = self
+            .store
+            .model()
+            .effective_property_markings(object_type)
+            .map_err(Refusal::host)?;
+        let row = self.row(object_type, id)?;
+        let withheld: Vec<String> = values
+            .keys()
+            .filter(|field| {
+                declared.get(*field).is_none_or(|marks| !marks.is_empty())
+                    || !row.is_some_and(|row| in_the_clear(row, field))
+            })
+            .cloned()
+            .collect();
+        values.retain(|field, _| !withheld.contains(field));
+        Ok(withheld)
     }
 }
 

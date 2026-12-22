@@ -35,6 +35,8 @@ const Proposal = Schema.Struct({
   confirmed: Schema.Record(Schema.String, Schema.String),
   frontier: Schema.Struct({ needsReviewCount: Schema.Natural }),
   finding: Schema.NullOr(Finding),
+  result: Schema.optional(Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown))),
+  notRevealed: Schema.optional(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   acceptance: Schema.NullOr(Schema.String),
 })
 const Answer = Schema.Struct({ ok: Schema.Literal(true), definitionsVersion: Schema.Natural, evidence: Fact, proposal: Proposal })
