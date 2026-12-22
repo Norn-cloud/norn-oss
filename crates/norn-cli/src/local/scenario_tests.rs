@@ -566,7 +566,7 @@ fn an_active_grant_issued_by_the_counter_does_not_authorize_a_count() -> Result<
 fn a_repeat_returns_the_recorded_result_only_while_its_authority_holds()
 -> Result<(), Box<dyn Error>> {
     let declared = crate::test_support::authorized_visit()?;
-    let undeclared = declared.replace("  authority: \"auth\",\n", "");
+    let undeclared = declared.replace("\n  authority: \"auth\",\n", "\n");
     assert_ne!(declared, undeclared);
     let ended = json!({"refusalCode":"action.recorded_access_ended"});
     for (source, after) in [(declared, ended), (undeclared, json!({"replayed":true}))] {

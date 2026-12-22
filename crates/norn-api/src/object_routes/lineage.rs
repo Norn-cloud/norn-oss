@@ -663,7 +663,8 @@ mod tests {
 
     const NAMES: [&str; 2] = ["left", "right"];
 
-    type Version = (bool, [(i64, bool); 2]);
+    type Field = (i64, bool);
+    type Version = (bool, [Field; 2]);
 
     fn shown(
         history: &[Version],
@@ -772,8 +773,7 @@ mod tests {
             )
         };
         let version = norn_testkit::hegel::tuples!(gs::booleans(), field(), field());
-        let drawn: Vec<(bool, (i64, bool), (i64, bool))> =
-            tc.draw(gs::vecs(version).max_size(LIMIT));
+        let drawn: Vec<(bool, Field, Field)> = tc.draw(gs::vecs(version).max_size(LIMIT));
         let history: Vec<Version> = drawn
             .into_iter()
             .map(|(opaque, left, right)| (opaque, [left, right]))

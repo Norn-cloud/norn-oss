@@ -477,8 +477,11 @@ mod tests {
     }
 
     fn fixture_envelopes(path: &str, src: &str) -> Result<String, Box<dyn std::error::Error>> {
-        let v2::Outcome::Ok(out) = v2::compile_source(path, src, &v2::Options::default())? else {
-            return Err(format!("{path} failed to compile").into());
+        let out = match v2::compile_source(path, src, &v2::Options::default())? {
+            v2::Outcome::Ok(out) => out,
+            v2::Outcome::Err { diagnostics } => {
+                return Err(format!("{path} failed to compile: {diagnostics:?}").into());
+            }
         };
         let opts = EnvelopeOptions {
             scope: [
@@ -630,7 +633,7 @@ export const settle = Norn.action(floor, { id: "settle", pins: { slip: Slip }, d
             .into_iter()
             .flat_map(|role| {
                 [
-                    format!("{role} can see every company and branch of floor.Expense"),
+                    format!("{role} can see every branch and company of floor.Expense"),
                     format!("{role} can see every holder of floor.Mandate"),
                 ]
             })
