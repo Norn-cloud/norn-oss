@@ -66,7 +66,7 @@ export type GeneratedObject = {
 
 export type GeneratedBinding = { name: string; mode: "pin" | "consume" | "produce"; objectType: string; label?: string }
 export type GeneratedInput = { key: string; label: string; type: CoreType; person: "" | "member" | "account"; values: Record<string, string>
-  from: { type: string; property: string } | null; supply: InputSupply; entry: string; follow: (Place & { above: boolean }) | null; money: InputMoney | null; choice: InputChoice | null }
+  from: { type: string; property: string } | null; supply: InputSupply; entry: string; follow: (Place & { above: boolean }) | null; money: InputMoney | null; choice: InputChoice | null; guarded: boolean }
 export type GeneratedTimer = { id: string; action: string; after: string; daily: boolean }
 
 export type GeneratedAction = {
@@ -594,6 +594,8 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
   const placesOf = (key: string) => (found?.writes ?? []).filter(write => write.slot?.kind === "input" && write.slot.key === key && objects.has(write.type))
   const keys = Object.keys(schema)
   const entryOf = (key: string) => placesOf(key).find(place => objects.get(place.type)!.entry?.field === place.property && place.slot?.kind === "input")
+  const guardedPlace = (write: Written) => objects.get(write.type)?.fields.find(field => field.key === write.property)?.marking !== ""
+  const guardedAll = !found || found.writes.some(write => write.slot === null && guardedPlace(write))
   const byHand = new Set(keys.map(entryOf).flatMap(place => place ? [place.type] : []))
   const targets = new Map(keys.map(key => [key, placesOf(key).map(place => uniqueTarget(objects, evidence, place.type + "." + place.property, produced)).find(Boolean)]))
   const inputs = Object.entries(schema).flatMap(([key, type]): GeneratedInput[] => {
@@ -613,7 +615,8 @@ function inputsOf({ id, schema, bindings, objects, overrides, evidence, people, 
     return [{ key, label: told ?? (own ? own.label : fieldLabel(key)), type: type as CoreType, values: own ? own.values : {}, person, from: shown && !entry ? { type: shown.type, property: shown.property } : from, supply, entry: entry ? objects.get(entry.type)!.entry!.value : shown ? "label" : "",
       follow: supply === "exact" ? { ...exact!, above: false } : supply === "version" && floor && open(floor) ? floor : null,
       money: inputMoney(objects, bindings, found?.writes ?? [], places, from, schema),
-      choice: !person && !supply ? inputChoice(objects, evidence, places, targets, key) : null }]
+      choice: !person && !supply ? inputChoice(objects, evidence, places, targets, key) : null,
+      guarded: guardedAll || found!.writes.some(write => write.slot?.kind === "input" && write.slot.key === key && guardedPlace(write)) }]
   })
   return inputs
 }

@@ -1498,6 +1498,7 @@ export const messages = {
   "Leaving will clear your test inputs.": "المغادرة ستمسح مدخلات الاختبار.",
   "You have unsaved edits.": "لديك تعديلات غير محفوظة.",
   "Keep editing": "متابعة التعديل",
+  "This form changed. These answers no longer fit, so they were left out:": "تغيّر هذا النموذج. لم تعد هذه الإجابات مناسبة، لذلك لم تُضف:",
   "This link opens a page that is not available. {name} is shown instead.": "يفتح هذا الرابط صفحة غير متاحة. تظهر {name} بدلًا منها.",
   "Studio is not available to you in this workspace.": "الاستوديو غير متاح لك في مساحة العمل هذه.",
   "Continuing as {name}": "المتابعة باسم {name}",

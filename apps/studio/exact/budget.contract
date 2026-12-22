@@ -3,7 +3,7 @@ use OptionControl, Options, Choice, StatusPill from "./registry.contract"
 use ActionToast, ActionRefusal from "./action.contract"
 use Skeleton, SkeletonBlock from "./shell.contract"
 use Chart, ChartData from "./chart.contract"
-use PlanBase, PlanSlider from "./decide.contract"
+use PlanBase, PlanSlider, PlanOffline from "./decide.contract"
 use PageHead from "./page-head.contract"
 use Explanation, ExplainPanel, Figure from "./explain.contract"
 
@@ -205,6 +205,9 @@ component BudgetPage
   mutation acted as shape BudgetResult then settle
   derive busy = pending(acted)
   derive open = base.state == "ready" and plan.state == "ready"
+  derive unsaved = changes.length > 0 or note != ""
+  derive gone = (failed(base) or failed(plan)) and !(unsaved and base.state == "ready")
+  derive troubled = !gone and (failed(base) or failed(plan) or outcome == "failed")
   derive steady = open and current(base) and !busy
   action clearOutcome
     outcome = ""
@@ -315,14 +318,16 @@ component BudgetPage
                 if plan.canApprove
                   button class=PrimaryAction press=perform("approve") disabled=!steady testId="budget-approve"
                     text (busy and step == "approve" ? t("Approving…") : t("Approve plan"))
+          if troubled
+            PlanOffline(pin=pin, unsaved=unsaved, lost=(failed(base) or failed(plan)), again=again, tid="budget-failed")
           if base.state == "missing"
             column gap="space.md" padding="size.row 0" align-items="center"
               text t("A plan needs a bit more first") font="type.stat" role="heading" aria-level=2 text-align="center"
               text budgetMissing(base.reason) font="type.row" color="ink.muted" text-align="center" role="status" testId="budget-missing"
               button class=PillAction press=again
                 text t("Check again")
-          else if failed(base) or failed(plan)
-            ActionRefusal(status="failed", reason=t("The plan couldn’t be loaded."), code="", busy=false, again=again, tid="budget-failed")
+          else if gone
+            PlanOffline(pin=pin, unsaved=false, lost=true, again=again, tid="budget-failed")
           else if !open
             Skeleton(still=false, tid="budget-loading")
               SkeletonBlock(kind="field", width="100%")

@@ -125,6 +125,7 @@ export type WorkFormField = {
   hint?: string
   code?: string
   detail?: string
+  guarded?: boolean
   options?: WorkFieldOption[]
 }
 
