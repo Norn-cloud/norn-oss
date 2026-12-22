@@ -9,6 +9,7 @@ function messageId(source: string) {
 }
 
 export const messages = {
+  "You haven’t reported any problems.": "لم تبلغ عن أي مشكلات.",
   "The result looks wrong": "النتيجة تبدو خاطئة",
   "I’m missing access I need": "ينقصني إذن أحتاج إليه",
   "The instructions contradict each other": "التعليمات متناقضة",

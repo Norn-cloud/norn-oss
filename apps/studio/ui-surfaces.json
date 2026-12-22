@@ -2519,7 +2519,7 @@
   {
    "page": "exact/work.contract#WorkOffline",
    "binding": "workReturn",
-   "site": "exact/work.contract:584",
+   "site": "exact/work.contract:588",
    "outcomes": [
     "shown"
    ]
@@ -2527,7 +2527,7 @@
   {
    "page": "exact/work.contract#WorkspacePicker",
    "binding": "accounts",
-   "site": "exact/work.contract:605",
+   "site": "exact/work.contract:609",
    "outcomes": [
     "shown"
    ]
@@ -2535,7 +2535,7 @@
   {
    "page": "exact/work.contract#WorkSpace",
    "binding": "workReturn",
-   "site": "exact/work.contract:681",
+   "site": "exact/work.contract:685",
    "outcomes": [
     "shown"
    ]
@@ -2543,7 +2543,7 @@
   {
    "page": "exact/work.contract#WorkInbox",
    "binding": "workInbox",
-   "site": "exact/work.contract:784",
+   "site": "exact/work.contract:788",
    "outcomes": [
     "shown"
    ]
@@ -2551,7 +2551,7 @@
   {
    "page": "exact/work.contract#SourceReview",
    "binding": "inspectImport",
-   "site": "exact/work.contract:966",
+   "site": "exact/work.contract:970",
    "outcomes": [
     "shown",
     "committed",
@@ -2561,7 +2561,7 @@
   {
    "page": "exact/work.contract#SourceReview",
    "binding": "recordImport",
-   "site": "exact/work.contract:969",
+   "site": "exact/work.contract:973",
    "outcomes": [
     "shown",
     "committed",
@@ -2571,7 +2571,7 @@
   {
    "page": "exact/work.contract#WorkBoard",
    "binding": "workQueue",
-   "site": "exact/work.contract:1043",
+   "site": "exact/work.contract:1047",
    "outcomes": [
     "shown"
    ]
@@ -2579,7 +2579,7 @@
   {
    "page": "exact/work.contract#WorkBoard",
    "binding": "workReturn",
-   "site": "exact/work.contract:1069",
+   "site": "exact/work.contract:1073",
    "outcomes": [
     "shown",
     "committed",
@@ -2589,7 +2589,7 @@
   {
    "page": "exact/work.contract#WorkRecord",
    "binding": "workQueue",
-   "site": "exact/work.contract:1626",
+   "site": "exact/work.contract:1630",
    "outcomes": [
     "shown"
    ]
@@ -2597,7 +2597,7 @@
   {
    "page": "exact/work.contract#WorkRecord",
    "binding": "workReturn",
-   "site": "exact/work.contract:1636",
+   "site": "exact/work.contract:1640",
    "outcomes": [
     "shown",
     "committed",
@@ -2607,7 +2607,7 @@
   {
    "page": "exact/work.contract#WorkSteps",
    "binding": "workReturn",
-   "site": "exact/work.contract:1873",
+   "site": "exact/work.contract:1877",
    "outcomes": [
     "shown",
     "committed",
@@ -2617,7 +2617,7 @@
   {
    "page": "exact/work.contract#WorkSteps",
    "binding": "workReturn",
-   "site": "exact/work.contract:1880",
+   "site": "exact/work.contract:1884",
    "outcomes": [
     "shown",
     "committed",
@@ -2627,7 +2627,7 @@
   {
    "page": "exact/work.contract#WorkSteps",
    "binding": "workReturn",
-   "site": "exact/work.contract:1892",
+   "site": "exact/work.contract:1896",
    "outcomes": [
     "shown",
     "committed",
@@ -2637,7 +2637,7 @@
   {
    "page": "exact/work.contract#WorkSteps",
    "binding": "checkStep",
-   "site": "exact/work.contract:1914",
+   "site": "exact/work.contract:1918",
    "outcomes": [
     "shown",
     "committed",
@@ -2647,7 +2647,7 @@
   {
    "page": "exact/work.contract#WorkSteps",
    "binding": "submitStep",
-   "site": "exact/work.contract:1917",
+   "site": "exact/work.contract:1921",
    "outcomes": [
     "shown",
     "committed",
@@ -2657,7 +2657,7 @@
   {
    "page": "exact/work.contract#WorkSteps",
    "binding": "showProtected",
-   "site": "exact/work.contract:1920",
+   "site": "exact/work.contract:1924",
    "outcomes": [
     "shown",
     "committed",
@@ -2667,7 +2667,7 @@
   {
    "page": "exact/work.contract#ImportRecords",
    "binding": "inspectImport",
-   "site": "exact/work.contract:2058",
+   "site": "exact/work.contract:2062",
    "outcomes": [
     "shown",
     "committed",
@@ -2677,7 +2677,7 @@
   {
    "page": "exact/work.contract#ImportRecords",
    "binding": "inspectImport",
-   "site": "exact/work.contract:2072",
+   "site": "exact/work.contract:2076",
    "outcomes": [
     "shown",
     "committed",
@@ -2687,7 +2687,7 @@
   {
    "page": "exact/work.contract#ImportRecords",
    "binding": "inspectImport",
-   "site": "exact/work.contract:2081",
+   "site": "exact/work.contract:2085",
    "outcomes": [
     "shown",
     "committed",
@@ -2697,7 +2697,7 @@
   {
    "page": "exact/work.contract#ImportRecords",
    "binding": "inspectImport",
-   "site": "exact/work.contract:2100",
+   "site": "exact/work.contract:2104",
    "outcomes": [
     "shown",
     "committed",
@@ -2707,7 +2707,7 @@
   {
    "page": "exact/work.contract#ImportRecords",
    "binding": "recordImport",
-   "site": "exact/work.contract:2103",
+   "site": "exact/work.contract:2107",
    "outcomes": [
     "shown",
     "committed",
@@ -2717,7 +2717,7 @@
   {
    "page": "exact/work.contract#ImportRecords",
    "binding": "inspectImport",
-   "site": "exact/work.contract:2117",
+   "site": "exact/work.contract:2121",
    "outcomes": [
     "shown",
     "committed",
@@ -2832,7 +2832,7 @@
   "exact/work-problems.ts": "95b91f440221f40c377930c2607d5ecffd276a00f35abc472d2d25c34f952238",
   "exact/work-session.ts": "1d69fa8c5f6344022bc023d33cd93a55acff707a139c4a12f7de575b9c47147e",
   "exact/work-words.ts": "420d3c057da60a0c550ccece7be7e9804450359c7e40f736876d1faec8aa3987",
-  "exact/work.contract": "ee897e1654d8924a980244a370064318584ae7aca762203a181e819546c40ef2",
+  "exact/work.contract": "c56cce656286e009a742f7d275e011978bf916b2ed531f8e8ec00e490de80ee9",
   "exact/workspace-context.ts": "8ca19d801b4e1d0ed649707679b9cd049afb3ccf5053e77e0a534882c54cabed",
   "exact/workspace-navigation.ts": "832bb0265d0dba1fdc49e511d60653c78c5e2d47ade4af5946cfda75e2676c51",
   "scripts/domain-source.ts": "b1d3059c0607a42f80a1e44a0232a456b3e0954fe1aa8d3676ceff7c50ebd858",

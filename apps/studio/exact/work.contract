@@ -545,13 +545,17 @@ component ReportedProblems
   state open = false
   action toggle
     open = !open
+    if open
+      refresh problems
   view
-    if current(problems) and problems.total > 0
+    if !failed(problems)
       column min-width=0 gap="space.sm" padding="12px 17px" testId="work-problems"
         button class=WorkLink press=toggle aria-expanded=open align-self="flex-start" testId="work-problems-open"
-          text (t("Reported problems") + ` · ${problems.total}`) font="type.meta"
+          text (problems.total > 0 ? t("Reported problems") + ` · ${problems.total}` : t("Reported problems")) font="type.meta"
           image glyph("dropdown") class=IconSmall rotate=(open ? "180deg" : "0deg") aria-hidden=true
         if open
+          if current(problems) and problems.total == 0
+            text t("You haven’t reported any problems.") font="type.meta" color="ink.muted" role="status"
           column role="list" aria-label=t("Reported problems") min-width=0
             for row in problems.rows key=row.id
               column role="listitem" gap=3 min-width=0 padding="8px 0" testId="work-problem-row"
