@@ -6,16 +6,15 @@ export type RuleChange = { app: string; object: string; measures: Measure[]; act
 export type WaitingRecords = { fits: string[]; refused: string[]; freed: string[] }
 export type RuleEffect = { app: string; object: string; past: PastReport | null; problem: string; waiting: WaitingRecords | null; blocked: string[]; steps: string[]; people: string[]; arabic?: Record<string, string> }
 export type WriteFinding = { action: string; object: string; app: string }
-export type ReleaseDifference = { object: string; refused: string[]; accepted: string[]; waiting: string[]; settled: string[]; arabic?: Record<string, string> }
 export type ReleaseStory = {
   checked: boolean; rules: RuleChange[]; changes: string[]; effects: RuleEffect[]
-  gains: string[]; losses: string[]; findings: WriteFinding[]; concerns: string[]; differs: ReleaseDifference[]
+  gains: string[]; losses: string[]; findings: WriteFinding[]; concerns: string[]
 }
 const series = (locale: string, names: string[]) => locale.startsWith("ar") ? "\u200f" + names.map(name => "\u2068" + name + "\u2069").join("، ") : names.join(", ")
 
 export type ReviewChange = { id: string; title: string; place: string; before: string; after: string; app: string; item: string }
 export type ReviewLine = { id: string; text: string; tone: "" | "good" | "wrong" | "quiet"; app: string; section: string; item: string; link: string }
-export type ReviewPart = { id: "effect" | "people" | "concerns" | "unusable" | "differs"; label: string; lines: ReviewLine[] }
+export type ReviewPart = { id: "effect" | "people" | "concerns" | "unusable"; label: string; lines: ReviewLine[] }
 export type ReviewStory = { locale: string; stops: string[]; heading: string; now: string; next: string; changes: ReviewChange[]; others: ReviewLine[]; more: string; parts: ReviewPart[] }
 
 const named = 6
@@ -43,7 +42,6 @@ function inWords(locale: string, story: ReleaseStory): ReleaseStory {
       const word = said(effect.arabic)
       return { ...effect, object: word(effect.object), blocked: effect.blocked.map(word), steps: effect.steps.map(word) }
     }),
-    differs: story.differs.map(item => ({ ...item, object: said(item.arabic)(item.object) })),
   }
 }
 
@@ -97,22 +95,11 @@ export function reviewStory(locale: string, given: ReleaseStory): ReviewStory {
   ]
   const unusable = story.findings.map((item, index) => line("finding/" + index, item.action + " · " + item.object, { tone: "quiet", ...(item.app ? { app: item.app, section: "rules", link: say("Open {name}", { name: item.object }) } : {}) }))
   const others = story.changes.slice(0, shown).map((text, index) => line("other/" + index, text)), left = story.changes.length - others.length
-  const differs = story.differs.flatMap(({ object: name, refused, accepted, waiting, settled }, index): ReviewLine[] => {
-    const at = (key: string) => "differs/" + index + "/" + key, counted = (names: string[]) => ({ count: amount(names.length), name, names: joined(names) })
-    const lines = [
-      ...(refused.length ? [line(at("refused"), say("{count} more in {name} would now be refused: {names}.", counted(refused)), { tone: "wrong" })] : []),
-      ...(waiting.length ? [line(at("waiting"), say("Now also waiting in {name}, and would be refused: {names}.", counted(waiting)), { tone: "wrong" })] : []),
-      ...(accepted.length ? [line(at("accepted"), say("{count} fewer in {name} would be refused: {names}.", counted(accepted)), { tone: "good" })] : []),
-      ...(settled.length ? [line(at("settled"), say("No longer waiting in {name}: {names}.", counted(settled)), { tone: "good" })] : []),
-    ]
-    return lines.length ? lines : [line(at("other"), say("Read the check again before you publish."), { tone: "wrong" })]
-  })
   const parts: ReviewPart[] = [
     { id: "effect", label: say("What it does"), lines: effect },
     { id: "people", label: say("Who it affects"), lines: [...reach, ...(access.length ? access : [line("access", say("Nobody gains or loses access."), { tone: "quiet" })])] },
     { id: "concerns", label: say("Look at this first"), lines: concerns },
     { id: "unusable", label: say("Not usable yet: no access rule"), lines: unusable },
-    { id: "differs", label: say("Not published. The records changed, and the check gives a different result now."), lines: differs },
   ]
   return {
     locale, stops: stopsWork(locale, story), heading: say("What changes"), now: say("Now"), next: say("After publishing"), changes, others, more: left > 0 ? say("{count} more under Technical details.", { count: amount(left) }) : "",

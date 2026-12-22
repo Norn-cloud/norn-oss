@@ -59,7 +59,10 @@ async function check() {
     assert.match(group(mapping,"Outbound proposals"),/PATCH locations\/north.*updateMask=specialHours/)
     assert.equal((await alex.queue("",app)).all,0)
     await alex.act("","create-record",{reference:"other",name:"Unrelated"},"",app)
-    await alex.submit(mapping,"publish")
+    await assert.rejects(alex.submit(mapping,"publish"),/review/i)
+    const fresh=await review(alex)
+    assert.notEqual(fresh.review,mapping.review)
+    await alex.submit(fresh,"publish")
     await host.close()
     host=undefined
     host=await start()
