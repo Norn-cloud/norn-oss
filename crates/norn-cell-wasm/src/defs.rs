@@ -390,13 +390,6 @@ impl Action {
             }))
     }
 
-    pub fn fields_read<'a>(&'a self, binding: &'a str) -> impl Iterator<Item = &'a str> {
-        self.rules()
-            .flat_map(|rule| rule.facts.admitted().read_types().keys())
-            .filter(move |path| path.alias == binding && path.hops.is_empty())
-            .map(|path| path.property.as_str())
-    }
-
     pub fn trigger(&self) -> Option<&str> {
         let bindings = &self.def.contract.bindings;
         BindingMode::PRIMARY_ORDER

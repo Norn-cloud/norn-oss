@@ -484,21 +484,13 @@ fn a_snapshot_returns_only_what_the_caller_can_read() -> Result<(), Box<dyn Erro
         assert_eq!(full.pointer("/rows/0/values/branch"), Some(&json!("east")));
         assert_eq!(full.get("unpredictable"), None);
     }
-    for (roles, values) in [
-        (
-            &["approver", "teller"][..],
-            Some(json!({"company":"north"})),
-        ),
-        (&["approver", "clerk"], Some(json!({"company":"north"}))),
-        (&["courier"], None),
+    for roles in [
+        &["approver", "teller"][..],
+        &["approver", "clerk"],
+        &["courier"],
     ] {
         let partial = call(roles, "approve/snapshot", &approve)?;
-        assert_eq!(
-            partial.pointer("/rows/0/values"),
-            values.as_ref(),
-            "{roles:?}"
-        );
-        assert_eq!(partial.pointer("/rows/0/markings/branch"), None);
+        assert_eq!(partial.get("rows"), Some(&json!([])), "{roles:?}");
         assert_eq!(partial.get("unpredictable"), Some(&json!(true)));
     }
     Ok(())
