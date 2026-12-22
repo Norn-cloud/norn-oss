@@ -50,9 +50,8 @@ export type SchedulePlan = {
   crew: { id: string; name: string; out: boolean }[]; most: number; reach: number; counts: number[]; rest: string
   canMake: boolean; canEdit: boolean; canSend: boolean; canPublish: boolean; canReturn: boolean; sentByYou: boolean; seesPay: boolean; paid: boolean; planable: boolean
 }
-export type ScheduleSolved = { status: string; answer: string }
-export type ScheduleMoved = { status: string; cells: string; code: string; block: string; rule: ScheduleRule }
-export type ScheduleResult = { status: string; receipt: string; code: string; message: string; step: string; rule: ScheduleRule }
+export type ScheduleResult = { status: string; answer: string; cells: string; block: string; receipt: string; code: string; message: string; step: string; rule: ScheduleRule }
+type Answered = Partial<ScheduleResult> & { status: string }
 
 const nightBonus = 2000, overtimeBonus = 5000, weekMinutes = 10080
 const openRow = "@open"
@@ -229,14 +228,15 @@ function drawSchedule(book: Book, week: Week, p: AssignProblem, cells: readonly 
         problem: bad.has(at) && person !== undefined ? ask.words.broken : "", change: at >= grown ? "new" as const : person !== undefined && !known.has(person + ":" + placeGroup(place)) ? "moved" as const : "" as const,
         move: edit ? { step: "move", available: true, reason: "" } : null }
     }),
-    needs: [0, 1, 2, 3, 4, 5, 6].map(day => ({ day: say.iso(day), have: p.places.filter((place, at) => place.day === day && held.has(at)).length, need: p.places.filter(place => place.day === day).length })),
+    needs: [0, 1, 2, 3, 4, 5, 6].flatMap(day => [undefined, ...shifts].map(shift => {
+      const wanted = p.places.flatMap((place, at) => place.day === day && (shift === undefined || place.shift === shift) ? [at] : [])
+      return { day: say.iso(day), have: wanted.filter(at => held.has(at)).length, need: wanted.length, ...shift === undefined ? {} : { shift: say.shift(shift) } }
+    })),
     closed: book.people.flatMap(person => [0, 1, 2, 3, 4, 5, 6].filter(day => p.away.some(item => item.person === person.number && item.day === day) ||
       shifts.every(shift => p.offs.some(item => item.person === person.number && item.weekday === day && item.shift === shift))).map(day => ({ row: isRow(person.number), day: say.iso(day), label: ask.words.away }))),
     from: week.monday, days: 7, today: new Date().toISOString().slice(0, 10), locale: ask.locale, adds: false,
   })
 }
-
-export const isSchedule = (facts: unknown) => typeof facts === "string" && facts.startsWith('{"site":')
 
 export function previewSchedule(text: string, raw: unknown): SchedulePlan {
   const ask = decodeStrict(AskSchema, raw)
@@ -277,7 +277,7 @@ export function previewSchedule(text: string, raw: unknown): SchedulePlan {
 
 const sameFacts = (book: Book, text: string) => JSON.stringify({ ...book, names: {} }) === JSON.stringify({ ...readBook(text), names: {} })
 
-async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, payOnly: boolean): Promise<ScheduleSolved> {
+async function solveSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, payOnly: boolean): Promise<Answered> {
   try {
     const open = await openWork(send, adapters, pin, ask.locale), { plan, book } = await bookOf(open, page)
     if (!sameFacts(book, facts)) return { status: "stale", answer: "" }
@@ -311,8 +311,8 @@ function sending(book: Book, week: Week, p: AssignProblem, cells: readonly Assig
     gap_reason: reason, earliest: people.map(person => person.earliest), latest: people.map(person => person.latest) } }
 }
 
-async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, target: string): Promise<ScheduleMoved> {
-  const [block = "", to = "", start = ""] = target.split(" "), placeAt = Number(/^p(\d{1,2})$/.exec(block)?.[1] ?? NaN), answered = (status: string, more: Partial<ScheduleMoved> = {}): ScheduleMoved => ({ status, cells: "", code: "", block, rule: noRule(), ...more })
+async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, target: string): Promise<Answered> {
+  const [block = "", to = "", start = ""] = target.split(" "), placeAt = Number(/^p(\d{1,2})$/.exec(block)?.[1] ?? NaN), answered = (status: string, more: Partial<ScheduleResult> = {}): Answered => ({ status, block, ...more })
   try {
     const book = readBook(facts), week = pick(book, ask.week), { result } = readAnswer(ask.answer, week), p = problemOf(book, week, [], -1, null), say = speaker(book, week, ask.locale), cells = shownCells(ask, week, p, result)
     const person = to === openRow ? null : Number(to)
@@ -332,9 +332,9 @@ async function moveShift(send: Send, adapters: readonly WorkAdapter[], page: str
   } catch { return answered("failed") }
 }
 
-async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, known: AssignStep): Promise<ScheduleResult> {
+async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, ask: Ask, known: AssignStep): Promise<Answered> {
   const reason = ask.reason.trim()
-  const answered = (status: string, more: Partial<ScheduleResult> = {}): ScheduleResult => ({ status, receipt: "", code: "", message: "", step: known, rule: noRule(), ...more })
+  const answered = (status: string, more: Partial<ScheduleResult> = {}): Answered => ({ status, ...more })
   let started = false
   try {
     const open = await openWork(send, adapters, pin, ask.locale), { plan, book } = await bookOf(open, page)
@@ -355,7 +355,8 @@ async function actSchedule(send: Send, adapters: readonly WorkAdapter[], page: s
   }
 }
 
-export function actOnSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, target: string): Promise<ScheduleSolved | ScheduleMoved | ScheduleResult> {
+export async function actOnSchedule(send: Send, adapters: readonly WorkAdapter[], page: string, pin: string, facts: string, raw: unknown, step: string, target: string): Promise<ScheduleResult> {
   const ask = decodeStrict(AskSchema, raw), known = decodeStrict(Schema.Literals(["solve", "pay", "move", "send", "publish", "giveBack"]), step)
-  return known === "solve" || known === "pay" ? solveSchedule(send, adapters, page, pin, facts, ask, known === "pay") : known === "move" ? moveShift(send, adapters, page, pin, facts, ask, target) : actSchedule(send, adapters, page, pin, facts, ask, known)
+  const answered = await (known === "solve" || known === "pay" ? solveSchedule(send, adapters, page, pin, facts, ask, known === "pay") : known === "move" ? moveShift(send, adapters, page, pin, facts, ask, target) : actSchedule(send, adapters, page, pin, facts, ask, known))
+  return { answer: "", cells: "", block: "", receipt: "", code: "", message: "", step: known, rule: noRule(), ...answered }
 }

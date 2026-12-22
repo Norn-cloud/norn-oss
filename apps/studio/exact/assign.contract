@@ -135,19 +135,11 @@ shape SchedulePlan
   paid: bool
   planable: bool
 
-shape ScheduleSolved
-  status: string
-  answer: string
-
-shape ScheduleMoved
-  status: string
-  cells: string
-  code: string
-  block: string
-  rule: ScheduleRule
-
 shape ScheduleResult
   status: string
+  answer: string
+  cells: string
+  block: string
   receipt: string
   code: string
   message: string
@@ -330,9 +322,9 @@ component SchedulePage
   derive words = ScheduleWords(open=t("Open places"), away=t("Not available"), cost=t("Cost"), changes=t("Changed shifts"), plan=t("Schedule"), broken=t("Breaks a rule now"))
   derive ask = ScheduleAsk(week=(week == "" ? record : week), chosen=chosen, cells=cells, out=out, most=most, answer=answer, reason=reason, words=words, locale=writing.lang)
   resource base = loadPlan(page, pin, writing.lang) as shape PlanBase else empty()
-  resource plan = previewPlan(base.facts, ask) as shape SchedulePlan else empty()
-  mutation solved as shape ScheduleSolved then settleSolve
-  mutation moved as shape ScheduleMoved then settleMove
+  resource plan = previewSchedule(base.facts, ask) as shape SchedulePlan else empty()
+  mutation solved as shape ScheduleResult then settleSolve
+  mutation moved as shape ScheduleResult then settleMove
   mutation acted as shape ScheduleResult then settleAct
   derive making = pending(solved)
   derive busy = pending(acted) or making or pending(moved)
@@ -392,11 +384,16 @@ component SchedulePage
   action make
     if steady and plan.canMake
       forget()
-      send solved = actPlan(page, pin, base.facts, ask, "solve", "")
+      send solved = actSchedule(page, pin, base.facts, ask, "solve", "")
+  action retry
+    if trouble == "stale"
+      again()
+    else
+      make()
   action openCost
     if steady
       clearOutcome()
-      send solved = actPlan(page, pin, base.facts, ask, "pay", "")
+      send solved = actSchedule(page, pin, base.facts, ask, "pay", "")
   action settleSolve
     match solved
       case some(r)
@@ -414,7 +411,7 @@ component SchedulePage
     if event.kind == "move" and steady
       hush()
       checking = event.id
-      send moved = actPlan(page, pin, base.facts, ask, "move", `${event.id} ${event.row} ${event.start}`)
+      send moved = actSchedule(page, pin, base.facts, ask, "move", `${event.id} ${event.row} ${event.start}`)
   action settleMove
     checking = ""
     match moved
@@ -434,7 +431,7 @@ component SchedulePage
   action perform(id: string)
     if steady
       step = id
-      send acted = actPlan(page, pin, base.facts, ask, id, "")
+      send acted = actSchedule(page, pin, base.facts, ask, id, "")
   action settleAct
     match acted
       case some(r)
@@ -499,11 +496,11 @@ component SchedulePage
             if plan.returned != ""
               text t("Returned: {reason}", reason=plan.returned) font="type.row" overflow-wrap="anywhere" role="status" testId="schedule-returned"
             if trouble != ""
-              ActionRefusal(status=(trouble == "stale" or trouble == "denied" ? trouble : "failed"), reason=solveProblem(trouble), code="", busy=busy, again=(trouble == "stale" ? again : make), tid="schedule-trouble")
+              ActionRefusal(status=(trouble == "stale" or trouble == "denied" ? trouble : "failed"), reason=solveProblem(trouble), code="", busy=busy, again=retry, tid="schedule-trouble")
             if plan.canMake
               row class=Panel gap="space.xl" align-items="flex-start" flex-wrap="wrap" role="group" aria-label=t("What the schedule may do")
                 column gap="space.sm" flex="1 1 18rem" min-width=0
-                  PlanCount(label=t("Shifts that may change, at most"), unit=(most < 0 ? t("no limit") : t("of {count}", count=plan.reach)), value=(most < 0 ? plan.reach : most), high=plan.reach, counts=plan.counts, tid="schedule-most", slide=slideMost, settle=settled)
+                  PlanCount(label=t("Shifts that may change, at most"), unit=(most < 0 ? t("no limit") : t("of {count}", count=plan.reach)), value=(most < 0 ? plan.reach : most), low=0, high=plan.reach, counts=plan.counts, tid="schedule-most", slide=slideMost, settle=settled)
                 column gap="space.sm" flex="1 1 18rem" min-width=0
                   text t("What if someone can’t work this week?") font="type.meta" color="ink.muted"
                   OptionControl(options=Options(items=plan.crew.map(c => Choice(owner="", short="", tone="", id=c.id, label=c.name, icon="")), pills=false), selected="", label=t("Choose a person to leave out"), pick=leaveOut, tid="schedule-out")
