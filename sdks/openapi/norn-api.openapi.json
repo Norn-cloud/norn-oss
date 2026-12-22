@@ -672,6 +672,105 @@
       },
       "x-norn-commits": []
     },
+    "/v1/definitions/changes": {
+      "get": {
+        "tags": [
+          "crate::cell_definitions::changes"
+        ],
+        "operationId": "get_definitions_changes",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "query",
+            "description": "Organization (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environmentId",
+            "in": "query",
+            "description": "Environment (required).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only versions older than this one; the `nextBefore` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 50; 20 when absent.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 50,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Installed definitions versions, newest first, from the hash-linked ledger. `change` names who applied the version (a person, or `local:owner` for the server itself), the reason when one was given (kept permanently), and each artifact it added or replaced. It is absent for the first version and for versions installed before changes were recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefinitionsChanges"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may neither change definitions nor audit activity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Host failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "hostToken": []
+          }
+        ]
+      },
+      "x-norn-commits": []
+    },
     "/v1/guest/access": {
       "get": {
         "tags": [
@@ -2688,6 +2787,31 @@
           "changed"
         ]
       },
+      "ChangedDefinition": {
+        "type": "object",
+        "required": [
+          "artifactId",
+          "kind",
+          "toVersion"
+        ],
+        "properties": {
+          "artifactId": {
+            "type": "string"
+          },
+          "fromVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "toVersion": {
+            "type": "string"
+          }
+        }
+      },
       "DayChanges": {
         "type": "object",
         "required": [
@@ -2757,6 +2881,41 @@
           }
         }
       },
+      "DefinitionsChange": {
+        "type": "object",
+        "required": [
+          "version",
+          "commit",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "change": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecordedChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "commit": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "DefinitionsChangeRequest": {
         "type": "object",
         "description": "`POST /v1/cell/definitions:plan` and `:apply`.",
@@ -2791,9 +2950,38 @@
               "string",
               "null"
             ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the change is made, 1 to 500 characters. Kept permanently, included in\nbackups and exports, and shown to everyone who may change definitions or\naudit activity, so it must not include personal details."
           }
         },
         "additionalProperties": false
+      },
+      "DefinitionsChanges": {
+        "type": "object",
+        "required": [
+          "changes"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DefinitionsChange"
+            }
+          },
+          "nextBefore": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
       },
       "DefinitionsPlan": {
         "type": "object",
@@ -4921,6 +5109,30 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ChangeKind"
+          }
+        }
+      },
+      "RecordedChange": {
+        "type": "object",
+        "required": [
+          "actor",
+          "artifacts"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangedDefinition"
+            }
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
