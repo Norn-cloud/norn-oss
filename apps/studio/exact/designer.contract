@@ -1003,7 +1003,7 @@ component Designer
                               text (editingModel and panel.item.includes("/field/") ? kindName(panel.notes.join("\n")) : panel.notes.join("\n")) font=(panel.section == "source" ? "type.mono" : "type.row") overflow-wrap="anywhere" white-space="pre-wrap" color="ink.primary"
                           match first(displayed.filter(v => v.key == "importText"))
                             case some(pickedField)
-                              ImportApp(field=pickedField, changeValue=changeValue, busy=busy)
+                              ImportApp(field=pickedField, changeValue=changeValue, busy=busy, locale=locale)
                             case none
                               view display="none"
                           for field in displayed.filter(v => v.key != "importText" and panel.section != "rules" and !v.key.startsWith("try.") and !flowing and (!trying or (!ruling and settingsOpen)) and (panel.section != "releases" or v.key != "discard")) key=field.key
@@ -1020,7 +1020,7 @@ component Designer
                               for rule in ruled.rules.filter(r => r.key == field.key) key=rule.key
                                 RuleField(field=StudioInput(field, label=modelProperty(field.label), hint=(expressionFailure != "" and (expressionFailure.startsWith(field.label + " [") or !expressionFailure.includes(" [")) ? "! " + expressionFailure : canValidate and pending(admission) ? t("Checking…") : field.hint)), value=field.value, rule=rule, problem=wordValue.error, typeWord=typeWord, lead=(modelProperty(field.label) + ":"), changeValue=changeValue, busy=busy, locale=locale)
                             else
-                              StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : field), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)))
+                              StudioField(field=(ontology ? StudioInput(field, label=modelTerm(modelProperty(field.label)), hint=modelHint(field.hint), options=(field.key == "guardOrder" ? field.options.map(option => StudioChoice(option, label=(option.id == "before" ? t("Before the rules") : t("After the rules")))) : field.options)) : field), changeValue=changeValue, busy=busy, inspector=(splitCanvas or wideModel), inline=(splitCanvas or (withDirectory and editorWidth >= 920 and !beside and !wideModel)), locale=locale)
                           if panel.section == "decisions" and canSave
                             text t("Saving keeps these people and sample values in the draft and its release history. Use invented data.") font="type.meta" color="ink.muted"
                           row flex-wrap="wrap" gap=9 align-items="center"
@@ -1207,6 +1207,7 @@ component ImportApp
     field: StudioInput
     changeValue: action
     busy: bool
+    locale: string
   mutation file as shape AppFile then loaded
   action pick(files: Picked[])
     match files.at(0)
@@ -1226,7 +1227,7 @@ component ImportApp
       input type="file" id="design-file" change=pick disabled=(busy or pending(file)) aria-label=t("Choose a Studio app file") min-width=0 max-width="100%"
       if failed(file)
         text t("Choose a UTF-8 Studio app file up to 128 KB or paste the design.") color="ink.rose" role="alert" font="type.row"
-      StudioField(field=field, changeValue=changeValue, busy=(busy or pending(file)), inspector=false, inline=false)
+      StudioField(field=field, changeValue=changeValue, busy=(busy or pending(file)), inspector=false, inline=false, locale=locale)
 
 component ExportApp
   props
@@ -1458,4 +1459,4 @@ component ModelField
         if control.hint != ""
           text control.hint id=("studio-hint-" + field.key) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
       else
-        StudioField(field=control, changeValue=changeValue, busy=busy, inspector=true, inline=false)
+        StudioField(field=control, changeValue=changeValue, busy=busy, inspector=true, inline=false, locale=locale)

@@ -33,28 +33,44 @@ export function phraseBook(table: Table) {
     return names.has(text) ? undefined : Object.hasOwn(table, text) ? table[text] : Object.hasOwn(labels, text) ? labels[text] : arabicDate(text)
   }
 
+  function paired(text: string, words: Words) {
+    const parts = /^([^()]+) \(([^()]+)\)$/.exec(text)?.slice(1), said = parts?.map(part => word(part, words))
+    return parts?.every((part, index) => said![index] !== undefined || words.names.has(part)) ? parts.map((part, index) => isolate(said![index] ?? part)).join(" (") + ")" : undefined
+  }
+
   function list(text: string, words: Words) {
-    const parts = text.split(/, | and /), said = parts.map(part => word(part, words) ?? (/^\d+ more$/.test(part) && Object.hasOwn(table, "{count} more") ? fill(table["{count} more"]!, { count: part.split(" ")[0]! }) : undefined))
+    const parts = text.split(/, | and /), said = parts.map(part => word(part, words) ?? paired(part, words) ?? (/^\d+ more$/.test(part) && Object.hasOwn(table, "{count} more") ? fill(table["{count} more"]!, { count: part.split(" ")[0]! }) : undefined))
     return said.some(part => part !== undefined) && parts.every((part, index) => said[index] !== undefined || words.names.has(part))
       ? parts.map((part, index) => said[index] ?? part).join("، ") : text
   }
 
-  return function say(text: string, words: Words = noWords): string {
-    const each = (separator: string) => {
-      const parts = text.split(separator), said = parts.map(part => say(part, words))
-      return said.every((part, index) => part === parts[index]) ? text : said.map((part, index) => part === parts[index] && plain.test(part) ? isolate(part) : part).join(separator)
-    }
+  function detail(text: string, words: Words): string {
+    for (const separator of [" · ", " → "]) if (text.includes(separator)) return split(text, separator, part => detail(part, words))
+    for (const lead of ["only when ", "when "]) if (text.startsWith(lead) && Object.hasOwn(table, lead.trim())) return table[lead.trim()] + " " + detail(text.slice(lead.length), words)
+    const parts = text.split(/ (and|or) /), said = parts.map((part, index) => say(part, index % 2 ? noWords : words))
+    return parts.length > 1 && said.every((part, index) => part !== parts[index] || words.names.has(part)) ? said.join(" ") : say(text, words)
+  }
+
+  function split(text: string, separator: string, each: (part: string) => string) {
+    const parts = text.split(separator), said = parts.map(each)
+    return said.every((part, index) => part === parts[index]) ? text
+      : said.map((part, index) => part === parts[index] && plain.test(part) ? isolate(part) : part).join(separator === " → " ? " ← " : separator)
+  }
+
+  return say
+
+  function say(text: string, words: Words = noWords): string {
     if (!text || words.names.has(text)) return text
     for (const lead of ["! ", "Saved. "]) if (text.startsWith(lead)) return (table[lead.trim()] ?? lead.trim()) + " " + say(text.slice(lead.length), words)
-    if (/^\+ (?!\d)/.test(text)) return "+ " + say(text.slice(2), words)
     const exact = word(text, words)
     if (exact !== undefined) return exact
     if (text.includes("\n")) return text.split("\n").map(part => say(part, words)).join("\n")
     for (const { key, form } of patterns) {
-      const slots = form.exec(text)?.groups
-      if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : value.split(" · ").map(part => list(part, words)).join(" · ")])), isolate)
+      const slots = text.endsWith(".") && key.endsWith("}") ? undefined : form.exec(text)?.groups
+      if (slots) return fill(table[key]!, Object.fromEntries(Object.entries(slots).map(([name, value]) => [name, name === "code" ? value : name === "details" ? detail(value, words) : value.split(" · ").map(part => list(part, words)).join(" · ")])), isolate)
     }
-    for (const separator of [" · ", " → ", " / "]) if (text.includes(separator)) return each(separator)
+    if (/^\+ (?!\d)/.test(text)) return "+ " + say(text.slice(2), words)
+    for (const separator of [" · ", " → ", " / "]) if (text.includes(separator)) return split(text, separator, part => say(part, words))
     const sentences = text.split(/(?<=\.) (?=[A-Z“])/)
     return sentences.length > 1 ? sentences.map(part => say(part, words)).join(" ") : list(text, words)
   }

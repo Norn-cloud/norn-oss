@@ -8,6 +8,7 @@ import { messages as workMessages } from "../exact/work-ar.ts"
 import { spokenAnswer } from "../exact/page-text.ts"
 import { arabicDate } from "../exact/phrase.ts"
 import { arabicText, outcomeText, panelText, panelWords, refusalText, visitPanel } from "../scripts/studio-text.ts"
+import { impact } from "../scripts/studio-compile.ts"
 import { messages as panelMessages } from "../scripts/studio-text-ar.ts"
 import { sampleStudio, walkPanels } from "./studio-walk.ts"
 
@@ -22,12 +23,45 @@ test("every Studio panel is Arabic apart from authored names and code", () => {
   const words = panelWords(studio.project(), dir), english = new Set<string>()
   const { panels, refusals } = walkPanels(studio, ["ontology", "model", "workflow", "declarations", "apps", "transfer", "page", "surfaces", "blocks", "views", "data", "feeds", "rules", "decisions", "vocabulary", "access", "roles", "groups", "scenarios", "test", "releases"])
   const people = new Set(["Alex", "Kim", "Pat", "Sam"])
-  const left = (text: string) => [text.replace(/[\u2066-\u2069]/g, ""), ...[...text.matchAll(/\u2068([^\u2068\u2069]*)\u2069/g)].map(slot => slot[1]!)].join("\n").split(/ · |\n|, |،| → /).map(part => part.trim().replace(/^\+ /, "")).filter(part => /[A-Za-z]{2}/.test(part) && !/[\u0600-\u06ff]/.test(part) && !words.names.has(part) && !people.has(part) && !code.test(part) && !/[<>=()]/.test(part))
+  const left = (text: string) => [text.replace(/[\u2066-\u2069]/g, ""), ...[...text.matchAll(/\u2068([^\u2068\u2069]*)\u2069/g)].map(slot => slot[1]!)].join("\n").split(/ · |\n|, |،| → /).map(part => part.trim().replace(/^\+ /, "")).filter(part => /[A-Za-z]{2}/.test(part) && !/[\u0600-\u06ff]/.test(part) && !part.split(/ \(|\)$/).filter(Boolean).every(name => words.names.has(name)) && !people.has(part) && !code.test(part) && !/[<>={}]|^\w+\(/.test(part))
   expect(panels.length).toBeGreaterThan(400)
   for (const panel of panels) visitPanel(panelText(panel, words), text => { for (const part of left(text)) english.add(part); return text })
   for (const message of refusals) for (const part of left(refusalText(message, words))) english.add(part)
   expect([...english]).toEqual([])
 }, 60000)
+
+test("every release change reads as Arabic in both directions", () => {
+  const live = studio.project(), draft = structuredClone(live) as any
+  const nothing = { ...structuredClone(live), apps: [], objects: [], domains: [], duties: [], groups: [] }
+  for (const object of draft.objects) {
+    const { model } = object
+    object.name += " two"; object.history = !object.history; model.initial = "fresh"
+    if (model.fields.length) {
+      model.fields[0].label = "Subject"; model.fields[0].required = !model.fields[0].required
+      model.fields.at(-1).kind = model.fields.at(-1).kind === "int" ? "text" : "int"
+    }
+    model.fields.push({ key: "extra", label: "Extra", kind: "text", required: true })
+    if (model.fields.length > 4) model.fields.splice(2, 1)
+    if (model.steps[0]) { model.steps[0].label = "Send on"; model.steps[0].task = false; model.steps.pop() }
+    if (model.rules[0]) model.rules[0].value = "7"
+    if (model.roles[0]) model.roles[0].label = "Lead"
+  }
+  for (const app of draft.apps) {
+    Object.assign(app, { title: app.title + " two", space: "Elsewhere", size: 5, accent: "amber", icon: "list", titleField: "extra", sampleCsv: "x", destinations: {}, vocabulary: [{}], scenario: [{}], examples: [{}], blocks: [{}], views: [{}] })
+    if (app.pipeline) { app.pipeline.name = "Second"; app.pipeline.keyColumn = "k"; app.pipeline.fields[0].column = "zz"; app.pipeline.fields.pop() }
+  }
+  draft.duties[0].label = "Lead team"; draft.duties.pop()
+  const words = panelWords(live, dir), changed = panelWords(draft, dir)
+  const known = { names: new Set([...words.names, ...changed.names, "Subject"]), labels: words.labels }
+  const lines = [[nothing, live], [live, nothing], [live, draft], [draft, live]].flatMap(([before, after]) => impact(before as typeof live, after as typeof live))
+  const authoredNames = [...known.names].filter(name => name.includes(" ")).sort((a, b) => b.length - a.length)
+  expect(lines.length).toBeGreaterThan(150)
+  const english = lines.filter(line => {
+    const said = arabicText(line, known).replace(/[\u2066-\u2069]/g, "")
+    return !/[\u0600-\u06ff]/.test(said) || / (?:to|from|is|in|for|and|or|keep|records|required|optional|duty|rule|field|role|route|mapping|create|edit|column) /.test(" " + authoredNames.reduce((text, name) => text.replaceAll(name, ""), said.replace(/«[^»]*»/g, "")) + " ")
+  })
+  expect(english).toEqual([])
+})
 
 test("translation keeps ids, values, structure and authored names", () => {
   const words = panelWords(studio.project(), dir)

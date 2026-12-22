@@ -19,8 +19,8 @@ const structural = new Set(["Domain", "Object", "Field", "Properties", "section"
 const naming = new Set(["label", "name", "title", "plural", "app", "space", "text", "message", "reason", "description", "titles", "objectName"])
 const inputKey = /^(?:try\.|in_|id_|expect_|message[./]|bind\/|person\/)/
 
-const entries = (rows: Entry[], visit: Visit) => rows.map(row => ({
-  ...row, label: visit(row.label, "named"), detail: row.tag === "Field" ? row.detail : visit(row.detail, "named"),
+const entries = (rows: Entry[], visit: Visit, detail: Place = "named") => rows.map(row => ({
+  ...row, label: visit(row.label, "named"), detail: row.tag === "Field" ? row.detail : visit(row.detail, detail),
   tag: structural.has(row.tag) ? row.tag : visit(row.tag, "named"),
 }))
 
@@ -66,7 +66,7 @@ export function visitPanel(panel: StudioPanel, visit: Visit): StudioPanel {
   return {
     ...panel,
     title: visit(panel.title, "named"), caption: visit(panel.caption, "ours"), group: visit(panel.group, "ours"),
-    rows: entries(panel.rows, visit), heading: visit(panel.heading, "named"), description: visit(panel.description, "ours"),
+    rows: entries(panel.rows, visit, panel.section === "source" ? "ours" : "named"), heading: visit(panel.heading, "named"), description: visit(panel.description, "ours"),
     fields: panel.fields.map(field => ({
       ...field, label: visit(field.label, inputKey.test(field.key) ? "named" : "ours"), hint: visit(field.hint, "ours"),
       options: field.options.map(option => ({ ...option, label: visit(option.label, option.id === "" ? "ours" : "named") })),
@@ -122,7 +122,11 @@ export const panelWords = (project: Blueprint, dir: string): Words => ({
 const table: Readonly<Record<string, string>> = { ...pageMessages, ...pipelineMessages, ...messages, ...panelMessages }
 export const arabicText = phraseBook(table)
 
-const visitor = (words: Words): Visit => (text, place) => arabicText(text, place === "named" ? words : { ...words, names: nothing.names })
+const edged = /^(?!.*[\n\u0590-\u08ff\u2066-\u2069])(?=.*[A-Za-z0-9])(?:[^\w\s].*|.*[^\w\s])$/
+const visitor = (words: Words): Visit => (text, place) => {
+  const said = arabicText(text, place === "named" ? words : { ...words, names: nothing.names })
+  return edged.test(said) ? isolate(said) : said
+}
 
 export const panelText = (panel: StudioPanel, words: Words) => visitPanel(panel, visitor(words))
 
