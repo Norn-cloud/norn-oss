@@ -52,6 +52,7 @@ export const hostBindings: CoveredBinding[] = [
   {id:"recordImport",name:"recordImport",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web,covers:[]},
   {id:"ontology",name:"ontology",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web"],covers:[]},
   {id:"studioAccess",name:"studioAccess",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
+  {id:"workspaceMaps",name:"workspaceMaps",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web,covers:[]},
   {id:"connectorCatalog",name:"connectorCatalog",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:["preview","web"],covers:[]},
   {id:"connectorRequirements",name:"connectorRequirements",effect:"read",arity:2,min_arity:2,arguments:[t,t],surfaces:web,covers:[]},
   {id:"connectorChange",name:"connectorChange",effect:"action",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web,covers:[]},
