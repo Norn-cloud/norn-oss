@@ -146,7 +146,6 @@ export type Offer = {
   fields?: WorkFormField[]
   choices?: { id: string; name: string }[]
   optional?: boolean
-  blocked?: boolean
   primary?: boolean
   recovery?: boolean
   effects?: WorkEffect[]

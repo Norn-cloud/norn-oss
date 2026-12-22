@@ -6,7 +6,7 @@ import { appMarks, type AppMark } from "./navigation.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
 import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
-import { lateOf, madeOf, measuresOf, pathOf, stampedIn, spotsIn, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
+import { lateOf, madeOf, measuresOf, pathOf, stampedIn, spotsIn, standingOf, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
 import { leaves, type RuleLimit, type SavedValue } from "./rule-limits.ts"
 
@@ -60,6 +60,7 @@ export type GeneratedObject = {
   links: GeneratedLink[]
   measures: Measure[]
   path: Path | null
+  standing: string[]
   traces: Trace[]
   detail: DetailSpec
 }
@@ -475,7 +476,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       columns, sort: override?.sort ? { field: override.sort.field, descending: !!override.sort.descending } : null,
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
-      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [],
+      entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, standing: [], traces: [],
       detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [], late: null },
     })
   }
@@ -540,6 +541,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
   for (const object of objects.values()) {
     const property = object.lifecycle?.property ?? stateField(object)
     object.path = pathOf(object.type, property, measured, object.lifecycle?.transitions.flatMap(({ from, to }) => from.map(state => ({ from: state, to }))) ?? [], object.lifecycle?.initial ?? [])
+    object.standing = standingOf(object.type, property, measured).filter(state => object.path?.starts.includes(state))
     object.traces = tracesOf(object.type, property, measured, type => objects.get(type)).filter(trace =>
       [trace.at, trace.by, trace.only?.property ?? "", ...trace.join.map(({ other }) => other)].every(key => !key || objects.get(trace.type)!.fields.some(field => field.key === key && !field.marking)) &&
       trace.join.every(({ own }) => object.fields.some(field => field.key === own && !field.marking)))

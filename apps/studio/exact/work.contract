@@ -137,7 +137,6 @@ shape WorkStep
   effectSummary: string
   outcomes: WorkOutcome[]
   subject: string
-  blocked: bool
   supplied: string
   guarded: bool
 
@@ -1499,7 +1498,7 @@ component WorkOffers
           text (more ? t("Fewer actions") : primary.length == 0 ? t("Choose action") : t("More actions"))
       if more or alternatives.length <= 2
         for step in alternatives key=step.id
-          button class=WorkButton press=pick(step.id) disabled=step.blocked title=(step.blocked ? t("Needs a different person.") : "") aria-label=(step.blocked ? stepLabel(step) + ". " + t("Needs a different person.") : stepLabel(step)) testId=`offer-${step.id}`
+          button class=WorkButton press=pick(step.id) testId=`offer-${step.id}`
             if step.reveal
               image glyph("lock") class=IconControl aria-hidden=true
             text stepLabel(step) overflow-wrap="anywhere"
@@ -1528,7 +1527,7 @@ component RecordHeading
           if reference != ""
             text reference font="type.meta" color="ink.muted" overflow-wrap="anywhere"
         if says != ""
-          text says font="type.stat" color="ink.primary" padding-top="space.sm" overflow-wrap="anywhere" testId="record-says"
+          text says font="type.row" color="ink.primary" padding-top="space.xs" overflow-wrap="anywhere" testId="record-says"
       if lead != ""
         column align-items="flex-end" flex-shrink=0 max-width="50%" testId="record-lead"
           text lead font="type.stat" font-variant-numeric="tabular-nums" direction="ltr" white-space="nowrap"
@@ -1543,9 +1542,9 @@ component RecordActions
     visit: action
     explore: action
   state open = false
-  derive ahead = steps.map(s => s.primary and !s.blocked).includes(true) ? [] : onward
-  derive ready = steps.filter(s => s.primary).concat(steps.filter(s => !s.primary and !s.blocked)).concat(steps.filter(s => !s.primary and s.blocked))
-  derive shown = ready.slice(0, 2 - ahead.length).filter(s => s.primary or !s.blocked)
+  derive ahead = steps.map(s => s.primary).includes(true) ? [] : onward
+  derive ready = steps.filter(s => s.primary).concat(steps.filter(s => !s.primary))
+  derive shown = ready.slice(0, 2 - ahead.length)
   derive rest = ready.slice(shown.length)
   action changed(e: ToggleEvent)
     open = e.newState == "open"
@@ -1558,11 +1557,8 @@ component RecordActions
         button class=WorkPrimary press=visit(next.page, next.record) testId=`onward-${next.id}`
           text next.label overflow-wrap="anywhere"
       for step in shown key=step.id
-        if step.primary and !step.blocked
+        if step.primary
           button class=WorkPrimary press=choose(step.id) testId=`offer-${step.id}`
-            text step.label overflow-wrap="anywhere"
-        else if step.blocked
-          button class=WorkButton disabled=true title=t("Needs a different person.") aria-label=`${step.label}. ${t("Needs a different person.")}` color="ink.muted" testId=`offer-${step.id}`
             text step.label overflow-wrap="anywhere"
         else
           button class=WorkButton press=choose(step.id) testId=`offer-${step.id}`
@@ -1575,11 +1571,8 @@ component RecordActions
           image glyph("more") class=IconControl aria-hidden=true
         column id="record-more" popover="auto" toggle=changed role="menu" aria-label=t("More actions") position-area="block-end span-inline-start" position-try-fallbacks="flip-block" margin="space.xs" margin-inline=0 padding="space.xs" min-width="rule.message" border-radius="radius.well" border-width="space.hair" border-style="solid" border-color="line.border" background-color="surface.raised" box-shadow="shadow.overlay"
           for step in rest key=step.id
-            button class=WorkLink role="menuitem" width="100%" color=(step.blocked ? "ink.muted" : "ink.primary") press=pick(step.id) disabled=step.blocked testId=`offer-${step.id}`
-              column min-width=0
-                text step.label overflow-wrap="anywhere"
-                if step.blocked
-                  text t("Needs a different person.") font="type.meta" color="ink.muted"
+            button class=WorkLink role="menuitem" width="100%" color="ink.primary" press=pick(step.id) testId=`offer-${step.id}`
+              text step.label overflow-wrap="anywhere"
 
 component WorkStageSummary
   props
@@ -1803,7 +1796,7 @@ component WorkRecord
   derive quiet = tab == "overview" and current(info) and info.detail.map(d => d.layers.length > 0).includes(true)
   derive acting = offer != "" and chosenAt == info.stamp and !importing
   derive ladder = current(info) and !failed(info) ? info.detail.map(d => d.layers).flat().filter(l => l.steps.length > 1 and l.steps.map(s => s.state).includes("current")).slice(0, 1) : []
-  derive working = ladder.length > 0 and !importing and (acting or info.offers.filter(o => o.primary and !o.blocked and !o.reveal and !o.recovery).length > 0)
+  derive working = ladder.length > 0 and !importing
   derive tryable = current(info) and !failed(info) and !info.incomplete ? info.offers.filter(o => !o.reveal and !o.recovery and o.field == "") : []
   action resumeForm
     chosenAt = info.stamp
@@ -1932,7 +1925,7 @@ component WorkRecord
                 row gap="space.lg" align-items="center" min-width=0 flex-wrap="wrap" flex=1
                   match first(record.layers)
                     case some(l)
-                      RecordHeading(icon=l.icon, says=(working and l.turn == "decide" ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel)
+                      RecordHeading(icon=l.icon, says=(working and (l.turn == "decide" or (l.turn == "other" and info.offers.filter(o => !o.reveal).length == 0)) ? "" : turnSays(l.turn, l.step)), title=record.title, reference=[l.kind, record.reference].filter(part => part != "").join(" "), status=record.status, tone=record.tone, lead=(["limit", "part"].includes(l.visual) ? "" : l.lead), leadLabel=l.leadLabel)
                     case none
                       WorkRecordLabel(initials=record.initials, title=record.title, reference=record.reference, tone=record.tone, status=record.status, owner=record.owner, sample=false)
                   row gap=9 align-items="center" flex-wrap="wrap" min-width=0
@@ -1978,8 +1971,8 @@ component WorkRecord
                           text t("This action is no longer available.") font="type.row" role="status" flex=1 min-width=160
                           button class=WorkButton press=cancel
                             text t("Close")
-                  else
-                    RecordActions(steps=info.offers.filter(o => !o.reveal), onward=[], tryable=false, choose=choose, visit=visit, explore=nextTab("whatif"))
+                  else if info.offers.filter(o => !o.reveal).length > 0 or ladder.map(l => l.onward).flat().length > 0
+                    RecordActions(steps=info.offers.filter(o => !o.reveal), onward=ladder.map(l => l.onward).flat(), tryable=false, choose=choose, visit=visit, explore=nextTab("whatif"))
               else if acting
                 match first(info.offers.filter(o => o.id == offer))
                   case some(step)

@@ -401,7 +401,7 @@ async function layersOf(model: MemberModel, object: GeneratedObject, row: CellRo
   const last = settled && !acts.kind && !followed(model, object) ? events.find(event => event.to === state && event.by) : undefined
   const outcome = last ? stateWord(object, state) + (/^en(-|$)/i.test(locale) ? " by " : " · ") + last.by : ""
   return { icon: iconOf(model, object), kind: object.type.endsWith(".Record") && object.label === "Record" || row.id.toLowerCase().startsWith(object.label.toLowerCase()) ? "" : object.label, turn: acts.kind || (outcome ? "told" : settled && object.path && visual !== "dates" ? "done" : ""), step: outcome || acts.step, lead: leadText, leadLabel: lead?.label ?? "",
-    ...figured && !locked ? shown : detailFigure(undefined, label, read, () => null), visual, secrets: pair, steps: visual === "steps" || acts.kind === "mine" || acts.kind === "decide" ? steps : [],
+    ...figured && !locked ? shown : detailFigure(undefined, label, read, () => null), visual, secrets: pair, steps: visual === "steps" || !settled ? steps : [],
     dates,
     lines: incoming.lines,
     facts: [...incoming.trend ? [incoming.trend] : [], ...facts.map(({ key, text, kind, ...fact }) => ({ ...fact, id: key, value: text, kind, initials: kind === "person" ? recordInitials(text) : "",
@@ -428,7 +428,7 @@ function onwardOf(model: MemberModel, object: GeneratedObject, row: CellRow, hel
       return !!far && points.some(point => point.action === action.id && point.object === type && point.scope === "record")
         && action.needs.some(need => need.binding === far.name && need.property === statusKey(target) && !need.not)
         && fits(action, { [far.name]: item.values, ...near ? { [near.name]: row.values } : {} })
-        && !separated(action, item, context) && !action.apart.some(place => place.binding === far.name && samePerson(item.values[place.property], context.actor))
+        && !separated(action, target, item, context)
     }).map(action => ({ id: action.id, label: action.label, page, record: item.id }))
   }).slice(0, detailLimits.primary)
 }
@@ -825,9 +825,13 @@ const samePerson = (value: unknown, actor: string) => value === actor || value =
 const owned = (action: GeneratedAction, binding: string, values: Readonly<Record<string, unknown>>, actor: string) =>
   action.mine.every(place => place.binding !== binding || values[place.property] === undefined || samePerson(values[place.property], actor))
 
-function separated(action: GeneratedAction, row: CellRow, context: WorkContext) {
-  return action.separation.some(property => samePerson(row.values[property], context.actor))
+function separated(action: GeneratedAction, object: GeneratedObject, row: CellRow, context: WorkContext) {
+  const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
+  return [...action.separation, ...action.apart.flatMap(place => place.binding === own?.name ? [place.property] : [])].some(property => samePerson(row.values[property], context.actor))
 }
+
+const endsOnly = (action: GeneratedAction | undefined) => !!action && !action.input.length && !action.separation.length && !action.apart.length &&
+  action.bindings.every(binding => binding.mode !== "produce") && action.saved.length === 1
 
 type Dated = { start: string; end: string; action: GeneratedAction | null; startKey: string; endKey: string }
 
@@ -843,11 +847,11 @@ function datedOf(object: GeneratedObject, actions: readonly GeneratedAction[]): 
   return { start, end, action, startKey: action ? asks(action, start) : "", endKey: action && end ? asks(action, end) : "" }
 }
 
-function whenOf(dated: Dated, row: CellRow, offers: readonly Offer[], context: WorkContext): RecordDates {
+function whenOf(dated: Dated, object: GeneratedObject, row: CellRow, offers: readonly Offer[], context: WorkContext): RecordDates {
   const text = (key: string) => key && typeof row.values[key] === "string" ? row.values[key] : ""
   const { action } = dated, offer = action && offers.find(offer => offer.action === action.id)
   return { start: text(dated.start), end: text(dated.end), change: !action ? null : { step: offerId(action), startKey: dated.startKey, endKey: dated.endKey,
-    available: !!offer && !offer.blocked, reason: offer && !offer.blocked ? "" : offer || separated(action, row, context) ? "separation" : "stage" } }
+    available: !!offer, reason: offer ? "" : separated(action, object, row, context) ? "separation" : "stage" } }
 }
 
 const todayOf = (context: WorkContext) => localDayOf(context.clock?.asOf ?? new Date().toISOString())
@@ -919,16 +923,11 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     if (transition && transition.from.length && !transition.from.includes(state)) continue
     const own = action.bindings.find(binding => binding.mode !== "produce" && binding.objectType === object.type)
     if (own && !(fits(action, { [own.name]: row.values }) && owned(action, own.name, row.values, context.actor))) continue
-    if (separated(action, row, context)) {
+    if (separated(action, object, row, context)) {
       waiting.push(action.label)
       continue
     }
     const offer = actionOffer(model, object, action, row, { ...shared, lookup, people: people[action.id] ?? {}, context })
-    if (!offer.optional && action.apart.some(place => place.binding === own?.name && samePerson(row.values[place.property], context.actor))) {
-      waiting.push(action.label)
-      offer.optional = true
-      offer.blocked = true
-    }
     offers.push(offer)
   }
   const tasks = offers.filter(offer => !offer.optional)
@@ -937,12 +936,8 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     const ahead = tasks.filter(offer => actions.some(action => action.id === offer.action && (transitionFor(object, action)?.to === to || action.moves.some(move => move.to === to && action.bindings.some(binding => binding.name === move.binding && binding.objectType === object.type)))))
     if (to && ahead.length === 1) ahead[0]!.primary = true
     else if (tasks.length === 1) tasks[0]!.primary = true
-    else if (!tasks.length) {
-      const held = offers.find(offer => offer.blocked && offer.label === waiting[0])
-      if (held) held.primary = true
-    }
   }
-  const attention = tasks.length > 0 && !finished(object, state)
+  const attention = tasks.some(offer => !(object.standing.includes(state) && endsOnly(actions.find(action => action.id === offer.action)))) && !finished(object, state)
   const amountField = money_(object)
   const amount = amountField && !idle(model, object, amountField, row) ? cellText(amountField, row.values[amountField.key], row.values) : ""
   const facts: Fact[] = object.fields.filter(field => field.key !== object.title).map(field => ({
@@ -968,7 +963,7 @@ function item(model: MemberModel, given: GeneratedObject, row: CellRow, actions:
     attention, open: openLines(model, object, row, rowsOf, todayOf(context)), contributions: state ? { ["state:" + state]: "" } : {}, facts, reveals,
     groups: groupsOf(model, object, row, lookup, headed, context.locale), ...lifecycle ? { lifecycle } : {}, related: relatedOf(model, object, row, lookup),
     lane: state, moves: lifecycle?.transitions ?? [], aside: asideOf(object, row, amountField?.key, todayOf(context), context.locale), icon: goodsOf(object, row), ...followed(model, object) ? doneBy(object, row) : {},
-    ...shared.dated ? { when: whenOf(shared.dated, row, offers, context) } : {},
+    ...shared.dated ? { when: whenOf(shared.dated, object, row, offers, context) } : {},
     layers: () => layersOf(model, object, row, shared.own, actions.find(action => action.id === (tasks.find(offer => offer.primary) ?? tasks[0] ?? offers[0])?.action), turnOf(object, actions, state, tasks, waiting), state, context, rowsOf),
     activity: object.type, ...steps, guarded: object.fields.some(field => !!field.marking), fieldNames: Object.fromEntries(object.fields.map(field => [field.key, field.label])), history: [], offers,
   }
