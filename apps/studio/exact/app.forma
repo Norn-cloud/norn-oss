@@ -154,6 +154,7 @@ icons
   icon.filter = icon(svg "lucide-funnel.svg")
   icon.flows = icon(svg "lucide-workflow.svg")
   icon.globe = icon(svg "lucide-globe.svg")
+  icon.grip = icon(svg "lucide-grip-vertical.svg")
   icon.help = icon(svg "lucide-life-buoy.svg")
   icon.history = icon(svg "lucide-history.svg")
   icon.image = icon(svg "lucide-image.svg")
