@@ -88,9 +88,7 @@ component ReadersLine
   props
     spaceTitle: string
   view
-    row gap="space.sm" align-items="center" min-width=0 flex-shrink=0 padding="8px 20px" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.border" testId="chat-readers"
-      @media (max-width: 819px)
-        padding="8px 16px"
+    row gap="space.sm" align-items="center" min-width=0 flex-shrink=0 padding="space.md space.xl" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.border" testId="chat-readers"
       image glyph("people") class=IconSmall color="ink.muted" aria-hidden=true
       text t("Everyone in {space} can read this.", space=spaceTitle) font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere"
 
@@ -102,15 +100,15 @@ component AttachedCard
   resource writing = exactPage() as shape Writing
   view
     if card.state != "ready"
-      row class=Well gap="space.md" align-items="center" min-width=0 max-width="26rem" padding="10px 12px" testId=tid
+      row class=Well gap="space.md" align-items="center" min-width=0 max-width="26rem" padding="space.md space.lg" testId=tid
         image glyph("lock") class=IconControl color="ink.muted" aria-hidden=true
         text t("You don’t have access to this") font="type.row" color="ink.muted" min-width=0 overflow-wrap="anywhere"
     else
-      button class=Well press=visit(card.page, card.record) display="flex" flex-direction="row" gap="space.md" align-items="center" text-align="start" min-width=0 max-width="26rem" padding="10px 12px" cursor="pointer" color="ink.primary" testId=tid
+      button class=Well press=visit(card.page, card.record) display="flex" flex-direction="row" gap="space.md" align-items="center" text-align="start" min-width=0 max-width="26rem" padding="space.md space.lg" cursor="pointer" color="ink.primary" testId=tid
         :hover
           border-color="line.input"
         :focus-visible
-          outline="2px solid rail.focus" outline-offset=1
+          outline="focus.ring solid rail.focus" outline-offset="space.hair"
         image glyph(card.kind == "page" ? "layers" : "document") class=IconControl color="ink.muted" aria-hidden=true
         column flex=1 min-width=0 gap="space.xs"
           text card.title font="type.strong" overflow-wrap="anywhere"
@@ -161,10 +159,10 @@ component MessageLine
   view
     row gap="space.lg" align-items="flex-start" min-width=0 padding-top=(message.lead ? "space.lg" : "space.xs") testId=`chat-message-${message.number}`
       if message.lead
-        row width=32 height=32 flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color=softColor(message.tone) aria-hidden=true
+        row width="segment.desktop" height="segment.desktop" flex-shrink=0 align-items="center" justify-content="center" border-radius="radius.pill" background-color=softColor(message.tone) aria-hidden=true
           text message.initials font="type.meta" color=tagInk(message.tone)
       else
-        view width=32 flex-shrink=0
+        view width="segment.desktop" flex-shrink=0
       column flex=1 min-width=0 gap="space.xs"
         if message.lead
           row gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0
@@ -174,7 +172,7 @@ component MessageLine
           text t("Message deleted") font="type.row" color="ink.muted"
         else if editing
           column gap="space.md" min-width=0
-            textarea class=TextField rows=3 height="auto" padding=10 value=words input=write aria-label=t("Edit message") testId="chat-edit-words"
+            textarea class=TextField rows=3 height="auto" padding="space.md" value=words input=write aria-label=t("Edit message") testId="chat-edit-words"
             row gap="space.md" flex-wrap="wrap"
               button class=PrimaryAction press=keep disabled=(busy or words.trim() == "") testId="chat-edit-save"
                 text t("Save")
@@ -189,7 +187,7 @@ component MessageLine
             text t("Edited") font="type.meta" color="ink.muted"
           if removing
             row gap="space.md" align-items="center" flex-wrap="wrap" min-width=0
-              text t("Delete this message? It leaves the chat, but the record’s history still keeps it.") font="type.row" flex="1 1 220px" min-width=0
+              text t("Delete this message? It leaves the chat, but the record’s history still keeps it.") font="type.row" flex="1 1 14rem" min-width=0
               button class=PrimaryAction press=drop disabled=busy testId="chat-delete-confirm"
                 text t("Delete")
               button class=PillAction press=stop
@@ -327,31 +325,29 @@ component ChatPage
           HeadOption(menu="chat-menu", id=(info.archived ? "reopen" : "archive"), icon="package", label=(info.archived ? t("Open again") : t("Archive")), note="", chosen=false, busy=busy, pick=choose, tid="chat-archive")
     ReadersLine(spaceTitle=spaceTitle)
     if failed(info)
-      column flex=1 align-items="center" justify-content="center" gap="space.lg" padding=28
+      column flex=1 align-items="center" justify-content="center" gap="space.lg" padding="space.xl"
         text t("Couldn’t load this chat.") role="alert" font="type.stat" text-align="center"
         button class=PillAction press=update
           text t("Try again")
     else if !current(info)
-      column flex=1 padding="20px" min-width=0
+      column flex=1 padding="space.xl" min-width=0
         Skeleton(still=false, tid="chat-loading")
           column gap="space.lg"
             for at in [1, 2, 3] key=`${at}`
               SkeletonLine(size="row", width="60%")
     else if info.state != "ready"
-      column flex=1 align-items="center" justify-content="center" gap="space.lg" padding=28
+      column flex=1 align-items="center" justify-content="center" gap="space.lg" padding="space.xl"
         text t("This chat isn’t available to you.") role="status" font="type.stat" text-align="center"
     else
       if renaming
-        row gap="space.md" align-items="center" flex-wrap="wrap" padding="12px 20px" min-width=0
-          input class=TextField value=title input=retitle submit=rename flex="1 1 200px" aria-label=t("Chat title") testId="chat-title"
+        row gap="space.md" align-items="center" flex-wrap="wrap" padding="space.lg space.xl" min-width=0
+          input class=TextField value=title input=retitle submit=rename flex="1 1 12rem" aria-label=t("Chat title") testId="chat-title"
           button class=PrimaryAction press=rename disabled=(busy or title.trim() == "") testId="chat-title-save"
             text t("Save")
           button class=PillAction press=stopRename
             text t("Cancel")
       scroll flex=1 min-height=0 min-width=0 testId="chat-scroll"
-        column width="100%" max-width="48rem" margin-inline="auto" box-sizing="border-box" padding="20px" min-width=0
-          @media (max-width: 819px)
-            padding="16px"
+        column width="100%" max-width="48rem" margin-inline="auto" box-sizing="border-box" padding="space.xl" min-width=0
           for card in info.about key=card.kind
             column gap="space.sm" min-width=0 padding-bottom="space.lg"
               text t("About") font="type.meta" color="ink.muted"
@@ -359,18 +355,16 @@ component ChatPage
           if info.older
             text t("Older messages aren’t shown here.") font="type.meta" color="ink.muted" text-align="center" testId="chat-older"
           if info.days.length == 0
-            text t("No messages yet. Write the first one.") font="type.row" color="ink.muted" text-align="center" padding="32px 0" role="status"
+            text t("No messages yet. Write the first one.") font="type.row" color="ink.muted" text-align="center" padding="space.xl 0" role="status"
           for day in info.days key=day.id
             row gap="space.lg" align-items="center" min-width=0 padding-top="space.xl" role="heading" aria-level=2
-              view flex=1 height=1 background-color="line.hairline" aria-hidden=true
+              view flex=1 height="space.hair" background-color="line.hairline" aria-hidden=true
               text day.label font="type.meta" color="ink.muted" text-align="center"
-              view flex=1 height=1 background-color="line.hairline" aria-hidden=true
+              view flex=1 height="space.hair" background-color="line.hairline" aria-hidden=true
             for message in day.messages key=message.id
               MessageLine(message=message, canChange=(info.canWrite and !info.archived), busy=busy, save=save, remove=remove, visit=visit)
-          view id="chat-end" height=8
-      column flex-shrink=0 width="100%" max-width="48rem" margin-inline="auto" box-sizing="border-box" gap="space.md" padding="8px 20px 20px" min-width=0
-        @media (max-width: 819px)
-          padding="8px 16px calc(16px + env(safe-area-inset-bottom))"
+          view id="chat-end" height="space.md"
+      column flex-shrink=0 width="100%" max-width="48rem" margin-inline="auto" box-sizing="border-box" gap="space.md" padding="space.md space.xl space.xl" min-width=0
         if shownFor == chatId and info.last > reached
           button class=PillAction press=toEnd align-self="center" testId="chat-new"
             text t("New messages")
@@ -379,7 +373,7 @@ component ChatPage
         if info.archived
           text t("This chat is archived. You can read it, but not write in it.") font="type.row" color="ink.muted" text-align="center" role="status"
         else if info.canWrite
-          column gap="space.md" min-width=0 padding=8 border-width=1 border-style="solid" border-color="line.input" border-radius="radius.card" background-color="surface.island"
+          column gap="space.md" min-width=0 padding="space.md" border-width="space.hair" border-style="solid" border-color="line.input" border-radius="radius.card" background-color="surface.island"
             if page != ""
               row gap="space.sm" align-items="center" min-width=0
                 if current(attached)
@@ -388,9 +382,9 @@ component ChatPage
                 else
                   text t("Loading…") font="type.meta" color="ink.muted"
                 HeadButton(icon="close", label=t("Remove attachment"), on=false, busy=busy, press=detach, tid="chat-detach")
-            textarea id="chat-words" value=words input=write key=typed rows=2 direction=(words.trim() == "" ? writing.dir : labelDirection(words)) disabled=pending(posted) aria-label=t("Write a message") placeholder=t("Write a message") font="type.row" color="ink.primary" background-color="transparent" border-width=0 outline="none" padding="6px 8px" min-width=0 resize="none" testId="chat-words"
+            textarea id="chat-words" value=words input=write key=typed rows=2 direction=(words.trim() == "" ? writing.dir : labelDirection(words)) disabled=pending(posted) aria-label=t("Write a message") placeholder=t("Write a message") font="type.row" color="ink.primary" background-color="transparent" border-width=0 outline="none" padding="space.sm space.md" min-width=0 resize="none" testId="chat-words"
               @media (max-width: 819px)
-                font-size=16
+                font-size="1rem"
             row gap="space.sm" align-items="center" min-width=0
               HeadMenu(icon="link", title="", note="", label=t("Attach"), on=(page != ""), tid="chat-attach")
                 if last.record != ""
@@ -440,7 +434,7 @@ component NewChat
   view
     PageHead(title=t("New chat"), note="", level=1, testing=testing, manageTest=manageTest)
     ReadersLine(spaceTitle=spaceTitle)
-    column flex=1 width="100%" max-width="32rem" margin-inline="auto" box-sizing="border-box" gap="space.xl" padding="32px 20px" min-width=0
+    column flex=1 width="100%" max-width="32rem" margin-inline="auto" box-sizing="border-box" gap="space.xl" padding="space.xl" min-width=0
       if about.record != ""
         column gap="space.sm" min-width=0
           text t("About") font="type.meta" color="ink.muted"
@@ -479,17 +473,17 @@ component ChatsPage
         HeadButton(icon="plus", label=t("New chat"), on=false, busy=false, press=create, tid="chats-new")
     ReadersLine(spaceTitle=spaceTitle)
     if failed(all)
-      column flex=1 align-items="center" justify-content="center" gap="space.lg" padding=28
+      column flex=1 align-items="center" justify-content="center" gap="space.lg" padding="space.xl"
         text t("Couldn’t load the chats.") role="alert" font="type.stat" text-align="center"
         button class=PillAction press=update
           text t("Try again")
     else
       scroll flex=1 min-height=0 min-width=0
-        column width="100%" max-width="48rem" margin-inline="auto" box-sizing="border-box" padding="12px" min-width=0
+        column width="100%" max-width="48rem" margin-inline="auto" box-sizing="border-box" padding="space.lg" min-width=0
           if current(all) and all.rows.length == 0
-            text t("No chats yet.") font="type.row" color="ink.muted" text-align="center" padding="32px 0" role="status"
+            text t("No chats yet.") font="type.row" color="ink.muted" text-align="center" padding="space.xl 0" role="status"
           for chat in all.rows key=chat.id
-            button class=RailView press=open(chat.id) height="auto" min-height="rail.row" padding="10px 12px" testId=`chats-${chat.id}`
+            button class=RailView press=open(chat.id) height="auto" min-height="rail.row" padding="space.md space.lg" testId=`chats-${chat.id}`
               column flex=1 min-width=0 gap="space.xs" align-items="flex-start"
                 text chat.title font="type.strong" text-align="start" overflow-wrap="anywhere"
                 text (chat.archived ? t("Archived") : chat.lastSender == "" ? t("No messages yet") : chat.lastSender) font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
