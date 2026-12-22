@@ -5,10 +5,10 @@ import { displayText } from "./record-surface.ts"
 type Rule = { sourceFields: string[]; transform: string }
 type Change = {
   version:number; commit:number; logicalTime:number; fields:string[]
-  report?: {source:string; mapping:string; rules:Map<string,Rule>}
+  report?: {source:string; system:string; record:string; version:string; mapping:string; rules:Map<string,Rule>}
 }
 type Day = {day:string; fields:string[]}
-type History = {versions:Change[]; truncated:boolean; days?:Day[]}
+export type History = {versions:Change[]; truncated:boolean; days?:Day[]}
 
 const record = (value:unknown):value is Record<string,unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 const natural = (value:unknown):value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0
@@ -50,7 +50,7 @@ function change(raw:unknown):Change {
   }
   if (!rules.size) throw Error("Empty reported source")
   const {system,record:id} = reported.sourceRecordRef
-  return {...details,report:{source:system+" · "+id+" · "+reported.sourceVersion,mapping:reported.mappingVersion,rules}}
+  return {...details,report:{source:system+" · "+id+" · "+reported.sourceVersion,system,record:id,version:reported.sourceVersion,mapping:reported.mappingVersion,rules}}
 }
 
 export async function recordHistory(send:Parameters<typeof workspace>[0], type:string, id:string, pin:string,
@@ -62,6 +62,12 @@ export async function recordHistory(send:Parameters<typeof workspace>[0], type:s
   const doc:unknown = JSON.parse(await request(path,{
     headers:{"x-norn-expected-org":active.org,"x-norn-expected-env":active.env},
   }))
+  const history = readHistory(doc,type,id,version)
+  await confirm()
+  return history
+}
+
+export function readHistory(doc:unknown, type:string, id:string, version:number):History {
   if (record(doc) && doc.partial === true && doc.objectType === type && doc.id === id && Array.isArray(doc.versions) &&
       !doc.versions.length && Array.isArray(doc.days) && doc.days.length <= 32 && typeof doc.truncated === "boolean") {
     const days = doc.days.map((entry:unknown):Day => {
@@ -71,7 +77,6 @@ export async function recordHistory(send:Parameters<typeof workspace>[0], type:s
       return {day:entry.day,fields:entry.changedProperties}
     })
     if (!descending(days.map(({day})=>day))) throw Error("Invalid field changes")
-    await confirm()
     return {versions:[],truncated:doc.truncated,days}
   }
   if (!record(doc) || doc.objectType !== type || doc.id !== id || !Array.isArray(doc.versions) ||
@@ -79,7 +84,6 @@ export async function recordHistory(send:Parameters<typeof workspace>[0], type:s
     throw Error("Record history changed")
   const versions = doc.versions.map(change)
   if (versions.some(row=>row.version > version) || !descending(versions.map(row=>row.version))) throw Error("Record history changed")
-  await confirm()
   return {versions,truncated:doc.truncated}
 }
 
