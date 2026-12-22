@@ -256,6 +256,7 @@ pub fn project_scope_conflict(
 pub enum AccessFinding {
     UnusableGrant,
     ReadsEveryRecord,
+    UncheckedLink,
 }
 
 pub fn project_access_report(

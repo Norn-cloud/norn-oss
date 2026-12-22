@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use norn_cell::Model;
-use norn_ir::ArtifactEnvelope;
 use norn_ir::access::{AccessCondition, AccessRule};
+use norn_ir::v2::core::RulePayloadV3;
+use norn_ir::{ArtifactEnvelope, ArtifactKind};
 use norn_kernel::authz::ScopeKey;
+use serde::Deserialize as _;
+use serde_json::Value;
 
 use super::actions;
 use crate::authz::ReadCapability;
@@ -43,10 +46,26 @@ pub(crate) fn access_report(
     };
     let grants = probe.unusable_grants(&actions::unconfined_rules(model, artifacts));
     let reads = probe.reads_of_every_record(artifacts);
+    let links = probe.unchecked_links(artifacts)?;
     let named = |finding, found: Vec<String>| found.into_iter().map(move |text| (finding, text));
     Ok(named(AccessFinding::UnusableGrant, grants)
         .chain(named(AccessFinding::ReadsEveryRecord, reads))
+        .chain(named(AccessFinding::UncheckedLink, links))
         .collect())
+}
+
+fn core_rules(value: &Value, found: &mut Vec<RulePayloadV3>) -> Result<(), String> {
+    match value {
+        Value::Object(fields)
+            if fields.contains_key("ruleVersion") && fields.contains_key("program") =>
+        {
+            found.push(RulePayloadV3::deserialize(value).map_err(|error| error.to_string())?);
+            Ok(())
+        }
+        Value::Object(fields) => fields.values().try_for_each(|item| core_rules(item, found)),
+        Value::Array(items) => items.iter().try_for_each(|item| core_rules(item, found)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
+    }
 }
 
 fn listed<'a>(items: impl IntoIterator<Item = &'a str>, joint: &str) -> String {
@@ -112,6 +131,61 @@ impl Probe<'_> {
 
     fn within(&self, object_type: &str, ancestor: &str) -> bool {
         object_type == ancestor || self.model.is_a(object_type, ancestor)
+    }
+
+    fn link_target(&self, source: &str, link: &str) -> Option<&str> {
+        self.model
+            .object_types()
+            .filter(|object| self.within(source, object.name.as_str()))
+            .flat_map(|object| &object.links)
+            .find(|found| found.id.as_str() == link)
+            .map(|found| found.target.as_str())
+    }
+
+    fn is_limited(&self, target: &str) -> bool {
+        self.model.object_types().any(|object| {
+            let object = object.name.as_str();
+            self.within(object, target) && self.reads.is_caller_scoped(object)
+        })
+    }
+
+    fn unchecked_links(&self, artifacts: &[ArtifactEnvelope]) -> Result<Vec<String>, String> {
+        let mut found = Vec::new();
+        for artifact in artifacts {
+            if !matches!(
+                artifact.kind(),
+                ArtifactKind::Action | ArtifactKind::Entity | ArtifactKind::Law
+            ) {
+                continue;
+            }
+            let payload = serde_json::to_value(artifact.payload.to_json_value())
+                .map_err(|error| error.to_string())?;
+            let mut rules = Vec::new();
+            core_rules(&payload, &mut rules)
+                .map_err(|error| format!("{}: {error}", artifact.artifact_id))?;
+            for rule in &rules {
+                for path in rule.program.read_paths() {
+                    let mut at = rule
+                        .slice
+                        .iter()
+                        .find(|entry| entry.name == path.alias)
+                        .map(|entry| entry.object_type.as_str());
+                    for hop in &path.hops {
+                        at = at.and_then(|source| self.link_target(source, hop.as_str()));
+                        let Some(target) = at.filter(|target| self.is_limited(target)) else {
+                            continue;
+                        };
+                        found.push(format!(
+                            "rule {} of {} follows link {:?} into {target}, whose records are limited for some roles, and does not check that the caller can read that record. Its result can show something about a record the caller cannot see",
+                            rule.rule_id,
+                            artifact.artifact_id,
+                            hop.as_str()
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(found)
     }
 
     fn sees_every(&self, role: &str, object_type: &str) -> bool {

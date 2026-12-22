@@ -197,6 +197,11 @@ fn access_warnings(
                 message,
                 "Keep it if the role should see everything, or give the role a read rule with a condition.",
             ),
+            AccessFinding::UncheckedLink => warning(
+                "access.unchecked_link",
+                message,
+                "Copy the value onto the record itself, or keep the rule if its result may be known.",
+            ),
         })
         .collect()
 }
@@ -567,10 +572,17 @@ mod tests {
     }
 
     #[test]
-    fn unusable_grants_and_wide_reads_are_reported_and_admitted() -> Result<(), String> {
-        let source = include_str!("../tests/fixtures/v2/scoped.ts");
+    fn access_warnings_are_reported_and_admitted() -> Result<(), String> {
+        let source = format!(
+            "{}{}",
+            include_str!("../tests/fixtures/v2/scoped.ts"),
+            r#"
+export const Slip = Norn.object(floor, { name: "Slip", implements: ["core.Process"], properties: { settled: T.bool() }, links: { expense: T.link(Expense, "one") } })
+export const settle = Norn.action(floor, { id: "settle", pins: { slip: Slip }, decide: ctx => ({ write: { slip: { settled: ctx.slip.expense.approved } } }) })
+"#
+        );
         let artifacts =
-            fixture_envelopes("scoped.ts", source).map_err(|error| error.to_string())?;
+            fixture_envelopes("scoped.ts", &source).map_err(|error| error.to_string())?;
         let (report, admitted) = foundation_check(&artifacts)?;
         assert!(admitted, "{report}");
         let report: serde_json::Value =
@@ -589,6 +601,11 @@ mod tests {
         assert!(
             matches!(unusable[..], [only] if only.contains("role \"approver\"") && only.contains("floor.approve")),
             "{unusable:?}"
+        );
+        let linked = messages("access.unchecked_link");
+        assert!(
+            matches!(linked[..], [only] if only.contains("floor.settle") && only.contains("into floor.Expense")),
+            "{linked:?}"
         );
         let wide: BTreeSet<String> = messages("access.reads_every_record")
             .into_iter()
