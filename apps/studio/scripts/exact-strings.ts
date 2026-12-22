@@ -1480,8 +1480,6 @@ export const messages = {
   "Sees no apps": "لا يرى أي تطبيق",
   "Sees these apps: {list}": "يرى هذه التطبيقات: {list}",
   "Through the group {list}": "من خلال المجموعة {list}",
-  "Added in this draft": "أُضيف في هذه المسودة",
-  "Removed in this draft": "أُزيل في هذه المسودة",
   "Remove {role}": "إزالة {role}",
   "Give {role}": "منح {role}",
   "Give": "منح",
