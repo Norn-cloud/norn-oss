@@ -40,7 +40,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   run:
-    name: ${{ inputs.task || 'warm' }}
+    name: ${{ inputs.task || format('warm {0}', matrix.warm) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        warm: ${{ fromJSON(inputs.task && '["no"]' || '["check","release"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -254,12 +258,11 @@ jobs:
         if: ${{ contains(fromJSON('["warm","rust-check","binaries"]'), inputs.task || 'warm') }}
         run: |
           set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL &
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
-          wait
       - name: Restore checked Rust dependencies
         id: rust
-        if: ${{ contains(fromJSON('["warm","rust-check"]'), inputs.task || 'warm') }}
+        if: ${{ inputs.task == 'rust-check' || matrix.warm == 'check' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -285,18 +288,18 @@ jobs:
           echo "Checking ${scope[*]}"
           bun scripts/ci/task-env.ts clippy native --locked --keep-going "${scope[@]}" --all-targets
       - name: Check every crate for the shared cache
-        if: ${{ !inputs.task && steps.rust.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.warm == 'check' && steps.rust.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           (cd tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile) > /dev/null
           bun scripts/ci/task-env.ts clippy native --locked --workspace --all-targets
-          cargo metadata --no-deps --format-version 1 --locked |
-            jq -r '.packages[].targets[].name' | tr - _ | sort -u |
-            while read -r name; do find target/debug/deps target/debug/.fingerprint -maxdepth 1 \( -name "$name-*" -o -name "lib$name-*" -o -name "${name//_/-}-*" \) -exec rm -rf {} +; done
+          cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[].name' |
+            while read -r name; do rm -rf "target/debug/build/$name"; done
           rm -rf target/debug/incremental target/debug/examples
+          [[ -d target/debug/build ]]
           du -sh target
       - name: Save checked Rust dependencies
-        if: ${{ !inputs.task && steps.rust.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.warm == 'check' && steps.rust.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -304,6 +307,40 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
           key: ${{ steps.rust.outputs.cache-primary-key }}
+
+      - name: Restore release dependencies
+        id: release
+        if: ${{ inputs.task == 'binaries' || matrix.warm == 'release' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/release
+            crates/norn-cell-rivet/target/release
+          key: branch-release-1.100.0-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/**', 'crates/norn-cell-rivet/Cargo.lock', 'crates/norn-cell-rivet/Cargo.toml') }}
+          restore-keys: branch-release-1.100.0-
+      - name: Build the release dependencies for the shared cache
+        if: ${{ matrix.warm == 'release' && steps.release.outputs.cache-hit != 'true' }}
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p norn-cli --bin norn
+          (cd crates/norn-cell-rivet && cargo build --locked --release --bin norn-cell-rivet)
+          names=$(for dir in . crates/norn-cell-rivet; do (cd "$dir" && cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[].name'); done | sort -u)
+          for build in target/release/build crates/norn-cell-rivet/target/release/build; do
+            [[ -d $build ]]
+            while read -r name; do rm -rf "${build:?}/$name"; done <<< "$names"
+          done
+          find target/release crates/norn-cell-rivet/target/release -maxdepth 1 -type f -delete
+          du -sh target crates/norn-cell-rivet/target
+      - name: Save release dependencies
+        if: ${{ matrix.warm == 'release' && steps.release.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/release
+            crates/norn-cell-rivet/target/release
+          key: ${{ steps.release.outputs.cache-primary-key }}
 
       - name: Build the CLI and cell host
         if: ${{ inputs.task == 'binaries' }}
