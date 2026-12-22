@@ -17,10 +17,10 @@ export type Place = "ours" | "named"
 type Visit = (text: string, place: Place) => string
 
 const structural = new Set(["Domain", "Object", "Field", "Properties", "section", "Matched", "Changed"])
-const naming = new Set(["label", "name", "title", "plural", "app", "space", "key", "text", "message", "reason", "description", "titles", "objectName"])
+const naming = new Set(["label", "name", "title", "plural", "app", "space", "key", "column", "keyColumn", "field", "text", "message", "reason", "description", "titles", "objectName"])
 const fixed = new Set(["status", "op", "kind"])
 const staged = new Set(["from", "to", "initial", "stage"])
-const inputKey = /^(?:try\.|in_|id_|expect_|message[./]|bind\/|person\/)/
+const inputKey = /^(?:try\.|in_|id_|out_|column\d|expect_|message[./]|bind\/|person\/)/
 
 const entries = (rows: Entry[], visit: Visit, detail: Place = "named") => rows.map(row => ({
   ...row, label: visit(row.label, "named"), detail: row.tag === "Field" ? row.detail : visit(row.detail, detail),

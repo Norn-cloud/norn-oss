@@ -70,7 +70,7 @@ export function phraseBook(table: Table) {
     const formed = shaped(text, words)
     if (formed !== undefined) return formed
     if (/^\+ (?!\d)/.test(text)) return "+ " + say(text.slice(2), words)
-    for (const separator of [" · ", " → ", " / "]) if (apart(text, separator).length > 1) return split(text, separator, part => say(part, words))
+    for (const separator of [" · ", " → ", " / "]) if (apart(text, separator).length > 1) return split(text, separator, part => say(part, { ...words, ours: false }))
     const sentences = text.split(/(?<=\.) (?=[A-Z“])/)
     for (let end = sentences.length - 1; end > 0; end--) {
       const lead = sentences.slice(0, end).join(" "), told = word(lead, words) ?? shaped(lead, words)
