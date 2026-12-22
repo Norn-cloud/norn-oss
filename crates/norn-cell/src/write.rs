@@ -1167,10 +1167,8 @@ impl<'a, E: SqlEngine> Writer<'a, E> {
         if has_marking_snapshot(self.conn, self.world, ty, key, v_sql, current)? {
             return Ok(true);
         }
-        Ok(self
-            .reader()
-            .effective_markings(self.world, ty, key, (!current).then_some(ver))?
-            .is_some())
+        self.reader()
+            .has_stored_markings(self.world, ty, key, (!current).then_some(ver))
     }
 
     fn write_marking_slot(

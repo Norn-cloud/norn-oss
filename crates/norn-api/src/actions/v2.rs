@@ -32,6 +32,28 @@ use crate::scope::CellScope;
 
 pub const ROUTE_PREFIX: &str = "/v2/actions/";
 const TOKEN_TTL_MS: u64 = 60_000;
+const RESUBMITTED: &[&str] = &["input", "object", "claimDeltaDigest", "derivedValues"];
+
+fn resubmits(call: &ActionCallRecord, msg: &ActionMsg) -> bool {
+    let mut fields = call.input.clone();
+    let same_ids = match fields.remove("ids") {
+        None => true,
+        Some(ids) => ids.as_object().is_some_and(|ids| {
+            ids.len() == msg.ids.len()
+                && ids
+                    .iter()
+                    .all(|(name, id)| id.as_str() == msg.ids.get(name).map(String::as_str))
+        }),
+    };
+    let same_input = match fields
+        .get("input")
+        .and_then(norn_ir::RuntimeValue::as_object)
+    {
+        Some(input) if fields.len() == 1 => *input == msg.input,
+        Some(_) | None => fields == msg.input,
+    };
+    same_ids && (same_input || call.input == msg.input)
+}
 
 fn original_receipt<E: SqlEngine>(
     store: &norn_cell::HostStore<E>,
@@ -783,13 +805,15 @@ impl HostedCell {
             format!("{}/{}", msg.action_id, msg.idempotency_key),
         );
         let recorded = cell.load(&record).ok()?.values;
-        let actor = recorded
+        let own = recorded
             .as_ref()
             .and_then(ActionCallRecord::from_values)
-            .map(|call| call.actor);
-        if actor.as_ref() == Some(&caller.principal.subject)
-            || (recorded.is_some() && readable(&record))
-        {
+            .filter(|call| call.actor == caller.principal.subject);
+        let echoed = own
+            .as_ref()
+            .filter(|call| resubmits(call, msg))
+            .map(|_| record.clone());
+        if own.is_some() || (recorded.is_some() && readable(&record)) {
             keys.push(record);
         }
         let reader = cell.owner().read();
@@ -831,6 +855,10 @@ impl HostedCell {
                 let mut out = BTreeMap::from([(String::new(), occurrence.clone())]);
                 for &prop in properties {
                     let mut labels = occurrence.clone();
+                    if echoed.as_ref() == Some(key) && RESUBMITTED.contains(&prop) {
+                        out.insert(prop.to_owned(), labels);
+                        continue;
+                    }
                     match snap.get(prop) {
                         Some(m) => labels.extend(m.iter().cloned()),
                         None => {

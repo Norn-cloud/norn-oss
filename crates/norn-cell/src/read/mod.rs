@@ -26,6 +26,7 @@ mod links;
 mod markings_batch;
 mod objects;
 mod queue;
+mod saved_input;
 
 #[cfg(test)]
 pub(crate) use batch::RECORD_READ_EVIDENCE_BYTES;
@@ -40,10 +41,10 @@ pub use objects::ObjectRecord;
 pub use queue::{PendingCommand, PendingObservation, PendingTimer, RunRecord, classify};
 
 #[derive(Debug, Clone)]
-pub struct ClassifiedRecord<'r> {
+pub struct ClassifiedRecord<'r, M = BTreeMap<String, Vec<String>>> {
     pub record: &'r ObjectRecord,
     pub held: bool,
-    pub markings: Option<BTreeMap<String, Vec<String>>>,
+    pub markings: Option<M>,
     pub(crate) occurrence: BTreeSet<String>,
 }
 

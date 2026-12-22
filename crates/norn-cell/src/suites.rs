@@ -23,6 +23,8 @@ mod reactive_query;
 mod recovery;
 #[path = "../tests/restore.rs"]
 mod restore;
+#[path = "../tests/saved_input.rs"]
+mod saved_input;
 #[path = "../tests/sql_engine.rs"]
 mod sql_engine;
 #[path = "../tests/transparency.rs"]

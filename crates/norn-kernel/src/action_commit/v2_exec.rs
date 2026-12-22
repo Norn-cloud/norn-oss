@@ -53,12 +53,18 @@ mod transitions;
 #[path = "v2_values.rs"]
 pub(crate) mod values;
 
+#[path = "v2_saved_input.rs"]
+mod saved_input;
+
 use bind::{Gate, claims, inputs, produced_links, record, resolve_clearance, shape, split_input};
 pub use bind::{claim_key, legacy_family_claim_keys};
 use rules::{
     ActionExt, LinkLog, RefusalDecl, Rule, Snapshot, View, admit, liveness_path, summarize,
 };
 pub use rules::{V2Lifecycle, V2NoOverlap, V2Policy, V2Setting, V2Transition};
+pub use saved_input::{
+    SavedInputFlow, SavedInputPolicy, SavedProtection, SavedSources, saved_call_protections,
+};
 use transitions::{authorized, transitions};
 use values::{decode, runtime};
 

@@ -32,6 +32,7 @@ use super::{BootFailure, boot_durable_cell, local_scope};
 
 mod guest;
 mod keyed_view;
+mod saved_input;
 
 const ISSUER: &str = "https://studio.test";
 const Q_DEV: &str = "orgId=org_demo&environmentId=dev";

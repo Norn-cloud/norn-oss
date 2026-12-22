@@ -1,0 +1,136 @@
+use std::collections::BTreeSet;
+
+use norn_ir::{ArtifactEnvelope, ObjectTypeName};
+use norn_kernel::action_commit::v2_exec::{
+    SavedInputPolicy, SavedProtection, saved_call_protections,
+};
+use norn_kernel::{ActionCallRecord, FactKey};
+use serde_json::{Value, json};
+
+type Res = Result<(), Box<dyn std::error::Error>>;
+
+const ITEM: &str = "shop.Item";
+
+fn artifact(kind: &str, id: &str, payload: &Value) -> Value {
+    json!({
+        "irVersion": "0.1", "artifactId": id, "kind": kind, "namespace": "shop", "name": id,
+        "version": "1.0.0", "lifecycle": "active", "scope": {}, "dependencies": [],
+        "provenance": {"source": "system"}, "payload": payload
+    })
+}
+
+fn policy(
+    op: &Value,
+    clause: Option<&str>,
+) -> Result<SavedInputPolicy, Box<dyn std::error::Error>> {
+    let ty = json!({"kind": "text", "maxBytes": 40});
+    let mut extension = json!({"refusals": [], "action": {
+        "contract": {"actionId": "shop.add", "actionVersion": "2", "bindings": [
+            {"mode": "produce", "name": "item", "objectType": ITEM}
+        ]},
+        "inputSchema": {"value": ty},
+        "scope": ["org", "environment"],
+        "writes": [{"binding": "item", "objectType": ITEM, "property": "price", "rule": {
+            "ruleId": "shop.add.write.item.price", "ruleVersion": "3",
+            "params": {"value": ty}, "output": ty,
+            "program": {
+                "params": [{"name": "value", "ty": ty}],
+                "body": {"result": 1, "lets": [
+                    {"id": 0, "ty": ty, "op": {"kind": "param", "param": 0}},
+                    {"id": 1, "ty": ty, "op": op}
+                ]}
+            }
+        }}]
+    }});
+    if let Some(clause) = clause {
+        extension
+            .as_object_mut()
+            .ok_or("extension")?
+            .insert(clause.to_owned(), json!([]));
+    }
+    let artifacts: Vec<ArtifactEnvelope> = serde_json::from_value(json!([
+        artifact(
+            "entity",
+            "shop.Item.entity",
+            &json!({"entityVersion": "2.0", "objectType": {
+                "name": ITEM, "properties": [
+                    {"id": "price", "type": {"kind": "text"}, "markings": ["shop.secret"]}
+                ]
+            }})
+        ),
+        artifact(
+            "action",
+            "shop.add.action",
+            &json!({
+                "actionId": "shop.add", "idempotent": false, "ledgered": true,
+                "inputSchema": {"type": "object"}, "outputSchema": {"type": "object"},
+                "scopeRequired": ["orgId"],
+                "writes": [{"change": "created", "entityKind": ITEM}],
+                "extensions": {"norn.v2/1.0.0": extension}
+            })
+        ),
+    ]))?;
+    Ok(SavedInputPolicy::from_artifacts(&artifacts)?)
+}
+
+fn record(input: &Value) -> Result<ActionCallRecord, serde_json::Error> {
+    serde_json::from_value(json!({
+        "actionId": "shop.add", "object": {"objectType": ITEM, "key": "i1"}, "input": input,
+        "actor": "clerk", "turn": "t1", "transition": "shop.add", "from": "", "to": ""
+    }))
+}
+
+#[test]
+fn an_input_is_traced_only_through_value_preserving_steps() -> Res {
+    let enveloped = json!({"ids": {"item": "i1"}, "input": {"value": "a"}});
+    let flat = json!({"value": "a"});
+    let foreign = json!({"ids": {"item": "i1"}, "input": {"other": "a"}});
+    let trim = json!({"kind": "un", "fun": "trim", "arg": 0});
+    let join = json!({"kind": "bin", "fun": "add", "lhs": 0, "rhs": 0});
+    for (op, clause, input, traced) in [
+        (&trim, None, &enveloped, true),
+        (&trim, None, &flat, true),
+        (&trim, None, &foreign, false),
+        (&trim, Some("quantityEffects"), &enveloped, false),
+        (&trim, Some("unheardOf"), &enveloped, false),
+        (&join, None, &enveloped, false),
+    ] {
+        let policy = policy(op, clause)?;
+        let found = saved_call_protections(&record(input)?, policy.flow("shop.add"));
+        let Some(SavedProtection::Inherited(sources)) = found.get("input") else {
+            return Err(format!("{op} {input}").into());
+        };
+        let item = ObjectTypeName(ITEM.to_owned());
+        assert_eq!(sources.rows, BTreeSet::from([FactKey::new(ITEM, "i1")]));
+        assert_eq!(sources.types.is_empty(), traced, "{op} {clause:?} {input}");
+        assert_eq!(sources.types.contains(&item), !traced);
+        if traced {
+            assert_eq!(sources.fields, BTreeSet::from([(item, "price".to_owned())]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_undeclared_action_or_binding_is_unknown() -> Res {
+    let policy = policy(&json!({"kind": "un", "fun": "trim", "arg": 0}), None)?;
+    let known = record(&json!({"ids": {"item": "i1"}, "input": {"value": "a"}}))?;
+    let stray = record(&json!({"ids": {"elsewhere": "i1"}, "input": {"value": "a"}}))?;
+    assert!(policy.flow("shop.remove").is_none());
+    for found in [
+        saved_call_protections(&known, None),
+        saved_call_protections(&stray, policy.flow("shop.add")),
+    ] {
+        assert_eq!(found.get("input"), Some(&SavedProtection::Unknown));
+        assert_eq!(found.get("actor"), Some(&SavedProtection::Public));
+    }
+    Ok(())
+}
+
+#[test]
+fn every_stored_property_has_a_decision() -> Res {
+    let found = saved_call_protections(&record(&json!({}))?, None);
+    let stored = record(&json!({}))?.to_values();
+    assert!(stored.keys().all(|name| found.contains_key(name.as_str())));
+    Ok(())
+}
