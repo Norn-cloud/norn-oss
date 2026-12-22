@@ -5,7 +5,7 @@ import type { WorkEffect } from "./work-items.ts"
 import { labelWords, pickText, sameLanguage, wordLocales, type Words } from "./generated-labels.ts"
 import { personEvidence } from "./generated-people.ts"
 import { inputEvidence, type InputEvidence, type Need, type Place, type Written } from "./generated-inputs.ts"
-import { madeOf, measuresOf, pathOf, stampedIn, spotsIn, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
+import { lateOf, madeOf, measuresOf, pathOf, stampedIn, spotsIn, tracesOf, trendOf, type Measure, type Path, type Trace } from "./generated-measures.ts"
 import { detailLimits, signOf, type DetailSpec } from "./generated-detail.ts"
 import { leaves, type RuleLimit, type SavedValue } from "./rule-limits.ts"
 
@@ -423,7 +423,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
       dated: datedColumns(fields, columns),
       primary: override?.primary ?? "", icon: override?.icon ?? "", sign: signOf(local(type), label), desk: override?.desk ?? "", group: word("group:" + type) ?? "", consumption: text(object.consumption),
       entry: override?.entry ? { field: override.entry.field, value: override.entry.value } : null, lifecycle, links, measures: [], path: null, traces: [],
-      detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [] },
+      detail: { lead: override?.detail?.lead ?? "", visual: override?.detail?.visual ?? "", facts: [...override?.detail?.facts ?? []], icons: { ...override?.detail?.icons }, trend: override?.detail?.trend ?? null, made: [], stamped: [], late: null },
     })
   }
   for (const log of objects.values()) {
@@ -495,6 +495,7 @@ export function projectModel(artifacts: readonly unknown[], spec?: AppletSpec[])
     const open = (keep: (field: GeneratedField) => boolean) => new Set(object.fields.filter(field => !field.marking && keep(field)).map(field => field.key))
     object.detail.made = madeOf(object.type, object.measures, measured)
     object.detail.stamped = stampedIn(object.type, measured)
+    object.detail.late = lateOf(object.type, measured, key => object.fields.some(field => field.key === key && !field.marking && plain(field.type).kind === "date"))
     object.detail.trend ??= trendOf(object.type, object.measures, measured, open(field => !!field.money),
       open(field => plain(field.type).kind === "text" && !field.person && !field.technical && field.key !== object.title && !object.keys.flat().includes(field.key) && !/^(id|code)$/.test(field.key)))
   }

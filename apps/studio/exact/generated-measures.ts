@@ -1,5 +1,5 @@
 import { programOf } from "./generated-people.ts"
-import type { ActionEvidence } from "./generated-inputs.ts"
+import type { ActionEvidence, Late } from "./generated-inputs.ts"
 import { leaves } from "./rule-limits.ts"
 
 const dict = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
@@ -67,6 +67,9 @@ export type Trend = { field: string; by: string }
 
 export const stampedIn = (type: string, actions: readonly MeasuredAction[]) => [...new Set(actions.flatMap(action => action.evidence.writes.flatMap(item =>
   item.type === type && item.slot?.kind === "input" && clock.includes(item.slot.key) ? [item.property] : [])))]
+
+export const lateOf = (type: string, actions: readonly MeasuredAction[], dated: (property: string) => boolean): Late | null =>
+  actions.flatMap(action => action.evidence.lates).find(item => item.type === type && [item.done, item.due].every(dated)) ?? null
 
 export const madeOf = (type: string, measures: readonly Measure[], actions: readonly MeasuredAction[]) => [...new Set(actions.flatMap(({ evidence }) => evidence.limits.flatMap(limit =>
   limit.field?.type !== type || !measures.some(item => item.kind === "limit" && item.field === limit.field!.property) ? [] : leaves(limit.value).flatMap(leaf =>

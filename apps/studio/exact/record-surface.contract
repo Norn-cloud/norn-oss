@@ -1,8 +1,8 @@
-use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, TextField from "./controls.contract"
+use glyph, glyphDir, IconMicro, IconSmall, IconControl, IconLarge, Dot, TextField, Writing from "./controls.contract"
 use WorkLink from "./registry.contract"
 use vizColor, TableRow from "./registry.contract"
 use shortHash from "./action.contract"
-use FigureSays, LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
+use daysSay, FigureSays, LimitBar, PartsBar, TwoMarks, DateLine, LimitData, PartsData, MarksData, TrendData, DatesData from "./figure.contract"
 use ChartLine from "./chart.contract"
 use Timeline, TimelineData, TimelineEvent from "./timeline.contract"
 
@@ -61,6 +61,7 @@ shape DetailFact
   rise: string
   from: string
   notable: bool
+  late: number
 
 shape DetailOnward
   id: string
@@ -75,6 +76,7 @@ shape DetailLine
   status: string
   tone: string
   note: string
+  late: number
   amount: string
 
 shape DetailLines
@@ -83,6 +85,8 @@ shape DetailLines
   count: number
   open: number
   next: string
+  late: number
+  ended: number
   items: DetailLine[]
   more: DetailLine[]
 
@@ -154,6 +158,8 @@ shape ActivityEntry
   version: number
   by: string
   at: string
+  near: string
+  time: string
   receipt: string
 
 shape RelatedItem
@@ -321,7 +327,7 @@ component RecordSteps
               if step.by != "" or step.at != ""
                 text [step.by, step.at].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
 
-fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "mine" ? step + "." : turn == "other" ? t("Waiting for someone else:") + " " + step + ". " + t("Needs a different person.") : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
+fn turnSays(turn: string, step: string): string = turn == "decide" ? t("Waiting for your decision.") : turn == "other" ? t("Waiting for someone else:") + " " + step + ". " + t("Needs a different person.") : turn == "told" ? step + "." : turn == "done" ? t("Nothing left to do.") : ""
 
 component RecordFigure
   props
@@ -363,6 +369,17 @@ component ObjectMark
       else
         image glyph(icon) class=(size == "header" ? IconLarge : IconControl) color="ink.muted"
 
+fn lateSays(days: number, lang: string): string = lang.startsWith("ar") ? `${t("late")} ${daysSay(days, lang)}` : `${daysSay(days, lang)} ${t("late")}`
+
+component LateMark
+  props
+    days: number
+  resource page = exactPage() as shape Writing
+  view
+    row gap="space.sm" align-items="center" min-width=0
+      image glyph("alert") class=IconSmall color="ink.amber" aria-hidden=true
+      text lateSays(days, page.lang) font="type.label" color="ink.amber" min-width=0 overflow-wrap="anywhere"
+
 fn riseSays(fact: DetailFact): string = `${fact.trend.turn == "up" ? t("up") : t("down")} ${fact.rise == "" ? fact.trend.change : fact.rise + " " + t("from") + " " + fact.from} ${t("since")} ${fact.trend.since}`
 
 component RecordFact
@@ -392,6 +409,8 @@ component RecordFact
             if fact.tone != ""
               view class=Dot background-color=vizColor(fact.tone) aria-hidden=true
             text cellWord(fact.value) font="type.strong" color="ink.primary" font-variant-numeric="tabular-nums" min-width=0 overflow-wrap="anywhere" direction=(fact.ltr ? "ltr" : "inherit")
+          if fact.late > 0
+            LateMark(days=fact.late)
           if fact.trend.ready and fact.trend.change != ""
             row gap="space.sm" align-items="center" min-width=0 testId=`fact-trend-${fact.id}`
               if fact.notable
@@ -446,6 +465,10 @@ component RecordLines
       column gap="space.sm" min-width=0 testId="record-lines"
         if lines.open >= 0
           FigureSays(says=linesSay(lines), alarm=false, tid="record-lines")
+        if lines.late > 0
+          row gap="space.sm" align-items="center" min-width=0 testId="record-lines-late"
+            image glyph("alert") class=IconSmall color="ink.amber" aria-hidden=true
+            text `${lines.late} ${t("of the last")} ${lines.ended} ${t("came late")}` font="type.label" color="ink.amber" min-width=0 overflow-wrap="anywhere"
         row gap="space.md" align-items="baseline" min-width=0
           text lines.label font="type.strong" role="heading" aria-level=2 min-width=0 overflow-wrap="anywhere"
           text formatNumber(lines.count, "decimal") font="type.meta" color="ink.muted"
@@ -457,8 +480,12 @@ component RecordLines
                   text line.title font="type.strong" min-width=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
                   if line.code != ""
                     text line.code font="type.meta" color="ink.muted" flex-shrink=0 direction="ltr"
-                if line.note != ""
-                  text line.note font="type.meta" color="ink.muted" text-align="start" overflow-wrap="anywhere"
+                if line.note != "" or line.late > 0
+                  row gap="2px 10px" align-items="center" flex-wrap="wrap" min-width=0
+                    if line.note != ""
+                      text line.note font="type.meta" color="ink.muted" text-align="start" min-width=0 overflow-wrap="anywhere"
+                    if line.late > 0
+                      LateMark(days=line.late)
               column align-items="flex-end" flex-shrink=0 gap="space.hair"
                 if line.amount != ""
                   text line.amount font="type.strong" font-variant-numeric="tabular-nums" direction="ltr"
@@ -531,6 +558,8 @@ component RecordLifecycle
         for claim in claims key=claim.id
           RecordStatus(tone=claimTone(claim.mode), word=claimWord(claim.mode), label=(claim.label != "" ? claim.label : claim.mode == "single-use" ? t("Can be used once") : ""), detail=(claim.detail == "" ? "" : t("Used up by") + " " + claim.detail))
 
+fn entryAt(entry: ActivityEntry): string = entry.near == "" ? entry.at : (entry.near == "today" ? t("Today") : t("Yesterday")) + t(", ") + entry.time
+
 component RecordActivity
   props
     entries: ActivityEntry[]
@@ -558,7 +587,7 @@ component RecordActivity
                 if entry.by != "" and entry.at != ""
                   text "·" font="type.meta" color="ink.faint" aria-hidden=true
                 if entry.at != ""
-                  text entry.at font="type.meta" color="ink.muted" white-space="nowrap" direction="ltr"
+                  text entryAt(entry) font="type.meta" color="ink.muted" white-space="nowrap" direction=(entry.near == "" ? "ltr" : "inherit")
                 if entry.receipt != ""
                   text "·" font="type.meta" color="ink.faint" aria-hidden=true
                   text shortHash(entry.receipt) font="type.mono" color="ink.muted" title=entry.receipt aria-label=(t("Receipt") + " " + entry.receipt) overflow-wrap="anywhere" direction="ltr"

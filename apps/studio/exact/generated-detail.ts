@@ -9,10 +9,10 @@ export const detailLimits = { primary: 1, secondary: 1, visuals: 1, facts: 4, ot
 
 export type DetailStep = { id: string; label: string; state: "done" | "current" | "upcoming" | "stopped"; by: string; initials: string; at: string }
 export type DetailFact = { id: string; label: string; value: string; icon: string; initials: string; kind: "text" | "person" | "record" | "protected"; tone: string; ltr: boolean
-  linkType: string; linkId: string; trend: TrendData; rise: string; from: string; notable: boolean }
+  linkType: string; linkId: string; trend: TrendData; rise: string; from: string; notable: boolean; late: number }
 export type DetailOnward = { id: string; label: string; page: string; record: string }
-export type DetailLine = { id: string; title: string; code: string; status: string; tone: string; note: string; amount: string }
-export type DetailLines = { label: string; page: string; count: number; open: number; next: string; items: DetailLine[]; more: DetailLine[] }
+export type DetailLine = { id: string; title: string; code: string; status: string; tone: string; note: string; late: number; amount: string }
+export type DetailLines = { label: string; page: string; count: number; open: number; next: string; late: number; ended: number; items: DetailLine[]; more: DetailLine[] }
 export type DetailSecret = { id: string; label: string; held: boolean }
 export type DetailVisual = "" | "limit" | "part" | "pair" | "locked" | "dates" | "steps"
 export type DetailTurn = "" | "decide" | "mine" | "other" | "done" | "told"
@@ -21,7 +21,7 @@ export type DetailLayers = {
   limit: LimitData; parts: PartsData; marks: MarksData; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines; others: DetailLines
 }
 
-export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; made: string[]; stamped: string[] }
+export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; made: string[]; stamped: string[]; late: { done: string; due: string } | null }
 export type Figure = { value: Reading; show: Show }
 
 const inner = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? inner(type.inner) : type
@@ -98,6 +98,13 @@ export function chosenFacts(object: GeneratedObject, row: CellRow, reads: readon
   for (const { field, fact } of later) if (found.length < detailLimits.facts && !repeated(field, fact)) take(field, fact)
   const at = (fact: FactSource) => ["record", "text", "person", "protected"].indexOf(fact.kind)
   return declared.length ? found : found.map((fact, i) => ({ fact, i })).sort((a, b) => Number(at(a.fact) > 0) - Number(at(b.fact) > 0) || Number(a.fact.kind === "protected") - Number(b.fact.kind === "protected") || a.i - b.i).map(item => item.fact)
+}
+
+const dayMs = 86400000, dayOnly = /^\d{4}-\d{2}-\d{2}$/
+
+export function daysLate(object: GeneratedObject, row: CellRow): number | null {
+  const spec = object.detail.late, done = spec && row.values[spec.done], due = spec && row.values[spec.due]
+  return typeof done === "string" && typeof due === "string" && dayOnly.test(done) && dayOnly.test(due) ? Math.max(0, Math.round((Date.parse(done) - Date.parse(due)) / dayMs)) : null
 }
 
 export type TraceEvent = { told: string; id: string; title: string; by: string; at: string; to: string }
