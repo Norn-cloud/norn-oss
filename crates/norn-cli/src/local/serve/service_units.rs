@@ -237,8 +237,7 @@ pub(super) fn compare(
         .map(|s| s.unit.as_str())
         .collect::<BTreeSet<_>>();
     let fields = [SELECT, EXTRA].concat();
-    let mut stamps = Vec::new();
-    for service in services {
+    let sample = |service: &Service| -> Result<String, String> {
         let text = properties(&service.unit, &fields)?;
         let observed = EffectiveUnit::parse(&text)
             .map_err(|problem| format!("{}: {problem}", service.unit))?;
@@ -246,11 +245,12 @@ pub(super) fn compare(
             .match_settings(service)
             .and_then(|()| observed.check_edges(service, &units))
             .map_err(|problem| format!("{}: {problem}", service.unit))?;
-        stamps.push((&service.unit, text));
-    }
-    for (unit, old) in stamps {
-        if properties(unit, &fields)? != old {
-            return Err(format!("{unit} changed during comparison"));
+        Ok(text)
+    };
+    let stamps = services.iter().map(sample).collect::<Result<Vec<_>, _>>()?;
+    for (service, old) in services.iter().zip(stamps) {
+        if sample(service)? != old {
+            return Err(format!("{} changed during comparison", service.unit));
         }
     }
     Ok(())
