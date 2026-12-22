@@ -155,6 +155,7 @@ fn types(case: &Case, marks: &[&str], label_marks: &[&str]) -> [Value; 2] {
 
 fn model(types: &[Value]) -> Model {
     let mut defs = norn_cell::kernel_record_types_recording_claim_deltas();
+    defs.push(norn_cell::function_command_record_type());
     defs.extend(types.iter().cloned().map(from_v::<ObjectTypeDef>));
     Model::from_definitions(&defs, &[]).expect("model")
 }
@@ -440,4 +441,60 @@ fn a_call_on_a_dropped_type_is_closed_to_everyone(tc: TestCase) {
     for (principal, granted) in [("viewer", false), ("owner", true)] {
         assert_eq!(shown(&cell, principal, granted), None, "{principal}");
     }
+}
+
+#[test]
+fn other_built_in_records_are_protected_without_marking_the_rows_that_read_them() {
+    let case = case(0, Body::Copied, 7);
+    let mut store = store(&case, &[SECRET], &[], true);
+    let digest = |fill: &str| format!("sha256:{}", fill.repeat(64));
+    let state = json!({"state": {
+        "generation": 1, "cancelled": false, "reschedules": 0,
+        "accepted": {"generation": 1, "resultIdentity": digest("a"), "receipt": digest("b")}
+    }});
+    let rows = json!({
+        "parentType": ITEM, "parentKey": "i1", "collectionId": "lines", "rowIds": ["r1"]
+    });
+    let writes = vec![
+        put_row("norn.FunctionCommand", "c1", row(state)),
+        put_row("norn.OwnedRows", "m1", row(rows)),
+    ];
+    store
+        .commit(&writes_batch(SCOPE, 11, writes))
+        .expect("built-in");
+    let mut batch = writes_batch(
+        SCOPE,
+        12,
+        vec![put_row(NOTE, "n1", row(json!({"body": "done"})))],
+    );
+    batch.marking_reads = vec![FactExpectation {
+        key: FactKey::new("norn.FunctionCommand", "c1"),
+        expected: FactVersion(1),
+    }];
+    store.commit(&batch).expect("note");
+    let found = |object_type: &str, id: &str, property: &str| {
+        store
+            .read()
+            .effective_markings(MAIN_WORLD, object_type, id, None)
+            .expect("read")
+            .expect("marks")
+            .remove(property)
+            .expect("property")
+    };
+    assert_eq!(found("norn.FunctionCommand", "c1", "state"), [UNKNOWN]);
+    assert_eq!(found("norn.OwnedRows", "m1", "rowIds"), [UNKNOWN]);
+    for (object_type, id, property) in [
+        ("norn.OwnedRows", "m1", "parentType"),
+        ("norn.OwnedRows", "m1", "parentKey"),
+        (NOTE, "n1", "body"),
+    ] {
+        assert_eq!(
+            found(object_type, id, property),
+            Vec::<String>::new(),
+            "{object_type}.{property}"
+        );
+    }
+    let tables = store.analytics_tables().expect("tables");
+    assert_eq!(tables.len(), 2);
+    assert!(tables.iter().all(|table| !table.name.starts_with("norn.")));
 }

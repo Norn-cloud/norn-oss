@@ -305,7 +305,7 @@ impl SavedInputFlow {
     }
 }
 
-const fn public<T: ?Sized>(_: &T) -> SavedProtection {
+pub(super) const fn public<T: ?Sized>(_: &T) -> SavedProtection {
     SavedProtection::Public
 }
 

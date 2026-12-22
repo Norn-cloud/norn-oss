@@ -3,9 +3,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use norn_ir::{ArtifactEnvelope, RuntimeValue};
 use norn_kernel::action_commit::v2_exec::{
-    SavedInputPolicy, SavedProtection, SavedSources, saved_call_protections,
+    SavedInputPolicy, SavedProtection, SavedRecord, SavedSources,
 };
-use norn_kernel::{ACTION_CALL_TYPE, ActionCallRecord};
 
 use super::objects::{EffectiveMarkings, ObjectRecord};
 use super::{ClassifiedRecord, HostReader};
@@ -86,14 +85,15 @@ impl<E: SqlEngine> HostReader<'_, E> {
         version: Option<u64>,
         stored: StoredMarkings,
     ) -> Result<EffectiveMarkings, CellError> {
-        if object_type != ACTION_CALL_TYPE {
+        let Some(kind) = SavedRecord::from_name(object_type) else {
             return Ok(stored.0);
-        }
+        };
         let record = match version {
             Some(version) => proven(self.object_at_version(world, object_type, id, version))?,
             None => self.object(world, object_type, id)?,
         };
-        self.protect_saved_call(world, id, record.as_ref(), stored, &mut BTreeMap::new())
+        let key = (kind, object_type, id);
+        self.protect_saved_record(world, key, record.as_ref(), stored, &mut BTreeMap::new())
     }
 
     pub(super) fn protected_records<'r>(
@@ -111,18 +111,17 @@ impl<E: SqlEngine> HostReader<'_, E> {
                     markings,
                     occurrence,
                 } = classified;
-                let markings = match markings {
-                    Some(stored) if record.object_type == ACTION_CALL_TYPE => {
-                        Some(self.protect_saved_call(
-                            world,
-                            &record.id,
-                            Some(record),
-                            stored,
-                            &mut policies,
-                        )?)
-                    }
-                    Some(stored) => Some(stored.0),
-                    None => None,
+                let kind = SavedRecord::from_name(&record.object_type);
+                let markings = match (markings, kind) {
+                    (Some(stored), Some(kind)) => Some(self.protect_saved_record(
+                        world,
+                        (kind, &record.object_type, &record.id),
+                        Some(record),
+                        stored,
+                        &mut policies,
+                    )?),
+                    (Some(stored), None) => Some(stored.0),
+                    (None, _) => None,
                 };
                 Ok(ClassifiedRecord {
                     record,
@@ -146,6 +145,21 @@ impl<E: SqlEngine> HostReader<'_, E> {
             .is_some())
     }
 
+    pub(crate) fn lineage_markings(
+        &self,
+        world: &str,
+        object_type: &str,
+        id: &str,
+        version: Option<u64>,
+    ) -> Result<Option<EffectiveMarkings>, CellError> {
+        if SavedRecord::from_name(object_type) != Some(SavedRecord::FunctionCommand) {
+            return self.effective_markings(world, object_type, id, version);
+        }
+        Ok(self
+            .effective_and_occurrence_markings(world, object_type, id, version)?
+            .map(|(stored, _)| stored.0))
+    }
+
     pub(super) fn committed_labels(
         &self,
         world: &str,
@@ -160,10 +174,10 @@ impl<E: SqlEngine> HostReader<'_, E> {
             }))
     }
 
-    fn protect_saved_call(
+    fn protect_saved_record(
         &self,
         world: &str,
-        id: &str,
+        (kind, object_type, id): (SavedRecord, &str, &str),
         record: Option<&ObjectRecord>,
         stored: StoredMarkings,
         policies: &mut BTreeMap<u64, CachedPolicy>,
@@ -171,7 +185,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
         let mut markings = stored.0;
         let version = record.map_or(1, |record| record.version);
         let receipt = proven(
-            self.receipt_for_fact_version(world, ACTION_CALL_TYPE, id, version)
+            self.receipt_for_fact_version(world, object_type, id, version)
                 .map(Some),
         )?;
         let pinned = receipt
@@ -199,13 +213,8 @@ impl<E: SqlEngine> HostReader<'_, E> {
             Some(receipt) => self.written_marks(world, receipt)?,
             None => None,
         };
-        let protections = ActionCallRecord::from_values(&record.values).map(|call| {
-            let flow = policy
-                .as_ref()
-                .filter(|_| written.is_some())
-                .and_then(|policy| policy.flow(&call.action_id));
-            saved_call_protections(&call, flow)
-        });
+        let traced = policy.as_deref().filter(|_| written.is_some());
+        let protections = kind.protections(&record.values, traced);
         let saved = SavedCall {
             world,
             policy: policy.as_deref(),
@@ -215,10 +224,7 @@ impl<E: SqlEngine> HostReader<'_, E> {
             if matches!(value, RuntimeValue::Null) {
                 continue;
             }
-            let labels = match protections
-                .as_ref()
-                .and_then(|fields| fields.get(property.as_str()))
-            {
+            let labels = match protections.get(property.as_str()) {
                 Some(SavedProtection::Public) => continue,
                 Some(SavedProtection::Inherited(sources)) => self.source_labels(&saved, sources)?,
                 Some(SavedProtection::Unknown) | None => unknown(),

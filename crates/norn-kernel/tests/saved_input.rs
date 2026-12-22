@@ -1,10 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use norn_ir::{ArtifactEnvelope, ObjectTypeName};
 use norn_kernel::action_commit::v2_exec::{
-    SavedInputPolicy, SavedProtection, saved_call_protections,
+    SavedInputPolicy, SavedProtection, SavedRecord, saved_call_protections,
 };
-use norn_kernel::{ActionCallRecord, FactKey};
+use norn_kernel::cell_host::JsonObject;
+use norn_kernel::{ActionCallRecord, FactKey, KernelRecordKind};
 use serde_json::{Value, json};
 
 type Res = Result<(), Box<dyn std::error::Error>>;
@@ -132,5 +133,55 @@ fn every_stored_property_has_a_decision() -> Res {
     let found = saved_call_protections(&record(&json!({}))?, None);
     let stored = record(&json!({}))?.to_values();
     assert!(stored.keys().all(|name| found.contains_key(name.as_str())));
+    Ok(())
+}
+
+#[test]
+fn built_in_records_that_hold_saved_values_are_protected() -> Res {
+    let policy = policy(&json!({"kind": "un", "fun": "trim", "arg": 0}), None)?;
+    let protections =
+        |kind: &str,
+         values: &Value,
+         proven: bool|
+         -> Result<BTreeMap<&'static str, SavedProtection>, Box<dyn std::error::Error>> {
+            let values: JsonObject = serde_json::from_value(values.clone())?;
+            let kind = SavedRecord::from_name(kind).ok_or("not a saved record")?;
+            Ok(kind.protections(&values, proven.then_some(&policy)))
+        };
+    let rows = json!({
+        "parentType": ITEM, "parentKey": "i1", "collectionId": "lines", "rowIds": ["r1"]
+    });
+    for proven in [true, false] {
+        let found = protections("norn.OwnedRows", &rows, proven)?;
+        assert_eq!(found.get("rowIds"), Some(&SavedProtection::Unknown));
+        match found.get("parentKey") {
+            Some(SavedProtection::Inherited(sources)) => {
+                assert!(proven);
+                assert_eq!(sources.rows, BTreeSet::from([FactKey::new(ITEM, "i1")]));
+            }
+            Some(SavedProtection::Unknown) => assert!(!proven),
+            Some(SavedProtection::Public) | None => return Err("open parent".into()),
+        }
+    }
+    let state = json!({"generation": 1, "cancelled": false, "accepted": null, "reschedules": 0});
+    let mut accepted = state.clone();
+    *accepted.get_mut("accepted").ok_or("accepted")? = json!({
+        "generation": 1, "resultIdentity": "a".repeat(64), "receipt": "b".repeat(64)
+    });
+    for (state, expected) in [
+        (state, SavedProtection::Public),
+        (accepted, SavedProtection::Unknown),
+        (json!({"input": "a"}), SavedProtection::Unknown),
+    ] {
+        let found = protections("norn.FunctionCommand", &json!({"state": state}), true)?;
+        assert_eq!(found.get("state"), Some(&expected));
+    }
+    let run = json!({"detail": {"inputs": {"event": "a"}}});
+    assert!(protections("norn.RuleRun", &run, true)?.is_empty());
+    let saved = KernelRecordKind::ALL
+        .iter()
+        .filter(|kind| SavedRecord::from_name(kind.as_str()).is_some());
+    assert_eq!(saved.count(), 3);
+    assert_eq!(SavedRecord::from_name(ITEM), None);
     Ok(())
 }
