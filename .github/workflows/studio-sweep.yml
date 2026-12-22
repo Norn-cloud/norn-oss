@@ -12,6 +12,18 @@ on:
         description: Compare the Studio test suite with this branch or commit
         type: string
         default: ""
+      timings:
+        description: Also compare these screens with the base on one machine, separated by semicolons
+        type: string
+        default: ""
+      rounds:
+        description: How many times to measure the base and this commit in turn, three samples each time
+        type: string
+        default: "2"
+      only:
+        description: Capture only these screens, separated by semicolons. A partial run never passes.
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -23,6 +35,7 @@ jobs:
       SWEEP_BASE: ${{ github.event.before || 'HEAD' }}
       EXACT_STUDIO_PREBUILT_ONLY: "1"
       EXACT_SWEEP_BINDINGS: "1"
+      SWEEP_ONLY: ${{ inputs.only }}
       EXACT_CHECKOUT: ${{ github.workspace }}/sdk
       EXACT_PREVIEW_HOME: ${{ github.workspace }}/preview
     steps:
@@ -65,10 +78,29 @@ jobs:
         run: |
           (cd ../../tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
           bun install --frozen-lockfile --ignore-scripts --backend copyfile
+          bash scripts/exact-studio.sh operations
           bun run pack:preview
           bash scripts/exact-studio.sh sweep-work
           node node_modules/playwright-core/cli.js install chromium --only-shell
           bun scripts/check-exact-ui.ts --sweep
+      - name: Compare slow screens with the base on this machine
+        if: ${{ !cancelled() && inputs.tests }}
+        continue-on-error: true
+        env:
+          TEST_BASE: ${{ inputs.tests }}
+          SWEEP_COMPARE: ${{ inputs.timings }}
+          SWEEP_ROUNDS: ${{ inputs.rounds }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach base "$(git rev-parse --verify --end-of-options "origin/$TEST_BASE^{commit}" 2>/dev/null || git rev-parse --verify --end-of-options "$TEST_BASE^{commit}")"
+          (cd base/tools/norn-ts && bun install --frozen-lockfile --ignore-scripts --backend copyfile)
+          cd base/apps/studio
+          bun install --frozen-lockfile --ignore-scripts --backend copyfile
+          export EXACT_PREVIEW_HOME="$GITHUB_WORKSPACE/preview-base"
+          bun run pack:preview
+          bash scripts/exact-studio.sh sweep-work
+          cd "$GITHUB_WORKSPACE/apps/studio"
+          EXACT_PREVIEW_HOME="$GITHUB_WORKSPACE/preview" bun scripts/sweep-compare.ts "$GITHUB_WORKSPACE/base/apps/studio" "$GITHUB_WORKSPACE/preview-base"
       - name: Record the public rebuild
         if: ${{ !cancelled() && inputs.rebuild }}
         working-directory: apps/studio
