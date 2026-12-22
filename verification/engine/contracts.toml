@@ -573,9 +573,9 @@ entries = ["GET /v1/objects/{type} CellAuthz Reads", "GET /v1/objects/{type}/{id
 
 [features.lineage]
 role = "Authorized reader of object history and sources"
-when = "The current record is readable, and every revision used has a matching receipt. A revision without complete marking evidence or without current read and source permission counts as withheld"
-success = "Read only the latest 256 revisions and one more for comparison, whatever they hold. Return changes to current fields for up to 32 of them, newest first, with truncation and any same-commit source declarations. Leave out revisions that changed only withheld values, and compare each value with the last earlier value the caller may see. When a current property is withheld, return only the latest 32 UTC days on which visible properties changed, name the withheld properties the same way on every day, and mark the history partial"
-forbid = "Accepting historical or other unsupported selectors, disclosing historical values, disclosing that or when a withheld value changed, letting a withheld change alter the form, length or refusal of the answer except by moving the fixed window with the record version that every reader receives, or treating a reported source as independently proven"
+when = "Every revision used in the latest window, including any comparison baseline, has a matching receipt, clear evidence and current read and source permissions"
+success = "Return changes to current fields for up to 32 latest revisions, newest first, with truncation and any same-commit source declarations"
+forbid = "Accepting historical or other unsupported selectors, disclosing historical values or hidden history, or treating a reported source as independently proven"
 profiles = ["cell", "hosted"]
 layers = ["delivery", "authority", "durable", "derived", "external"]
 entries = ["GET /v1/objects/{type}/{id}/lineage CellAuthz Reads", "sdk get_object_lineage"]
