@@ -10,6 +10,8 @@ export type ReleaseStory = {
   checked: boolean; rules: RuleChange[]; changes: string[]; effects: RuleEffect[]
   gains: string[]; losses: string[]; findings: WriteFinding[]; concerns: string[]
 }
+const series = (locale: string, names: string[]) => locale.startsWith("ar") ? "\u200f" + names.map(name => "\u2068" + name + "\u2069").join("، ") : names.join(", ")
+
 export type ReviewChange = { id: string; title: string; place: string; before: string; after: string; app: string; item: string }
 export type ReviewLine = { id: string; text: string; tone: "" | "good" | "wrong" | "quiet"; app: string; section: string; item: string; link: string }
 export type ReviewPart = { id: "effect" | "people" | "concerns" | "unusable"; label: string; lines: ReviewLine[] }
@@ -23,18 +25,18 @@ export function stopsWork(locale: string, story: Pick<ReleaseStory, "effects">):
   const { say, amount } = ruleWords(locale, [])
   return story.effects.flatMap(effect => [
     ...(refusesAll(effect) ? [say("This would refuse all {total} past records in {name}.", { total: amount(effect.past!.checked), name: effect.object })] : []),
-    ...(effect.blocked.length ? [say("Nothing can pass {action}. Together these rules refuse every record.", { action: effect.blocked.map(step => say(step)).join(", ") })] : []),
+    ...(effect.blocked.length ? [say("Nothing can pass {action}. Together these rules refuse every record.", { action: series(locale, effect.blocked.map(step => say(step))) })] : []),
   ])
 }
 
 export function reviewStory(locale: string, story: ReleaseStory): ReviewStory {
   const { say, amount } = ruleWords(locale, [])
   const line = (id: string, text: string, rest: Partial<ReviewLine> = {}): ReviewLine => ({ id, text, tone: "", app: "", section: "", item: "", link: "", ...rest })
-  const joined = (names: string[]) => names.length <= named ? names.join(", ") : say("{names} and {count} more", { names: names.slice(0, named).join(", "), count: amount(names.length - named) })
+  const joined = (names: string[]) => names.length <= named ? series(locale, names) : say("{names} and {count} more", { names: series(locale, names.slice(0, named)), count: amount(names.length - named) })
   const people: Record<string, string> = { creator: say("Who created it"), updater: say("Who last changed it"), both: say("Who created or changed it") }
   const changes = story.rules.map(({ app, object, measures, actions, before, after }, index): ReviewChange => {
     const words = ruleWords(locale, measures), row = after ?? before!
-    const steps = (rule: RuleRow) => rule.on === "all" ? say("Every change") : rule.on.split("+").map(id => say(actions.find(action => action.id === id)?.label ?? id)).join(", ")
+    const steps = (rule: RuleRow) => rule.on === "all" ? say("Every change") : series(locale, rule.on.split("+").map(id => say(actions.find(action => action.id === id)?.label ?? id)))
     const told = (rule: RuleRow | null) => {
       if (!rule) return say("No rule")
       if (rule.off) return say("Turned off")
@@ -45,7 +47,7 @@ export function reviewStory(locale: string, story: ReleaseStory): ReviewStory {
   })
   const effect = story.effects.flatMap(({ app, object, past, problem, waiting, blocked }): ReviewLine[] => {
     const at = (key: string) => app + "/" + key
-    const none = blocked.length ? [line(at("blocked"), say("Nothing can pass {action}. Together these rules refuse every record.", { action: blocked.map(step => say(step)).join(", ") }), { tone: "wrong" })] : []
+    const none = blocked.length ? [line(at("blocked"), say("Nothing can pass {action}. Together these rules refuse every record.", { action: series(locale, blocked.map(step => say(step))) }), { tone: "wrong" })] : []
     if (!past) return [...none, line(at("past"), problem ? say("Past records of {name} could not be checked: {reason}", { name: object, reason: problem }) : say("{name} has no past records to check.", { name: object }), { tone: problem ? "wrong" : "quiet" })]
     const { missed } = ruleWords(locale, []), name = object
     const lines = !past.checked ? [line(at("past"), say("{name} has no past records to check.", { name }), { tone: "quiet" })] : [
@@ -63,7 +65,7 @@ export function reviewStory(locale: string, story: ReleaseStory): ReviewStory {
     return [...none, ...lines, ...missed(past).map((text, index) => line(at("missed/" + index), text, { tone: "quiet" }))]
   })
   const reach = story.effects.flatMap(({ app, steps, people: names }) => [
-    ...(steps.length ? [line(app + "/steps", say("The rule is checked at: {steps}.", { steps: steps.map(step => say(step)).join(", ") })),
+    ...(steps.length ? [line(app + "/steps", say("The rule is checked at: {steps}.", { steps: series(locale, steps.map(step => say(step))) })),
       line(app + "/who", names.length ? say("{names} can do these steps.", { names: joined(names) }) : say("Nobody has a role for these steps yet."), names.length ? {} : { tone: "wrong" })] : []),
   ])
   const access = [
