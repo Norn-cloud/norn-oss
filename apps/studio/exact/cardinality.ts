@@ -58,7 +58,7 @@ export function uiLimits(env: Readonly<Record<string, string | undefined>> = {})
 const traits: readonly Trait[] = ["status", "date", "period", "files", "place"]
 const traitViews: readonly (readonly [Trait, Presentation])[] = [["status", "board"], ["date", "calendar"], ["period", "timeline"], ["files", "gallery"], ["place", "map"]]
 const collectionViews: readonly Presentation[] = ["list-detail", "table", ...traitViews.map(([, view]) => view)]
-export const builtCollectionViews: readonly Presentation[] = ["list-detail", "table"]
+export const builtCollectionViews: readonly Presentation[] = ["list-detail", "table", "board"]
 const plainShapes: readonly string[] = ["scalar", "collection", "series", "tree", "graph", "rules", "cross", "history"]
 const flags: Readonly<Record<string, string>> = { form: "staged", file: "many" }
 const views: readonly Presentation[] = ["metric", "chart", "pills", "cards", "picker", "grouped-list", "table", "list-detail", "board",

@@ -1,9 +1,10 @@
 import { viewWidget, type ViewWidget } from "./view-widgets.ts"
-import { formatDate, formatNumber } from "./record-model.ts"
+import { mixedCurrencies } from "./view-sources.ts"
+import { formatDate, formatMoney, formatNumber } from "./record-model.ts"
 
 type Field = {
   id: string; label: string; type: string; value: string; display: string; missing: boolean; technical: boolean
-  source: { kind: string; field: string }
+  source: { kind: string; field: string }; currency?: string
 }
 type Row = { key: string; fields: Field[] }
 export type PageWidget = { page: string; widget: ViewWidget }
@@ -50,6 +51,8 @@ function cell(row: Row, id: string | undefined) {
   return id === undefined ? undefined : row.fields.find(f => f.id === id)
 }
 
+const mixed = (f: Field) => f.currency === "" && aggregate(f)
+
 function shown(f: Field | undefined) {
   return !f || f.missing ? "" : f.display || f.value
 }
@@ -71,21 +74,29 @@ function metricsOf(rows: readonly Row[], columns: readonly string[]): Metric[] {
     const first = fields[0]
     if (!first) return []
     const present = fields.filter(f => !f.missing)
-    const value = rows.length === 1 ? shown(first) : present.length ? formatNumber(sum(present.map(f => f.value))) : ""
-    return [{ id, label: first.label, value: value || "—", tone: "neutral" }]
+    if (rows.length === 1) return [{ id, label: first.label, value: shown(first) || "—", tone: "neutral" }]
+    if (present.some(f => f.currency === "")) return [{ id, label: first.label, value: mixedCurrencies, tone: "neutral" }]
+    const currencies = [...new Set(present.map(f => f.currency ?? ""))].sort()
+    if (!currencies.length) return [{ id, label: first.label, value: "—", tone: "neutral" }]
+    return currencies.map(currency => {
+      const total = sum(present.filter(f => (f.currency ?? "") === currency).map(f => f.value)), plain = first.type === "int"
+      return { id: currencies.length > 1 ? id + "-" + currency : id, label: currency && (plain || currencies.length > 1) ? first.label + " · " + currency : first.label,
+        value: currency && !plain ? formatMoney(total, currency) : formatNumber(total), tone: "neutral" }
+    })
   })
 }
 
 function pointsOf(rows: readonly Row[], label: string, value: string, kind: string): ChartPoint[] {
   const points = rows.flatMap(row => {
     const amount = cell(row, value)
-    const number = amount && !amount.missing ? Number(amount.value) : NaN
+    const number = amount && !amount.missing && !mixed(amount) ? Number(amount.value) : NaN
     if (!Number.isFinite(number)) return []
     const tone = kind === "waterfall" ? (number < 0 ? "rose" : "emerald") : "indigo"
-    return [{ id: row.key, label: shown(cell(row, label)) || "—", value: number, display: shown(amount), tone, share: 0 }]
+    return [{ id: row.key, label: shown(cell(row, label)) || "—", value: number, display: shown(amount), tone, share: 0, currency: amount?.currency ?? "" }]
   })
-  const peak = Math.max(0, ...points.map(p => Math.abs(p.value)))
-  return points.map(p => ({ ...p, share: peak ? Math.round(Math.abs(p.value) / peak * 100) : 0 }))
+  const peaks = new Map<string, number>()
+  for (const p of points) peaks.set(p.currency, Math.max(peaks.get(p.currency) ?? 0, Math.abs(p.value)))
+  return points.map(({ currency, ...p }) => ({ p, peak: peaks.get(currency)! })).map(({ p, peak }) => ({ ...p, share: peak ? Math.round(Math.abs(p.value) / peak * 100) : 0 }))
 }
 
 function moment(f: Field | undefined) {

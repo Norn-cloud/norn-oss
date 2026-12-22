@@ -1,4 +1,4 @@
-use Dot, IconControl, IconSmall, PillAction, Writing, glyph, glyphDir from "./controls.contract"
+use Dot, IconControl, IconSmall, PillAction, Writing, counted, glyph, glyphDir from "./controls.contract"
 use softColor, tagInk from "./registry.contract"
 
 shape TimelineRow
@@ -20,6 +20,7 @@ shape TimelineRow
   count: number
   unit: string
   open: bool
+  plain: bool
   up: bool
   down: bool
 
@@ -61,11 +62,12 @@ shape StripEvent
   to: number
 
 fn dayName(row: TimelineRow): string = row.near == "today" ? t("Today") : row.near == "yesterday" ? t("Yesterday") : row.day
-fn quietWord(row: TimelineRow): string = `${t("Quiet for")} ${formatNumber(row.count, "decimal")} ${row.unit == "days" ? (row.count == 1 ? t("day") : t("days")) : t("hours")}`
+fn quietWord(row: TimelineRow, lang: string): string = `${t("Quiet for")} ${row.unit == "days" ? counted(row.count, lang, t("1 day"), t("2 days"), t("days (few)"), t("days (many)"), t("days")) : counted(row.count, lang, t("1 hour"), t("2 hours"), t("hours (few)"), t("hours (many)"), t("hours"))}`
 fn whenWord(row: TimelineRow): string = row.time == "" ? dayName(row) : `${dayName(row)}, ${row.time}`
-fn spoken(row: TimelineRow): string = [row.title, row.refused ? t("Refused") : "", row.detail, row.count > 1 ? formatNumber(row.count, "decimal") : "", whenWord(row)].filter(part => part != "").join(", ")
-fn countWord(count: number): string = `${formatNumber(count, "decimal")} ${count == 1 ? t("event") : t("events")}`
-fn stripWord(bars: StripBar[]): string = [countWord(sum(bars.map(b => b.count))), sum(bars.map(b => b.refused)) == 0 ? "" : `${formatNumber(sum(bars.map(b => b.refused)), "decimal")} ${t("refused")}`].filter(part => part != "").join(" · ")
+fn spoken(row: TimelineRow, lang: string): string = [row.title, row.refused ? t("Refused") : "", row.detail, row.count > 1 ? countWord(row.count, lang) : "", whenWord(row)].filter(part => part != "").join(", ")
+fn countWord(count: number, lang: string): string = counted(count, lang, t("1 event"), t("2 events"), t("events (few)"), t("events (many)"), t("events"))
+fn refusedWord(count: number, lang: string): string = count == 0 ? "" : counted(count, lang, t("1 refused"), t("2 refused"), t("refused (few)"), t("refused (many)"), t("refused"))
+fn stripWord(bars: StripBar[], lang: string): string = [countWord(sum(bars.map(b => b.count)), lang), refusedWord(sum(bars.map(b => b.refused)), lang)].filter(part => part != "").join(" · ")
 fn barAt(x: number, left: number, width: number, count: number, rtl: bool): number = max(0, min(count - 1, floor((rtl ? left + width - x : x - left) / max(1, width) * count)))
 
 component TimelineNode
@@ -93,11 +95,26 @@ component TimelineItem
     marked: bool
     press: action
     dir: string
+    lang: string
     tid: string
   view
-    row id=`${tid}-at-${row.stop}` role="treeitem" aria-level=row.level aria-selected=chosen aria-expanded=(row.kind == "fold" ? some(row.open) : none) aria-label=spoken(row) press=press(row) gap="space.md" align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" border-radius="radius.card" cursor="pointer" background-color=(chosen ? "surface.selection" : "transparent") box-shadow=(marked ? "inset 0 0 0 2px rail.focus" : "none") testId=`${tid}-row-${row.id}`
+    row id=`${tid}-at-${row.stop}` role="treeitem" aria-level=row.level aria-selected=chosen aria-expanded=(row.kind == "fold" ? some(row.open) : none) aria-label=spoken(row, lang) press=press(row) tabindex=-1 gap="space.md" align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" border-radius="radius.card" cursor="pointer" background-color=(chosen ? "surface.selection" : "transparent") position="relative" testId=`${tid}-row-${row.id}`
       :hover
         background-color="fill.hover"
+      if marked
+        view position="absolute" inset=0 box-sizing="border-box" border-style="solid" border-width="focus.ring" border-color="rail.focus" border-radius="radius.card" pointer-events="none" aria-hidden=true testId=`${tid}-ring`
+      TimelineBody(row=row, grouped=grouped, fit=fit, chosen=chosen, compared=compared, dir=dir)
+
+component TimelineBody
+  props
+    row: TimelineRow
+    grouped: bool
+    fit: bool
+    chosen: bool
+    compared: bool
+    dir: string
+  view
+    row flex=1 align-self="stretch" gap="space.md" align-items="center" min-width=0
       if grouped
         text row.time width="segment.desktop" flex-shrink=0 font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums" white-space="nowrap" direction="ltr" text-align=(dir == "rtl" ? "left" : "right")
       if row.level > 1
@@ -120,10 +137,23 @@ component TimelineItem
           text formatNumber(row.count, "decimal") font="type.label" font-variant-numeric="tabular-nums"
           image (row.open ? glyph("dropdown") : glyphDir("forward", dir)) class=IconSmall aria-hidden=true
 
+component TimelinePlain
+  props
+    row: TimelineRow
+    grouped: bool
+    fit: bool
+    dir: string
+    lang: string
+    tid: string
+  view
+    row role="treeitem" aria-disabled=true aria-level=row.level aria-label=spoken(row, lang) align-items="center" flex-shrink=0 min-width=0 box-sizing="border-box" min-height=row.h height=(fit ? "auto" : `${row.h}px`) padding-inline="space.md" testId=`${tid}-row-${row.id}`
+      TimelineBody(row=row, grouped=grouped, fit=fit, chosen=false, compared=false, dir=dir)
+
 component TimelineHead
   props
     row: TimelineRow
     pinned: bool
+    lang: string
     tid: string
   view
     row height=row.h flex-shrink=0 gap="space.md" align-items="center" min-width=0 box-sizing="border-box" padding-inline="space.md" background-color=(pinned ? "surface.island" : "transparent") role="presentation" testId=(pinned ? `${tid}-pinned` : `${tid}-row-${row.id}`)
@@ -134,12 +164,12 @@ component TimelineHead
         text row.time width="segment.desktop" flex-shrink=0 font="type.label" color="ink.primary" font-variant-numeric="tabular-nums" direction="ltr"
         row width="segment.desktop" align-self="stretch" flex-shrink=0 justify-content="center" aria-hidden=true
           view width="space.hair" background-color=(row.up ? "line.border" : "transparent")
-        text countWord(row.count) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
+        text countWord(row.count, lang) font="type.meta" color="ink.muted" font-variant-numeric="tabular-nums"
       else
         view width="segment.desktop" flex-shrink=0
         row width="segment.desktop" align-self="stretch" flex-shrink=0 justify-content="center" aria-hidden=true
-          view width="space.hair" margin="space.xs 0px" background-color="line.input" mask-image="repeating-linear-gradient(to bottom, black 0 3px, transparent 3px 6px)"
-        text quietWord(row) font="type.meta" color="ink.muted" flex=1 min-width=0
+          view width=0 margin="space.xs 0px" border-left-width="space.hair" border-left-style="dashed" border-left-color="line.input"
+        text quietWord(row, lang) font="type.meta" color="ink.muted" flex=1 min-width=0
 
 component Timeline
   props
@@ -154,6 +184,7 @@ component Timeline
   slot
   resource page = exactPage() as shape Writing
   state at = -1
+  state picked = ""
   state inside = false
   state keyed = true
   state offset = 0
@@ -164,7 +195,7 @@ component Timeline
   derive lead = match first(shown) { case some(r) => r.y, case none => 0 }
   derive pinned = fit or !data.grouped or offset <= 0 ? [] : data.rows.filter(r => r.y + r.h > offset).slice(0, 1)
   derive chosenAt = match first(data.rows.filter(r => r.id == selected and r.stop >= 0)) { case some(r) => r.stop, case none => -1 }
-  derive here = at >= 0 and at < data.count ? at : chosenAt >= 0 ? chosenAt : 0
+  derive here = follow and !data.grouped and chosenAt >= 0 ? chosenAt : at >= 0 and at < data.count ? at : chosenAt >= 0 ? chosenAt : 0
   derive current = data.rows.filter(r => r.stop == here)
   derive placed = shown.filter(r => r.stop == here).length > 0
   action moved(x: number, y: number, e: ScrollEvent)
@@ -181,10 +212,32 @@ component Timeline
     if !e.within
       inside = false
       keyed = true
+  action settle
+    scrollIntoView(`${tid}-slot`, block="nearest")
+    scrollIntoView(`${tid}-at-${here}`, block="nearest")
+  task follows when fit and picked != "" and picked == selected and chosenAt >= 0 key=selected
+    change(settle)
+  action bring
+    if fit
+      let box = frame(`${tid}-port`)
+      let row = frame(`${tid}-at-${chosenAt}`)
+      let panel = frame(`${tid}-slot`)
+      let above = row.y - box.y
+      let below = panel.y + panel.height - box.y - box.height
+      scrollBy(`${tid}-port`, 0, (above < 0 ? above : min(max(0, below), above)))
+    else
+      match first(data.rows.filter(r => r.stop == chosenAt))
+        case some(row)
+          reveal(row)
+        case none
+          scrollBy(`${tid}-port`, 0, 0)
+  task brought when chosenAt >= 0 and picked != selected key=selected
+    change(bring)
   action choose(row: TimelineRow)
     if row.kind == "fold"
       act(TimelineEvent(kind="fold", id=row.id, at=row.stop))
     else
+      picked = row.id
       act(TimelineEvent(kind="open", id=row.id, at=row.stop))
   action touch(row: TimelineRow)
     keyed = false
@@ -206,6 +259,7 @@ component Timeline
       case some(row)
         reveal(row)
         if follow and row.kind == "event"
+          picked = row.id
           act(TimelineEvent(kind="open", id=row.id, at=row.stop))
       case none
         scrollBy(`${tid}-port`, 0, (to == 0 ? 0 - offset : data.height))
@@ -237,21 +291,24 @@ component Timeline
             case none
               at = here
   view
-    if data.count > 0
-      view id=`${tid}-port` role="tree" tabindex=0 aria-label=label aria-activedescendant=(placed ? `${tid}-at-${here}` : "") key=pressed scroll=moved focusin=entered focusout=exited position="relative" min-width=0 min-height=0 flex=(fit ? "0 0 auto" : "1 1 0px") overflow-y=(fit ? "visible" : "auto") overflow-x=(fit ? "visible" : "hidden") testId=tid
+    if data.rows.length > 0
+      view id=`${tid}-port` role="tree" tabindex=0 aria-label=label aria-activedescendant=(placed ? `${tid}-at-${here}` : "") key=pressed scroll=moved focusin=entered focusout=exited position="relative" min-width=0 min-height=0 flex=(fit ? "0 1 auto" : "1 1 0px") overflow-y="auto" overflow-x="hidden" testId=tid
         :focus-visible
-          outline="focus.ring solid transparent" outline-offset="-2px"
+          outline="focus.ring solid transparent" outline-offset=0
         for row in pinned key="pinned"
           view position="sticky" top=0 height=0 z-index=2 aria-hidden=true
-            TimelineHead(row=TimelineRow(row, h=40), pinned=true, tid=tid)
+            TimelineHead(row=TimelineRow(row, h=40), pinned=true, lang=page.lang, tid=tid)
         column min-width=0 box-sizing="border-box" min-height=(fit ? "0px" : `${data.height}px`) padding-top=(fit ? "0px" : `${lead}px`) testId=`${tid}-rows`
           for row in shown key=row.id
-            if row.stop < 0
-              TimelineHead(row=row, pinned=false, tid=tid)
+            if row.plain
+              TimelinePlain(row=row, grouped=data.grouped, fit=fit, dir=page.dir, lang=page.lang, tid=tid)
+            else if row.stop < 0
+              TimelineHead(row=row, pinned=false, lang=page.lang, tid=tid)
             else
-              TimelineItem(row=row, grouped=data.grouped, fit=fit, chosen=(selected == row.id), compared=(against == row.id), marked=(inside and keyed and here == row.stop), press=touch, dir=page.dir, tid=tid)
+              TimelineItem(row=row, grouped=data.grouped, fit=fit, chosen=(selected == row.id), compared=(against == row.id), marked=(inside and keyed and here == row.stop), press=touch, dir=page.dir, lang=page.lang, tid=tid)
               if fit and selected == row.id
-                children
+                view id=`${tid}-slot` role="presentation" min-width=0
+                  children
 
 component ActivityStrip
   props
@@ -270,7 +327,8 @@ component ActivityStrip
   derive low = dragging ? min(start, active) : match first(data.bars.filter(b => b.to > from)) { case some(b) => b.at, case none => 0 }
   derive high = dragging ? max(start, active) : match data.bars.filter(b => b.from < to).at(-1) { case some(b) => b.at, case none => 0 }
   derive ranged = dragging or to > from
-  derive told = active >= 0 and (!dragging or low == high) ? data.bars.slice(active, active + 1) : ranged ? data.bars.slice(low, high + 1) : data.bars
+  derive told = ranged ? data.bars.slice(low, high + 1) : active >= 0 ? data.bars.slice(active, active + 1) : data.bars
+  derive heard = active >= 0 and !dragging ? data.bars.slice(active, active + 1) : told
   derive span = 100 / max(1, data.bars.length)
   action send(a: number, b: number)
     match first(data.bars.slice(min(a, b), min(a, b) + 1))
@@ -334,7 +392,7 @@ component ActivityStrip
       column gap="space.xs" min-width=0 testId=tid
         row gap="space.lg" justify-content="space-between" align-items="center" min-height="segment.desktop" min-width=0
           row column-gap="space.md" align-items="baseline" flex-wrap="wrap" min-width=0 flex=1 aria-live="polite" testId=`${tid}-readout`
-            text stripWord(told) font="type.strong" color="ink.primary"
+            text stripWord(told, page.lang) font="type.strong" color="ink.primary"
             match first(told)
               case some(a)
                 match told.at(-1)
@@ -347,17 +405,17 @@ component ActivityStrip
           if to > from
             button class=PillAction press=clear testId=`${tid}-clear`
               text t("Clear")
-        view id=`${tid}-plot` position="relative" height="segment.compact" role="slider" aria-valuemin=0 aria-valuemax=last aria-valuenow=(active < 0 ? last : active) aria-valuetext=`${match first(told) { case some(b) => b.label, case none => "" }}, ${stripWord(told)}` aria-label=label tabindex=0 cursor="crosshair" touch-action="pan-y" user-select="none" border-radius="radius.row" pointerdown=down pointermove=move pointerup=up pointercancel=cancel hover=hovered focus=enter blur=leave key=pressed testId=`${tid}-plot`
+        view id=`${tid}-plot` position="relative" height="segment.compact" role="slider" aria-valuemin=0 aria-valuemax=last aria-valuenow=(active < 0 ? last : active) aria-valuetext=`${match first(heard) { case some(b) => b.label, case none => "" }}${match heard.at(-1) { case some(b) => (heard.length > 1 ? " – " + b.label : ""), case none => "" }}, ${stripWord(heard, page.lang)}` aria-label=label tabindex=0 cursor="crosshair" touch-action="pan-y" user-select="none" border-radius="radius.row" pointerdown=down pointermove=move pointerup=up pointercancel=cancel hover=hovered focus=enter blur=leave key=pressed testId=`${tid}-plot`
           :focus-visible
             outline="focus.ring solid rail.focus" outline-offset="focus.ring"
           if ranged
             view position="absolute" top=0 bottom=0 inset-inline-start=`${low * span}%` width=`${(high - low + 1) * span}%` border-radius="radius.chip" background-color="surface.selection" aria-hidden=true testId=`${tid}-range`
           row position="absolute" inset=0 aria-hidden=true
             for b, i in data.bars key=b.id
-              column flex=1 min-width=0 box-sizing="border-box" padding-inline="space.hair" opacity=(dragging and (i < min(start, active) or i > max(start, active)) ? 0.4 : !dragging and to > from and (b.to <= from or b.from >= to) ? 0.4 : 1)
+              column flex=1 min-width=0 box-sizing="border-box" padding-inline="space.hair" border-radius="radius.chip" box-shadow=(i == active ? "shadow.focus" : "none") opacity=(dragging and (i < min(start, active) or i > max(start, active)) ? 0.4 : !dragging and to > from and (b.to <= from or b.from >= to) ? 0.4 : 1)
                 view position="relative" flex=1 min-height=0
                   if b.count > 0
-                    view position="absolute" inset-inline-start=0 width="100%" bottom=0 height=`${b.h}%` min-height="focus.ring" border-top-left-radius="radius.mark" border-top-right-radius="radius.mark" background-color=(i == active ? "ink.primary" : "viz.indigo")
+                    view position="absolute" inset-inline-start=0 width="100%" bottom=0 height=`${b.h}%` min-height="focus.ring" border-top-left-radius="radius.mark" border-top-right-radius="radius.mark" background-color="viz.indigo"
                 view height="space.hair" flex-shrink=0 background-color="line.border"
                 view height="space.xs" flex-shrink=0 margin-top="focus.ring" border-radius="radius.mark" background-color=(b.refused > 0 ? "viz.rose" : "transparent")
         row gap="space.lg" justify-content="space-between" min-width=0 aria-hidden=true

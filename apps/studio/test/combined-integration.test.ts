@@ -141,8 +141,8 @@ describe("combined integration regression guards", () => {
     for (const file of [
       "view-widgets.ts",
       "workspace-context.ts",
-      "object-governance.contract",
-      "object-governance.ts",
+      "type-facts.contract",
+      "type-facts.ts",
       "value-origin.contract",
       "value-origin.ts",
     ]) {
@@ -150,7 +150,7 @@ describe("combined integration regression guards", () => {
     }
     const packCopy = script.split("\n").find(line => line.includes("cp app.contract") && line.includes("\"$generation/source/\""))
     expect(packCopy).toBeDefined()
-    for (const contract of ["object-governance.contract", "value-origin.contract"]) {
+    for (const contract of ["type-facts.contract", "value-origin.contract"]) {
       expect(packCopy).toContain(contract)
     }
     expect(script).toContain("./src/v2/index.d.ts")

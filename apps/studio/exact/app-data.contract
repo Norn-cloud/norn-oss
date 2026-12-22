@@ -1,5 +1,5 @@
 use glyph, IconAction, PillAction, PrimaryAction, TextField, Writing, glyphDir from "./controls.contract"
-use tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle, PillSwitch, pill from "./registry.contract"
+use tagInk, FieldMap, HairlineTable, Options, OptionControl, StatusPill, Shell, Well, pageTitle from "./registry.contract"
 use ReviewReading, ReviewReadings, ReviewRow, ReviewSearch from "./review.contract"
 use Line, Viewport, SampleChip from "./app-frame.contract"
 use PageNotice, PageHeader, Skeleton, SkeletonLine, SkeletonBlock, Identifier from "./shell.contract"
@@ -88,6 +88,7 @@ shape Draft
 component Studio
   props
     inventory: Dataset[]
+    connect: bool
     page: string
     pick: action
     expected: string
@@ -133,12 +134,13 @@ component Studio
           button class=PillAction press=datasetsPage testId="lake"
             text t("Browse datasets")
       if lake and inventory.length > 0
-        row align-items="center" min-height=38
-          view flex=1 min-width=0
-          column width=230 max-width="100%"
-            ReviewSearch(query=query, update=search, label=t("Find datasets"), placeholder=t("Find datasets"), tid="dataset-search", busy=false)
+        column width=230 max-width="100%"
+          ReviewSearch(query=query, update=search, label=t("Find datasets"), placeholder=t("Find datasets"), tid="dataset-search", busy=false)
       if inventory.length == 0
-        PageNotice(title=t("No source mappings are visible in this workspace."), detail="", urgent=false, tid="mappings-empty")
+        PageNotice(title=t("No data is mapped yet"), detail=(connect ? t("Connect a source. Its fields and where each one goes will appear here.") : t("When a source is connected, its fields and where each one goes will appear here.")), urgent=false, tid="mappings-empty")
+          if connect
+            button class=PrimaryAction press=pick("@route.connectors") testId="mappings-connect"
+              text t("Open connectors")
       else if visible.length == 0
         PageNotice(title=t("No matching datasets"), detail=t("Try a different name or clear the search."), urgent=false, tid="datasets-no-match")
           button class=PillAction press=search("")

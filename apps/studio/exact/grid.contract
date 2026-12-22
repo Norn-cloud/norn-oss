@@ -1,4 +1,4 @@
-use IconControl, IconSmall, PillAction, glyph, glyphDir from "./controls.contract"
+use IconControl, IconSmall, PillAction, counted, glyph, glyphDir from "./controls.contract"
 use chartInk from "./chart.contract"
 
 shape GridOption
@@ -78,6 +78,7 @@ shape GridEvent
 
 shape GridPage
   dir: string
+  lang: string
 
 shape GridScreen
   width: number
@@ -213,12 +214,12 @@ component GridLight
   view
     if cell.ref != ""
       view flex-grow=1 flex-shrink=(first ? 1 : 0) flex-basis=(first ? 0 : cell.width) min-width=0 box-sizing="border-box" display="flex" align-items="stretch" role="gridcell" id=id title=cell.full
-        button press=pressed tabindex=-1 retainFocus=true display="flex" align-items="center" justify-content=(cell.numeric ? "flex-end" : "flex-start") flex=1 min-width=0 min-height="size.row" box-sizing="border-box" padding="0 space.lg" border-width=0 border-radius="radius.row" background-color="transparent" box-shadow=(active ? "inset 0 0 0 2px rail.focus" : "none") cursor="pointer" text-align="start" testId=`${tid}-${cell.ref}`
+        button press=pressed tabindex=-1 retainFocus=true display="flex" align-items="center" justify-content=(cell.numeric ? "flex-end" : "flex-start") flex=1 min-width=0 min-height="size.row" box-sizing="border-box" padding="0 space.lg" border-width=0 border-radius="radius.row" background-color="transparent" box-shadow=(active ? "shadow.focus" : "none") cursor="pointer" text-align="start" testId=`${tid}-${cell.ref}`
           :hover
             background-color="fill.hover"
           text cell.text min-width=0 font="type.row" color="ink.indigo" white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
     else
-      view flex-grow=1 flex-shrink=(first ? 1 : 0) flex-basis=(first ? 0 : cell.width) min-width=0 box-sizing="border-box" display="flex" align-items="center" gap="space.sm" padding="space.sm space.lg" border-radius="radius.row" role="gridcell" id=id title=cell.full box-shadow=(active ? "inset 0 0 0 2px rail.focus" : "none")
+      view flex-grow=1 flex-shrink=(first ? 1 : 0) flex-basis=(first ? 0 : cell.width) min-width=0 box-sizing="border-box" display="flex" align-items="center" gap="space.sm" padding="space.sm space.lg" border-radius="radius.row" role="gridcell" id=id title=cell.full box-shadow=(active ? "shadow.focus" : "none")
         view width="space.sm" height="space.sm" flex-shrink=0 border-radius="radius.pill" background-color=chartInk(cell.tone) aria-hidden=true
         text cell.text font="type.row" color="ink.primary" min-width=0 white-space="inherit" overflow="hidden" text-overflow="ellipsis" overflow-wrap="anywhere"
 
@@ -599,7 +600,7 @@ component Grid
     column height=(tall ? "auto" : `${limit}px`) max-height=limit min-width=0 box-sizing="border-box" overflow="hidden" border-radius="radius.panel" background-color="surface.island" border-width="space.hair" border-style="solid" border-color="line.border" testId=tid
       if selectable and count > 0
         row min-height="segment.compact" flex-shrink=0 gap="space.md" align-items="center" flex-wrap="wrap" padding="space.xs space.md space.xs space.lg" background-color="surface.selection" border-bottom-width="space.hair" border-bottom-style="solid" border-bottom-color="line.hairline" role="group" aria-label=t("Bulk actions") testId=`${tid}-bulk`
-          text `${formatNumber(count, "decimal")} ${t("selected")}` font="type.row" font-weight=500 font-variant-numeric="tabular-nums" flex="1 1 auto" min-width=0 role="status"
+          text counted(count, page.lang, t("1 selected"), t("2 selected"), t("selected (few)"), t("selected (many)"), t("selected")) font="type.row" font-weight=500 font-variant-numeric="tabular-nums" flex="1 1 auto" min-width=0 role="status"
           children
           button class=PillAction press=clear testId=`${tid}-clear`
             text t("Clear selection")

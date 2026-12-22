@@ -56,7 +56,7 @@ const single = (field: GeneratedField) => { const type = inner(field.type); retu
 
 export const emptyFigures = {
   limit: limitBar({ value: null, limit: null, show: plainNumber }), parts: partsBar({ total: null, parts: [{ id: "none", label: "", value: null }], show: plainNumber }),
-  marks: twoMarks({ expected: null, actual: null, show: plainNumber }), dates: dateLine({ dates: [], now: "2000-01-01", nowShown: "" }), trend: trendLine({ points: [], current: "", show: plainNumber }),
+  marks: twoMarks({ expected: null, actual: null, show: plainNumber }), dates: dateLine({ dates: [], now: "2000-01-01", locale: "en" }), trend: trendLine({ points: [], current: "", show: plainNumber }),
 }
 
 const routine = /^(id|code|revision|version|created_by|updated_by|updated_at|created_at)$/
@@ -145,7 +145,7 @@ export function detailDates(started: readonly DateInput[], dates: readonly DateI
   const today = now.slice(0, 10)
   const ahead = dates.filter(date => date.at && date.at.slice(0, 10) >= today).sort((a, b) => a.at! < b.at! ? -1 : 1)[0]
   const begun = started.filter(date => date.at && date.at.slice(0, 10) <= today).sort((a, b) => a.at! < b.at! ? -1 : 1).slice(0, 1)
-  return ahead ? dateLine({ dates: [...begun, ...dates], now, nowShown: localDate(today, locale), focus: ahead.id }) : emptyFigures.dates
+  return ahead ? dateLine({ dates: [...begun, ...dates], now, locale, focus: ahead.id }) : emptyFigures.dates
 }
 
 export function detailFigure(measure: Measure | undefined, labels: (type: string, property: string) => string, read: (type: string, property: string) => Figure | null, most: (value: number | string) => Figure | null) {
