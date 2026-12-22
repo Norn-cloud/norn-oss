@@ -12,6 +12,11 @@ const server = http.createServer((q, s) => {
   s.writeHead(200, { "content-type": types[extname(p)] ?? "application/octet-stream", "content-encoding": "br" })
   s.end(brotliCompressSync(readFileSync(p)))
 }).listen(4871)
+const report = p => {
+  const self = new Map(), by = new Map(p.nodes.map(n => [n.id, n]))
+  p.samples.forEach((id, i) => { const f = by.get(id).callFrame, k = `${f.functionName || "(anonymous)"} ${f.url.split("/").pop()}:${f.lineNumber + 1}:${f.columnNumber}`; self.set(k, (self.get(k) ?? 0) + p.timeDeltas[i] / 1000) })
+  console.log("first tab, self time ms"); for (const [k, v] of [...self].sort((a, b) => b[1] - a[1]).slice(0, 16)) console.log(`  ${v.toFixed(1)} ${k}`)
+}
 const mid = a => { const s = [...a].sort((x, y) => x - y); return `median ${s[Math.floor(s.length / 2)].toFixed(1)} worst ${s.at(-1).toFixed(1)}` }
 const browser = await chromium.launch({ channel: "chrome", headless: true })
 for (const slow of [1, 4]) {
@@ -46,7 +51,13 @@ for (const slow of [1, 4]) {
       await page.waitForFunction(() => globalThis.ready !== undefined)
       add(name + " work", await page.evaluate(() => work)); add(name + " to frame", await page.evaluate(() => ready))
     }
-    await act("tab", "t-open", '[data-testid="t-open"][aria-selected="true"]')
+    const profiled = run === 19
+    if (profiled) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 200 }); await cdp.send("Profiler.start") }
+    await act("first tab", "t-open", '[data-testid="t-open"][aria-selected="true"]')
+    if (profiled) report((await cdp.send("Profiler.stop")).profile)
+    await act("second tab", "t-all", '[data-testid="t-all"][aria-selected="true"]')
+    await act("third tab", "t-open", '[data-testid="t-open"][aria-selected="true"]')
+    add("elements", await page.evaluate(() => document.querySelectorAll("*").length))
     await act("record", "r-1", "h1")
     await context.close()
   }
