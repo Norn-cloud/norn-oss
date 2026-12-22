@@ -1,8 +1,13 @@
+use std::sync::Arc;
+
+use crate::migration::LawChange;
+
 use super::{
-    CellError, CommitBatch, DefinitionInstallContext, DefinitionPreflight, HostReader, HostStore,
-    InstalledDefinitionSet, MAIN_WORLD, Model, Receipt, SqlEngine, definition_by_version,
-    definition_event, preflight_marking_definition_changes, preflight_reveal_policy_changes,
-    validate_readmission, validate_readmission_transition, verify_admission_receipt,
+    CellError, CommitBatch, DefinitionInstallContext, DefinitionPreflight, EvidenceChange,
+    HostReader, HostStore, InstalledDefinitionSet, MAIN_WORLD, Model, QuantityBatch, Receipt,
+    SqlEngine, check_reveal_policy_changes, definition_by_version, definition_event,
+    preflight_marking_definition_changes, preflight_new_evidence_values, validate_readmission,
+    validate_readmission_transition, verify_admission_receipt,
 };
 
 use norn_ir::ArtifactEnvelope;
@@ -98,6 +103,81 @@ fn verify_admission(
     Ok(())
 }
 
+pub(crate) struct DefinitionSetCheck {
+    quantity: Option<QuantityBatch<norn_ir::quantity_ledger::QuantityRequest>>,
+    catalog: Arc<norn_checker::EffectiveCatalog>,
+    laws: Option<LawChange>,
+    evidence: EvidenceChange,
+}
+
+fn check_definition_sets(
+    previous_model: &Model,
+    install: &DefinitionInstallContext<'_>,
+    previous_set: Option<&str>,
+    scope: &norn_ir::ScopeRef,
+) -> Result<DefinitionSetCheck, CellError> {
+    let candidate = install.candidate_model;
+    let candidate_set = install.input.canonical_set.as_str();
+    let artifacts = crate::definition_scope::scoped_artifacts(candidate_set, "candidate", scope)?;
+    crate::definition_scope::bind_model(candidate, &artifacts)?;
+    candidate.check_governing_laws(&artifacts)?;
+    let previous = previous_set
+        .map(serde_json::from_str::<Vec<ArtifactEnvelope>>)
+        .transpose()?;
+    let quantity = crate::quantity::install::additions(previous_set, candidate_set)?;
+    let catalog = Arc::new(crate::definition_scope::validated_effective_catalog(
+        &artifacts,
+        "candidate",
+        scope,
+    )?);
+    let laws = if install.deferred_law_check {
+        None
+    } else {
+        Some(LawChange::between(previous.as_deref(), &artifacts)?)
+    };
+    preflight_marking_definition_changes(previous_model, candidate)?;
+    let evidence =
+        check_reveal_policy_changes(previous_model, candidate, previous.as_deref(), &artifacts)?;
+    Ok(DefinitionSetCheck {
+        quantity,
+        catalog,
+        laws,
+        evidence,
+    })
+}
+
+fn check_stored_records<E: SqlEngine>(
+    engine: &E,
+    previous_model: &Model,
+    install: &DefinitionInstallContext<'_>,
+    checked: &DefinitionSetCheck,
+    retained: Option<&crate::export::ExportRecord>,
+) -> Result<crate::migration::MigrationPlan, CellError> {
+    if let Some(requests) = &checked.quantity {
+        let batch = CommitBatch {
+            world: MAIN_WORLD.to_owned(),
+            logical_time: install.input.installed_at,
+            ..CommitBatch::default()
+        };
+        for request in requests.iter() {
+            crate::quantity::plan(engine, &batch, request)?;
+        }
+    }
+    let migration = crate::migration::preflight_model_migration(
+        engine,
+        previous_model,
+        install.candidate_model,
+        &checked.catalog,
+        checked
+            .laws
+            .as_ref()
+            .map(|laws| (laws, install.input.installed_at)),
+        retained,
+    )?;
+    preflight_new_evidence_values(engine, previous_model, &checked.evidence)?;
+    Ok(migration)
+}
+
 pub(crate) fn preflight_definition_install<E: SqlEngine>(
     engine: &E,
     previous_model: &Model,
@@ -125,52 +205,23 @@ pub(crate) fn preflight_definition_install<E: SqlEngine>(
         .transpose()?;
     verify_admission(previous.as_ref(), install)?;
     let scope_ref = crate::definition_scope::effective_cell_scope(engine, cell_scope)?;
-    let (candidate, cand_set, prev_set) = (
-        install.candidate_model,
-        install.input.canonical_set.as_str(),
-        previous.as_ref().map(|i| i.canonical_set.as_str()),
-    );
-    let artifacts = crate::definition_scope::scoped_artifacts(cand_set, "candidate", &scope_ref)?;
-    crate::definition_scope::bind_model(candidate, &artifacts)?;
-    candidate.check_governing_laws(&artifacts)?;
-    let previous_artifacts = prev_set
-        .map(serde_json::from_str::<Vec<ArtifactEnvelope>>)
-        .transpose()?;
-    let quantity = crate::quantity::install::additions(prev_set, cand_set)?;
-    if let Some(requests) = &quantity {
-        let batch = CommitBatch {
-            world: MAIN_WORLD.to_owned(),
-            logical_time: install.input.installed_at,
-            ..CommitBatch::default()
-        };
-        for request in requests.iter() {
-            crate::quantity::plan(engine, &batch, request)?;
-        }
-    }
-    let migration = crate::migration::preflight_model_migration(
-        engine,
+    let candidate = install.candidate_model;
+    let checked = check_definition_sets(
         previous_model,
-        candidate,
-        (previous_artifacts.as_deref(), &artifacts),
-        retained,
-        (&scope_ref, None),
-        (!install.deferred_law_check).then_some(install.input.installed_at),
+        install,
+        previous
+            .as_ref()
+            .map(|active| active.canonical_set.as_str()),
+        &scope_ref,
     )?;
-    preflight_marking_definition_changes(previous_model, candidate)?;
-    preflight_reveal_policy_changes(
-        engine,
-        previous_model,
-        candidate,
-        previous_artifacts.as_deref(),
-        &artifacts,
-    )?;
+    let migration = check_stored_records(engine, previous_model, install, &checked, retained)?;
     let version = actual_version
         .unwrap_or(0)
         .checked_add(1)
         .ok_or(CellError::OutOfRange("definitions version"))?;
     let commit_seq = HostReader::new(engine, previous_model).next_commit_seq()?;
     Ok(DefinitionPreflight {
-        quantity,
+        quantity: checked.quantity,
         installed: InstalledDefinitionSet {
             version,
             receipt_sha256: install.input.receipt_sha256.clone(),

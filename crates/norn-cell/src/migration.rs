@@ -1,11 +1,12 @@
 pub(crate) mod v2_laws;
+pub(crate) use v2_laws::LawChange;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use norn_checker::property_codec::{self, EncodedValue};
 use norn_checker::{EffectiveCatalog, EffectiveProperty};
-use norn_ir::{ArtifactEnvelope, ObjectTypeDef, RuntimeValue};
+use norn_ir::{ObjectTypeDef, RuntimeValue};
 use norn_kernel::counter_identity::{ParentCompatibility, TypeParent};
 use norn_projections::sqlite_ddl::{
     ID_COLUMN, OVERFLOW_COLUMN, PROPERTY_COLUMN_PREFIX, TYPE_COLUMN, WORLD_COLUMN, quote_identifier,
@@ -531,10 +532,9 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     engine: &E,
     previous: &Model,
     candidate: &Model,
-    (previous_artifacts, candidate_artifacts): (Option<&[ArtifactEnvelope]>, &[ArtifactEnvelope]),
+    candidate_catalog: &Arc<EffectiveCatalog>,
+    laws: Option<(&LawChange, u64)>,
     retained: Option<&crate::export::ExportRecord>,
-    (cell_scope, known_identical_catalog): (&norn_ir::ScopeRef, Option<&Arc<EffectiveCatalog>>),
-    law_check_at: Option<u64>,
 ) -> Result<MigrationPlan, CellError> {
     if retained.is_none() {
         check_storage_lineage_migration(engine, previous, candidate)?;
@@ -579,14 +579,6 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
             )));
         }
     }
-    let candidate_catalog = match known_identical_catalog {
-        Some(cat) => Arc::clone(cat),
-        None => Arc::new(crate::definition_scope::validated_effective_catalog(
-            candidate_artifacts,
-            "candidate",
-            cell_scope,
-        )?),
-    };
     for next in &candidate.schema().object_tables {
         if let Some(prev) = previous.schema().object_table(next.object_type.as_str()) {
             let props = candidate_catalog
@@ -606,19 +598,19 @@ pub(crate) fn preflight_model_migration<E: SqlEngine>(
     if retained.is_none() {
         crate::identity::preflight(engine, previous, candidate)?;
     }
-    let law_checked = match law_check_at {
-        Some(at) => v2_laws::validate_candidate_v2_laws(
+    let law_checked = match laws {
+        Some((laws, at)) => v2_laws::validate_candidate_v2_laws(
             engine,
             previous,
             candidate,
-            (previous_artifacts, candidate_artifacts),
-            &candidate_catalog,
+            laws,
+            candidate_catalog,
             (at, false),
         )?,
         None => 0,
     };
     Ok(MigrationPlan {
-        candidate_catalog,
+        candidate_catalog: Arc::clone(candidate_catalog),
         law_checked,
     })
 }

@@ -408,13 +408,17 @@ fn reveal_roles(artifacts: &[norn_ir::ArtifactEnvelope]) -> BTreeMap<String, BTr
     roles
 }
 
-fn preflight_reveal_policy_changes<E: SqlEngine>(
-    engine: &E,
+struct EvidenceChange {
+    prior: crate::observation_quality::EvidenceFields,
+    next: crate::observation_quality::EvidenceFields,
+}
+
+fn check_reveal_policy_changes(
     previous_model: &Model,
     candidate_model: &Model,
     previous: Option<&[norn_ir::ArtifactEnvelope]>,
     candidate: &[norn_ir::ArtifactEnvelope],
-) -> Result<(), CellError> {
+) -> Result<EvidenceChange, CellError> {
     let prior = previous
         .map(crate::observation_quality::fields)
         .transpose()?
@@ -437,7 +441,10 @@ fn preflight_reveal_policy_changes<E: SqlEngine>(
     if let Some(prev) = previous {
         check_reveal_roles(prev, candidate)?;
     }
-    preflight_new_evidence_values(engine, previous_model, &prior_effective, next_effective)
+    Ok(EvidenceChange {
+        prior: prior_effective,
+        next: next_effective,
+    })
 }
 
 fn check_reveal_roles(
@@ -461,20 +468,20 @@ fn check_reveal_roles(
 fn preflight_new_evidence_values<E: SqlEngine>(
     engine: &E,
     previous_model: &Model,
-    prior: &crate::observation_quality::EvidenceFields,
-    candidate: crate::observation_quality::EvidenceFields,
+    evidence: &EvidenceChange,
 ) -> Result<(), CellError> {
     let reader = crate::HostReader::new(engine, previous_model);
-    for (object_type, properties) in candidate {
+    for (object_type, properties) in &evidence.next {
         if !previous_model.has_type(object_type.as_str()) {
             continue;
         }
         let newly_quarantined: Vec<_> = properties
-            .into_iter()
+            .iter()
             .filter(|property| {
-                !prior
-                    .get(&object_type)
-                    .is_some_and(|existing| existing.contains(property))
+                !evidence
+                    .prior
+                    .get(object_type)
+                    .is_some_and(|existing| existing.contains(*property))
             })
             .collect();
         if newly_quarantined.is_empty() {
