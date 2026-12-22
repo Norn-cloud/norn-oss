@@ -139,8 +139,8 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
       if (row) rows.push(row)
     }
     return rows.map(row => {
-      const {revision,author,at,blueprint,receipt} = decode(row)
-      return {revision,author,at,receipt,titles:[...(blueprint.domains ?? []).map(d=>d.namespace),...blueprint.apps.map(a => a.title)]}
+      const {revision,author,at,reason,blueprint,receipt} = decode(row)
+      return {revision,author,at,reason:reason ?? "",receipt,titles:[...(blueprint.domains ?? []).map(d=>d.namespace),...blueprint.apps.map(a => a.title)]}
     })
   }
   function previous(revision: number) {
@@ -352,7 +352,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     previews.set(editor.id,reviewed)
     return reviewed
   }
-  async function publish(editor: Editor, stamp: string, digest: string, native: NativeRequest, current: () => Promise<boolean>, session:ImpactSession) {
+  async function publish(editor: Editor, stamp: string, digest: string, native: NativeRequest, current: () => Promise<boolean>, session:ImpactSession, reason = "") {
     if (!editor.publish || !digest || activeReview(editor.id,session.binding)?.digest !== digest)
       throw Error("Review this exact change before publishing it.")
     const { reviewed, compiled, project, nextReports } = await inspect(editor,stamp,native,session)
@@ -364,7 +364,7 @@ export function openStudioStore(home: string, dir: string, target: Target, peopl
     try {
       const {plan} = reviewed
       const value: LiveVersion = { blueprint:project, pages:compiled.pages, revision:live.revision+1,
-        author:editor.id, at:new Date().toISOString(), nativeVersion:plan.nextVersion, receipt:plan.receiptSha256,
+        author:editor.id, at:new Date().toISOString(), ...(reason ? {reason} : {}), nativeVersion:plan.nextVersion, receipt:plan.receiptSha256,
         digest:hash([project,compiled.pages]) }
       const policies=installedFinance(project,JSON.parse(compiled.artifacts))
       if (!plan.impactSnapshot) throw Error("Review this release with a snapshot before publishing.")
