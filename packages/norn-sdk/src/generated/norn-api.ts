@@ -2,6 +2,13 @@ import { Schema } from "effect"
 
 const pattern = (source: string) => Schema.isPattern(new RegExp(source))
 
+const $ChangeAction = Schema.Struct({ actionId: Schema.String, actor: Schema.String })
+const $Attribution = Schema.Literals(["recorded", "none", "unclear"])
+const $FieldChange = Schema.Struct({ after: Schema.optionalKey(Schema.Unknown), before: Schema.optionalKey(Schema.Unknown), masked: Schema.Boolean, property: Schema.String })
+const $ChangeKind = Schema.Literals(["created", "changed"])
+const $RecordChange = Schema.Struct({ actions: Schema.mutable(Schema.Array($ChangeAction)), at: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), attribution: $Attribution, commit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), fields: Schema.mutable(Schema.Array($FieldChange)), kind: $ChangeKind })
+const $ActivityEntry = Schema.Struct({ change: Schema.optionalKey(Schema.NullOr($RecordChange)), changedProperties: Schema.mutable(Schema.Array(Schema.String)), day: Schema.String, id: Schema.String, objectType: Schema.String, partial: Schema.Boolean })
+const $ActivityPage = Schema.Struct({ entries: Schema.mutable(Schema.Array($ActivityEntry)), nextCursor: Schema.optionalKey(Schema.NullOr(Schema.String)), truncated: Schema.optionalKey(Schema.Boolean) })
 const $ApplyOutcome = Schema.Literals(["installed", "unchanged"])
 const $DayChanges = Schema.Struct({ changedProperties: Schema.mutable(Schema.Array(Schema.String)), day: Schema.String, withheldProperties: Schema.mutable(Schema.Array(Schema.String)) })
 const $PlannedArtifact = Schema.Struct({ artifactId: Schema.String, fromVersion: Schema.optionalKey(Schema.NullOr(Schema.String)), kind: Schema.String, toVersion: Schema.String })
@@ -23,7 +30,7 @@ const $DefinitionsChangeRequest = Schema.Struct({ artifacts: Schema.mutable(Sche
 const $ReportedRule = Schema.Struct({ sourceFields: Schema.mutable(Schema.Array(Schema.String)), transform: Schema.String })
 const $NornIrSourceRecordRef = Schema.Struct({ record: Schema.String, system: Schema.String })
 const $ReportedSource = Schema.Struct({ fields: Schema.Record(Schema.String, $ReportedRule), mappingVersion: Schema.String, sourceRecordRef: $NornIrSourceRecordRef, sourceVersion: Schema.String })
-const $FieldChanges = Schema.Struct({ changedProperties: Schema.mutable(Schema.Array(Schema.String)), commit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), logicalTime: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), reportedSource: Schema.optionalKey(Schema.NullOr($ReportedSource)), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
+const $FieldChanges = Schema.Struct({ changedProperties: Schema.mutable(Schema.Array(Schema.String)), commit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), logicalTime: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), reportedSource: Schema.optionalKey(Schema.NullOr($ReportedSource)), reportedSourceHidden: Schema.Boolean, version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 const $GuestScope = Schema.Union([Schema.Struct({ fields: Schema.mutable(Schema.Array(Schema.String)), kind: Schema.Literals(["evidence"]), objectId: Schema.String, objectType: Schema.String, version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }), Schema.Struct({ artifactId: Schema.String, kind: Schema.Literals(["proposal"]), version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), viewId: Schema.String })])
 const $GuestAccess = Schema.Struct({ environmentId: Schema.String, expiresAt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), grantId: Schema.String, orgId: Schema.String, revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), scope: $GuestScope })
 const $GuestBinding = Schema.Struct({ generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), grantId: Schema.String, revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
@@ -73,10 +80,11 @@ const $NornRevealRequest = Schema.Struct({ expectedVersion: Schema.optionalKey(S
 const $NornRevealed = Schema.Struct({ receipt: $NornRevealReceipt, value: Schema.Unknown })
 const $NornViewLookup = Schema.Struct({ key: Schema.Record(Schema.String, Schema.String) })
 const $NornViewRows = Schema.Struct({ fieldMarkings: Schema.optionalKey(Schema.Record(Schema.String, Schema.mutable(Schema.Array(Schema.String)))), limit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), revealPurposes: Schema.optionalKey(Schema.Record(Schema.String, Schema.mutable(Schema.Array(Schema.String)))), rows: Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))), snapshotVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), viewId: Schema.String })
-const $ObjectLineage = Schema.Struct({ days: Schema.mutable(Schema.Array($DayChanges)), id: Schema.String, objectType: Schema.String, partial: Schema.Boolean, truncated: Schema.Boolean, versions: Schema.mutable(Schema.Array($FieldChanges)) })
+const $ObjectLineage = Schema.Struct({ days: Schema.optionalKey(Schema.NullOr(Schema.mutable(Schema.Array($DayChanges)))), id: Schema.String, objectType: Schema.String, partial: Schema.optionalKey(Schema.Boolean), truncated: Schema.Boolean, versions: Schema.mutable(Schema.Array($FieldChanges)) })
 const $ProvisionOutcome = Schema.Literals(["provisioned", "replayed"])
 const $ProvisionReceipt = Schema.Struct({ baseSha256: Schema.String, cellId: Schema.String, definitionsVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), outcome: $ProvisionOutcome, receiptSha256: Schema.String })
 const $ProvisionRequest = Schema.Struct({ artifacts: Schema.mutable(Schema.Array($NornArtifactEnvelope)), baseSha256: Schema.String })
+const $get_activity$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String, objectType: Schema.optionalKey(Schema.String), id: Schema.optionalKey(Schema.String), actor: Schema.optionalKey(Schema.String), actionId: Schema.optionalKey(Schema.String), from: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), to: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))), limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100))), cursor: Schema.optionalKey(Schema.String) })
 const $apply_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $plan_cell_definitions$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
 const $provision_cell$query = Schema.Struct({ orgId: Schema.String, environmentId: Schema.String })
@@ -110,11 +118,17 @@ const $lookup_view$query = Schema.Struct({ orgId: Schema.String, environmentId: 
 const $lookup_view$path = Schema.Struct({ viewId: Schema.String })
 
 export const schemas = {
+  ActivityEntry: $ActivityEntry,
+  ActivityPage: $ActivityPage,
   ApplyOutcome: $ApplyOutcome,
+  Attribution: $Attribution,
+  ChangeAction: $ChangeAction,
+  ChangeKind: $ChangeKind,
   DayChanges: $DayChanges,
   DefinitionsApplied: $DefinitionsApplied,
   DefinitionsChangeRequest: $DefinitionsChangeRequest,
   DefinitionsPlan: $DefinitionsPlan,
+  FieldChange: $FieldChange,
   FieldChanges: $FieldChanges,
   GuestAccess: $GuestAccess,
   GuestActivity: $GuestActivity,
@@ -178,6 +192,7 @@ export const schemas = {
   ProvisionOutcome: $ProvisionOutcome,
   ProvisionReceipt: $ProvisionReceipt,
   ProvisionRequest: $ProvisionRequest,
+  RecordChange: $RecordChange,
   Refusal: $Refusal,
   RefusalCategory: $RefusalCategory,
   RefusalDiagnostic: $RefusalDiagnostic,
@@ -188,6 +203,17 @@ export const schemas = {
 }
 
 export interface paths {
+  "/v1/activity": {
+    parameters: { query?: never; header?: never; path?: never; cookie?: never }
+    get: operations["get_activity"]
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   "/v1/cell/definitions:apply": {
     parameters: { query?: never; header?: never; path?: never; cookie?: never }
     get?: never
@@ -423,11 +449,17 @@ export interface paths {
 export type webhooks = Record<string, never>
 export interface components {
   schemas: {
+    ActivityEntry: typeof $ActivityEntry.Type
+    ActivityPage: typeof $ActivityPage.Type
     ApplyOutcome: typeof $ApplyOutcome.Type
+    Attribution: typeof $Attribution.Type
+    ChangeAction: typeof $ChangeAction.Type
+    ChangeKind: typeof $ChangeKind.Type
     DayChanges: typeof $DayChanges.Type
     DefinitionsApplied: typeof $DefinitionsApplied.Type
     DefinitionsChangeRequest: typeof $DefinitionsChangeRequest.Type
     DefinitionsPlan: typeof $DefinitionsPlan.Type
+    FieldChange: typeof $FieldChange.Type
     FieldChanges: typeof $FieldChanges.Type
     GuestAccess: typeof $GuestAccess.Type
     GuestActivity: typeof $GuestActivity.Type
@@ -491,6 +523,7 @@ export interface components {
     ProvisionOutcome: typeof $ProvisionOutcome.Type
     ProvisionReceipt: typeof $ProvisionReceipt.Type
     ProvisionRequest: typeof $ProvisionRequest.Type
+    RecordChange: typeof $RecordChange.Type
     Refusal: typeof $Refusal.Type
     RefusalCategory: typeof $RefusalCategory.Type
     RefusalDiagnostic: typeof $RefusalDiagnostic.Type
@@ -507,6 +540,23 @@ export interface components {
 }
 export type $defs = Record<string, never>
 export interface operations {
+  get_activity: {
+    parameters: {
+      query: typeof $get_activity$query.Type
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      200: { headers: { [name: string]: unknown }; content: { "application/json": typeof $ActivityPage.Type } }
+      400: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
+    }
+  }
   apply_cell_definitions: {
     parameters: {
       query: typeof $apply_cell_definitions$query.Type
@@ -795,7 +845,6 @@ export interface operations {
       403: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       404: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
       409: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
-      413: { headers: { [name: string]: unknown }; content: { "application/json": typeof $Refusal.Type } }
     }
   }
   reveal_object_property: {

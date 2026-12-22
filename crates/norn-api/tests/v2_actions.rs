@@ -1769,7 +1769,8 @@ mod confidential_outcome {
             json!({"objectType": "treasury.Vault", "id": "till", "day": day,
                 "partial": true, "changedProperties": ["label"]})
         };
-        let shown = json!({"entries": ["1970-01-06", "1970-01-03", "1970-01-01"].map(reduced)});
+        let days = ["1970-01-06", "1970-01-03", "1970-01-01"].map(reduced);
+        let shown = json!({"entries": days});
         assert_eq!(activity(&host, "operator", till()).unwrap(), shown);
         let hidden_changes: [&[Revision]; 3] = [
             &[
