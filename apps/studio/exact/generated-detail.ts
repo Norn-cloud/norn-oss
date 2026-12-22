@@ -20,7 +20,7 @@ export type DetailLayers = {
   limit: LimitData; parts: PartsData; marks: MarksData; bars: DetailBar[]; secrets: DetailSecret[]; steps: DetailStep[]; dates: DatesData; facts: DetailFact[]; events: TimelineData; onward: DetailOnward[]; lines: DetailLines
 }
 
-export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; compare: string[]; made: string[]; stamped: string[] }
+export type DetailSpec = { lead: string; visual: "" | "none" | Measure["kind"]; facts: string[]; icons: Record<string, string>; trend: { field: string; by: string } | null; compare: string[]; quiet: string[]; made: string[]; stamped: string[] }
 export type Figure = { value: Reading; show: Show }
 
 const inner = (type: GeneratedField["type"]): GeneratedField["type"] => type.kind === "option" ? inner(type.inner) : type
@@ -78,7 +78,7 @@ const quota = { amount: 2, date: 2, person: 2, other: 2 } as const
 export function chosenFacts(object: GeneratedObject, row: CellRow, reads: readonly string[], skip: ReadonlySet<string>, title: string, source: (field: GeneratedField) => FactSource | null): FactSource[] {
   const family = (field: GeneratedField): keyof typeof quota => field.person ? "person" : ["date", "instant"].includes(inner(field.type).kind) ? "date" : ["int", "decimal", "quantity"].includes(inner(field.type).kind) ? "amount" : "other"
   const { facts: declared, made, stamped } = object.detail
-  const usable = object.fields.filter(field => !field.technical && !skip.has(field.key) && field.key !== object.title && !single(field) && inner(field.type).kind !== "currency" && !object.fields.some(other => other.money?.currency === field.key && !other.money.via) && (declared.includes(field.key) || !routine.test(field.key) || field.person))
+  const usable = object.fields.filter(field => !field.technical && !(object.detail.quiet.includes(field.key) && Number(row.values[field.key] ?? 0) === 0) && !skip.has(field.key) && field.key !== object.title && !single(field) && inner(field.type).kind !== "currency" && !object.fields.some(other => other.money?.currency === field.key && !other.money.via) && (declared.includes(field.key) || !routine.test(field.key) || field.person))
   const order = ["amount", "date", "person", "other"]
   const wanted = [...new Set([...reads, ...made])], started = (field: GeneratedField) => field.person && field.key === "created_by"
   const place = (field: GeneratedField) => started(field) && wanted.some(key => object.fields.find(item => item.key === key)?.person) ? 0.5 : wanted.includes(field.key) ? wanted.indexOf(field.key) : stamped.includes(field.key) ? 900 : 100 + order.indexOf(family(field)) * 100 + object.fields.indexOf(field)
