@@ -362,6 +362,13 @@ export async function workReturn(send: Send, pin: string, saved: string, page: s
   } catch { return { gate: "", ...noDraft } }
 }
 
+export function nativeRequest(send: Send, active: Pick<Active, "org" | "env" | "session" | "revision">): Send {
+  const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
+  return (path, init) => send("/api/host" + scopedPath(path, query), {
+    ...init, ...readOptions, headers: { ...init.headers, "x-norn-session": active.session, "x-norn-revision": active.revision },
+  })
+}
+
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
   {snapshot,detail = "",locale = "en"}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string} = {}) {
   const check = () => currentWork(send,adapters,expected,{locale,page:id})
@@ -370,11 +377,8 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   const adapter = active.installed.find(a => a.id === id)
   const page = active.pages.find(p => p.id === id)
   if (!adapter || !page) throw Error("Application unavailable")
-  const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
   const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
-  const request: Send = (path, init) => send("/api/host" + scopedPath(path, query), {
-    ...init, ...readOptions, headers: { ...init.headers, ...headers },
-  })
+  const request = nativeRequest(send, active)
   async function read(path: string) {
     const response = await request(path, {})
     if (!response.ok) throw Error("Read unavailable")

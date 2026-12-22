@@ -352,20 +352,6 @@
       "expires": "2027-02-28"
     },
     {
-      "subject": "route:GET /v1/issues",
-      "mode": "see",
-      "owner": "support",
-      "reason": "The report-a-problem form and list are planned as generated screens.",
-      "expires": "2027-01-15"
-    },
-    {
-      "subject": "route:GET /v1/issues/{id}",
-      "mode": "see",
-      "owner": "support",
-      "reason": "The report-a-problem form and list are planned as generated screens.",
-      "expires": "2027-01-15"
-    },
-    {
       "subject": "route:GET /v1/labels",
       "mode": "see",
       "owner": "language",
@@ -469,13 +455,6 @@
       "owner": "access",
       "reason": "Guest access runs in the local server only and has no screen yet.",
       "expires": "2027-02-28"
-    },
-    {
-      "subject": "route:POST /v1/issues/report",
-      "mode": "do",
-      "owner": "support",
-      "reason": "The report-a-problem form and list are planned as generated screens.",
-      "expires": "2027-01-15"
     },
     {
       "subject": "route:POST /v1/questions:evaluate",

@@ -121,6 +121,33 @@ fn view_lookup_preserves_snapshot_projection_filter_and_clearance() -> Test {
 }
 
 #[test]
+fn a_served_action_receipt_can_be_reported_by_its_owner_only() -> Test {
+    run(|call| {
+        let done = call("clerk", "/v2/actions/archive.insert", &insert(3), 200)?;
+        let receipt = done.get("receiptHash").ok_or("no receipt")?;
+        let body = json!({"category": "tool_garbage", "receiptId": receipt}).to_string();
+        let reported = call("clerk", "/v1/issues/report", &body, 200)?;
+        assert_eq!(reported.get("deduplicated"), Some(&json!(false)));
+        let handle = reported.get("receiptId").and_then(Value::as_str);
+        assert_eq!(
+            handle,
+            receipt.as_str().and_then(|id| id.strip_prefix("sha256:"))
+        );
+        let repeated = call("clerk", "/v1/issues/report", &body, 200)?;
+        assert_eq!(repeated.get("deduplicated"), Some(&json!(true)));
+        let denied = call("auditor", "/v1/issues/report", &body, 404)?;
+        assert_eq!(denied.get("code"), Some(&json!("issue.receipt_unknown")));
+        let own = call("clerk", "/v1/issues", "", 200)?;
+        assert_eq!(own.get("totalIssues"), Some(&json!(1)));
+        let shown = own.pointer("/issues/0/reports/0/receiptId");
+        assert_eq!(shown.and_then(Value::as_str), handle);
+        let other = call("auditor", "/v1/issues", "", 200)?;
+        assert_eq!(other.get("totalIssues"), Some(&json!(0)));
+        Ok(())
+    })
+}
+
+#[test]
 fn view_lookup_refuses_non_keys_hidden_fields_and_aggregate_views() -> Test {
     run(|call| {
         for invalid in [

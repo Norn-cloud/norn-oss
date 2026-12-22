@@ -29,6 +29,8 @@ export const hostOperations: HostBinding[] = [
   {id:"checkStep",name:"checkStep",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web},
   {id:"submitStep",name:"submitStep",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,u,t],surfaces:web},
   {id:"workReturn",name:"workReturn",effect:"read",arity:6,min_arity:6,arguments:[t,t,t,t,t,u],surfaces:web},
+  {id:"reportedProblems",name:"reportedProblems",effect:"read",arity:1,min_arity:1,arguments:[t],surfaces:web},
+  {id:"reportProblem",name:"reportProblem",effect:"action",arity:3,min_arity:3,arguments:[t,t,t],surfaces:web},
   {id:"showProtected",name:"showProtected",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web},
   {id:"inspectImport",name:"inspectImport",effect:"read",arity:5,min_arity:5,arguments:[t,t,t,t,t],surfaces:web},
   {id:"recordImport",name:"recordImport",effect:"action",arity:6,min_arity:6,arguments:[t,t,t,t,t,t],surfaces:web},

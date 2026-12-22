@@ -45,6 +45,10 @@ const WITHOUT_A_SCREEN: &[(&str, NoScreen)] = &[
         NoScreen::AliasOf("route:POST /v1/objects/{type}/{id}/reveal"),
     ),
     (
+        "route:GET /v1/issues/{id}",
+        NoScreen::AliasOf("route:GET /v1/issues"),
+    ),
+    (
         "tool:report_issue",
         NoScreen::AliasOf("route:POST /v1/issues/report"),
     ),

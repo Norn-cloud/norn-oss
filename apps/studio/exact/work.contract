@@ -450,6 +450,7 @@ component WorkProblem
 
 component WorkNotice
   props
+    pin: string
     message: string
     receipt: string
     status: string
@@ -466,6 +467,99 @@ component WorkNotice
             image glyph("close") font-size=13 aria-hidden=true
       else
         ActionReceipt(status=(status == "partial" or status == "replayed" or status == "accepted" ? status : receipt != "" or status == "confirmed" ? "confirmed" : ""), message=message, who="", at="", version="", receipt=receipt, receiptTid="work-receipt", linkLabel="", open=dismiss, dismiss=dismiss, tid="work-notice")
+        if receipt != ""
+          view height="space.md"
+          ReportProblem(pin=pin, receipt=receipt)
+
+shape ProblemKind
+  id: string
+  label: string
+
+shape ProblemKinds
+  pills: bool
+  items: ProblemKind[]
+
+shape ProblemRow
+  id: string
+  kind: string
+  label: string
+  step: string
+  code: string
+  reports: number
+  people: number
+  last: string
+
+shape ProblemList
+  rows: ProblemRow[]
+  total: number
+  kinds: ProblemKinds
+
+shape ProblemSent
+  status: string
+
+fn problemLabel(id: string): string = id == "tool_garbage" ? t("The result looks wrong") : id == "missing_access" ? t("I’m missing access I need") : id == "contradictory_instructions" ? t("The instructions contradict each other") : id == "unexpected_refusal" ? t("It was refused without a clear reason") : id == "stale_or_missing_data" ? t("Something is missing or out of date") : id == "latency_or_timeout" ? t("It took too long") : t("Something else")
+
+fn problemAnswer(status: string): string = status == "reported" ? t("Problem reported.") : status == "known" ? t("You already reported this problem.") : status == "limited" ? t("You’ve sent many reports. Wait a minute, then try again.") : status == "unavailable" ? t("Only the person who recorded this step can report it.") : status == "expired" ? t("Your session ended. Sign in again.") : status == "stale" ? t("The record or your access changed. Refresh and review the current details.") : t("The report wasn’t confirmed. Try again.")
+
+component ReportProblem
+  props
+    pin: string
+    receipt: string
+  resource problems = reportedProblems(pin) as shape ProblemList else empty()
+  mutation sent as shape ProblemSent
+  state open = false
+  state kind = ""
+  derive status = match sent { case some(r) => r.status, case none => failed(sent) ? "failed" : "" }
+  derive settled = status == "reported" or status == "known"
+  action toggle
+    open = !open
+  action choose(id: string)
+    kind = id
+  action submit
+    if kind != "" and !pending(sent)
+      send sent = reportProblem(pin, receipt, kind)
+  view
+    column gap="space.md" min-width=0 align-items="flex-start" testId="work-report"
+      if settled
+        ActionStatus(status="confirmed", label=problemAnswer(status), tid="work-report-status")
+      else
+        button class=WorkLink press=toggle aria-expanded=open testId="work-report-open"
+          text t("Report a problem") font="type.meta"
+        if open
+          if failed(problems)
+            text t("Couldn’t load the kinds of problem. Refresh and try again.") font="type.row" color="ink.rose" role="alert"
+          else if !current(problems)
+            text t("Loading…") font="type.row" color="ink.muted" role="status"
+          else
+            row gap=10 align-items="center" flex-wrap="wrap" min-width=0
+              OptionPicker(items=problems.kinds.items.map(o => PickItem(id=o.id, label=problemLabel(o.id), note="")), selected=kind, label=t("What went wrong?"), empty=t("What went wrong?"), entry=true, optional=false, typed=false, busy=pending(sent), hintId="", pick=choose, tid="work-report-kind")
+              button class=WorkPrimary press=submit disabled=(kind == "" or pending(sent)) testId="work-report-send"
+                text (pending(sent) ? t("Sending…") : t("Send report"))
+            if status != ""
+              text problemAnswer(status) font="type.row" color="ink.rose" role="alert" overflow-wrap="anywhere" testId="work-report-problem"
+
+component ReportedProblems
+  props
+    pin: string
+  resource problems = reportedProblems(pin) as shape ProblemList else empty()
+  state open = false
+  action toggle
+    open = !open
+  view
+    if current(problems) and problems.total > 0
+      column min-width=0 gap="space.sm" padding="12px 17px" testId="work-problems"
+        button class=WorkLink press=toggle aria-expanded=open align-self="flex-start" testId="work-problems-open"
+          text (t("Reported problems") + ` · ${problems.total}`) font="type.meta"
+          image glyph("dropdown") class=IconSmall rotate=(open ? "180deg" : "0deg") aria-hidden=true
+        if open
+          column role="list" aria-label=t("Reported problems") min-width=0
+            for row in problems.rows key=row.id
+              column role="listitem" gap=3 min-width=0 padding="8px 0" testId="work-problem-row"
+                text problemLabel(row.kind) font="type.strong" overflow-wrap="anywhere"
+                text [row.step, row.code, row.last].filter(part => part != "").join(" · ") font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+                text (t("Reports") + ` ${row.reports} · ` + t("People affected") + ` ${row.people}`) font="type.meta" color="ink.muted" overflow-wrap="anywhere"
+          if problems.rows.length < problems.total
+            text t("Only the most widespread problems are shown.") font="type.meta" color="ink.muted"
 
 component WorkSessionEnded
   props
@@ -748,7 +842,7 @@ component WorkInbox
     visit(active, currentRow)
   view
     if message != ""
-      WorkNotice(message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
+      WorkNotice(pin=pin, message=aboutText(subject, noticeText(message, label, label)), receipt=receipt, status=outcome, dismiss=clearNotice, again=retry)
     if failed(inboxes)
       WorkOffline(pin=pin, kept=false, reloadApp=refreshInbox)
     else
@@ -767,6 +861,7 @@ component WorkInbox
                 column padding="0 0 16px"
                   for inbox in inboxes key=inbox.id
                     AppInbox(inbox=inbox, selected=(!compact and reviewing == "" and inspecting == inbox.id ? selected : ""), inspecting=inspect, reviewSource=reviewSource, visit=visit, retry=retry)
+                  ReportedProblems(pin=pin)
         if !compact
           view class=WorkDivider aria-hidden=true
         if current(inboxes)
@@ -1116,7 +1211,7 @@ component WorkBoard
     refresh board
   view
     if notice != ""
-      WorkNotice(message=aboutText(noticeTitle, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
+      WorkNotice(pin=pin, message=aboutText(noticeTitle, noticeText(notice, stepNow(board.stepNames, noticeStep, noticeWas), noticeWas)), receipt=receipt, status=outcome, dismiss=dismiss, again=refreshWork)
     if offline
       WorkOffline(pin=pin, kept=(shelf != ""), reloadApp=reloadApp)
     else

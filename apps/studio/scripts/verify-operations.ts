@@ -9,6 +9,7 @@ import { copyDemo } from "./operations-copy.ts"
 import { openReleases } from "./operations-release.ts"
 import { cellWrites } from "./work-reveals.ts"
 import { checkWorkRecovery } from "./check-work-recovery.ts"
+import { checkWorkProblems } from "./check-work-problems.ts"
 import { checkStudioSession } from "./check-studio-session.ts"
 import { admitWorkPage } from "./work-admission.ts"
 import { adapters, studioIdentity } from "../exact/operations.ts"
@@ -456,6 +457,7 @@ async function verify() {
       ...init, headers:{ ...init.headers, cookie:who.cookie, origin:host.url },
     })
     await checkWorkRecovery(send(collector),send(reviewer))
+    await checkWorkProblems(send(collector),send(reviewer),receipt)
     await invalidCredits(host.url, collector, reviewer)
     await splitPayment(host.url, collector, reviewer)
     await checkShift(host.url, collector, reviewer)
@@ -490,7 +492,7 @@ async function verify() {
     const preserved=await read(copied.url,person,"Receivable",order)
     assert(preserved.value.version===durable.value.version && object(preserved.value.values) &&
       preserved.value.values.received_minor===2000000,"The copied workspace lost the allocation")
-    process.stdout.write("Signed host journey passed for partial allocation, self-review refusal, request and response loss, receipt replay, split receipts, ineligible credit refusal, stale report refusal, explicit conflict selection, competing reviews, version rollback refusal, denied reads, session rotation, actor attribution, till and shift checks, and restart recovery.\n")
+    process.stdout.write("Signed host journey passed for partial allocation, self-review refusal, request and response loss, receipt replay, split receipts, ineligible credit refusal, stale report refusal, explicit conflict selection, competing reviews, version rollback refusal, denied reads, session rotation, actor attribution, till and shift checks, problem reports, and restart recovery.\n")
   } finally {
     await Promise.all(activeHosts.splice(0).map(host => host.close()))
     await rm(run, { recursive: true, force: true })

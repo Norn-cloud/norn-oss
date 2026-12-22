@@ -88,7 +88,7 @@ impl Mount {
         }
     }
 
-    fn receipt_handle_key(&mut self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
+    pub(crate) fn receipt_handle_key(&mut self) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
         if let Some(key) = &self.receipt_key {
             return Ok(key.clone());
         }

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { hostBindings } from "../scripts/binding-admission.ts"
+import { hostOperations } from "../scripts/binding-admission.ts"
 
 const studio = resolve(import.meta.dir, "..")
 const read = (file: string) => readFileSync(resolve(studio, file), "utf8")
@@ -16,7 +16,7 @@ test("every t() key in the generated work and view contracts has an Arabic messa
 })
 
 test("every source the work and record contracts call is an admitted host binding", () => {
-  const admitted = new Set(hostBindings.map(binding => binding.name))
+  const admitted = new Set(hostOperations.map(binding => binding.name))
   const called = ["work.contract", "record-surface.contract", "views.contract", "view-chart.contract"].flatMap(file =>
     [...read("exact/" + file).matchAll(/^ {2}resource \w+ = (\w+)\(|\bsend \w+ = (\w+)\(/gm)].map(match => match[1] ?? match[2]!))
     .filter(name => name !== "exactPage" && name !== "exactViewport")

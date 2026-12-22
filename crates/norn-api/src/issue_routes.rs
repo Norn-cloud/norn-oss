@@ -117,6 +117,19 @@ fn validate_handle_key(disclosure: &dyn IssueDisclosure) -> Result<&[u8], Refusa
     Ok(key)
 }
 
+fn receipt_key<E: SqlEngine>(
+    host: &DevHost<E>,
+    disclosure: Option<&dyn IssueDisclosure>,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, Refusal> {
+    let key = if let Some(runtime) = disclosure {
+        validate_handle_key(runtime)?.to_vec()
+    } else {
+        let mut mount = host.hosted_v2.lock().map_err(Refusal::host)?;
+        mount.receipt_handle_key().map_err(Refusal::host)?.to_vec()
+    };
+    Ok(zeroize::Zeroizing::new(key))
+}
+
 fn world_values<E: SqlEngine>(
     host: &DevHost<E>,
     disclosure: &dyn IssueDisclosure,
@@ -540,11 +553,11 @@ fn compute_report_id(issue_id: &str, receipt_hash: &str) -> String {
     format!("rep_{prefix}")
 }
 
-fn project_receipt_handle(receipt_hash: &str, raw_hash: bool, key: Option<&[u8]>) -> String {
-    if let (false, Some(key)) = (raw_hash, key) {
-        keyed_receipt_handle(key, receipt_hash)
-    } else {
+fn project_receipt_handle(receipt_hash: &str, raw_hash: bool, key: &[u8]) -> String {
+    if raw_hash {
         receipt_hash.to_owned()
+    } else {
+        keyed_receipt_handle(key, receipt_hash)
     }
 }
 
@@ -558,25 +571,14 @@ fn allows_raw_receipt_handle(receipt: &Receipt) -> bool {
             .is_some_and(|idem| idem.starts_with("guard:") || idem.starts_with("reveal:"))
 }
 
-fn receipt_matches_handle(
-    receipt: &Receipt,
-    receipt_id: &str,
-    raw_hash: bool,
-    key: Option<&[u8]>,
-) -> bool {
+fn receipt_matches_handle(receipt: &Receipt, receipt_id: &str, raw_hash: bool, key: &[u8]) -> bool {
     let candidate = receipt_id.strip_prefix("sha256:").unwrap_or(receipt_id);
     if (raw_hash || allows_raw_receipt_handle(receipt))
         && (receipt.hash == receipt_id || receipt.hash == candidate)
     {
         return true;
     }
-    if let Some(key) = key {
-        let keyed = keyed_receipt_handle(key, &receipt.hash);
-        if keyed == receipt_id || keyed == candidate {
-            return true;
-        }
-    }
-    false
+    keyed_receipt_handle(key, &receipt.hash) == candidate
 }
 
 fn non_empty_str<'a>(value: &'a RuntimeValue, key: &str) -> Option<&'a str> {
@@ -715,7 +717,7 @@ fn find_matching_receipt<E: SqlEngine>(
     reader: &HostReader<'_, E>,
     receipt_id: &str,
     raw_hash: bool,
-    key: Option<&[u8]>,
+    key: &[u8],
 ) -> Result<Option<Receipt>, Refusal> {
     let mut after = 0_u64;
     loop {
@@ -757,7 +759,7 @@ fn resolve_bound_receipt<E: SqlEngine>(
     actor: &str,
     receipt_id: &str,
     raw_hash: bool,
-    key: Option<&[u8]>,
+    key: &[u8],
 ) -> Result<BoundReceiptContext, Refusal> {
     let receipt = find_matching_receipt(host, reader, receipt_id, raw_hash, key)?
         .ok_or_else(receipt_not_accessible)?;
@@ -913,7 +915,7 @@ fn response_from_stored(
     affected_sessions: u64,
     report_count: u64,
     raw_hash: bool,
-    key: Option<&[u8]>,
+    key: &[u8],
 ) -> ReportIssueResponse {
     ReportIssueResponse {
         report_id: report.report_id.clone(),
@@ -1035,8 +1037,8 @@ pub fn report_issue<E: SqlEngine>(
     validate_report_request(request)?;
 
     let can_read_all = can_read_all_reports(host, actor);
+    let key = receipt_key(host, disclosure)?;
     let mut cell = host.cell()?;
-    let key = disclosure.map(validate_handle_key).transpose()?;
     let raw_hash =
         disclosure.is_none_or(|runtime| world_values(host, runtime, cell.owner(), actor));
     let tenant_id = host.scope().key();
@@ -1046,10 +1048,11 @@ pub fn report_issue<E: SqlEngine>(
     let (bound, mut existing) = {
         let reader = cell.owner().read();
         let bound =
-            resolve_bound_receipt(host, &reader, actor, &request.receipt_id, raw_hash, key)?;
+            resolve_bound_receipt(host, &reader, actor, &request.receipt_id, raw_hash, &key)?;
         let existing = load_stored_reports(host, &reader)?;
         (bound, existing)
     };
+    let shows_raw = disclosure.is_some() && raw_hash;
 
     let stored = build_stored_report(tenant_id, actor, request, bound, effective_now_ms);
     if let Some(duplicate) = existing.iter().find(|prior| {
@@ -1070,8 +1073,8 @@ pub fn report_issue<E: SqlEngine>(
             true,
             affected_sessions,
             report_count,
-            raw_hash,
-            key,
+            shows_raw,
+            &key,
         ));
     }
 
@@ -1093,8 +1096,8 @@ pub fn report_issue<E: SqlEngine>(
         deduplicated,
         affected_sessions,
         report_count,
-        raw_hash,
-        key,
+        shows_raw,
+        &key,
     ))
 }
 
@@ -1118,7 +1121,7 @@ struct BucketAcc {
 fn cluster_and_rank(
     reports: Vec<StoredIssueReport>,
     raw_hash: bool,
-    key: Option<&[u8]>,
+    key: &[u8],
 ) -> Vec<IssueBucket> {
     let mut buckets: BTreeMap<String, BucketAcc> = BTreeMap::new();
     for report in reports {
@@ -1207,7 +1210,7 @@ fn cluster_and_rank(
 struct VisibleReports {
     reports: Vec<StoredIssueReport>,
     raw_hash: bool,
-    key: Option<Vec<u8>>,
+    key: zeroize::Zeroizing<Vec<u8>>,
 }
 
 fn visible_reports<E: SqlEngine>(
@@ -1217,13 +1220,10 @@ fn visible_reports<E: SqlEngine>(
 ) -> Result<VisibleReports, Refusal> {
     let can_read_all = can_read_all_reports(host, actor);
     let tenant_id = host.scope().key();
+    let key = receipt_key(host, disclosure)?;
     let cell = host.cell()?;
-    let key = disclosure
-        .map(validate_handle_key)
-        .transpose()?
-        .map(<[u8]>::to_vec);
     let raw_hash =
-        disclosure.is_none_or(|runtime| world_values(host, runtime, cell.owner(), actor));
+        disclosure.is_some_and(|runtime| world_values(host, runtime, cell.owner(), actor));
     let reader = cell.owner().read();
     let reports = load_stored_reports(host, &reader)?
         .into_iter()
@@ -1282,7 +1282,7 @@ pub fn list_issues<E: SqlEngine>(
                     .is_none_or(|version| report.definitions_version == version)
         })
         .collect();
-    let mut ranked = cluster_and_rank(filtered, raw_hash, key.as_deref());
+    let mut ranked = cluster_and_rank(filtered, raw_hash, &key);
     let total_issues = u64::try_from(ranked.len()).unwrap_or(u64::MAX);
     ranked.truncate(limit);
     Ok(NornIssuesResponse {
@@ -1315,7 +1315,7 @@ pub fn get_issue<E: SqlEngine>(
         .into_iter()
         .filter(|report| report.issue_id == issue_id)
         .collect();
-    cluster_and_rank(matching, raw_hash, key.as_deref())
+    cluster_and_rank(matching, raw_hash, &key)
         .into_iter()
         .next()
         .ok_or_else(issue_not_found)
