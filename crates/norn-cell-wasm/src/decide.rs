@@ -204,7 +204,7 @@ pub fn decide_with_catalog<H: CellHost + ?Sized>(
                 masked_fields: masked,
                 reveal_prompt: reveal,
             },
-            commit: Some(commit),
+            commit: (!action.def.contract.preflight_only).then_some(commit),
             replayed: None,
         },
         Err(stopped) => Decided {

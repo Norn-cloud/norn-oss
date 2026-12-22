@@ -411,10 +411,17 @@ impl SharedV2Pack {
         let mut defs = Definitions::from_json(&parse_wire).map_err(|error| error.0)?;
         let policies = Policies::for_definitions(&defs, &access).map_err(|error| error.0)?;
         defs.authz.policies = policies.hashes();
+        defs.authz.scoped = policies.scoped(&defs);
         let policies_json =
             serde_json::to_string(&defs.authz.policies).map_err(|e| e.to_string())?;
+        let scoped_json = if defs.authz.scoped.is_empty() {
+            String::new()
+        } else {
+            let ids = serde_json::to_string(&defs.authz.scoped).map_err(|e| e.to_string())?;
+            format!("\"scoped\":{ids},")
+        };
         let prefix = format!(
-            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"checkerReceipt\":{receipt_json},\"authz\":{{\"policies\":{policies_json},\"key\":"
+            "{{\"authoring\":{authoring_json},\"markings\":{markings_json},\"declassify\":{declassify_json},\"checkerReceipt\":{receipt_json},\"authz\":{{\"policies\":{policies_json},{scoped_json}\"key\":"
         );
         let template = DefinitionsTemplate {
             prefix: Arc::from(prefix),
@@ -520,8 +527,10 @@ fn scope_wire_from_cell(scope: &CellScope) -> BTreeMap<String, String> {
 
 impl HostedCell {
     #[must_use]
-    pub fn new(defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
+    pub fn new(mut defs: Definitions, policies: Policies, key: SigningKey, ttl_ms: u64) -> Self {
         let handle = handle_key(&key);
+        let scoped = policies.scoped(&defs);
+        defs.authz.scoped.extend(scoped);
         let scope_wire = defs.scope.clone();
         let scope_key = scope_key_from_wire(&scope_wire);
         let shared = Arc::new(SharedV2Pack {
@@ -740,7 +749,7 @@ impl HostedCell {
 
     fn primary(&self, msg: &ActionMsg) -> Option<FactKey> {
         let action = self.shared.defs.actions.get(&msg.action_id)?;
-        let name = action.primary()?;
+        let name = action.trigger()?;
         let object_type = action.binding_type(name)?;
         Some(FactKey::new(
             object_type.0.clone(),

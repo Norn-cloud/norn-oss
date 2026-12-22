@@ -385,20 +385,11 @@ impl Action {
             }))
     }
 
-    pub fn primary(&self) -> Option<&str> {
+    pub fn trigger(&self) -> Option<&str> {
         let bindings = &self.def.contract.bindings;
         BindingMode::PRIMARY_ORDER
             .into_iter()
             .find_map(|mode| bindings.iter().find(|binding| binding.mode == mode))
-            .map(|binding| binding.name.as_str())
-    }
-
-    pub fn trigger(&self) -> Option<&str> {
-        let bindings = &self.def.contract.bindings;
-        bindings
-            .iter()
-            .find(|binding| binding.mode != BindingMode::Produce)
-            .or_else(|| bindings.first())
             .map(|binding| binding.name.as_str())
     }
 }
@@ -429,6 +420,9 @@ impl Definitions {
         if let Some(clause) = action.def.unsupported_wasm_clause() {
             return Some(clause);
         }
+        if self.authz.scoped.contains(&action.def.contract.action_id) {
+            return Some("scopedAccess");
+        }
         if action.rules().any(|rule| {
             rule.facts
                 .admitted()
@@ -450,6 +444,18 @@ impl Definitions {
             return Some("writeLaws");
         }
         None
+    }
+
+    #[must_use]
+    pub fn server_decides(&self, action_id: &str) -> bool {
+        self.authz.scoped.contains(action_id)
+            || self
+                .actions
+                .get(action_id)
+                .and_then(|action| action.def.decision_basis)
+                .is_some_and(|basis| {
+                    basis != norn_ir::v2::decision::DecisionBasis::RecordObservation
+                })
     }
 
     pub(crate) fn release_authority(

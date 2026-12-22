@@ -65,6 +65,8 @@ pub struct AuthzKeys {
     pub key: String,
     #[serde(default)]
     pub policies: BTreeMap<String, String>,
+    #[serde(default)]
+    pub scoped: BTreeSet<String>,
     #[serde(skip)]
     cached_key: OnceLock<(String, Option<VerifyingKey>)>,
 }
@@ -78,6 +80,7 @@ impl Clone for AuthzKeys {
         Self {
             key: self.key.clone(),
             policies: self.policies.clone(),
+            scoped: self.scoped.clone(),
             cached_key,
         }
     }
@@ -85,7 +88,7 @@ impl Clone for AuthzKeys {
 
 impl PartialEq for AuthzKeys {
     fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.policies == other.policies
+        self.key == other.key && self.policies == other.policies && self.scoped == other.scoped
     }
 }
 

@@ -6,7 +6,7 @@ use norn_authz::{
     AccessRequest, ActorKind, AuthzSchema, Binding, Pdp, ResourceInput, ScopeKey, UnboundProfile,
     VerifiedPrincipal,
 };
-use norn_ir::access::{AccessCondition, AccessIr};
+use norn_ir::access::{AccessCondition, AccessIr, READ_ACTION, SLICE_READ_ACTION};
 use norn_ir::canonical::{HashProfile, canonical_json_of};
 use norn_kernel::ActionCallRecord;
 
@@ -14,11 +14,12 @@ use crate::authz::{
     Authorize, Capability, CapabilityToken, DENIED, Decision, ObjectRef, authority, hex,
 };
 use crate::decide::{ActionMsg, Principal};
-use crate::defs::{Definitions, DefsError};
+use crate::defs::{Action, Definitions, DefsError};
 
 pub struct Policies {
     compiled: BTreeMap<String, (Pdp, String)>,
     scope: ScopeKey,
+    scoped: BTreeMap<String, BTreeSet<String>>,
 }
 
 pub struct Grant<'a> {
@@ -36,7 +37,7 @@ impl Policies {
         access: &[AccessIr],
         scope: &BTreeMap<String, String>,
     ) -> Result<Self, DefsError> {
-        Self::build(cedar_schema, access, access, scope)
+        Self::build(cedar_schema, access, access, scope).map(|built| built.scoping(access))
     }
 
     fn build(
@@ -60,7 +61,45 @@ impl Policies {
         Ok(Self {
             compiled,
             scope: scope_key(scope.clone())?,
+            scoped: BTreeMap::new(),
         })
+    }
+
+    fn scoping(mut self, access: &[AccessIr]) -> Self {
+        let rules = access.iter().flat_map(|policy| &policy.rules);
+        for rule in rules.filter(|rule| rule.scopes_rows()) {
+            for action in &rule.actions {
+                self.scoped
+                    .entry(action.clone())
+                    .or_default()
+                    .insert(rule.resource_type.0.clone());
+            }
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn scoped(&self, defs: &Definitions) -> BTreeSet<String> {
+        let reads: BTreeSet<&String> = [READ_ACTION, SLICE_READ_ACTION]
+            .into_iter()
+            .filter_map(|action| self.scoped.get(action))
+            .flatten()
+            .collect();
+        let depth = defs.object_parents.len().saturating_add(1);
+        let reads_scoped = |action: &Action| {
+            action.def.contract.bindings.iter().any(|binding| {
+                std::iter::successors(Some(&binding.object_type), |ty| {
+                    defs.object_parents.get(*ty)?.as_ref()
+                })
+                .take(depth)
+                .any(|ty| reads.contains(&ty.0))
+            })
+        };
+        defs.actions
+            .iter()
+            .filter(|(id, action)| self.scoped.contains_key(*id) || reads_scoped(action))
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     pub fn for_definitions(defs: &Definitions, access: &[AccessIr]) -> Result<Self, DefsError> {
@@ -119,7 +158,7 @@ impl Policies {
             ..policy.clone()
         };
         let decided: Vec<AccessIr> = governed.iter().map(row_free).collect();
-        Self::build(&schema, &governed, &decided, &defs.scope)
+        Self::build(&schema, &governed, &decided, &defs.scope).map(|built| built.scoping(access))
     }
 
     #[must_use]
