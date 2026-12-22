@@ -51,9 +51,16 @@ export async function openPerson(url: string, id: string, workspace: string) {
       return limit.name ? `${limit.name} would be ${limit.value}. ${bounds[limit.kind.split("-")[0]!] ?? "The limit is"} ${limit.bound}.` : message
     },
     async records(type: string) {
-      const response = await engine(`/v1/objects/${type}?limit=200`, {})
-      if (!response.ok) throw Error(`${id} cannot read ${type}`)
-      return (await response.json() as { records: { values: Record<string, unknown> }[] }).records.map(record => record.values)
+      const rows: Record<string, unknown>[] = []
+      let after: string | null | undefined = ""
+      do {
+        const response = await engine(`/v1/objects/${type}?limit=200${after ? "&after=" + encodeURIComponent(after) : ""}`, {})
+        if (!response.ok) throw Error(`${id} cannot read ${type}`)
+        const page = await response.json() as { records: { values: Record<string, unknown> }[]; next?: string | null }
+        rows.push(...page.records.map(record => record.values))
+        after = page.next
+      } while (after)
+      return rows
     },
   }
 }
