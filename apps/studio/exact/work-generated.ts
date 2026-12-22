@@ -135,6 +135,13 @@ function pageOf(model: MemberModel, type: string) {
   return target && !target.desk && model.domains.some(domain => domain.objects.includes(type)) ? generatedPageId(type) : ""
 }
 
+const homeOf = (model: MemberModel, type: string) => model.objects.find(object => object.type === type)?.desk || pageOf(model, type)
+
+const markedIn = (model: MemberModel, action: GeneratedAction, place: { binding: string; property: string }) => {
+  const type = action.bindings.find(binding => binding.name === place.binding)?.objectType
+  return !!model.objects.find(object => object.type === type)?.fields.find(field => field.key === place.property)?.marking
+}
+
 const linkOf = (object: GeneratedObject, key: string) => object.links.find(link => link.name === key || link.name + "_ref" === key)
 
 function surfaceField(model: MemberModel, object: GeneratedObject, field: GeneratedField): SurfaceField {
@@ -485,6 +492,20 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
     }
     return { changes: found, calculated }
   }
+  const made = row ? undefined : action.bindings.filter(binding => binding.mode === "produce").find(binding => homeOf(model, binding.objectType))
+  const landing = made && { page: homeOf(model, made.objectType), binding: made.name }
+  const told = (answers: Readonly<Record<string, string>>, input: Command["input"]) => {
+    const target = made ? model.objects.find(entry => entry.type === made.objectType)! : object
+    const written = made ? action.input.flatMap(item => item.from?.type === target.type && input[item.key] !== undefined ? [[item.from.property, input[item.key]]] : []) : []
+    const values: Record<string, unknown> = { ...row?.values, ...Object.fromEntries(written) }
+    const paid = action.input.find(item => item.money && !action.saved.some(entry => entry.input === item.key && markedIn(model, action, entry))), own = money_(target)
+    const amount = paid ? shownMoney(paid, answers) || shownValue(paid, answers, input[paid.key]) : own ? cellText(own, values[own.key], values, scope.context.locale) : ""
+    const title = made || !row ? cellText(target.fields.find(field => field.key === target.title), values[target.title], values, scope.context.locale) : titleOf(target, row)
+    const chosen = action.input.find(item => item.choice?.unique && item.from?.type === target.type)?.from?.property
+    const named = target.fields.find(field => field.key === chosen && field.key !== target.title && scalarText(values[field.key])) ?? target.fields.find(field => /(_ref|_code|reference|number)$/.test(field.key) && field.key !== target.title && !field.technical && !field.marking && scalarText(values[field.key]) && !coded(scalarText(values[field.key])))
+    const reference = row && !unnamed(target, row.id) ? row.id : named ? scalarText(values[named.key]) : ""
+    return [amount, reference === title ? "" : reference, title]
+  }
   return {
     action: action.id, id: offerId(action), label: action.label, consequence: "", outcomes, fields, limit, ...row ? { changes } : {},
     ...(row ? !transition && !action.moves.some(move => move.binding === own?.name && !move.back) && action.id !== object.primary : !!object.primary && object.primary !== action.id) ? { optional: true } : {},
@@ -492,6 +513,7 @@ export function actionOffer(model: MemberModel, object: GeneratedObject, action:
     effects: action.effects, effectSummary: action.effectSummary,
     command: () => { throw Error("Enter the action fields") },
     ...own && !action.writes.includes(own.name) ? { elsewhere: true } : {},
+    ...landing ? { lands: landing } : {}, told,
     ...auto.length ? { supplied: auto.filter(input => input.supply !== "entry").map(input => input.label), supply } : {},
     review: answers => {
       const input = typed(action.input.map(item => auto.includes(item) ? { ...item, money: null } : item), answers)
@@ -535,7 +557,7 @@ function asideOf(object: GeneratedObject, row: CellRow, amount: string | undefin
   for (const key of object.columns) {
     const field = object.fields.find(entry => entry.key === key)
     const text = [object.title, status, amount].includes(key) ? "" : cellText(field, row.values[key], row.values, locale)
-    if (text && text !== row.id && !coded(text)) return text
+    if (text && !field?.money && text !== row.id && !coded(text)) return text
   }
   return ""
 }
@@ -619,6 +641,9 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       return binding
     },
     async load(context) {
+      const asking = used.filter(action => action.input.some(input => input.person === "member")).map(async action => [action.id, await context.people?.(action.id)] as const)
+      const members = Promise.all(asking)
+      members.catch(() => {})
       const [plain, ...rest] = await Promise.all([context.read(object.type), ...types.map(type =>
         referenced.includes(type) ? context.read(type) : context.read(type).catch((): CellRow[] => []))])
       const typed = (type: string) => model.objects.find(entry => entry.type === type)
@@ -638,10 +663,7 @@ export function generatedAdapter(model: MemberModel, object: GeneratedObject): W
       const shared = { rows: known, currencies: currencyOptions(model.currencies, [...known.values()].flat(), context.locale) }
       const byId = new Map(rows.map(row => [row.id, row.values]))
       const people: People = {}
-      if (context.people) for (const action of used) if (action.input.some(input => input.person === "member")) {
-        const found = await context.people(action.id)
-        if (found) people[action.id] = found
-      }
+      for (const [id, found] of await members) if (found) people[id] = found
       const items = rows.map(row => item(model, object, row, recordActions, lookup, context, people, shared))
       const sort = object.sort ?? filledSort(object.dated, rows)
       items.sort((a, b) => Number(b.attention) - Number(a.attention) || (sort

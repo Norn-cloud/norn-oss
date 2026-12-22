@@ -25,7 +25,7 @@ const noReview: Review = { checked: [], filled: [] }
 const noLimit: LimitText = { kind: "", name: "", value: "", bound: "", field: "", pass: "" }
 
 function response(status: string, message: string, receipt = "", proof = "", after = "", problem = noProblem, review = noReview) {
-  return { status, message, receipt, proof, after, problem, limit: noLimit, changes: [], calculated: [], ...review }
+  return { status, message, receipt, proof, after, problem, page: "", record: "", about: "", limit: noLimit, changes: [], calculated: [], ...review }
 }
 
 type FilterChoice = { id: string; label: string; owner: string; short: string; tone: string; icon: string }
@@ -436,6 +436,16 @@ export async function prepareStep(send: Send, adapters: readonly WorkAdapter[], 
   } catch (error) { return interrupted(error) }
 }
 
+function landed(work: Workspace, list: WorkList | null, offer: Offer, command: Command, row: WorkItem | undefined, answers: Record<string, string>) {
+  const named = [...Object.values(command.ids), ...Object.values(command.input).filter(value => typeof value === "string")]
+  const made = row ? undefined : list?.rows.find(item => Object.values(command.ids).includes(item.id))
+  const elsewhere = !row && !made && offer.lands ? { page: offer.lands.page, record: command.ids[offer.lands.binding] ?? "" } : undefined
+  const near = row ?? made ?? (elsewhere?.record ? undefined : list?.rows.find(item => named.includes(item.id)))
+  const shown = row ?? made ?? near
+  const about = offer.told?.(answers, command.input) ?? (shown ? [shown.amountDetailOnly ? "" : shown.amount, shown.coded || shown.id === shown.title ? "" : shown.id, shown.title] : [])
+  return { ...elsewhere?.record ? elsewhere : near ? { page: work.page.id, record: near.id } : { page: "", record: "" }, about: about.filter(Boolean).join(" · ") }
+}
+
 export async function submitStep(send: Send, adapters: readonly WorkAdapter[], ...args: ActionInput) {
   const [page, pin, id, key, value, expected] = args
   const locale = formLocale(value)
@@ -452,18 +462,18 @@ export async function submitStep(send: Send, adapters: readonly WorkAdapter[], .
     await work.check()
     if (result.kind === "unknown") return started ? uncertain() : unchecked()
     if (result.kind === "refused") return stopped(result, work.adapter, offer, answers, command)
-    if (result.replayed && !offer.recovery) return response("replayed", offer.label, result.receipt, "", binding.after)
     const list = await work.adapter.load(work.context).catch(() => null)
+    const place = landed(work, list, offer, command, row, answers), after = place.record ? "record" : binding.after
+    if (result.replayed && !offer.recovery) return { ...response("replayed", offer.label, result.receipt, "", after), ...place }
     await work.check()
     const updated = row && list?.rows.find(item => item.id === id)
-    const made = row ? undefined : list?.rows.find(item => Object.values(command.ids).includes(item.id))
     const created = !row && offer.id === "create-record" && list?.rows.some(item => item.id === command.ids.record)
     if (!list || work.incomplete || (offer.id === "create-record" && !created) ||
         (row && !offer.elsewhere && (!updated || (!offer.recovery && await stamp(work,list,updated) === await stamp(work,list,row)))))
-      return response("updating", row ? "A receipt arrived. Refresh to confirm the change." :
-        "A receipt arrived. Refresh to confirm the new record.", result.receipt)
-    return response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
-      result.receipt, "", made?.id ?? binding.after)
+      return { ...response("updating", row ? "A receipt arrived. Refresh to confirm the change." :
+        "A receipt arrived. Refresh to confirm the new record.", result.receipt, "", after), ...place }
+    return { ...response("confirmed", offer.recovery ? "Original receipt confirmed." : offer.label + " · Confirmed",
+      result.receipt, "", after), ...place }
   } catch (error) { return started ? uncertain() : interrupted(error) }
 }
 

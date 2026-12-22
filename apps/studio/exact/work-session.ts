@@ -366,7 +366,13 @@ export type ReadShare = Map<string, ReturnType<typeof readRows>>
 
 export async function openWork(send: Send, adapters: readonly WorkAdapter[], id: string, expected: string,
   {snapshot,detail = "",locale = "en",shared}: {snapshot?: ReturnType<typeof workSession>; detail?: string; locale?: string; shared?: ReadShare} = {}) {
-  const check = () => currentWork(send,adapters,expected,{locale,page:id})
+  const confirm = () => currentWork(send,adapters,expected,{locale,page:id})
+  let reading = 0, confirmed: ReturnType<typeof confirm> | undefined
+  const check = () => {
+    const early = confirmed
+    confirmed = undefined
+    return early ?? confirm()
+  }
   const active = snapshot ?? await check()
   if (active.pin !== expected) throw Error("Workspace changed")
   const adapter = active.installed.find(a => a.id === id)
@@ -374,9 +380,10 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
   if (!adapter || !page) throw Error("Application unavailable")
   const query = "orgId=" + encodeURIComponent(active.org) + "&environmentId=" + encodeURIComponent(active.env)
   const headers = { "x-norn-session": active.session, "x-norn-revision": active.revision }
-  const request: Send = (path, init) => send("/api/host" + scopedPath(path, query), {
-    ...init, ...readOptions, headers: { ...init.headers, ...headers },
-  })
+  const request: Send = (path, init) => {
+    confirmed = undefined
+    return send("/api/host" + scopedPath(path, query), { ...init, ...readOptions, headers: { ...init.headers, ...headers } })
+  }
   async function read(path: string) {
     const response = await request(path, {})
     if (!response.ok) throw Error("Read unavailable")
@@ -397,6 +404,10 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
         for (const id of part) if (Object.hasOwn(value.names, id) && typeof value.names[id] === "string" && value.names[id]) names.set(id, value.names[id])
       })().catch(() => {})
       for (const id of part) asked.set(id, answer)
+    }
+    if (fresh.length && !reading) {
+      confirmed = confirm()
+      confirmed.catch(() => {})
     }
     await Promise.all(ids.map(id => asked.get(id)))
   }
@@ -421,9 +432,10 @@ export async function openWork(send: Send, adapters: readonly WorkAdapter[], id:
     },
     read: async type => {
       if (!type.startsWith(adapter.namespace + ".")) throw Error("Wrong application")
-      const reading = shared?.get(type) ?? readRows(read, active.org + "/" + active.env, type)
-      shared?.set(type,reading)
-      const data = await reading
+      const pages = shared?.get(type) ?? readRows(read, active.org + "/" + active.env, type)
+      shared?.set(type,pages)
+      reading++
+      const data = await pages.finally(() => { reading-- })
       incomplete ||= data.incomplete
       for (const row of data.rows) {
         if (row.revealable) row.revealable = row.revealable.filter(property => {

@@ -537,6 +537,8 @@ describe("bundled demo domains", () => {
     expect(made.input).toMatchObject({ amount_minor: 1250505, currency: "KWD", source_version: 1, observed_at: clock.asOf, booking_date: "2026-12-21" })
     expect(made.ids).toEqual({ credit: "credit-" + (await digest(["bank", "stmt-9", "1"])).slice(0, 40), source: "source-" + (await digest(["bank", "stmt-9"])).slice(0, 40) })
     expect(made.input.credit_code).toBe(made.ids.credit!)
+    expect(offer.lands).toEqual({ page: "g-receivables-bank-credit", binding: "credit" })
+    expect(offer.told!(answers, made.input)).toEqual(["KWD\u00a01,250.505", "ORD-2", "Beacon Bakery"])
     expect(made.input.digest).toMatch(/^[0-9a-f]{64}$/)
     expect(made.review.checked).toEqual(expect.arrayContaining([{ key: "amount_minor", value: "KWD\u00a01,250.505" }, { key: "booking_date", value: "21 Dec 2026" }]))
     expect(made.review.filled.filter(item => !item.stated).map(item => item.key)).toEqual(["credit_code", "digest", "observed_at", "source_version"])
